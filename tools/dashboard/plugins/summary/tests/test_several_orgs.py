@@ -559,6 +559,21 @@ def test_a_page_of_one_with_both_settings_does_all_it_did_before(page, loop):
     assert did == {(what, ORG) for what in ALWAYS | SWITCHED}
 
 
+def test_a_machine_that_runs_out_of_disk_is_said_and_never_costs_the_page(page, monkeypatch):
+    from tools.dashboard import machine_disk
+    monkeypatch.setattr(runtime, "MOCK", False)
+    low = {"text": "Attic has 60 GB left on its disk", "tight": False}
+    monkeypatch.setattr(machine_disk, "warning", lambda: low)
+    assert page.state()["disk"] == low
+    monkeypatch.setattr(machine_disk, "warning", lambda: None)
+    assert "disk" not in page.state()
+
+    def broken():
+        raise OSError("disk full")
+    monkeypatch.setattr(machine_disk, "warning", broken)
+    assert "disk" not in page.state()
+
+
 def test_summaries_are_not_offered_without_the_sign_in_they_use(page, monkeypatch):
     monkeypatch.setattr(page_orgs, "set_unattended", lambda o, on: None)
     monkeypatch.setattr(runtime, "summaries_need", lambda: "claude")

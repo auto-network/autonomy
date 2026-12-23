@@ -859,7 +859,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    c.onkeydown=function(e){if(e.target===c&&e.key==='ArrowRight'&&pile.length>1)toss(c,-1,0)};
    handle(c,null);return c}
  function faceOver(c){var o=org(),v=o.overview,d=digest(o);c.className='card over';c.setAttribute('aria-label',o.name+': '+v.where);
-   var old_=stale_(o,d);add(c,el('h2',null,v.where),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);
+   var old_=stale_(o,d);add(c,el('h2',null,v.where),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null,disk_());
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){var b=deed(x,g[0]),r=b;if(g[0]==='waiting')b.onclick=function(e){e.stopPropagation();goAsk(x.ask)};else if(opens_(x))b.onclick=function(e){e.stopPropagation();openLine(x,g[0],c,b)};else{r=el('div','deed');while(b.firstChild)r.appendChild(b.firstChild)}s.appendChild(r)});c.appendChild(s)});
    if(v.aim)c.appendChild(add(el('section','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));if(v.at&&!old_)c.appendChild(written(v));if(talkOf(o)&&waiting_(o).length){var k_=el('div','acts need');asksIn(k_);c.appendChild(k_)}}
  /* a line opens in the full view, growing from where it stands; one that has nothing more to say is only read */
@@ -1365,6 +1365,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* every open question, what holds something up first, oldest first; then the rest in the page's order */
  function waiting_(o){var l=[];o.topics.forEach(function(t){open_(t).forEach(function(a){if(!a.offer)l.push({t:t,a:a})})});return l.filter(function(x){return x.a.holds_up}).sort(function(x,y){return x.a.asked_at<y.a.asked_at?-1:1}).concat(l.filter(function(x){return !x.a.holds_up}))}
  /* one time, at the foot */
+ /* a machine of theirs runs out of disk: one line under the first card's headline. Nothing to tap, nothing that needs them */
+ function disk_(){return state.disk?el('p','why disk_',state.disk.text):null}
  function written(v){return el('p','by whole',v.run&&v.run.state==='writing'?'Being written again now':'Updated '+ago(v.at))}
  /* a panel shows whole lines only. What doesn't fit is behind "2 more": on the opening card the longest list gives up a line first; on a status
     what comes next goes before what changed, and what is at risk goes last. Every list keeps one. */
@@ -1377,7 +1379,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var GROUPS=[['now','Under way',4],['waiting','Waiting for you',3],['done','Finished',5],['next','Next',3]];
  function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=waiting_(o).map(function(x){return x.a}),b;
    var n=d.done.length,m=d.now.length,line=blank_(o)?why_not_(o):new_(o)?firstTitle_():v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
-   var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
+   var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null,disk_());if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
    if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
      if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
    else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else if(new_(o))begin_().forEach(function(e){l.appendChild(e)});else{b=blank_(o)?after_(o):'Nothing needs you.';if(b)low.appendChild(el('p','why whole',b))}b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=offer_(o);if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);

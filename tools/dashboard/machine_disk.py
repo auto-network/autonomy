@@ -100,6 +100,59 @@ def record(now: float | None = None) -> dict | None:
     return row
 
 
+#: A value older than this is told as one from then: its machine is silent.
+SILENT_AFTER_S = 3 * INTERVAL_S
+#: A machine silent for longer than this is not running out, it is off.
+FORGOTTEN_AFTER_S = 14 * _DAY_S
+
+
+def warning(now: float | None = None) -> dict | None:
+    """What the front page says about disks: ``{text, tight}`` for the one of
+    the operator's machines that fills first, or None. *tight*: under 20 GB or
+    two days."""
+    from tools.dashboard import session_presence, tokens_rollup
+    from tools.graph import settings_ops
+
+    at = time.time() if now is None else now
+    machines: dict[str, list[dict]] = {}
+    for m in settings_ops.read_set(SET_ID, org=STORE, peers=[]).members:
+        if m.payload["measured_at"] <= at + INTERVAL_S:
+            machines.setdefault(m.key.partition(":")[2], []).append(dict(m.payload))
+    if not any(r["low"] for rows in machines.values() for r in rows):
+        return None
+    mine = tokens_rollup.machine_identity()
+    known = set((session_presence._active_roster() or {}).values()) | {mine}
+    names = session_presence._machine_names()
+    found = []
+    for machine, rows in machines.items():
+        row = max(rows, key=lambda r: r["measured_at"])
+        if row["low"] and machine in known and at - row["measured_at"] <= FORGOTTEN_AFTER_S:
+            left = days_left(row["free_bytes"], row["total_bytes"], row["measured_at"], rows)
+            name = names.get(machine) or ("This machine" if machine == mine else "One of your machines")
+            found.append((left if left is not None else float("inf"),
+                          row["free_bytes"] / row["total_bytes"], name, row, left))
+    if not found:
+        return None
+    _, _, name, row, left = min(found, key=lambda f: f[:3])
+    return {"text": _line(name, row["free_bytes"], left, at - row["measured_at"]),
+            "tight": row["free_bytes"] < 20 * _GIB or (left is not None and left < 2)}
+
+
+def _line(name: str, free: int, left: float | None, age: float) -> str:
+    gb = f"{round(free / _GIB)} GB" if free >= _GIB else "less than 1 GB"
+    if age > SILENT_AFTER_S:
+        hours = round(age / 3600)
+        ago = f"{hours} hours ago" if hours < 48 else f"{hours // 24} days ago"
+        return f"{name} had {gb} left on its disk {ago} and hasn\u2019t answered since"
+    said = f"{name} has {gb} left on its disk"
+    if left is None or left > 180:          # too slow to be worth a number
+        return said
+    if left < 1:
+        return said + ", less than a day at this pace"
+    count, unit = (round(left), "day") if left < 21 else (round(left / 7), "week")
+    return said + f", about {count} {unit}{'s' if count > 1 else ''} at this pace"
+
+
 def tick() -> None:
     """:func:`record` for the poller: a failure is one log line, said again
     only when it changes, and never an exception."""

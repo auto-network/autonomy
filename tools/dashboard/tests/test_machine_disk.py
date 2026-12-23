@@ -146,3 +146,60 @@ def test_the_rows_shape_is_the_registered_one():
     validate_payload(md.SET_ID, md.SCHEMA_REVISION, _row(0, 60))
     with pytest.raises(SchemaValidationError):
         validate_payload(md.SET_ID, md.SCHEMA_REVISION, {"free_bytes": 1})
+
+
+# ── the line on the front page ──────────────────────────────────
+
+
+@pytest.fixture
+def fleet(store, monkeypatch):
+    from tools.dashboard import session_presence
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {"pub-a": ME, "pub-b": OTHER})
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: {ME: "Workshop", OTHER: "Attic"})
+
+    def put(machine, days_ago, free_gib, **kw):
+        store.rows[f"{days_ago}:{machine}"] = _row(days_ago, free_gib, **kw)
+    return put
+
+
+@pytest.mark.parametrize("rows,text,tight", [
+    ([(0, 60)], "Workshop has 60 GB left on its disk", False),
+    ([(7, 107), (0, 60)], "Workshop has 60 GB left on its disk, about 9 days at this pace", False),
+    ([(10, 91), (0, 90)], "Workshop has 90 GB left on its disk", False),
+    ([(10, 130), (0, 90)], "Workshop has 90 GB left on its disk, about 3 weeks at this pace", False),
+    ([(5, 65), (0, 15)], "Workshop has 15 GB left on its disk, about 2 days at this pace", True),
+    ([(4, 64), (0, 16)], "Workshop has 16 GB left on its disk, about 1 day at this pace", True),
+    ([(4, 64), (0, 4)], "Workshop has 4 GB left on its disk, less than a day at this pace", True),
+    ([(0, 0.4)], "Workshop has less than 1 GB left on its disk", True),
+    ([(5 / 24, 60)], "Workshop had 60 GB left on its disk 5 hours ago and hasn\u2019t answered since", False),
+    ([(3, 60)], "Workshop had 60 GB left on its disk 3 days ago and hasn\u2019t answered since", False),
+])
+def test_the_words(fleet, rows, text, tight):
+    for days_ago, free in rows:
+        fleet(ME, days_ago, free, low=True)
+    assert md.warning(NOW) == {"text": text, "tight": tight}
+
+
+def test_nothing_is_said_without_need(fleet, store):
+    assert md.warning(NOW) is None
+    fleet(ME, 0, 500)
+    fleet(ME, 5, 60, low=True)              # it was low, and has room again
+    fleet(OTHER, 20, 60, low=True)          # off for weeks
+    fleet("c" * 64, 0, 10, low=True)        # no longer one of their machines
+    fleet(ME, -300, 1, low=True)            # written by a clock that was ahead
+    assert md.warning(NOW) is None
+
+
+def test_of_several_machines_the_one_that_fills_first(fleet):
+    fleet(ME, 0, 30, low=True)              # less room, but it isn't known to fill
+    fleet(OTHER, 5, 110, low=True)
+    fleet(OTHER, 0, 80, low=True)
+    assert md.warning(NOW)["text"].startswith("Attic has 80 GB left on its disk, about 13 days")
+
+
+def test_a_single_machine_without_a_name(fleet, monkeypatch):
+    from tools.dashboard import session_presence
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: None)
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: {})
+    fleet(ME, 0, 60, low=True)
+    assert md.warning(NOW)["text"] == "This machine has 60 GB left on its disk"

@@ -2415,6 +2415,18 @@ def look_book():
     return _LOOK
 
 
+def disk_warning() -> dict | None:
+    """The line about a machine that runs out of disk; None when none does."""
+    if MOCK:
+        return None
+    try:
+        from tools.dashboard import machine_disk
+        return machine_disk.warning()
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: disk warning unreadable", exc_info=True)
+        return None
+
+
 def page_look() -> dict:
     try:
         return look_book().for_page()
@@ -2696,8 +2708,8 @@ def build_state(selected: dict | None = None) -> dict:
     # It opens where something is: not on an organization without a session while there is one elsewhere.
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    left = setup_left(orgs)
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}),
+    left, disk = setup_left(orgs), disk_warning()
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 
