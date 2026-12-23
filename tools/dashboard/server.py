@@ -22903,16 +22903,22 @@ async def api_graph_tree(request):
 def _invalidate_synced_setting_caches(addresses=(), gap: bool = False) -> None:
     """Fleet sync applies rows without the Settings emit hook, so the
     in-process caches a local write invalidates (org overrides and the org
-    identity derived from them, workspace composition) would keep serving
-    the pre-sync value until the next local write or a restart. Apply the
-    same targeted invalidation for every synced set id; a gap means the set
-    ids are unknown, so drop them all."""
+    identity derived from them, workspace composition, feature flags) would
+    keep serving the pre-sync value until the next local write or a restart.
+    Apply the same targeted invalidation for every synced set id; a gap means
+    the set ids are unknown, so drop them all."""
+    from tools.dashboard import feature_flags
     if gap:
         workspace_settings.invalidate_caches()
+        feature_flags.invalidate_cache(all_orgs=True)
         return
-    for set_id in {getattr(a, "set_id", None) for a in addresses}:
+    set_ids = {getattr(a, "set_id", None) for a in addresses}
+    for set_id in set_ids:
         if isinstance(set_id, str):
             workspace_settings.invalidate_for_setting(set_id)
+    if feature_flags.FEATURE_FLAGS_SET_ID in set_ids:
+        # The address does not say whose row it is, and flags are few.
+        feature_flags.invalidate_cache(all_orgs=True)
 
 
 def _invalidate_setting_caches(
