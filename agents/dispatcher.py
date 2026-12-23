@@ -53,7 +53,8 @@ from agents.git_status import (
 )
 from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job, list_jobs, return_job
 from agents import use_gate
-from agents.workspace_manager import WORKTREES_DIR, cleanup_session_worktrees
+from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
+                                      moving_branch_followed)
 from agents.workspace_settings import WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
 from tools.data_paths import DATA_ROOT
@@ -799,6 +800,11 @@ def get_open_dependencies(bead_id: str) -> list[dict]:
 # the operator sees a reopened, unapproved bead — instead of an invisible loop.
 MAX_REOPEN_RETRIES = 5
 
+#: The outcome of a finished run on a machine that follows dev (auto-16gvd):
+#: neither merged nor failed. A merge there would be removed by the machine's
+#: next update, so the branch waits for the merge coordinator on Home.
+AWAITING_LANDING = "AWAITING_LANDING"
+
 
 def _enforce_reopen_retry_cap(bead_id: str, status: str) -> None:
     """Strip ``readiness:approved`` once a bead's consecutive non-DONE dispatch
@@ -904,6 +910,11 @@ def release_bead(bead_id: str, status: str, reason: str) -> bool:
             # readiness:approved (mirroring the DONE-path golden-rule gate at
             # ~691) so the dispatcher stops picking it up; the operator sees the
             # reopened, unapproved bead and re-approves once it is unblocked.
+            run_bd(["update", bead_id, "--remove-label", "readiness:approved"])
+        elif status == AWAITING_LANDING:
+            # Finished, so it is not dispatched again; open until it lands.
+            _retry_bd(["update", bead_id, "-s", "open"])
+            run_bd(["update", bead_id, "--append-notes", reason])
             run_bd(["update", bead_id, "--remove-label", "readiness:approved"])
         elif status == "FAILED":
             _retry_bd(["update", bead_id, "-s", "open"])
@@ -1523,7 +1534,7 @@ def _bead_preserve_retry_count(bead_id: str) -> int:
     count = 0
     for run in runs:  # most recent first
         status = run.get("status")
-        if status == "DONE":
+        if status in ("DONE", AWAITING_LANDING):
             break
         if status == "RUNNING":
             continue
@@ -1801,7 +1812,18 @@ def process_decision(dispatch_result: DispatchResult) -> str:
                     "justification."])
             print(f"  Golden-rule gate: BLOCKED {bead_id} (no functional artifact)")
 
-    if status == "DONE" and dispatch_result.commit_hash and dispatch_result.branch:
+    follows = (moving_branch_followed()
+               if status == "DONE" and dispatch_result.commit_hash and dispatch_result.branch
+               else None)
+    if follows:
+        status = AWAITING_LANDING
+        reason = dispatch_result.reason = (
+            f"Waiting for the merge coordinator on Home to land {dispatch_result.branch} "
+            f"at {dispatch_result.commit_hash}. Not merged here: this machine follows "
+            f"{follows}, so its next update would remove it."
+        )
+        print(f"  Merge: WAITING — {reason}")
+    elif status == "DONE" and dispatch_result.commit_hash and dispatch_result.branch:
         merge_ok, merge_err = merge_branch(
             dispatch_result.branch, bead_id, reason
         )
@@ -1994,6 +2016,8 @@ def _notify_dispatch_nag(
                 line2 += f" · {lines_changed}"
         elif effective_status == "TIMEOUT":
             line2 = result.reason or f"JSONL stale after {dur_str}"
+        elif effective_status == AWAITING_LANDING:
+            line2 = result.reason
         elif effective_status == "MERGE_FAILED":
             line2 = result.reason or "Merge conflict (auto-retrying)"
         else:
@@ -2734,7 +2758,7 @@ def _record_run(agent: RunningAgent, result: DispatchResult, *, effective_status
               and "STASH_POP_CONFLICT" in (result.reason or "")):
             # Stash pop conflict is a merge/host issue, not an agent failure
             fc = "merge"
-        elif status not in ("DONE", "MERGE_FAILED") and (
+        elif status not in ("DONE", "MERGE_FAILED", AWAITING_LANDING) and (
             result.exit_code != 0 or not result.decision
         ):
             duration = time.time() - agent.started_at

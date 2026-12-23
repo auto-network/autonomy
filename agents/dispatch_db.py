@@ -830,7 +830,7 @@ def get_consecutive_failures(bead_id: str) -> tuple[int, int]:
         for row in rows:
             status = row["status"]
             fc = row["failure_class"]
-            if status == "DONE":
+            if status in ("DONE", "AWAITING_LANDING"):
                 break
             elif status == "MERGE_FAILED":
                 merge_failures += 1

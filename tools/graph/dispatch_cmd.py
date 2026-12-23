@@ -787,7 +787,8 @@ def _stats_summary(runs, args):
 
     status_parts = []
     for label, count in [("DONE", done), ("FAILED", failed), ("MERGE_FAILED", merge_failed),
-                         ("BLOCKED", blocked), ("TIMEOUT", timeout)]:
+                         ("BLOCKED", blocked), ("TIMEOUT", timeout),
+                         ("AWAITING_LANDING", status_counts.get("AWAITING_LANDING", 0))]:
         if count:
             status_parts.append(f"{count} {label}")
     print(f"  Success: {success_pct}% ({', '.join(status_parts)})")

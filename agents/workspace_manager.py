@@ -4809,15 +4809,22 @@ def prune_orphan_worktrees(
     return results
 
 
-def _refuse_merge_the_next_update_removes() -> None:
-    """Raise WorkspaceError when this machine follows a moving branch (dev):
-    its next update resets the platform checkout to that branch's tip
+def moving_branch_followed() -> str | None:
+    """The moving branch (dev) this machine follows, or None. While it follows
+    one, its next update resets the platform checkout to that branch's tip
     (software_update.apply_update), which removes any commit merged here
-    (auto-16gvd). Called before a session's commit moves the checkout."""
+    (auto-16gvd)."""
     from tools.dashboard import software_update
 
     branch = software_update._track_branch()
-    if branch in software_update._MOVING_BRANCHES:
+    return branch if branch in software_update._MOVING_BRANCHES else None
+
+
+def _refuse_merge_the_next_update_removes() -> None:
+    """Raise WorkspaceError where a merge here would not last. Called before a
+    session's commit moves the checkout."""
+    branch = moving_branch_followed()
+    if branch is not None:
         raise WorkspaceError(
             f"not merged: this machine follows {branch}, so its next update would remove a "
             "commit merged here. Send your branch name and commit ids to the merge coordinator "
