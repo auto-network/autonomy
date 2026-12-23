@@ -160,9 +160,11 @@
     return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';
   }
   /* read once it has been on the screen for a moment */
+  var sawN = 0;
   function saw(v, a, l) {
     var t = a.talk; if (!t || !t.seen_key || t.seen_at >= l.at) return;
-    setTimeout(function () { if (view !== v || document.hidden || t.seen_at >= l.at) return; t.seen_at = l.at; if (window.SUMMARY_TRANSPORT) SUMMARY_TRANSPORT.seen({ ask: t.seen_key, at: l.at }); }, 1400);
+    var n = ++sawN;                     // drawn again meanwhile: the newest one counts
+    SUMMARY_SEEN(1400, function () { return n === sawN && view === v && !(t.seen_at >= l.at); }, function () { t.seen_at = l.at; if (window.SUMMARY_TRANSPORT) SUMMARY_TRANSPORT.seen({ ask: t.seen_key, at: l.at }); });
   }
   /* the page holds a new state while this is open; what was said on this card, and an answer given elsewhere, show at once */
   function heard(s) {

@@ -304,10 +304,22 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    g+=p==='sent'?'<path d="M5.5 9h7" stroke="'+c+'" stroke-width="2" stroke-linecap="round"/>':'<circle cx="9" cy="9" r="'+(v?3.7:p==='set'?2.4:4.6)+'" fill="'+(v&&p==='working'?v.color:c)+'"/>';
    var i=el('i',unread(a)?'new':'');i.style.setProperty('--c',c);i.title=(a.kind==='asked'?'You asked for':WORDS[p])+(v?', '+v.words.toLowerCase()+(v.total?' '+v.done+' of '+v.total:''):'')+(unread(a)?', new':'');i.innerHTML='<svg viewBox="0 0 18 18" aria-hidden="true">'+g+'</svg>';i.dataset.id=a.id;return i}
  function running(a){var v=live(a);if(!v||!(a.answer&&a.answer.work.live||a.kind==='info'))return null;var d=el('p','running'),x=el('span','ringbox');x.innerHTML='<svg viewBox="0 0 18 18" aria-hidden="true">'+ring(v,7,2.4)+'</svg>';add(d,x,el('span',null,v.words+(v.total?' · '+v.done+' of '+v.total:'')));return d}
- /* a card is seen once it has been on top for a moment with the page visible, or has been opened */
- var seenT=0;function seeing(){clearTimeout(seenT);seenT=setTimeout(function(){if(document.hidden||!pile[0])return;var id=pile[0].dataset.id;cards(topic()).forEach(function(a){if(a.id===id)see(a)})},1400)}
+ /* A card, a notice or a reply is seen once it has been on the screen for a moment, or has been opened, and only while somebody is here: in the last
+    minute this page came to the front, or was touched. What changes by itself on a desk nobody sits at stays new, on every device, until they are back. */
+ var here_=Date.now(),front_=true,mouse_='',unseen_=[],HERE_MS=60000;
+ function showing_(){if(document.hidden)return false;try{for(var w=window;w!==w.parent&&w.frameElement;w=w.parent)if(!w.frameElement.getClientRects().length)return false}catch(e){}return true}
+ function present_(){here_=Date.now();var l=unseen_;unseen_=[];l.forEach(function(x){whenSeen.apply(null,x)})}
+ /* ms: how long; there: it still exists; on: it is where they can see it, else it is looked for again */
+ function whenSeen(ms,there,saw,on){return setTimeout(function(){if(!there())return;if(on&&!on()){whenSeen(ms,there,saw,on);return}if(front_&&showing_()&&Date.now()-here_<HERE_MS)saw();else{unseen_=unseen_.filter(function(x){return x[1]()});unseen_.push([ms,there,saw,on])}},ms)}
+ function onScreen_(y){var q=y.getBoundingClientRect(),k=y.closest('.big .l'),w=k?k.getBoundingClientRect():{top:0,bottom:innerHeight};return !!q.height&&q.top<=Math.min(w.bottom,innerHeight)-20&&q.bottom>=Math.max(w.top,0)+20}
+ window.SUMMARY_SEEN=whenSeen;whenSeen.waiting=function(){return unseen_.length};
+ ['pointerdown','keydown','wheel','touchmove'].forEach(function(n){addEventListener(n,present_,{capture:true,passive:true})});
+ /* a page that is drawn anew under a mouse at rest reports a move too */
+ addEventListener('pointermove',function(e){var at=e.screenX+','+e.screenY,moved=mouse_&&at!==mouse_;mouse_=at;if(moved)present_()},{capture:true,passive:true});
+ function came_(){var s=showing_();if(s&&!front_)present_();front_=s}
+ document.addEventListener('visibilitychange',came_);addEventListener('focus',present_);setInterval(came_,500);
+ var seenT=0,seenN=0;function seeing(){var n=++seenN;clearTimeout(seenT);seenT=whenSeen(1400,function(){return n===seenN&&!wide.matches&&!!pile[0]},function(){var id=pile[0].dataset.id;cards(topic()).forEach(function(a){if(a.id===id)see(a)})})}
  function see(a){if(!unread(a))return;var at=changed(a);if(a.kind==='info')a.s.seen_at=at;else a.seen_at=at;wire('seen',{ask:a.id,at:at});drawTopics();mark_(0)}
- document.addEventListener('visibilitychange',function(){if(!document.hidden)seeing()});
  function buzz(){try{navigator.vibrate&&navigator.vibrate(6)}catch(e){}}
 
  function count(n){return n?n+(n>1?' questions':' question'):'nothing waiting'}
@@ -730,7 +742,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    return k.state==='working'?['It\u2019s finishing something first. Your message is in.',true]:[n+' has it.']}
  function exchange(o){var k=talkOf(o),l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
- function noticed(k,e,at){setTimeout(function(){if(!e.isConnected||document.hidden||!e.offsetHeight||k.seen_at>=at)return;k.seen_at=at;wire('seen',{ask:k.seen_key,at:at})},2600)}
+ function noticed(k,e,at){whenSeen(2600,function(){return e.isConnected&&!!e.offsetHeight&&!(k.seen_at>=at)},function(){k.seen_at=at;wire('seen',{ask:k.seen_key,at:at})})}
  /* in place, whatever else the page is holding back: it must not wait until the person has finished typing */
  function drawTalk(quiet){var o=org(),k=wide.matches||overOn()?talkOf(o):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex'),was=quiet?null:reading();if(old&&!k)old.remove();if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
    var n=exchange(o);if(!n){if(old)old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.ed'));if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
@@ -752,7 +764,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(!l.length)return null;l.sort(function(a,b){return a.at<b.at?-1:1});var more=[];if(!wide.matches&&kind==='section'){var m0=l.find(function(m){return m.id===atMsg[ref]})||l[l.length-1];more=replies({messages:l}).filter(function(m){return m!==m0}).sort(function(a,b){return a.updated_at<b.updated_at?1:-1});l=[m0]}
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
      add(b,m.place&&m.place.on?el('small','on_','On: '+m.place.on):null,mine_(m));
-     if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)setTimeout(function saw(){if(!t.isConnected)return;var q=y.getBoundingClientRect(),k=y.closest('.big .l'),w=k?k.getBoundingClientRect():{top:0,bottom:innerHeight};if(document.hidden||!q.height||q.top>Math.min(w.bottom,innerHeight)-20||q.bottom<Math.max(w.top,0)+20){setTimeout(saw,1600);return}m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at});drawTopics()},1600)}
+     if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)whenSeen(1600,function(){return t.isConnected},function(){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at});drawTopics()},function(){return onScreen_(y)})}
      else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'));b.appendChild(s)}
      if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder()};(m.reply&&(wide.matches||kind!=='section')?b:b.lastChild).appendChild(x);
        if(m.reply&&!wide.matches&&kind==='section')more_(b.lastChild,m.id)}
@@ -897,7 +909,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var qt=quietOn&&quiet().find(function(t){return t.id===quietOn});if(qt){var qc=el('article','big info solo'),ql=el('div','l');qc.dataset.id='quiet:'+qt.id;qc.dataset.t=qt.id;qc.tabIndex=-1;qc.setAttribute('aria-label',qt.title+': nothing needs you');qc.style.setProperty('--h',hue(qt));wall.appendChild(add(qc,add(ql,el('h2','q','Nothing needs you'),el('p','why',qt.title),firstStatus(qt.run,'status',{topic:qt.id}))))}
    fitFirst();var c=seat(id)||wall.firstChild;wall.scrollTop=c.offsetTop-wall.offsetTop;if(y)[].forEach.call(c.children,function(x,i){x.scrollTop=y[i]||0});at(c.dataset.id)}
  function at(id){var c=seat(id);if(!c)return;openIn[org().id]=id;[].forEach.call(wall.children,function(x){x.classList.toggle('at',x===c)});var t=c.dataset.t;if(t){state.selected.topic=t;root.style.setProperty('--h',hue(topic()))}mark(topicsEl,t||'');markWide()}
- function markWide(){var id=topId();[].forEach.call(topicsEl.querySelectorAll('[aria-selected=true] .pips i'),function(d){d.classList.toggle('at',d.dataset.id===id)});clearTimeout(seenT);seenT=setTimeout(function(){if(document.hidden||!wide.matches)return;org().topics.forEach(function(t){cards(t).forEach(function(a){if(a.id===topId())see(a)})})},1400)}
+ function markWide(){var id=topId();[].forEach.call(topicsEl.querySelectorAll('[aria-selected=true] .pips i'),function(d){d.classList.toggle('at',d.dataset.id===id)});var n=++seenN;clearTimeout(seenT);seenT=whenSeen(1400,function(){return n===seenN&&wide.matches},function(){org().topics.forEach(function(t){cards(t).forEach(function(a){if(a.id===topId())see(a)})})})}
  var turnT=0;wall.addEventListener('scroll',function(){cancelAnimationFrame(turnT);turnT=requestAnimationFrame(function(){var y=wall.scrollTop+wall.offsetTop,b=null,m=1e9;[].forEach.call(wall.children,function(c){var d=Math.abs(c.offsetTop-y);if(c.dataset.id&&d<m){m=d;b=c}});if(b&&b.dataset.id!==topId())at(b.dataset.id)})},{passive:true});
  function goTo(id){var c=seat(id);if(c)wall.scrollTo({top:c.offsetTop-wall.offsetTop,behavior:calm.matches?'auto':'smooth'})}
  function step(d){var c=seat(topId()),n=c&&(d>0?c.nextElementSibling:c.previousElementSibling);if(n&&n.dataset.id){goTo(n.dataset.id);return true}}
