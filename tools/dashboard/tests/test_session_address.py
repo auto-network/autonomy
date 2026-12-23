@@ -211,7 +211,7 @@ WRITERS = {
 }
 #: ``!== '/session/' + …`` compares an address; it writes none.
 _WRITES = re.compile(r"""(?<!==)['"`]/session/(?:['"`]|\$?\{)""")
-_SKIP = ("tests/", "/vendor/", "/node_modules/", "approval-experiment.js", "smoke.py")
+_SKIP = ("tests/", "/vendor/", "/node_modules/", "/.build/", "approval-experiment.js", "smoke.py")
 
 
 def test_every_place_that_writes_a_session_address_is_listed():
