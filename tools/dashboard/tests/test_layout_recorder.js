@@ -76,7 +76,7 @@ function phone({ standalone = true, status = 200 } = {}) {
     addEventListener: listen('win:'),
     visualViewport: {
       addEventListener: listen('vv:'), scale: 1,
-      get height() { return state.vh; }, get offsetTop() { return state.vt; },
+      get height() { return state.vh; }, get offsetTop() { return state.vt; }, get pageTop() { return state.vt; },
     },
     setTimeout(cb, ms) { timers.push({ at: state.clock + ms, cb }); return timers.length; },
     setInterval(cb, ms) { timers.push({ at: state.clock + ms, cb, every: ms }); return timers.length; },
@@ -181,14 +181,18 @@ describe('layout recorder', () => {
 
   it('judges rows recorded on a real iPhone (Safari 27.2) correctly', () => {
     const { judge } = phone({ standalone: false }).window.LayoutRecorder;
-    const rest = { vis: 1, kb: 0, iw: 402, ih: 812, vh: 812, vt: 0, sy: 0, sat: 0, ct: 734, cb: 812 };
-    const keyboard = { ...rest, kb: 1, ih: 443, vh: 443, vt: 369, sy: 369, ct: 391, cb: 443 };
+    const rest = { vis: 1, kb: 0, iw: 402, ih: 812, vh: 812, vt: 0, vp: 0, sy: 0, sat: 0, ct: 734, cb: 812 };
+    const keyboard = { ...rest, kb: 1, ih: 443, vh: 443, vt: 369, vp: 369, sy: 369, ct: 391, cb: 443 };
     assert.equal(judge(rest, 874), null);
     assert.equal(judge(keyboard, 874), null, 'the scroll is reported twice; the composer fits');
+    // The keyboard grew by 27: innerHeight had not caught up, the bar had.
+    const grown = { ...keyboard, ih: 432, vh: 416, vt: 380, vp: 380, sy: 380, ct: 348, cb: 416 };
+    assert.equal(judge(grown, 874), null);
+    assert.equal(judge({ ...grown, cb: 400 }, 874), 'gap-above-keyboard');
     assert.equal(judge({ ...keyboard, cb: 409 }, 874), 'gap-above-keyboard');
     assert.equal(judge({ ...rest, cb: 874 }, 874), 'composer-low');
     // A Safari-style keyboard: the window keeps its height and the offset is real.
-    assert.equal(judge({ ...rest, kb: 1, vh: 443, vt: 200, cb: 643 }, 874), null);
+    assert.equal(judge({ ...rest, kb: 1, vh: 443, vt: 200, vp: 200, cb: 643 }, 874), null);
   });
 
   it('calls a pinch zoom a zoom, not a composer fault (recorded on a real iPhone)', () => {

@@ -46,11 +46,10 @@
     // tall as the whole screen cannot be true.
     if (!keyboard && row.sat === 0 && row.ih >= screenHeight && row.ih > row.iw) return 'window-too-tall';
     if (row.cb === null) return null;
-    // With the keyboard up the installed app shrinks the window itself, scrolls
-    // the page, and reports that scroll again as the viewport's offset. An
-    // offset inside the window cannot exceed what the window has to spare.
-    var offset = Math.min(row.vt, Math.max(0, row.ih - row.vh));
-    var gap = row.cb - (offset + row.vh);
+    // Compared in page coordinates. With the keyboard up the installed app
+    // scrolls the page and reports that scroll again as offsetTop, and
+    // innerHeight can trail the visible height; pageTop counts it once.
+    var gap = (row.cb + row.sy) - (row.vp + row.vh);
     if (gap > SLACK) return keyboard ? 'composer-under-keyboard' : 'composer-low';
     if (gap < -SLACK) return keyboard ? 'gap-above-keyboard' : 'composer-high';
     return null;
