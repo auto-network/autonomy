@@ -27,7 +27,9 @@
     'ch', 'dh', 'lvh', 'dvh', 'svh', 'sat', 'sab', 'ah', 'ht', 'hb', 'ct', 'cb', 'lb'];
   var PAGES = ['summary', 'session', 'sessions', 'worktrees', 'design', 'present', 'presentations',
     'notes', 'mission', 'beads', 'search', 'terminal'];
-  var MAX_ROWS = 240;
+  var MAX_ROWS = 180;
+  var MAX_PINNED = 60;        // together 240, the most the server takes
+  var FIRST_MS = 60 * 1000;
   var KEEP_MS = 5 * 60 * 1000;
   var SETTLE_MS = [100, 400, 1000, 2600];
   var HEARTBEAT_MS = 5000;
@@ -69,6 +71,7 @@
   function start(win) {
     var doc = win.document;
     var rows = [];
+    var pinned = [];          // the first minute, and every change of the page's height
     var early = win.__layoutEarly || [];
     var badReason = null;
     var badSince = 0;
@@ -81,6 +84,9 @@
 
     function now() { return Math.round(win.performance.now()); }
     function round(n) { return typeof n === 'number' && isFinite(n) ? Math.round(n * 10) / 10 : null; }
+
+    // A height in pixels, or null when the page keeps none and CSS decides.
+    function stored(value) { return /px\s*$/.test(value) ? round(parseFloat(value)) : null; }
 
     // Zero-size and size-contained: measures the CSS units, moves nothing.
     function makeProbe() {
@@ -151,7 +157,7 @@
         vh: round(vv.height), vt: round(vv.offsetTop), vp: round(vv.pageTop), vs: round(vv.scale), sy: round(win.scrollY),
         ch: root.clientHeight, dh: root.scrollHeight,
         lvh: units[0], dvh: units[1], svh: units[2], sat: units[3], sab: units[4],
-        ah: round(parseFloat(root.style.getPropertyValue('--app-height'))),
+        ah: stored(root.style.getPropertyValue('--app-height')),
         ht: header ? round(header.top) : null, hb: header ? round(header.bottom) : null,
         ct: composer ? round(composer.top) : null, cb: composer ? round(composer.bottom) : null,
         lb: doc.querySelector('.sc-va-lightbox') ? 1 : 0,
@@ -169,7 +175,7 @@
         reason: reason, page_age_ms: now(), early: early.slice(0, 40),
         screen: { w: win.screen.width, h: win.screen.height, dpr: round(win.devicePixelRatio) },
         columns: COLUMNS,
-        rows: rows.map(function (row) { return COLUMNS.map(function (c) { return row[c]; }); }),
+        rows: pinned.concat(rows).map(function (row) { return COLUMNS.map(function (c) { return row[c]; }); }),
       });
       try {
         // keepalive: the operator's cure is a force quit, moments after this.
@@ -223,7 +229,18 @@
       if ((ev !== 'settle' && ev !== 'heartbeat' && ev !== 'vvscroll') || !last || !same(row, last)) {
         rows.push(row);
       }
-      while (rows.length > MAX_ROWS || (rows.length && row.t - rows[0].t > KEEP_MS)) rows.shift();
+      if (last && last.ah !== row.ah) { last.pin = true; row.pin = true; }
+      while (rows.length > MAX_ROWS || (rows.length && row.t - rows[0].t > KEEP_MS)) {
+        var old = rows.shift();
+        if (!old.pin && old.t >= FIRST_MS) continue;
+        if (pinned.length >= MAX_PINNED) {
+          // A change of the height is worth more than a busy first minute.
+          var spare = pinned.map(function (r) { return !!r.pin; }).lastIndexOf(false);
+          if (!old.pin || spare < 0) continue;
+          pinned.splice(spare, 1);
+        }
+        pinned.push(old);
+      }
       consider(row, ev === 'hidden' || ev === 'pagehide');
     }
 

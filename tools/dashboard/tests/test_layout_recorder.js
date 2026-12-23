@@ -292,6 +292,27 @@ describe('layout recorder', () => {
     assert.equal(p.posts.at(-1).options.keepalive, true);
   });
 
+  it('keeps the first minute and the moment the stored height changed', () => {
+    const p = phone();
+    p.pass(30000);
+    p.fire('win:pageshow');
+    p.pass(1000);
+    for (let i = 0; i < 100; i++) { p.fire('win:resize'); p.pass(100); }      // a busy first minute
+    p.pass(120000);
+    const changed = p.state.clock;
+    Object.assign(p.state, { ih: 874, vh: 874, composerBottom: 874 });
+    p.fire('win:resize');
+    Object.assign(p.state, { ih: 812, vh: 812 });
+    p.pass(20 * 60000);
+    p.window.layoutRecorder.save('baseline');
+    const { columns, rows } = p.posts.at(-1).body;
+    const at = (row, name) => row[columns.indexOf(name)];
+    assert.ok(rows.some((row) => at(row, 't') === 30000 && at(row, 'ev') === 'pageshow'));
+    const moment = rows.find((row) => at(row, 'ah') === 874);
+    assert.deepEqual([at(moment, 't'), at(moment, 'ev'), at(moment, 'ih')], [changed, 'resize', 874]);
+    assert.ok(rows.length <= 240);
+  });
+
   it('stays bounded, and sends no session name', () => {
     const p = phone();
     for (let i = 0; i < 1000; i++) { p.fire('win:resize'); p.pass(50); }
