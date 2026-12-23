@@ -1012,6 +1012,33 @@ async def post_document_attend(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code={"ok": 200, "missing": 404}.get(out["status"], 409))
 
 
+async def post_start(request: Request) -> JSONResponse:
+    """``{org, text, n?}``: a session of that organization is started with the
+    operator's sentence. 409 with why, in words, when none can start here."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        org, text = str(body.get("org") or ""), body.get("text")
+    except (ValueError, AttributeError):
+        org, text = "", None
+    if not isinstance(text, str):
+        return _err("text is required", 400)
+    rt, n = _asks(), _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    if org not in await asyncio.to_thread(rt.shown_orgs):
+        return _err("that organization is not on the front page", 404)
+    from tools.dashboard.plugins.summary import quiet
+    principal = api_auth.principal_from_request(request)
+    try:
+        out = await rt.start_with(org, text, principal.persona_id or principal.subject or "operator", n)
+    except quiet.CantStart as exc:
+        return JSONResponse({"status": "cannot", "error": str(exc)}, status_code=409)
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
 async def post_document_say(request: Request) -> JSONResponse:
     """``{start, end, version, text, files?, part?}``: what the operator says
     about a passage; ``{everything: true, version, text, files?}``: about all of it."""
@@ -1994,6 +2021,7 @@ routes: list[Route] = [
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),
+    Route("/api/summary/start", post_start, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", post_document_attend, methods=["POST"]),
     Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),

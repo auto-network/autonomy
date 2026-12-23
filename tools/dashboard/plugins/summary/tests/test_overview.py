@@ -145,8 +145,9 @@ def test_the_page_and_the_routes(world, monkeypatch):
     o = runtime.build_state()["orgs"][0]["overview"]
     assert o["now"][0]["text"] == "Telling the volunteers" and o["run"]["why"]
     assert c.post("/api/summary/project/reset", json={"project": "@overview"}).status_code == 200
-    w.on = "off"
-    assert "overview" not in runtime.build_state()["orgs"][0]
+    w.on = "off"                                # nobody here has it written; what is there can still be read
+    o = runtime.build_state()["orgs"][0]["overview"]
+    assert o["now"][0]["text"] == "Telling the volunteers" and "run" not in o
 
 
 def test_only_this_organizations_commits_and_sessions_are_read(org, monkeypatch):  # noqa: F811

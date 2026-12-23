@@ -1506,22 +1506,19 @@ async def _ended_there(ref: str) -> bool:
 async def attend_document(org: str, note: str, anew: bool = False) -> dict:
     """Somebody answers for the document from now on (documents.attend). What
     the operator says while the session starts goes to it once it runs."""
-    from tools.dashboard import server, session_presence
     from tools.dashboard.plugins.summary import documents
     from tools.graph import ops as graph_ops
-    loop, docs, local = asyncio.get_running_loop(), document_service(), session_presence.local_machine()
+    loop, docs = asyncio.get_running_loop(), document_service()
 
     def gone(ref: str) -> bool:
         return _ended_here(ref) if _here(ref) else asyncio.run_coroutine_threadsafe(_ended_there(ref), loop).result(ASK_THERE_S + 5)
 
     async def launch(workspace: str, text: str) -> str:
-        response = await server._create_session_from_body({"project": workspace}, workspace_org=org, primer_text=text, provenance={
-            "launched_by": FOR_DOCUMENT + note, "home_machine": local.machine_pub if local else "", "launch_op_id": ""})
-        said = json.loads(response.body)
-        if response.status_code >= 300:
-            logger.warning("summary: no session for a document: %s", said.get("error"))
+        name, why = await _launch(org, workspace, FOR_DOCUMENT + note, text)
+        if not name:
+            logger.warning("summary: no session for a document: %s", why)
             raise documents.CantStart("A session to answer you couldn\u2019t be started. You can still read it.")
-        return said["tmux_name"]
+        return name
 
     def start(org: str, document: dict) -> str:
         workspace = document_workspace(org)
@@ -1550,6 +1547,138 @@ async def _bring_when_running(docs, org: str, note: str, name: str) -> None:
             if document:
                 await asyncio.to_thread(docs.bring, org, document["note"])
             return
+
+
+_STARTS = None
+_STARTING_ONE: dict[str, asyncio.Lock] = {}
+FROM_THE_PAGE = "front-page"           # in ``launched_by`` of a session started here with a sentence
+
+
+def starts():
+    global _STARTS
+    if _STARTS is None:
+        from tools.dashboard.plugins.summary import quiet
+
+        def workspaces(org: str) -> list[str]:
+            from agents import workspace_settings
+            first = document_workspace(org)
+            return ([first] if first else []) + [w for w in sorted(workspace_settings._workspaces_in_org(org)) if w != first]
+
+        def ready(org: str, workspace: str):
+            from agents import workspace_readiness
+            return workspace_readiness.workspace_readiness(workspace, org=org)
+
+        def images() -> dict:
+            from tools.dashboard import image_build_worker
+            return image_build_worker.state()
+        _STARTS = quiet.Starts(workspaces=workspaces, ready=ready,
+                               assistant=lambda: assistant_connected(tuple(o for o in shown_orgs() if o != PERSONAL)), founded=founded_here, images=images)
+    return _STARTS
+
+
+def founded_here(org: str) -> bool:
+    """Whether the operator founded *org*: its own key invited them, which it
+    does once, when it is founded. Unknown is no."""
+    if MOCK or org == PERSONAL:
+        return False
+    try:
+        from tools.graph import org_ops
+        from tools.network.ledger.store import open_org_ledger
+        with open_org_ledger(org) as store:
+            first = store.get(store.ledger.genesis_id)
+            me = org_ops.persona_pub_for_org(store.ledger.genesis_id)
+            return bool(me) and any(e.type == "invite" and e.author_key == first.author_key and e.payload.get("invite_pub") == me
+                                    for e in store.ledger.events())
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: who founded %s can't be told", org, exc_info=True)
+        return False
+
+
+def make_workspace(org: str) -> str:
+    """The first workspace of an organization of theirs, named after it."""
+    from tools.dashboard.plugins.summary import quiet
+    from tools.graph import harness_credentials as hv
+    from tools.graph.schemas.workspace import WORKSPACE_REVISION_2, WORKSPACE_SET_ID
+    harness = "claude"
+    if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):          # the assistant they connected
+        for one in hv.HARNESSES:
+            try:
+                if hv.list_accounts(one, org=None):
+                    harness = one
+                    break
+            except Exception:  # noqa: BLE001 — the start says what is wrong with it
+                logger.warning("summary: which assistant is connected can't be told", exc_info=True)
+    write_row(WORKSPACE_SET_ID, WORKSPACE_REVISION_2, org, quiet.plain_workspace(_org_face(org)["name"], harness), org=org)
+    return org
+
+
+async def _launch(org: str, workspace: str, launched_by: str, text: str | None = None) -> tuple[str, str]:
+    """(session, "") or ("", why not, in words): one start for all that begins on this page."""
+    from tools.dashboard import server, session_presence
+    local = session_presence.local_machine()
+    response = await server._create_session_from_body({"project": workspace}, workspace_org=org, primer_text=text, provenance={
+        "launched_by": launched_by, "home_machine": local.machine_pub if local else "", "launch_op_id": ""})
+    said = json.loads(response.body)
+    return ("", str(said.get("error") or "")) if response.status_code >= 300 else (said["tmux_name"], "")
+
+
+async def start_with(org: str, text: str, by: str, n: str) -> dict:
+    """A session of *org*, started with their sentence. The same number again
+    finds the one it started."""
+    from tools.dashboard.plugins.summary import comments, messages, quiet
+    text = (text or "").strip()
+    if not text:
+        return {"status": "rejected", "error": "empty message"}
+    if len(text) > messages.TEXT_MAX:
+        return {"status": "rejected", "error": f"that is over {messages.TEXT_MAX} characters; nothing was started"}
+    async with _STARTING_ONE.setdefault(org, asyncio.Lock()):
+        again = await asyncio.to_thread(message_service().sent, org, n, text) if n else None
+        if again:
+            return again
+        where = await asyncio.to_thread(starts().now, org)
+        workspace = where.get("workspace") or (await asyncio.to_thread(document_workspace, org) if where["can"] else "")
+        if not workspace and where.get("makes"):        # with the first sentence, never by opening the page
+            workspace = await asyncio.to_thread(make_workspace, org)
+            starts().forget()
+        if not where["can"] or not workspace:
+            raise quiet.CantStart(where.get("why") or quiet.NO_WORKSPACE)
+        name, why = await _launch(org, workspace, FROM_THE_PAGE)
+        if not name:
+            logger.warning("summary: no session started from the page in %s: %s", org, why)
+            starts().forget()
+            raise quiet.CantStart("A session couldn\u2019t be started. Your words are back in the box.")
+        now = comments.iso(time.time())
+        out = await asyncio.to_thread(functools.partial(
+            message_service().send, org, to=f"{name}@{machine_label()}", text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,
+            machine_tag=librarian.machine_tag(), n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
+    task = asyncio.create_task(_say_when_running(org, out["key"], name))
+    _ATTENDING.add(task)
+    task.add_done_callback(_ATTENDING.discard)
+    return out
+
+
+async def _say_when_running(org: str, key: str, name: str) -> None:
+    """The first words, as soon as the session runs; the asks loop keeps trying after that."""
+    for _ in range(STARTING_S + 5):
+        await asyncio.sleep(1)
+        if not await asyncio.to_thread(_starting, name):
+            await asyncio.to_thread(message_service().again, org, key)
+            _LIVE_SESSIONS.pop(org, None)       # the page knows it at once, as somebody to write to
+            _BOX.pop(org, None)
+            return
+
+
+def started_state(ref: str) -> dict:
+    """{state: starting | has | failed, why?} of a session started on the page."""
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+    name = _here(ref)
+    if not name:
+        return {"state": "has"}
+    if _starting(name):
+        return {"state": "starting"}
+    failed = server._start_failure(dict(dashboard_db.get_session(name) or {})) if not MOCK else None
+    return {"state": "failed", "why": str(failed.get("reason") or "")} if failed else {"state": "has"}
 
 
 _SUCCESSION = None
@@ -1870,7 +1999,11 @@ def page_comments(org: str) -> list[dict]:
     """What the operator wrote on the overview to nobody in particular, or to
     one they chose there (comments.py), as lines of the same conversation."""
     names = {s["ref"].lower(): s["title"] for s in live_session_rows(org) if s["title"] and not SESSION_ID.match(s["title"])}
-    return comment_service().for_page(org, lambda ref: names.get(ref.lower()) or session_name(ref) or "A session", seen_book().all() or {})
+    out = comment_service().for_page(org, lambda ref: names.get(ref.lower()) or session_name(ref) or "A session", seen_book().all() or {})
+    for x in out:                               # what started a session says how far that is, until it is answered
+        if x.pop("started", False) and x["who"] and not x["replies"]:
+            x["started"] = started_state(x["who"]["ref"])
+    return out
 
 
 _BOX: dict[str, tuple[float, dict]] = {}
@@ -2172,18 +2305,40 @@ def overview_service():
     return _OVERVIEW
 
 
+def _writes(org: str, svc) -> bool:
+    """Whether this machine's owner has summaries written for *org*."""
+    return svc.mode() != "off" and org in orgs_now().unattended
+
+
+def _shown_as_it_is(rec: dict | None) -> bool:
+    """The switch decides who writes summaries, not who may read what others
+    wrote. One nobody has renewed for two weeks says nothing about now."""
+    from tools.dashboard.plugins.summary import quiet
+    return bool(rec and rec.get("status")) and time.time() - asks._ts(rec.get("status_at") or "") < quiet.OLD_S
+
+
+def _overview_row(org: str) -> dict | None:
+    from tools.dashboard.plugins.summary import overview
+    try:
+        return None if MOCK and _OVERVIEW is None else overview_service().load(org).get(overview.KEY)
+    except Exception:  # noqa: BLE001 — page_overview says it
+        return None
+
+
 def page_overview(org: str) -> dict | None:
     """org.overview; None while switched off or unreadable."""
     if MOCK and _OVERVIEW is None:
         return None
     from tools.dashboard.plugins.summary import overview
     svc = overview_service()
-    if svc.mode() == "off" or org not in orgs_now().unattended:
-        return None
     try:
         records = svc.load(org)
         rec = records.get(overview.KEY)
-        run = run_info(org, records, overview.KEY, svc) if rec else None
+        if not _writes(org, svc):               # written somewhere else, or before it was switched off
+            rec = rec if _shown_as_it_is(rec) else None
+            run = None
+        else:
+            run = run_info(org, records, overview.KEY, svc) if rec else None
         out = overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names, ask_service().current(org)))
         for x in (x for k in overview.LISTS for x in (out or {}).get(k) or []):
             name_links(org, [x], (x.get("session") or {}).get("ref") or "")
@@ -2199,10 +2354,9 @@ def page_projects(org: str) -> dict[str, dict]:
     if MOCK and _STATUS is None:
         return {}
     svc = status_service()
-    if svc.mode() == "off" or org not in orgs_now().unattended:
-        return {}
     try:
-        return svc.load(org)
+        found = svc.load(org)
+        return found if _writes(org, svc) else {k: v for k, v in found.items() if _shown_as_it_is(v)}
     except Exception:  # noqa: BLE001
         if _STRICT.get():
             raise
@@ -2527,7 +2681,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     topics: dict[str, dict] = {}
     rows, projs = svc.current(org), page_projects(org)
     titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
-    kept = decided_by_section(rows, projs, now)
+    kept, writes = decided_by_section(rows, projs, now), not projs or MOCK or _writes(org, status_service())
     for pkey, rec in projs.items():
         from tools.dashboard.plugins.summary import projects, updates
         mark = section_seen(seen, STATUS_AWAY + pkey, org)
@@ -2537,7 +2691,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
                 status["seen_at"] = section_seen(seen, STATUS_SEEN + pkey, org) or None
         else:                               # nothing written, or put away: what was decided since still has to be found
             status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
-        run = run_info(org, projs, pkey)
+        run = run_info(org, projs, pkey) if writes else None
         last = None if status else projects.page_status(rec)        # dismissed: still what was last known
         topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
@@ -2688,9 +2842,12 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     for t in out:
         if t["id"] in sections:
             t["talk"] = sections[t["id"]]
-    over = page_overview(org)
+    over, over_row = page_overview(org), _overview_row(org)
     talk, box = page_talk(org), page_box(org)
-    return ({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    from tools.dashboard.plugins.summary import quiet
+    calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
+                                     **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
+    return ({"id": org, **_org_face(org), **calm, **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",

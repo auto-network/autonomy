@@ -479,8 +479,9 @@ def test_the_page_groups_by_project_with_its_status_first_seen_like_a_card(page,
     assert runtime.mark_seen("status:p-lending", "2999-01-01T00:00:00Z")
     assert e.topics()[0]["status"]["seen_at"] == s["status"]["at"]
     assert runtime.mark_seen("status:p-nope", "2999-01-01T00:00:00Z") is False
-    w.on = "off"
-    assert len(e.topics()) == 3                                   # one switch brings the old page back
+    w.on = "off"                                # written before it was switched off, or by somebody else: still shown, and nobody is asked to write it
+    t = e.topics()[0]
+    assert t["id"] == "p-lending" and t["status"]["where"].startswith("The desk") and "run" not in t
 
 
 def test_a_project_with_nothing_on_it_is_quiet_and_comes_last(page, w):

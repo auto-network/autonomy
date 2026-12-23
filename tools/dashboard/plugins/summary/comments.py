@@ -316,7 +316,7 @@ class CommentService:
             who = holder_of(row)
             out.append({"kind": "comment", "id": f"msg:{key}", "text": row["text"], "files": attached.for_page(row.get("files")), "at": row["at"],
                         "offered": len(c.get("offered") or []), "until": c["until"], "left_s": max(0, int(asks._ts(c["until"]) - now)) if stands == "looking" else 0,
-                        "state": stands, "who": {"ref": who, "label": label_of(who)} if who else None,
+                        "state": stands, "who": {"ref": who, "label": label_of(who)} if who else None, **({"started": True} if c.get("started") else {}),
                         "seen_at": (seen or {}).get(f"msg:{key}") or None,
                         "replies": [{"text": x["text"], "at": x["at"]} for x in row.get("replies") or []],
                         "updated_at": last["at"] if last else row["at"], "seen_key": f"msg:{key}", "can_cancel": stands == "looking"})
