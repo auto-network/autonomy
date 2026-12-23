@@ -1425,14 +1425,32 @@ def flush_seen() -> int:
 STATUS_AWAY = "away:" + STATUS_SEEN
 
 
+def decided_by_section(rows: list[tuple[str, dict]], projs: dict[str, dict], now: float) -> dict[str, list[dict]]:
+    """What was decided without the operator in the last week, for each section;
+    that of sessions in no project under OTHER_ID."""
+    from tools.dashboard.plugins.summary import projects
+    since, members = now - RECEIPT_DAYS * 86400, {"p-" + k: projects.member_names(rec) for k, rec in projs.items()}
+    rest = {r["session"] for _k, r in rows if r.get("state") == "decided"} - {n for names in members.values() for n in names}
+    return {t: projects.decided_lines(rows, names, since) for t, names in {**members, OTHER_ID: rest}.items()}
+
+
 def dismiss_status(key: str, at: str = "") -> bool:
     """The operator dismissed the status card *key* as written at *at*, the one
-    their page showed: a newer one may be stored that they haven't seen."""
+    their page showed: a newer one may be stored that they haven't seen. What
+    was decided without them stands on the same card and goes with it."""
+    import time as _time
+    section = key[len("status:"):]
     for org in PAGE_ORGS:
-        rec = page_projects(org).get(key[len(STATUS_SEEN):])
-        if rec and rec.get("status_at"):
-            seen_book().mark("away:" + key, min(at or rec["status_at"], rec["status_at"]))
-            return True
+        projs = page_projects(org)
+        rec = projs.get(section[2:]) if section.startswith("p-") else None
+        if rec is None and section != OTHER_ID:
+            continue
+        decided = max((x["at"] for x in decided_by_section(ask_service().current(org), projs, _time.time())[section]), default="")
+        written = (rec or {}).get("status_at") or ""
+        if not (written or decided):
+            continue
+        seen_book().mark("away:" + key, max(min(at or written, written), decided) if written else min(at or decided, decided))
+        return True
     return False
 
 
@@ -1608,15 +1626,17 @@ def build_state(selected: dict | None = None) -> dict:
         topics: dict[str, dict] = {}
         rows, projs = svc.current(org), page_projects(org)
         titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
+        kept = decided_by_section(rows, projs, now)
         for pkey, rec in projs.items():
             from tools.dashboard.plugins.summary import projects, updates
-            status = projects.page_status(rec, decided=projects.decided_lines(
-                rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400))
+            mark = (seen or {}).get(STATUS_AWAY + pkey) or ""
+            status = projects.page_status(rec, decided=kept["p-" + pkey])
+            if status is not None and not projects.is_away(rec["status"], mark):
+                if seen is not None:
+                    status["seen_at"] = seen.get(STATUS_SEEN + pkey)
+            else:                               # nothing written, or put away: what was decided since still has to be found
+                status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
             run = run_info(org, projs, pkey)
-            if status is not None and seen and projects.is_away(rec["status"], seen.get(STATUS_AWAY + pkey) or ""):
-                status = None
-            if status is not None and seen is not None:
-                status["seen_at"] = seen.get(STATUS_SEEN + pkey)
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
                                    "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
@@ -1661,6 +1681,10 @@ def build_state(selected: dict | None = None) -> dict:
                 if (row.get("answer") or {}).get("old") and card["state"] != "yours":
                     card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
             t["asks"].append(card)
+        from tools.dashboard.plugins.summary import projects
+        status = projects.decided_only([x for x in kept[OTHER_ID] if x["at"] > ((seen or {}).get("away:status:" + OTHER_ID) or "")])
+        if status:
+            other_work()["status"] = status
         requests: dict[str, tuple[dict, list]] = {}
         wanted = asked_for(org)
         said_in = _places(org) if any(v["message"] for v in wanted) else {}

@@ -416,6 +416,56 @@ def test_decided_without_you_comes_from_the_questions(page, w):
     assert [x["text"] for x in d] == [GOOD["ask"] + " Block them. It can be undone."] and d[0]["refs"] == []     # its session is the one the card's box writes to
 
 
+def test_every_question_decided_without_them_can_be_found_and_dismissed(page, monkeypatch):
+    """In a section without a status, or whose status they put away, and for
+    sessions in no section, which share one (OD-149)."""
+    row = page.store.get("autonomy", "s1@tag:q1")
+    monkeypatch.setattr(runtime, "RECEIPT_DAYS", 36500)
+    monkeypatch.setattr(runtime, "_SEEN", None)
+    monkeypatch.setattr(api, "MOCK", True)
+    monkeypatch.setattr(runtime, "page_projects", lambda org: {"lending": {"name": "Lending desk", "members": [{"session": "s1@x", "last_seen": 1}]}})
+    monkeypatch.setattr(runtime, "run_info", lambda *a: None)
+    http = TestClient(Starlette(routes=api.routes))
+
+    def decide(session, n, name):
+        page.store.write("autonomy", f"{session}@tag:{name}", dict(row, session=session, session_ref=f"{session}@alpha", ask_id=name, ask=f"Question {name}?", state="decided",
+                         decided={"option": "coord", "label": "Block them", "at": f"2026-12-22T20:{n:02d}:00Z", "by": "librarian", "reason": "It can be undone."}))
+
+    def cards():
+        return {t["title"]: t["status"] for t in page.topics() if t.get("status")}
+
+    def dismiss(title):
+        t = next(t for t in page.topics() if t["title"] == title)
+        assert http.post("/api/summary/dismiss", json={"ask": "status:" + t["id"], "at": t["status"]["at"]}).status_code == 200
+    for n in range(5):
+        decide("s1", n, f"d{n}")
+    decide("loner", 9, "alone"), decide("another", 8, "too")
+    name = "Lending desk"
+    assert set(cards()) == {name, "Other work"}
+    assert cards()[name]["where"] == "5 questions were decided without you"
+    assert [x["text"] for x in cards()[name]["decided"]] == [f"Question d{n}? Block them. It can be undone." for n in (4, 3, 2, 1, 0)]
+    assert [x["text"][:14] for x in cards()["Other work"]["decided"]] == ["Question alone", "Question too? "]
+    assert all(c["seen_at"] == c["at"] for c in cards().values())                       # nothing glows for it
+    dismiss(name), dismiss("Other work")
+    assert cards() == {}
+    decide("s1", 30, "later")
+    assert [x["text"][:15] for x in cards()[name]["decided"]] == ["Question later?"]
+
+
+def test_what_is_decided_after_a_status_was_dismissed_shows_without_it(page, w, monkeypatch):
+    monkeypatch.setattr(runtime, "_SEEN", None)
+    w.svc.tick("autonomy")
+    w.svc.start("autonomy", "lending")
+    w.post()
+    [t] = [t for t in page.topics() if t.get("status")]
+    assert runtime.dismiss_status("status:" + t["id"], t["status"]["at"]) and not [t for t in page.topics() if t.get("status")]
+    row = page.store.get("autonomy", "s1@tag:q1")
+    page.store.write("autonomy", "s1@tag:q1", dict(row, state="decided", decided={"option": "coord", "label": "Block them", "at": "2999-01-01T00:00:00Z", "by": "librarian"}))
+    [t] = [t for t in page.topics() if t.get("status")]
+    assert t["status"]["where"] == "1 question was decided without you" and t["status"]["changed"] == []
+    assert runtime.dismiss_status("status:" + t["id"], t["status"]["at"]) and not [t for t in page.topics() if t.get("status")]
+
+
 def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkeypatch):
     w.svc.tick("autonomy")
     w.svc.start("autonomy", "lending")

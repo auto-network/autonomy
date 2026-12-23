@@ -30,7 +30,7 @@ from tools.dashboard.plugins.summary import updates
 
 WHERE_MAX, LINE_MAX, LIST_MAX = 110, 90, 3
 NEWS = ("changed", "risks")                    # what brings a dismissed card back
-DECIDED_MAX = 260               # the question, what was done and why
+DECIDED_MAX, DECIDED_KEPT = 260, 40   # the question, what was done and why; all of a week, for each section
 LISTS = ("changed", "next", "risks")          # "decided" comes from the questions themselves, not the job
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 BEAD_RE = re.compile(r"^[a-z][a-z0-9]{1,15}-[a-z0-9]{3,12}(\.[0-9]{1,4})*$")
@@ -232,6 +232,18 @@ def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     return out
 
 
+def decided_only(decided: list[dict] | None) -> dict | None:
+    """The card of a section without a status, or whose status they dismissed,
+    when questions were kept from the operator there: none may be dropped
+    without their being able to find it. It never glows."""
+    if not decided:
+        return None
+    n = len(decided)
+    return {"where": f"{n} question{' was' if n == 1 else 's were'} decided without you",
+            "about": "The answer changed nothing, or can be changed later. Open this to read " + ("it." if n == 1 else "them."),
+            **{k: [] for k in LISTS}, "decided": decided, "at": max(x["at"] for x in decided), "seen_at": max(x["at"] for x in decided)}
+
+
 def iso(ts) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(ts or 0)))
 
@@ -240,13 +252,13 @@ def decided_lines(rows: list[tuple[str, dict]], names: set[str], since: float) -
     """Decided without the operator: questions the librarian kept from them,
     newest first, from the questions themselves."""
     from tools.dashboard.plugins.summary import asks
-    found = sorted((r["decided"]["at"], r) for _k, r in rows
+    found = sorted(((r["decided"]["at"], r) for _k, r in rows
                    if r.get("state") == "decided" and (r.get("decided") or {}).get("at") and r["session"] in names
-                   and asks._ts(r["decided"]["at"]) >= since)
+                   and asks._ts(r["decided"]["at"]) >= since), key=lambda x: x[0])
     return [{"text": updates.clip(f"{r['ask']} {r['decided'].get('label')}." + (f" {r['decided']['reason']}" if r["decided"].get("reason") else ""),
                                   DECIDED_MAX),
-             "refs": [{"label": "Open the session", "href": f"/session/{r['session_ref']}"}]}
-            for _at, r in reversed(found[-LIST_MAX:])]
+             "refs": [{"label": "Open the session", "href": f"/session/{r['session_ref']}"}], "at": at}
+            for at, r in reversed(found[-DECIDED_KEPT:])]
 
 
 # --------------------------------------------------------------------------

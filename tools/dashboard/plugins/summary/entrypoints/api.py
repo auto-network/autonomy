@@ -810,7 +810,7 @@ async def post_dismiss(request: Request) -> JSONResponse:
         key, at = str(body.get("ask") or ""), str(body.get("at") or "")
     except (ValueError, AttributeError):
         key = at = ""
-    if key.startswith(rt.STATUS_SEEN):
+    if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID:
         ok = await asyncio.to_thread(rt.dismiss_status, key, at)
         return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
     if key.startswith(rt.ASKED):
