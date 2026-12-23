@@ -622,6 +622,7 @@ def test_no_running_code_imports_a_file_that_only_tests_load():
     (["tools/dashboard/server.py", "agents/dispatcher.py"], "hand-over; the dispatcher restarts"),
     (["tools/dashboard/server.py", "tools/portability.py"], "full restart, about 2 minutes (because of tools/portability.py)"),
     (["docker-compose.yml", "agents/x.py"], "full restart of every service (because of docker-compose.yml)"),
+    (["agents/Dockerfile", "README.md"], "no restart; ALL SESSION IMAGES are built anew, new sessions wait for theirs (because of agents/Dockerfile)"),
 ])
 def test_a_landing_is_announced_from_the_same_table(paths, said):
     assert su.announcement(paths) == said

@@ -15,13 +15,41 @@ def _call(method: str, path: str, body: dict | None = None) -> dict:
     return _dashboard_json(method, path, body, timeout=60)
 
 
+#: How the first line of a request's note starts.
+RESTARTS = "What it restarts: "
+
+
+def _what_it_restarts(shas: list[str]) -> str:
+    """The updater's own word on *shas*, oldest first, for the reviewers to
+    read before they clear them: on 2026-12-23 a line that recreates every
+    service got through two reviews. Like the updater it compares the state
+    before with the state after; commits that don't follow one another have no
+    such states, so there it is what they could restart at most."""
+    import subprocess
+
+    from tools.dashboard.software_update import announcement
+
+    def git(*args: str) -> list[str]:
+        return subprocess.run(["git", *args, "--"], capture_output=True, text=True, check=True).stdout.splitlines()
+
+    parents = [git("log", "-1", "--format=%P", sha)[0].split() for sha in shas]
+    chain = all(len(found) == 1 for found in parents) and [found[0] for found in parents[1:]] == shas[:-1]
+    if chain:
+        paths = git("diff", "--name-only", "--no-renames", parents[0][0], shas[-1])
+    else:
+        paths = [path for sha in shas for path in git("show", "--format=", "--name-only", "--no-renames", sha)]
+    return RESTARTS + ("" if chain else "at most: ") + announcement(sorted({path for path in paths if path}))
+
+
 def _show(item: dict, full: bool = False) -> None:
     print(f"  {item['id']}  {item['state']}  {item['author']}")
+    if not full and item["note"].startswith(RESTARTS):
+        print(f"    {item['note'].splitlines()[0]}")
     for commit in item["commits"]:
         print(f"      {commit['sha'][:9]} {commit['title'][:90]}")
     if full:
         if item["note"]:
-            print(f"    {item['note']}")
+            print("    " + item["note"].replace("\n", "\n    "))
         for review in item["reviews"]:
             print(f"    {'cleared' if review['clear'] else 'NOT cleared'} by {review['by']} {review['at']} {review['note']}")
         for tests in item["tests"]:
@@ -40,7 +68,11 @@ def cmd_request(args) -> None:
     from .disclosure_cmd import _commits
 
     commits = [{"sha": sha, "key": key, "title": title[:500]} for sha, key, title in _commits(args.commits)]
-    _show(_call("POST", "/api/landing", {"repo": repo_name(), "commits": commits, "note": args.note or ""}), True)
+    repo = repo_name()
+    # The updater's table is about this repository only.
+    restarts = _what_it_restarts([commit["sha"] for commit in commits]) if repo == "autonomy" else ""
+    note = "\n".join(part for part in (restarts, args.note) if part)
+    _show(_call("POST", "/api/landing", {"repo": repo, "commits": commits, "note": note}), True)
 
 
 def cmd_list(args) -> None:

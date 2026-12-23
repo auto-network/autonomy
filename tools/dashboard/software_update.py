@@ -537,9 +537,13 @@ def announcement(paths: list[str]) -> str:
         said = "hand-over"
     else:
         said = "no restart"
+    from agents.image_builder import BASE_INPUTS
+
     causes = [path for path in paths if {RECREATE, RESTART_DASHBOARD} & set(actions_for([path]))]
+    images = [path for path in paths if path in BASE_INPUTS]
     return (said + ("; the dispatcher restarts" if RESTART_DISPATCHER in actions else "")
-            + (f" (because of {', '.join(causes)})" if causes else ""))
+            + (f" (because of {', '.join(causes)})" if causes else "")
+            + (f"; ALL SESSION IMAGES are built anew, new sessions wait for theirs (because of {', '.join(images)})" if images else ""))
 
 
 def running_against_checkout(started_on: str) -> dict[str, Any]:
