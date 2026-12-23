@@ -4302,7 +4302,16 @@ async def api_projects(request):
             "session_runtime": p.session_runtime,
             "dind": p.needs_nested_docker,
         })
-    return JSONResponse({"projects": entries})
+    # One that comes from elsewhere and whose workspaces haven't arrived: the menu says so instead of leaving it out. An organization's session has no such menu.
+    arriving: list[dict] = []
+    if private:
+        from tools.dashboard import org_first_copy
+        try:
+            slugs = await asyncio.to_thread(org_first_copy.without_workspaces, {p.graph_project for p in projects.values()})
+            arriving = [resolve_org_identity(slug) for slug in slugs]
+        except Exception:  # noqa: BLE001 - the workspaces that are there stand without it
+            logger.warning("which organizations are incomplete here can't be told", exc_info=True)
+    return JSONResponse({"projects": entries, **({"incomplete": arriving} if arriving else {})})
 
 
 async def api_workspace_local_create(request):
@@ -25839,8 +25848,13 @@ async def api_org_workspace_health(request):
         return JSONResponse(
             {"error": f"{type(exc).__name__}: {exc}"}, status_code=502,
         )
+    from tools.dashboard import org_first_copy
+    from tools.dashboard.org_identity import resolve_org_identity
+    arriving = not rows and await asyncio.to_thread(org_first_copy.incomplete, slug)
     return JSONResponse({
         "org": slug,
+        # None are here, because the organization isn't complete on this computer yet: by its name.
+        **({"incomplete": resolve_org_identity(slug)["name"]} if arriving else {}),
         # The frame is a property of the answer, not of any one finding, so
         # it is stated once for the whole report as well: a caller rendering
         # a clean result needs to know whether the question was asked

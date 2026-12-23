@@ -408,7 +408,8 @@
 
     if (!spaces.length) {
       wrap.appendChild(el('div', 'orgset-empty',
-        'This organization declares no workspaces.'));
+        report.incomplete ? report.incomplete + ' isn\u2019t complete on this computer yet. Its workspaces come last.'
+          : 'This organization declares no workspaces.'));
       return wrap;
     }
 
