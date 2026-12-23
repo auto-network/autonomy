@@ -174,6 +174,16 @@ describe('profile sheet model', () => {
     assert.equal(s.onPopstate({ state: null }), false, 'a closed sheet leaves popstate to the router');
   });
 
+  it('the front page asks for one unlock: its own title, no restart, and whether it was opened', async () => {
+    const s = sheet(win), asked = [];
+    s.init();
+    s.runCeremony = (title, busy, restore, opened) => { asked.push([title, busy, restore]); if (asked.length !== 2) opened(); s.profError = asked.length === 3 ? 'No connection' : ''; return Promise.resolve(); };
+    assert.equal(await win.AutonomyProfileSheet.signInAgain(), true);
+    assert.equal(await win.AutonomyProfileSheet.finishJoining('Birch'), false, 'closed without it');
+    await assert.rejects(win.AutonomyProfileSheet.signInAgain(), /No connection/);
+    assert.deepEqual(asked.slice(0, 2), [['Sign in here once more', 'join', false], ['Finish joining Birch', 'join', false]]);
+  });
+
   it('the sheet\'s own back and X go through history', () => {
     const s = sheet(win);
     s.loadAll = () => {};

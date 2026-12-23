@@ -211,6 +211,38 @@ def without_keys(shown: tuple[str, ...]) -> frozenset:
     return known
 
 
+SIGN_IN_S = {"named": 5, "copying": 10, "": 60}
+#: when it was asked, of which organizations, why it is asked again when, the answer
+_SIGN_IN: tuple[float, tuple, str, tuple] = (float("-inf"), (), "", ())
+
+
+def sign_in_again(shown: tuple[str, ...], joining: bool = False) -> tuple[str, ...]:
+    """The *shown* organizations that came to this computer after the last
+    sign-in here: the person's other computers don't see its sessions until one
+    more. Nothing while an organization is still being *joined*, or while one of
+    these isn't complete here yet; both are said first. It opens every
+    organization's ledger, so the answer is kept: for seconds while something is
+    named, so that the line goes by itself, and for a minute otherwise."""
+    global _SIGN_IN
+    if MOCK or joining:
+        return ()
+    at, before, why, known = _SIGN_IN
+    now = time.monotonic()
+    if before != shown or now - at >= SIGN_IN_S[why]:
+        try:
+            from tools.dashboard import org_first_copy, org_sync_channels
+            waiting = org_sync_channels.waiting_for_sign_in()
+            known = tuple(o for o in shown if o in waiting)
+            why = "named" if known else ""
+            if any(org_first_copy.incomplete(o) for o in known):
+                known, why = (), "copying"
+        except Exception:  # noqa: BLE001 — a line less, never a page less
+            logger.warning("summary: which organizations wait for a sign-in can't be told", exc_info=True)
+            known, why = (), ""
+        _SIGN_IN = (now, shown, why, known)
+    return known
+
+
 def setup_left(orgs: list[dict]) -> dict | None:
     """What the page says of a set-up that isn't through, only where it can
     name what is missing: nobody has ever had a session here, and no assistant
@@ -2726,7 +2758,8 @@ def build_state(selected: dict | None = None) -> dict:
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk = setup_left(orgs), disk_warning()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}),
+    again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"sign_in": list(again)} if again else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

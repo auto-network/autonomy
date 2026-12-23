@@ -80,13 +80,16 @@
           handlePopstate: function (e) { return self.onPopstate(e); },
           // Joined while they weren't looking: one unlock makes the keys this computer needs. Without the restart, which would end
           // the very connection a page opened over its public address came through. -> true when it is done, false when they closed it.
-          finishJoining: function (name) {
-            var opened = false;
-            return self.runCeremony('Finish joining ' + name, 'join', false, function () { opened = true; }).then(function () {
-              if (self.profError) throw new Error(self.profError);
-              return opened;
-            });
-          } };
+          finishJoining: function (name) { return unlockOnce('Finish joining ' + name); },
+          // The same for organizations that came to this computer after the last sign-in here.
+          signInAgain: function () { return unlockOnce('Sign in here once more'); } };
+        function unlockOnce(title) {
+          var opened = false;
+          return self.runCeremony(title, 'join', false, function () { opened = true; }).then(function () {
+            if (self.profError) throw new Error(self.profError);
+            return opened;
+          });
+        }
         var api = root.AutonomyOrgSettings;
         if (api) {
           // A shipped screen asking for its own sub-view drives the sheet's title and ‹.

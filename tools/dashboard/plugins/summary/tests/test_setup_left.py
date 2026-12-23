@@ -124,6 +124,52 @@ def test_after_a_joining_the_content_comes_later_than_the_organization(monkeypat
 
 
 @pytest.fixture
+def second(monkeypatch):
+    """A second computer: what waits for one more sign-in, what isn't complete yet, how often it was asked."""
+    from tools.dashboard import org_first_copy, org_sync_channels
+    s = {"clock": 100.0, "waiting": [], "incomplete": set(), "asked": 0}
+
+    def waiting():
+        s["asked"] += 1
+        if s["waiting"] is None:
+            raise RuntimeError("a ledger can't be read")
+        return s["waiting"]
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "_SIGN_IN", (float("-inf"), (), "", ()))
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: s["clock"])
+    monkeypatch.setattr(org_sync_channels, "waiting_for_sign_in", waiting)
+    monkeypatch.setattr(org_first_copy, "incomplete", lambda org: org in s["incomplete"])
+    return s
+
+
+def test_one_more_sign_in_is_named_and_goes_within_seconds(second):
+    assert runtime.sign_in_again(("a", "b")) == ()
+    second["waiting"] = ["b", "not shown"]
+    second["clock"] += 30
+    assert runtime.sign_in_again(("a", "b")) == () and second["asked"] == 1       # nothing named: asked once a minute
+    second["clock"] += 31
+    assert runtime.sign_in_again(("a", "b")) == ("b",) and second["asked"] == 2
+    assert runtime.sign_in_again(("a", "b")) == ("b",) and second["asked"] == 2
+    second["waiting"] = []
+    second["clock"] += 5
+    assert runtime.sign_in_again(("a", "b")) == () and second["asked"] == 3
+    second["waiting"] = ["c"]
+    assert runtime.sign_in_again(("a", "b", "c")) == ("c",)                       # one that comes to the page: at once
+    second["waiting"] = None
+    second["clock"] += 5
+    assert runtime.sign_in_again(("a", "b", "c")) == ()
+
+
+def test_what_comes_first_is_said_first(second):
+    second["waiting"], second["incomplete"] = ["a", "b"], {"b"}
+    assert runtime.sign_in_again(("a", "b"), joining=True) == () and second["asked"] == 0
+    assert runtime.sign_in_again(("a", "b")) == ()
+    second["incomplete"] = set()
+    second["clock"] += 10
+    assert runtime.sign_in_again(("a", "b")) == ("a", "b")                        # complete: now this one
+
+
+@pytest.fixture
 def page(monkeypatch):
     """The page over two organizations and the operator's own space; *had*: where a session has run."""
     had = set()
@@ -149,3 +195,12 @@ def test_the_page_opens_where_a_session_is(page):
     assert page("birch")[:2] == (["acorn", "birch"], "birch")
     assert page("acorn", "birch", runtime.PERSONAL)[:2] == (["acorn", "birch"], "acorn")          # a quiet space of their own stays away, as before
     assert page("birch", org="acorn")[1] == "acorn"                             # what they chose stands
+
+
+def test_the_page_carries_it_only_when_nobody_is_still_joining(page, monkeypatch):
+    asked = []
+    monkeypatch.setattr(runtime, "sign_in_again", lambda shown, joining: asked.append(joining) or (() if joining else ("acorn",)))
+    page()
+    assert "sign_in" not in runtime.build_state(None)
+    monkeypatch.setattr(runtime, "without_keys", lambda shown: frozenset())
+    assert runtime.build_state(None)["sign_in"] == ["acorn"] and asked == [True, True, False]

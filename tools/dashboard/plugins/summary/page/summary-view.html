@@ -194,9 +194,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* ---- a big screen: still one thing at a time. The question and its answers are on the left, and what the phone keeps
    behind a tap is beside them on the right. Scrolling brings the next one. Only what has something to say is listed. ---- */
 .wall{display:none}
-#sv .trouble_{padding:0 22px 12px;font-size:15px;color:var(--sub);text-wrap:pretty}#sv .trouble_[hidden]{display:none}#sv .big a.opt{width:auto;justify-self:start;align-self:flex-start}.clear a.opt,.big a.opt{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;min-height:52px;margin-top:20px;padding:6px 26px}.offer_{margin-top:22px}.offer_ h3{font-size:17px;font-weight:600;color:var(--ink);margin:0}#sv .offer_ .why{margin-top:6px}#sv .offer_ .opt{min-height:48px;margin-top:16px;padding:6px 22px}.sums_{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}#sv .sums_ button{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;min-height:48px;text-align:left;font-size:15px;color:var(--ink)}.sums_ b{font-weight:600;color:var(--soft)}.sums_ [aria-checked=true] b{color:var(--good)}#sv .sums_ button:disabled{opacity:.55;cursor:default}.sums_ p{font-size:13px;color:var(--sub);padding-bottom:6px}
+#sv .trouble_{padding:0 22px 12px;font-size:15px;color:var(--sub);text-wrap:pretty}#sv .trouble_[hidden],#sv .signin_[hidden]{display:none}#sv .signin_{flex:none;padding:0 22px 12px;font-size:15px;line-height:1.4;color:var(--sub);text-wrap:wrap}#sv .signin_ .link_{z-index:1;min-height:0;font-size:inherit;position:relative;white-space:nowrap}.signin_ .link_:after{content:"";position:absolute;inset:-13px -10px}#sv .big a.opt{width:auto;justify-self:start;align-self:flex-start}.clear a.opt,.big a.opt{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;min-height:52px;margin-top:20px;padding:6px 26px}.offer_{margin-top:22px}.offer_ h3{font-size:17px;font-weight:600;color:var(--ink);margin:0}#sv .offer_ .why{margin-top:6px}#sv .offer_ .opt{min-height:48px;margin-top:16px;padding:6px 22px}.sums_{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}#sv .sums_ button{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;min-height:48px;text-align:left;font-size:15px;color:var(--ink)}.sums_ b{font-weight:600;color:var(--soft)}.sums_ [aria-checked=true] b{color:var(--good)}#sv .sums_ button:disabled{opacity:.55;cursor:default}.sums_ p{font-size:13px;color:var(--sub);padding-bottom:6px}
 @media(min-width:900px){
- #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto auto minmax(0,1fr)/minmax(0,1fr)}#sv .wall{grid-row:4}#sv .trouble_{grid-row:3;padding:0 var(--edge) 12px}.stack,.under,.say,.sheet{display:none!important}
+ #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto auto auto minmax(0,1fr)/minmax(0,1fr)}#sv .top{grid-row:1}#sv .signin_{grid-row:2;padding:4px var(--edge) 10px}#sv .topics{grid-row:3}#sv .wall{grid-row:5}#sv .trouble_{grid-row:4;padding:0 var(--edge) 12px}.stack,.under,.say,.sheet{display:none!important}
  .orgs,.topics{align-items:center;-webkit-mask:none;mask:none}
  .top{padding:6px var(--edge) 0}.orgs{padding:0;gap:24px}.orgs:after{display:none}#sv .orgs button{font-size:20px;min-height:44px}#sv .orgs button:hover{color:var(--ink)}
  #sv .orgs .rest{font-size:15px;font-weight:500;color:oklch(calc(var(--p) + var(--q)*0.55) var(--nc) var(--nh))}
@@ -241,7 +241,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .look .again{width:100%;min-height:44px;margin-top:6px;color:var(--soft);font-size:15px}
 @media(prefers-reduced-motion:reduce){#sv *{transition-duration:.01ms!important}}
 </style>
-<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
+<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><p class="signin_" role="status" hidden></p><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
 <div class="say"></div>
 <div class="sheet" tabindex="-1" role="dialog" aria-modal="true"><div class="scroll"><div class="body"></div></div><button class="x">Back to the cards</button><div class="foot"><div></div></div></div>
 <div class="toast" role="status"><span></span></div></div>
@@ -311,6 +311,17 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function after_(o){return AFTER_[o.trouble]||''}
  function why_not_(o){return curly_(o.topics[0].now).replace(after_(o),'').trim()}       /* the server may send both sentences in one */
  function trouble_(){var o=org(),p=$('.trouble_'),half=!o.line&&!!o.joining&&!new_(o);p.textContent=o.line?curly_(o.line)+' This is what was last known.':half?'You\u2019re in '+o.name+'. One step is left: ':'';p.hidden=!o.line&&!half;if(half)p.appendChild(join_('link_'))}
+ /* an organization came to this computer after they signed in here: one line for all of them, whichever is open. It goes when the server
+    says that it is cured, not when the sign-in says so; it takes its own room, and what is below glides */
+ var signing_=0;
+ function signin_(){var p=$('.signin_'),on=!!state.sign_in,b,h,a;if(on===!!p._on)return;p._on=on;if(p._a)p._a.cancel();
+   if(on){p.textContent='';p.append('Sign in here once more, so your other computers can see this one\u2019s sessions. ',b=el('button','link_','Sign in'));b.onclick=function(e){e.stopPropagation();signInAgain_(b)}}
+   p.hidden=false;function rest(){p._a=null;p.style.overflow='';p.hidden=!p._on}
+   if(opening_||calm.matches||document.hidden){rest();return}
+   h=[{height:0,paddingTop:0,paddingBottom:0,opacity:0},{height:p.offsetHeight+'px',opacity:1}];p.style.overflow='hidden';a=p._a=p.animate(on?h:h.reverse(),{duration:280,easing:EASE});a.onfinish=function(){rest();if(!wide.matches)fit()}}
+ function signInAgain_(b){var S=null,n;if(b.disabled)return;try{S=window.parent.AutonomyProfileSheet}catch(x){}if(!S||!S.signInAgain){window.top.location.href='/';return}
+   n=++signing_;b.disabled=true;b.textContent='Signing in';function over(){if(n!==signing_)return;b.disabled=false;b.textContent='Sign in'}
+   S.signInAgain().then(function(ok){if(ok)setTimeout(over,15000);else over()},function(e){over();say('That didn\u2019t work. '+(e&&e.message&&!/^\[/.test(e.message)?e.message:'Please try it again.'))})}
  /* nobody has ever worked here, and the server knows it: one sentence on what this page is for, and the way to begin. Nothing else on it. */
  var START_='/welcome?start=1';
  function new_(o){return (o.sessions==='none'||o.joining)&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}
@@ -884,7 +895,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
    aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th:not(.ghost_)');       /* nobody to write to: no box; what was said there stands all the same */
    if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
- function draw(){trouble_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
+ function draw(){trouble_();signin_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
     What the wide page's first card says, from the same lists and in the same words; it scrolls inside itself. It lies on the first
@@ -1059,7 +1070,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function settled_(a,failed){hold_.settle(a.id,cur_(a).answer||null,!!failed);if(failed&&!hold_.held(a.id))take_(raw_.s,raw_.at,true)}
  function take_(json,at,again){var held=hold_.held(),s=JSON.parse(json),gone=hold_.over(s,at);if(window.CardTalk)CardTalk.heard(s);newLook(s.look);freshTalk(JSON.parse(json));
    gone.forEach(function(g){say(g.answer?'Your answer \u201c'+short(g.answer.label||g.answer.text,40)+'\u201d was sent. The question is no longer there.':'Your answer is taken back. The question is no longer there.')});
-   var j=JSON.stringify([JSON.parse(json).orgs,s.setup||0]);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
+   var j=JSON.stringify([JSON.parse(json).orgs,s.setup||0,!!s.sign_in]);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
  /* their own words to a question are back in its box */
  function keepWords_(a,o,was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was&&was.added)added[k]=was.added}}
  function answer(a,o,files,was,re){delete a.unsent;forget_(a.id,'answer');var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
@@ -1556,7 +1567,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function freshStatus(){var a=openAsk;if(!queued||!a||a.last||a.kind!=='info'||view.go!=='rest'||down>0||document.activeElement&&document.activeElement.closest('.foot .ed'))return;var i=$('.foot .ed');if(i&&i.classList.contains('has'))return;var n=null;
    queued.orgs.forEach(function(o){if(o.id===org().id)o.topics.forEach(function(t){if(t.id===a.topic)n=t})});var t=org().topics.find(function(t){return t.id===a.topic});if(!n||!n.status||!t||n.status.at===a.s.at&&JSON.stringify(n.run)===JSON.stringify(a.run))return;
    var was=reading(),y=scroll.scrollTop;state.generated_at=queued.generated_at;t.status=n.status;t.run=n.run;a.s=n.status;a.run=n.run;fill(a);scroll.scrollTop=y;var c=cardOf(a);if(c)face(c,a);glow(was)}
- var queued=null,shown=JSON.stringify([state.orgs,state.setup||0]),down=0,acted=0,lifted=0;
+ var queued=null,shown=JSON.stringify([state.orgs,state.setup||0,!!state.sign_in]),down=0,acted=0,lifted=0;
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0;lifted=Date.now()},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
