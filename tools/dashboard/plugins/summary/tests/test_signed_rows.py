@@ -272,6 +272,8 @@ def test_a_clock_a_little_behind_delays_a_write_and_never_loses_it(monkeypatch):
 def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
     """review_on may say that a question's text is not for the default
     provider; "can't be read" must not pass for "never set"."""
+    from types import SimpleNamespace
+
     from tools.dashboard.plugins.summary import librarian, plan_review
     store = librarian.SettingsStore()
     monkeypatch.setattr(runtime, "MOCK", False)
@@ -285,7 +287,9 @@ def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
         raise OSError("database is locked")
     unusable = settings_ops.SetMembers(members=[], dropped=settings_ops.DropAccounting(beyond_window=1))
     retired = settings_ops.SetMembers(members=[], dropped=settings_ops.DropAccounting(deprecated_filtered=1))
-    for read, who in ((broken, None), (lambda *a, **k: unusable, None), (lambda *a, **k: retired, "openrouter")):
+    no_fields = SimpleNamespace(to_dict=lambda: {"default": SimpleNamespace(payload="plan")}, dropped={})
+    for read, who in ((broken, None), (lambda *a, **k: unusable, None), (lambda *a, **k: no_fields, None),
+                      (lambda *a, **k: retired, "openrouter")):
         monkeypatch.setattr(settings_ops, "read_set", read)
         assert runtime.reviewer() == who
         assert store.config()["review_on"] == "openrouter"                       # everything else goes on with the defaults

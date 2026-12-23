@@ -127,7 +127,9 @@ class SettingsStore:
             row = got.to_dict().get(CONFIG_KEY)
             if row is None and any(n for why, n in got.dropped.items() if why != "deprecated_filtered"):
                 raise ValueError(f"the row of {CONFIG_SET_ID} can't be used: {got.dropped.to_dict()}")
-            if row is not None and isinstance(row.payload, dict):
+            if row is not None:
+                if not isinstance(row.payload, dict):
+                    raise ValueError(f"the row of {CONFIG_SET_ID} holds no fields")
                 cfg.update(row.payload)
         except Exception:  # noqa: BLE001 — an unreadable config falls back to defaults
             if strict:
