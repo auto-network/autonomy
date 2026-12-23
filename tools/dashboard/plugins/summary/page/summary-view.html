@@ -251,7 +251,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function told(s){return s.note&&s.note!==s.where?el('p','why',s.note):null}
  /* every card that asks nothing can be dismissed; a status comes back when it has something new to tell */
  function gone_(a){var b=el('button','plain dismiss_','Dismiss');b.onclick=function(e){e.stopPropagation();if(openAsk===a){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)}else dismiss(a)};return b}
- function foot_(a){return add(el('div','acts foot_'),el('span',null,'Updated '+ago(a.s.at)),gone_(a))}
+ /* a card that asks nothing: when it last changed, and what says that it did. Dismissed, it stays away while stamp_ is the same;
+    for what they asked for that is the server's own mark, and no time. */
+ function at_(a){return a.s?a.s.at:a.q?[].concat(a.q.open||[],a.q.today||[],a.q.earlier||[]).reduce(function(m,x){return [m,x.at||'',x.since||''].sort()[2]},''):''}
+ function stamp_(a){return a.q&&a.q.at||at_(a)}
+ function foot_(a){return add(el('div','acts foot_'),el('span',null,'Updated '+ago(at_(a))),gone_(a))}
  /* our own jobs are never asked for on a card. At the very end of the full view one plain link says what it does; the text stays until the new one is here. */
  function again(a){var r=a.run;if(!r||r.why)return null;var b=el('button','plain',r.state==='writing'?'Being written again. This changes when it\u2019s ready.':'Have this written again');b.disabled=r.state==='writing';
    b.onclick=function(e){e.stopPropagation();b.disabled=true;wire('status',{topic:a.topic}).then(function(d){if(d&&d.started===false){b.disabled=false;say(d.reason||'Not right now');return}r.state='writing';b.textContent='Being written again. This changes when it\u2019s ready.'},function(){b.disabled=false;say('That didn\u2019t start.')})};return b}
@@ -645,7 +649,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function revert(a){var was=a.answer;delete a.answer;buzz();turn(a);counts();wire('revert',{ask:a.id,option:was.option,to:a.ref}).catch(function(){a.answer=was;refresh(a);counts();say('That didn’t send.')})}
  /* a section whose last card was dismissed is left for the next one that has something, and waits with the quiet ones */
  function leave(t){if(topic()!==t||full(t))return false;settle();if(topic()===t)return false;quietOn=null;drawTopics();if(!wide.matches){draw();slide(1)}return true}
- function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',a.s?{ask:a.id,at:a.s.at}:{ask:a.id});if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;leave(t);drawWall();counts()};else{leave(t);counts()}return}
+ function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
+   wire('dismiss',stamp_(a)?{ask:a.id,at:stamp_(a)}:{ask:a.id}).then(function(r){if(r&&r.changed)back('Something in it has just changed.')},function(e){if(!/ 404$/.test(e&&e.message))back('That didn\u2019t work. The card is back.')});
+   /* it wasn't dismissed after all: back where it was, once it has left; and so are they, if they have gone nowhere else */
+   function back(why){if(went==null){setTimeout(function(){back(why)},60);return}var n=state.orgs.find(function(x){return x.id===o}),s=n&&n.topics.find(function(x){return x.id===t.id}),k=s&&told_(s).concat(s.asks).find(function(x){return x.id===a.id});if(!k||!k.dismissed)return;k.dismissed=false;say(why);
+     if(org()!==n){drawOrgs();return}cards(s);toFront(s,k.id);if(wide.matches){drawWall();counts();return}if(topic()!==s&&topic().id===went&&!openAsk&&!dragging&&!overOn()){drawTopics();selectTopic(s.id)}else{if(topic()===s&&!overOn())drawStack();counts()}}
+   if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;leave(t);drawWall();counts()};else{leave(t);counts()}return}
    if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length&&!leave(t))drawStack()},300)}
    counts()}
  function refresh(a){var c=cardOf(a);if(wide.matches){redo(a);return}if(c){face(c,a);fit()}if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
@@ -695,10 +704,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* on the pile: what isn't live yet, five at most, then what went live today; the rest in one line. It scrolls in the card like any other. */
  function faceAsked(c,a){var o=a.q.open||[],d=a.q.today||[],b,go=function(x){expand({kind:'asked',id:'wish:'+x.id,ask:x.line,item:x,topic:a.topic,all:a},c)};
    c.textContent='';c.className='card info asked';c.setAttribute('aria-label','You asked for: '+count_(a.q));add(c,el('h2',null,'You asked for'),wishList('',o.slice(0,5),go),wishList(today_(a),d,go));
-   if(o.length>5||(a.q.earlier||[]).length){b=el('button','rest_',o.length>5?(o.length-5)+' more':'Earlier');b.style.marginTop='auto';b.onclick=function(e){e.stopPropagation();expand(a,c)};c.appendChild(b)}}
+   if(o.length>5||(a.q.earlier||[]).length){b=el('button','rest_',o.length>5?(o.length-5)+' more':'Earlier');b.style.marginTop='auto';b.onclick=function(e){e.stopPropagation();expand(a,c)};c.appendChild(b)}c.appendChild(foot_(a))}
  function today_(a){return (a.q.today||[]).every(function(x){return x.state==='live'})?'Live today':'Today'}
  function wishGroups(a,go){return [wishList('',a.q.open,go),wishList(today_(a),a.q.today,go),wishList('Earlier',a.q.earlier,go)].filter(Boolean)}
- function fillAsked(a){add(body,el('h2','q','You asked for'),el('p','why',count_(a.q)));wishGroups(a,function(x){var b={kind:'asked',id:'wish:'+x.id,ask:x.line,item:x,topic:a.topic,all:a,from:scroll.scrollTop};openAsk=view.ask=b;fill(b);scroll.scrollTop=0;turnBody(1);sheet.focus({preventScroll:true})}).forEach(function(g){body.appendChild(g)})}
+ function fillAsked(a){add(body,el('h2','q','You asked for'),el('p','why',count_(a.q)));wishGroups(a,function(x){var b={kind:'asked',id:'wish:'+x.id,ask:x.line,item:x,topic:a.topic,all:a,from:scroll.scrollTop};openAsk=view.ask=b;fill(b);scroll.scrollTop=0;turnBody(1);sheet.focus({preventScroll:true})}).forEach(function(g){body.appendChild(g)});body.appendChild(add(el('div','ends_'),gone_(a)))}
  /* one request: their own words, where it stands, who has it, and the way to say that it was heard wrong */
  function wishView(a,low){var x=a.item,r=x.ref,d=el('div','wish_'),st=el('p','stands'),own=el('section','own'),f,no,wrong=false;
    add(st,wishMark(x),el('span',null,x.stands));if(!WISH[x.state])st.firstChild.remove();add(d,el('h2','q',x.line),st);
@@ -713,7 +722,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function wishThread(p){var a=openAsk;if(!wide.matches){if(!a||!a.item||a.item.line!==p.about)return false;var o=body.querySelector('.th'),n=thread('line',p.ref,p.about);if(o)o.remove();if(n){body.appendChild(n);scroll.scrollTo({top:scroll.scrollHeight,behavior:calm.matches?'auto':'smooth'})}return true}
    var t=org().topics.find(function(t){return t.id===p.ref}),w=t&&wishes(t),x=w&&wishFind(w);if(!x||x.line!==p.about)return false;redo(w,false,true);return true}
  function wishFind(a){return [].concat(a.q.open||[],a.q.today||[],a.q.earlier||[]).find(function(x){return x.id===wishAt[a.id]})}
- function bigAsked(a){var c=el('article','big info asked'),l=el('div','l'),r=el('div','r'),x=wishFind(a);add(l,el('h2','q','You asked for'),el('p','why',count_(a.q)),el('p','why','Open one for your own words and where it stands.'));
+ function bigAsked(a){var c=el('article','big info asked'),l=el('div','l'),r=el('div','r'),x=wishFind(a);add(l,el('h2','q','You asked for'),el('p','why',count_(a.q)),el('p','why','Open one for your own words and where it stands.'),add(el('div','ends_'),gone_(a)));
    function go(i){wishAt[a.id]=i&&i.id;redo(a);var n=seat(a.id),f=n&&n.querySelector(i?'.up':'.wish'),k=n&&n.querySelector('.r');if(k){k.scrollTop=0;if(!calm.matches)k.animate([{opacity:0,transform:'translateX('+(i?22:-22)+'px)'},{opacity:1,transform:'none'}],{duration:260,easing:EASE})}if(f)f.focus({preventScroll:true})}
    if(x){var up=el('button','up'),low=el('div','low_');up.innerHTML=BACK;up.appendChild(el('span',null,'Everything'));up.onclick=function(){go(null)};add(r,up,wishView({item:x,topic:a.topic},low),low)}else{var g=wishGroups(a,go),old=(a.q.earlier||[]).length?g.pop():null;g.forEach(function(x){r.appendChild(x)});if(old){var b=el('button','rest_','Earlier');b.onclick=function(){a.old=true;b.replaceWith(old)};r.appendChild(a.old?old:b)}}
    add(c,l,r);c.dataset.id=a.id;c.tabIndex=-1;c.setAttribute('aria-label','You asked for: '+count_(a.q));return c}
@@ -857,8 +866,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  root.addEventListener('click',function(){acted=Date.now()},true);
  function busy(){var i=$('.say .ed'),j=$('.foot .ed');return talking()||!!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||overOn()&&!!pile[0]&&!!pile[0]._over&&rowBusy(pile[0].querySelector('.in'))||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
  function applyQueued(){freshStatus();if(!queued||busy())return;var was=reading(),s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
-   state.orgs.forEach(function(o){o.topics.forEach(function(t){if(t._info&&t._info.dismissed)gone[t._info.id]=t._info.s.at;t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
-   s.orgs.forEach(function(o){o.topics.forEach(function(t){var S=info(t);if(S&&gone[S.id]&&gone[S.id]===S.s.at)S.dismissed=true;t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
+   state.orgs.forEach(function(o){o.topics.forEach(function(t){[t._info,t._asked].forEach(function(a){if(a&&a.dismissed)gone[a.id]=stamp_(a)});t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
+   s.orgs.forEach(function(o){o.topics.forEach(function(t){told_(t).forEach(function(a){if(gone[a.id]&&gone[a.id]===stamp_(a))a.dismissed=true});t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
    state=s;if(!there||idle)settle();drawTopics();draw();glow(was)}
  setInterval(applyQueued,400);
