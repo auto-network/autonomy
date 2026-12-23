@@ -192,6 +192,12 @@ def insert_token(token_hash: str, tmux_name: str, org: str | None, *,
     conn.commit()
 
 
+def any_session_started() -> bool:
+    """Whether this dashboard ever gave a session its token, ended ones too."""
+    return get_conn().execute(
+        "SELECT 1 FROM session_tokens WHERE kind IS NULL LIMIT 1").fetchone() is not None
+
+
 def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
     """Resolve a non-revoked SESSION token hash to ``(tmux_name, org)``.
 

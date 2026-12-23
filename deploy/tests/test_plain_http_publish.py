@@ -318,20 +318,19 @@ def test_the_local_door_is_checked_from_docker_28_on(script, api, said):
 
 
 @BOTH
-@pytest.mark.parametrize("door", ["checked", ""])
-def test_the_installer_prints_the_code_only_where_one_is_needed(script, door):
-    body = (f"docker() {{ echo ABCD-EFGH-JKMN; }}\nLOCAL_DOOR='{door}' HTTP_PORT=8088 PORT=8080\n"
+@pytest.mark.parametrize("path", ["/", "/first-setup#code=ABCD-EFGH-JKMN"])
+def test_the_installer_prints_the_code_only_where_one_is_needed(script, path):
+    body = (f"docker() {{ [[ \"$*\" == *--installer ]] && echo 'ABCD-EFGH-JKMN {path}'; }}\nHTTP_PORT=8088 PORT=8080\n"
             + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     out = _bash(body)
     assert "https://<this-host>:8080/first-setup#code=ABCD-EFGH-JKMN" in out
-    assert ("http://localhost:8088/first-setup#code=ABCD-EFGH-JKMN" in out) == (door == "")
-    assert "http://localhost:8088/" in out
+    assert f"http://localhost:8088{path}\n" in out
     assert not re.search(r"\?\S*ABCD", out)  # never where a server could log it
 
 
 @BOTH
 def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
-    body = ("docker() { return 3; }\nLOCAL_DOOR='' HTTP_PORT=80 PORT=8080\n"
+    body = ("docker() { return 3; }\nHTTP_PORT=80 PORT=8080\n"
             + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     assert "code" not in _bash(body)
 

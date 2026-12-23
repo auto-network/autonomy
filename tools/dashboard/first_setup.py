@@ -7,7 +7,9 @@ or has shown a code from it:
 * the local door — the plain listener (``plain_listener``), which Compose
   publishes on the host's loopback only. It is open when the installer checked
   that this Docker keeps such a port on the computer and said so
-  (``AUTONOMY_LOCAL_DOOR=checked``); otherwise it asks for the code too. It
+  (``AUTONOMY_LOCAL_DOOR=checked``) and this dashboard has not started a
+  session yet, whose container shares its network; otherwise it asks for the
+  code too. It
   answers only to the names of the computer itself;
 * everywhere else — one page that asks for the code. The code is printed in
   the container's output at each start and by this module as a command, works
@@ -247,13 +249,26 @@ def _own_token(scope) -> bool:
         and unlock_routes._valid_bearer_session(scope)
 
 
+def local_door_open() -> bool:
+    """Whether http://localhost lets the person in without the code."""
+    if os.environ.get(LOCAL_DOOR_ENV) != LOCAL_DOOR_CHECKED:
+        return False
+    from tools.dashboard.dao import auth_db
+
+    try:
+        return not auth_db.any_session_started()
+    except Exception:
+        logger.exception("could not tell whether a session was ever started; asking for the code")
+        return False
+
+
 def door(scope) -> str | None:
     """How this caller is allowed to set the dashboard up: ``local``,
     ``code``, or not at all."""
     local = bool(scope.get(LOCAL_DOOR_KEY))
     if _other_site(scope) or (local and _host_name(_header(scope, b"host")) not in LOCAL_NAMES):
         return None
-    if local and os.environ.get(LOCAL_DOOR_ENV) == LOCAL_DOOR_CHECKED:
+    if local and local_door_open():
         return "local"
     return "code" if _browser_admitted(_cookie(scope)) else None
 
@@ -408,8 +423,9 @@ def page_html() -> str:
         .replace("__COMMAND__", COMMAND)
 
 
-def main() -> int:
-    """Print a new code. Exit 3, printing nothing on stdout, when this
+def main(argv: list[str] | None = None) -> int:
+    """Print a new code; with ``--installer``, on the same line, the path to
+    open on http://localhost. Exit 3, printing nothing on stdout, when this
     dashboard is set up already."""
     if os.getuid() == 0:
         print(f"run it as the dashboard's own user:\n  {COMMAND}", file=sys.stderr)
@@ -418,7 +434,11 @@ def main() -> int:
         print("This dashboard is already set up, or its sign-in is switched off: "
               "no code is needed.", file=sys.stderr)
         return 3
-    print(new_code())
+    code = new_code()
+    if "--installer" in (sys.argv[1:] if argv is None else argv):
+        print(code, "/" if local_door_open() else f"{PAGE}#code={code}")
+        return 0
+    print(code)
     print(f"It works once, for {CODE_TTL_S // 60} minutes. An earlier code no longer works.",
           file=sys.stderr)
     return 0

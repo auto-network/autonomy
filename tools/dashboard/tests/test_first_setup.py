@@ -43,6 +43,9 @@ def fresh(tmp_path, monkeypatch):
     unlock_routes._secret_cache.update({"path": None, "value": None})
     unlock_routes.bust_enforce_cache()
     identity_sessions.reset_for_tests()
+    for name in ("_conn", "_conn_owner", "_opened"):  # put back afterwards
+        monkeypatch.setattr(auth_db, name, None)
+    auth_db.init_db(tmp_path / "auth.db")
     yield
     unlock_routes._secret_cache.update({"path": None, "value": None})
     unlock_routes.bust_enforce_cache()
@@ -216,6 +219,33 @@ def test_the_local_door_is_open_when_the_installer_checked_docker(fresh, monkeyp
         assert _at_local_door(host).get("/api/identity/status").status_code == 200
 
 
+def test_the_local_door_asks_for_the_code_once_a_session_was_started(fresh, monkeypatch, capsys):
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
+    auth_db.insert_service_token("a" * 64, "mcp")  # not a session
+    assert _at_local_door().get("/api/identity/status").status_code == 200
+    assert first_setup.main(["--installer"]) == 0
+    assert re.fullmatch(r"[A-Z0-9-]{14} /\n", capsys.readouterr().out)
+
+    auth_db.insert_token("b" * 64, "auto-1", "someorg")
+    auth_db.revoke_token("auto-1")  # an ended one counts
+    client = _at_local_door()
+    assert _refused(client.get("/api/identity/status"))
+    assert first_setup.main(["--installer"]) == 0
+    code, path = capsys.readouterr().out.split()
+    assert path == f"/first-setup#code={code}"
+    assert client.post(first_setup.PAGE, json={"code": code}).status_code == 200
+    assert client.get("/api/identity/status").status_code == 200
+
+
+def test_a_session_list_that_cannot_be_read_asks_for_the_code(fresh, monkeypatch):
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
+
+    def broken():
+        raise RuntimeError("unreadable")
+    monkeypatch.setattr(auth_db, "any_session_started", broken)
+    assert _refused(_at_local_door().get("/api/identity/status"))
+
+
 @pytest.mark.parametrize("said", [None, "", "1", "true"])
 def test_otherwise_the_local_door_asks_for_the_code(fresh, monkeypatch, said):
     if said is not None:
@@ -328,7 +358,7 @@ def test_it_ends_when_somebody_sets_the_dashboard_up(fresh):
     assert first_setup.use_code(unused) is None
     client.cookies.delete(unlock_routes.SESSION_COOKIE)
     assert client.get("/").headers["location"].startswith("/unlock")
-    assert first_setup.main() == 3
+    assert first_setup.main([]) == 3
 
 
 @pytest.mark.parametrize("local,door", [(True, "local"), (False, "open")])
@@ -378,7 +408,7 @@ def test_a_store_that_cannot_be_read_stays_closed(fresh, monkeypatch):
         client.post(first_setup.PAGE, json={"code": code})
         assert client.get("/").headers["location"].startswith("/unlock")
         assert client.get("/api/fleet").status_code in (401, 403, 404)
-    assert first_setup.main() == 3
+    assert first_setup.main([]) == 3
 
 
 def test_an_enrolled_machine_is_answered_as_before(fresh, monkeypatch):

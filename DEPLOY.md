@@ -862,7 +862,7 @@ the store is writable.
 
 Until somebody has created an identity on a dashboard it has no password to ask
 for, so it answers in full only at `http://localhost` on its own computer (with
-Docker Engine 28 or later) or to a browser that has entered a code. The
+Docker Engine 28 or later, and until it has started its first session) or to a browser that has entered a code. The
 installer prints that code with a link, each start prints one in the container's
 output, and this prints a new one:
 

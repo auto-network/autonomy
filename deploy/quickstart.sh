@@ -110,13 +110,11 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
 first_visit() {  # first_visit <dashboard container>
-    local code
-    if code="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup 2>/dev/null)" && [[ -n "$code" ]]; then
-        if [[ -n "$LOCAL_DOOR" ]]; then
-            echo "  on this computer:    http://localhost:${HTTP_PORT}/"
-        else
-            echo "  on this computer:    http://localhost:${HTTP_PORT}/first-setup#code=${code}"
-        fi
+    local answer code
+    # The dashboard says itself whether localhost needs the code.
+    if answer="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup --installer 2>/dev/null)" && [[ -n "$answer" ]]; then
+        code="${answer%% *}"
+        echo "  on this computer:    http://localhost:${HTTP_PORT}${answer#* }"
         echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
         echo "                       (self-signed certificate, accept once)"
         echo "  The code ${code} works once, for 30 minutes. A new one:"
