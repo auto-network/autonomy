@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import textwrap
+from datetime import datetime, timezone
 
 import pytest
 
@@ -321,6 +323,59 @@ def test_rate_limited_failure_holds_until_the_named_retry_time(monkeypatch):
     clock["now"] = hold + 1
     asyncio.run(lifecycle.reconcile_once())
     assert len(calls) == 2  # released after the named time
+
+
+#: Let's Encrypt's own wording (boulder, ratelimits/limiter.go).
+#: What certbot printed when a server refused with this answer.
+PRINTED = """Certbot failed (1): Requesting a certificate for x.serve.auto.network and *.x.serve.auto.network
+An unexpected error occurred:
+too many certificates (50) already issued for "auto.network" in the last 168h0m0s, retry after 2027-01-01 21:22:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain"""
+WEEKLY = ("Certbot failed (1): urn:ietf:params:acme:error:rateLimited :: There were too many requests "
+          "of a given type :: too many certificates (50) already issued for \"auto.network\" in the "
+          "last 168h0m0s, retry after 2027-01-01 21:22:00 UTC: see https://letsencrypt.org/docs/")
+OTHER_LIMITS = [
+    'too many certificates (50) already issued for "example.org" in the last 168h0m0s, retry after 2027-01-01 21:22:00 UTC',
+    'too many certificates (50) already issued for "notauto.network" in the last 168h0m0s, retry after 2027-01-01 21:22:00 UTC',
+    'too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2027-01-01 21:22:00 UTC',
+    'too many failed authorizations (5) for "x.serve.auto.network" in the last 1h0m0s, retry after 2027-01-01 21:22:00 UTC',
+    'too many new orders (300) from this account in the last 3h0m0s, retry after 2027-01-01 21:22:00 UTC',
+    "hook unavailable",
+]
+
+
+def test_waiting_for_the_weekly_limit_is_said_and_nothing_else_is(monkeypatch):
+    monkeypatch.setattr(certs, "certificate_metadata", lambda *_args: None)
+    identity = ("personal", "anna-0123456789abcdef0123")
+    now = 1_798_750_000.0
+    lifecycle = manager.ServiceCertificateManager(now=lambda: now, desired_fn=lambda: {identity})
+    lifecycle._note_failure(identity, WEEKLY)
+    state = lifecycle.certificate_states()[0]
+    assert (state["state"], state["waiting_for"]) == ("issuance_failed", "weekly_limit")
+    assert state["next_attempt_at"] == lifecycle.hold_until[identity] > now
+    # The worker doesn't take it for a tunnel that is about to come up.
+    assert not lifecycle.waiting_for_connector
+    for error in OTHER_LIMITS:
+        lifecycle._note_failure(identity, error)
+        assert lifecycle.certificate_states()[0]["waiting_for"] is None, error
+
+
+def test_at_the_weekly_limit_the_waiting_ones_spread_their_tries(monkeypatch):
+    named, now = 1_798_838_520.0, 1_798_830_000.0       # 2027-01-01 21:22:00 UTC
+    waits = [manager.failure_hold_seconds(WEEKLY, 1, now) for _ in range(200)]
+    early, late = named - now + 30.0, named - now + 30.0 + manager.SPREAD_SECONDS
+    assert all(early <= wait <= late for wait in waits)
+    assert max(waits) - min(waits) > manager.SPREAD_SECONDS / 2
+    # One computer's own limit is not shared, so its time stays exact.
+    assert {manager.failure_hold_seconds(OTHER_LIMITS[1], 1, now) for _ in range(20)} == {early}
+
+
+@pytest.mark.parametrize("width", [None, 80, 40])
+def test_the_weekly_limit_is_read_as_certbot_prints_it_wrapped_or_not(width):
+    now = datetime(2027, 1, 1, 20, 0, tzinfo=timezone.utc).timestamp()
+    text = PRINTED if width is None else textwrap.fill(PRINTED, width, break_on_hyphens=False)
+    assert manager.at_weekly_limit(text)
+    named = 82 * 60 + 30.0
+    assert named <= manager.failure_hold_seconds(text, 1, now) <= named + manager.SPREAD_SECONDS
 
 
 def test_failure_hold_policy():

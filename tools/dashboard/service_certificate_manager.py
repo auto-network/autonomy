@@ -7,6 +7,7 @@ import contextlib
 import datetime as _dt
 import json
 import logging
+import random
 import re
 import time
 
@@ -68,6 +69,14 @@ def desired_personas() -> set[tuple[str, str]]:
 
 
 _RETRY_AFTER_RE = re.compile(r"retry after (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC")
+#: The limit all new people share: so many new certificates a week for one
+#: registered domain. Not the one for "this exact set of identifiers", nor the
+#: one for failed tries: those concern this computer alone, although all of
+#: them are called rateLimited.
+_WEEKLY_LIMIT_RE = re.compile(
+    r"too many certificates \(\d+\) already issued for [\"\\']+([a-z0-9.-]+)", re.IGNORECASE)
+WEEKLY_LIMIT = "weekly_limit"
+SPREAD_SECONDS = 10 * 60.0
 MAX_BACKOFF_SECONDS = 15 * 60.0
 # Conditions the operator resolves (an unlock, a restore): no hold, so the
 # next minute's retry picks the fix up. The bundle read forwards the vault's
@@ -77,20 +86,39 @@ NO_BACKOFF_MARKERS = (
 )
 
 
+def _one_line(error: str | None) -> str:
+    """The text without its line breaks: a program may wrap what it prints."""
+    return " ".join((error or "").split())
+
+
+def at_weekly_limit(error: str) -> bool:
+    """Was this refused only because this week's new certificates for the
+    domain everybody shares are used up? A domain of somebody's own has a
+    limit of its own, worded the same, that nobody else has a part in."""
+    match = _WEEKLY_LIMIT_RE.search(_one_line(error))
+    if match is None:
+        return False
+    named = match.group(1).lower().strip(".")
+    return f".{service_publication.SERVE_BASE_DOMAIN}".endswith(f".{named}")
+
+
 def failure_hold_seconds(error: str, consecutive: int, now: float) -> float:
     """How long to leave an identity alone after a failed issuance.
 
     An ACME rate limit names its own retry time; honour it (plus a margin)
-    instead of hammering a 1-hour limit every 60 s. Other failures back off
+    instead of hammering a 1-hour limit every 60 s. At the weekly limit many
+    computers wait for the same few certificates, so each adds a random part of
+    SPREAD_SECONDS and they don't all ask in the same minute. Other failures back off
     exponentially from one minute to fifteen. A locked vault is the operator's
     next action, not ours: no hold, so the unlock is picked up within a minute.
     """
-    match = _RETRY_AFTER_RE.search(error or "")
+    match = _RETRY_AFTER_RE.search(_one_line(error))
     if match:
         when = _dt.datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").replace(
             tzinfo=_dt.timezone.utc
         ).timestamp()
-        return max(0.0, when - now) + 30.0
+        spread = random.random() * SPREAD_SECONDS if at_weekly_limit(error) else 0.0
+        return max(0.0, when - now) + 30.0 + spread
     lowered = (error or "").lower()
     if any(marker in lowered for marker in NO_BACKOFF_MARKERS + CONNECTOR_NOT_READY_MARKERS):
         return 0.0
@@ -174,15 +202,23 @@ class ServiceCertificateManager:
         return False
 
     def waiting_for(self, identity: tuple[str, str]) -> str | None:
-        """``"tunnel"`` while *identity*'s last attempt found the tunnel not
-        ready (the screen says so instead of a bare spinner), else None."""
-        return "tunnel" if self.last_not_ready.get(identity) and identity in self.errors else None
+        """What *identity* waits for, for a screen that says it instead of
+        showing a bare spinner: ``"tunnel"`` while its last attempt found the
+        tunnel not ready, ``"weekly_limit"`` while the certificates all new
+        people share are used up for now (it can take hours; the next try is
+        in ``next_attempt_at``), else None."""
+        error = self.errors.get(identity)
+        if error is None:
+            return None
+        if self.last_not_ready.get(identity):
+            return "tunnel"
+        return WEEKLY_LIMIT if at_weekly_limit(error) else None
 
     @property
     def waiting_for_connector(self) -> bool:
         """Some identity is waiting for its tunnel: the worker retries in
         CONNECTOR_RETRY_SECONDS, not a minute."""
-        return any(self.waiting_for(identity) for identity in list(self.errors))
+        return any(self.waiting_for(identity) == "tunnel" for identity in list(self.errors))
 
     async def reconcile_once(self) -> bool:
         async with self._lock:
