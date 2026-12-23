@@ -50,6 +50,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
 
     // on a phone: read in full, asked to be written again, and the new one takes its place while it is read
     await t.go(url, 402, 874); out.phoneCard = await t.js(`(c=>c.dataset.id==='status:a'&&!c.querySelector('a.who')&&/Members can borrow/.test(c.innerText)&&/Updated 30 minutes ago/.test(c.innerText))(${$('.card')})`);
+    await t.tap('.topics [data-id=a]'); await t.wait(500);       // the summary of everything is the first card; its section shows this one
     await t.tap('.card h2'); await t.wait(800);
     out.noJobOnTheCard = !/written again/i.test(await t.js(`${$('.card')}.innerText`)); await t.js(`[...document.querySelectorAll('.sheet .plain')].find(b=>/Have this written again/.test(b.textContent)).click()`); await t.wait(80);
     out.oldTextStays = await t.js('sent.length') === 1 && /The desk is ready/.test(await t.js(`${$('.sheet')}.innerText`)) && /Being written again/.test(await t.js(`${$('.sheet')}.innerText`));
