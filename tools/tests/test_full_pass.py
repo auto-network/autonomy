@@ -1,0 +1,63 @@
+"""The full pass takes every test file, or says why not."""
+import json
+import subprocess
+
+import pytest
+
+from tools.tests import full_pass
+
+
+def test_every_test_file_is_in_it_or_named_with_a_reason():
+    files, picked = full_pass.test_files(full_pass.REPO), {s.split("::")[0] for s in full_pass.selectors(full_pass.REPO)}
+    assert len(files) > 1400
+    assert set(files) - picked == set(full_pass.LEFT_OUT)
+    assert all(why.strip() for why in full_pass.LEFT_OUT.values())
+
+
+def test_what_is_left_out_still_exists():
+    files = set(full_pass.test_files(full_pass.REPO))
+    assert set(full_pass.LEFT_OUT) | set(full_pass.PARTLY) <= files
+    for path, tests in full_pass.PARTLY.items():
+        text = (full_pass.REPO / path).read_text()
+        assert all(f"def {name}(" in text for name in tests), path
+
+
+@pytest.fixture
+def repo(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    def add(path, text="def test_it():\n    pass\n"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+        subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    add.path = tmp_path
+    return add
+
+
+def test_a_new_folder_is_in_it_and_a_partly_taken_file_gives_its_other_tests(repo):
+    repo("tools/brand_new/tests/test_x.py")
+    repo("tools/brand_new/helper.py")
+    repo("tools/dashboard/tests/test_server.py")
+    page = full_pass.SUMMARY + "test_page.py"
+    repo(page, "def test_in_chromium():\n    pass\n\ndef test_renamed_since():\n    pass\n\ndef helper():\n    pass\n")
+    assert full_pass.selectors(repo.path) == ["tools/brand_new/tests/test_x.py", f"{page}::test_renamed_since"]
+
+
+def test_its_tests_reach_nothing_but_themselves(tmp_path):
+    try:
+        python = full_pass.alone(tmp_path)
+    except (OSError, SystemExit) as exc:
+        pytest.skip(f"no network of its own here: {exc}")
+    said = subprocess.run([str(python), "-c", "import os, socket; print(os.getuid(), [i[1] for i in socket.if_nameindex()])"], capture_output=True, text=True)
+    assert said.stdout.strip() == f"{__import__('os').getuid()} ['lo']", said.stderr
+
+
+def test_the_report_counts_a_skip_as_a_skip(tmp_path):
+    def line(test, phase, outcome, text=""):
+        return json.dumps({"kind": "report", "nodeid": test, "phase": phase, "outcome": outcome, "longrepr": text})
+    (tmp_path / "events-gw0.ndjson").write_text("\n".join([
+        line("a::one", "setup", "passed"), line("a::one", "call", "passed"), line("a::one", "teardown", "passed"),
+        line("a::two", "setup", "skipped"), line("a::three", "call", "failed", "x\nE   assert 1 == 2\n"),
+        line("a::four", "call", "passed"), line("a::four", "teardown", "failed", "E   left something"), "not json"]))
+    assert full_pass.outcomes(tmp_path) == {"passed": {"a::one": ""}, "skipped": {"a::two": ""},
+                                            "failed": {"a::three": "assert 1 == 2", "a::four": "left something"}}
