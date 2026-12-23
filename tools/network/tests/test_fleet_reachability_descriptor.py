@@ -16,7 +16,7 @@ from tools.network import fleet_reachability as fr
 from tools.network.idkit import KeyPair, Subject, issue_cert
 
 ORG = "11111111-1111-4111-8111-111111111111"
-TAILNET = "ws://100.68.240.25:9410"
+TAILNET = "ws://100.64.2.2:9410"
 BRIDGE = "ws://172.16.0.2:9410"
 
 
@@ -243,9 +243,9 @@ class TestSelfReachableCandidates:
     """
 
     def test_a_candidate_on_our_own_host_is_not_dialed(self):
-        own = ["ws://100.122.70.30:9410", "ws://172.16.0.4:9410"]
-        peer = ["ws://100.68.240.25:9410", "ws://172.16.0.4:9410"]
-        assert fr.drop_self_reachable(peer, own) == ["ws://100.68.240.25:9410"]
+        own = ["ws://100.64.2.1:9410", "ws://172.16.0.4:9410"]
+        peer = ["ws://100.64.2.2:9410", "ws://172.16.0.4:9410"]
+        assert fr.drop_self_reachable(peer, own) == ["ws://100.64.2.2:9410"]
 
     def test_a_different_port_on_our_own_host_still_reaches_us(self):
         """HOST, not host:port. Our host answers on whatever port it answers
@@ -256,7 +256,7 @@ class TestSelfReachableCandidates:
     def test_knowing_none_of_our_own_addresses_filters_nothing(self):
         """A machine that does not know its own addresses must not start
         discarding a peer's."""
-        peer = ["ws://100.68.240.25:9410", "ws://172.16.0.4:9410"]
+        peer = ["ws://100.64.2.2:9410", "ws://172.16.0.4:9410"]
         assert fr.drop_self_reachable(peer, []) == peer
 
     def test_a_peer_whose_only_address_reaches_us_is_dropped_not_emptied(self):

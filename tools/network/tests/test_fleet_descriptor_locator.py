@@ -15,7 +15,7 @@ from tools.network import fleet_reachability as fr
 from tools.network.idkit import KeyPair, Subject, issue_cert
 
 ORG = "11111111-1111-4111-8111-111111111111"
-TAILNET = "ws://100.68.240.25:9410"
+TAILNET = "ws://100.64.2.2:9410"
 RELAY = "wss://auto.network"
 
 

@@ -11,7 +11,7 @@ from tools.network import fleet_candidate_order as fco
 
 PEER = "a" * 64
 OTHER_PEER = "b" * 64
-TAILNET = "ws://100.122.70.30:9410"
+TAILNET = "ws://100.64.2.1:9410"
 PRIVATE = "ws://172.16.0.2:9410"
 LAN = "ws://192.168.1.50:9410"
 # A realistic epoch value in nanoseconds. It must exceed DEFAULT_MAX_AGE_NS,

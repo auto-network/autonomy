@@ -11,9 +11,9 @@ from tools.network import fleet_descriptor as fd
 from tools.network.idkit import KeyPair
 
 # The two machines, and the addresses each actually advertised on 2026-09-10.
-HOME_TAILNET = "ws://100.122.70.30:9410"
+HOME_TAILNET = "ws://100.64.2.1:9410"
 HOME_BRIDGE = "ws://172.16.0.4:9410"
-SJC_TAILNET = "ws://100.68.240.25:9410"
+SJC_TAILNET = "ws://100.64.2.2:9410"
 SJC_BRIDGE = "ws://172.16.0.2:9410"
 
 

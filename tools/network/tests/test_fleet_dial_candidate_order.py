@@ -20,7 +20,7 @@ from tools.network import fleet_sync_scheduler as fss
 PEER = "aa" * 32
 PEER_B = "dd" * 32
 SELF = "bb" * 32
-TAILNET = "ws://100.122.70.30:9410"
+TAILNET = "ws://100.64.2.1:9410"
 BRIDGE = "ws://172.16.0.2:9410"
 #: The call site does not inject a clock, so `order_candidates` compares
 #: against `time.time_ns()`. A fixed constant here is dated either ahead

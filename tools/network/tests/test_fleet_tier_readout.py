@@ -24,7 +24,7 @@ def machine(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("addr,expected", [
-    ("ws://100.122.70.30:9410", "tailnet"),
+    ("ws://100.64.2.1:9410", "tailnet"),
     ("ws://192.168.1.20:9410", "private"),
     ("ws://172.16.0.2:9410", "private"),
     ("ws://8.8.8.8:9410", "public"),
@@ -92,7 +92,7 @@ def _direct(monkeypatch, *, enabled=True, port=9410, serve_in="connector",
     cfg = fdc.FleetDirectConfig(
         listen_host="0.0.0.0" if enabled else "127.0.0.1",
         listen_port=port if enabled else 0,
-        advertise_addrs=(f"ws://100.122.70.30:{port}",) if enabled else (),
+        advertise_addrs=(f"ws://100.64.2.1:{port}",) if enabled else (),
         serve_in=serve_in,
     )
     monkeypatch.setattr("tools.network.fleet_direct_config.load", lambda **_k: cfg)
