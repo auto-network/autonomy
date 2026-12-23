@@ -353,7 +353,7 @@ class TestLaunchSessionCliMetadata:
             model=None,
             needs_nested_docker=True,
             session_runtime="sysbox",
-            vault_links=(), env={}, audience=None,
+            vault_links=(), env={}, audience=None, memory_limit_mib=6144,
         )
         with patch.object(
             launch_session_cli,
@@ -366,6 +366,7 @@ class TestLaunchSessionCliMetadata:
             )
         assert captured["needs_nested_docker"] is True
         assert captured["runtime"] == "sysbox"
+        assert captured["memory_limit_mib"] == 6144
 
 
 class TestLaunchSessionMetaAndEnv:

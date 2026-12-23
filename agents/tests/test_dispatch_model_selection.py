@@ -249,7 +249,7 @@ class TestModelPrecedence:
         return SimpleNamespace(
             graph_project="autonomy", model=model,
             needs_nested_docker=False, session_runtime="standard",
-            vault_links=(), env={}, audience=None,
+            vault_links=(), env={}, audience=None, memory_limit_mib=None,
         )
 
     def test_bead_label_beats_workspace_model(self, tmp_path):
