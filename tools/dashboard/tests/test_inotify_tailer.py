@@ -115,15 +115,17 @@ class TestInotifyInit:
         assert mon._inotify is not None
 
     def test_inotify_fallback_when_import_fails(self, setup_env):
-        """When inotify_simple import fails, falls back to polling."""
+        """Without inotify_simple the files are followed all the same, by
+        looking (file_looker; test_no_file_watcher.py)."""
+        from tools.dashboard.file_looker import Looker
         import tools.dashboard.session_monitor as sm
         original = sm._HAS_INOTIFY
         try:
             sm._HAS_INOTIFY = False
             mon = sm.SessionMonitor()
             mon._init_inotify()
-            assert mon._use_inotify is False
-            assert mon._inotify is None
+            assert mon._use_inotify is True
+            assert isinstance(mon._inotify, Looker)
         finally:
             sm._HAS_INOTIFY = original
 
