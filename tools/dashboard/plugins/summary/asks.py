@@ -410,6 +410,17 @@ def card_state(row: dict) -> str:
     return "working" if w.get("state") == "working" else "sent"
 
 
+DISMISSED_STATE = "dismissed by the operator: not needed any more, nothing was decided"
+
+
+def told_state(row: dict) -> str:
+    """The card's state in words for the jobs that write about the work. A
+    dismissal is no decision, and must not read as one."""
+    if (row.get("answer") or {}).get("dismissal"):
+        return DISMISSED_STATE
+    return "decided without the operator" if row["state"] == "decided" else card_state(row)
+
+
 def updated_at(row: dict) -> str:
     """When the card last changed for the operator: it was asked, answered, or
     its session reported. Retried deliveries, reviews and silence are not

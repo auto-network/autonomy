@@ -466,6 +466,23 @@ def test_what_is_decided_after_a_status_was_dismissed_shows_without_it(page, w, 
     assert runtime.dismiss_status("status:" + t["id"], t["status"]["at"]) and not [t for t in page.topics() if t.get("status")]
 
 
+def test_a_dismissed_question_is_never_told_as_a_decision():
+    """To the two jobs that write about the work it says what happened, and
+    gives them nothing they could take for an answer."""
+    from tools.dashboard.plugins.summary import overview
+    e = Env()
+    e.submit(GOOD)
+    e.svc.tick("autonomy")
+    e.svc.dismiss("autonomy", "s1@tag:q1", GOOD["ask"], "op")
+    rows, rec = e.svc.view("autonomy"), {"name": "Desk", "members": [{"session": "s1@x", "last_seen": 1}]}
+    given, _ = projects.material("autonomy", "desk", rec, rows=rows, commits=[], overviews={}, seen_at=None)
+    [q] = given["questions"]
+    assert q["state"] == asks.DISMISSED_STATE and (q["answer"], q["work"], q["steps"], q["last_update"]) == ("", "", [], {})
+    assert "Dismissed" not in json.dumps(given) and "decided without" not in json.dumps(given)
+    for action in (projects.ACTION, overview.ACTION):
+        assert "never report it as a decision" in action["prompt_template"]
+
+
 def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkeypatch):
     w.svc.tick("autonomy")
     w.svc.start("autonomy", "lending")
