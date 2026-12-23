@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 PERSONAL = "personal"
 KEPT_S = 5.0
+LOST_S = 86400.0                       # one of theirs that this machine no longer knows them in may come back, this long
+HOLDS_S = 60.0                         # one that was shown stays while it can't be read, this long
 NOT_SET_UP = "This organization isn't set up yet."
 UNREADABLE = "This organization can't be read right now."
 NOT_KNOWN_HERE = "This machine doesn't know yet who you are in this organization."
@@ -43,7 +45,7 @@ class Orgs:
     members: tuple[str, ...] = ()
     #: False: the list can't be read, and none was known before.
     known: bool = True
-    #: Nothing is missing from ``members`` that may be back in a moment.
+    #: Nothing is missing from ``members`` that may be back soon.
     complete: bool = True
 
 
@@ -100,6 +102,8 @@ class PageOrgs:
         self._kept: tuple[float, Orgs] = (float("-inf"), Orgs(known=False, complete=False))
         self._lock = threading.Lock()
         self._told: set[str] = set()
+        self._since: dict[str, float] = {}      # organization: since when it can't be read
+        self._lost: dict[str, float] = {}       # one that was theirs: since when they aren't known there
 
     def now(self) -> Orgs:
         """The list, at most a few seconds old. While one caller reads it, the
@@ -129,12 +133,22 @@ class PageOrgs:
         here, no_row = self.inventory()
         found: dict[str, list[str]] = {"member": [], "not set up": [], "not known here": [], "other": [], "unreadable": []}
         for org in here:
-            try:
-                found[self.membership(org)].append(org)
-            except Exception:  # noqa: BLE001 — one store's trouble isn't the others'
-                logger.warning("summary: %s can't be read right now", org, exc_info=True)
-                found["unreadable"].append(org)
+            for again in (True, False):
+                try:
+                    found[self.membership(org)].append(org)
+                    break
+                except Exception:  # noqa: BLE001 — one store's trouble isn't the others'; mostly a moment's
+                    if not again:
+                        logger.warning("summary: %s can't be read right now", org, exc_info=True)
+                        found["unreadable"].append(org)
         found["unreadable"] += [o for o in no_row if o in last.members or o in last.unreadable]     # else a stray file
+        self._lost = {o: self._lost.get(o, self.clock()) for o in found["not known here"] if o in last.members or o in self._lost}
+        complete = not found["unreadable"] and all(self.clock() - at >= LOST_S for at in self._lost.values())
+        # One that was shown stays for a while: its cards must not all go over a moment. What is asked of it is read strictly.
+        self._since = {o: self._since.get(o, self.clock()) for o in found["unreadable"]}
+        for org in [o for o in found["unreadable"] if o in last.members and self.clock() - self._since[o] < HOLDS_S]:
+            found["unreadable"].remove(org)
+            found["member"] = sorted([*found["member"], org])
         for org in found["other"]:
             if org not in self._told:
                 logger.info("summary: %s is left out; its ledger doesn't hold the operator", org)
@@ -145,7 +159,7 @@ class PageOrgs:
         shown = keep(members)
         return Orgs(shown=shown, not_set_up=keep(found["not set up"]), unreadable=keep(sorted(found["unreadable"])),
                     not_known_here=keep(found["not known here"]), unattended=tuple(o for o in shown if o in said["unattended_orgs"]),
-                    members=members, complete=not (found["unreadable"] or found["not known here"]))
+                    members=members, complete=complete)
 
 
 class Unclear(LookupError):
@@ -162,22 +176,30 @@ class Unreadable(LookupError):
 
 def holding(orgs: Orgs, has: Callable[[str], Any], named: str = "") -> str:
     """The one shown organization for which *has* is true. *named* is the one
-    the page meant, and is checked, never believed. LookupError when there is
-    none; Unclear when there are several, Unreadable when one that can't be
-    read may have it. It is never guessed."""
+    the page meant, and is checked, never believed. Unclear when several have
+    it. When none has it: Unreadable if one that can't be read may have it,
+    else LookupError. It is never guessed; but where it is found once, trouble
+    in another organization doesn't matter."""
     if not orgs.known or named in orgs.unreadable:
         raise Unreadable(named or "the list")
     if named in orgs.not_known_here:
         raise NotKnownHere(named)
-    if named:
-        if named in orgs.shown and has(named):
-            return named
+    if named and named not in orgs.shown:
         raise LookupError(named)
-    found = [o for o in orgs.shown if has(o)]
-    if len(found) > 1:
+    found, trouble = [], [Unreadable(o) for o in orgs.unreadable]
+    for org in (named,) if named else orgs.shown:
+        try:
+            if has(org):
+                found.append(org)
+        except (Unclear, NotKnownHere, Unreadable):
+            raise
+        except Exception as exc:  # noqa: BLE001 — busy, or a row that can't be made out (a KeyError), isn't "not there"
+            trouble.insert(0, Unreadable(org))
+            trouble[0].__cause__ = exc
+    if len(found) == 1:
+        return found[0]
+    if found:
         raise Unclear(", ".join(found))
-    if orgs.unreadable:
-        raise Unreadable(", ".join(orgs.unreadable))
-    if not found:
-        raise LookupError("no organization has it")
-    return found[0]
+    if trouble and not (named and trouble[0].args[0] != named):
+        raise trouble[0]
+    raise LookupError(named or "no organization has it")

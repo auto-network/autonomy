@@ -3,6 +3,7 @@ sessions, the librarian reviewer, and the page state (summary-view/4)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import json
@@ -13,16 +14,126 @@ import threading
 import time
 from typing import Any
 
-from tools.dashboard.plugins.summary import asks, librarian
+from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
     ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
 MOCK = bool(os.environ.get("DASHBOARD_MOCK"))
-PAGE_ORGS = ("autonomy",)          # slice 1: the autonomy organization only
+MOCK_ORGS = ("autonomy",)          # whose the mock dashboard's data is
 DELIVER_TIMEOUT_S = 20
 HAND_TIMEOUT_S = 5
+
+
+# --------------------------------------------------------------------------
+# The organizations of the page (page_orgs.py)
+
+_ORGS = page_orgs.PageOrgs()
+
+
+def orgs_now() -> page_orgs.Orgs:
+    return page_orgs.Orgs(shown=MOCK_ORGS, members=MOCK_ORGS, unattended=MOCK_ORGS) if MOCK else _ORGS.now()
+
+
+def shown_orgs() -> tuple[str, ...]:
+    """Those the page shows and takes questions from, the operator's own space last."""
+    return orgs_now().shown
+
+
+#: Set while something is looked for that the operator acts on: a store that is
+#: busy then raises, where the page would only show less for a moment.
+_STRICT: contextvars.ContextVar[bool] = contextvars.ContextVar("summary_read_strictly", default=False)
+
+
+@contextlib.contextmanager
+def reading_strictly():
+    token = _STRICT.set(True)
+    try:
+        yield
+    finally:
+        _STRICT.reset(token)
+
+
+def strictly(do):
+    with reading_strictly():
+        return do()
+
+
+def org_holding(has, named: str = "") -> str:
+    """The organization of the page that has a thing (page_orgs.holding)."""
+    with reading_strictly():
+        return page_orgs.holding(orgs_now(), has, named)
+
+
+def _anywhere(find, named: str) -> tuple[str, Any] | None:
+    """``(organization, what)`` that *find* knows of an earlier try, in any of
+    the operator's organizations, shown or not; None when there was none. Raises
+    Unreadable when that can't be told: taken for new, it would be done twice.
+    Only for what no organization of the page has: there it is asked alone."""
+    got = orgs_now()
+    if not got.known or named in got.unreadable:
+        raise page_orgs.Unreadable(named or "the list")
+    trouble = None if named or got.complete else page_orgs.Unreadable("one of them")
+    with reading_strictly():
+        for org in (o for o in got.members if not named or o == named):
+            try:
+                what = find(org)
+            except Exception as exc:  # noqa: BLE001
+                trouble = page_orgs.Unreadable(org)
+                trouble.__cause__ = exc
+                continue
+            if what:
+                return org, what
+    if trouble:
+        raise trouble
+    return None
+
+
+def card_org(key: str, n: str, named: str = "") -> str:
+    """The organization of the card *key*: the one of the page that has it.
+    When none has it any more, or two do, the one in which the operator did
+    something to it under the number *n* before: that gets its first result."""
+    from tools.dashboard.plugins.summary import answers
+    svc = ask_service()
+    try:
+        return org_holding(lambda o: svc.store.get(o, key), named)
+    except LookupError:
+        found = _anywhere(lambda o: answers.did(svc.answers.get(o, key), n), named) if n else None
+        if found:
+            return found[0]
+        raise
+
+
+def sent_before(n: str, text: str, named: str = "", messages=None) -> dict | None:
+    """The first result of the message their page gave the number *n*, wherever it went."""
+    messages = messages or message_service()
+    found = _anywhere(lambda o: messages.sent(o, n, text), named) if n else None
+    return found[1] if found else None
+
+
+def why_not(org: str) -> tuple[str, int]:
+    """Why a session of *org* can't use the page now, in words, and the status."""
+    got = orgs_now()
+    if not got.known:
+        return "The front page can't read which organizations it shows right now. Try again in a minute.", 503
+    if org in got.unreadable:
+        return f"{page_orgs.UNREADABLE} Try again in a minute.", 503
+    if org in got.not_known_here:
+        return f"{page_orgs.NOT_KNOWN_HERE} Ask in your conversation until then.", 403
+    if org in got.not_set_up:
+        return (f"{page_orgs.NOT_SET_UP} A question asked in it could be shown to nobody. The operator finishes setting it up in the "
+                "dashboard; ask in your conversation until then.", 403)
+    return (f"The front page does not show the {org} organization, so what you send would reach no one. Ask in your conversation as "
+            "before; approvals still go through Central.", 403)
+
+
+def own_place() -> str:
+    """Where the dashboard files a card about the operator's own account: their
+    own space, which no other member reads. Where the page doesn't show that,
+    the first it does; '' when it shows none."""
+    shown = shown_orgs()
+    return PERSONAL if PERSONAL in shown else shown[0] if shown else ""
 
 
 # --------------------------------------------------------------------------
@@ -61,7 +172,7 @@ def key_wins(set_id: str, key: str, payload: dict) -> dict:
         return payload                      # not a key this plugin writes
 
 
-PERSONAL = "personal"
+PERSONAL = page_orgs.PERSONAL
 
 
 def _personal_rows(set_id: str, clause: str, params: tuple) -> list[dict]:
@@ -113,6 +224,7 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
 
     With ``strict`` an unreadable store raises instead: a caller that counts
     rows against a limit must not take "unreadable" for "none"."""
+    strict = strict or _STRICT.get()
     load = _LOAD.get()
     memo = (org, set_id, key_prefix, key, only)
     if load is not None and memo in load:
@@ -569,46 +681,48 @@ def on_page(row: dict, now: float) -> bool:
     return row.get("state") in ("shown", "answered") and not asks.gone(row, now, RECEIPT_DAYS)
 
 
-def mark_seen(key: str, at: str) -> bool:
-    """The operator saw *key* as it was at *at*. False for a card that is not
-    on the page. Never later than the card's newest change, so a wrong clock
-    or a made-up time cannot hide what comes next."""
+def _newest(org: str, key: str) -> str:
+    """When *key* last changed in *org*; '' when it isn't on the page there."""
     import time as _time
     if key.startswith("msg:"):
-        for org in PAGE_ORGS:
-            row = message_service().message(org, key[4:])
-            if row and row.get("replies"):
-                if asks._ts(at):
-                    seen_book().mark(key, min(at, row["replies"][-1]["at"]))
-                return True
-        return False
+        row = message_service().message(org, key[4:])
+        return row["replies"][-1]["at"] if row and row.get("replies") else ""
     if key.startswith("say:"):
         session, _, on = key[4:].partition(":")
-        for org in PAGE_ORGS:
-            row = say_service().store.get(org, session) or {}
-            place = "overview" if on == "overview" else on.partition("/")[2]
-            newest = next((x["at"] for x in reversed(row.get("lines") or []) if x["on"] == place), "")
-            if newest:
-                if asks._ts(at):
-                    seen_book().mark(key, min(at, newest))
-                return True
-        return False
+        row = say_service().store.get(org, session) or {}
+        place = "overview" if on == "overview" else on.partition("/")[2]
+        return next((x["at"] for x in reversed(row.get("lines") or []) if x["on"] == place), "")
     if key.startswith(STATUS_SEEN):
-        for org in PAGE_ORGS:
-            newest = (page_projects(org).get(key[len(STATUS_SEEN):]) or {}).get("status_at")
-            if newest:
-                if asks._ts(at):
-                    seen_book().mark(key, min(at, newest))
-                return True
+        return (page_projects(org).get(key[len(STATUS_SEEN):]) or {}).get("status_at") or ""
+    row = ask_service().card(org, key)
+    return asks.updated_at(row) if row and on_page(row, _time.time()) else ""
+
+
+def mark_seen(key: str, at: str, named: str = "") -> bool:
+    """The operator saw *key* as it was at *at*. False for a card that is not
+    on the page; Unclear when two organizations have it. Never later than the
+    card's newest change, so a wrong clock or a made-up time cannot hide what
+    comes next."""
+    try:
+        org = org_holding(lambda o: _newest(o, key), named)
+    except LookupError as exc:
+        if type(exc) is not LookupError:        # not "it isn't there": two have it, or it can't be told
+            raise
         return False
-    for org in PAGE_ORGS:
-        row = ask_service().card(org, key)
-        if row and on_page(row, _time.time()):
-            newest = asks.updated_at(row)
-            if asks._ts(at):
-                seen_book().mark(key, min(at, newest))
-            return True
-    return False
+    if asks._ts(at):
+        seen_book().mark(section_mark(key, org) if key.startswith("status:") else key, min(at, _newest(org, key)))
+    return True
+
+
+def section_mark(key: str, org: str) -> str:
+    """The mark of a section's card. "Other work", and a project two
+    organizations take part in, have the same key in each."""
+    return f"{key}@{org}"
+
+
+def section_seen(seen: dict[str, str] | None, key: str, org: str) -> str:
+    """The mark as it is written now, or as it was before it named the organization."""
+    return max((seen or {}).get(section_mark(key, org)) or "", (seen or {}).get(key) or "")
 
 
 LIVE_CARDS_S = 8
@@ -635,7 +749,7 @@ def live_cards(now: float | None = None) -> list[dict]:
     now = _time.time() if now is None else now
     out: list[dict] = []
     latest: dict[str, tuple[str, str, dict]] = {}
-    for org in PAGE_ORGS:
+    for org in shown_orgs():
         for key, row in ask_service().view(org):
             if not row.get("session_ref") or not on_page(row, now) or asks.card_state(row) != "working":
                 continue
@@ -788,7 +902,7 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     seen = seen_book().all() or {}
     return projects.material(org, key, rec, rows=ask_service().view(org),
                              commits=projects.landed_commits(server._org_operator_persona(org), names), overviews=newest_overviews(org, names),
-                             seen_at=seen.get(STATUS_SEEN + key))
+                             seen_at=section_seen(seen, STATUS_SEEN + key, org) or None)
 
 
 def _check_status(raw, *, org: str, asks: set[str], sessions: set[str]):
@@ -974,6 +1088,21 @@ def session_name(ref: str) -> str:
         return ""
 
 
+def note_orgs(note: str, named: str = "") -> list[str]:
+    """Where to look for a document: the organization it lies in. One that lies
+    in none of the page's may be another's published note, which each of them
+    reads as text only, so they are asked in turn."""
+    from tools.graph import ops as graph_ops
+    if named:
+        return [named] if named in shown_orgs() else []
+    try:
+        return [org_holding(lambda o: graph_ops.get_source(note, org=o, peers=[]))]
+    except LookupError as exc:
+        if type(exc) is not LookupError:        # two have it, or it can't be told
+            raise
+        return list(shown_orgs())
+
+
 def document_service():
     global _DOCUMENTS
     if _DOCUMENTS is None:
@@ -1105,8 +1234,12 @@ def page_messages(org: str, sent: list[dict], topics: list[dict]) -> list[dict]:
         return []
 
 
+SEVERAL = "@several"                   # no organization's name can hold an @
+
+
 def writable_sessions(page: dict) -> dict[str, str]:
-    """``{session ref: organization}`` the operator may write to from the page:
+    """``{session ref: organization}`` the operator may write to from the page,
+    SEVERAL for one that stands in more than one:
     a section's, a card's, or the one behind a line of the overview, each as
     the server built it, never as the request says."""
     out: dict[str, str] = {}
@@ -1116,7 +1249,7 @@ def writable_sessions(page: dict) -> dict[str, str]:
         refs += [(a.get("ref") or {}).get("ref") for t in o["topics"] for a in t["asks"]]
         refs += [(x.get("session") or {}).get("ref") for k in ("now", "done", "next") for x in over.get(k) or []]
         refs.append(((o.get("talk") or {}).get("to") or {}).get("ref"))
-        out.update({r: o["id"] for r in refs if r})
+        out.update({r: o["id"] if out.get(r, o["id"]) == o["id"] else SEVERAL for r in refs if r})
     return out
 
 
@@ -1569,7 +1702,7 @@ def page_overview(org: str) -> dict | None:
         return None
     from tools.dashboard.plugins.summary import overview
     svc = overview_service()
-    if svc.mode() == "off":
+    if svc.mode() == "off" or org not in orgs_now().unattended:
         return None
     try:
         records = svc.load(org)
@@ -1590,11 +1723,13 @@ def page_projects(org: str) -> dict[str, dict]:
     if MOCK and _STATUS is None:
         return {}
     svc = status_service()
-    if svc.mode() == "off":
+    if svc.mode() == "off" or org not in orgs_now().unattended:
         return {}
     try:
         return svc.load(org)
     except Exception:  # noqa: BLE001
+        if _STRICT.get():
+            raise
         logger.warning("summary: projects of %s unreadable; sections by session", org, exc_info=True)
         return {}
 
@@ -1624,9 +1759,11 @@ def flush_seen() -> int:
         """Of the marks *stored*, those of cards and messages no longer on the
         page. One whose card isn't among the current ones goes once the mark is
         as old as they are: the card may only not have arrived here yet."""
-        now, old = _time.time(), _changed_since()
-        cards = {k: r for org in PAGE_ORGS for k, r in ask_service().current(org)}
-        requests = {ASKED_AWAY + k.rpartition(":")[2] for org in PAGE_ORGS for k, _r in asked_service().store.rows(org)}
+        now, old, got = _time.time(), _changed_since(), orgs_now()
+        if not got.complete:                    # the cards of one that can't be read now would count as gone
+            return set()
+        cards = {k: r for org in got.members for k, r in ask_service().current(org)}
+        requests = {ASKED_AWAY + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().store.rows(org)}
         return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
             not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
@@ -1644,24 +1781,31 @@ def decided_by_section(rows: list[tuple[str, dict]], projs: dict[str, dict], now
     return {t: projects.decided_lines(rows, names, since) for t, names in {**members, OTHER_ID: rest}.items()}
 
 
-def dismiss_status(key: str, at: str = "") -> bool:
+def dismiss_status(key: str, at: str = "", named: str = "") -> bool:
     """The operator dismissed the status card *key* as written at *at*, the one
     their page showed: a newer one may be stored that they haven't seen. What
     was decided without them stands on the same card and goes with it."""
     import time as _time
     section = key[len("status:"):]
-    for org in PAGE_ORGS:
+
+    def stands(org: str) -> tuple[str, str] | None:
+        """(when it was written, when the last thing on it was decided), or None."""
         projs = page_projects(org)
         rec = projs.get(section[2:]) if section.startswith("p-") else None
         if rec is None and section != OTHER_ID:
-            continue
+            return None
         decided = max((x["at"] for x in decided_by_section(ask_service().current(org), projs, _time.time())[section]), default="")
         written = (rec or {}).get("status_at") or ""
-        if not (written or decided):
-            continue
-        seen_book().mark("away:" + key, max(min(at or written, written), decided) if written else min(at or decided, decided))
-        return True
-    return False
+        return (written, decided) if written or decided else None
+    try:
+        org = org_holding(stands, named)
+    except LookupError as exc:
+        if type(exc) is not LookupError:        # not "it isn't there": two have it, or it can't be told
+            raise
+        return False
+    written, decided = stands(org)
+    seen_book().mark(section_mark("away:" + key, org), max(min(at or written, written), decided) if written else min(at or decided, decided))
+    return True
 
 
 #: "You asked for" of a section, as the page names it when it is dismissed. The
@@ -1680,21 +1824,24 @@ def asked_is_away(items: list[dict], seen: dict[str, str] | None) -> bool:
     return any(known) and all(k or o for k, o in zip(known, old))
 
 
-def dismiss_asked(key: str, at: str) -> bool | None:
+def dismiss_asked(key: str, at: str, named: str = "") -> bool | None:
     """The operator dismissed "You asked for" of the section *key*, as it was at
     *at*. False when it isn't on the page; None when it changed meanwhile, and
     then it stays: they haven't seen that."""
-    for o in build_state()["orgs"]:
-        for t in o["topics"]:
-            if ASKED + t["id"] == key and t.get("asked"):
-                if at != t["asked"]["at"]:
-                    return None
-                now = asks.now_iso()
-                for part in ("open", "today", "earlier"):
-                    for x in t["asked"][part]:
-                        seen_book().mark(ASKED_AWAY + x["id"], f"{now}/{x['state']}")
-                return True
-    return False
+    found = {o["id"]: t["asked"] for o in build_state()["orgs"] for t in o["topics"] if ASKED + t["id"] == key and t.get("asked")}
+    try:
+        asked = found[org_holding(found.get, named)]
+    except LookupError as exc:
+        if type(exc) is not LookupError:        # not "it isn't there": two have it, or it can't be told
+            raise
+        return False
+    if at != asked["at"]:
+        return None
+    now = asks.now_iso()
+    for part in ("open", "today", "earlier"):
+        for x in asked[part]:
+            seen_book().mark(ASKED_AWAY + x["id"], f"{now}/{x['state']}")
+    return True
 
 
 def _places(org: str) -> dict[str, dict]:
@@ -1842,179 +1989,208 @@ def _org_face(org: str) -> dict:
     return out
 
 
+def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
+    """One organization of the page, from its own rows alone."""
+    svc = ask_service()
+    topics: dict[str, dict] = {}
+    rows, projs = svc.current(org), page_projects(org)
+    titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
+    kept = decided_by_section(rows, projs, now)
+    for pkey, rec in projs.items():
+        from tools.dashboard.plugins.summary import projects, updates
+        mark = section_seen(seen, STATUS_AWAY + pkey, org)
+        status = projects.page_status(rec, decided=kept["p-" + pkey])
+        if status is not None and not projects.is_away(rec["status"], mark):
+            if seen is not None:
+                status["seen_at"] = section_seen(seen, STATUS_SEEN + pkey, org) or None
+        else:                               # nothing written, or put away: what was decided since still has to be found
+            status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
+        run = run_info(org, projs, pkey)
+        last = None if status else projects.page_status(rec)        # dismissed: still what was last known
+        topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
+                               "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
+                               "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {}), **({"last": last} if last else {})}
+    def other_work() -> dict:
+        return topics.setdefault(OTHER_ID, {"id": OTHER_ID, "label": OTHER_WORK, "title": OTHER_WORK, "source": None, "now": "", "asks": [], "_t": ""})
+
+    def section(row: dict) -> dict:
+        """The section a card of this session belongs to, made when it is the first there."""
+        sid = section_of(row, projs)
+        t = topics.get(sid)
+        if t is None:
+            ov = _overview_topic(org, row["session"])
+            label, title = _names({**row, "session_label": row.get("session_label") or titles.get(row["session_ref"])}, ov)
+            if title == OTHER_WORK:
+                return other_work()
+            ov.pop("_title", None)
+            t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
+                               # A card the dashboard filed has no session to open or write to.
+                               "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": row["session_ref"]},
+                               "now": "", "asks": [], "_t": row.get("created_at", "")}
+            t.update(ov)
+        return t
+
+    for key, row in rows:
+        if not on_page(row, now):
+            continue
+        t = section(row)
+        card = asks.page_ask(svc.with_designs(key, row), key)
+        if card["ref"]:                     # its working title, for the link that names it
+            title = titles.get(row["session_ref"]) or row.get("session_label") or ""
+            if title and not SESSION_ID.match(title):
+                card["ref"]["label"] = title
+        if asks.is_dashboards(row):         # named here, for the operator's eyes; never in the stored row
+            from tools.dashboard import use_control
+            card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
+        if seen is not None:                # null: never seen; left out: unknown, so nothing glows
+            card["seen_at"] = seen.get(key)
+            if (row.get("answer") or {}).get("old") and card["state"] != "yours":
+                card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
+        t["asks"].append(card)
+    # A reply to words on a card that has left the page stands in the card's section.
+    on_it, sent = {a["id"] for t in topics.values() for a in t["asks"]}, sent_messages(org, seen)
+    for m in list(sent):
+        if m["place"].get("kind") != "card" or m["place"].get("ref") in on_it:
+            continue
+        from tools.dashboard.plugins.summary import updates
+        try:
+            card = svc.card(org, m["place"]["ref"])
+            if orphaned(m, card):
+                t = section(card or {"session_ref": m["to"]["ref"], "session": m["to"]["ref"].partition("@")[0], "created_at": m["at"]})
+                m["place"] = {"kind": "section", "ref": t["id"], "about": "",
+                              "on": updates.clip(m["place"].get("about") or (card or {}).get("ask") or "", 80)}
+                t["_said"] = True
+        except Exception:  # noqa: BLE001 — one message is left out, never the page
+            logger.warning("summary: message %s has no place", m.get("id"), exc_info=True)
+            sent.remove(m)
+    from tools.dashboard.plugins.summary import projects
+    status = projects.decided_only([x for x in kept[OTHER_ID] if x["at"] > section_seen(seen, "away:status:" + OTHER_ID, org)])
+    if status:
+        other_work()["status"] = status
+    requests: dict[str, tuple[dict, list]] = {}
+    wanted = asked_for(org)
+    said_in = _places(org) if any(v["message"] for v in wanted) else {}
+
+    def asked_section(v: dict) -> dict:
+        """Where it was said: the section of its message, else of the session
+        that named it; else of the one that does it. A request alone never
+        makes a section (the operator, OD-149: three "Untitled work")."""
+        place = said_in.get(v["message"]) or {}
+        for t in topics.values():
+            if place.get("ref") and (t["id"] == place["ref"] if place.get("kind") != "card" else any(a["id"] == place["ref"] for a in t["asks"])):
+                return t
+        who = [r for r in (v["named_by"], v["ref"]) if r]
+        if projs:
+            from tools.dashboard.plugins.summary import projects
+            for r in who:
+                proj = projects.project_of(projs, r)
+                if proj:
+                    return topics["p-" + proj]
+        return next((topics[r] for r in who if r in topics), None) or other_work()
+    for v in wanted:
+        t = asked_section(v)
+        requests.setdefault(t["id"], (t, []))[1].append(v)
+    for t, items in requests.values():
+        if asked_is_away(items, seen):
+            continue
+        t["asked"] = asked_service().for_page(items, lambda ref: next(
+            (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
+    # A project with neither a question nor a status is sent only when a
+    # status could be written: the page keeps it among its quiet sections.
+    topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}
+    for k, t in topics.items():
+        if k.startswith(("p-", "s-")) and t["source"]:      # a message goes to the session the operator heard from last
+            refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
+                          if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
+            if not refs:                    # its cards have gone and a message is left: whoever that was with
+                refs = sorted((m["updated_at"], m["to"]["ref"]) for m in sent if m["to"].get("ref")
+                              and m["place"].get("kind") in ("section", "line") and m["place"].get("ref") == k)
+            t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]]) if k.startswith("p-") else ""
+    for t in topics.values():               # the session's own title, for the link that names it
+        if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
+            t["source"]["label"] = titles[t["source"]["ref"]]
+    working = working_sessions(org) if topics and not MOCK else None
+    for k, t in topics.items():             # an empty section still says whether somebody is at work there
+        who = projects.member_names(projs[k[2:]]) if k.startswith("p-") else \
+            {str((x or {}).get("ref") or "").partition("@")[0] for x in [t["source"], *(a.get("ref") for a in t["asks"])]} - {""}
+        n = working(who) if working else None
+        if n is not None:
+            t["working"] = n
+    out = []
+    # What holds something up comes first, oldest first: in its section, and its section in the row.
+    def held(t: dict) -> str:
+        return min((a["asked_at"] for a in t["asks"] if a.get("holds_up")), default="~")
+    for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
+                                                    -sum(1 for a in x["asks"] if "answer" not in a and (a.get("recheck") or {}).get("counts", True)), x["_t"])):
+        t.pop("_t")
+        t.pop("_said", None)
+        # What holds something up, then a card that came back and that they haven't seen since, then the rest;
+        # a question that may not wait for them any more after those that do.
+        t["asks"].sort(key=lambda a: ("answer" in a or not a.get("holds_up"),
+                                      (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, not (a.get("recheck") or {}).get("counts", True),
+                                      a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
+        if not t["now"]:
+            n = sum(1 for a in t["asks"] if "answer" not in a)
+            told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
+            t["now"] = "" if t["source"] is None or n or told or t.get("status") or not t["asks"] else "Working on your answers."
+        if t.get("status"):
+            from tools.dashboard.plugins.summary import projects
+            name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
+        out.append(t)
+    stamps = [r.get("updated_at", "") for _, r in rows]
+    shown = [a for t in out for a in t["asks"] if a.get("ref")]
+    talks = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown}, seen)
+    for a in shown:
+        if a["id"] in talks:
+            a["talk"] = talks[a["id"]]
+    sections = section_talks(org, {t["id"]: t["source"]["ref"] for t in out if t.get("status") and (t["source"] or {}).get("ref")}, seen)
+    for t in out:
+        if t["id"] in sections:
+            t["talk"] = sections[t["id"]]
+    over = page_overview(org)
+    talk = page_talk(org)
+    return ({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
+                 "messages": page_messages(org, sent, out),
+                 "topics": out or [{
+        "id": "quiet", "label": "All", "title": "Nothing waiting",
+        "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})
+
+
+def _only_a_line(org: str, line: str, why: str) -> dict:
+    """An organization, or the page itself, that has nothing to show but why."""
+    face = _org_face(org) if org else {"name": "Front page"}
+    return {"id": org, **face, "trouble": why, "updated_at": asks.now_iso(), "messages": [], "topics": [{
+        "id": "quiet", "label": "All", "title": line, "source": {"kind": "session", "ref": ""}, "now": line, "asks": []}]}
+
+
 @one_load
 def build_state(selected: dict | None = None) -> dict:
     """summary-view/5: per organization, one topic per session with open
     questions or recent receipts. Answered asks come back as receipts (their
     work, with the plain truth about delivery and silence) until dismissed."""
     import time as _time
-    svc = ask_service()
     now = _time.time()
     seen = seen_book().all()
+    got = orgs_now()
     orgs = []
-    for org in PAGE_ORGS:
-        topics: dict[str, dict] = {}
-        rows, projs = svc.current(org), page_projects(org)
-        titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
-        kept = decided_by_section(rows, projs, now)
-        for pkey, rec in projs.items():
-            from tools.dashboard.plugins.summary import projects, updates
-            mark = (seen or {}).get(STATUS_AWAY + pkey) or ""
-            status = projects.page_status(rec, decided=kept["p-" + pkey])
-            if status is not None and not projects.is_away(rec["status"], mark):
-                if seen is not None:
-                    status["seen_at"] = seen.get(STATUS_SEEN + pkey)
-            else:                               # nothing written, or put away: what was decided since still has to be found
-                status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
-            run = run_info(org, projs, pkey)
-            last = None if status else projects.page_status(rec)        # dismissed: still what was last known
-            topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
-                                   "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
-                                   "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {}), **({"last": last} if last else {})}
-        def other_work() -> dict:
-            return topics.setdefault(OTHER_ID, {"id": OTHER_ID, "label": OTHER_WORK, "title": OTHER_WORK, "source": None, "now": "", "asks": [], "_t": ""})
-
-        def section(row: dict) -> dict:
-            """The section a card of this session belongs to, made when it is the first there."""
-            sid = section_of(row, projs)
-            t = topics.get(sid)
-            if t is None:
-                ov = _overview_topic(org, row["session"])
-                label, title = _names({**row, "session_label": row.get("session_label") or titles.get(row["session_ref"])}, ov)
-                if title == OTHER_WORK:
-                    return other_work()
-                ov.pop("_title", None)
-                t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
-                                   # A card the dashboard filed has no session to open or write to.
-                                   "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": row["session_ref"]},
-                                   "now": "", "asks": [], "_t": row.get("created_at", "")}
-                t.update(ov)
-            return t
-
-        for key, row in rows:
-            if not on_page(row, now):
-                continue
-            t = section(row)
-            card = asks.page_ask(svc.with_designs(key, row), key)
-            if card["ref"]:                     # its working title, for the link that names it
-                title = titles.get(row["session_ref"]) or row.get("session_label") or ""
-                if title and not SESSION_ID.match(title):
-                    card["ref"]["label"] = title
-            if asks.is_dashboards(row):         # named here, for the operator's eyes; never in the stored row
-                from tools.dashboard import use_control
-                card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
-            if seen is not None:                # null: never seen; left out: unknown, so nothing glows
-                card["seen_at"] = seen.get(key)
-                if (row.get("answer") or {}).get("old") and card["state"] != "yours":
-                    card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
-            t["asks"].append(card)
-        # A reply to words on a card that has left the page stands in the card's section.
-        on_it, sent = {a["id"] for t in topics.values() for a in t["asks"]}, sent_messages(org, seen)
-        for m in list(sent):
-            if m["place"].get("kind") != "card" or m["place"].get("ref") in on_it:
-                continue
-            from tools.dashboard.plugins.summary import updates
-            try:
-                card = svc.card(org, m["place"]["ref"])
-                if orphaned(m, card):
-                    t = section(card or {"session_ref": m["to"]["ref"], "session": m["to"]["ref"].partition("@")[0], "created_at": m["at"]})
-                    m["place"] = {"kind": "section", "ref": t["id"], "about": "",
-                                  "on": updates.clip(m["place"].get("about") or (card or {}).get("ask") or "", 80)}
-                    t["_said"] = True
-            except Exception:  # noqa: BLE001 — one message is left out, never the page
-                logger.warning("summary: message %s has no place", m.get("id"), exc_info=True)
-                sent.remove(m)
-        from tools.dashboard.plugins.summary import projects
-        status = projects.decided_only([x for x in kept[OTHER_ID] if x["at"] > ((seen or {}).get("away:status:" + OTHER_ID) or "")])
-        if status:
-            other_work()["status"] = status
-        requests: dict[str, tuple[dict, list]] = {}
-        wanted = asked_for(org)
-        said_in = _places(org) if any(v["message"] for v in wanted) else {}
-
-        def asked_section(v: dict) -> dict:
-            """Where it was said: the section of its message, else of the session
-            that named it; else of the one that does it. A request alone never
-            makes a section (the operator, OD-149: three "Untitled work")."""
-            place = said_in.get(v["message"]) or {}
-            for t in topics.values():
-                if place.get("ref") and (t["id"] == place["ref"] if place.get("kind") != "card" else any(a["id"] == place["ref"] for a in t["asks"])):
-                    return t
-            who = [r for r in (v["named_by"], v["ref"]) if r]
-            if projs:
-                from tools.dashboard.plugins.summary import projects
-                for r in who:
-                    proj = projects.project_of(projs, r)
-                    if proj:
-                        return topics["p-" + proj]
-            return next((topics[r] for r in who if r in topics), None) or other_work()
-        for v in wanted:
-            t = asked_section(v)
-            requests.setdefault(t["id"], (t, []))[1].append(v)
-        for t, items in requests.values():
-            if asked_is_away(items, seen):
-                continue
-            t["asked"] = asked_service().for_page(items, lambda ref: next(
-                (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
-        # A project with neither a question nor a status is sent only when a
-        # status could be written: the page keeps it among its quiet sections.
-        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}
-        for k, t in topics.items():
-            if k.startswith(("p-", "s-")) and t["source"]:      # a message goes to the session the operator heard from last
-                refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
-                              if (a.get("ref") or {}).get("ref"))        # the dashboard's own cards have no session
-                if not refs:                    # its cards have gone and a message is left: whoever that was with
-                    refs = sorted((m["updated_at"], m["to"]["ref"]) for m in sent if m["to"].get("ref")
-                                  and m["place"].get("kind") in ("section", "line") and m["place"].get("ref") == k)
-                t["source"]["ref"] = refs[-1][1] if refs else _member_ref(projs[k[2:]]) if k.startswith("p-") else ""
-        for t in topics.values():               # the session's own title, for the link that names it
-            if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
-                t["source"]["label"] = titles[t["source"]["ref"]]
-        working = working_sessions(org) if topics and not MOCK else None
-        for k, t in topics.items():             # an empty section still says whether somebody is at work there
-            who = projects.member_names(projs[k[2:]]) if k.startswith("p-") else \
-                {str((x or {}).get("ref") or "").partition("@")[0] for x in [t["source"], *(a.get("ref") for a in t["asks"])]} - {""}
-            n = working(who) if working else None
-            if n is not None:
-                t["working"] = n
-        out = []
-        # What holds something up comes first, oldest first: in its section, and its section in the row.
-        def held(t: dict) -> str:
-            return min((a["asked_at"] for a in t["asks"] if a.get("holds_up")), default="~")
-        for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
-                                                        -sum(1 for a in x["asks"] if "answer" not in a and (a.get("recheck") or {}).get("counts", True)), x["_t"])):
-            t.pop("_t")
-            t.pop("_said", None)
-            # What holds something up, then a card that came back and that they haven't seen since, then the rest;
-            # a question that may not wait for them any more after those that do.
-            t["asks"].sort(key=lambda a: ("answer" in a or not a.get("holds_up"),
-                                          (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, not (a.get("recheck") or {}).get("counts", True),
-                                          a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
-            if not t["now"]:
-                n = sum(1 for a in t["asks"] if "answer" not in a)
-                told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
-                t["now"] = "" if t["source"] is None or n or told or t.get("status") or not t["asks"] else "Working on your answers."
-            if t.get("status"):
-                from tools.dashboard.plugins.summary import projects
-                name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
-            out.append(t)
-        stamps = [r.get("updated_at", "") for _, r in rows]
-        shown = [a for t in out for a in t["asks"] if a.get("ref")]
-        talks = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown}, seen)
-        for a in shown:
-            if a["id"] in talks:
-                a["talk"] = talks[a["id"]]
-        sections = section_talks(org, {t["id"]: t["source"]["ref"] for t in out if t.get("status") and (t["source"] or {}).get("ref")}, seen)
-        for t in out:
-            if t["id"] in sections:
-                t["talk"] = sections[t["id"]]
-        over = page_overview(org)
-        talk = page_talk(org)
-        orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
-                     "messages": page_messages(org, sent, out),
-                     "topics": out or [{
-            "id": "quiet", "label": "All", "title": "Nothing waiting",
-            "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})
+    for org in got.shown:
+        try:
+            one = _org_state(org, seen, now)
+        except Exception:  # noqa: BLE001 — one organization's trouble isn't the others'
+            if len(got.shown) == 1:             # the page keeps what it has when it hears nothing
+                raise
+            logger.warning("summary: %s could not be drawn", org, exc_info=True)
+            one = _only_a_line(org, page_orgs.UNREADABLE, "unreadable")
+        one["unattended"] = org in got.unattended
+        # Their own space is there from the start; it shows once there is something in it.
+        if org == PERSONAL and orgs and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one:
+            continue
+        orgs.append(one)
+    orgs += [_only_a_line(o, line, why) for names, line, why in (
+        (got.not_set_up, page_orgs.NOT_SET_UP, "not set up"), (got.unreadable, page_orgs.UNREADABLE, "unreadable"),
+        (got.not_known_here, page_orgs.NOT_KNOWN_HERE, "not known here")) for o in names]
+    if not orgs:
+        orgs = [_only_a_line("", page_orgs.NO_LIST if not got.known else "No organization is shown here.", "unreadable" if not got.known else "none")]
     sel = selected or {}
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), orgs[0])
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])

@@ -81,6 +81,11 @@ def test_not_knowing_who_they_are_there_is_said(w):
     w.is_ = {"garden": "not known here"}
     got = w.now()
     assert got.not_known_here == ("garden",) and "garden" not in got.shown and not got.complete
+    w.t += po.LOST_S                                    # it was theirs; after a day it no longer counts as missing
+    assert w.now().complete
+    fresh = World()
+    fresh.is_ = {"garden": "not known here"}
+    assert fresh.now().complete                         # it never was, here: nothing is missing
 
 
 def test_one_slow_store_holds_up_nobody_who_has_a_list(w):
@@ -107,9 +112,31 @@ def test_one_that_cant_be_read_is_neither_missing_nor_unfinished(w):
     w.now()
     w.broken = {"garden"}
     got = w.now()
+    assert got.shown == ("garden", "tools", "personal") and not got.complete        # for a minute it stays, as something that can't be told
+    w.t += po.HOLDS_S
+    got = w.now()
     assert (got.shown, got.unreadable, got.not_set_up) == (("tools", "personal"), ("garden",), ())
     w.broken, w.here, w.no_row = set(), ["tools"], ["garden", "stray"]
     assert w.now().unreadable == ("garden",) and w.now().unreadable == ("garden",)      # it was here; a stray file never was
+    w.here, w.no_row = ["garden", "tools"], []
+    assert w.now().shown == ("garden", "tools", "personal") and w.now().complete
+    w.broken = {"garden"}
+    assert "garden" in w.now().shown                    # the minute begins anew
+
+
+def test_one_failed_look_is_tried_again_at_once(w):
+    fails = [OSError("locked")]
+    w.orgs.membership = lambda o: (_ for _ in ()).throw(fails.pop()) if o == "garden" and fails else "member"
+    assert w.now().complete and w.now().shown == ("garden", "tools", "personal")
+
+
+def test_a_busy_store_isnt_one_without_it():
+    def busy(org):
+        raise OSError("database is locked")
+    for named in ("", "a"):
+        with pytest.raises(po.Unreadable):
+            po.holding(po.Orgs(shown=("a",)), busy, named)
+    assert po.holding(po.Orgs(shown=("a", "b")), lambda o: o == "b" or busy(o)) == "b"
 
 
 def test_it_is_asked_again_only_after_a_moment(w):
@@ -202,10 +229,13 @@ def test_the_organization_of_a_thing_is_found_or_refused_never_guessed():
 
 def test_what_may_lie_in_one_that_cant_be_read_isnt_missing():
     orgs = po.Orgs(shown=("a", "b"), unreadable=("c",))
-    for has in (lambda o: False, {"a"}.__contains__):
-        with pytest.raises(po.Unreadable):
-            po.holding(orgs, has)                       # not certain either way
-    assert po.holding(orgs, {"a"}.__contains__, "a") == "a"
+    with pytest.raises(po.Unreadable):
+        po.holding(orgs, lambda o: False)
+    for named in ("", "a"):                             # where it is found, trouble elsewhere doesn't matter
+        assert po.holding(orgs, {"a"}.__contains__, named) == "a"
+    with pytest.raises(LookupError) as e:
+        po.holding(orgs, lambda o: False, "a")
+    assert type(e.value) is LookupError                 # named, read, and not there
     with pytest.raises(po.Unreadable):
         po.holding(orgs, {"a"}.__contains__, "c")
     with pytest.raises(po.NotKnownHere):

@@ -38,7 +38,7 @@ def d(org, monkeypatch):  # noqa: F811
     svc.clock = lambda: real() + now["t"]
     said = messages.MessageService(runtime._SetStore(MESSAGE_SET_ID), runtime._SetStore("session.message.reply"),
                                    deliver=lambda ref, msg, cid: sent.append(msg) or True)
-    for name, value in {"_ASKS": svc, "_MESSAGES": said, "_SUCCESSION": None, "PAGE_ORGS": (ORG,), "bind_loop": lambda loop: None,
+    for name, value in {"_ASKS": svc, "_MESSAGES": said, "_SUCCESSION": None, "orgs_now": lambda: runtime.page_orgs.Orgs(shown=(ORG,), members=(ORG,), unattended=(ORG,)), "bind_loop": lambda loop: None,
                         "machine_label": lambda: "alpha", "_overview_topic": lambda org, s: {}, "session_ended": lambda name: False,
                         "writable_sessions": lambda state: {"s1@alpha": ORG}, "live_session_rows": lambda org: []}.items():
         monkeypatch.setattr(runtime, name, value)

@@ -23,7 +23,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tools.dashboard import api_auth  # noqa: E402
-from tools.dashboard.plugins.summary import activity, asks, librarian, runtime  # noqa: E402
+from tools.dashboard.plugins.summary import activity, asks, librarian, page_orgs, runtime  # noqa: E402
 from tools.dashboard.plugins.summary.entrypoints import api, schemas  # noqa: E402,F401
 from tools.graph import settings_ops  # noqa: E402
 
@@ -58,7 +58,8 @@ async def tell_owner(org, key, op):                         # the test decides w
 
 
 import contextlib  # noqa: E402
-runtime.PAGE_ORGS, runtime.MOCK, api.MOCK = (ORG,), False, False
+runtime.MOCK, api.MOCK = False, False
+runtime.orgs_now = lambda: page_orgs.Orgs(shown=(ORG,), members=(ORG,), unattended=(ORG,))
 if ORG != "personal":                                       # nothing is signed in the operator's own space
     runtime.own_rows = rows
     settings_ops.signed_only, settings_ops.signature_missing = contextlib.nullcontext, lambda org: None  # tested in test_unsigned.py

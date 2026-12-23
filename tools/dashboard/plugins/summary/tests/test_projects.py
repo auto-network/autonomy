@@ -718,7 +718,7 @@ def test_the_operator_dismisses_a_status_and_its_section_is_quiet(page, w, monke
     shown = page.topics()[0]["status"]
     assert shown and "last" not in page.topics()[0]
     assert c.post("/api/summary/dismiss", json={"ask": key}).json() == {"ok": True}
-    assert not page.topics()[0].get("status") and runtime.seen_book().all()[runtime.STATUS_AWAY + "lending"]
+    assert not page.topics()[0].get("status") and runtime.seen_book().all()[runtime.section_mark(runtime.STATUS_AWAY + "lending", "autonomy")]
     last = page.topics()[0]["last"]                              # an empty section can still say where it stood
     assert last["where"] == shown["where"] and last["at"] == shown["at"] and "seen_at" not in last
     monkeypatch.setattr(runtime, "MOCK", False)

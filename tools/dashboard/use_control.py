@@ -105,9 +105,12 @@ def card(row: dict, *, named: bool) -> dict:
 
 def _file_card(row: dict) -> None:
     from tools.dashboard.plugins.summary import librarian, runtime
-    named = row["org"] in runtime.PAGE_ORGS
+    named = row["org"] in runtime.shown_orgs()
+    place = row["org"] if named else runtime.own_place()
+    if not place:
+        raise RuntimeError("the page shows no organization right now, so a stop can't be put on it")
     runtime.ask_service().file_own(
-        row["org"] if named else runtime.PAGE_ORGS[0], librarian.machine_tag(), runtime.machine_label(),
+        place, librarian.machine_tag(), runtime.machine_label(),
         card(row, named=named), {"kind": CARD_ACTION, "ref": use_gate.card_ref(row), "named": named})
 
 
@@ -161,7 +164,7 @@ def _withdraw_cards(state: dict) -> None:
     """The question is settled elsewhere, so its open cards go."""
     from tools.dashboard.plugins.summary import runtime
     svc = runtime.ask_service()
-    for org in runtime.PAGE_ORGS:
+    for org in runtime.orgs_now().members:
         for key, row in svc.store.rows(org):
             action = (row.get("submitted") or {}).get("action") or {}
             if row.get("state") == "shown" and action.get("kind") == CARD_ACTION \

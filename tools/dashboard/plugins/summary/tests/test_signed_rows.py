@@ -111,7 +111,7 @@ def test_the_whole_life_of_questions_through_the_routes_and_signed_settings(org,
                           deliver=lambda ref, msg, cid: sent.append(msg) or True, reviewer=None)
     monkeypatch.setattr(runtime, "_ASKS", svc)
     monkeypatch.setattr(runtime, "_SUCCESSION", None)
-    monkeypatch.setattr(runtime, "PAGE_ORGS", (ORG,))
+    monkeypatch.setattr(runtime, "orgs_now", lambda: runtime.page_orgs.Orgs(shown=(ORG,), members=(ORG,), unattended=(ORG,)))
     monkeypatch.setattr(runtime, "bind_loop", lambda loop: None)
     monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
     monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: sent.append(text) or True)

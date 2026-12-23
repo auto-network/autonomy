@@ -158,20 +158,23 @@ def tell_operator(spend: dict[str, Any], *, now: float | None = None) -> None:
     """File what the figures call for, once a month at most, whichever machine
     took the reading; withdraw a card whose reason is gone."""
     from tools.dashboard.plugins.summary import librarian, runtime
-    svc, org = runtime.ask_service(), runtime.PAGE_ORGS[0]
+    svc, org = runtime.ask_service(), runtime.own_place()
+    if not org:
+        return
     now = time.time() if now is None else now
     wanted, month = _wanted(spend, now), time.strftime("%Y-%m", time.gmtime(now))
-    rows = svc.store.rows(org)
+    # Also where it was filed before their own space was on the page.
+    rows = [(o, key, row) for o in runtime.shown_orgs() for key, row in svc.store.rows(o)]
     for about, card in wanted.items():
         ask_id = f"openrouter-{about}-{month}"
-        if not any(r.get("ask_id") == ask_id for _k, r in rows):
+        if not any(r.get("ask_id") == ask_id for _o, _k, r in rows):
             svc.file_own(org, librarian.machine_tag(), runtime.machine_label(),
                          {"id": ask_id, "section": "Agent spend", "default": "leave", **card},
                          {"kind": CARD_ACTION, "about": about})
-    for key, row in rows:
+    for of, key, row in rows:
         action = (row.get("submitted") or {}).get("action") or {}
         if action.get("kind") == CARD_ACTION and row.get("state") == "shown" and action.get("about") not in wanted:
-            svc.withdraw(org, key)
+            svc.withdraw(of, key)
 
 
 def tick(*, updated_at: str, upsert_by_key: Callable[..., Any]) -> None:

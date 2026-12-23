@@ -84,12 +84,13 @@ def test_the_row_refuses_what_it_does_not_know():
 @pytest.fixture
 def page(monkeypatch):
     from tools.dashboard.plugins.summary import asks, librarian, runtime
+    monkeypatch.setattr(runtime, "orgs_now", lambda: runtime.page_orgs.Orgs(shown=("alpha",), members=("alpha",)))
     svc = asks.AskService(runtime.MemoryAskStore(), notify=lambda *a: True, deliver=lambda *a: True, act=runtime._act_on_answer)
     monkeypatch.setattr(runtime, "_ASKS", svc)
     monkeypatch.setattr(librarian, "machine_tag", lambda: "tag")
     monkeypatch.setattr(runtime, "machine_label", lambda: "Home")
-    svc.shown = lambda: [r["ask"] for _k, r in svc.store.rows(runtime.PAGE_ORGS[0]) if r["state"] == "shown"]
-    svc.org = runtime.PAGE_ORGS[0]
+    svc.shown = lambda: [r["ask"] for _k, r in svc.store.rows(runtime.own_place()) if r["state"] == "shown"]
+    svc.org = runtime.own_place()
     return svc
 
 

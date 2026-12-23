@@ -467,13 +467,15 @@ def _seed_mock(svc: SummaryService) -> None:
     exists (tools/summaryview/fixtures/mock_seed.json)."""
     import json
     from pathlib import Path
+
+    from tools.dashboard.plugins.summary.runtime import MOCK_ORGS
     seed = Path(__file__).resolve().parents[3] / "summaryview" / "fixtures" / "mock_seed.json"
     try:
         data = json.loads(seed.read_text())
     except (OSError, ValueError):
         return
     for entry in data.get("sessions", []):
-        org, session = entry.get("org", "autonomy"), entry["session"]
+        org, session = entry.get("org") or MOCK_ORGS[0], entry["session"]
         for rev in entry.get("revisions", []):
             svc.store.write_revision(org, session, rev)
         for gen in entry.get("generations", []):

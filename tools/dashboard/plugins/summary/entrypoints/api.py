@@ -39,7 +39,72 @@ def _err(msg: str, status: int) -> JSONResponse:
 def _mock_org() -> str:
     """Fixture data belongs to the organization the page shows."""
     from tools.dashboard.plugins.summary import runtime
-    return runtime.PAGE_ORGS[0]
+    return runtime.MOCK_ORGS[0]
+
+
+async def _holder(rt, has, named) -> str | JSONResponse:
+    """The organization that has what the page is about, or its refusal. The
+    page names it (``org``); one that is still open in an older version
+    doesn't, and is then answered only when it can be only one."""
+    return await _found(rt.org_holding, has, str(named or ""))
+
+
+async def _found(look, *args) -> str | JSONResponse:
+    from tools.dashboard.plugins.summary import page_orgs
+    try:
+        return await asyncio.to_thread(look, *args)
+    except LookupError as exc:
+        return _not_one(exc, page_orgs)
+
+
+async def _act(rt, do):
+    """Carry out what the operator does, reading strictly all the way: what
+    can't be read in between must not pass for "no such card" (they would get
+    their words back as refused) nor for "nothing stands there" (it would be
+    written over). The result, or 503: the page sends it again by itself."""
+    from tools.dashboard.plugins.summary import page_orgs
+    from tools.graph import settings_ops
+
+    def strictly():
+        with rt.reading_strictly():
+            return do()
+    try:
+        return await asyncio.to_thread(strictly)
+    except settings_ops.SettingsSignerRefused:  # it has its own word and sentence (_saved_or_said)
+        raise
+    except (page_orgs.Unclear, page_orgs.NotKnownHere, page_orgs.Unreadable) as exc:
+        return _not_one(exc, page_orgs)
+    except Exception as exc:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).warning("summary: what the operator did could not be carried out", exc_info=True)
+        return _not_one(page_orgs.Unreadable(str(exc)), page_orgs)
+
+
+def _not_one(exc: LookupError, page_orgs) -> JSONResponse:
+    if isinstance(exc, page_orgs.Unclear):
+        return JSONResponse({"status": "unclear", "error": "Two of your organizations have this, and the page didn't say which one it means. "
+                                                           "Reload the page and try again."}, status_code=409)
+    if isinstance(exc, page_orgs.NotKnownHere):
+        return JSONResponse({"status": "missing", "error": page_orgs.NOT_KNOWN_HERE}, status_code=409)
+    if isinstance(exc, page_orgs.Unreadable):
+        return JSONResponse({"status": "unreadable", "error": "Your organizations can't be read right now. Nothing was changed. Try again in a minute."},
+                            status_code=503)
+    return JSONResponse({"status": "missing", "error": "that is not on the summary page"}, status_code=404)
+
+
+def _one_org(rt, named) -> str | JSONResponse:
+    """The organization the page named, or the only one it shows."""
+    shown = rt.shown_orgs()
+    org = str(named or "") or (shown[0] if len(shown) == 1 else "")
+    if org in shown:
+        return org
+    return JSONResponse({"status": "unclear", "error": "Which organization? Reload the page and try again."}, status_code=409) if not org else \
+        _err("not an organization of the page", 404)
+
+
+def _not_shown(rt, org: str) -> JSONResponse:
+    words, status = rt.why_not(org)
+    return _err(words, status)
 
 
 def _session_org(session: str) -> str:
@@ -256,10 +321,8 @@ async def post_ask(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return _err("body must be an object", 400)
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
-        return _err(f"The operator's summary page does not show the {org} organization yet, so a question asked "
-                    "here would reach no one. Ask in your conversation as before; approvals still go through "
-                    "Central.", 403)
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
     ref = f"{session}@{rt.machine_label()}"
     out = await asyncio.to_thread(rt.ask_service().submit, org, session, ref, _session_label(session), body,
                                   subject=librarian.subject(session))
@@ -345,7 +408,7 @@ async def post_adopt(request: Request) -> JSONResponse:
     if not old or old.split("@", 1)[0] == session:
         return _err("from (the session being succeeded) required", 400)
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not an organization of the page", 404)
     out = await rt.take_over(org, old, session)
     if out.get("status") == "ok":
@@ -368,7 +431,7 @@ async def post_handover(request: Request) -> JSONResponse:
     if not to or to == session:
         return _err("to (the successor session) required", 400)
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not an organization of the page", 404)
     out = await asyncio.to_thread(rt.succession().name, org, session, to)
     return JSONResponse(out, status_code=200 if out["status"] == "ok" else 403)
@@ -386,7 +449,7 @@ async def post_succeed(request: Request) -> JSONResponse:
         org, old, to, tag = (str(body[k]) for k in ("org", "from", "to", "tag"))
     except (ValueError, KeyError, TypeError):
         return _err("org, from, to and tag required", 400)
-    if org not in rt.PAGE_ORGS or not all((old, to, tag)):
+    if org not in rt.shown_orgs() or not all((old, to, tag)):
         return _err("org, from, to and tag required", 400)
     out = await asyncio.to_thread(rt.succession().take, org, old, to, tag)
     return JSONResponse(out, status_code=200 if out["status"] == "ok" else 403)
@@ -447,9 +510,13 @@ async def post_answer(request: Request) -> JSONResponse:
     rt = _asks()
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
-    out = await asyncio.to_thread(lambda: rt.ask_service().answer(org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files,
-                                                                  n=n, waited=body.get("waited") is True))
+    org = await _found(rt.card_org, key, n, str(body.get("org") or ""))
+    if isinstance(org, JSONResponse):
+        return org
+    out = await _act(rt, lambda: rt.ask_service().answer(org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files,
+                                                         n=n, waited=body.get("waited") is True))
+    if isinstance(out, JSONResponse):
+        return out
     _tell(rt, org, key, out)
     status = 404 if out.get("status") == "missing" else 400 if out.get("status") == "rejected" else 200
     return JSONResponse(out, status_code=status)
@@ -484,7 +551,7 @@ async def post_answer_arrived(request: Request) -> JSONResponse:
         rt.validate_row(AskAnswerV1, op)
     except (ValueError, KeyError, TypeError, SchemaValidationError):
         return _err("org, ask and op required", 400)
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not an organization of the page", 404)
     done = await asyncio.to_thread(rt.ask_service().apply, org, key, op)
     return JSONResponse({"ok": True, "delivered": done})
@@ -511,29 +578,66 @@ async def post_message(request: Request) -> JSONResponse:
     rt, n = _asks(), _number(body)
     if isinstance(n, JSONResponse):
         return n
-    for o in rt.PAGE_ORGS if n else ():             # sent already, whatever has become of its session since
-        again = await asyncio.to_thread(rt.message_service().sent, o, n, text)
-        if again:
-            return JSONResponse(again, status_code=400 if again["status"] == "rejected" else 200)
+    from tools.dashboard.plugins.summary import page_orgs
+
+    async def before(org: str = "") -> JSONResponse | None:
+        """Sent already, whatever has become of its session since: in *org*, or wherever it went."""
+        again = await _act(rt, lambda: (rt.message_service().sent(org, n, text) if org else rt.sent_before(n, text, str(body.get("org") or ""))) if n else None)
+        return again if again is None or isinstance(again, JSONResponse) else JSONResponse(again, status_code=400 if again["status"] == "rejected" else 200)
     if body.get("overview") is True:                # who answers here is this dashboard's to say, never the page's
-        org = str(body.get("org") or next(iter(rt.PAGE_ORGS)))
-        ref = await asyncio.to_thread(rt.who_answers, org) if org in rt.PAGE_ORGS else ""
+        org = _one_org(rt, body.get("org"))
+        if isinstance(org, JSONResponse):
+            return org
+        again = await before(org)
+        if again:
+            return again
+        ref = await _act(rt, lambda: rt.who_answers(org))
+        if isinstance(ref, JSONResponse):
+            return ref
         if ref and await asyncio.to_thread(rt.session_state, ref) == "ended":       # never on to somebody else in silence
             return _err("the session that answers here has ended; nothing was sent", 409)
         writable = {ref: org} if ref else {}
     else:
-        writable = rt.writable_sessions(await asyncio.to_thread(rt.build_state, None))
-    if ref not in writable:                         # a page opened before a handover still names the old session
-        now = [(o, await asyncio.to_thread(rt.succession().follow, o, ref)) for o in rt.PAGE_ORGS]
-        ref = next((r for o, r in now if writable.get(r) == o), ref)
+        named = str(body.get("org") or "")
+
+        def writable_now() -> tuple[dict, str, list[dict]]:
+            """(who can be written to, *ref* or who follows it, the organizations they are in)"""
+            orgs = [o for o in rt.build_state(None)["orgs"] if not named or o["id"] in (named, "")]
+            to_them = rt.writable_sessions({"orgs": orgs})
+            if ref in to_them:
+                return to_them, ref, orgs
+            # a page opened before a handover still names the old session
+            now = [(o, rt.succession().follow(o, ref)) for o in rt.shown_orgs()]
+            return to_them, next((r for o, r in now if to_them.get(r) == o), ref), orgs
+        # As the page is drawn: a part of it that can't be read holds up no message to a session that is there.
+        try:
+            writable, found, _orgs = await asyncio.to_thread(writable_now)
+        except Exception:  # noqa: BLE001 — with one organization its trouble is the page's; the second look says what it is
+            writable, found = {}, ref
+        if found not in writable:                   # not there, or can't it be told? Only now does every part count
+            got = await _act(rt, writable_now)
+            if isinstance(got, JSONResponse):
+                return got
+            writable, found, orgs = got
+            if found not in writable:
+                again = await before()              # its session is on the page no more
+                if again:
+                    return again
+                if any(o.get("trouble") == "unreadable" for o in orgs):
+                    return _not_one(page_orgs.Unreadable(ref), page_orgs)
+        ref = found
     org = writable.get(ref)
+    if org == rt.SEVERAL:
+        return _not_one(page_orgs.Unclear(ref), page_orgs)
     if not org:
         return _err("that session is not on the summary page", 404)
     principal = api_auth.principal_from_request(request)
-    out = await asyncio.to_thread(
-        rt.message_service().send, org, to=ref, text=text, place=messages.place_of(body),
+    out = await _act(rt, lambda: rt.message_service().send(
+        org, to=ref, text=text, place=messages.place_of(body),
         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(),
-        showing=messages.showing_of(body), files=files, n=n)
+        showing=messages.showing_of(body), files=files, n=n))
+    if isinstance(out, JSONResponse):
+        return out
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
@@ -542,14 +646,18 @@ async def post_message_dismiss(request: Request) -> JSONResponse:
     if denied:
         return denied
     try:
-        key = str((await request.json()).get("id") or "")
+        body = await request.json()
+        key, named = str(body.get("id") or ""), body.get("org")
     except (ValueError, AttributeError):
-        key = ""
+        key, named = "", ""
     rt = _asks()
-    for org in rt.PAGE_ORGS:
-        if key.startswith("msg:") and await asyncio.to_thread(rt.put_message_away, org, key[4:]):
-            return JSONResponse({"ok": True})
-    return _err("no such message", 404)
+    if not key.startswith("msg:"):
+        return _err("no such message", 404)
+    org = await _holder(rt, lambda o: rt.message_service().message(o, key[4:]), named)
+    if isinstance(org, JSONResponse):
+        return org
+    done = await _act(rt, lambda: rt.put_message_away(org, key[4:]))
+    return done if isinstance(done, JSONResponse) else JSONResponse({"ok": True})
 
 
 async def _session_body(request: Request):
@@ -561,8 +669,8 @@ async def _session_body(request: Request):
         body = await request.json()
     except ValueError:
         return _err("body must be JSON", 400)
-    if who[1] not in _asks().PAGE_ORGS:
-        return _err(f"The front page does not show the {who[1]} organization yet", 403)
+    if who[1] not in _asks().shown_orgs():
+        return _not_shown(_asks(), who[1])
     return (*who, body if isinstance(body, dict) else {})
 
 
@@ -607,8 +715,8 @@ async def get_took(request: Request) -> JSONResponse:
         return who
     session, org = who
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
-        return _err(f"The front page does not show the {org} organization yet", 403)
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
     ref = f"{session}@{rt.machine_label()}".lower()
     items = await asyncio.to_thread(rt.asked_service().view, org)
     return JSONResponse({"requests": [{**{k: v[k] for k in ("id", "line", "words", "state", "at", "bare")}, "stands": asked.says(v)}
@@ -653,8 +761,8 @@ async def post_say(request: Request) -> JSONResponse:
         return _err("body must be JSON", 400)
     body = body if isinstance(body, dict) else {}
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
-        return _err(f"The front page does not show the {org} organization yet", 403)
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
     from tools.dashboard.plugins.summary import say
     on, how = say.OVERVIEW, "instead" if body.get("how") == "instead" else ""
     if body.get("on"):
@@ -675,8 +783,8 @@ async def post_answers(request: Request) -> JSONResponse:
         return who
     session, org = who
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
-        return _err(f"The front page does not show the {org} organization yet", 403)
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
     out = await asyncio.to_thread(rt.answering_service().propose, org, session)
     return JSONResponse(out, status_code=409 if out["status"] == "refused" else 200)
 
@@ -694,7 +802,7 @@ async def get_say_seen(request: Request) -> JSONResponse:
     on = say.OVERVIEW
     if request.query_params.get("on"):
         on = await asyncio.to_thread(_own_key, rt, org, session, request.query_params["on"])
-    if org not in rt.PAGE_ORGS or not on:
+    if org not in rt.shown_orgs() or not on:
         return JSONResponse({"seen": None})
     return JSONResponse(await asyncio.to_thread(rt.say_service().seen_last, org, session, on))
 
@@ -707,6 +815,13 @@ def _document_reply(out: dict | None) -> JSONResponse:
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400, "changed": 409, "conflict": 409}.get(out.get("status"), 200))
 
 
+def _document_refused(exc: Exception) -> JSONResponse:
+    from tools.dashboard.plugins.summary import page_orgs
+    if isinstance(exc, (page_orgs.Unclear, page_orgs.Unreadable, page_orgs.NotKnownHere)):
+        return _not_one(exc, page_orgs)
+    return _err(str(exc), 400)
+
+
 async def get_document(request: Request) -> JSONResponse:
     """The operator's view of a document: its sentences, suggestions, who
     answers for it, what was said, and the wording that waits."""
@@ -716,7 +831,7 @@ async def get_document(request: Request) -> JSONResponse:
     rt, note = _asks(), request.path_params["note"]
 
     def find():
-        for org in rt.PAGE_ORGS:
+        for org in rt.note_orgs(note, request.query_params.get("org") or ""):
             out = rt.document_service().view(org, note, rt.session_name)
             if out:
                 return out
@@ -724,7 +839,7 @@ async def get_document(request: Request) -> JSONResponse:
     try:
         return _document_reply(await asyncio.to_thread(find))
     except (ValueError, LookupError) as exc:
-        return _err(str(exc), 400)
+        return _document_refused(exc)
 
 
 async def post_document_say(request: Request) -> JSONResponse:
@@ -749,21 +864,29 @@ async def post_document_say(request: Request) -> JSONResponse:
     by = principal.persona_id or principal.subject or "operator"
 
     def say():
-        out = None
-        for org in rt.PAGE_ORGS if number else ():      # said already, whatever has become of the document since
-            again = rt.document_service().messages.sent(org, number, text)
+        named, sent = str(body.get("org") or ""), rt.document_service().messages
+        try:
+            where = rt.note_orgs(note, named)
+        except LookupError:                         # what was said before is found by its number, whatever the document is now
+            again = rt.sent_before(number, text, named, sent)
             if again:
                 return again
-        for org in rt.PAGE_ORGS:
+            raise
+        again = next((x for x in (sent.sent(o, number, text) for o in where) if x), None) if number else None
+        again = again or (rt.sent_before(number, text, named, sent) if not where else None)
+        if again:
+            return again
+        out = {"status": "missing"}
+        for org in where:
             out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files, part=str(body.get("part") or "")[:4096],
                                             machine_tag=librarian.machine_tag(), n=number)
             if out["status"] != "missing":
                 break
         return out
     try:
-        return _document_reply(await asyncio.to_thread(say))
+        return _document_reply(await asyncio.to_thread(rt.strictly, say))
     except (ValueError, LookupError) as exc:
-        return _err(str(exc), 400)
+        return _document_refused(exc)
 
 
 async def post_document_decide(request: Request) -> JSONResponse:
@@ -782,16 +905,16 @@ async def post_document_decide(request: Request) -> JSONResponse:
     persona = api_auth.principal_from_request(request).persona_id
 
     def decide():
-        out = None
-        for org in rt.PAGE_ORGS:
+        out = {"status": "missing"}
+        for org in rt.note_orgs(note, str(body.get("org") or "")):
             out = rt.document_service().decide(org, note, mid, keep=keep, persona_id=persona)
             if out["status"] != "missing":
                 break
         return out
     try:
-        return _document_reply(await asyncio.to_thread(decide))
+        return _document_reply(await asyncio.to_thread(rt.strictly, decide))
     except (ValueError, LookupError) as exc:
-        return _err(str(exc), 400)
+        return _document_refused(exc)
 
 
 async def post_document_undo(request: Request) -> JSONResponse:
@@ -800,23 +923,24 @@ async def post_document_undo(request: Request) -> JSONResponse:
     if denied:
         return denied
     try:
-        comment = str((await request.json())["comment"])
+        body = await request.json()
+        comment = str(body["comment"])
     except (ValueError, KeyError, TypeError):
         return _err("comment is required", 400)
     rt, note = _asks(), request.path_params["note"]
     persona = api_auth.principal_from_request(request).persona_id
 
     def undo():
-        out = None
-        for org in rt.PAGE_ORGS:
+        out = {"status": "missing"}
+        for org in rt.note_orgs(note, str(body.get("org") or "")):
             out = rt.document_service().undo(org, note, comment, persona_id=persona)
             if out["status"] != "missing":
                 break
         return out
     try:
-        return _document_reply(await asyncio.to_thread(undo))
+        return _document_reply(await asyncio.to_thread(rt.strictly, undo))
     except (ValueError, LookupError) as exc:
-        return _err(str(exc), 400)
+        return _document_refused(exc)
 
 
 async def post_document_take(request: Request) -> JSONResponse:
@@ -870,7 +994,7 @@ async def post_message_arrived(request: Request) -> JSONResponse:
         rt.validate_row(SessionMessageV1, row)
     except (ValueError, KeyError, TypeError, SchemaValidationError):
         return _err("org, key and row required", 400)
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not an organization of the page", 404)
     rt.message_service().handed(org, key, row)
     return JSONResponse({"ok": True})
@@ -888,14 +1012,18 @@ async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
     if ":" not in key:
         return _err("ask required", 400)
     rt = _asks()
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
     n = _number(body)
     if isinstance(n, JSONResponse):
         return n
     meant = {k: str(body[k]) for k in ("only", "at") if body.get(k)}
     if n and not meant:                         # it may be an hour old, and take away an answer they gave elsewhere since
         return _err("say which answer is meant: only (its number) or at (its time); nothing was done", 400)
-    out = await asyncio.to_thread(getattr(rt.ask_service(), method), org, key, n=n, **meant)
+    org = await _found(rt.card_org, key, n, str(body.get("org") or ""))
+    if isinstance(org, JSONResponse):
+        return org
+    out = await _act(rt, lambda: getattr(rt.ask_service(), method)(org, key, n=n, **meant))
+    if isinstance(out, JSONResponse):
+        return out
     _tell(rt, org, key, out)
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
@@ -913,24 +1041,32 @@ async def post_dismiss(request: Request) -> JSONResponse:
     rt = _asks()
     try:
         body = await request.json()
-        key, at, asked_as = (str(body.get(k) or "") for k in ("ask", "at", "asked"))
+        key, at, asked_as, named = (str(body.get(k) or "") for k in ("ask", "at", "asked", "org"))
     except (ValueError, AttributeError):
-        key = at = asked_as = ""
+        key = at = asked_as = named = ""
     if key.startswith(rt.STATUS_SEEN) or key == "status:" + rt.OTHER_ID:
-        ok = await asyncio.to_thread(rt.dismiss_status, key, at)
+        ok = await _act(rt, lambda: rt.dismiss_status(key, at, named))
+        if isinstance(ok, JSONResponse):
+            return ok
         return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
     if key.startswith(rt.ASKED):
-        done = await asyncio.to_thread(rt.dismiss_asked, key, at)
+        done = await _act(rt, lambda: rt.dismiss_asked(key, at, named))
+        if isinstance(done, JSONResponse):
+            return done
         return _err("that card is not on the summary page", 404) if done is False else JSONResponse({"ok": True, "changed": done is None})
     if ":" not in key:
         return _err("ask required", 400)
     principal = api_auth.principal_from_request(request)
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
     n = _number(body)
     if isinstance(n, JSONResponse):
         return n
-    out = await asyncio.to_thread(rt.ask_service().dismiss, org, key, asked_as, principal.persona_id or principal.subject or "operator",
-                                  n=n, only=str(body.get("only") or ""), at=at)
+    org = await _found(rt.card_org, key, n, named)
+    if isinstance(org, JSONResponse):
+        return org
+    out = await _act(rt, lambda: rt.ask_service().dismiss(org, key, asked_as, principal.persona_id or principal.subject or "operator",
+                                                          n=n, only=str(body.get("only") or ""), at=at))
+    if isinstance(out, JSONResponse):
+        return out
     _tell(rt, org, key, out)
     if out.get("undo_s"):                       # a pass right after the time to undo, so that the session hears it soon
         asyncio.get_running_loop().call_later(out["undo_s"] + 0.5, _kick)
@@ -950,7 +1086,10 @@ async def post_seen(request: Request) -> JSONResponse:
     key, at = str(body.get("ask") or ""), str(body.get("at") or "")
     if ":" not in key or not at:
         return _err("ask and at required", 400)
-    ok = await asyncio.to_thread(_asks().mark_seen, key, at)
+    rt = _asks()
+    ok = await _act(rt, lambda: rt.mark_seen(key, at, str(body.get("org") or "")))
+    if isinstance(ok, JSONResponse):
+        return ok
     return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
 
 
@@ -966,7 +1105,7 @@ async def _job_writes(request: Request, service) -> JSONResponse:
         return who
     session, org = who
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("only the job started for this may write it", 403)
     try:
         body = await request.json()
@@ -1005,7 +1144,7 @@ async def get_attention_reviews(request: Request) -> JSONResponse:
         return who
     _session, org = who
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not available for this organization yet", 404)
 
     def read():
@@ -1020,11 +1159,14 @@ async def post_attention_reset(request: Request) -> JSONResponse:
     if denied:
         return denied
     try:
-        ref = str((await request.json()).get("session") or "")
+        body = await request.json()
+        ref = str(body.get("session") or "")
     except (ValueError, AttributeError):
         return _err("body must be JSON with a session", 400)
     rt = _asks()
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    org = await _holder(rt, lambda o: ref in rt.attention_service().load(o), body.get("org"))
+    if isinstance(org, JSONResponse):
+        return org
     return JSONResponse({"ok": True, "was_stopped": await asyncio.to_thread(rt.attention_service().reset, org, ref)})
 
 
@@ -1036,7 +1178,7 @@ async def get_waiting_reviews(request: Request) -> JSONResponse:
         return who
     _session, org = who
     rt = _asks()
-    if org not in rt.PAGE_ORGS:
+    if org not in rt.shown_orgs():
         return _err("not available for this organization yet", 404)
 
     def read():
@@ -1054,7 +1196,13 @@ async def post_waiting_reset(request: Request) -> JSONResponse:
     if denied:
         return denied
     rt = _asks()
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    try:
+        named = (await request.json()).get("org")
+    except (ValueError, AttributeError):        # the reset needs no body where one organization is shown
+        named = ""
+    org = _one_org(rt, named)
+    if isinstance(org, JSONResponse):
+        return org
     return JSONResponse({"ok": True, "was_stopped": await asyncio.to_thread(rt.waiting_service().reset, org)})
 
 
@@ -1070,11 +1218,20 @@ async def _operator_project_call(request: Request, call) -> JSONResponse:
     if not key:
         return _err("project required", 400)
     rt = _asks()
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    org = await _project_org(rt, key, body.get("org"))
+    if isinstance(org, JSONResponse):
+        return org
     return await asyncio.to_thread(call, rt.status_service(), org, key)
 
 
+async def _project_org(rt, key: str, named) -> str | JSONResponse:
+    """Whose project it is. "@overview" is every organization's, so it must be named."""
+    return _one_org(rt, named) if key == "@overview" else await _holder(rt, lambda o: key in rt.status_service().load(o), named)
+
+
 def _run_project(svc, org: str, key: str) -> dict:
+    if org not in _asks_runtime().orgs_now().unattended:
+        return {"started": False, "reason": "statuses are off for this organization"}
     if key == "@overview":                      # the organization's own, asked for the same way
         from tools.dashboard.plugins.summary import overview, runtime
         svc, key = runtime.overview_service(), overview.KEY
@@ -1085,16 +1242,28 @@ def _run_project(svc, org: str, key: str) -> dict:
 async def post_project_run(request: Request) -> JSONResponse:
     """The operator asks for a status now: ``{started, reason}``. Every limit
     still applies. One machine writes them, so another passes the ask on."""
-    def call(svc, org, key):
-        return None if rt.status_owner_target() else JSONResponse(_run_project(svc, org, key))
+    denied = _operator_guard(request)
+    if denied:
+        return denied
     rt = _asks()
-    done = await _operator_project_call(request, call)
-    if done is not None:
-        return done
     target = await asyncio.to_thread(rt.status_owner_target)
+    if target is None:
+        return await _operator_project_call(request, lambda svc, org, key: JSONResponse(_run_project(svc, org, key)))
     try:
-        status, data, _record = await remote_api.call_json(
-            target, "POST", "/api/summary/project/run/local", {"project": (await request.json())["project"]}, timeout=30)
+        body = await request.json()
+        ask = {k: str(body[k]) for k in ("project", "org") if body.get(k)}
+    except (ValueError, AttributeError):
+        ask = {}
+    if not ask.get("project"):
+        return _err("project required", 400)
+    if "org" not in ask:                        # what isn't known here yet is for the machine that writes them to say
+        org = await _project_org(rt, ask["project"], "")
+        if isinstance(org, str):
+            ask["org"] = org
+        elif org.status_code != 404:
+            return org
+    try:
+        status, data, _record = await remote_api.call_json(target, "POST", "/api/summary/project/run/local", ask, timeout=30)
     except Exception:  # noqa: BLE001
         status, data = None, None
     if status == 200 and isinstance(data, dict):
@@ -1109,13 +1278,16 @@ async def post_project_run_local(request: Request) -> JSONResponse:
     if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
         return _err("operator authority required", 403)
     try:
-        key = str((await request.json()).get("project") or "")
+        body = await request.json()
+        key = str(body.get("project") or "")
     except (ValueError, AttributeError):
-        key = ""
+        body, key = {}, ""
     if not key:
         return _err("project required", 400)
     rt = _asks()
-    org = next((o for o in rt.PAGE_ORGS), "autonomy")
+    org = await _project_org(rt, key, body.get("org"))      # a machine with older code names none
+    if isinstance(org, JSONResponse):
+        return org
     return JSONResponse(await asyncio.to_thread(_run_project, rt.status_service(), org, key))
 
 
@@ -1325,7 +1497,7 @@ async def get_tasks_local(request: Request) -> JSONResponse:
         return _err("operator authority required", 403)
     from tools.dashboard.dao import beads as dao_beads
     org, ids = request.query_params.get("org") or "", [i for i in (request.query_params.get("ids") or "").split(",") if i][:200]
-    if org not in _asks().PAGE_ORGS:
+    if org not in _asks().shown_orgs():
         return _err("not an organization of the page", 404)
     try:
         return JSONResponse({"tasks": await asyncio.to_thread(dao_beads.get_bead_statuses, ids, org=org)})
@@ -1430,8 +1602,9 @@ async def ask_librarian_loop() -> None:
             "summary: the asks loop has been in one pass for over %d seconds, at: %s", SLOW_PASS_S, step))
         try:
             status_due = not MOCK and time.monotonic() - status_at >= STATUS_TICK_S
-            held = {org for org in runtime.PAGE_ORGS if await writable(org) is False}
-            for org in runtime.PAGE_ORGS:
+            got = await asyncio.to_thread(runtime.orgs_now)
+            held = {org for org in got.shown if await writable(org) is False}      # each for itself: one that rests holds up no other
+            for org in got.shown:
                 if org in held:
                     continue
                 await run(f"questions of {org}", "ask tick failed", svc.tick, org, owner=mine)
@@ -1439,7 +1612,7 @@ async def ask_librarian_loop() -> None:
                 await run(f"messages of {org}", "messages tick failed", runtime.message_service().tick, org, mine)
                 await run(f"designs on the cards of {org}", "could not refresh the cards' designs",
                           runtime.refresh_previews, org)
-                if status_due:                      # unreadable means no run; tried again next time
+                if status_due and org in got.unattended:        # unreadable means no run; tried again next time
                     await run(f"rechecks of {org}", "could not ask about open questions", lambda o=org: runtime.rechecks().tick(o))
                     await run(f"status cards of {org}", "project status tick failed",
                               lambda o=org: runtime.status_service().tick(o))
@@ -1450,7 +1623,7 @@ async def ask_librarian_loop() -> None:
                     await run(f"attention reviews of {org}", "attention review tick failed",
                               lambda o=org: runtime.attention_service().tick(o))
             # Seconds the first time, and answers come first: last in the pass.
-            for org in [o for o in runtime.PAGE_ORGS if o not in held]:
+            for org in [o for o in got.shown if o not in held]:
                 await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime.asked_service().refresh_tasks(o))
             await run("the commits this process runs", "could not read which commits this process runs", asked.RUNNING.read)
             if status_due:

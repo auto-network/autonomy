@@ -40,6 +40,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.data_paths.resolve_store", lambda name: tmp_path / name)
     monkeypatch.setattr(librarian, "machine_tag", lambda: "tag1")
     monkeypatch.setattr(runtime, "machine_label", lambda: "SJC")
+    monkeypatch.setattr(runtime, "orgs_now", lambda: runtime.page_orgs.Orgs(shown=("autonomy",), members=("autonomy",), unattended=("autonomy",)))
     monkeypatch.setattr(use_control, "_wake_queue", lambda: None)
     monkeypatch.setattr(use_control, "_retry_at", 0.0)
     store = runtime.MemoryAskStore()

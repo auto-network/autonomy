@@ -20,7 +20,7 @@ def iso(days):
 
 @pytest.fixture
 def page(org, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(runtime, "PAGE_ORGS", (ORG,))
+    monkeypatch.setattr(runtime, "orgs_now", lambda: runtime.page_orgs.Orgs(shown=(ORG,), members=(ORG,), unattended=(ORG,)))
     monkeypatch.setattr(runtime, "MOCK", False)
     monkeypatch.setattr(runtime, "status_mode", lambda: "off")
     monkeypatch.setattr(runtime, "live_session_rows", lambda o: [])
