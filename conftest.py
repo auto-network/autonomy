@@ -69,6 +69,18 @@ def _hermetic_store_defaults() -> None:
 _hermetic_store_defaults()
 
 from tools.dashboard.tests._xdist import worker_index  # noqa: E402
+from tools.test_guard import Guard  # noqa: E402
+
+_guard = Guard()
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item):
+    """No test may take the machine down with it (tools/test_guard.py)."""
+    _guard.enter(item.nodeid)
+    before = _guard.rss()
+    yield
+    _guard.leave(before)
 
 
 @pytest.fixture(autouse=True)
@@ -170,6 +182,8 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "image_build_worker: the test runs the real image_build_worker "
         "(conftest._no_session_image_builds stubs it everywhere else)")
+    _guard.watch_children = not getattr(config.option, "numprocesses", None) or hasattr(config, "workerinput")
+    _guard.start()
     if not os.environ.get("AUTONOMY_SESSION"):
         return
     if os.environ.get("AGENT_TEST_INTERNAL") == "1" or os.environ.get("PYTEST_ALLOW_RAW") == "1":
