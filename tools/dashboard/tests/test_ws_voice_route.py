@@ -1498,6 +1498,65 @@ def test_a_reset_ends_one_connection_and_begins_another(voice_route_env, dictate
     assert [r[2] for r in dictated()] == [1000, 2000]
 
 
+@pytest.mark.parametrize("leaves", ["before the new connection", "while it is made"])
+def test_a_page_that_sends_and_leaves_is_no_error(voice_route_env, dictated, monkeypatch, caplog, leaves):
+    """The front page's Send: a reset, and the page closes the line at once."""
+    import asyncio
+    from starlette.websockets import WebSocket, WebSocketState
+    voice_route_env["flag_state"]["voice.reset_suppression"] = True
+    stubs, real_send = voice_route_env["stub_instances"], WebSocket.send_json
+
+    async def slow(self, *a, **k):
+        if leaves == "before the new connection" and self.close_is_slow:
+            await asyncio.sleep(0.3)
+        self._closed = True
+
+    async def connect(self, *a, **k):
+        if leaves == "while it is made" and len(stubs) > 1:
+            await asyncio.sleep(0.3)
+        self._ready = True
+
+    async def send(self, *a, **k):              # as the server does once the line is closed
+        if self.client_state is WebSocketState.DISCONNECTED:
+            raise RuntimeError("Unexpected ASGI message 'websocket.send', after sending 'websocket.close'")
+        await real_send(self, *a, **k)
+    monkeypatch.setattr(_StubWhisperLiveClient, "close_is_slow", True, raising=False)
+    monkeypatch.setattr(_StubWhisperLiveClient, "close", slow)
+    monkeypatch.setattr(_StubWhisperLiveClient, "connect_and_wait_ready", connect)
+    monkeypatch.setattr(WebSocket, "send_json", send)
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        ws.send_bytes(SECOND)
+        ws.send_text(json.dumps({"type": "reset"}))
+        ws.close()
+        time.sleep(0.7)                         # the test's client would cut the server off; a real one lets it finish
+    assert [r[2] for r in dictated()] == [1000]                 # what was said is recorded once
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(stubs) == (1 if leaves == "before the new connection" else 2) and all(s._closed for s in stubs)
+
+
+@pytest.mark.parametrize("fault", [ZeroDivisionError("x"), RuntimeError("dictionary changed size during iteration")])
+def test_a_real_fault_is_still_an_error_when_the_page_has_left(voice_route_env, monkeypatch, caplog, fault):
+    import asyncio
+    voice_route_env["flag_state"]["voice.reset_suppression"] = True
+    stubs = voice_route_env["stub_instances"]
+
+    async def connect(self, *a, **k):
+        if len(stubs) > 1:
+            await asyncio.sleep(0.3)            # the page is gone by then
+            raise fault
+        self._ready = True
+    monkeypatch.setattr(_StubWhisperLiveClient, "connect_and_wait_ready", connect)
+    with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        _receive_voice_state(ws)
+        ws.send_text(json.dumps({"type": "reset"}))
+        ws.close()
+        time.sleep(0.7)
+    assert "unexpected error" in caplog.text and type(fault).__name__ in caplog.text
+
+
 def test_a_connection_that_carried_no_audio_is_no_dictation(voice_route_env, dictated):
     with voice_route_env["client"].websocket_connect("/ws/voice?bind=auto-test-designer") as ws:
         ws.send_text(json.dumps({"type": "start"}))

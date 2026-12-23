@@ -432,6 +432,8 @@ async def serve_voice(
             except Exception:
                 logger.debug("ws_voice: reset close failed bind=%s", bind)
             _record_dictation(old)
+        if receiver_task.done():                # Send, and the page has left already: nobody to listen to
+            return
         # Reopen a fresh session (the idempotent helper re-instantiates since we
         # nulled the ref). Buffer + audio clock are gone at the source.
         await _ensure_whisperlive_connected()
@@ -679,8 +681,18 @@ async def serve_voice(
             getattr(exc, "code", None),
             getattr(exc, "reason", ""),
         )
-    except Exception:
-        logger.exception("ws_voice: unexpected error bind=%s", bind)
+    except Exception as exc:
+        # A page that leaves while it is being answered is an ordinary end. That
+        # it has left can become known a moment after the answer failed.
+        # Only the failed answer itself: any other fault is one, page or no page.
+        unanswered = isinstance(exc, RuntimeError) and any(
+            words in str(exc) for words in ("'websocket.send'", "'websocket.close'", 'Cannot call "send"'))
+        if unanswered and not receiver_task.done():
+            await asyncio.wait({receiver_task}, timeout=1.0)
+        if unanswered and receiver_task.done():
+            logger.info("ws_voice: disconnected while being answered bind=%s (%s)", bind, exc)
+        else:
+            logger.exception("ws_voice: unexpected error bind=%s", bind)
     finally:
         if not receiver_task.done():
             receiver_task.cancel()
