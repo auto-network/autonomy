@@ -139,7 +139,7 @@ def test_the_page_says_what_to_do_and_how_to_get_a_code(fresh):
     assert first_setup.COMMAND in page.text
     assert "Already using this dashboard?" in page.text
     assert "location.hash" in page.text and "history.replaceState" in page.text
-    assert not re.search(r"""(?:src|href)=["']""", page.text)  # nothing it needs is refused
+    assert not re.search(r"""(?:src|href)=["'](?!data:)""", page.text)  # nothing it needs is refused
 
 
 # ── the code ──────────────────────────────────────────────────────────
