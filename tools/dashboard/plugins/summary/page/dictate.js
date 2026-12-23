@@ -35,6 +35,7 @@
     + '#sv .row_ .pic,#sv .row_ .name_,#sv .row_ .keys,#sv .row_ .mic,#sv .row_ .send{grid-row:5;margin:0}#sv .row_ .pic{grid-column:1}#sv .row_ .name_{grid-column:2;display:block;padding:12px 6px;font-size:16px;line-height:24px;color:var(--sub,var(--soft));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none;user-select:none;-webkit-user-select:none}'
     + '#sv .row_ .keys{grid-column:3;display:grid;width:48px;height:48px;place-items:center;touch-action:manipulation}#sv .row_ .mic{grid-column:4}#sv .row_ .send{grid-column:5}#sv .keys i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;color:var(--soft)}#sv .keys svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#sv .typing .keys i{background:var(--ink);color:var(--bg)}'
     + '#sv .row_.waiting:not(.trouble) .mic i{background:none;color:oklch(.72 .17 25);box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}#sv .row_.trouble .mic i{background:oklch(.8 .15 75);color:#1b1406;position:relative;animation:none}#sv .row_.trouble .mic i:after{content:"!";position:absolute;right:-3px;top:-4px;width:16px;height:16px;border-radius:16px;background:#1b1406;color:oklch(.86 .15 75);font:700 12px/16px system-ui;text-align:center}'
+    + '#sv .row_.tapped_ .send i{animation:sv-mic .8s ease-in-out infinite;transform:scale(.92)}'
     + '@media(max-width:899px){#sv:has(.say .row_) .sheet:not(.open)~.toast{bottom:calc(var(--bar,74px) + 4px)}}'
     + '@media(prefers-reduced-motion:reduce){#sv .talking.waiting .mic i{animation:none;opacity:.6}}';
 
@@ -118,6 +119,63 @@
     });
   }
 
+  /* ---- Send waits for the last word, with the row only ----
+     What was said right before the tap isn't written yet: the recogniser needs a moment. So Send waits for it, if anything was heard just before,
+     and never longer than TAIL_MS. Whom it goes to is fixed at the tap. Whatever else is touched meanwhile sends what stands there at once; words
+     that come after that go back into the box they were spoken in. The microphone starts and stops as it does without this. */
+  // A result holds what was said up to 75 ms before its pass, plus the way there and back: one that comes PASS_MS after the last sound has it all.
+  var HEARD_MS = 600, PASS_MS = 300;
+  // Listens in on the pieces of sound the engine sends anyway: when was the last one that wasn't quiet? Nothing is added to the microphone.
+  function ear(c) {
+    var node = c.mic._state && c.mic._state.workletNode, port = node && node.port;
+    if (!port || port === c.port || !port.addEventListener) return;
+    if (c.deaf) c.deaf();
+    var f = function (e) {
+      var d = e.data || {}; if (d.type !== 'audio' || !(d.buffer instanceof ArrayBuffer) && !(d.buffer && d.buffer.byteLength)) return;
+      var a = new Int16Array(d.buffer), n = 0, i; for (i = 0; i < a.length; i++) n += a[i] * a[i];
+      var loud = Math.sqrt(n / (a.length || 1)) / 32768; c.floor = Math.min(loud, (c.floor === undefined ? .01 : c.floor) * 1.005);
+      c.piece = Date.now(); if (loud > Math.max(.004, c.floor * 2.5)) c.sound = c.piece;
+    };
+    port.addEventListener('message', f); c.port = port; c.deaf = function () { port.removeEventListener('message', f); c.deaf = null; };
+  }
+  function justHeard(c) {
+    var now = Date.now();
+    return c.piece && now - c.piece < 500 ? now - (c.sound || 0) < HEARD_MS : now - (c.changed || 0) < 1000;       // no sound to go by: by the words
+  }
+  function tapped(box, e) {
+    var c = capture;
+    if (c.tap && !c.tap.gone) { e.preventDefault(); e.stopImmediatePropagation(); return; }                        // one tap, one message
+    if (c.tap || c.ending || !justHeard(c)) return stop(true);
+    e.preventDefault(); e.stopImmediatePropagation();
+    c.tap = { to: box.whom(box.key) }; c.ending = true; box.classList.add('tapped_'); paint(box);
+    setTimeout(function () { if (capture === c) stop(true); }, TAIL_MS);
+    var away = function (ev) {
+      var t = ev.target, own = c.box.contains(t);
+      if (own && t.closest('.send') || own && ev.type === 'pointerdown' && !t.closest('button')) return;
+      now(c);
+    };
+    [document, c.root.document].forEach(function (d) { d.addEventListener('pointerdown', away, true); c.cleanups.push(function () { d.removeEventListener('pointerdown', away, true); }); });
+    ['keydown', 'beforeinput', 'paste'].forEach(function (n) { var key = function (ev) { if (!(ev.key === 'Enter')) now(c); }; c.box.box.addEventListener(n, key, true); var tx = c.box.box; c.cleanups.push(function () { tx.removeEventListener(n, key, true); }); });
+  }
+  // Something else is touched: what stands there goes now. The recogniser gets the rest of its time, for what it still brings.
+  function now(c) {
+    if (capture !== c || !c.tap || c.tap.gone) return;
+    hear(c, c.api.snapshot()); if (capture !== c) return;
+    c.tap.gone = true; c.box.classList.remove('tapped_'); c.late = c.sent = c.last || ''; c.at = c.key;
+    c.box.go(c.tap.to); save();
+  }
+  function rest(c) {
+    var a = c.late.trim(), b = c.sent.trim(), w;
+    if (a.indexOf(b) === 0) w = a.slice(b.length); else w = a.split(/\s+/).slice(b ? b.split(/\s+/).length : 0).join(' ');
+    w = w.trim(); return /[^\s.,;:!?…-]/.test(w) ? w : '';                     // a full stop that came late is no words
+  }
+  function sendOff(c) {                                                         // the dictation is over: what the tap asked for
+    if (!c.tap) return;
+    if (!c.tap.gone) { c.tap.gone = true; c.box.classList.remove('tapped_'); c.box.go(c.tap.to); save(); return; }
+    var w = c.late === undefined ? '' : rest(c); if (!w) return;
+    c.box.back(c.at.replace(/^q:([\s\S]*?)(:after)?$/, 'talk:$1'), w, c.tap.to); save();        // an answer is given: they stand in that card's conversation
+  }
+
   // ---- listening ---------------------------------------------------------
   function start(box) {
     var c = context();
@@ -164,6 +222,7 @@
         stop(true);
         return say(why === 'mic_denied' ? 'The microphone is blocked for this app. Allow it in your settings.' : 'Tap the microphone again to go on.');
       }
+      if (c.box.row) ear(c);
       paint(c.box);
     }, 200);
     c.cleanups.push(function () { clearInterval(watch); });
@@ -181,10 +240,15 @@
       return stop(false);
     }
     if (snap.revision < c.revision || (snap.revision === c.revision && !c.last)) return;
+    if (c.tap) {
+      if (c.tap.gone) { c.revision = snap.revision; if (snap.text) c.late = snap.text; return; }
+      if (snap.revision > c.revision && Date.now() >= (c.sound || Date.now()) + PASS_MS && snap.text.length >= (c.last || '').length) setTimeout(function () { if (capture === c) stop(true); }, 0);       // this one must hold the last word
+      if (c.last && snap.text.length < c.last.length && c.last.indexOf(snap.text.trim()) === 0) { c.revision = snap.revision; return; }       // only the finished part for a moment
+    }
     if (c.box.value !== c.expected) return stop(false);             // edited: those words are the person's now
     c.revision = snap.revision;
     if (snap.text === c.last || (!snap.text && !c.last)) return;
-    c.last = snap.text;
+    c.last = snap.text; c.changed = Date.now();
     c.box.value = c.prefix + snap.text; c.expected = c.box.value;
   }
 
@@ -203,7 +267,8 @@
       c.voice.setMicMode('muted'); c.api.clearBuffer('clear');
       if (c.bound) c.voice.endSession();                             // this page started it, so it ends with it
     }
-    c.lease.release(); paint(c.box); save();
+    if (c.deaf) c.deaf();
+    c.lease.release(); paint(c.box); save(); sendOff(c);
   }
 
   /* ---- the row (OD-144): the words over the full width, and under them one row: a photo, whose session it is, then keyboard, microphone, send.
@@ -323,7 +388,7 @@
     var k = document.createElement('button'), clip = document.createElement('div'), grip = document.createElement('div'), name = document.createElement('span'), tx = o.tx;
     k.type = 'button'; k.className = 'keys'; k.innerHTML = KEYS; k.setAttribute('aria-label', 'Keyboard'); clip.className = 'clip_'; grip.className = 'grip_'; name.className = 'name_';
     if (o.made) o.made();
-    box.keys = k; box.clip = clip; box.h = 0; box.took = 48; box.room = o.room; box.still = o.still; box.most = o.most; box.whom = o.whom; box.back = o.back;
+    box.keys = k; box.clip = clip; box.h = 0; box.took = 48; box.room = o.room; box.still = o.still; box.most = o.most; box.whom = o.whom; box.back = o.back; box.go = o.go;
     box.full = function () { return box.querySelector('.lost_').offsetHeight + box.querySelector('.strip').offsetHeight + (!box.classList.contains('top_') ? 0 : box.classList.contains('words') || box.classList.contains('has') ? 26 : 38) + box.h + 48; };
     box.insertBefore(grip, box.firstChild); box.insertBefore(clip, tx); clip.appendChild(tx); box.insertBefore(name, box.mic); box.insertBefore(k, box.mic);
     box.named = function () { name.textContent = box.who || tx.dataset.hint || ''; }; box.fit = function () { size(box); };
@@ -370,9 +435,9 @@
       paint(box);
     };
     // Typing or pasting pauses it. ("beforeinput" misses a paste, which the page inserts itself.)
-    o.tx.addEventListener('input', function () { if (capture && capture.box === box) stop(false); });
-    o.send.addEventListener('click', function () { if (capture && capture.box === box) stop(true); }, true);
-    o.tx.addEventListener('keydown', function (e) { if (e.key === 'Enter' && capture && capture.box === box) stop(true); }, true);
+    o.tx.addEventListener('input', function () { if (capture && capture.box === box && !(capture.tap && capture.tap.gone)) stop(false); });
+    o.send.addEventListener('click', function (e) { if (capture && capture.box === box) { if (box.row) tapped(box, e); else stop(true); } }, true);
+    o.tx.addEventListener('keydown', function (e) { if (e.key !== 'Enter' || !capture || capture.box !== box) return; if (box.row && !e.isComposing && (e.metaKey || e.ctrlKey || !e.shiftKey && matchMedia('(hover:hover) and (pointer:fine)').matches)) tapped(box, e); else stop(true); }, true);
     box.make = function () { box.make = null; rowMake(box, o); };
     box.classList.toggle('can-talk', available()); rowUse(box, available() && flagged()); paint(box);
   }

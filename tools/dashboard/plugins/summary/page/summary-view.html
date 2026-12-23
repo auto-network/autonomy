@@ -604,16 +604,18 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    /* writing at the end keeps the end in view; editing higher up stays where it is */
    function atEnd(){var g=getSelection();if(!g.rangeCount||!tx.contains(g.anchorNode))return true;var a=g.getRangeAt(0).cloneRange();a.selectNodeContents(tx);a.setStart(g.focusNode,g.focusOffset);return !a.toString().trim()}
    /* where it goes is settled at once; the files may still be on their way, and the box may show another section by the time they are there */
-   function send(){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;delete lostPhoto_[at];delete drafts['why '+at];if(box.sent)box.sent();
-     if(!l.length&&at){var to_=toNow_(at),q=hold(at,v),r_;box.value='';tx.blur();boxNow_=at;try{r_=onsend(v,null,to_)}finally{boxNow_=''}Promise.resolve(r_).then(function(ok){letGo(q);if(ok===false)back_(at,v,to_)});return}
+   /* *to_*: whom it goes to, where that was fixed before (the row's Send waits for the last word, dictate.js) */
+   function send(to_){var v=text().trim(),l=list(),at=k;if(!v&&!l.length||onWay[at]||box.classList.contains('sending'))return;delete lostPhoto_[at];delete drafts['why '+at];if(box.sent)box.sent();
+     to_=to_||toNow_(at);
+     if(!l.length&&at){var q=hold(at,v),r_;box.value='';tx.blur();boxNow_=at;try{r_=onsend(v,null,to_)}finally{boxNow_=''}Promise.resolve(r_).then(function(ok){letGo(q);if(ok===false)back_(at,v,to_)});return}
      /* with a photo as without: it leaves the box at once and shows as sending, and the box is theirs for the next words. Only an answer to a
         question stays until it is there, since there is just one. */
-     if(at&&!/^(q|e):/.test(at)){var for_=toNow_(at),h=v?hold(at,v):'',up=uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything uploaded':'It didn\u2019t upload')+'. Nothing was sent; it is back in the box.');return r}),r2;
+     if(at&&!/^(q|e):/.test(at)){var for_=to_,h=v?hold(at,v):'',up=uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything uploaded':'It didn\u2019t upload')+'. Nothing was sent; it is back in the box.');return r}),r2;
        up.pics=l;if(h)drafts['pic '+h]='1';delete added[at];box.value='';tx.blur();drawStrips();boxNow_=at;try{r2=onsend(v,up,for_)}finally{boxNow_=''}
        Promise.resolve(r2).then(function(ok){if(h)letGo(h);if(ok!==false){setTimeout(function(){l.forEach(function(f){if(f.url)URL.revokeObjectURL(f.url)})},60000);return}back_(at,v,for_,l)});return}
      if(at)onWay[at]=1;box.classList.add('sending');
      var files=l.length?uploaded(l,box.to()).then(function(r){if(!r)say((l.length>1?'Not everything uploaded':'It didn\u2019t upload')+'. Nothing was sent; Send tries again.');return r}):null;
-     Promise.resolve(onsend(v,files,toNow_(at))).then(function(ok){delete onWay[at];box.classList.remove('sending');if(ok===false){drawStrips();return}
+     Promise.resolve(onsend(v,files,to_)).then(function(ok){delete onWay[at];box.classList.remove('sending');if(ok===false){drawStrips();return}
        if(at){drafts[at]='';delete added[at];keepFor_(at);
        /* its card may have been drawn again meanwhile, with a new box that took these words over from the draft */
        root.querySelectorAll('.ed').forEach(function(e){if(e!==box&&e.key_&&e.key_()===at&&e.value.trim()===v)e.value=''})}setTimeout(function(){l.forEach(function(f){if(f.url)URL.revokeObjectURL(f.url)})},60000);if(k===at){box.value='';tx.blur()}drawStrips()})}
@@ -643,7 +645,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    box.forget=function(){delete drafts['why '+k];delete lostPhoto_[k]};      /* the notes over the words were about those words */
    box.key_=function(){return k};box.draft=function(key){if(key===k)return;recover(key);k='';box.value=had=drafts[key]||'';k=key;box.found=!!had.trim();box.strip()};box.box=tx;add(box,pic,inp,lost,strip,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
-   if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say,room:room,made:rowMade,still:function(){return press},most:mostLines,whom:function(key){return toNow_(key)},back:function(at,v,to,l){return giveBack(at,v,to,l)}});return box}
+   if(window.SUMMARY_VOICE)window.SUMMARY_VOICE.attach(box,{tx:tx,send:b,drafts:drafts,say:say,room:room,made:rowMade,still:function(){return press},most:mostLines,whom:function(key){return toNow_(key)},back:function(at,v,to,l){return giveBack(at,v,to,l)},go:function(to){send(to)}});return box}
  /* ---- the session behind a question: one small button on the card, its name in the full view ---- */
  var TALK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5Z"/></svg>';
  function owner(a){return topicOf(a)}
