@@ -113,7 +113,7 @@
   var WHAT_THEY_GET = 'They get a copy of what this organization has kept, including what was said in its sessions.';
 
   function Controller(slug, root, view) {
-    currentSlug = slug;
+    if (root) currentSlug = slug;
     this.slug = slug;
     this.root = root;
     this.view = view;
@@ -1591,6 +1591,22 @@
         }, 5000);
         return root;
       });
+    },
+    // Requests waiting on any of the person's computers, before the screen is
+    // opened: this computer's at once, the others' when they have answered.
+    loadCount: function (slug, say) {
+      var path = '/api/orgs/' + encodeURIComponent(slug);
+      request(path + '/membership').then(function (view) {
+        if (!view.founded) return null;
+        var controller = new Controller(slug, null, view);
+        var tell = function () {
+          var n = controller.pendingClaims().length;
+          say(n ? { text: n, tone: 'blocking' } : null);
+        };
+        controller.render = tell;
+        tell();
+        return controller.refreshElsewhere();
+      }).catch(function () { /* no number rather than a wrong one */ });
     },
     count: function () {
       return lastPending ? { text: lastPending, tone: 'blocking' } : null;

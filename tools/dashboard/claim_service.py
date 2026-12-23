@@ -184,6 +184,9 @@ def submit(org: str, event_wire) -> dict:
             terminal = _terminal_pending(readiness)
             if terminal is not None:
                 return terminal
+            # Heard in Central on every computer of whoever may approve.
+            from tools.dashboard import org_join_central
+            org_join_central.announce(org, event)
             return {
                 "status": "pending",
                 "have": readiness["have"],
@@ -284,6 +287,8 @@ def admit(org: str, event_wire) -> dict:
     # (graph://52d41773-fb9 §5.5); without a delegate here, sign-in repairs it.
     from tools.dashboard.unlock_routes import provision_organization_members
     provision_organization_members(org)
+    from tools.dashboard import org_join_central
+    org_join_central.settle(org)
     from tools.dashboard import membership_checkpoint as cp
     checkpoint = cp.publish_after_membership_change(org)
     out = {

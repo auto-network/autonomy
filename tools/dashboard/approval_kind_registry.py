@@ -405,6 +405,12 @@ _PRODUCTION_ROWS = (
     # (tools/dashboard/org_role_define_central.py). NEVER expires, as org_invite.
     ("org_role_define", "organizations", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.PERSONAL_ROOT, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
+    # Somebody asks to join an organization: one item on every computer of the
+    # person who may approve, leading to the members page, where it is decided
+    # (tools/dashboard/org_join_central.py). It ends with the request itself.
+    ("org_join_request", "organizations", RequesterPolicy.INTERNAL_PRODUCER,
+     AuthorityRequirement.PERSONAL_ROOT,
+     ApprovalExpiryPolicy(ExpiryMode.TRUSTED_SOURCE_DEADLINE)),
     # A device registered a first-use passkey at a Personal service's sign-in
     # page; the operator trusts it or not (tools/dashboard/passkey_gate_central.py).
     # FIXED one hour: the pending passkey is forgotten after that anyway.

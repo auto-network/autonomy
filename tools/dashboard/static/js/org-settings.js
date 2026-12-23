@@ -264,6 +264,13 @@
     root.addEventListener('resize', fitTitle);
 
     renderRail();
+    // What waits on a screen nobody has opened yet, beside its name.
+    screens.forEach(function (screen) {
+      if (!screen.loadCount || screen.id === state.screenId) return;
+      screen.loadCount(slug, function (c) {
+        if (state.slug === slug && state.screenId !== screen.id) setCount(screen.id, c && c.text, c && c.tone);
+      });
+    });
     if (typeof root.fetch === 'function') {
       root.fetch('/api/orgs/' + encodeURIComponent(slug), {headers: {'Accept': 'application/json'}})
         .then(function (res) { return res.ok ? res.json() : null; })
@@ -278,7 +285,8 @@
     // Desktop wants a screen already showing; narrow wants the list, which
     // IS its first screen. Both start with the same selection so that
     // widening the window never lands on an empty pane.
-    if (!root.matchMedia('(max-width: 767px)').matches) show('detail');
+    // Asked for one screen by name, a phone goes straight to it too.
+    if (wanted || !root.matchMedia('(max-width: 767px)').matches) show('detail');
     renderPane();
   }
 

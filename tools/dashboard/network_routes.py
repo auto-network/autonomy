@@ -1869,6 +1869,9 @@ async def post_ledger_revoke(request: Request) -> JSONResponse:
                 )
             revoke_id = store.append(event)
             store.refresh_projections()
+        # A withdrawn invitation takes its waiting request out of Central.
+        from tools.dashboard import org_join_central
+        org_join_central.settle(requested_org)
         return revoke_id
 
     try:

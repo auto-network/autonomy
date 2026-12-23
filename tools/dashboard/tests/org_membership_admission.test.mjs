@@ -184,3 +184,29 @@ for (const [stale, ends] of [[2, 'admitted'], [9, 'said']]) {
     assert.deepEqual([unlocks, approvals, admissions], [1, 3, 3]);
   });
 }
+
+// A count on the Membership entry, before anybody
+// opens it, of the requests on ALL their computers.
+test('the Membership entry counts the requests waiting on every computer', async (t) => {
+  const dom = new JSDOM('<body></body>', { url: 'https://example.test', runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const window = dom.window;
+  window.matchMedia = () => ({ matches: false });
+  const theirs = { ...CLAIM, claim_key: 'other', persona_pub: 'q'.repeat(64) };
+  window.fetch = async (url) => {
+    if (url === '/api/orgs/boatlore/membership') return reply(200, VIEW);
+    if (url === '/api/orgs/boatlore/join-requests/elsewhere') {
+      return reply(200, { machines: [{ machine_pub: 'a', label: 'Home', reachable: true, genesis_id: 'genesis-1', requests: [CLAIM, theirs] }] });
+    }
+    return reply(200, {});
+  };
+  window.eval(readFileSync(new URL('../static/js/org-settings.js', import.meta.url), 'utf8'));
+  window.eval(URL_SOURCE);
+  window.eval(SOURCE);
+  window.AutonomyOrgSettings.open('boatlore');
+  const badge = () => window.document.querySelector('[data-testid="orgset-count-membership"]');
+  for (let i = 0; i < 200 && badge().textContent !== '2'; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(badge().textContent, '2');
+  assert.match(badge().className, /orgset-count-blocking/);
+  assert.notEqual(window.document.querySelector('[data-testid="orgset-rail-membership"]').getAttribute('aria-current'), 'true');
+});

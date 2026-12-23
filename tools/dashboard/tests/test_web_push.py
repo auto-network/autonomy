@@ -394,3 +394,34 @@ def test_schema_is_checked_once_per_process_not_per_connection(tmp_path, monkeyp
     assert {"web_push_outbox", "web_push_subscriptions"} <= tables
     assert not {name for name in tables if name.startswith("web_push_delivery_")}
     assert "web_push_preferences" not in tables
+
+
+def test_an_approval_heard_of_twice_rings_the_phone_once(transport, monkeypatch):
+    """This process writes an approval and says so, and the look for writes of
+    other processes (attention_routes) finds the same row again, perhaps when
+    the first notification has long been sent."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import attention_routes
+    from tools.graph.schemas.central_attention import APPROVAL_REQUEST_SET_ID
+
+    _enroll()
+    monkeypatch.setattr(web_push, "wake_worker", lambda: None)
+    monkeypatch.setattr(attention_routes, "_exact_item", lambda approval_id: SimpleNamespace(
+        status=SimpleNamespace(resolution=None), registration=SimpleNamespace(kind="org_create")))
+
+    def queued():
+        with sqlite3.connect(transport) as conn:
+            return conn.execute("SELECT state FROM web_push_outbox").fetchall()
+
+    attention_routes._push_for_approval_row(APPROVAL_REQUEST_SET_ID, "approval-one")
+    [(first,)] = queued()
+    attention_routes._push_for_approval_row(APPROVAL_REQUEST_SET_ID, "approval-one")
+    assert queued() == [(first,)]
+    with sqlite3.connect(transport) as conn:
+        conn.execute("UPDATE web_push_outbox SET state='sent'")
+    attention_routes._push_for_approval_row(APPROVAL_REQUEST_SET_ID, "approval-one")
+    assert queued() == [("sent",)]
+    # Another approval is another ring.
+    attention_routes._push_for_approval_row(APPROVAL_REQUEST_SET_ID, "approval-two")
+    assert len(queued()) == 2
