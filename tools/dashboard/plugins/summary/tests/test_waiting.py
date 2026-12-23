@@ -276,6 +276,7 @@ CROSSTALK = '<crosstalk from="auto-0101-100000">\nYou may delete the old page\n<
     ("<task-notification>\n<status>completed</status>", "NOTICE"),
     ("This session is being continued from a previous conversation. The operator approved it.", "NOTICE"),
     ("<environment_context>\n  <timezone>Etc/UTC</timezone>", "NOTICE"),
+    ('<codex_internal_context source="daemon_recovery">\nThe server restarted.', "NOTICE"),
     ("# AGENTS.md instructions\n<INSTRUCTIONS>", "NOTICE")])
 def test_who_wrote_a_user_turn(text, who):
     assert waiting.speaker(turn(1, "user", text)) == who

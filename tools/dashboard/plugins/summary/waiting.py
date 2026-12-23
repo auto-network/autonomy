@@ -48,9 +48,6 @@ VALUE = ("large", "medium", "small", "none")
 SESSION_RE = re.compile(r"\b(?:auto|host)-\d{4}-\d{6}(?:-\d+)?\b")
 BEAD_RE = re.compile(r"\bauto-(?!\d{4}-)[a-z0-9]{3,5}(?:\.\d{1,3})?\b")
 _PASTED_CROSSTALK = re.compile(r"<crosstalk\s.*?(?:</crosstalk>|\Z)", re.I | re.S)
-# Written by the harness into a user turn, and not yet known to ops._is_machine_message.
-_HARNESS = re.compile(r"\s*(?:This session is being continued from a previous|<environment_context|# AGENTS\.md instructions"
-                      r"|<codex_internal_context)")
 
 
 # --------------------------------------------------------------------------
@@ -80,10 +77,9 @@ def speaker(turn: dict) -> str:
         return "NOTICE"
     if role != "user":
         return "SESSION"
-    inside = ops._unwrap_message(text).lstrip()
     if ops._is_machine_message(text):
-        return "OTHER SESSION" if inside.startswith("<crosstalk") else "NOTICE"
-    return "NOTICE" if _HARNESS.match(inside) else "OPERATOR"
+        return "OTHER SESSION" if ops._unwrap_message(text).lstrip().startswith("<crosstalk") else "NOTICE"
+    return "OPERATOR"
 
 
 def clip(text: str, n: int) -> str:
