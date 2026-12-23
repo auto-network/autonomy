@@ -18,8 +18,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const go = async (w = 402, h = 874) => { await t.go(url, w, h); await t.wait(900); };
   try {
     for (const [w, h] of [[402, 874], [375, 667]]) { await go(w, h);
-      const m = await t.js(`(c=>{const o=[...c.querySelectorAll('.acts .opt')].map(e=>e.getBoundingClientRect()),d=c.querySelector('.never_').getBoundingClientRect(),k=c.getBoundingClientRect();return {gap:d.top-Math.max(...o.map(r=>r.bottom)),h:d.height,right:k.right-d.right,in:k.bottom-d.bottom,left:d.left>k.left+k.width/2}})(document.querySelector('.card[data-id=a1]'))`);
-      out[w + ': under the answers, right, big enough, apart'] = m.gap >= 12 && m.h >= 44 && m.right >= 16 && m.right <= 26 && m.left && m.in >= 0; }
+      const m = await t.js(`(c=>{const o=[...c.querySelectorAll('.acts .opt')].map(e=>e.getBoundingClientRect()),d=c.querySelector('.never_').getBoundingClientRect(),k=c.getBoundingClientRect();return {gap:d.top-Math.max(...o.map(r=>r.bottom)),h:d.height,side:d.left-k.left,in:k.bottom-d.bottom,left:d.right<k.left+k.width/2}})(document.querySelector('.card[data-id=a1]'))`);
+      out[w + ': under the answers, left, big enough, apart'] = m.gap >= 12 && m.h >= 44 && m.side >= 16 && m.side <= 26 && m.left && m.in >= 0; }
     await go(); await t.drag([260, 300], [-170, 0], 160); await t.wait(330); const quick = await t.js(`(()=>{const c=[...document.querySelectorAll('.card')].find(c=>!c.inert);c.querySelector('.never_').click();return c.dataset.id})()`); await t.wait(500);
     out['a tap meant for the card before does nothing'] = quick === 'a2' && await sent() === '' && await ids() === 'a2,a3,a1';
     await t.wait(400); await t.tap('.card[data-id=a2] .never_'); await t.wait(700);
