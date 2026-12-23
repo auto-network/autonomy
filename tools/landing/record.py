@@ -53,13 +53,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _today(payload: dict) -> dict:
+    """A record as it is kept today. One from before watch mode has a
+    ``ready_at``, which the schema no longer knows, and lacks what came since."""
+    return {"base": "", "would_land_at": "", "seen_as": [],
+            **{name: value for name, value in payload.items() if name != "ready_at"}}
+
+
 def read_all(org: str) -> dict[str, dict]:
     """``{id: record}``, only rows signed by this operator's own dashboards."""
     from tools.dashboard import jobs
 
     genesis, rows = jobs._read_rows(org, LANDING_REQUEST_SET_ID, "supersedes IS NULL AND excludes IS NULL", ())
     operator = jobs.operator_persona(genesis)
-    return {row["key"]: jobs._payload(row) for row, persona, _by_persona in rows
+    return {row["key"]: _today(jobs._payload(row)) for row, persona, _by_persona in rows
             if operator is not None and persona == operator}
 
 

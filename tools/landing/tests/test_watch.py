@@ -11,6 +11,9 @@ import pytest
 
 from tools.disclosure.scan_key import scan_key
 from tools.disclosure.verdicts import rules_version
+from tools.graph import settings_ops
+from tools.graph.schemas.landing import LANDING_REQUEST_REVISION, LANDING_REQUEST_SET_ID
+from tools.graph.schemas.registry import validate_payload
 from tools.landing import record, watch
 from tools.landing.tests.test_landing import store  # noqa: F401 -- the fixture
 
@@ -336,6 +339,29 @@ def test_one_that_git_cannot_answer_for_does_not_hide_the_others(world, caplog):
     assert world.look() == [good] and world.look() == []
     assert world.rows[good]["state"] == "landed" and world.rows[broken]["state"] == "waiting"
     assert len([r for r in caplog.records if broken in r.getMessage()]) == 1
+
+
+def test_a_record_from_before_watch_mode_is_read_as_one_of_today(world, monkeypatch):
+    """Five waited when it came (2026-12-23): the look stopped at each, and
+    the list answered with an error. The real reading, down to what is stored."""
+    from tools.dashboard import jobs
+
+    request_id = world.ask()
+    stored = {key: value for key, value in world.rows[request_id].items()
+              if key not in ("base", "would_land_at", "seen_as")} | {"ready_at": ""}
+    monkeypatch.undo()
+    monkeypatch.setattr(jobs, "_read_rows", lambda *_a: ("genesis", [({"key": request_id, "payload": stored}, "me", "")]))
+    monkeypatch.setattr(jobs, "operator_persona", lambda _genesis: "me")
+    monkeypatch.setattr(jobs, "_payload", lambda row: dict(row["payload"]))
+    found = record.read_all(ORG)
+    assert record.compare(found)["left"] in (0, 1) and record.stopped_after(found[request_id]) == []
+    validate_payload(LANDING_REQUEST_SET_ID, LANDING_REQUEST_REVISION, found[request_id])
+    written = {}
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda _s, _r, key, payload, org: written.update({key: payload}))
+    monkeypatch.setattr("tools.data_paths.DATA_ROOT", world.repo.parent)
+    monkeypatch.setattr("tools.disclosure.verdicts.read", lambda keys, org: {})
+    world.git("cherry-pick", *world.shas)
+    assert watch.look(ORG, world.repo, [READER]) == [request_id] and written[request_id]["state"] == "landed"
 
 
 def test_only_the_machine_that_keeps_the_records_looks(monkeypatch):
