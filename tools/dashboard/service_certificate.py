@@ -172,6 +172,22 @@ def certificate_name(org: str, domain_identity: str) -> str:
     return f"service-{digest}"
 
 
+#: Another certificate authority for every request of this computer, for a test
+#: machine: Let's Encrypt's test service gives certificates no browser trusts
+#: and takes none of the few a week that all new people share. Unset for
+#: everybody else.
+ACME_SERVER_ENV = "AUTONOMY_ACME_SERVER"
+
+
+def _acme_server() -> str | None:
+    url = os.environ.get(ACME_SERVER_ENV, "").strip()
+    if not url:
+        return None
+    if not re.fullmatch(r"https?://[A-Za-z0-9.:_/\-]+", url):
+        raise ServiceCertificateError(f"{ACME_SERVER_ENV} is not an address")
+    return url
+
+
 def _certbot_command(
     apex: str, cert_name: str, *, staging: bool, renew: bool = False
 ) -> list[str]:
@@ -196,7 +212,11 @@ def _certbot_command(
             "--key-type", "ecdsa", "--elliptic-curve", "secp256r1",
             "-d", apex, "-d", f"*.{apex}",
         ])
-    if staging:
+    server = _acme_server()
+    if server is not None:
+        logger.warning("service certificate: asking %s, as %s says", server, ACME_SERVER_ENV)
+        command.extend(["--server", server])
+    elif staging:
         command.append("--staging")
     return command
 
