@@ -239,6 +239,69 @@ def test_a_failed_write_leaves_the_source_as_it_was(db, tmp_path, monkeypatch):
     assert calls and _all(db) == before
 
 
+def test_undoing_keeps_what_something_else_refers_to(db, tmp_path, monkeypatch, capsys):
+    path, _ = _old_read(db, tmp_path, monkeypatch)
+    with open(tmp_path / "log", "w+") as log:
+        backfill.backfill_file(db, path, apply=True, log=log)
+        log.seek(0)
+        rows = [json.loads(x) for x in log]
+    linked = next(r for r in rows if r["table"] == "thoughts")
+    db.insert_edge(ingest.Edge(source_id="auto-abcde", source_type="bead", target_id=linked["id"], target_type="thought", relation="conceived_at"))
+    other = {**rows[-1], "message_id": "another"}
+    n = backfill.undo_rows(db, [*rows[:-1], other], apply=True)
+    assert n == {"kept": 2, "removed": len(rows) - 2} and "something else refers to it" in capsys.readouterr().err
+    assert db.conn.execute("SELECT COUNT(*) FROM thoughts WHERE id = ?", (linked["id"],)).fetchone()[0] == 1
+    with pytest.raises(ValueError):
+        backfill.undo_rows(db, [{**linked, "table": "sources"}], apply=True)
+
+
+#: A short message with a short answer, both added by one run.
+SHORT_TALK = [_entry("user", "Is the first build finished?", 1), _entry("assistant", "It is, since this morning.", 2), _entry("user", "Yes", 3),
+              _entry("assistant", "Ok.", 4), _entry("user", "Now start the second build", 5), _entry("assistant", "Started the second build.", 6)]
+
+
+def _added(db, tmp_path, monkeypatch, talk):
+    path, source_id = _old_read(db, tmp_path, monkeypatch, talk)
+    before = _all(db)
+    with open(tmp_path / "log", "w+") as log:
+        backfill.backfill_file(db, path, apply=True, log=log)
+        log.seek(0)
+        return before, [json.loads(x) for x in log]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_short_answer_goes_with_its_short_message(db, tmp_path, monkeypatch, capsys, order):
+    before, rows = _added(db, tmp_path, monkeypatch, SHORT_TALK)
+    assert len(rows) == 2 and db.conn.execute("SELECT COUNT(*) FROM derivations WHERE thought_id = ?", (rows[0]["id"],)).fetchone()[0] == 1
+    count = backfill.undo_rows(db, rows[::order], apply=False)
+    assert count == backfill.undo_rows(db, rows[::order], apply=True) == {"removed": 2, "kept": 0}
+    assert _all(db) == before and capsys.readouterr().err == ""
+
+
+def test_a_foreign_link_on_the_answer_keeps_both_and_names_them(db, tmp_path, monkeypatch, capsys):
+    _before, rows = _added(db, tmp_path, monkeypatch, SHORT_TALK)
+    answer = next(r for r in rows if r["table"] == "derivations")
+    db.insert_edge(ingest.Edge(source_id="auto-abcde", source_type="bead", target_id=answer["id"], target_type="derivation", relation="conceived_at"))
+    now = _all(db)
+    for apply in (False, True):
+        assert backfill.undo_rows(db, rows, apply=apply) == {"removed": 0, "kept": 2}
+        err = capsys.readouterr().err
+        assert all(r["id"] in err for r in rows)
+    assert _all(db) == now
+
+
+def test_nothing_is_committed_that_is_not_in_the_log(db, tmp_path, monkeypatch):
+    path, _ = _old_read(db, tmp_path, monkeypatch)
+    before = _all(db)
+
+    class Full:
+        def write(self, text):
+            raise OSError("disk full")
+    with pytest.raises(OSError):
+        backfill.backfill_file(db, path, apply=True, log=Full())
+    assert _all(db) == before
+
+
 def test_it_finds_a_source_as_the_dashboard_stored_it(db, tmp_path, monkeypatch):
     """The dashboard stores the host's path and reads the container's."""
     monkeypatch.setenv("AUTONOMY_CONTAINER_ROOT", str(tmp_path))
@@ -277,9 +340,19 @@ def test_the_command_counts_by_default_writes_with_apply_and_accounts_for_every_
     assert "in the 1 read: 3 short messages missing from 1 sources" in out
     assert "1 transcripts have no organization" in out
     assert len(_talk(db, source_id)) == 4
-    assert backfill.main(["--apply", "--pause", "0"]) == 0
+    before, found = _all(db), lambda: db.conn.execute("SELECT COUNT(*) FROM thoughts_fts WHERE thoughts_fts MATCH 'Go'").fetchone()[0]  # noqa: E731
+    searchable = found()
+    assert backfill.main(["--apply", "--pause", "0", "--log-dir", str(tmp_path / "logs")]) == 0
     assert "3 short messages added to 1 sources" in capsys.readouterr().out
-    assert len(_talk(db, source_id)) == 7
+    assert len(_talk(db, source_id)) == 7 and found() == searchable + 1
+    [log] = (tmp_path / "logs").iterdir()
+    assert len(log.read_text().splitlines()) == 4                       # what it is of, and one line for each row
+    assert backfill.main(["--undo", str(log)]) == 0 and "3 to remove" in capsys.readouterr().out and len(_talk(db, source_id)) == 7
+    assert backfill.main(["--undo", str(log), "--apply"]) == 0 and "3 removed" in capsys.readouterr().out
+    assert _all(db) == before and found() == searchable                 # to the row, edges included, and out of search
+    assert backfill.main(["--undo", str(log), "--apply"]) == 0 and "0 removed, 3 gone already" in capsys.readouterr().out
+    assert backfill.main(["--apply", "--pause", "0", "--log-dir", str(tmp_path / "again")]) == 0      # and it can be run again
+    assert len(_talk(db, source_id)) == 7 and capsys.readouterr()
     monkeypatch.setattr(backfill, "OUTCOMES", ("read",))
     assert backfill.main([]) == 1 and "DO NOT ADD UP" in capsys.readouterr().err
     db.close()

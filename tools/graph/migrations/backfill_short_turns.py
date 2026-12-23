@@ -20,6 +20,16 @@ sessions, because each has only its own transcripts.
     python3 -m tools.graph.migrations.backfill_short_turns            # count only
     python3 -m tools.graph.migrations.backfill_short_turns --apply
 
+Every row a run adds is written to a log before it is committed, one line each
+with its id. Undoing a run removes those rows and nothing else; one that
+something else has come to refer to since is kept and named:
+
+    python3 -m tools.graph.migrations.backfill_short_turns --undo LOG            # what it would remove
+    python3 -m tools.graph.migrations.backfill_short_turns --undo LOG --apply
+
+A short message before anything else in its transcript is number 0, as the
+reader stores it today.
+
 A transcript is matched to its source by the path the dashboard stored, which
 is the host's. The dashboard's entrypoint works that out for its own process
 only, so inside its container pass the same values, or the script refuses:
@@ -39,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import time
@@ -128,11 +139,11 @@ def path_problem(env=os.environ) -> str:
     return ""
 
 
-def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | None = None, by_id: bool = False) -> dict:
+def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | None = None, by_id: bool = False, log=None) -> dict:
     """One transcript: ``{outcome, by, added, unplaced}``. ``outcome`` is
     read | id only | nothing in it | agent action | no source | ambiguous |
     nothing stored | not its transcript; only "read" says anything about what
-    is missing."""
+    is missing. *log* gets every added row, on disk before it is committed."""
     source, how = find_source(db, path)
     got = {"outcome": how, "by": "", "added": 0, "unplaced": 0}
     if source is None:
@@ -151,13 +162,75 @@ def backfill_file(db: GraphDB, path: Path, *, apply: bool, persona_id: str | Non
     add, unplaced = missing_short_turns(db, source["id"], turns)
     if add and apply:
         try:
-            ingest._write_new_turns(db, source["id"], add, model=meta.get("model"),
-                                    persona_id=persona_id, session_id=path.stem)
+            thoughts, derivations = ingest._write_new_turns(db, source["id"], add, model=meta.get("model"),
+                                                            persona_id=persona_id, session_id=path.stem)
+            if log is not None:
+                for table, rows in (("thoughts", thoughts), ("derivations", derivations)):
+                    for r in rows:
+                        log.write(json.dumps({"table": table, "id": r.id, "source": source["id"], "message_id": r.message_id,
+                                              "turn": r.turn_number}) + "\n")
+                log.flush()
+                os.fsync(log.fileno())
             db.commit()
         except Exception:
             db.conn.rollback()
             raise
     return {"outcome": "read", "by": how, "added": len(add), "unplaced": unplaced}
+
+
+def undo_rows(db: GraphDB, rows: list[dict], *, apply: bool) -> Counter:
+    """Remove exactly the logged *rows*: ``{removed, gone already, kept}``. A
+    row is kept when it isn't what was added, or when something refers to it
+    that isn't removed too: a short answer added with its message is no reason
+    to keep the message, but one that is kept keeps it. Counting decides the
+    same way as removing."""
+    n: Counter = Counter()
+    here: dict[str, dict] = {}
+    why: dict[str, str] = {}
+    for r in rows:
+        if r["table"] not in ("thoughts", "derivations"):
+            raise ValueError(f"not a table a run writes to: {r['table']!r}")
+        found = db.conn.execute(f"SELECT source_id, message_id FROM {r['table']} WHERE id = ?", (r["id"],)).fetchone()
+        if found is None:
+            n["gone already"] += 1
+            continue
+        here[r["id"]] = r
+        if (found[0], found[1]) != (r["source"], r["message_id"]):
+            why[r["id"]] = "it is not what was added"
+    refers = {i: {e[0] for e in db.conn.execute(        # an answer's own link to its message is part of the answer
+        "SELECT source_id FROM edges WHERE target_id = ? UNION SELECT id FROM derivations WHERE thought_id = ? "
+        "UNION SELECT target_id FROM edges WHERE source_id = ? AND NOT (source_type = 'derivation' AND relation = 'responds_to')", (i, i, i))}
+        for i in here}
+    while True:
+        more = [i for i in here if i not in why and any(x not in here or x in why for x in refers[i])]
+        if not more:
+            break
+        why.update(dict.fromkeys(more, "something else refers to it"))
+    for i, reason in why.items():
+        print(f"kept {here[i]['table']} {i}: {reason}", file=sys.stderr)
+    n["kept"], n["removed"] = len(why), len(here) - len(why)
+    if apply:
+        for table in ("derivations", "thoughts"):       # answers before what they answer
+            for i in (i for i, r in here.items() if r["table"] == table and i not in why):
+                db.conn.execute("DELETE FROM edges WHERE source_id = ? AND source_type = 'derivation' AND relation = 'responds_to'", (i,))
+                db.conn.execute(f"DELETE FROM {table} WHERE id = ?", (i,))
+    return n
+
+
+def undo(path: Path, *, apply: bool) -> int:
+    lines = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    org, rows = lines[0]["org"], lines[1:]          # the first line says what the log is of
+    db = GraphDB(resolve_caller_db_path(org))
+    try:
+        n = undo_rows(db, rows, apply=apply)
+        db.commit()
+    except Exception:
+        db.conn.rollback()
+        raise
+    finally:
+        db.close()
+    print(f"{org}: {len(rows)} rows in the log: " + ", ".join(f"{n[k]} {k if apply or k != 'removed' else 'to remove'}" for k in ("removed", "gone already", "kept")))
+    return 0
 
 
 #: Every transcript ends as exactly one of these, so they add up to the total.
@@ -171,7 +244,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, help="stop after this many sources with something to add")
     ap.add_argument("--pause", type=float, default=0.2, help="seconds to wait after each source written")
     ap.add_argument("--by-id", action="store_true", help="also use a source found only by the session's id")
+    ap.add_argument("--log-dir", type=Path, default=ingest.DATA_ROOT / "graph-backfill", help="where --apply writes what it added")
+    ap.add_argument("--undo", type=Path, metavar="LOG", help="remove what the run with this log added; with --apply, else only count")
     args = ap.parse_args(argv)
+    if args.undo:
+        return undo(args.undo, apply=args.apply)
     problem = path_problem()
     if problem:
         print(problem, file=sys.stderr)
@@ -189,13 +266,18 @@ def main(argv: list[str] | None = None) -> int:
     for org, paths in sorted(by_org.items()):
         total: Counter = Counter(files=len(paths))
         db = GraphDB(resolve_caller_db_path(org))
+        log = None
+        if args.apply:
+            args.log_dir.mkdir(parents=True, exist_ok=True)
+            log = open(args.log_dir / f"short-turns-{org}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.jsonl", "x", encoding="utf-8")
+            log.write(json.dumps({"org": org, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
         try:
             for path in paths:
                 if args.limit and done >= args.limit:
                     total["not reached"] += 1
                     continue
                 try:
-                    got = backfill_file(db, path, apply=args.apply, persona_id=persona, by_id=args.by_id)
+                    got = backfill_file(db, path, apply=args.apply, persona_id=persona, by_id=args.by_id, log=log)
                 except Exception as exc:  # noqa: BLE001 - one bad transcript must not stop the rest
                     total["failed"] += 1
                     print(f"{org}: {path.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -211,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
                         time.sleep(args.pause)
         finally:
             db.close()
+            if log is not None:
+                log.close()
+                print(f"{org}: what was added is in {log.name}; to undo: --undo {log.name} --apply")
         failed += total["failed"]
         print(f"{org}: {total['files']} transcripts = "
               + " + ".join(f"{total[o]} {o}" for o in OUTCOMES if total[o] or o == "read")
