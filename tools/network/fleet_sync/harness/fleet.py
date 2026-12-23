@@ -336,13 +336,8 @@ class HarnessFleet:
         self._write_row(self.org_db_path(index, slug), source_id, title)
 
     def has_org(self, index: int, slug: str, source_id: str) -> bool:
-        try:
-            with self._read_only(self.org_db_path(index, slug)) as conn:
-                return conn.execute(
-                    "SELECT 1 FROM sources WHERE id=?", (source_id,)
-                ).fetchone() is not None
-        except sqlite3.Error:
-            return False
+        return bool(self._observe(self.org_db_path(index, slug),
+                                  "SELECT 1 FROM sources WHERE id=?", (source_id,)))
 
     def write(self, index: int, source_id: str, title: str) -> None:
         self._write_row(self.machines[index].db_path, source_id, title)
@@ -427,18 +422,32 @@ class HarnessFleet:
         # "not yet observable".
         return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
 
+    def _observe(self, path: Path, query: str, args: tuple = ()) -> list | None:
+        """The rows of *query*, or None when *path* can't be read for 0.5 s.
+
+        A machine that writes while this reads without locks tears the read
+        ("malformed database schema ... invalid rootpage"): that says nothing
+        about what is in the file, and the next read is right. Taken for "not
+        there", it failed scenarios whose machines had converged (5 of 192,
+        2026-12-23). A file being replaced, or absent, stays None: it is by
+        definition not yet the observed state."""
+        deadline = time.monotonic() + 0.5
+        while True:
+            conn = None
+            try:
+                conn = self._read_only(path)
+                return conn.execute(query, args).fetchall()
+            except sqlite3.Error:
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.01)
+            finally:
+                if conn is not None:
+                    conn.close()
+
     def has(self, index: int, source_id: str) -> bool:
-        # Read-only and swap-tolerant: a database file being replaced
-        # mid-read is by definition not yet the observed state (a plain
-        # connect would even create a parasite empty file at the
-        # momentarily absent path).
-        try:
-            with self._read_only(self.machines[index].db_path) as conn:
-                return conn.execute(
-                    "SELECT 1 FROM sources WHERE id=?", (source_id,)
-                ).fetchone() is not None
-        except sqlite3.Error:
-            return False
+        return bool(self._observe(self.machines[index].db_path,
+                                  "SELECT 1 FROM sources WHERE id=?", (source_id,)))
 
     def total_successful_pulls(self) -> int:
         total = 0
@@ -454,13 +463,10 @@ class HarnessFleet:
         return total
 
     def digest(self, index: int) -> str:
-        try:
-            with self._read_only(self.machines[index].db_path) as conn:
-                rows = conn.execute(
-                    "SELECT id,type,title,metadata,created_at,ingested_at "
-                    "FROM sources ORDER BY id"
-                ).fetchall()
-        except sqlite3.Error:
+        rows = self._observe(self.machines[index].db_path,
+                             "SELECT id,type,title,metadata,created_at,ingested_at "
+                             "FROM sources ORDER BY id")
+        if rows is None:
             return f"mid-install:{index}"  # never equal across machines
         return hashlib.sha256(
             canonical_json([list(row) for row in rows])
