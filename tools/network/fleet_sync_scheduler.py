@@ -25,6 +25,7 @@ import logging
 import struct
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import (
     TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Mapping, Sequence,
@@ -417,6 +418,14 @@ class FleetSyncRuntimeConfig:
     peer_relay_locators: "Callable[[], Mapping[str, Mapping]] | None" = None
     min_backoff: float = 0.25
     max_backoff: float = 5.0
+    #: How often a followed organization is asked: one a person chose, and
+    #: Autonomy's own feed, which every installation follows. Each pause is
+    #: spread by a quarter either way so that installations don't ask
+    #: together. After a pull that failed the pause starts at ``follow_retry``
+    #: and doubles up to an hour.
+    follow_interval: float = 300.0
+    platform_follow_interval: float = 3600.0
+    follow_retry: float = 60.0
     telemetry_recorder: Callable[..., object] | None = None
     #: Returns the locally stored resume breadcrumb trail for one
     #: (peer, scope) — each breadcrumb names one verified transaction
@@ -1921,6 +1930,16 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
+    def follow_status(self) -> dict | None:
+        """The last follow attempt's outcome, as the mirror keeps it."""
+        from tools.network.fleet_sync import follow_mirror
+
+        conn, _ = self._open()
+        try:
+            return follow_mirror.read_follow_status(conn)
+        finally:
+            conn.close()
+
     def set_follow_status(self, fields: dict) -> None:
         """Record the last follow attempt's outcome for ``graph follow status``."""
         from tools.network.fleet_sync import follow_mirror
@@ -2884,6 +2903,9 @@ class FleetSyncScheduler:
         #: too, so a restart with unchanged addresses writes nothing).
         self._published_reachability: dict[str, str] = {}
         self._rng = random.Random(int.from_bytes(os.urandom(8), "big"))
+        #: ``{scope: (link, next pull, failures in a row)}``. After a start
+        #: it begins from the last try the mirror remembers.
+        self._follow_due: dict[str, tuple[tuple, float, int]] = {}
         #: ``async (stage_dir, *, source_machine_pub) -> installed`` for the
         #: PERSONAL scope, set by the owning DashboardFleetSyncService. The
         #: dashboard process holds live production handles on personal.db,
@@ -4937,6 +4959,7 @@ class FleetSyncScheduler:
         except Exception:
             logger.warning("follow: mirror materialization failed", exc_info=True)
         followed = self._followed_scopes()
+        self._follow_due = {s: v for s, v in self._follow_due.items() if s in followed}
         if not followed:
             return
         rows_by_slug = dict(_enabled_follow_rows())
@@ -4945,13 +4968,60 @@ class FleetSyncScheduler:
             if row is None:
                 # The mirror exists but its follow row is gone or disabled;
                 # leave the mirror in place (readable) and pull nothing.
+                # Followed again, it is new.
+                self._follow_due.pop(scope, None)
                 continue
+            link = (row.get("rendezvous"), row.get("link_pub"))
+            usual = self._follow_period(row)
+            known, due, failures = self._follow_due.get(scope, (None, 0.0, 0))
+            if known is None:
+                due = await asyncio.to_thread(self._follow_due_after_start, scope, row, usual)
+                self._follow_due[scope] = (link, due, 0)
+            elif known != link:
+                due, failures = 0.0, 0
+            if self._follow_clock() < due:
+                continue
+            outcome = None
             try:
-                await self._sync_follow_scope(scope, row)
+                outcome = await self._sync_follow_scope(scope, row)
             except Exception:
                 logger.warning(
                     "follow: scope %r pull failed", scope, exc_info=True,
                 )
+            failures = 0 if outcome == "ok" else failures + 1
+            self._follow_due[scope] = (
+                link, self._follow_clock() + self._follow_pause(usual, failures), failures)
+
+    #: The wall clock: the last try is remembered across a restart.
+    _follow_clock = staticmethod(time.time)
+
+    def _follow_period(self, row: Mapping) -> float:
+        from tools.graph.cross_org import _platform_follow
+
+        ours = _platform_follow() == (row.get("org_uuid"), row.get("link_pub"))
+        return (self.config.platform_follow_interval if ours
+                else self.config.follow_interval)
+
+    def _follow_pause(self, usual: float, failures: int) -> float:
+        """Seconds until a followed organization is asked again."""
+        if failures:
+            usual = min(self.config.platform_follow_interval,
+                        self.config.follow_retry * 2 ** min(failures - 1, 20))
+        return usual * self._rng.uniform(0.75, 1.25)
+
+    def _follow_due_after_start(self, scope: str, row: Mapping, usual: float) -> float:
+        """When *scope* is asked for the first time in this process: at once,
+        unless its mirror was already filled over this follow a while ago."""
+        try:
+            status = self._store_for(scope).follow_status() or {}
+            at = float(status.get("at") or 0)
+            added = datetime.fromisoformat(
+                str(row.get("added_at") or "").replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return 0.0
+        if not added <= at <= self._follow_clock():
+            return 0.0
+        return at + self._follow_pause(usual, 0 if status.get("outcome") == "ok" else 1)
 
     async def _follow_channel(self, row: Mapping):
         """Open the org:follow channel for one follow row. The harness injects
@@ -5054,7 +5124,7 @@ class FleetSyncScheduler:
             await self._record_follow_status(
                 scope, store, outcome=refusal.kind, refusal=refusal.kind,
                 at=time.time(),
-                retry_after=time.time() + self.config.max_backoff,
+                retry_after=time.time() + self.config.follow_retry,
             )
             return refusal.kind
         finally:
