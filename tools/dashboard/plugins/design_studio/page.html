@@ -273,7 +273,7 @@
 
   <!-- Error state -->
   <template x-if="state === 'error'">
-    <div style="flex:1;display:flex;align-items:center;justify-content:center;color:#f87171">Design not found</div>
+    <div style="flex:1;display:flex;align-items:center;justify-content:center;color:#f87171" x-text="errorText"></div>
   </template>
 
   <!-- Main content — control strip + surface/chat + input bar -->

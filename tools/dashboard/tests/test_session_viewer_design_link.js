@@ -29,6 +29,7 @@ const DESIGN_PAGE_CSS = path.resolve(
   __dirname,
   '../plugins/design_studio/page.css',
 );
+const SESSION_ADDRESS = require('../static/js/lib/session-address.js');
 const TOOLBAR_STATE = require('../static/js/lib/toolbar-state.js');
 
 function makeHarness() {
@@ -116,6 +117,7 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     'auto-other': {isLive: true, label: 'Other session'},
   };
   let navigatedTo = '';
+  let returnedTo = '';
   let historyPath = '';
   let captureInits = 0;
   let opened = '';
@@ -183,7 +185,12 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     async manualCaptureScreenshot() {},
     async initDisplayCapture() { captureInits += 1; },
     navigateTo(pathname) { navigatedTo = pathname; },
-    history: {pushState(_state, _title, pathname) { historyPath = pathname; }},
+    SessionAddress: SESSION_ADDRESS,
+    Autonomy: {goBackTo(pathname) { returnedTo = pathname; }},
+    history: {
+      state: {from: '/session/autonomy/auto-linked'},
+      replaceState(state, _title, pathname) { this.state = state; historyPath = pathname; },
+    },
     localStorage: {
       getItem(key) { return storage.has(key) ? storage.get(key) : null; },
       setItem(key, value) { storage.set(key, value); },
@@ -229,6 +236,7 @@ function makeLinkedDesignHarness(search = '?from_session=auto-linked', viewport 
     visualViewport,
     viewportListeners,
     get navigatedTo() { return navigatedTo; },
+    get returnedTo() { return returnedTo; },
     get historyPath() { return historyPath; },
     get captureInits() { return captureInits; },
     get opened() { return opened; },
@@ -343,7 +351,7 @@ describe('linked Design Studio viewer mode', () => {
 
     h.page.design = {org: 'autonomy'};
     h.page.returnToSession();
-    assert.equal(h.navigatedTo, '/session/autonomy/auto-linked');
+    assert.equal(h.returnedTo, '/session/autonomy/auto-linked');
 
     h.page.destroy();
     assert.equal(h.bodyClasses.has('route-design-linked'), false);
@@ -399,7 +407,9 @@ describe('linked Design Studio viewer mode', () => {
     h.page._loadGen = 0;
 
     await h.page._swapRevision('revision-2');
+    // It replaces the version shown and keeps where the design was opened from.
     assert.equal(h.historyPath, '/design/revision-2?from_session=auto-linked');
+    assert.equal(h.sandbox.history.state.from, '/session/autonomy/auto-linked');
   });
 
   it('tracks an iOS visual viewport shift without leaving a gutter', () => {

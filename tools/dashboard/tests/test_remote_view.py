@@ -145,6 +145,7 @@ def test_the_viewer_page_redirects_a_remote_address_to_its_project(monkeypatch):
 
     monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
     monkeypatch.setattr(scc, "resolve_machine", lambda name: PEER)
+    monkeypatch.setattr(session_presence, "local_machine", lambda: None)
     monkeypatch.setattr(session_presence, "read_presence", lambda: [{
         "tmux_name": "auto-9", "machine_pub": PEER, "project": "autonomy-developer-opus",
         "machine": "sjc-2", "local": False}])
@@ -156,8 +157,7 @@ def test_the_viewer_page_redirects_a_remote_address_to_its_project(monkeypatch):
 def test_the_viewer_page_turns_a_display_name_address_into_the_key(monkeypatch):
     """/session/<project>/<name>@<display name> would store the viewer under
     a key no forwarded event reaches (auto-37b1t)."""
-    monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
-    monkeypatch.setattr(server, "_load_template", lambda name: "<html></html>")
+    _presence(monkeypatch, [_row("auto-9", PEER, project="p")])
     monkeypatch.setattr(scc, "resolve_machine",
                         lambda name: PEER if name in ("sjc-2", PEER) else None)
     typed = asyncio.run(server.page_session_view(_Req({"project": "p", "session_id": ADDRESS})))
@@ -166,17 +166,20 @@ def test_the_viewer_page_turns_a_display_name_address_into_the_key(monkeypatch):
     keyed = asyncio.run(server.page_session_view(
         _Req({"project": "p", "session_id": f"auto-9@{PEER}"})))
     assert keyed.status_code == 200
+    _presence(monkeypatch, [])
     unknown = asyncio.run(server.page_session_view(
         _Req({"project": "p", "session_id": "auto-9@nowhere"})))
     assert unknown.status_code == 200
-    local = asyncio.run(server.page_session_view(_Req({"project": "p", "session_id": "auto-9"})))
-    assert local.status_code == 200
 
 
 # ── a bare name that lives on another machine (CrossTalk sender links) ─────
 
 
 def _presence(monkeypatch, rows, live=()):
+    monkeypatch.setattr(session_presence, "local_machine", lambda: None)
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {})
+    monkeypatch.setattr(server.dashboard_db, "get_session",
+                        lambda name: {"tmux_name": name, "project": "p"} if name in live else None)
     monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
     monkeypatch.setattr(server, "_load_template", lambda name: "<html></html>")
     monkeypatch.setattr(session_presence, "read_presence", lambda: rows)
@@ -210,39 +213,15 @@ def test_a_bare_name_live_on_one_other_machine_redirects_there(monkeypatch):
 
 
 def test_a_local_or_ambiguous_bare_name_is_not_redirected(monkeypatch):
-    other = "b2" * 32
     for rows, live in (
-        ([_row("auto-9", PEER)], {"auto-9"}),                          # live here
-        ([_row("auto-9", PEER), _row("auto-9", "c3" * 32, local=True)], ()),  # here too
-        ([_row("auto-9", PEER), _row("auto-9", other)], ()),           # two machines
+        ([_row("auto-9", PEER)], {"auto-9"}),                          # live here too
+        ([_row("auto-9", PEER), _row("auto-9", "b2" * 32)], ()),       # two machines
         ([_row("auto-9", PEER, project="")], ()),                      # no project known
     ):
         _presence(monkeypatch, rows, live)
         response = asyncio.run(server.page_session_view(
             _Req({"project": "p", "session_id": "auto-9"})))
         assert response.status_code == 200, (rows, live)
-
-
-def test_an_ended_remote_address_falls_back_to_the_name(monkeypatch):
-    """/session/<name>@<machine> for a session no longer live there still
-    opens it from the replicated graph, as the bare name does (2026-11-27)."""
-    from tools.graph import ops as graph_ops
-
-    _presence(monkeypatch, [])
-    monkeypatch.setattr(scc, "resolve_machine", lambda name: PEER)
-    monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: None)
-    seen = []
-
-    def get_session(name, org=None):
-        seen.append(name)
-        return {"metadata": {"project": "autonomy-developer"}} if name == "auto-old" else None
-
-    monkeypatch.setattr(graph_ops, "get_session", get_session)
-    response = asyncio.run(server.page_session_view_by_name(
-        _Req({"session_id": "auto-old@sjc-2"})))
-    assert response.status_code == 302
-    assert response.headers["location"] == "/session/autonomy-developer/auto-old"
-    assert seen == ["auto-old"]
 
 
 class _OutputReq(_Req):
@@ -255,8 +234,8 @@ def test_a_bare_output_link_for_a_session_elsewhere_redirects_there(monkeypatch)
     """/api/session/<name>/output/<path> opened on Home for a session live
     only on SJC reaches SJC's file, as /session/<name> does (2026-11-27)."""
     handler = server.api_session_output.__wrapped__
+    monkeypatch.setattr(api_auth, "require_global_api_authority", lambda r: None)
     monkeypatch.setattr(server, "_session_hidden_cross_org", lambda request, row: False)
-    monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: None)
     monkeypatch.setattr(server, "_resolve_session_output", lambda name, rel: None)
     _presence(monkeypatch, [_row("auto-9", PEER)])
     response = asyncio.run(handler(_OutputReq(

@@ -192,6 +192,7 @@ from tools.dashboard import org_membership_routes
 from tools.dashboard import member_profile_routes
 from tools.dashboard import org_runners
 from tools.dashboard import remote_api
+from tools.dashboard import session_address
 from tools.dashboard import beads_home  # noqa: E402
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
@@ -7967,6 +7968,32 @@ async def _present_remote_tail(request, address: str, target, record: dict, piec
 # org_scoped: `graph tail <name>@<machine>` reads a same-organization session's
 # transcript on another machine as a session reads it locally (parity);
 # enforce still checks the named session's organization.
+def _session_row_for_id(session_id: str) -> dict | None:
+    """The monitor row a viewer address names: a tmux name, or a session uuid
+    the live or an earlier row carries."""
+    db_row = session_monitor.get_one(session_id)
+    if db_row is None:
+        owner = session_monitor._find_session_by_uuid(session_id)
+        if owner is None:
+            # Also try the dead/historical rows where session_uuid matches
+            from tools.dashboard.dao.dashboard_db import get_conn as _get_conn
+            try:
+                conn = _get_conn()
+                row = conn.execute(
+                    "SELECT tmux_name FROM tmux_sessions"
+                    " WHERE session_uuid=? OR session_uuids LIKE ?"
+                    " ORDER BY created_at DESC LIMIT 1",
+                    (session_id, f"%{session_id}%"),
+                ).fetchone()
+                if row:
+                    owner = row[0] if not hasattr(row, "keys") else row["tmux_name"]
+            except Exception:
+                owner = None
+        if owner:
+            db_row = session_monitor.get_one(owner)
+    return db_row
+
+
 @remote_api.remote("fleet", "org", session_field="session_id", present=_present_remote_tail,
                    org_scoped=True)
 async def api_session_tail(request):
@@ -8079,26 +8106,7 @@ async def api_session_tail(request):
     # First, try resolving via DB (session_id may be a tmux_name,
     # a dispatch session_uuid, a UUID in session_uuids, or a run_dir id)
     session_file = None
-    db_row = session_monitor.get_one(session_id)
-    if db_row is None:
-        owner = session_monitor._find_session_by_uuid(session_id)
-        if owner is None:
-            # Also try the dead/historical rows where session_uuid matches
-            from tools.dashboard.dao.dashboard_db import get_conn as _get_conn
-            try:
-                conn = _get_conn()
-                row = conn.execute(
-                    "SELECT tmux_name FROM tmux_sessions"
-                    " WHERE session_uuid=? OR session_uuids LIKE ?"
-                    " ORDER BY created_at DESC LIMIT 1",
-                    (session_id, f"%{session_id}%"),
-                ).fetchone()
-                if row:
-                    owner = row[0] if not hasattr(row, "keys") else row["tmux_name"]
-            except Exception:
-                owner = None
-        if owner:
-            db_row = session_monitor.get_one(owner)
+    db_row = _session_row_for_id(session_id)
 
     # Cross-org guard BEFORE any jsonl path/fallback resolution, stat, or read
     # (auto-49esb). Attribute the resolved session to its org via the canonical
@@ -9074,17 +9082,19 @@ async def api_session_output(request):
 
     candidate = _resolve_session_output(tmux_name, rel_path)
     if candidate is None:
-        # A bare name that is not a session here but is live on exactly one
-        # other fleet machine names that machine's session (its own peers
-        # call it that): send the link there, as /session/<name> does.
-        remote = await asyncio.to_thread(_remote_session_address, tmux_name)
-        if remote is not None:
-            _project, address = remote
-            target = (f"/api/session/{url_quote(address, safe='@')}/output/"
+        # A name whose session is on another machine: send the link there, as
+        # /session/<name> does. Only the operator's request asks the machines.
+        found = await session_address.locate(
+            tmux_name, ask=api_auth.require_global_api_authority(request) is None)
+        if len(found.places) == 1 and not found.places[0].here:
+            target = (f"/api/session/{url_quote(found.places[0].address, safe='@')}/output/"
                       f"{url_quote(rel_path)}")
             if request.url.query:
                 target += "?" + request.url.query
             return RedirectResponse(url=target, status_code=302)
+        if not found.places and found.unanswered:
+            return JSONResponse({"error": "file not found here; " + ", ".join(found.unanswered)
+                                 + " did not answer"}, status_code=502)
         return JSONResponse({"error": "file not found"}, status_code=404)
     mime, _ = mimetypes.guess_type(candidate.name)
     return FileResponse(
@@ -14829,58 +14839,80 @@ async def page_terminal_fragment(request):
     return templates.TemplateResponse(request, "pages/terminal.html")
 
 
-def _remote_session_address(name: str):
-    """``(project, name@machine_pub)`` when a bare *name* is not a session on
-    this machine but is live on exactly one other fleet machine, else None.
-
-    A bare name is what a session calls a peer on its own machine (a
-    CrossTalk envelope's ``from``), so a link built from it and opened on
-    another machine's dashboard would otherwise show "session not found".
-    Ambiguous (two machines run that name) or local names are left alone.
-    """
-    if not name or "@" in name:
-        return None
-    from tools.dashboard import session_presence
-
-    try:
-        rows = session_presence.read_presence()
-    except Exception:
-        logger.debug("remote session lookup for %s failed", name, exc_info=True)
-        return None
-    matches = [r for r in rows if r.get("tmux_name") == name]
-    if any(r.get("local") for r in matches):
-        return None
-    remote = {r["machine_pub"]: r for r in matches if r.get("project")}
-    if len(remote) != 1:
-        return None
-    (machine_pub, row), = remote.items()
-    return row["project"], f"{name}@{machine_pub}"
-
-
 async def page_session_view(request):
-    session_id = request.path_params.get("session_id") or ""
-    if "@" not in session_id and not os.environ.get("DASHBOARD_MOCK") \
-            and not await asyncio.to_thread(dashboard_db.is_session_live, session_id):
-        remote = await asyncio.to_thread(_remote_session_address, session_id)
-        if remote is not None:
-            project, address = remote
-            query = f"?tmux={url_quote(address, safe='')}" if "tmux" in request.query_params else ""
-            return RedirectResponse(url=f"/session/{url_quote(project, safe='')}/{address}{query}",
-                                    status_code=302)
-    if "@" in session_id and not os.environ.get("DASHBOARD_MOCK"):
-        # A session on another fleet machine is stored under
-        # <name>@<machine_pub> only; a display name typed into the URL
-        # would open a viewer no forwarded event ever reaches. One on this
-        # machine is stored under its bare name.
-        from tools.dashboard import session_control_client
-
-        canonical = await asyncio.to_thread(
-            session_control_client.canonical_address, session_id)
-        if canonical and canonical != session_id:
-            return RedirectResponse(
-                url=f"/session/{request.path_params['project']}/{canonical}",
-                status_code=302)
+    """GET /session/{project}/{session_id}: the viewer's shell, or a redirect when
+    the session named is on another machine (session_address, the one rule).
+    A name no machine has, or two have, gets the shell too: the app's router
+    asks the same rule and says so there."""
+    if not os.environ.get("DASHBOARD_MOCK"):
+        address = request.path_params.get("session_id") or ""
+        machine = request.query_params.get("machine") or ""
+        # Only what this machine knows: the page never waits on another one.
+        found = await session_address.locate(address, machine=machine, ask=False)
+        if len(found.places) == 1 and found.places[0].address != address:
+            place = found.places[0]
+            query = (f"?tmux={url_quote(place.address, safe='')}"
+                     if "tmux" in request.query_params else "")
+            return RedirectResponse(url=place.href() + query, status_code=302)
     return HTMLResponse(_load_template("base.html"))
+
+
+async def api_session_address(request):
+    """GET /api/session-address/{address}?machine= -- where a session named in
+    a link is, for the app's router: ``places`` (one: open it; several: ask
+    which) and ``unanswered``, the machines that did not say. With no place,
+    ``readable`` says the viewer can still read it here, and ``source`` is
+    its replicated transcript's id."""
+    if (refused := api_auth.require_global_api_authority(request)) is not None:
+        return refused
+    address = request.path_params["address"]
+    if os.environ.get("DASHBOARD_MOCK"):
+        return JSONResponse({"name": address, "places": [], "unanswered": [], "readable": True})
+    found = await session_address.locate(address, machine=request.query_params.get("machine") or "")
+    several = len(found.places) > 1
+    from tools.dashboard.session_monitor import run_dirs_of
+
+    source, readable = None, False
+    if not found.places:
+        # An address the transcript route reads here though no session has the
+        # name (a session uuid, a run without a row), else the replicated copy.
+        readable = _session_row_for_id(found.name) is not None or bool(
+            await asyncio.to_thread(run_dirs_of, AGENT_RUNS_DIR, found.name))
+        if not readable:
+            row = await asyncio.to_thread(_graph_session_row, found.name)
+            source = (row or {}).get("id")
+    return JSONResponse({
+        "name": found.name, "unanswered": found.unanswered, "source": source,
+        "readable": readable,
+        "places": [{"href": p.href(pin=several), "machine": p.machine, "here": p.here,
+                    "live": p.live, "label": p.label} for p in found.places],
+    }, headers={"Cache-Control": "no-store"})
+
+
+async def api_design_address(request):
+    """GET /api/design-address/{id} -- the operator's other machines that hold
+    a design or deck this one does not."""
+    if (refused := api_auth.require_global_api_authority(request)) is not None:
+        return refused
+    if os.environ.get("DASHBOARD_MOCK"):
+        return JSONResponse({"places": [], "unanswered": []})
+    found = await session_address.locate_design(request.path_params["id"])
+    return JSONResponse({
+        "unanswered": found.unanswered,
+        "places": [{"machine_pub": p.machine_pub, "machine": p.machine, "label": p.label}
+                   for p in found.places],
+    }, headers={"Cache-Control": "no-store"})
+
+
+def _graph_session_row(name: str) -> dict | None:
+    """The replicated graph source of session *name*, or None."""
+    try:
+        from tools.graph import ops as _graph_ops
+        return _graph_ops.get_session(name, org=None)
+    except Exception:
+        logger.warning("graph.get_session(%s) failed", name, exc_info=True)
+        return None
+
 
 async def page_session_view_fragment(request):
     """Return the Session Viewer page as an HTML fragment for SPA injection."""
@@ -14891,8 +14923,9 @@ async def page_session_view_by_name(request):
     """Resolve /session/{session_id} → /session/{project}/{session_id}.
 
     Three-tier lookup (auto-eik9g):
-      1. dashboard_db.get_session(name) — live sessions in the
-         tmux_sessions table. Existing behaviour preserved.
+      1. session_address.locate — this machine's sessions and those live
+         on the others. A machine with others to ask leaves the rest to the
+         app's router (auto-m5prt); alone, it goes on:
       2. tools.graph.ops.get_session(name) — dead sessions ingested into
          the graph DB. The session source row carries metadata.project,
          so a dead session that was once ingested can still be navigated
@@ -14910,56 +14943,22 @@ async def page_session_view_by_name(request):
     if os.environ.get("DASHBOARD_MOCK"):
         return HTMLResponse(_load_template("base.html"))
 
-    # Tier 0: <name>@<machine>, a session on another fleet machine
-    # (graph://7eb29bc8-31a §9.6): its project comes from session presence.
-    if "@" in session_id:
-        from tools.dashboard import session_control_client, session_presence
-
-        name, _, machine = session_id.rpartition("@")
-        machine_pub = await asyncio.to_thread(
-            session_control_client.resolve_machine, machine)
-        rows = await asyncio.to_thread(session_presence.read_presence)
-        row = next((r for r in rows if r["tmux_name"] == name
-                    and r["machine_pub"] == machine_pub and r.get("project")), None)
-        if row is not None:
-            # The key form, however the machine was typed.
-            return RedirectResponse(
-                url=f"/session/{row['project']}/{name}@{machine_pub}", status_code=302)
-        # Not live there (ended, or the machine is this one): the name alone
-        # still finds it below -- live elsewhere, live here, or an ended
-        # session in the replicated graph.
-        session_id = name
-
-    # Tier 0b: a bare name that is not this machine's but is live on exactly
-    # one other fleet machine (a CrossTalk sender's own-machine name).
-    if not dashboard_db.is_session_live(session_id):
-        remote = await asyncio.to_thread(_remote_session_address, session_id)
-        if remote is not None:
-            project, address = remote
-            return RedirectResponse(url=f"/session/{url_quote(project, safe='')}/{address}",
-                                    status_code=302)
-
-    # Tier 1: live session in tmux_sessions.
-    session = dashboard_db.get_session(session_id)
-    project = (session or {}).get("project")
-    if project:
-        return RedirectResponse(
-            url=f"/session/{project}/{session_id}",
-            status_code=302,
-        )
+    # Tier 1: what this machine knows, so the page never waits on another.
+    found = await session_address.locate(
+        session_id, machine=request.query_params.get("machine") or "", ask=False)
+    if len(found.places) == 1 and (found.places[0].project or not found.places[0].here):
+        return RedirectResponse(url=found.places[0].href(), status_code=302)
+    if len(found.places) > 1 or (
+            not found.places and await asyncio.to_thread(session_address.peers)):
+        # Two machines have it, or another may: the shell at once, whose
+        # router asks the same rule and says which.
+        return HTMLResponse(_load_template("base.html"))
+    session_id = found.name
 
     # Tier 2: dead session in the graph DB. The graph source's metadata
     # carries the project so the viewer can render with the right org
     # scope and pull historical entries via the existing tail endpoint.
-    try:
-        from tools.graph import ops as _graph_ops
-        graph_session = _graph_ops.get_session(session_id, org=None)
-    except Exception:
-        logger.warning(
-            "page_session_view_by_name: graph.get_session(%s) failed",
-            session_id, exc_info=True,
-        )
-        graph_session = None
+    graph_session = await asyncio.to_thread(_graph_session_row, session_id)
 
     if graph_session:
         metadata = graph_session.get("metadata") or {}
@@ -26110,6 +26109,8 @@ routes = [
     Route("/api/session/notify", api_session_notify, methods=["POST"]),
     Route("/api/agent-test/leases", api_agent_test_leases, methods=["POST"]),
     Route("/api/session/{tmux_name}", api_session_get, methods=["GET"]),
+    Route("/api/session-address/{address}", api_session_address, methods=["GET"]),
+    Route("/api/design-address/{id}", api_design_address, methods=["GET"]),
     Route("/api/session/share", api_session_share, methods=["POST"]),
     Route("/api/session/{tmux_name}/output/{path:path}", api_session_output, methods=["GET"]),
     Route("/api/session/{tmux_name}/uploads", api_session_uploads, methods=["GET"]),

@@ -12,6 +12,7 @@ function harness(persistedOrg) {
   const subscriptions = new Map();
   const dom = new JSDOM('<div id="topbar"></div>', {url:'https://example.test',runScripts:'outside-only'});
   dom.window.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/org-picker.js'),'utf8'));
+  dom.window.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/lib/session-address.js'),'utf8'));
   dom.window.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/asset-presence.js'),'utf8'));
   if (persistedOrg) dom.window.localStorage.setItem('autonomy.plugin.presentations.organization',persistedOrg);
   const sandbox = {

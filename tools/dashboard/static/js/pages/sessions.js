@@ -2424,7 +2424,7 @@
         var proj = (s.project || '').replace(/^\[|\]$/g, '') || 'session';
         var path = '/session/' + encodeURIComponent(proj) + '/' + s.session_id
           + '?tmux=' + encodeURIComponent(s.session_id);
-        navigateTo(path);
+        navigateTo(path, { sessionKnown: true });
       },
 
       showSessionActions(s) {

@@ -1056,31 +1056,85 @@ async function renderSessionViewFragment(host) {
   if (target === content) _currentContentPath = window.location.pathname;
 }
 
-// A bare ``/session/<name>`` URL (no project segment) can only be resolved
-// server-side — the project lives in the live tmux table or the graph
-// source's metadata, neither of which the client carries. Client-side
-// pushState nav never consults the server, so these links used to
-// dead-end at "Page not found"; only a hard refresh worked, because the
-// server's ``page_session_view_by_name`` route 302-redirects the bare
-// form to ``/session/<project>/<name>``. Mirror that here so in-app nav
-// behaves exactly like a refresh: ask the server to resolve (HEAD +
-// follow the redirect), adopt the canonical two-segment URL, then re-run
-// the router so the viewer renders with the correct body classes. Covers
-// the source-view session chip AND journal-entry links, both of which
-// emit bare ``/session/<name>`` URLs.
-async function resolveBareSessionPath(path) {
+// A link to a session may not say which machine it is on, or name one that
+// has it no longer. The server knows (GET /api/session-address, the rule a
+// full page load uses too), so a session path is asked about before it is
+// drawn. Once settled its history entry is marked sessionKnown: going back to
+// it, or opening a card of the Sessions list, which knows, asks nothing.
+function _sessionKnown() {
+  return !!(history.state && history.state.sessionKnown);
+}
+
+function _sessionNotice(lines, links, retry) {
+  const box = document.createElement('div');
+  box.className = 'text-gray-400 px-4 py-6 space-y-3';
+  box.dataset.testid = 'session-address';
+  lines.forEach((line) => {
+    const p = document.createElement('p');
+    p.textContent = line;
+    box.appendChild(p);
+  });
+  links.forEach((link) => {
+    const a = document.createElement('a');
+    a.href = link.href;
+    a.className = 'block rounded-lg border border-gray-700 px-4 py-3 text-gray-200 hover:border-gray-500';
+    a.textContent = link.text;
+    box.appendChild(a);
+  });
+  if (retry) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rounded-lg border border-gray-700 px-4 py-3 text-gray-200';
+    b.textContent = 'Try again';
+    b.onclick = () => route();
+    box.appendChild(b);
+  }
+  _replaceFragment(content, '');
+  content.appendChild(box);
+}
+
+async function settleSessionPath(path) {
+  pageTitle.textContent = 'Session';
+  _sessionNotice(['Opening the session\u2026'], []);
+  const asked = window.location.pathname + window.location.search;
+  const machine = new URLSearchParams(window.location.search).get('machine') || '';
+  let data = null;
   try {
-    const res = await fetch(path, { method: 'HEAD' });
-    if (res.redirected) {
-      const u = new URL(res.url);
-      if (_isSessionPath(u.pathname)) {
-        history.replaceState({}, '', u.pathname + u.search);
-        route();
-        return;
-      }
-    }
-  } catch (_e) { /* fall through to not-found */ }
-  _replaceFragment(content, '<div class="text-gray-400">Session not found</div>');
+    const res = await fetch('/api/session-address/'
+      + encodeURIComponent(window.SessionAddress.inPath(path))
+      + (machine ? '?machine=' + encodeURIComponent(machine) : ''));
+    if (res.ok) data = await res.json();
+  } catch (_e) { /* handled below: the viewer says what it can */ }
+  if (window.location.pathname + window.location.search !== asked) return;   // left meanwhile
+  const go = (url) => {
+    history.replaceState({ ...history.state, sessionKnown: true }, '', url);
+    return route();
+  };
+  const here = asked + window.location.hash;
+  const places = (data && data.places) || [];
+  if (places.length === 1) {
+    const url = new URL(places[0].href, window.location.origin);
+    const settled = decodeURIComponent(url.pathname) === decodeURIComponent(path);
+    return go(url.pathname + (settled ? window.location.search : url.search) + window.location.hash);
+  }
+  const links = [{ href: '/sessions', text: 'All sessions' }];
+  if (places.length > 1) {
+    _sessionNotice([(places.length === 2 ? 'Two' : places.length)
+      + ' machines have a session with this name. Which one?'],
+    places.map((p) => ({ href: p.href, text: (p.machine || 'This machine')
+      + (p.here ? ' (this machine)' : '') + ' \u00b7 ' + (p.live ? 'running' : 'ended')
+      + (p.label ? ' \u00b7 ' + p.label : '') })).concat(links));
+    return undefined;
+  }
+  const silent = data && window.SessionAddress.silent(data.unanswered, 'This session');
+  if (data && !data.readable && data.source) {
+    if (!silent) return go('/graph/' + encodeURIComponent(data.source));
+    links.unshift({ href: '/graph/' + encodeURIComponent(data.source), text: 'Read its saved transcript' });
+  }
+  if (silent && !data.readable) { _sessionNotice([silent], links, true); return undefined; }
+  if (_isSessionPath(path) && (!data || data.readable)) return go(here);
+  _sessionNotice([data ? 'Session not found' : 'Couldn\u2019t look up this session.'], links, !data);
+  return undefined;
 }
 
 function _isSessionPath(path) {
@@ -2087,7 +2141,7 @@ async function _maybeRestoreLastSession() {
   } catch (_e) { return; }
   // Bail if the operator navigated away while the check was in flight.
   if (window.location.pathname !== home) return;
-  navigateTo(stored);                          // pushState — back returns home
+  navigateTo(stored, { sessionKnown: true });  // pushState — back returns home
 }
 
 // Open the real nav drawer over a covering fragment (the mission screen
@@ -2113,26 +2167,39 @@ function _frontPagePlace() {
   } catch (_e) { return {}; }
 }
 
-function navigateTo(path) {
+// ``from`` in a page's history entry is the page it was opened from
+// (goBackTo). *opts.sessionKnown*: the caller took the address from the
+// Sessions list, so nothing has to be asked.
+function navigateTo(path, opts) {
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
-  history.replaceState({ scrollY: window.scrollY, ..._frontPagePlace() }, '');
-  history.pushState({}, '', path);
+  const from = fromPath + window.location.search;
+  history.replaceState({ ...history.state, scrollY: window.scrollY, ..._frontPagePlace() }, '');
+  history.pushState({ from, sessionKnown: !!(opts && opts.sessionKnown) }, '', path);
   // Record the most-recently-viewed session here (not only in route()): the
   // mobile overlay branch below returns BEFORE route() runs, so recording in
   // route() alone misses every session opened from the list on mobile — which
   // is the common case on the iOS PWA. window.location.pathname is the clean
   // canonical path (query stripped) now that pushState has applied it.
-  if (_isSessionPath(window.location.pathname)) {
+  if (_sessionKnown() && _isSessionPath(window.location.pathname)) {
     _recordLastSessionView(window.location.pathname);
   }
-  if (fromPath === '/sessions' && _sessionOverlayCanHandle(path)) {
+  if (fromPath === '/sessions' && _sessionKnown() && _sessionOverlayCanHandle(path)) {
     _openSessionOverlay(fromPath);
     return;
   }
   route();
 }
+
+// Return to session page *path*. When this page was opened from it, that is
+// one step back in the history, to the very page left; else it is opened.
+window.Autonomy.goBackTo = function (path) {
+  const address = window.SessionAddress;
+  const from = (history.state && history.state.from) || '';
+  if (address.same(address.inPath(from), address.inPath(path))) history.back();
+  else navigateTo(path);
+};
 
 // The front page's status, in the app header between the menu and the profile
 // button: what's most worth knowing, most urgent first. With more than one
@@ -2353,8 +2420,8 @@ async function route() {
   // Remember the most-recently-viewed session so a cold app restart can drop
   // straight back into it (see _maybeRestoreLastSession). Recorded on the
   // canonical /session/<project>/<name> path so restore needs no extra lookup.
-  if (isSessionViewPage) _recordLastSessionView(path);
-  const handledBySessionOverlay = _sessionOverlayCanHandle(path);
+  if (isSessionViewPage && _sessionKnown()) _recordLastSessionView(path);
+  const handledBySessionOverlay = _sessionKnown() && _sessionOverlayCanHandle(path);
   const isMobileOverlayViewport = _isMobileOverlayViewport();
 
   // Toggle between #content and persistent #terminal-page
@@ -2462,10 +2529,9 @@ async function route() {
     renderSessionsFragment();
   } else if (path === '/worktrees') {
     renderWorktreesFragment();
-  } else if (path.match(/^\/session\/[^/]+\/.+$/)) {
-    renderSessionViewFragment();
-  } else if (path.match(/^\/session\/[^/]+$/)) {
-    resolveBareSessionPath(path);
+  } else if (path.startsWith('/session/')) {
+    if (isSessionViewPage && _sessionKnown()) renderSessionViewFragment();
+    else settleSessionPath(path);
   } else if (path === '/collab') {
     renderCollabFragment();
   } else if (path === '/streams') {

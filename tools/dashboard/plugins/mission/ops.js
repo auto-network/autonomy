@@ -7,7 +7,7 @@
     waiting: ['Waiting', 0], unknown: ['Phase unknown', 0]};
   function sessionId(value) {
     const id = String(value || '').replace(/^(session:|terminal:)/, '');
-    return /^(auto|host)-[a-zA-Z0-9-]+$/.test(id) ? id : '';
+    return /^(auto|host)-[a-zA-Z0-9-]+(@[a-zA-Z0-9._-]+)?$/.test(id) ? id : '';
   }
   function safeHref(value) {
     if (typeof value !== 'string' || !value || value.length > 2048 || /[\x00-\x20\x7f\\]/.test(value) || value.startsWith('//')) return '';

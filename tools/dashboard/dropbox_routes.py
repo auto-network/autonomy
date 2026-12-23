@@ -167,13 +167,9 @@ def _forwarded(request: Request) -> bool:
 
 def _peers() -> dict[str, str]:
     """machine_pub -> display name of every OTHER active roster machine."""
-    from tools.dashboard import session_presence
+    from tools.dashboard import session_address
 
-    roster = session_presence._active_roster() or {}
-    local = session_presence.local_machine()
-    names = session_presence._machine_names()
-    return {pub: names.get(machine_id) or pub[:12] for pub, machine_id in roster.items()
-            if not local or pub != local.machine_pub}
+    return session_address.peers()
 
 
 def _local_name() -> str | None:

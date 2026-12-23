@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8'), app = fs.readFileSync(path.resolve(__dirname, '../../../../static/app.js'), 'utf8');
-const keep = app.slice(app.indexOf('function _frontPagePlace()'), app.indexOf('function navigateTo(path)'));      // the app's own reader
+const keep = app.slice(app.indexOf('function _frontPagePlace()'), app.indexOf('function navigateTo(path'));      // the app's own reader
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [{id: 'd', type: 'text', title: 'Why', body: Array(30).fill('A paragraph long enough to have to be scrolled past on a phone.')}], ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topics = kind => 'abcd'.split('').filter(t => !(kind === 'no-section' && t === 'c')).map(id => ({id, label: 'Section ' + id, title: 'Section ' + id, now: '', source: {kind: 'session', ref: 's@a'}, asks: [1, 2, 3].map(n => ask(id + n)).filter(a => !(kind === 'no-card' && a.id === 'c2'))}));
 const inner = kind => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'},

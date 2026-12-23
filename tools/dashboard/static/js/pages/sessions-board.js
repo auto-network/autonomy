@@ -1107,7 +1107,7 @@
           } });
           actions.push({ icon: '⤢', label: 'Open full viewer', handler: function () {
             var url = '/session/' + encodeURIComponent(s.project || 'default') + '/' + encodeURIComponent(tmux);
-            if (window.navigateTo) window.navigateTo(url); else window.location.href = url;
+            if (window.navigateTo) window.navigateTo(url, { sessionKnown: true }); else window.location.href = url;
           } });
           actions.push({ icon: '⧉', label: 'Copy session name', handler: function () { try { navigator.clipboard.writeText(tmux); } catch (e) {} } });
           actions.push({ icon: '↻', label: 'Restart session', handler: function () { put('/api/session/' + encodeURIComponent(tmux) + '/restart'); } });

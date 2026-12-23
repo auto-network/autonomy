@@ -472,9 +472,27 @@
             if (/^[A-Za-z0-9._-]{1,128}$/.test(machine)) deckUrl += '?_machine=' + encodeURIComponent(machine);
             var response = await window.Autonomy.fetch(deckUrl);
             var data = await response.json();
+            if (response.status === 404 && !machine) {
+              // Not on this machine: the one that has it, if any.
+              var path = window.location.pathname;
+              var found = await window.SessionAddress.findDesign(designId, 'Deck');
+              if (this._destroyed || window.location.pathname !== path) return;
+              if (!found.machine) throw new Error(found.message);
+              var query = new URLSearchParams(window.location.search || '');
+              query.set('machine', found.machine);
+              history.replaceState(history.state || {}, '', path + '?' + query);
+              return await this.loadDeck(designId, initialIndex);
+            }
             if (!response.ok) throw new Error(data.error || 'Deck not found');
             this.deck = data.deck || {};
             this.ownerPresence = data.owner_presence || null;
+            // A deck read from another machine was made by its sessions.
+            if (this.deck.creator_session_id) {
+              this.deck.creator_session_id = window.SessionAddress.at(this.deck.creator_session_id, machine);
+            }
+            if (this.ownerPresence && this.ownerPresence.participant_id) {
+              this.ownerPresence.participant_id = window.SessionAddress.at(this.ownerPresence.participant_id, machine);
+            }
             this.design = data.design || null;
             this.slideCount = Math.max(1, Number(this.deck.slide_count) || 1);
             await this.$nextTick();
@@ -751,7 +769,7 @@
         },
 
         openSession: function (deck) {
-          if (deck && deck.creator_session_id) navigateTo('/session/' + encodeURIComponent(deck.org || 'personal') + '/' + encodeURIComponent(deck.creator_session_id));
+          if (deck && deck.creator_session_id) navigateTo(window.SessionAddress.href(deck.creator_session_id, deck.org || 'personal'));
         },
 
         creatorLabel: function (deck) {

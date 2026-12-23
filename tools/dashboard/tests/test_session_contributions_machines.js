@@ -71,8 +71,8 @@ describe('plugin buttons for sessions on several machines', () => {
       'the far machine is asked by bare name');
     const rows = h.stores.sessionContributions.bySession;
     assert.equal(rows['auto-local'][0].href, '/design/rev-1?from_session=auto-local');
-    assert.equal(rows[remote][0].href, `/design/rev-1?machine=${PUB}`,
-      'the remote design opens on its own machine\'s data, never linked to a local session');
+    assert.equal(rows[remote][0].href, `/design/rev-1?from_session=auto-9%40${PUB}&machine=${PUB}`,
+      'the remote design opens on its own machine\'s data, and its way back names that machine');
     assert.equal(rows['auto-local'][0].icon_svg, ICON, 'a local plugin\'s icon renders as it arrived');
     assert.equal(rows[remote][0].icon_svg, ICON, 'a well-formed remote icon survives sanitizing intact');
   });

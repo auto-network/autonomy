@@ -93,7 +93,7 @@
         last_push: s.last_push || '',
         count: Number(s.count) || 0,
         live: typeof s.live === 'boolean' ? s.live : !!live,
-        href: isSession ? '/session/' + encodeURIComponent(org || 'personal') + '/' + encodeURIComponent(s.id) : null,
+        href: isSession ? window.SessionAddress.href(s.id, org || 'personal') : null,
       };
     });
     out.sort(function (a, b) {
@@ -241,7 +241,7 @@
     }).join('');
     var rows = entries.map(function (e) {
       var key = JSON.stringify([e.org, e.session_id, e.artifact_id]);
-      var sessionHref = '/session/' + encodeURIComponent(e.org) + '/' + encodeURIComponent(e.session_id);
+      var sessionHref = window.SessionAddress.href(e.session_id, e.org);
       return '<div class="asset-activity-row">'
         + '<a class="asset-activity-link is-artifact" data-testid="activity-artifact" data-activity-key="' + esc(key + ':artifact') + '" href="' + esc(e.artifact_href) + '" title="Open ' + esc(e.artifact_kind || 'Artifact') + ': ' + esc(e.artifact_title) + '">'
         + DOCUMENT_SVG + '<span><small>' + esc(e.artifact_kind || 'Artifact') + '</small><strong>' + esc(e.artifact_title || 'Untitled') + '</strong></span></a>'

@@ -82,6 +82,7 @@
         fixtureStates: [],   // named fixture states of the shown revision ([] when the fixture is flat)
         fixtureState: '',
         linkedSessionId: '',
+        errorText: 'Design not found',
 
         // Chat toggle
         chatOpen: false,
@@ -113,7 +114,7 @@
         get linkedSessionMode() { return !!this.linkedSessionId; },
         get linkedSessionHref() {
           var org = (this.design && this.design.org) || 'personal';
-          return '/session/' + encodeURIComponent(org) + '/' + encodeURIComponent(this.linkedSessionId);
+          return window.SessionAddress.href(this.linkedSessionId, org);
         },
         get linkedSessionStore() {
           if (!this.linkedSessionId || !Alpine.store) return null;
@@ -137,10 +138,11 @@
           var order = [];
           for (var i = 0; i < revisions.length; i++) {
             var r = revisions[i];
-            var id = r && r.creator_session_id;
-            if (!id) continue;
+            if (!r || !r.creator_session_id) continue;
+            // A design read from another machine was made by its sessions.
+            var id = window.SessionAddress.at(r.creator_session_id, _machineFromQuery());
             if (!byId[id]) {
-              byId[id] = { id: id, count: 0, last_push: '', label: r.creator_session_label || id };
+              byId[id] = { id: id, count: 0, last_push: '', label: r.creator_session_label || r.creator_session_id };
               order.push(id);
             }
             byId[id].count += 1;
@@ -152,7 +154,7 @@
             s.live = !!(live && live.isLive);
             if (live && live.label) s.label = live.label;
             s.initial = (s.label || id).trim().charAt(0).toUpperCase() || '?';
-            s.href = '/session/' + encodeURIComponent(org) + '/' + encodeURIComponent(id);
+            s.href = window.SessionAddress.href(id, org);
             return s;
           }).sort(function (a, b) {
             if (a.live !== b.live) return a.live ? -1 : 1;
@@ -301,6 +303,18 @@
             if (this._destroyed || gen !== this._loadGen) return;  // navigated/destroyed mid-fetch
             var data = await resp.json();
             if (this._destroyed || gen !== this._loadGen) return;
+            if (data.error && !_machineFromQuery()) {
+              // Not on this machine: the one that has it, if any.
+              var found = await window.SessionAddress.findDesign(this.revisionId, 'Design');
+              if (this._destroyed || gen !== this._loadGen) return;
+              if (found.machine) {
+                var query = new URLSearchParams(window.location.search || '');
+                query.set('machine', found.machine);
+                history.replaceState(history.state || {}, '', window.location.pathname + '?' + query);
+                return this._load();
+              }
+              this.errorText = found.message;
+            }
             if (data.error) {
               this.state = 'error';
               return;
@@ -615,7 +629,8 @@
             if (this.linkedSessionMode) nextQuery.set('from_session', this.linkedSessionId);
             if (_machineFromQuery()) nextQuery.set('machine', _machineFromQuery());
             if (nextQuery.toString()) nextPath += '?' + nextQuery.toString();
-            history.pushState({}, '', nextPath);
+            // Versions replace each other: back leaves the design, one step.
+            history.replaceState(history.state || {}, '', nextPath);
           } catch (e) {
             console.error('[designPage] revision swap failed', e);
           }
@@ -641,7 +656,7 @@
 
         returnToSession: function () {
           if (!this.linkedSessionId) return;
-          navigateTo(this.linkedSessionHref);
+          window.Autonomy.goBackTo(this.linkedSessionHref);
         },
 
         returnToGallery: function () {
@@ -1190,7 +1205,7 @@ function designStudioPage() {
 
     openSession: function (design) {
       if (!design || !design.creator_session_id) return;
-      navigateTo('/session/' + encodeURIComponent(design.org || 'personal') + '/' + encodeURIComponent(design.creator_session_id));
+      navigateTo(window.SessionAddress.href(design.creator_session_id, design.org || 'personal'));
     },
 
     setDesignStatus: async function (design, status) {

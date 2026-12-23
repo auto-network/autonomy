@@ -66,6 +66,7 @@ function makeWindow({ responses = {}, sessions = {} } = {}) {
     navigateTo(p) { win.navigated = p; },
     open(url) { win.opened = url; },
   };
+  win.SessionAddress = require('../static/js/lib/session-address.js');
   global.window = win;
   const docHandlers = {};
   global.document = {

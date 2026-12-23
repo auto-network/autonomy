@@ -1274,7 +1274,7 @@
             this.sessionKey = newKey;
             this.sessionId = newKey;
             if (this._mode === 'page') {
-              history.replaceState({}, '',
+              history.replaceState(history.state || {}, '',
                 '/session/' + encodeURIComponent(this.project) + '/' + encodeURIComponent(newKey));
             }
             this._tailUrl = '/api/session/' + encodeURIComponent(this.project)
@@ -1337,7 +1337,7 @@
             sessionId = own;
             tmuxSession = window.ownSessionKey(tmuxSession);
             if (this._mode === 'page') {
-              history.replaceState({}, '', '/session/'
+              history.replaceState(history.state || {}, '', '/session/'
                 + encodeURIComponent(project || 'session') + '/' + encodeURIComponent(own));
             }
           }
@@ -1793,7 +1793,8 @@
           return;
         }
         this.project = decodeURIComponent(m[1]);
-        this.sessionId = m[2];
+        // name%40machine is the same address as name@machine, its store key.
+        this.sessionId = decodeURIComponent(m[2]);
         this.projectLabel = _formatProject(this.project);
 
         var params = new URLSearchParams(window.location.search);

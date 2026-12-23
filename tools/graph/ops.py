@@ -1353,8 +1353,9 @@ def get_session(
             "  json_extract(metadata, '$.session_id') = ?"
             "  OR json_extract(metadata, '$.session_uuid') = ?"
             "  OR json_extract(metadata, '$.tmux_session') = ?"
+            "  OR json_extract(metadata, '$.container_name') = ?"
             ") LIMIT 1",
-            (session_id, session_id, session_id),
+            (session_id,) * 4,
         ).fetchone()
         return dict(row) if row else None
 
@@ -1373,8 +1374,9 @@ def get_session(
             "  json_extract(metadata, '$.session_id') = ?"
             "  OR json_extract(metadata, '$.session_uuid') = ?"
             "  OR json_extract(metadata, '$.tmux_session') = ?"
+            "  OR json_extract(metadata, '$.container_name') = ?"
             ") LIMIT 1",
-            (session_id, session_id, session_id),
+            (session_id,) * 4,
         ).fetchone()
         return dict(row) if row else None
     finally:

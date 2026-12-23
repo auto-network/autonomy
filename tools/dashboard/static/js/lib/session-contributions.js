@@ -70,8 +70,8 @@
     return root.outerHTML;
   }
 
-  // from_session names a session on THIS machine to the page it opens; for
-  // a session elsewhere it would name the wrong one, so it is dropped. The
+  // from_session is a bare name on the machine that wrote it; here it is
+  // given that machine, so the page's way back leads there. The
   // far machine's validator cannot be relied on, so the link is parsed the
   // way the browser will navigate it and must stay on this origin: that
   // covers javascript:, //host, and the /\host and /<tab>/host spellings a
@@ -86,7 +86,9 @@
     }
     if (url.origin !== window.location.origin) return null;
     var params = url.searchParams;
-    params.delete('from_session');
+    var from = params.get('from_session') || '';
+    if (/^[A-Za-z0-9._-]{1,128}$/.test(from)) params.set('from_session', from + '@' + machine);
+    else params.delete('from_session');
     params.set('machine', machine);
     return Object.assign({}, row, {
       href: url.pathname + '?' + params.toString() + url.hash,

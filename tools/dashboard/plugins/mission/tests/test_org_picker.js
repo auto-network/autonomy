@@ -10,6 +10,7 @@ test('Mission consumes shared picker with resolved icons and removes it inside a
     {org:{slug:'personal'},identity_resolved:{name:'Personal'}},
   ]}:{missions:[]}});
   w.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/org-picker.js'),'utf8'));
+  w.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/lib/session-address.js'),'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname,'../../../static/js/asset-presence.js'),'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname,'../page.js'),'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname,'../../../static/vendor/alpine-3.15.12.min.js'),'utf8'));
