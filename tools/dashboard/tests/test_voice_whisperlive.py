@@ -97,6 +97,14 @@ async def _noop_async(*args, **kwargs):
     pass
 
 
+async def _until(happened, seconds: float = 5.0) -> None:
+    """Wait for what a test expects, however slow the machine is. Where a
+    test also checks that nothing comes twice, a short pause follows."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not happened() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+
+
 def _capture_async(bucket: list):
     """Return an async callback that appends every call to bucket."""
     async def cb(*args, **kwargs):
@@ -290,6 +298,7 @@ async def test_send_audio_default_emits_one_frame_per_call(fake_whisperlive):
     payload_b = b"\xff\xfe\xfd\xfc" * 400
     await client.send_audio(payload_a)
     await client.send_audio(payload_b)
+    await _until(lambda: len(received) >= 2)
     await asyncio.sleep(0.05)
     await client.close()
     assert len(received) == 2  # 1:1 send-to-emit
@@ -348,6 +357,7 @@ async def test_completed_segment_fires_on_final(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: finals)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == ["hello world"]
@@ -373,6 +383,7 @@ async def test_in_progress_segment_fires_on_partial(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_partial=_capture_async(partials))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: partials)
     await asyncio.sleep(0.1)
     await client.close()
     assert partials == ["in progress"]
@@ -401,6 +412,7 @@ async def test_final_dedupe_across_resent_segments(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: finals)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == ["once and only once"]
@@ -430,6 +442,7 @@ async def test_final_dedupe_distinguishes_segments_by_start_time(fake_whisperliv
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: len(finals) >= 2)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == ["yes", "yes"]
@@ -469,6 +482,7 @@ async def test_final_dedupe_distinguishes_corrected_text_at_same_start(fake_whis
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: len(finals) >= 2)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == ["helo wrld", "hello world"]
@@ -508,6 +522,7 @@ async def test_partial_then_final_with_same_start_both_fire(fake_whisperlive):
         on_final=_capture_async(finals),
     )
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: partials and finals)
     await asyncio.sleep(0.1)
     await client.close()
     assert partials == ["hello"]
@@ -541,6 +556,7 @@ async def test_segment_with_no_text_or_no_start_dropped(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: finals)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == ["real"]
@@ -576,6 +592,7 @@ async def test_completed_with_non_bool_completed_field_treated_as_partial(fake_w
         on_final=_capture_async(finals),
     )
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: len(partials) >= 2)
     await asyncio.sleep(0.1)
     await client.close()
     assert finals == []
@@ -604,6 +621,7 @@ async def test_mid_stream_server_error_fires_on_error(fake_whisperlive):
     client = _new_client(fake.url, on_error=_capture_async(errors))
     await client.connect_and_wait_ready(ready_timeout=2.0)
     # Give recv loop time to dispatch the ERROR message.
+    await _until(lambda: errors)
     await asyncio.sleep(0.15)
     assert client.state == vwl.UNAVAILABLE
     assert any("transcription died" in e for e in errors)
@@ -624,6 +642,7 @@ async def test_mid_stream_disconnect_fires_on_error(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_error=_capture_async(errors))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: errors)
     await asyncio.sleep(0.2)
     assert client.state == vwl.UNAVAILABLE
     assert len(errors) >= 1
@@ -674,6 +693,7 @@ async def test_non_json_message_silently_dropped(fake_whisperlive):
     fake = await fake_whisperlive(on_connect)
     client = _new_client(fake.url, on_final=_capture_async(finals))
     await client.connect_and_wait_ready(ready_timeout=2.0)
+    await _until(lambda: finals)
     await asyncio.sleep(0.1)
     await client.close()
     # The non-JSON didn't crash the loop; real segment still landed.
@@ -812,6 +832,7 @@ async def test_send_audio_converts_int16_to_float32_by_default(fake_whisperlive)
     await client.connect_and_wait_ready(ready_timeout=2.0)
     src = _samples_to_int16_bytes([0, 16384, -16384, 32767])
     await client.send_audio(src)
+    await _until(lambda: received)
     await asyncio.sleep(0.05)
     await client.close()
     assert len(received) == 1
@@ -838,6 +859,7 @@ async def test_send_audio_preserves_int16_when_wire_format_is_int16(fake_whisper
     await client.connect_and_wait_ready(ready_timeout=2.0)
     src = _samples_to_int16_bytes([0, 16384, -16384, 32767])
     await client.send_audio(src)
+    await _until(lambda: received)
     await asyncio.sleep(0.05)
     await client.close()
     assert received == [src]
