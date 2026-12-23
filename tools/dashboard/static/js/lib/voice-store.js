@@ -354,6 +354,13 @@
     return true;
   }
 
+  // Stop the track and the connection. *carry* leads the next transcription, so
+  // words that were on screen are not overwritten when dictation goes on.
+  function _releaseMicrophone(carry) {
+    var capture = window.Autonomy && window.Autonomy.voiceCapture;
+    if (capture && typeof capture.release === 'function') capture.release(carry);
+  }
+
   function _buildStore() {
     var resumeIntent = _readResumeIntent();
     return {
@@ -374,6 +381,7 @@
       connState: 'ok',
       bufferText: '',
       surfaceClaim: null,
+      lent: null,
       capsulePosition: _readPosition(STORAGE_KEYS.capsulePosition),
       pendingRebindTarget: '',
       discoverabilitySeen: _readBool(STORAGE_KEYS.discoverabilitySeen, false),
@@ -524,6 +532,51 @@
         return false;
       },
 
+      // A text box of a page may borrow the microphone. What the operator had
+      // said to a session and not sent is set aside whole and given back after:
+      // the box has a buffer of its own (*label* names it, here and on the
+      // server), so neither ever reads or clears the other's words.
+      borrow(label) {
+        if (!this.enabled || !label || this.lent) return false;
+        this.lent = { sessionId: this.boundSessionId, delivery: this.deliverySessionId, text: this.bufferText || '' };
+        _releaseMicrophone('');
+        this.boundSessionId = label;
+        this.deliverySessionId = '';
+        this.captureStatus = 'absent';
+        this.transportStatus = 'connecting';
+        this.actionRequiredReason = null;
+        this.micMode = 'listening';
+        this.setBufferText('', { update: 'borrow' });
+        return true;
+      },
+
+      // The microphone is off when this returns: its track is stopped, not muted.
+      giveBack() {
+        var was = this.lent;
+        if (!was) return false;
+        _releaseMicrophone(was.text);
+        this.lent = null;
+        if (!was.sessionId) { this.endSession(); return true; }
+        this.boundSessionId = was.sessionId;
+        this.deliverySessionId = was.delivery || was.sessionId;
+        this.micMode = 'muted';
+        this.captureStatus = 'absent';
+        this.transportStatus = 'disconnected';
+        this.actionRequiredReason = null;
+        _writeResumeIntent(was.sessionId, 'muted');
+        this.setBufferText(was.text, { update: 'restore' });
+        return true;
+      },
+
+      // Going where the capsule is not shown: a microphone nobody can see is
+      // never on. The words wait for the session.
+      rest() {
+        if (this.lent || !this.boundSessionId) return false;
+        this.setMicMode('muted');
+        _releaseMicrophone(this.bufferText || '');
+        return true;
+      },
+
       setMicMode(mode) {
         if (!this.boundSessionId) return false;
         if (mode !== 'listening' && mode !== 'muted' && mode !== 'vad_paused') {
@@ -536,7 +589,8 @@
         }
         // A push-to-talk pause is transient.  Reloading resumes ordinary
         // listening rather than preserving a stale pressed-button state.
-        _writeResumeIntent(this.boundSessionId, mode === 'vad_paused' ? 'listening' : mode);
+        // A borrowed microphone is never resumed after a reload.
+        if (!this.lent) _writeResumeIntent(this.boundSessionId, mode === 'vad_paused' ? 'listening' : mode);
         return true;
       },
 

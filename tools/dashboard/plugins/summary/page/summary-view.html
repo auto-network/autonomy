@@ -17,7 +17,7 @@
  --card:oklch(calc(var(--p) + var(--q)*.335) .042 var(--h));--sheet:oklch(calc(var(--p) + var(--q)*.225) .024 var(--h));--raise:oklch(calc(var(--p) + var(--q)*.29) .034 var(--h));--tint:oklch(calc(var(--p) + var(--q)*.80) .085 var(--h));--mute:oklch(calc(var(--p) + var(--q)*.50) .045 var(--h));--sub:oklch(calc(var(--p) + var(--q)*.83) .022 var(--h));--rule:oklch(calc(var(--p) + var(--q)*.36) .032 var(--h))}
 html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--ink);height:100%;overscroll-behavior:none}
 :where(#sv,#sv *){box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}:where(#sv) :where(h2,h3,h4,p,ul,ol,dl,dd,button,article){margin:0;padding:0}
-#sv{font:400 16px/1.42 "FP Text",-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Roboto,sans-serif;max-width:460px;margin:0 auto;padding-bottom:96px;-webkit-font-smoothing:antialiased;position:relative}
+#sv{font:400 16px/1.42 "FP Text",-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Roboto,sans-serif;max-width:460px;margin:0 auto;padding-bottom:var(--bar,96px);-webkit-font-smoothing:antialiased;position:relative}
 :where(#sv) button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent;text-align:center}
 .sheet:focus{outline:none}#sv button:focus-visible,#sv a:focus-visible,#sv [tabindex]:focus-visible{outline:2px solid oklch(calc(var(--p) + var(--q)*.66) .06 var(--h));outline-offset:3px}
 .orgs,.topics{position:relative;display:flex;gap:2px;padding:4px 20px 10px;scroll-padding:0 20px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;touch-action:pan-x;user-select:none;-webkit-user-select:none}
@@ -44,7 +44,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .pips.drag i{transition:none}.spin{transform-origin:9px 9px;animation:turnabout 1.5s linear infinite}@keyframes turnabout{from{transform:rotate(-90deg)}to{transform:rotate(270deg)}}.fill{transition:stroke-dasharray .6s cubic-bezier(.22,.9,.28,1)}
 .running{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:15px;font-weight:550;font-variant-numeric:tabular-nums}.ringbox{width:20px;height:20px}.ringbox svg{width:20px;height:20px;display:block}
 .orgs button{position:relative}.orgs .fresh{margin-left:-2px;width:7px;height:7px;border-radius:7px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}
-.stack{position:relative;z-index:1;isolation:isolate;display:grid;margin:0 20px;padding-bottom:28px;min-height:408px}
+.stack{position:relative;z-index:1;isolation:isolate;display:grid;margin:0 20px;padding-bottom:26px;min-height:408px}
 .card{grid-area:1/1;position:relative;min-width:0;border-radius:24px;padding:22px 20px 18px;background:var(--card);display:flex;flex-direction:column;transform-origin:50% 100%;touch-action:pan-y;box-shadow:0 1px 0 oklch(calc(var(--p) + var(--q)*.44) .04 var(--h)) inset,0 10px 26px rgb(0 0 0/calc(0.40*var(--sh)*var(--lift,1)));cursor:pointer;will-change:transform;user-select:none;-webkit-user-select:none}
 .card,.sheet{transition:background-color .6s}
 .card.done,.sheet.done{--h:152;--card:oklch(calc(var(--p) + var(--q)*.40) .088 152);--sheet:oklch(calc(var(--p) + var(--q)*.255) .05 152)}
@@ -84,7 +84,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .sess{display:inline-flex;align-items:center;min-height:44px;margin:-12px 0;color:var(--ink);font-weight:500;text-decoration:underline;text-decoration-color:var(--tint);text-underline-offset:4px}
 .glow{animation:told 2s ease-out;border-radius:8px}@keyframes told{0%,25%{background-color:oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42);box-shadow:0 0 0 6px oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42)}to{background-color:transparent;box-shadow:0 0 0 6px transparent}}
 #sv .plain{min-height:48px;padding:0 12px;font-size:16px;color:var(--soft);text-decoration:underline;text-decoration-color:oklch(calc(var(--p) + var(--q)*0.43) var(--nc) var(--nh));text-underline-offset:4px}#sv .big .plain{align-self:flex-start;grid-column:1/-1;padding:0;color:var(--sub);margin-top:18px}#sv .big .by .plain{margin:0;font-size:inherit;min-height:32px}
-.under{padding:20px 24px 0}
+.under{padding:20px 24px 0}.under:empty{display:none}
 .under>.now{font-size:19px;line-height:1.32;font-weight:500;letter-spacing:-.01em;text-wrap:pretty}
 .under .old{color:var(--soft);font-size:15px;margin-top:6px}.under a{display:inline-flex;align-items:center;min-height:44px;color:var(--soft);font-size:15px;text-decoration:underline;text-decoration-color:oklch(calc(var(--p) + var(--q)*0.43) var(--nc) var(--nh));text-underline-offset:4px}
 .plan{padding-top:30px;--p-done:oklch(calc(var(--p) + var(--q)*.84) .085 var(--h));--p-now:oklch(calc(var(--p) + var(--q)*.60) .095 var(--h));--p-rest:oklch(calc(var(--p) + var(--q)*0.335) var(--nc) var(--nh))}
@@ -101,8 +101,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .send{flex:none;width:52px;height:48px;display:grid;place-items:center;border-radius:24px;touch-action:manipulation}#sv .send i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;background:oklch(calc(var(--p) + var(--q)*0.359) var(--nc) var(--nh));color:oklch(calc(var(--p) + var(--q)*0.652) var(--nc) var(--nh));transition:background .15s,color .15s,transform .1s}#sv .send svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 #sv .has .send i{background:oklch(calc(var(--p) + var(--q)*.71) .07 var(--h));color:oklch(calc(var(--p) + var(--q)*.17) .03 var(--h))}#sv .has .send:active i{transform:scale(.9)}#sv .sending{opacity:.6}
 .kb .say{padding-bottom:8px}.kb .foot{padding-bottom:8px}
-.toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:oklch(calc(var(--p) + var(--q)*0.213) var(--nc) var(--nh));border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
-.sheet.open~.toast{bottom:calc(150px + env(safe-area-inset-bottom))}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast{position:fixed;z-index:30;left:50%;bottom:calc(78px + var(--tall,0px) + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:oklch(calc(var(--p) + var(--q)*0.213) var(--nc) var(--nh));border-radius:14px;display:flex;align-items:center;gap:6px;padding:0 18px;min-height:48px;width:max-content;max-width:calc(100vw - 32px);font-size:15px;font-weight:500}
+.sheet.open~.toast{bottom:calc(150px + var(--tall,0px) + env(safe-area-inset-bottom))}.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .sheet{position:fixed;z-index:20;inset:0;background:var(--sheet);--z:1;background-color:color-mix(in oklab,var(--card) calc(var(--z)*100%),var(--sheet));visibility:hidden}
 .sheet.show{visibility:visible}.sheet.move{transition:none;will-change:clip-path}
 .scroll{position:absolute;inset:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
@@ -333,8 +333,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    tx.addEventListener('paste',function(e){e.preventDefault();document.execCommand('insertText',false,(e.clipboardData||window.clipboardData).getData('text/plain'))});
    tx.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing&&(e.metaKey||e.ctrlKey||(!e.shiftKey&&matchMedia('(hover:hover) and (pointer:fine)').matches))){e.preventDefault();send()}});
    b.addEventListener('pointerdown',function(e){e.preventDefault()});b.addEventListener('click',function(e){e.stopPropagation();send()});
-   Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight}});
-   Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=v;tx.setAttribute('aria-label',v)}});
+   Object.defineProperty(box,'value',{get:text,set:function(v){tx.textContent=v||'';sync();tx.scrollTop=tx.scrollHeight;if(box.fit)box.fit()}});
+   Object.defineProperty(box,'placeholder',{set:function(v){tx.dataset.hint=short(v,28);tx.setAttribute('aria-label',v)}});
    /* what was typed stays with the section or question it was typed for */
    box.draft=function(key){if(key===k)return;k='';box.value=drafts[key]||'';k=key};box.box=tx;add(box,tx,b);sync();
    /* dictation (production only): adds a microphone; box.to() says which session the box writes to */
@@ -386,7 +386,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* Every card fits above the text box, answers and all. What gives way, in order: the picture's height, then the type size,
     then the picture, then the lines past what fits (the full view has them). The pile is as tall as its tallest card, so one long
     question would otherwise push every card's answers out of reach. */
- function fit(){if(wide.matches||!pile.length)return;var bar=$('.say').getBoundingClientRect().height||74,room=innerHeight-(stack.getBoundingClientRect().top+scrollY)-bar-26;if(room<340)return;
+ /* What the bar below takes from the card, with its box at rest: a box that grows covers the card and never moves it. */
+ function barHeight(){var b=$('.say'),e=sayBox;return Math.ceil(b.getBoundingClientRect().height-(e&&e.isConnected?Math.max(0,e.getBoundingClientRect().height-48):0))||74}
+ function fit(){if(wide.matches)return;var bar=barHeight();root.style.setProperty('--bar',bar+'px');if(!pile.length)return;var room=innerHeight-(stack.getBoundingClientRect().top+scrollY)-bar-26;if(room<340)return;
    pile.forEach(function(c){var im=c.querySelector('.pv .im'),over=function(){return c.offsetHeight-room};c.classList.remove('snug','snugger','cut');if(im)im.style.height=im.style.aspectRatio=im.style.display='';c.style.alignSelf='start';
      function shrink(){if(!im||im.style.display)return;im.style.height=im.style.aspectRatio='';var o=over();if(o<=0)return;var h=im.offsetHeight-o;if(h>=96){im.style.aspectRatio='auto';im.style.height=h+'px'}}
      shrink();if(over()>0){c.classList.add('snug');shrink()}if(over()>0&&im)im.style.display='none';if(over()>0)c.classList.add('snugger');if(over()>0)c.classList.add('cut');c.style.alignSelf=''})}
@@ -409,7 +411,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    c.addEventListener('pointerup',end);c.addEventListener('pointercancel',end);
    c.addEventListener('click',function(e){if(moved){moved=false;e.stopPropagation();e.preventDefault()}},true);
    c.addEventListener('click',function(){if(pile[0]===c)expand(a,c)})}
- function drawUnder(){var t=topic();under.textContent='';if(t.now)under.appendChild(el('p','now',t.now));var ot=$('.say .th');if(ot)ot.remove();if(!wide.matches){ot=thread('section',t.id);if(ot)$('.say').insertBefore(ot,$('.say').firstChild)}if(!wide.matches&&pile.length)setTimeout(function(){fit();paint()},0);var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
+ function drawUnder(){var t=topic();under.textContent='';if(t.now&&!cards(t).length)under.appendChild(el('p','now',t.now));var ot=$('.say .th');if(ot)ot.remove();if(!wide.matches){ot=thread('section',t.id);if(ot)$('.say').insertBefore(ot,$('.say').firstChild)}if(!wide.matches&&pile.length)setTimeout(function(){fit();paint()},0);var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
    if(t.progress){var G={done:'done',active:'now',asks:'now',next:'rest'},n={done:0,now:0,rest:0},I=t.progress.items,p=el('section','plan'),h=el('h3',null,t.progress.title),m=el('div','meter'),k=el('div','key'),ul=el('ul');
      I.forEach(function(i){n[G[i.state]]++;add(ul,add(el('li',G[i.state]),el('i','d '+G[i.state]),el('span',null,i.text),i.state==='asks'&&t.asks.some(function(a){return a.id===i.ask&&!a.answer})?el('em',null,'Needs you'):null))});
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
@@ -530,7 +532,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
      add(b,el('p','me',m.text));
      if(m.reply){var y=el('div','you'+(fresh?' new_':''));add(y,el('small',null,who+', '+ago(m.reply.at)),el('p',null,m.reply.text));b.appendChild(y);if(fresh)setTimeout(function(){if(t.isConnected&&!document.hidden){m.seen_at=m.updated_at;wire('seen',{ask:m.id,at:m.updated_at})}},1600)}
-     else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Waiting: '+who+' isn\u2019t running':'No reply yet'));b.appendChild(s)}
+     else{var s=el('p','st_');s.appendChild(el('span',null,m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='waiting'?'Not running: '+who:'No reply yet'));b.appendChild(s)}
      if(String(m.id).indexOf('msg:')===0){var x=el('button','put','Dismiss');x.style.justifySelf=m.reply?'start':'end';x.onclick=function(e){e.stopPropagation();sending=sending.filter(function(k){return k.text!==m.text});o.messages=o.messages.filter(function(k){return k!==m});wire('dismissMessage',{id:m.id});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder()};(m.reply?b:b.lastChild).appendChild(x)}
      t.appendChild(b)});return t}
  /* every text box sends through here */
@@ -684,7 +686,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function goBackIn(p){if(!p||org().id!==p.org)return;if(wide.matches){var c=topId()===p.card&&seat(p.card);if(c)[].forEach.call(c.children,function(x,i){x.scrollTop=(p.at||[])[i]||0});return}
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card});if(!a)return;expand(a,pile[0]);view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
- window.SUMMARY_VIEW={place:place_,look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
+ /* The text box for another view of this page: an element to place inside #sv. key names its draft, to is the name it shows;
+    send gets the words, and what it returns (or a promise of it) keeps them in the box when it is false. */
+ function boxFor(o){var e=editor(function(v){return Promise.resolve(o.send(v)).catch(function(){return false})});e.placeholder=o.hint||'Say something to '+o.to;e.draft('x:'+o.key);return e}
+ window.SUMMARY_VIEW={box:boxFor,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,replace:function(s){newLook(s.look);var j=JSON.stringify(s.orgs);if(j===shown)return;shown=j;queued=JSON.parse(JSON.stringify(s));applyQueued()}};
  applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();drawTopics();draw();if(was_){mark(topicsEl,state.selected.topic);try{goBackIn(was_)}catch(e){}}
 })(0);
 </script>

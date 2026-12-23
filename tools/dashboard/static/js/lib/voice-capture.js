@@ -1170,6 +1170,16 @@
     ws.addEventListener('error', function () { /* surfaced by close */ });
   }
 
+  // Let go of the microphone itself: every track is stopped. *carry* is text that
+  // stays on screen and leads whatever is transcribed next.
+  function release(carry) {
+    teardown();
+    s.finals = '';
+    s.carryPrefix = String(carry || '').trim();
+    s.lastRendered = s.carryPrefix;
+    return true;
+  }
+
   function _currentTrackIsLive() {
     try {
       if (!s.stream || typeof s.stream.getTracks !== 'function') return false;
@@ -1516,6 +1526,7 @@
   window.Autonomy = window.Autonomy || {};
   window.Autonomy.voiceCapture = {
     teardown: teardown,
+    release: release,
     retryReconnect: retryReconnectNow,
     activateFromGesture: activateFromGesture,
     enableFromGesture: enableFromGesture,

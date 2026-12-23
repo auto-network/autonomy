@@ -1,11 +1,11 @@
-/* The front page's microphone in real Chromium: the served page and dictate.js
- * inside a frame, over the app's real voice store. Words are injected into the
- * store; no microphone is opened, so this proves nothing about speech itself. */
+/* The front page's text box as a microphone, in Chromium with real touches: the served page and dictate.js inside a frame,
+ * over the app's own voice store and capture engine. The microphone is a real MediaStreamTrack from a silent oscillator, and
+ * "off" is asked of that track. The transcription server is played by this test, so nothing here is about speech itself, nor
+ * about the microphone of a real phone. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const run = require('util').promisify(require('child_process').execFile);
 const page = path.resolve(__dirname, '../../page'), dash = path.resolve(__dirname, '../../../..');
-const read = f => fs.readFileSync(f, 'utf8');
+const read = f => fs.readFileSync(f, 'utf8'), {open} = require('./touch.cjs');
 const ask = (id, s) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: s},
   options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library',
@@ -15,95 +15,154 @@ const fixture = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {
 const inner = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(fixture)
   + ';window.sent=[];window.SUMMARY_TRANSPORT={message:m=>window.failNext?(window.failNext=0,Promise.reject(1)):(sent.push(m),Promise.resolve()),answer:m=>(sent.push(m),Promise.resolve())};</script><script>'
   + read(path.join(page, 'dictate.js')) + '</script>' + read(path.join(page, 'summary-view.html'));
-const outer = `<!doctype html><script>window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};</script>
-  <script src="/voice-store.js"></script><script defer src="/alpine.js"></script><iframe id="f" src="/inner" style="width:390px;height:760px;border:0"></iframe>`;
-const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f));
+const outer = `<!doctype html><meta name="viewport" content="width=device-width"><style>html,body{margin:0;height:100%;overflow:hidden}</style>
+<script>
+  window.Autonomy={_activePluginId:'summary',plugins:[],voiceSurfaces:[{id:'summary',voice:{live_transcript:true,replace_caption:true,replace_controls:true}}]};
+  window.tracks=[];window.sockets=[];
+  navigator.mediaDevices.getUserMedia=async()=>{const c=new AudioContext(),o=c.createOscillator(),g=c.createGain(),d=c.createMediaStreamDestination();g.gain.value=0;o.connect(g).connect(d);o.start();tracks.push(...d.stream.getTracks());return d.stream};
+  window.WebSocket=class extends EventTarget{constructor(url){super();this.url=url;this.readyState=0;this.n=0;sockets.push(this);setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event('open'))},5)}
+    in(f){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(f)}))}
+    send(d){if(typeof d==='string'){const m=JSON.parse(d);if(m.type==='start'||m.type==='unmute')this.in({type:'voice_state',connection_id:'c',fsm_state:'listening',upstream:'ready',epoch:0});return}
+      this.in({type:'audio_flow',connection_id:'c',forwarded:++this.n})}
+    close(){this.readyState=3;setTimeout(()=>this.dispatchEvent(new Event('close')),0)}};Object.assign(WebSocket,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});
+  window.hears=t=>{const w=sockets[sockets.length-1];if(w.readyState===1)w.in({type:'transcript',kind:'partial',text:t,epoch:0,ts_ms:1})};
+  window.on=()=>tracks.filter(t=>t.readyState==='live').length;
+  Object.defineProperty(window,'SUMMARY_VIEW',{get(){const f=document.getElementById('f');return window.Alpine&&Alpine.store('voice')&&f&&f.contentWindow.SUMMARY_VIEW}});
+</script>
+<script src="/voice-store.js"></script><script src="/voice-capture.js"></script><script defer src="/alpine.js"></script>
+<iframe id="f" src="/inner" style="width:100%;height:100%;border:0;display:block"></iframe>`;
+const vendor = path.join(dash, 'static/vendor'), alpine = fs.readdirSync(vendor).find(f => /^alpine-.*\.js$/.test(f)), lib = path.join(dash, 'static/js/lib');
 const server = http.createServer((q, r) => {
-  const js = {'/voice-store.js': path.join(dash, 'static/js/lib/voice-store.js'), '/alpine.js': path.join(vendor, alpine)}[q.url];
+  const u = q.url.split('?')[0], js = {'/voice-store.js': path.join(lib, 'voice-store.js'), '/voice-capture.js': path.join(lib, 'voice-capture.js'), '/alpine.js': path.join(vendor, alpine),
+    '/static/js/lib/voice-smoke-worklet.js': path.join(lib, 'voice-smoke-worklet.js')}[u];
   r.setHeader('Content-Type', js ? 'application/javascript' : 'text/html; charset=utf-8');
-  r.end(js ? read(js) : q.url === '/inner' ? inner : outer);
+  r.end(js ? read(js) : u === '/inner' ? inner : u === '/away' ? '<!doctype html>away' : outer);
 });
-const session = 'front-page-voice-' + process.pid;
-const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000, maxBuffer: 2e6})).stdout;
+const out = {}, LONG = 'The shed is open on Saturday from nine and the desk is full, so please ask Robin whether the second table can stand outside until noon, and tell the volunteers that the drills are checked before they go out again. ';
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  await browser('set', 'viewport', '390', '844');
-  await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
-  const out = JSON.parse(await browser('eval', `(async()=>{
-    const wait=(ms=30)=>new Promise(r=>setTimeout(r,ms)), F=document.getElementById('f'), out={};
-    for(let n=0;n<100&&!(window.Alpine&&Alpine.store('voice')&&F.contentWindow.SUMMARY_VIEW);n++)await wait(50);
-    Alpine.store('flags',{get:k=>k==='voice.client_enabled'});
-    const v=Alpine.store('voice'),W=F.contentWindow,D=W.document,say=()=>D.querySelector('.say .ed'),mic=b=>b.querySelector('.mic');
-    for(let n=0;n<60&&!say().classList.contains('can-talk');n++)await wait(50);
-    const r=mic(say()).getBoundingClientRect();out.bigEnough=r.width>=48&&r.height>=48;
-    out.fits=D.documentElement.scrollWidth<=390;
-    // nothing is listening: it listens for the session this box writes to; the box's microphone is the only one
-    say().value='Typed first.';mic(say()).click();await wait();
-    out.bindsToTheBox=v.boundSessionId==='s1@alpha'&&v.micMode==='listening';
-    out.capsuleAway=v.surfaceClaim.controls==='plugin'&&v.surfaceClaim.pluginId==='summary';
-    out.capsuleCannotSend=(v.setBufferText('hello'),await v.sendBuffer())===false&&v.openSheet()===false;
-    await wait();out.liveText=say().value==='Typed first. hello';
-    v.setBufferText('hello there');await wait();out.rewrites=say().value==='Typed first. hello there';
-    v.captureStatus='live';v.transportStatus='flowing';await wait(260);
-    out.saysListening=say().classList.contains('talking')&&!say().classList.contains('waiting')&&/Listening/.test(mic(say()).getAttribute('aria-label'));
-    v.connState='reconnecting';await wait(260);out.saysReconnecting=say().classList.contains('waiting')&&say().value.endsWith('hello there');v.connState='ok';
-    // pausing waits for the words still on their way, and ends what it started
-    mic(say()).click();await wait(100);v.setBufferText('hello there friend');await wait(800);
-    out.keepsTheTail=say().value==='Typed first. hello there friend';
-    out.endsWhatItStarted=!v.boundSessionId&&!v.surfaceClaim&&!say().classList.contains('talking');
-    out.nothingSent=W.sent.length===0;
-    // a capsule the person had already bound keeps its session
-    v.bindSession('mine');v.setMicMode('muted');mic(say()).click();await wait();out.keepsTheirBinding=v.boundSessionId==='mine';
-    v.setBufferText('again');await wait();
-    // typing pauses, and later words never overwrite it
-    say().box.focus();D.execCommand('insertText',false,'!');await wait();out.typingPausesAtOnce=v.micMode==='muted'&&!v.surfaceClaim;v.setBufferText('must not land');await wait();
-    out.editPauses=v.micMode==='muted'&&!v.surfaceClaim&&say().value.includes('friend again')&&!say().value.includes('must not');
-    // another section: the words stay with theirs
-    say().value='';mic(say()).click();await wait();v.setBufferText('about lending');await wait();
-    [...D.querySelectorAll('.topics button')].find(b=>b.dataset.id==='b').focus();
-    D.querySelector('.topics button[data-id=a]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await wait(200);
-    v.setBufferText('late words');await wait();out.sectionChange=say().value===''&&!v.surfaceClaim;
-    D.querySelector('.topics button[data-id=b]').dispatchEvent(new W.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));await wait(200);
-    out.wordsKept=say().value==='about lending';
-    // sending takes the newest words, stops, and a failed send keeps them
-    mic(say()).click();await wait();v.setBufferText('today');await wait();W.failNext=1;D.querySelector('.say .send').click();await wait(60);
-    out.failedSendKeeps=say().value==='about lending today'&&!v.surfaceClaim;
-    D.querySelector('.say .send').click();await wait(60);
-    out.sendsOnce=W.sent.length===1&&W.sent[0].text==='about lending today'&&W.sent[0].to.ref==='s1@alpha'&&say().value==='';
-    // the only sign of listening is its microphone: covering it stops it, here or in the app around the page
-    for(const [name,doc,css] of [['page',D,'position:fixed;inset:0;z-index:99999'],['app',document,'position:fixed;inset:0;z-index:99999']]){
-      say().value='';mic(say()).click();await wait();v.setBufferText('covered');await wait();
-      const over=doc.createElement('div');over.style.cssText=css;doc.body.append(over);await wait(500);over.remove();await wait(900);
-      out['briefly covered by the '+name]=!!v.surfaceClaim;
-      doc.body.append(over);await wait(1500);over.remove();
-      out['covered by the '+name]=!v.surfaceClaim&&v.micMode==='muted'&&v.boundSessionId==='mine'&&say().value==='covered';
-    }
-    say().value='';
-    // pausing elsewhere in the app, clearing there, losing the connection
-    mic(say()).click();await wait();v.setBufferText('one');await wait();v.setMicMode('muted');await wait(260);out.capsulePause=!v.surfaceClaim&&say().value==='one';
-    say().value='';mic(say()).click();await wait();v.setBufferText('two');await wait();v.clearBuffer('clear');await wait();out.clearKeeps=!v.surfaceClaim&&say().value==='two';
-    say().value='';mic(say()).click();await wait();v.setBufferText('three');await wait();v.connState='disconnected';await wait(260);out.dropKeeps=!v.surfaceClaim&&say().value==='three'&&/kept/.test(D.querySelector('.toast').textContent);v.connState='ok';
-    // another surface's microphone is left alone
-    say().value='';mic(say()).click();await wait();const other=Autonomy.voice.claimSurface({controls:'plugin'});v.setMicMode('listening');v.setBufferText('theirs');await wait(260);
-    out.leavesOthers=v.micMode==='listening'&&v.bufferText==='theirs'&&!!v.surfaceClaim&&say().value===''&&!W.SUMMARY_VOICE.listening();
-    mic(say()).click();await wait();out.waitsItsTurn=/Something else/.test(D.querySelector('.toast').textContent);other.release();v.clearBuffer('clear');
-    // a question's full screen
-    D.querySelector('.card').dispatchEvent(new W.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await wait(500);
-    const foot=()=>D.querySelector('.foot .ed');mic(foot()).click();await wait();v.setBufferText('only if it can be undone');await wait();
-    out.fullScreen=foot().value==='only if it can be undone';
-    W.SUMMARY_VIEW.work('nope',{});D.querySelector('.foot .send').click();await wait(100);
-    out.answers=W.sent.length===2&&W.sent[1].option==='own-words'&&W.sent[1].text==='only if it can be undone';
-    // leaving the page in the app
-    await wait(500);const box=say();box.value='';mic(box).click();await wait();v.setBufferText('on my way out');await wait();
-    window.dispatchEvent(new Event('app:navigating'));await wait();out.leaving=!v.surfaceClaim&&v.micMode==='muted'&&box.value==='on my way out';
-    window.stored=localStorage.getItem('autonomy.frontPage.drafts')||'';out.keptOnDevice=stored.includes('on my way out');
-    F.contentWindow.location.reload();await wait(200);for(let n=0;n<60&&!(F.contentWindow.SUMMARY_VIEW&&F.contentDocument.querySelector('.say .ed'));n++)await wait(50);
-    out.afterReload=F.contentDocument.querySelector('.say .ed').value==='on my way out';
-    Autonomy.voiceSurfaces=[];const say2=F.contentDocument.querySelector('.say .ed');for(let n=0;n<40&&!say2.classList.contains('can-talk');n++)await wait(50);
-    mic(say2).click();await wait();out.needsTheGrant=!v.surfaceClaim&&v.micMode==='muted';
-    return out;})()`));
+  const t = await open('front-page-voice-' + process.pid), url = 'http://127.0.0.1:' + server.address().port + '/';
+  const js = code => t.js(`(async()=>{const F=document.getElementById('f'),W=F.contentWindow,D=F.contentDocument,v=Alpine.store('voice'),$=s=>D.querySelector(s),say=$('.say .ed'),wait=ms=>new Promise(r=>setTimeout(r,ms));${code}})()`);
+  const until = async (code, ms = 3000) => { for (let i = 0; i < ms / 40; i++) { if (await js('return !!(' + code + ')')) return true; await t.wait(40); } return false; };
+  const at = s => js(`const r=$(${JSON.stringify(s)}).getBoundingClientRect();return [r.left+r.width*.45,r.top+r.height/2]`);
+  const tap = async s => { const [x, y] = await at(s); await t.touch('touchStart', x, y); await t.wait(30); await t.touch('touchEnd'); };
+  const go = async (w = 402, h = 874) => { await t.go(url, w, h); await js(`Alpine.store('flags',{get:k=>k==='voice.client_enabled'})`); await until(`say.classList.contains('can-talk')`); };
+  const listen = async (box = '.say .ed') => { await tap(box); const ok = await until(`on()===1&&v.effectiveState==='listening'&&$(${JSON.stringify(box)}).classList.contains('talking')&&!$(${JSON.stringify(box)}).classList.contains('waiting')`); if (!ok) throw new Error('never listened: ' + await js(`return JSON.stringify([on(),tracks.length,v.effectiveState,v.connState,v.actionRequiredReason,say.className,$('.toast').textContent,v.captureStatus,v.transportStatus])`)); };
+  const hears = async text => { await js(`hears(${JSON.stringify(text)});await wait(60)`); };
+  const box = () => js(`const b=say.getBoundingClientRect(),x=say.box,r=x.getBoundingClientRect(),c=say.clip.getBoundingClientRect();return {h:b.height,top:b.top,bottom:b.bottom,clip:c.height,text:say.value,scroll:x.scrollTop,rest:x.scrollHeight-x.scrollTop-x.clientHeight,cut:x.classList.contains('cut'),low:!!say.low,words:say.words.innerText.trim(),left:r.left-b.left,right:b.right-r.right,card:$('.card')&&$('.card').getBoundingClientRect().height,y:W.scrollY}`);
+  const off = async (name, words) => { out[name + ': the microphone is off'] = await until('on()===0', 1500); out[name + ': the words are kept'] = words === undefined || await js(`return say.value===${JSON.stringify(words)}||JSON.parse(localStorage.getItem('autonomy.frontPage.drafts')||'{}')['t:o/a']?.text===${JSON.stringify(words)}`); out[name + ': the box says so'] = await js(`return !D.querySelector('.talking')&&!v.surfaceClaim`); };
+  try {
+    // ---- a tap listens, no keyboard, the session's own words wait
+    await go();
+    out['quiet until it is tapped'] = await js(`return on()===0&&say.box.contentEditable==='false'&&/Tap to talk|Say something/.test(say.innerText+say.box.dataset.hint)`);
+    await js(`v.bindSession('mine');v.setBufferText('for my session');v.setMicMode('muted')`);
+    await listen();
+    out['nothing takes the focus, so no keyboard'] = await js(`return D.activeElement===D.body&&say.box.contentEditable==='false'&&!D.querySelector('[contenteditable=true]')`);
+    out['says in words that it listens'] = await js(`return /Listening. Tap to pause./.test(W.getComputedStyle(say.box,':before').content+say.words.innerText)&&say.box.getAttribute('aria-pressed')==='true'`);
+    out['nothing of the session is in it'] = await js(`return say.value===''&&v.bufferText===''`);
+    await hears('hello'); await hears('hello there');
+    out['the words live in the box'] = await js(`return say.value==='hello there'&&W.sent.length===0`);
+    await tap('.say .tx'); await hears('hello there friend');
+    await off('a second tap', 'hello there friend');
+    out['the session has its words back'] = await js(`return v.boundSessionId==='mine'&&v.bufferText==='for my session'&&v.micMode==='muted'`);
+    await listen(); await hears('and more');
+    out['goes on after what is there'] = await js(`return say.value==='hello there friend and more'`);
+    await js(`W.failNext=1`); await tap('.say .send'); await t.wait(100);
+    await off('a send that failed', 'hello there friend and more');
+    await tap('.say .send'); out['sends once, to its own session'] = await until(`W.sent.length===1&&W.sent[0].text==='hello there friend and more'&&W.sent[0].to.ref==='s1@alpha'&&say.value===''`);
+
+    await js(`say.placeholder='A session with quite a long name of its own'`); out['a long name is one line, cut at a word'] = await js(`return say.box.dataset.hint==='A session with quite a long…'&&say.getBoundingClientRect().height===48`);
+
+    // ---- every way of leaving
+    const leave = async (name, how) => { await js(`say.value=''`); await listen(); await hears('kept'); await how(); await off(name, 'kept'); };
+    await leave('a tap outside', () => js(`D.querySelector('.top').click()`));
+    await leave('another topic', () => tap('.topics button[data-id=b]')); await tap('.topics button[data-id=a]'); await t.wait(400);
+    await leave('opening a card', () => tap('.card')); out['and the card opens with that tap'] = await until(`$('.sheet').classList.contains('open')`); await js(`$('.sheet .x').click();await wait(700)`);
+    await leave('another page of the app', () => js(`window.dispatchEvent(new Event('app:navigating'))`));
+    await leave('the page goes', () => js(`window.dispatchEvent(new Event('pagehide'))`));
+    await leave('its frame goes', () => js(`W.dispatchEvent(new Event('pagehide'))`));
+    await leave('the background', () => js(`Object.defineProperty(D,'hidden',{value:true,configurable:true});D.dispatchEvent(new Event('visibilitychange'));delete D.hidden`));
+    for (const where of ['D', 'document']) await leave('covered in ' + where, () => js(`const o=${where}.createElement('div');o.style.cssText='position:fixed;inset:0;z-index:99999';${where}.body.append(o);await wait(1500);o.remove()`));
+    await leave('the app pauses it', () => js(`v.setMicMode('muted')`));
+    out['and still the session has its words'] = await js(`return v.boundSessionId==='mine'&&v.bufferText==='for my session'`);
+    await js(`say.value='';const o=Autonomy.voice.claimSurface({controls:'plugin'});window.other=o`); await tap('.say .ed'); await t.wait(100);
+    out['another surface keeps its microphone'] = await js(`other.release();return on()===0&&/Something else/.test($('.toast').textContent)`);
+
+    // ---- it grows by whole lines to five, then scrolls; the card behind never moves
+    await js(`say.value=''`); await listen(); const low = await box(); let seen = [], cards = [low.card];
+    for (let i = 1; i <= 44; i += 3) { await hears((LONG + LONG).split(' ').slice(0, i * 2).join(' ')); await t.wait(200); const b = await box(); seen.push(b.clip); cards.push(b.card); }
+    out['whole lines, up to five'] = seen.every(h => Math.abs((h - 12) / 24 - Math.round((h - 12) / 24)) < .03) && Math.max(...seen) === 132 && new Set(seen).size === 5;
+    out['never smaller while they speak'] = seen.every((h, i) => !i || h >= seen[i - 1]);
+    out['the card stays as it was'] = new Set(cards).size === 1;
+    let b = await box();
+    out['the newest words are in view'] = b.rest < 1.5 && b.cut && b.scroll > 24;
+    out['the text has the full width'] = b.left < 1 && b.right < 1;
+    out['the page has not moved'] = b.y === 0 && b.bottom <= 874;
+
+    // ---- pulled down: one line, still listening
+    const mid = async () => { const p = await js(`const r=say.clip.getBoundingClientRect();return [r.left+150,r.top+40]`); return p; };
+    await t.drag(await mid(), [0, 50], 200, {hold: true, still: true}); const held = await box();
+    out['it follows the finger'] = held.clip >= 82 && held.clip < 98;
+    await t.touch('touchEnd'); await t.wait(500);
+    b = await box(); if (b.low) { await js(`say.low=false`); }
+    await js(`await wait(400)`); await hears(LONG + 'one'); await t.wait(250);
+    await t.drag(await mid(), [0, 90], 160); await t.wait(500); b = await box();
+    out['pulled down it is one line'] = b.low && b.clip === 0 && b.h === 48;
+    out['one line says that it listens and shows the newest words'] = /^Listening/.test(b.words) && b.words.endsWith('one') && await js(`return say.classList.contains('talking')&&on()===1`);
+    await hears(LONG + 'one two'); await t.wait(1600); b = await box();
+    out['it goes on listening, however long'] = b.low && b.words.endsWith('one two') && await js(`return on()===1&&!!v.surfaceClaim`);
+    out['the newest word is visible in it'] = await js(`const s=say.words.lastChild,r=D.createRange(),n=s.firstChild.firstChild;r.setStart(n,n.length-3);r.setEnd(n,n.length);const a=r.getBoundingClientRect(),q=s.getBoundingClientRect();return a.width>0&&a.right<=q.right+1&&a.left>=q.left`);
+    let p = await js(`const r=say.words.getBoundingClientRect();return [r.left+120,r.top+24]`);
+    await t.drag(p, [0, -90], 160); await t.wait(500); b = await box();
+    out['pushed up it is itself again'] = !b.low && b.clip === 132 && b.rest < 1.5 && await js('return on()===1');
+    // a phone that stutters sends one big step
+    p = await mid(); await t.touch('touchStart', p[0], p[1]); await t.touch('touchMove', p[0], p[1] + 110); await t.touch('touchEnd'); await t.wait(500); out['one big step is a swipe too'] = (await box()).low;
+    await js(`say.low=false`); await hears(LONG + LONG); await t.wait(300);
+    // caught on its way
+    await t.drag(await mid(), [0, 70], 120); await t.wait(40); p = await js(`const r=say.getBoundingClientRect();return [r.left+150,r.top+20]`); await t.touch('touchStart', p[0], p[1]); const c1 = await box(); await t.wait(120); const c2 = await box();
+    out['it can be caught on its way'] = c1.clip > 0 && Math.abs(c1.clip - c2.clip) < 1; await t.touch('touchEnd'); await t.wait(500);
+    out['and always ends whole'] = [0, 132].includes((await box()).clip); await js(`if(say.low){say.low=false}`); await hears(LONG + LONG + 'three'); await t.wait(300);
+    // away from the newest words a pull scrolls the text
+    await js(`say.box.scrollTop=20;await wait(60)`); await t.drag(await mid(), [0, -60], 160); await t.wait(400); b = await box();
+    out['away from the end a pull scrolls'] = !b.low && b.clip === 132 && b.scroll > 60 && Math.abs(b.scroll / 24 - Math.round(b.scroll / 24)) < .1;
+    // the one line pauses with a tap
+    await js(`say.box.scrollTop=9999;await wait(60)`); await t.drag(await mid(), [0, 90], 160); await t.wait(500); await tap('.say .words_');
+    await off('a tap on the one line', LONG + LONG + 'three');
+    out['paused, it says so'] = /^Paused/.test((await box()).words);
+    await js(`say.value=''`); out['empty it is small again'] = (await box()).h === 48;
+
+    // ---- typing
+    await js(`say.value='typed'`); await tap('.say .keys'); await t.wait(200);
+    out['the small button opens the keyboard'] = await js(`return D.activeElement===say.box&&say.box.contentEditable==='true'`);
+    await t.send('Input.insertText', {text: ' more'}); await t.wait(60);
+    out['typing goes to the end'] = await js(`return say.value==='typed more'&&on()===0`);
+    await js(`say.box.blur();await wait(60)`); out['then it is a microphone again'] = await js(`return say.box.contentEditable==='false'&&say.value==='typed more'`);
+    await js(`say.value=''`); await listen(); await hears('spoken'); await tap('.say .keys'); await t.wait(200); await off('typing', 'spoken');
+    await js(`say.value='';say.box.blur()`);
+
+    // ---- an opened question, and another view's box
+    await tap('.card'); await t.wait(700); await listen('.foot .ed'); await hears('only if it can be undone');
+    out['the same on an opened card'] = await js(`return $('.foot .ed').value==='only if it can be undone'&&D.activeElement!==$('.foot .tx')`);
+    await tap('.foot .send'); out['it answers in their words'] = await until(`W.sent.length===2&&W.sent[1].option==='own-words'&&W.sent[1].text==='only if it can be undone'`); out['and is off'] = await until('on()===0');
+    await t.wait(700);
+    await js(`const e=W.SUMMARY_VIEW.box({key:'doc',to:'the writer',send:x=>{W.got=x}});e.id='mine';e.style.cssText='position:fixed;z-index:50;left:20px;right:20px;top:200px';$('#sv').append(e)`); await listen('#mine'); await hears('shorter'); await tap('#mine .send');
+    out['a box in another view'] = await until(`W.got==='shorter'&&on()===0&&$('#mine').value===''`); await js(`$('#mine').remove()`);
+
+    // ---- a reload keeps the words and does not listen; without the grant it says so
+    await js(`say.value=''`); await listen(); await hears('on my way out'); await js(`F.contentWindow.location.reload();await wait(300)`); await until(`$('.say .ed')`);
+    await off('a reload', 'on my way out');
+    await js(`Autonomy.voiceSurfaces=[]`); await until(`say.classList.contains('can-talk')`); await tap('.say .ed'); await t.wait(100); out['needs the grant'] = await js('return on()===0&&!v.surfaceClaim');
+
+    // ---- a desk: a click selects it and listens, and typing just works; voice off: a plain text box
+    await go(1440, 900);
+    await js(`window.db=$('.low .ed');db.scrollIntoView({block:'center'});await wait(900);db.value='';const r=db.getBoundingClientRect();window.dxy=[r.left+r.width/2,r.top+r.height/2]`);
+    const click = async () => { const [x, y] = await js('return dxy'); for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1}); };
+    await click(); out['a click listens'] = await until(`on()===1&&db.classList.contains('talking')`);
+    await t.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'h', text: 'h'}); await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'h'}); await t.send('Input.insertText', {text: 'ello'}); await t.wait(100);
+    out['a key types, and the microphone is off'] = await js(`return db.value==='hello'&&on()===0`);
+    await js(`Alpine.store('flags',{get:()=>false})`); out['with voice off it is a text box'] = await until(`!say.classList.contains('can-talk')&&say.box.contentEditable==='true'&&W.getComputedStyle(say.keys).display==='none'`);
+  } catch (e) { console.error(JSON.stringify(Object.entries(out).filter(([, ok]) => ok !== true))); throw e; } finally { await t.close(); server.close(); }
   const failed = Object.entries(out).filter(([, ok]) => ok !== true);
-  assert.deepEqual(failed, [], JSON.stringify(out));
+  assert.deepEqual(failed, [], JSON.stringify(failed));
   console.log('PASS front page dictation (' + Object.keys(out).length + ' checks)');
-})().catch(e => { console.error(e); process.exitCode = 1; })
-  .finally(async () => { try { await browser('close'); } catch (_) {} server.close(); });
+})().catch(e => { console.error(e); process.exitCode = 1; server.close(); });
