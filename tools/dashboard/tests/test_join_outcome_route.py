@@ -121,6 +121,22 @@ def test_install_adopts_the_bundled_checkpoint_by_fold(monkeypatch):
     assert persona.public_hex in members
 
 
+def test_a_joined_organization_shows_its_name_at_once(monkeypatch):
+    """Pages opened before the join have already read every organization's
+    name; the new one must not show its slug until the next restart."""
+    from tools.dashboard.org_identity import resolve_org_identity
+
+    assert resolve_org_identity("boatlore-club")["name"] == "boatlore-club"
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    out = _client().post("/api/network/join/outcome", json=_body(
+        sim, persona, invite_id, org_name="Boatlore Club", org_color="#118AB2",
+        checkpoint=_state_of(sim, 1))).json()
+    assert out["org"] == "boatlore-club"
+    seen = resolve_org_identity(out["org"])
+    assert (seen["name"], seen["color"]) == ("Boatlore Club", "#118AB2")
+
+
 def test_install_refuses_a_bundled_root_the_ledger_does_not_produce(monkeypatch):
     sim, _founder, persona, invite_id = _joined_org()
     _registry_says(monkeypatch, _state_of(sim, 2))  # below the bound: the fold decides

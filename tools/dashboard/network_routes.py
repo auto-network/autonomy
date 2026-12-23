@@ -1148,6 +1148,12 @@ async def post_join_outcome(request: Request) -> JSONResponse:
                             status_code=500)
     if conflict is not None:
         return conflict
+    # create_org writes the organization's identity row directly, so nothing
+    # told the process-wide list of names: any page read before the join had
+    # filled it, and the organization showed its slug until a restart. The
+    # founding route does the same (api_orgs_create).
+    from agents import workspace_settings
+    workspace_settings.invalidate_caches()
     # Adopt the checkpoint the sponsor served with the bundle, by folding the
     # just-installed ledger at its head (OrgAdmission.tla rule bundle_adopt),
     # bounded by the registry's seq. The registry's record is not what this
