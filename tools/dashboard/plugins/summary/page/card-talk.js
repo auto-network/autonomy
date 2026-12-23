@@ -54,7 +54,7 @@
     var back = el('button', 'ct-back'); back.innerHTML = BACK; back.appendChild(el('span', null, 'Back')); back.setAttribute('aria-label', 'Back to the card'); back.onclick = function () { close(); };
     v.back = back; v.box = el('div', 'ct-box'); v.said = el('div', 'ct-lines'); v.cardEl = el('div', 'ct-card'); v.said.setAttribute('role', 'log');
     v.frame = el('div', 'ct-in');
-    v.ed = V().editor(function (text, files) { return send(v, text, files); });
+    v.ed = V().editor(function (text, files, to) { return send(v, text, files, to); });
     /* whom it goes to: a card's session; for a status card whoever the exchange in it was with, never changed under words */
     v.to = V().whom(x.a, 'talk:' + id); v.ed.to = function () { return v.to && v.to.ref; };
     v.ed.draft('talk:' + id); v.ed.placeholder = 'Talk about this'; v.box.appendChild(v.ed);
@@ -87,13 +87,14 @@
   function showing(id) { var x = V().find(id); return x && !x.a.answer && x.a.kind !== 'info' ? { ask: id, revision: x.a.updated_at || '' } : undefined; }
 
   /* ---- sending: always a message, never an answer ---- */
-  function send(v, text, files) {
+  function send(v, text, files, for_) {
     var x = V().find(v.id), a = x && x.a; if (!a || !a.ref) return false;
+    var to = V().gets(for_, v.to);       // whom the words were begun for
     var m = { id: 'local', who: 'you', text: text || 'A photo', at: new Date().toISOString(), state: 'sending' }, about = v.about || showing(v.id);
     v.about = undefined; v.sending.push(m); draw(true);
     /* a status card stands for its section: written there, to the session behind it */
     var place = a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
-    return Promise.resolve(V().tell(place, v.to, text, { label: who(v), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
+    return Promise.resolve(V().tell(place, to, text, { label: to && to.label || who(v), showing: about, topic: a.kind === 'info' ? a.topic : undefined,
       late: function (s) { m.state = s; if (view === v) draw(true); } }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
       if (view === v) draw(true); return ok;
@@ -115,7 +116,7 @@
     var v = view; if (!v) return; var x = V().find(v.id), a = x && x.a;
     if (!a || a.dismissed) { close(); return; }
     v.root.style.setProperty('--h', hue(document.getElementById('sv')));
-    v.to = V().whom(a, 'talk:' + v.id);
+    v.to = V().whom(a, 'talk:' + v.id); V().nameLine(v.box, v.ed, v.to, a);
     drawCard(v, a); drawLines(v, a, mine === true);
     v.had = !!a.answer;
   }

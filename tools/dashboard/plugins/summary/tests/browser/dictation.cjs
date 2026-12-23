@@ -89,6 +89,15 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     v.setBufferText('to the first one');await wait();out.anAnswerArrivingUnderTheCardChangesNobody=on()&&!!v.surfaceClaim&&say().to()==='s1@alpha'&&say().value==='to the first one'&&/On Saturday/.test(D.querySelector('.say .th').innerText)&&whose().startsWith('To ');
     D.querySelector('.say .send').click();await wait(300);{const m=W.sent.pop();out.andItGoesToTheOneItWasBegunFor=m.text==='to the first one'&&m.to.ref==='s1@alpha'&&m.ask==='q1'}
     await said([]);await wait(200)}
+    // a message that didn't go out comes back while they already dictate the next one: nothing is laid into the box, the microphone stays on (every box)
+    for(const [where,box] of [['card',say],['conversation',()=>D.querySelector('.ct .ed')]]){const was=W.SUMMARY_TRANSPORT.message;if(where==='conversation'){W.CardTalk.open('q1');for(let n=0;n<40&&!(box()&&box().classList.contains('can-talk'));n++)await wait(50)}
+      W.SUMMARY_TRANSPORT.message=()=>new Promise((y,n)=>{W.NO=n});mic(box()).click();await wait();v.setBufferText('First message');await wait();box().querySelector('.send').click();await wait(150);
+      mic(box()).click();await wait();v.setBufferText('The second one');await wait();W.NO(new Error('HTTP 404'));await wait(400);v.setBufferText('The second one goes on for a while');await wait(60);
+      out[where+': refused while they dictate the next one, it goes on']=box().value==='The second one goes on for a while'&&box().classList.contains('talking')&&!!v.surfaceClaim;
+      W.SUMMARY_TRANSPORT.message=was;box().querySelector('.send').click();await wait(200);const m=W.sent.pop();await wait(1300);out[where+': sent, and then the first one stands there']=m.text==='The second one goes on for a while'&&box().value==='First message';box().value='';if(where==='conversation'){W.CardTalk.close();await wait(300)}}
+    // begun below, taken over by the card's conversation, stopped there, back: nothing listens, so what comes back stands in the box below
+    say().value='';mic(say()).click();await wait();W.CardTalk.open('q1');for(let n=0;n<40&&!(D.querySelector('.ct .ed')&&D.querySelector('.ct .ed').classList.contains('can-talk'));n++)await wait(50);await wait(200);if(W.SUMMARY_VOICE.listening())mic(D.querySelector('.ct .ed')).click();await wait(900);D.querySelector('.ct-back').click();await wait(400);
+    const deaf=!W.SUMMARY_VOICE.listening();W.SUMMARY_VIEW.giveBack('talk:q1','Back again');await wait(1400);out.nothingListensSoWhatComesBackIsThere=deaf&&say().value==='Back again';say().value='';await wait(100);
     // the only sign of listening is its microphone: covering it stops it, here or in the app around the page
     for(const [name,doc,css] of [['page',D,'position:fixed;inset:0;z-index:99999'],['app',document,'position:fixed;inset:0;z-index:99999']]){
       say().value='';mic(say()).click();await wait();v.setBufferText('covered');await wait();

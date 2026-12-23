@@ -1,0 +1,28 @@
+/* The other ways words come back for the one they were begun for (kept_for.cjs): left by a closed page, one that waits, nobody to write to any more, words
+ * from before it was kept, a running dictation, beside the conversation, a big screen. */
+'use strict';
+require('./kept_world.cjs').play('kept back', async ({out, t, js, go, fresh, type, to, text, whose, send, said, B, ED}) => {
+    // what a closed page left behind while it was on its way; and one that waited
+    await fresh(''); await js('window.HANG=1'); await type('On its way'); await js(`document.querySelector('${ED} .send').click()`); await go('both'); out['closed while it was on its way: back for the first'] = await text() === 'On its way' && await to() === 's1@a' && await whose() === 'To The script desk';
+    await js(`SUMMARY_VIEW.giveBack('t:o/a','Waits',{ref:'s2@a',label:'The launch'})`); await go('both'); const first = await send(); await t.wait(1300); out['one that waits is there after closing, too'] = first === 's1@a | On its way' && await text() === 'Waits' && await send() === 's2@a | Waits';
+    // the one they were for stands nowhere any more
+    await fresh(''); await type('Begun for the first'); await go('bothgone'); out['the first one can no longer be written to: said before they send'] = await text() === 'Begun for the first' && await to() === 's2@a' && await whose() === 'The script desk can’t be written to from here any more. This goes to The launch.';
+    // words from before this was kept
+    await fresh('both'); await js(`Storage.prototype.setItem.call(localStorage,'autonomy.frontPage.drafts',JSON.stringify({'t:o/a':{text:'From before',at:Date.now()}}));Storage.prototype.setItem=()=>{}`); await go('both');
+    out['words without a known addressee show whom they go to'] = await text() === 'From before' && await whose() === 'To The launch';
+    // while they listen nothing is laid under it
+    await fresh('both'); await js(`window.L_=SUMMARY_VOICE.listening;SUMMARY_VOICE.listening=()=>true;SUMMARY_VIEW.giveBack('t:o/a','Later',{ref:'s1@a',label:'x'})`); await t.wait(1400); const quiet = await text(); await js('SUMMARY_VOICE.listening=L_'); await t.wait(1400); out['while they dictate it waits'] = quiet === '' && await text() === 'Later' && await to() === 's1@a';
+    // the cursor stands in the empty box: nothing slips under what they are about to write
+    await fresh('both'); await js(`document.querySelector('${ED} .tx').focus()`); await js(`SUMMARY_VIEW.giveBack('t:o/a','Later',{ref:'s1@a',label:'x'})`); await t.wait(1400); const still = await text(); await js(`document.execCommand('insertText',false,'I')`); await t.wait(1300); await js(`document.execCommand('insertText',false,' write')`); await t.wait(200); const mine = await text();
+    out['with the cursor in it nothing slips in, and what they write stays alone'] = still === '' && mine === 'I write' && await to() === 's2@a'; const two = await send(); await t.wait(1400); out['then the other'] = two === 's2@a | I write' && await text() === 'Later' && await to() === 's1@a';
+    // begun for the first; the other one answers, and the page is drawn again and again
+    await fresh(''); await type('Begun for the first'); for (let i = 0; i < 4; i++) { await js(`(s=>{const o=s.orgs[0];o.messages=o.messages.filter(m=>m.id!=='msg:2').concat(${JSON.stringify(said('msg:2', B, 9e5))});o.updated_at='r'+Math.random();SUMMARY_VIEW.replace(s);SUMMARY_VIEW.again();SUMMARY_VIEW.fresh(o.topics[0].asks[0])})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(250); }
+    const kept = await js(`SUMMARY_VOICE.stop&&dispatchEvent(new Event('pagehide')),JSON.parse(JSON.parse(localStorage['autonomy.frontPage.drafts'])['to t:o/a'].text).ref`); out['drawn again and again with the other one\'s answer: they stay the first one\'s'] = kept === 's1@a' && await to() === 's1@a' && await send() === 's1@a | Begun for the first';
+    // another organization is on the screen: the words belong to the first one, and so does whom they are for
+    await fresh('orgs'); await type('Begun for the first'); await t.tap('.orgs [data-id=p]'); await t.wait(700); out['another organization on the screen: it says whom they go to, not that they can\'t'] = await js(`/The birch desk|q:9/.test(document.querySelector('.stack').innerHTML)`) && await to() === 's1@a' && await whose() === 'To The script desk';
+    await js(`(s=>{s.orgs[0].messages.push(${JSON.stringify(said('msg:2', B, 9e5))});s.orgs[0].updated_at='z';SUMMARY_VIEW.replace(s);SUMMARY_VIEW.again()})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(500); out['and the other one of its section answering changes nothing'] = await to() === 's1@a' && await send() === 's1@a | Begun for the first';
+    // beside the conversation, and on a big screen
+    const IN = '.ct .ed'; await fresh('status'); await js(`CardTalk.open('status:a',true)`); await t.wait(500); await type('Begun inside', IN); await go('statusboth'); await js(`CardTalk.open('status:a',true)`); await t.wait(900);
+    out['beside the conversation as well, by name'] = await text(IN) === 'Begun inside' && await to(IN) === 's1@a' && await js(`document.querySelector('.ct .named_').textContent`) === 'To The script desk'; out['and it goes there'] = await send(IN) === 's1@a | Begun inside';
+    const W = '.big[data-id="status:a"] .ed'; await fresh('status', 1440); await type('From the desk', W); await go('statusboth', 1440); out['a big screen as well'] = await text(W) === 'From the desk' && await to(W) === 's1@a' && await js(`document.querySelector('.big[data-id="status:a"] .named_').textContent`) === 'To The script desk'; out['and it goes there from there'] = await send(W) === 's1@a | From the desk';
+});

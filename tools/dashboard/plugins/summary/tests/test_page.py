@@ -9,7 +9,7 @@ from tools.dashboard.plugins.summary.tests import browser
 PAGE = Path(__file__).parents[1] / "page" / "summary-view.html"
 
 
-@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "answer_shown"])
+@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "kept_for", "kept_back", "answer_shown"])
 def test_in_chromium(name):
     assert "PASS" in browser.run(name)
 
@@ -41,7 +41,7 @@ def test_no_name_of_the_page_is_declared_twice():
 
 
 #: In tests/browser, but no check of its own: what the checks share.
-SHARED = {"closed_world", "played_rule", "served", "touch"}
+SHARED = {"closed_world", "kept_world", "played_rule", "served", "touch"}
 
 
 def test_every_browser_check_is_started_by_a_test():
