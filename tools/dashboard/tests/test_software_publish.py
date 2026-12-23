@@ -437,3 +437,24 @@ def test_another_repositorys_push_is_not_checked(w, gate):
                                    org_for=lambda s: "acme-org", token_for=w.token_for,
                                    policy_for=w.policy_for)["pushed"]
     assert gate.asked == []
+
+
+@pytest.mark.parametrize("machine, notified, code", [
+    ("SJC", [{"kind": "dashboard", "machine": "SJC", "ok": True, "reply": {}}], None),
+    ("SJC", [{"kind": "dashboard", "machine": "SJC", "ok": False, "detail": "no serving slot"}], 1),
+    ("SJC", [], 1),
+    (None, [{"kind": "dashboard", "machine": "Home", "ok": False, "detail": "an author machine"}], None)])
+def test_a_named_machine_that_was_not_told_is_a_failure(monkeypatch, capsys, machine, notified, code):
+    from tools.graph import cli, software_cmd
+
+    monkeypatch.setenv("AUTONOMY_SESSION", "auto-1")
+    monkeypatch.setattr("agents.capabilities.github.bin.worktree_repo.repo_name", lambda: "autonomy")
+    monkeypatch.setattr(software_cmd, "_git", lambda *_a: "a" * 40)
+    monkeypatch.setattr(cli, "_dashboard_json", lambda *_a, **_k: {"pushed": True, "branch": "dev", "notified": notified})
+    args = SimpleNamespace(commit="HEAD", machine=machine)
+    if code is None:
+        software_cmd.cmd_publish(args)
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            software_cmd.cmd_publish(args)
+        assert stopped.value.code == code and "run it again" in capsys.readouterr().err

@@ -42,10 +42,18 @@ def cmd_publish(args) -> None:
         sys.exit(1)
     print(f"  published {commit[:12]} to {out['branch']} "
           f"({len(out.get('commits') or [])} new commit(s); was {(out.get('remote_sha_before') or 'absent')[:12]})")
+    untold = []
     for receipt in out.get("notified") or []:
         reply = receipt.get("reply") or {}
         said = ("queued" if reply.get("queued") else "started") if receipt.get("ok") else receipt.get("detail")
         print(f"  {'✓' if receipt.get('ok') else '✗'} {receipt['kind']} {receipt['machine']}: {said}")
+        if not receipt.get("ok"):
+            untold.append(receipt["machine"])
+    # Without --machine some always decline (the one that lands code follows
+    # no branch). A machine that was named and not told is a failure.
+    if args.machine and (untold or not out.get("notified")):
+        print(f"  ✗ published, but {args.machine} was not told to update: run it again", file=sys.stderr)
+        sys.exit(1)
 
 
 def register(subparsers) -> None:
