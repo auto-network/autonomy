@@ -202,7 +202,7 @@ WRITERS = {
     "static/js/pages/session-viewer.js": (2, "the session on screen"),
     "static/js/pages/sessions-board.js": (1, "a card's own key"),
     "static/js/pages/sessions.js": (1, "a card's own key"),
-    "static/js/pages/welcome.js": (1, "the session just started here"),
+    "static/js/pages/welcome.js": (2, "the session just started here: when it runs, or when the dashboard does not say whether it does"),
     "templates/pages/source.html": (2, "a transcript's session, on any machine"),
     "templates/pages/timeline.html": (4, "runs and askers, on any machine"),
     "templates/pages/trace.html": (1, "a run's sender, on any machine"),
