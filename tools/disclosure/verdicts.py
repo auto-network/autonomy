@@ -92,6 +92,13 @@ def _needs_two(places: list[str]) -> bool:
     return any(place != "commit message" and not re.search(r":\d+$", place) for place in places)
 
 
+def _authors(clone: Path, sha: str, payload: dict) -> list[str]:
+    """The sessions that wrote *sha*, by its own trailers. A commit without
+    one counts as written by who had it scanned, and for whom."""
+    named = _PROVENANCE.findall(_git(clone, "log", "-1", "--format=%B", sha, "--"))
+    return list(dict.fromkeys(named or [payload["session"], payload.get("clone_session") or payload["session"]]))
+
+
 def record(holder: str, org: str, body: dict) -> str:
     """Record the calling job's verdict, *body* ``{commit, codes, verdict,
     findings, places, rules}``. Returns the key. Raises VerdictRefused, or
@@ -126,7 +133,8 @@ def record(holder: str, org: str, body: dict) -> str:
     # until the change itself is different, and then its key is too, or until
     # the rules are: a wrong rule must not hold a change for ever.
     before = read([keys[sha]], org).get(keys[sha]) or {}
-    if before.get("verdict") == "blocked" and body["verdict"] != "blocked" and not judged_by_older_rules(before):
+    if before.get("verdict") == "blocked" and body["verdict"] != "blocked" and not judged_by_older_rules(before) \
+            and not before.get("lifted"):
         raise VerdictRefused("this change was stopped before; only a different change, or changed rules, can clear it")
     earlier = [*(before.get("earlier") or []),
                *([{name: before[name] for name in ("verdict", "findings", "rubric", "scanned_at")}]
@@ -134,15 +142,21 @@ def record(holder: str, org: str, body: dict) -> str:
     # Two readers are two jobs: one that records twice is still one.
     readers = [] if judged_by_older_rules(before) else before.get("readers") or []
     first_time, readers = holder not in readers, list(dict.fromkeys([*readers, holder]))
-    waits = body["verdict"] == "clear" and len(readers) < 2 and _needs_two(places)
+    first = {name: before.get(name) or empty for name, empty in (("findings", []), ("places", {}))} \
+        if len(readers) == 2 and first_time else before.get("first") if len(readers) > 1 else None
+    findings, lifted = body["findings"], None
+    if before.get("lifted") and not judged_by_older_rules(before) and body["verdict"] == "clear":
+        # The second reader found nothing more: the stop stays on record, and so does who lifted it.
+        body, findings, lifted = {**body, "verdict": "blocked"}, [*before["findings"], *findings], before["lifted"]
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
-        {"verdict": body["verdict"], "findings": body["findings"], "places": body["places"], "commit": sha,
-         "session": payload["session"], "rubric": rules,
+        {"verdict": body["verdict"], "findings": findings, "places": body["places"], "commit": sha,
+         "session": payload["session"], "authors": _authors(clone, sha, payload), "rubric": rules,
          "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "readers": readers,
-         **({"waits_for_second": True} if waits else {}),
+         **({"needs_two": True} if _needs_two(places) else {}), **({"first": first} if first else {}),
+         **({"lifted": lifted} if lifted else {}),
          **({"earlier": earlier} if earlier else {})}, org=org)
-    if waits and first_time:
+    if first_time and body["verdict"] == "clear" and len(readers) < 2 and _needs_two(places):
         from agents.librarian_db import enqueue
 
         # The second reader is told nothing of the first.
@@ -160,7 +174,63 @@ def judged_by_older_rules(verdict: dict) -> bool:
 def not_judged(verdict: dict | None) -> bool:
     """Whether *verdict* decides nothing yet: there is none, the rules have
     changed since, or one of two readers has still to read."""
-    return verdict is None or judged_by_older_rules(verdict) or bool(verdict.get("waits_for_second"))
+    return verdict is None or judged_by_older_rules(verdict) or waits_for_second(verdict)
+
+
+def waits_for_second(verdict: dict) -> bool:
+    """Whether a second reader has still to read what *verdict* would let
+    through. A stop waits for nobody; lifted, it lets through what its one
+    reader may have passed over elsewhere in the document."""
+    return bool(verdict.get("needs_two")) and len(verdict.get("readers") or []) < 2 \
+        and (verdict.get("verdict") == "clear" or bool(verdict.get("lifted")))
+
+
+def cleared(verdict: dict | None) -> bool:
+    """Whether *verdict* lets its change be published: today's rules found
+    nothing that stops it, or a reviewer read what they found and lifted it."""
+    return not not_judged(verdict) and (verdict.get("verdict") == "clear" or bool(verdict.get("lifted")))
+
+
+def _private_terms(org: str) -> list[re.Pattern[str]]:
+    """The words the scanner searches for, opened as for a scanner's job.
+    Raises VerdictRefused when they can't be: then nothing unsearched is kept."""
+    from agents.dispatcher import librarian_vault_links
+    from agents.librarians.disclosure_scanner.verify_commit import CannotSearch, terms_of
+    from agents.session_launcher import _vault_link_payloads
+
+    files = _vault_link_payloads(librarian_vault_links(JOB_TYPE, org))[0]
+    try:
+        return terms_of([line for text in files.values() for line in text.decode("utf-8").split("\n")])
+    except CannotSearch:
+        raise VerdictRefused("your sentence could not be searched for private words here; nothing was lifted") from None
+
+
+def lift(by: str, reviewers: list[str], key: str, why: str, org: str) -> None:
+    """*by*, one of *reviewers* or the operator, has read what the check
+    stopped at *key* and says that it is a false alarm. The stop and its findings
+    stay on the record, under their name. No second model does this, and
+    nobody does it for a key or a password: that is taken out of the change.
+    A document still waits for its second reader (:func:`waits_for_second`)."""
+    from tools.graph import settings_ops
+    from tools.landing.record import OPERATOR
+
+    if by != OPERATOR and by not in reviewers:
+        raise VerdictRefused("only a reviewer or the operator lifts a stop")
+    if not isinstance(why, str) or len(why.split()) < 3 or len(why) > 500:
+        raise VerdictRefused("say in one sentence, of at most 500 characters, why it is a false alarm")
+    verdict = read([key], org).get(key)
+    if verdict is None or judged_by_older_rules(verdict) or verdict.get("verdict") != "blocked":
+        raise VerdictRefused("today's rules have not stopped that change")
+    if by.partition("@")[0] in (verdict.get("authors") or [verdict.get("session")]):
+        raise VerdictRefused("nobody lifts a stop of their own change")
+    if any(finding["category"] == "C1" for finding in verdict["findings"]):
+        raise VerdictRefused("a key or a password is never lifted: take it out of the change")
+    if any(term.search(why) for term in _private_terms(org)):
+        raise VerdictRefused("your sentence holds a private word; name its class instead")
+    settings_ops.upsert_by_key(
+        DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, key,
+        {**verdict, "lifted": {"by": by, "why": why.strip(),
+                               "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}, org=org)
 
 
 # ── the check before publishing ─────────────────────────────────────────────
@@ -236,7 +306,7 @@ def unclear(repo: Path, repo_name: str, shas: list[str], org: str, session: str)
             lines.append(f"{name}: not checked for private information yet"
                          + ("" if not verdict else " by today's rules" if judged_by_older_rules(verdict)
                             else " by a second reader") + "; the check is queued, try again")
-        elif verdict.get("verdict") != "clear":
+        elif not cleared(verdict):
             lines += [f"{name}: {finding['severity']} {finding['category']} at {finding['location']}: "
                       f"{finding['summary']}" for finding in verdict.get("findings") or []
                       if finding["severity"] in BLOCKING] or [f"{name}: stopped by its check"]

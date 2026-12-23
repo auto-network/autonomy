@@ -159,7 +159,7 @@ def test_a_document_is_cleared_by_two_readers(world, document):
     sha, key, (one, two) = document
     for _twice in range(2):                             # one job that records twice is one reader
         verdicts.record(one, ORG, _body(sha))
-        assert store[key]["waits_for_second"] and verdicts.not_judged(store[key])
+        assert verdicts.waits_for_second(store[key]) and verdicts.not_judged(store[key])
     [job] = _queued()                                   # and the second is asked once
     assert [c["sha"] for c in job["commits"]] == [sha] and job["session"] == "auto-1"
     [line] = verdicts.unclear(repo, "autonomy", [sha], ORG, "auto-9")
@@ -185,6 +185,152 @@ def test_either_reader_stops_a_document(world, document, stops):
     assert len(_queued()) == stops                      # a stop asks for no second
 
 
+def test_what_the_first_reader_said_stays(world, document):
+    _repo, _shas, store = world
+    sha, key, (one, two) = document
+    low = [{"severity": "LOW", "category": "C6", "location": "notes.md:1", "summary": "a plan of ours"}]
+    verdicts.record(one, ORG, _body(sha, findings=low))
+    for _twice in range(2):
+        verdicts.record(two, ORG, _body(sha, "blocked", STOP))
+        assert store[key]["first"]["findings"] == low and store[key]["findings"] == STOP
+
+
+@pytest.fixture
+def words(monkeypatch):
+    """The private word list, with one invented word."""
+    from agents import session_launcher
+    files = {"list": b"# ours\nTarnwick Pumps==>x\n"}
+    monkeypatch.setattr(session_launcher, "_vault_link_payloads", lambda links: (files, {}, {}))
+    return files
+
+
+def test_a_reviewer_lifts_a_false_alarm_by_name(world, words):
+    repo, shas, store = world
+    key, reviewers = scan_key(repo, shas[0]), ["auto-r@SJC"]
+    why = "The report is made up for this test."
+    lift = lambda by="auto-r@SJC", why=why: verdicts.lift(by, reviewers, key, why, ORG)  # noqa: E731
+    with pytest.raises(verdicts.VerdictRefused, match="not stopped"):
+        lift()
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    for by, said in (("auto-x@SJC", why), ("auto-r@Home", why), ("auto-r", why), ("auto-r@SJC", "fine"), ("auto-r@SJC", None),
+                     ("auto-r@SJC", "It only names tarnwick pumps.")):
+        with pytest.raises(verdicts.VerdictRefused):
+            lift(by, said)
+    assert not verdicts.cleared(store[key])
+    lift()
+    assert verdicts.cleared(store[key]) and store[key]["verdict"] == "blocked" and store[key]["findings"] == STOP
+    assert store[key]["lifted"]["by"] == "auto-r@SJC"
+    assert verdicts.unclear(repo, "autonomy", shas[:1], ORG, "auto-9") == []
+
+
+def test_a_sentence_that_cannot_be_searched_is_not_kept(world, words):
+    repo, shas, store = world
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    words.clear()
+    with pytest.raises(verdicts.VerdictRefused, match="could not be searched"):
+        verdicts.lift("the operator", [], scan_key(repo, shas[0]), "It is made up entirely.", ORG)
+    assert "lifted" not in store[scan_key(repo, shas[0])]
+
+
+def test_a_commits_own_trailer_says_whose_it_is(world, words):
+    """Written by auto-author-a, scanned by and for auto-1: who had it scanned
+    may lift the stop, who wrote it may not."""
+    repo, shas, store = world
+    key, why = scan_key(repo, shas[0]), "It is made up entirely."
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    reviewers = ["auto-author-a@SJC", "auto-1@SJC"]
+    with pytest.raises(verdicts.VerdictRefused, match="their own"):
+        verdicts.lift(reviewers[0], reviewers, key, why, ORG)
+    verdicts.lift(reviewers[1], reviewers, key, why, ORG)
+    assert store[key]["lifted"]["by"] == "auto-1@SJC"
+
+
+def test_every_trailer_names_an_author_and_without_one_who_had_it_scanned(world):
+    repo, _shas, _store = world
+    trailer = "Autonomy-Provenance: autonomy://" + "0" * 8
+    _git(repo, "commit", "-q", "--allow-empty", "-m", f"two\n\n{trailer}/auto-a/3\n{trailer}/auto-b/9")
+    payload = {"session": "auto-told", "clone_session": "auto-asked"}
+    assert verdicts._authors(repo, "HEAD", payload) == ["auto-a", "auto-b"]
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "none")
+    assert verdicts._authors(repo, "HEAD", payload) == ["auto-told", "auto-asked"]
+
+
+@pytest.mark.parametrize("second", ["clear", "blocked"])
+def test_a_lifted_document_waits_for_its_second_reader(world, words, document, second):
+    repo, _shas, store = world
+    sha, key, (one, two) = document
+    verdicts.record(one, ORG, _body(sha, "blocked", STOP))
+    assert not verdicts.not_judged(store[key])          # a stop waits for nobody
+    verdicts.lift("the operator", [], key, "It is made up entirely.", ORG)
+    assert verdicts.waits_for_second(store[key]) and not verdicts.cleared(store[key])
+    [line] = verdicts.unclear(repo, "autonomy", [sha], ORG, "auto-9")
+    assert "by a second reader" in line
+    verdicts.record(two, ORG, _body(sha, second, STOP if second == "blocked" else ()))
+    row = store[key]
+    assert row["verdict"] == "blocked" and row["findings"] == STOP and row["first"]["findings"] == STOP
+    assert verdicts.cleared(row) is (second == "clear") and ("lifted" in row) is (second == "clear")
+    verdicts.lift("the operator", [], key, "That is made up too.", ORG)
+    assert verdicts.cleared(store[key])
+
+
+def test_nobody_lifts_a_key(world, words):
+    repo, shas, store = world
+    key = scan_key(repo, shas[0])
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    store[key]["findings"] = [{**STOP[0], "category": "C1"}]
+    for by in ("auto-r@SJC", "the operator"):
+        with pytest.raises(verdicts.VerdictRefused, match="never lifted"):
+            verdicts.lift(by, ["auto-r@SJC"], key, "It is made up entirely.", ORG)
+
+
+def test_a_lift_ends_with_the_rules_it_was_said_under(world, words, monkeypatch):
+    repo, shas, store = world
+    key = scan_key(repo, shas[0])
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    verdicts.lift("the operator", [], key, "It is made up entirely.", ORG)
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
+    assert not verdicts.cleared(store[key])
+
+
+def test_the_route_lifts_only_as_who_the_caller_is(world, words, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import api_auth, server
+    from tools.landing import routes
+
+    repo, shas, store = world
+    key, kinds, caller = scan_key(repo, shas[0]), api_auth.ApiPrincipalKind, {}
+    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    monkeypatch.setattr(routes, "_local", lambda: ("pub", "SJC"))
+    monkeypatch.setattr(routes, "_home", lambda: {"reviewers": ["auto-r@SJC"]})
+
+    class Identity:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and caller.get("is"):
+                scope.setdefault("state", {})["api_principal"] = caller["is"]
+            await self.app(scope, receive, send)
+
+    app = Starlette(routes=[Route("/api/disclosure/lift", server.api_disclosure_lift, methods=["POST"])],
+                    middleware=[Middleware(Identity)])
+    body = {"key": key, "why": "It is made up entirely."}
+    with TestClient(app) as client:
+        for principal in (None, api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-x", org=ORG),
+                          api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-r", org="acme")):
+            caller["is"] = principal
+            assert client.post("/api/disclosure/lift", json=body).status_code == 403
+        caller["is"] = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-r", org=ORG)
+        assert client.post("/api/disclosure/lift", json={**body, "by": "the operator"}).status_code == 400
+        assert "lifted" not in store[key]
+        assert client.post("/api/disclosure/lift", json=body).json() == {"lifted": key, "by": "auto-r@SJC"}
+    assert verdicts.cleared(store[key])
+
+
 def test_a_reader_by_older_rules_is_none_of_the_two(world, document, monkeypatch):
     _repo, _shas, store = world
     sha, key, (one, two) = document
@@ -192,7 +338,7 @@ def test_a_reader_by_older_rules_is_none_of_the_two(world, document, monkeypatch
     verdicts.record(one, ORG, _body(sha))
     monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
     verdicts.record(two, ORG, _body(sha))
-    assert store[key]["waits_for_second"] and store[key]["readers"] == [two]
+    assert verdicts.waits_for_second(store[key]) and store[key]["readers"] == [two]
 
 
 def test_what_was_stopped_is_not_cleared_by_asking_again(world):
@@ -349,7 +495,8 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
 
     ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
     assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {
-        "verdict": "clear", "rubric": verdicts.rules_version(), "again": False, "queued": True}}})
+        "verdict": "clear", "rubric": verdicts.rules_version(), "again": False,
+        "waits_for_second": False, "queued": True}}})
     store[key] = {"verdict": "blocked", "rubric": "older"}
     assert ask(ours, {"keys": [key]})[1]["verdicts"][key]["again"] is True
     assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200

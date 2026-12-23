@@ -1,4 +1,4 @@
-"""``graph disclosure scan|check COMMITS`` -- the check for private information.
+"""``graph disclosure scan|check|lift COMMITS`` -- the check for private information.
 
 ``scan`` asks the scanner to judge commits; whoever lands code runs it when a
 change arrives. ``check`` says whether every commit has a clear verdict and
@@ -12,6 +12,7 @@ cherry-pick.
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -84,8 +85,9 @@ def cmd_check(args) -> None:
         verdict = known.get(key)
         older = bool(verdict and verdict.get("again"))
         waits = bool(verdict and verdict.get("waits_for_second"))
-        if verdict and verdict.get("verdict") == "clear" and not older and not waits:
-            print(f"  ✓ {sha[:12]} {title}")
+        lifted = (verdict or {}).get("lifted")
+        if verdict and (verdict.get("verdict") == "clear" or lifted) and not older and not waits:
+            print(f"  ✓ {sha[:12]} {title}" + (f" (a false alarm, says {lifted['by']}: {lifted['why']})" if lifted else ""))
             continue
         stopped += 1
         print(f"  ✗ {sha[:12]} {title}: {'not judged yet' if not verdict else 'stopped' if verdict.get('verdict') != 'clear' else 'cleared, but by older rules' if older else 'not judged yet by its second reader'}")
@@ -95,6 +97,20 @@ def cmd_check(args) -> None:
             print("      The rules have changed since: graph disclosure scan has it judged once more.")
     print(f"  {len(commits) - stopped} of {len(commits)} clear" + ("" if not stopped else ": do not publish"))
     raise SystemExit(1 if stopped else 0)
+
+
+def cmd_lift(args) -> None:
+    from .cli import _dashboard_json
+
+    [(sha, key, title)] = _commits([args.commit])[:1] or _fail("no commit there")
+    out = _dashboard_json("POST", "/api/disclosure/lift", {"key": key, "why": args.why}, timeout=30)
+    if not out.get("lifted"):
+        _fail(out.get("error") or "it was not lifted")
+    print(f"  ✓ {sha[:12]} {title}: lifted by {out['by']}")
+    known = _verdicts([(sha, key, title)]).get(key) or {}
+    if known.get("waits_for_second"):
+        print("  It adds to a document, so a second reader reads it before it is clear:")
+        cmd_scan(argparse.Namespace(commits=[sha], author=known.get("session")))
 
 
 def register(subparsers) -> None:
@@ -112,3 +128,11 @@ def register(subparsers) -> None:
                                             "stopped or not judged yet, 2 when it could not be asked.")
     check.add_argument("commits", nargs="+", help="commit ids, or A..B")
     check.set_defaults(func=cmd_check)
+    lift = commands.add_parser("lift", help="Say, as a reviewer, that what the check stopped is a false alarm",
+                               description="Say, as a reviewer of landings or as the operator, that what stopped one "
+                                           "commit is a false alarm. Read the whole file first and name the place: "
+                                           "your name and your sentence stay with it. A document still needs its "
+                                           "second reader, who is asked then. A key or a password is never lifted.")
+    lift.add_argument("commit")
+    lift.add_argument("why", help="one sentence; it is kept, so nothing private in it")
+    lift.set_defaults(func=cmd_lift)

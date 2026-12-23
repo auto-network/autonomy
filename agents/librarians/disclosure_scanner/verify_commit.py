@@ -29,20 +29,25 @@ class CannotSearch(Exception):
 
 
 def load_terms(paths: list[str]) -> list[re.Pattern[str]]:
-    terms = []
+    lines: list[str] = []
     for path in paths:
-        with open(path, encoding="utf-8") as lines:
-            for line in lines:
-                line = line.rstrip("\n")
-                if not line.strip() or line.startswith("#"):
-                    continue
-                term = line.split("==>", 1)[0]
-                try:
-                    terms.append(re.compile(term[6:]) if term.startswith("regex:")
-                                 else re.compile(re.escape(term), re.IGNORECASE))
-                except re.error:
-                    # The message names the rule by number: the term is private.
-                    raise CannotSearch(f"rule#{len(terms) + 1} is not a valid regular expression") from None
+        with open(path, encoding="utf-8") as text:
+            lines += text.read().split("\n")
+    return terms_of(lines)
+
+
+def terms_of(lines: list[str]) -> list[re.Pattern[str]]:
+    terms = []
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        term = line.split("==>", 1)[0]
+        try:
+            terms.append(re.compile(term[6:]) if term.startswith("regex:")
+                         else re.compile(re.escape(term), re.IGNORECASE))
+        except re.error:
+            # The message names the rule by number: the term is private.
+            raise CannotSearch(f"rule#{len(terms) + 1} is not a valid regular expression") from None
     if not terms:
         raise CannotSearch("the terms files hold no terms")
     return terms

@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from tools.disclosure.verdicts import not_judged
+from tools.disclosure.verdicts import cleared, not_judged
 from tools.graph.schemas.landing import (
     ID_RE,
     LANDING_REQUEST_REVISION,
@@ -100,7 +100,7 @@ def missing(record: dict, verdicts: dict[str, dict], reviewers: list[str]) -> li
         verdict = verdicts.get(commit["key"])
         if not_judged(verdict):
             out.append(f"{commit['sha'][:9]} is not checked for private information yet")
-        elif verdict.get("verdict") != "clear":
+        elif not cleared(verdict):
             out.append(f"{commit['sha'][:9]} was stopped by the check for private information")
     return out
 

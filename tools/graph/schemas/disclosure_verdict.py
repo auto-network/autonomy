@@ -71,7 +71,7 @@ class DisclosureVerdictV1(SettingSchema):
         ),
     )
     commit: str = field(required=True, description="The commit that was scanned; for people, never a lookup key.")
-    session: str = field(required=True, description="The session that wrote the change.")
+    session: str = field(required=True, description="The session that is told what was found.")
     rubric: str = field(required=True, description="The version of the rules it was judged by, e.g. 2026-12-23.3.")
     scanned_at: str = field(required=True, description="ISO-8601, UTC.")
     places: dict = field(default=None, description=(
@@ -79,8 +79,15 @@ class DisclosureVerdictV1(SettingSchema):
         "and run of figures the change adds: could it be "
         "copied from something real, and what speaks for or against it. Never the value."))
     readers: list = field(default=None, description="The scanner jobs that judged it by these rules, by container name.")
-    waits_for_second: bool = field(default=None, description=(
-        "True while a clear verdict still needs a second, independent reader: it decides nothing until then."))
+    needs_two: bool = field(default=None, description=(
+        "True when the change adds to a document or a sample: it is published only when two readers have read it."))
+    authors: list = field(default=None, description=(
+        "The sessions that wrote the change, by its own trailers. None of them lifts its stop."))
+    first: dict = field(default=None, description=(
+        "{findings, places} of the first of two readers: how often one alone misses is counted by it."))
+    lifted: dict = field(default=None, description=(
+        "{by, why, at}: a reviewer or the operator read what stopped it, and it is a false alarm. Only of a blocked "
+        "verdict, and never of one that found a key or a password (C1)."))
     earlier: list = field(default=None, description=(
         "The verdicts on this change under older rules, oldest first: "
         "[{verdict, findings, rubric, scanned_at}]. Absent when there were none."))
@@ -107,11 +114,26 @@ class DisclosureVerdictV1(SettingSchema):
         if places is not None and not (isinstance(places, dict) and all(
                 isinstance(text, str) and text.strip() for pair in places.items() for text in pair)):
             raise SchemaValidationError(f"{cls.__name__}: 'places' is {{place: sentence}}")
-        readers = payload.get("readers")
-        if readers is not None and not (isinstance(readers, list) and all(isinstance(r, str) and r for r in readers)):
-            raise SchemaValidationError(f"{cls.__name__}: 'readers' is a list of names")
-        if payload.get("waits_for_second") not in (None, True) or (payload.get("waits_for_second") and verdict != "clear"):
-            raise SchemaValidationError(f"{cls.__name__}: 'waits_for_second' is true, and only of a clear verdict")
+        for name in ("readers", "authors"):
+            names = payload.get(name)
+            if names is not None and not (isinstance(names, list) and all(isinstance(n, str) and n for n in names)):
+                raise SchemaValidationError(f"{cls.__name__}: {name!r} is a list of names")
+        if payload.get("needs_two") not in (None, True):
+            raise SchemaValidationError(f"{cls.__name__}: 'needs_two' is true or absent")
+        first = payload.get("first")
+        if first is not None:
+            if not isinstance(first, dict) or set(first) != {"findings", "places"} \
+                    or not isinstance(first["findings"], list) or not isinstance(first["places"], dict):
+                raise SchemaValidationError(f"{cls.__name__}: 'first' is {{findings, places}}")
+            for finding in first["findings"]:
+                cls._validate_finding(finding)
+        lifted = payload.get("lifted")
+        if lifted is not None and (
+                not isinstance(lifted, dict) or set(lifted) != {"by", "why", "at"}
+                or not all(isinstance(text, str) and text.strip() for text in lifted.values())
+                or verdict != "blocked" or any(finding["category"] == "C1" for finding in findings)):
+            raise SchemaValidationError(
+                f"{cls.__name__}: 'lifted' is {{by, why, at}} of a blocked verdict without a C1 finding")
         earlier = payload.get("earlier")
         if earlier is not None and not isinstance(earlier, list):
             raise SchemaValidationError(f"{cls.__name__}: 'earlier' must be a list")

@@ -21,6 +21,7 @@ def _payload(**changes):
             "scanned_at": "2026-12-23T01:00:00Z", **changes}
 
 
+LIFTED = {"by": "auto-r@SJC", "why": "It is made up.", "at": "2026-12-23T02:00:00Z"}
 PAST = {"verdict": "blocked", "findings": [FINDING], "rubric": "2026-10-16", "scanned_at": "2026-12-22T01:00:00Z"}
 
 
@@ -31,7 +32,8 @@ PAST = {"verdict": "blocked", "findings": [FINDING], "rubric": "2026-10-16", "sc
     _payload(verdict="clear", findings=[{**FINDING, "severity": "LOW"}]),
     _payload(verdict="clear", findings=[], earlier=[PAST]),
     _payload(places={"docs/loans.md": "Made up for this test."}),
-    _payload(verdict="clear", findings=[], readers=["one"], waits_for_second=True),
+    _payload(lifted=LIFTED, first={"findings": [], "places": {}}),
+    _payload(verdict="clear", findings=[], readers=["one"], needs_two=True, authors=["auto-a"]),
 ])
 def test_accepts(payload):
     validate_payload(DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, payload)
@@ -50,8 +52,13 @@ def test_accepts(payload):
     _payload(verdict="unsure"),
     _payload(earlier={}),
     _payload(places=["docs/loans.md"]),
-    _payload(waits_for_second=True),
+    _payload(needs_two="yes"),
+    _payload(authors=[""]),
     _payload(readers="one"),
+    _payload(first={"findings": []}),
+    _payload(lifted={"by": "auto-r@SJC", "why": "Made up."}),
+    _payload(verdict="clear", findings=[], lifted=LIFTED),
+    _payload(findings=[{**FINDING, "category": "C1"}], lifted=LIFTED),
     _payload(places={"docs/loans.md": " "}),
     _payload(earlier=[{**PAST, "value": "the private value"}]),
     _payload(earlier=[{**PAST, "findings": [{**FINDING, "value": "the private value"}]}]),

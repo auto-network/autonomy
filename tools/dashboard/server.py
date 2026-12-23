@@ -1587,8 +1587,37 @@ async def api_disclosure_verdicts(request):
         found.update(await asyncio.to_thread(verdicts.read, keys[start:start + 500], DISCLOSURE_ORG))
     queued = await asyncio.to_thread(verdicts.waiting, DISCLOSURE_ORG)
     return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict),
+                                            "waits_for_second": verdicts.waits_for_second(verdict),
                                             "queued": key in queued}
                                       for key, verdict in found.items()}})
+
+
+async def api_disclosure_lift(request):
+    """POST /api/disclosure/lift ``{key, why}`` -- a reviewer of landings
+    (``graph landing home``) or the operator says that what the check stopped
+    is a false alarm. Who says it is what this machine proved, never the body."""
+    from tools.dashboard.push_signed import DISCLOSURE_ORG
+    from tools.disclosure import verdicts
+    from tools.graph.schemas.disclosure_verdict import KEY_RE
+    from tools.landing import routes as landing_routes
+
+    _pub, machine = await asyncio.to_thread(landing_routes._local)
+    by = landing_routes._who(request, machine)
+    if by is None:
+        return JSONResponse({"error": "only a reviewer or the operator lifts a stop"}, status_code=403)
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or set(body) != {"key", "why"} or not isinstance(body["key"], str) \
+            or not KEY_RE.fullmatch(body["key"]):
+        return JSONResponse({"error": "body must be {key, why}"}, status_code=400)
+    reviewers = (await asyncio.to_thread(landing_routes._home)).get("reviewers") or []
+    try:
+        await asyncio.to_thread(verdicts.lift, by, reviewers, body["key"], body["why"], DISCLOSURE_ORG)
+    except verdicts.VerdictRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    return JSONResponse({"lifted": body["key"], "by": by})
 
 
 async def api_librarian_enqueue(request):
@@ -26806,6 +26835,7 @@ routes = [
     Route("/api/landing/home", _landing_routes.api_landing_home, methods=["POST"]),
     Route("/api/landing/{request_id}/{action}", _landing_routes.api_landing_act, methods=["POST"]),
     Route("/api/disclosure/verdicts", api_disclosure_verdicts, methods=["POST"]),
+    Route("/api/disclosure/lift", api_disclosure_lift, methods=["POST"]),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,

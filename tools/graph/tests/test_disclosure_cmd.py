@@ -34,6 +34,9 @@ def world(tmp_path, monkeypatch):
     def dashboard(method, path, payload=None, *, timeout=15):
         if path == "/api/disclosure/verdicts":
             return {"verdicts": {k: v for k, v in state.verdicts.items() if k in payload["keys"]}}
+        if path == "/api/disclosure/lift":
+            state.verdicts[payload["key"]]["lifted"] = {"by": "auto-r@SJC", "why": payload["why"], "at": "x"}
+            return {"lifted": payload["key"], "by": "auto-r@SJC"}
         assert (method, path) == ("POST", "/api/librarians/jobs")
         state.jobs.append(payload)
         return {"job_id": "j"}
@@ -108,6 +111,22 @@ def test_a_commit_that_waits_for_its_second_reader_is_not_clear(world, capsys):
     disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
     [job] = world.jobs                                  # only the one whose job was lost
     assert [c["key"] for c in job["payload"]["commits"]] == [world.keys[1]]
+
+
+def test_a_lifted_stop_is_clear_and_says_who_lifted_it(world, capsys):
+    world.verdicts[world.keys[0]] = {**STOP, "lifted": {"by": "auto-r@SJC", "why": "It is made up.", "at": "x"}}
+    assert _check(world.shas[0]) == 0
+    assert "a false alarm, says auto-r@SJC: It is made up." in capsys.readouterr().out
+
+
+def test_lifting_the_stop_of_a_document_asks_its_second_reader(world, capsys):
+    world.verdicts.update({world.keys[0]: {**STOP}, world.keys[1]: {
+        **STOP, "session": "auto-told", "waits_for_second": True, "queued": False}})
+    disclosure_cmd.cmd_lift(SimpleNamespace(commit=world.shas[0], why="It is made up."))
+    assert world.jobs == [] and "lifted by auto-r@SJC" in capsys.readouterr().out
+    disclosure_cmd.cmd_lift(SimpleNamespace(commit=world.shas[1], why="It is made up."))
+    [job] = world.jobs
+    assert [c["key"] for c in job["payload"]["commits"]] == [world.keys[1]] and job["payload"]["session"] == "auto-told"
 
 
 def test_scan_asks_again_for_what_older_rules_judged(world, capsys):

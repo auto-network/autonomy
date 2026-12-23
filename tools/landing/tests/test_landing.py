@@ -116,7 +116,9 @@ def test_a_change_the_check_did_not_clear_does_not_land():
     today = {"rubric": rules_version()}
     assert "stopped by the check" in record.missing(base, {KEY: {"verdict": "blocked", **today}}, ["r"])[0]
     assert "not checked" in record.missing(base, {KEY: {"verdict": "clear", "rubric": "older"}}, ["r"])[0]
-    assert "not checked" in record.missing(base, {KEY: {"verdict": "clear", "waits_for_second": True, **today}}, ["r"])[0]
+    assert "not checked" in record.missing(base, {KEY: {"verdict": "clear", "needs_two": True, "readers": ["one"], **today}}, ["r"])[0]
+    assert record.missing(base, {KEY: {"verdict": "blocked", "lifted": {"by": "r"}, **today}}, ["r"]) \
+        == record.missing(base, {KEY: {"verdict": "clear", **today}}, ["r"])
 
 
 def test_only_a_named_reviewer_or_the_operator_clears_it_and_anyone_stops_it(web):
