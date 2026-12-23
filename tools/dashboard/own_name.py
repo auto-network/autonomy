@@ -1,0 +1,143 @@
+"""The person's own name on the network: ``maya12.serve.auto.network``.
+
+The registry decides (tools/network/registry/names.py); this asks it over the
+person's own connection and says what came back. That connection runs only
+while something is published, so before the first publish it is brought up for
+the question, as for a first share link (ServingSupervisor.start).
+
+``unknown`` is an answer of its own: not registered, no connection, or a
+network whose server knows no names. Then the set-up goes on with the address
+that carries the digits of the person's key, which needs nobody's yes.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Callable
+
+from tools.graph.schemas.serve_zone import SERVE_BASE_DOMAIN
+
+logger = logging.getLogger(__name__)
+
+SCOPE = "personal"
+#: How long the first question waits for the connection, and one while typing.
+#: A connection's first start took eight seconds on a slow computer, and who
+#: isn't answered in time is never offered a name.
+FIRST_WAIT_S, TYPING_WAIT_S = 25.0, 4.0
+POLL_S = 0.4
+
+#: The registry's word for a refusal -> (state, reason) for the page.
+_SAID = {
+    "too_short": ("refused", "short"), "invalid": ("refused", "letters"),
+    "lookalike": ("refused", "looks_alike"), "reserved": ("refused", "reserved"),
+    "have_one": ("refused", "have_one"), "taken": ("taken", None),
+}
+#: ... and for the publish call.
+_ERROR = {"taken": "name_taken", "have_one": "name_have_one"}
+
+
+class NameUnknown(Exception):
+    """The network can't be asked, or doesn't know names."""
+
+
+def _registered() -> bool:
+    """The person said yes to registering, didn't take it back, and it's done."""
+    from tools.dashboard import registration_choice
+
+    now = registration_choice.state()
+    return bool(now.get("registry") and now.get("bound"))
+
+
+def _ask(op: str, name: str, *, wait_s: float, control: Callable | None = None,
+         sleep: Callable[[float], None] = time.sleep) -> dict:
+    """One question to the registry. Blocking: off the event loop."""
+    from tools.dashboard import link_serving_supervisor as supervisor
+
+    if not _registered():
+        # Nothing goes out to the network before the person's yes to it: no
+        # connection, no look at an address.
+        raise NameUnknown("not registered")
+    control = control or supervisor.control
+    started, deadline = False, time.monotonic() + wait_s
+    while True:
+        try:
+            reply = control(SCOPE, op, {"name": name})
+            if (reply or {}).get("error") == "too-fast" and time.monotonic() < deadline:
+                sleep(1.0)      # one question a second (names.ASKS_PER_SECOND)
+                continue
+            break
+        except Exception as exc:  # no connector, no tunnel yet, a socket fault
+            if not started:
+                started = True
+                state = supervisor.get_supervisor().start(SCOPE)
+                if not state.get("running"):
+                    raise NameUnknown(str(state.get("reason"))) from exc
+            if time.monotonic() >= deadline:
+                raise NameUnknown(str(exc)) from exc
+            sleep(POLL_S)
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        raise NameUnknown(str((reply or {}).get("error")))
+    return reply
+
+
+def _try(op: str, name: str, wait_s: float) -> dict | None:
+    try:
+        return _ask(op, name, wait_s=wait_s)
+    except NameUnknown as exc:
+        logger.info("own name: can't be asked (%s)", exc)
+    except Exception:
+        logger.warning("own name: the question failed", exc_info=True)
+    return None
+
+
+def state() -> dict:
+    """Can a name be chosen here, and which one is already this person's?"""
+    # An empty name is nobody's: the answer only says that names exist.
+    reply = _try("serve.name.check", "", FIRST_WAIT_S)
+    return {"domain": SERVE_BASE_DOMAIN, "state": "unknown" if reply is None else "ready",
+            "mine": (reply or {}).get("mine")}
+
+
+def check(name: str) -> dict:
+    name = name.strip().lower()
+    answer = {"name": name, "domain": SERVE_BASE_DOMAIN, "address": f"{name}.{SERVE_BASE_DOMAIN}",
+              "state": "unknown", "reason": None, "mine": None}
+    reply = _try("serve.name.check", name, TYPING_WAIT_S)
+    if reply is None:
+        return answer
+    answer["mine"] = reply.get("mine")
+    if reply.get("free"):
+        answer["state"] = "yours" if answer["mine"] == name else "free"
+    else:
+        answer["state"], answer["reason"] = _SAID.get(reply.get("why"), ("refused", None))
+    return answer
+
+
+def claim(name: str) -> str:
+    """Make *name* this person's and record it here; its domain. Asking again
+    for one's own name is no second claim."""
+    from tools.dashboard import service_publication
+    from tools.dashboard.service_publication import ServicePublicationError
+
+    if not isinstance(name, str):
+        raise ServicePublicationError("name_refused", 409)
+    reply = _try("serve.name.claim", name.strip().lower(), FIRST_WAIT_S)
+    if reply is None:
+        raise ServicePublicationError("name_unavailable", 409)
+    if not reply.get("free"):
+        raise ServicePublicationError(_ERROR.get(reply.get("why"), "name_refused"), 409)
+    try:
+        service_publication.claim_zone(SCOPE, reply["zone"], "registry")
+    except ServicePublicationError as exc:
+        # The name is theirs at the registry; the next try records it.
+        raise ServicePublicationError("name_unavailable", 409, exc.detail) from exc
+    return reply["zone"]
+
+
+def recorded() -> str | None:
+    """The domain of the name this person has, as recorded here."""
+    from tools.dashboard import service_publication
+
+    return next((row["zone"] for row in service_publication.list_zones(SCOPE)
+                 if row["binding_kind"] == "registry" and row["state"] == "active"), None)

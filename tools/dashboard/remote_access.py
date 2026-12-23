@@ -322,14 +322,17 @@ def request_came_through_gateway(headers, relay_origin: str | None) -> bool:
 
 async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | None = None,
                   label: str | None = None, request_origin: str | None = None,
-                  origin: str | None = None) -> dict:
+                  origin: str | None = None, name: str | None = None) -> dict:
     """Perform the whole publish deterministically and idempotently.
 
     ``autonomy``: reserve the origin (or reuse it), bind this dashboard as the
     target on its plain listener (personal-gated by construction), activate
     (a publication paused by an earlier switch resumes), ask the certificate
     manager and the gateway to converge, and record the row. Re-running
-    returns the same origin and makes no second reservation.
+    returns the same origin and makes no second reservation. ``name`` is the
+    person's own name on the network (own_name.py): it is claimed first, and
+    when it can't be had nothing here has changed. Somebody who has one keeps
+    publishing under it, also when a later call doesn't say it again.
     ``tailscale`` / ``local``: record the validated origin the operator
     reached the dashboard on, and PAUSE the relay publication if one exists so
     the dashboard is not reachable remotely while the setting says otherwise.
@@ -362,8 +365,17 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
             raise service_publication.ServicePublicationError("label_" + check.code, 400, check.reason)
         label = check.label
     app = app_label if app_label is not None else DEFAULT_APP_LABEL
+    zone = None
+    if org == DEFAULT_PUBLISHER:
+        from tools.dashboard import own_name
+
+        service_publication.validate_app_label(app)     # before a name is claimed for it
+        zone = await asyncio.to_thread(*((own_name.claim, name) if name is not None
+                                         else (own_name.recorded,)))
+    elif name is not None:
+        raise service_publication.ServicePublicationError("name_refused", 409)
     reservation, _created = await asyncio.to_thread(
-        service_publication.reserve_origin, org, app, persona_slug=label)
+        service_publication.reserve_origin, org, app, zone, persona_slug=label)
     reservation_id = reservation["reservation_id"]
     await service_publication.bind_service_target(
         org, reservation_id, None, service_publication.DASHBOARD_TARGET_DEFAULT_PORT,

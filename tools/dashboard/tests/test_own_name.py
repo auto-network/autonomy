@@ -1,0 +1,213 @@
+"""The person's own name, asked for with the registry's own code behind the
+call: free, taken, theirs; published under; and a set-up that goes on when the
+network can't be asked."""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard import own_name, registration_choice
+from tools.dashboard.tests.test_remote_access_publish import (  # noqa: F401
+    remote_api,
+)
+from tools.network.registry import relay
+from tools.network.registry.store import RegistryStore
+
+NOW = 1_800_000_000
+MAYA, BEN = (str(uuid.uuid5(uuid.NAMESPACE_URL, who)) for who in ("maya", "ben"))
+LOCAL = {"Authorization": "Bearer local"}
+
+
+class Network:
+    """The registry's own answers, without the wire."""
+
+    def __init__(self):
+        self.store = RegistryStore(":memory:")
+        for org in (MAYA, BEN):
+            self.store.create_org(org, "ab" * 32, "none", None, now=NOW, expires_at=NOW * 2)
+        self.up, self.knows, self.can_start = True, True, True
+        self.asked = self.started = 0
+        self.maya, self.ben = (SimpleNamespace(org=org, caps=("host-lease/1",), name_asks=None)
+                               for org in (MAYA, BEN))
+
+    def ask(self, tunnel, op, args):
+        run = relay._ctrl_name_op if op.startswith("serve.name.") else relay._ctrl_zone_op
+        if op.startswith("serve.name.") and not self.knows:
+            return {"ok": False, "error": f"unknown control op: {op!r}"}
+        try:
+            return {"ok": True, **run(tunnel, op, args, self.store, NOW)}
+        except relay._CtrlError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def control(self, org, op, args, **_kw):
+        self.asked += 1
+        assert org == "personal"
+        if not self.up:
+            raise RuntimeError("no connector")
+        return self.ask(self.maya, op, args)
+
+    def start(self, org):
+        self.started += 1
+        self.up = self.can_start
+        return {"running": self.can_start, "reason": "missing"}
+
+
+@pytest.fixture
+def network(monkeypatch):
+    from tools.dashboard import link_serving_supervisor
+
+    net = Network()
+    net.choice = {"registry": True, "choice": "opted_in", "bound": True}
+    monkeypatch.setattr(registration_choice, "state", lambda: dict(net.choice))
+    monkeypatch.setattr(link_serving_supervisor, "control", net.control)
+    monkeypatch.setattr(link_serving_supervisor, "get_supervisor", lambda: net)
+    return net
+
+
+def ask(api, name=None):
+    reply = api.client.get("/api/network/remote-access/name", headers=LOCAL,
+                           params={} if name is None else {"name": name})
+    assert reply.status_code == 200
+    return reply.json()
+
+
+@pytest.fixture
+def api(remote_api, network):  # noqa: F811
+    from starlette.routing import Route
+
+    from tools.dashboard import network_routes
+    remote_api.app.router.routes.append(
+        Route("/api/network/remote-access/name", network_routes.get_remote_access_name, methods=["GET"]))
+    return remote_api
+
+
+def publish(api, **more):
+    return api.client.post("/api/network/remote-access/publish", headers=LOCAL,
+                           json={"mode": "autonomy", "app_label": "home", **more})
+
+
+def test_asked_before_anything_is_published_the_connection_comes_up(api, network):
+    network.up = False
+    assert ask(api) == {"domain": "serve.auto.network", "state": "ready", "mine": None}
+    assert network.started == 1
+
+
+def test_what_the_page_hears_about_a_name(api, network):
+    network.ask(network.ben, "serve.name.claim", {"name": "corner"})
+    said = {name: (a["state"], a["reason"]) for name in
+            ("maya12", " Maya12 ", "corner", "c0rner", "maya", "maya_12", "network")
+            for a in [ask(api, name)]}
+    assert said == {"maya12": ("free", None), " Maya12 ": ("free", None), "corner": ("taken", None),
+                    "c0rner": ("refused", "looks_alike"), "maya": ("refused", "short"),
+                    "maya_12": ("refused", "letters"), "network": ("refused", "reserved")}
+    assert ask(api, "maya12") == {
+        "name": "maya12", "domain": "serve.auto.network", "address": "maya12.serve.auto.network",
+        "state": "free", "reason": None, "mine": None}
+
+
+def test_published_under_the_name_and_kept_by_later_calls(api, network):
+    row = publish(api, name="maya12").json()["remote_access"]
+    assert row["origin"] == "https://home.maya12.serve.auto.network"
+    assert ask(api)["mine"] == "maya12"
+    assert ask(api, "maya12")["state"] == "yours"
+    assert (ask(api, "another")["state"], ask(api, "another")["reason"]) == ("refused", "have_one")
+    # Said again, not said at all, and on a computer with another name in front.
+    assert publish(api, name="maya12").json()["remote_access"]["origin"] == row["origin"]
+    assert publish(api).json()["remote_access"]["reservation_id"] == row["reservation_id"]
+    assert publish(api, app_label="laptop").json()["remote_access"]["origin"] \
+        == "https://laptop.maya12.serve.auto.network"
+    [target] = [t for t in api.service.list_service_targets("personal")
+                if t["reservation_id"] == row["reservation_id"]]
+    assert (target["kind"], target["access_mode"]) == ("dashboard", "personal")
+
+
+def test_the_certificate_and_the_passkey_belong_to_the_name(api, network, monkeypatch):
+    from tools.dashboard import service_certificate, service_certificate_manager
+    from tools.graph import org_ops
+    from tools.network.passkey_gate import gate_rp_id
+
+    publish(api, name="maya12")
+    monkeypatch.setattr(org_ops, "list_orgs",
+                        lambda: [SimpleNamespace(slug="personal", type="personal")])
+    assert service_certificate_manager.desired_personas() == {("personal", "maya12.serve.auto.network")}
+    assert service_certificate.apex_for_identity("maya12.serve.auto.network") == "maya12.serve.auto.network"
+    assert gate_rp_id("home.maya12.serve.auto.network") == "maya12.serve.auto.network"
+
+
+@pytest.mark.parametrize("name, error", [
+    ("corner", "name_taken"), ("c0rner", "name_refused"), ("maya", "name_refused"),
+    (7, "name_refused"), ("", "name_refused")])
+def test_a_name_that_cannot_be_had_changes_nothing_and_the_other_way_is_open(api, network, name, error):
+    network.ask(network.ben, "serve.name.claim", {"name": "corner"})
+    refused = publish(api, name=name)
+    assert (refused.status_code, refused.json()["error"]) == (409, error)
+    assert api.service.list_reservations("personal") == [] and api.remote_access.current() is None
+    origin = publish(api).json()["remote_access"]["origin"]
+    assert origin.startswith("https://home.jeremy-") and origin.endswith(".serve.auto.network")
+
+
+def test_a_bad_computers_name_claims_nothing(api, network):
+    assert publish(api, name="maya12", app_label="not a label").status_code == 400
+    assert network.store.names_given() == []
+
+
+@pytest.mark.parametrize("what", ["knows", "can_start"])
+def test_a_network_that_cannot_be_asked_or_knows_no_names(api, network, what, monkeypatch):
+    monkeypatch.setattr(own_name, "FIRST_WAIT_S", 0.01)
+    monkeypatch.setattr(own_name, "TYPING_WAIT_S", 0.01)
+    setattr(network, what, False)
+    network.up = what == "knows"
+    assert ask(api) == {"domain": "serve.auto.network", "state": "unknown", "mine": None}
+    assert ask(api, "maya12")["state"] == "unknown"
+    refused = publish(api, name="maya12")
+    assert (refused.status_code, refused.json()["error"]) == (409, "name_unavailable")
+    assert publish(api).status_code == 200
+
+
+def test_an_address_from_before_goes_on_beside_the_name(api, network):
+    old = publish(api).json()["remote_access"]
+    new = publish(api, name="maya12").json()["remote_access"]
+    assert old["origin"] != new["origin"] == "https://home.maya12.serve.auto.network"
+    assert {r["origin"]: r["state"] for r in api.service.list_reservations("personal")} == {
+        old["origin"]: "active", new["origin"]: "active"}
+
+
+def test_typing_fast_waits_instead_of_saying_unknown(network):
+    waits = []
+    from tools.network.registry.names import ASKS_BURST
+
+    for n in range(ASKS_BURST):
+        own_name._ask("serve.name.check", f"garden{n:02d}", wait_s=4)
+    said = own_name._ask("serve.name.check", "garden", wait_s=4, sleep=lambda s: (
+        waits.append(s), setattr(network.maya, "name_asks", None)))
+    assert said["free"] and waits == [1.0]
+
+
+def test_only_the_person_asks_and_only_for_the_relay(api, network):
+    assert api.client.get("/api/network/remote-access/name").status_code == 401
+    assert api.client.post("/api/network/remote-access/publish", headers=LOCAL,
+                           json={"mode": "local", "name": "maya12"}).status_code == 400
+
+
+@pytest.mark.parametrize("choice", [
+    {"registry": False, "choice": None, "bound": False},            # the page was only opened
+    {"registry": False, "choice": "declined", "bound": False},      # "Only this machine"
+    {"registry": False, "choice": "declined", "bound": True},       # registered once, then no
+    {"registry": True, "choice": "opted_in", "bound": False},       # yes, but not done yet
+])
+def test_before_the_persons_yes_nothing_goes_out(api, network, choice, monkeypatch):
+    import socket
+
+    def no_network(*_a, **_k):
+        raise AssertionError("an address was looked up or a line opened")
+    network.choice, network.up = choice, False
+    monkeypatch.setattr(own_name, "FIRST_WAIT_S", 60.0)             # it must not wait either
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    assert ask(api) == {"domain": "serve.auto.network", "state": "unknown", "mine": None}
+    assert ask(api, "maya12")["state"] == "unknown"
+    assert publish(api, name="maya12").json()["error"] == "name_unavailable"
+    assert (network.asked, network.started) == (0, 0)
