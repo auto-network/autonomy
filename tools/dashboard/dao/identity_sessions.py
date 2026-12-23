@@ -228,6 +228,10 @@ def create_session(*, sid: str, method: str, created_at: int,
                 (sid, method, credential_id, created_at, float(last_activity),
                  user_agent, source_ip, expires_at, grantee, _scope_json(scope)),
             )
+            # They matter while their session is active.
+            conn.execute("DELETE FROM passkey_session_openings WHERE sid NOT IN"
+                         " (SELECT sid FROM identity_sessions WHERE status = 'active' AND expires_at > ?)",
+                         (float(created_at),))
             if root_proof is not None:
                 conn.execute("INSERT INTO passkey_session_openings (sid, root_proof) VALUES (?, ?)",
                              (sid, int(root_proof)))

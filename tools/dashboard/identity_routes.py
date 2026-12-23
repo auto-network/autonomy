@@ -1203,15 +1203,15 @@ def _retire_passkey_records(credential_ids: set[str]) -> tuple[list[dict], list[
     return removed, failed
 
 
-def _with_sessions_ended(request: Request, body: dict) -> JSONResponse:
+def _with_sessions_ended(request: Request, body: dict, *, removed: str | None = None) -> JSONResponse:
     """The answer to a stored change of who may sign in, the sessions it
-    shuts out ended. The asking browser's own ends after the answer is out."""
+    shuts out ended, and those of the passkey *removed* by it. The asking browser's own ends after the answer is out."""
     from starlette.background import BackgroundTask
 
     from tools.dashboard import unlock_routes
 
     own = unlock_routes.request_sid(request)
-    said = unlock_routes.end_sessions_not_let_in(own=own)
+    said = unlock_routes.end_sessions_not_let_in(own=own, removed=removed)
     return JSONResponse(
         {**body, "signed_out": said["own"], "sessions_not_ended": said["failed"]},
         background=BackgroundTask(unlock_routes.end_passkey_session, own) if said["own"] else None)
@@ -1862,7 +1862,7 @@ async def delete_passkey(request: Request) -> JSONResponse:
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
     _refresh_passkey_gate()
-    return _with_sessions_ended(request, {"ok": True, "credential_id": credential_id})
+    return _with_sessions_ended(request, {"ok": True, "credential_id": credential_id}, removed=credential_id)
 
 
 _CEREMONY_ERR_STACK_MAX = 4000

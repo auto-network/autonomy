@@ -391,7 +391,8 @@ def shut_out(let_in: LetIn, credential_id: str, root_proof: bool | None) -> bool
     return credential_id not in (let_in.access if root_proof is False else let_in.entering)
 
 
-def end_sessions_not_let_in(*, own: str | None = None, say_only: bool = False) -> dict:
+def end_sessions_not_let_in(*, own: str | None = None, say_only: bool = False,
+                            removed: str | None = None) -> dict:
     """End every active passkey session that would not be opened now.
 
     By state, not by event, so it can run at any time and twice: after a
@@ -399,26 +400,36 @@ def end_sessions_not_let_in(*, own: str | None = None, say_only: bool = False) -
     a start. Password sessions are not looked at. Nobody is ended when the
     policy is absent or unreadable, or when a session does not say which
     passkey opened it. *own*, the session making the change, is reported and
-    left for the caller, whose answer has to go out first. *say_only* ends
-    nothing. Returns ``{ended, own, unknown, before, failed}``: *before*
+    left for the caller, whose answer has to go out first. *removed*, a passkey
+    just taken away here: its sessions end whatever is known of the policy.
+    *say_only* ends nothing. Returns ``{ended, own, unknown, before, failed}``: *before*
     counts sessions left because nothing says how they were opened, of a
     passkey that has no access any more."""
     said = {"ended": 0, "own": False, "unknown": 0, "before": 0, "failed": 0}
+    let_in = None
     try:
-        let_in = passkeys_let_in()
         sessions = identity_sessions.active_passkey_sessions(now=_now())
+        try:
+            let_in = passkeys_let_in()
+        except Exception:
+            if removed is None:
+                raise
+            logger.warning("the policy could not be read; only the removed passkey's sessions end",
+                           exc_info=True)
+            said["failed"] = 1
     except Exception:
         logger.warning("passkey sessions not checked against the policy; none ended", exc_info=True)
         return {**said, "failed": 1}
     if let_in is None:
-        if sessions:
+        others = [s for s in sessions if removed is None or s[1] != removed]
+        if others:
             logger.warning("who is let in with a passkey is not known here; none of %d "
-                           "passkey sessions ended", len(sessions))
-        return said
+                           "passkey sessions ended", len(others))
+        sessions = [s for s in sessions if s not in others]
     for sid, credential_id, root_proof in sessions:
         if credential_id is None:
             said["unknown"] += 1
-        elif not shut_out(let_in, credential_id, root_proof):
+        elif credential_id != removed and not shut_out(let_in, credential_id, root_proof):
             if root_proof is None and credential_id not in let_in.access:
                 said["before"] += 1
         elif sid == own:

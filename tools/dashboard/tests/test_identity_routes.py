@@ -1713,3 +1713,43 @@ def test_what_such_a_browser_holds_open_closes(signed_in, monkeypatch):
     monkeypatch.setattr(terminal_stream, "close", lambda att, wait: closed.append(att.id))
     out = asyncio.run(asyncio.wait_for(read(), 5))
     assert b"event: exit" in out and b"event: data" not in out and closed == ["a"]
+
+
+def _demote(signed_in, monkeypatch, let_in):
+    """The passkey is a device alone: no factor of the root, so the removal
+    of its row is let through; *let_in* is what is known of the policy."""
+    member = signed_in.routes._personal_member()
+    monkeypatch.setattr(identity_routes, "_personal_member", lambda: SimpleNamespace(
+        payload={k: v for k, v in member.payload.items() if k != "armored_private_key"}))
+    monkeypatch.setattr(signed_in.routes, "passkeys_let_in", let_in)
+
+
+def _unreadable():
+    raise ValueError("unreadable")
+
+
+@pytest.mark.parametrize("let_in", [lambda: None, _unreadable])
+def test_a_removed_device_ends_its_sessions_whatever_is_known_of_the_policy(signed_in, monkeypatch, let_in):
+    _demote(signed_in, monkeypatch, let_in)
+    answer = signed_in.env.delete(f"/api/identity/passkey/{signed_in.credential_id}")
+    assert answer.status_code == 200 and answer.json()["signed_out"] is False
+    assert signed_in.alive() == {"password", "unsaid"}
+
+
+def test_the_browser_that_removes_its_own_device_ends_after_the_answer(signed_in, monkeypatch):
+    _demote(signed_in, monkeypatch, lambda: None)
+    signed_in.env.cookies.set(signed_in.routes.SESSION_COOKIE, signed_in.tokens["passkey"])
+    answer = signed_in.env.delete(f"/api/identity/passkey/{signed_in.credential_id}")
+    assert answer.status_code == 200 and answer.json()["signed_out"] is True
+    assert signed_in.alive() == {"password", "unsaid"}
+
+
+def test_how_a_session_was_opened_goes_with_the_session(signed_in):
+    from tools.dashboard.dao import identity_sessions
+
+    sid = signed_in.routes.verify_session_token(signed_in.tokens["passkey"])["sid"]
+    signed_in.routes.mint_session_token("password")
+    assert identity_sessions.opened_with_root_proof(sid) is False      # it still runs
+    assert signed_in.routes.end_passkey_session(sid)
+    signed_in.routes.mint_session_token("password")
+    assert identity_sessions.opened_with_root_proof(sid) is None

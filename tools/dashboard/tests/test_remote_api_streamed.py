@@ -395,3 +395,30 @@ async def _org(root, port, monkeypatch, relay):
         server_b.close()
         await member_harness._stop(a, task_a)
         await member_harness._stop(b, task_b)
+
+
+@pytest.mark.parametrize("kind, passes", [("text/event-stream", 2), ("application/octet-stream", 4)])
+def test_another_machines_stream_ends_with_the_sign_in_here(monkeypatch, kind, passes):
+    """A terminal passed through; a file that is being sent is not cut."""
+    from tools.dashboard import unlock_routes
+    from tools.dashboard.tests.remote_loopback import Pieces
+
+    monkeypatch.setattr(unlock_routes, "request_sid", lambda request: "s1")
+    monkeypatch.setattr(unlock_routes, "_ended_sids", set())
+    request = Request({"type": "http", "method": "GET", "path": "/api/terminal/a/stream",
+                       "query_string": b"", "headers": []})
+
+    async def far():
+        for n in range(4):
+            if n == 2:
+                unlock_routes._ended_sids.add("s1")
+            yield f"data: {n}\n\n".encode()
+
+    async def run():
+        pieces = Pieces(far())
+        reply = await remote_api.relayed_response(
+            request, {"ok": True, "result": {"status": 200, "headers": {"content-type": kind}}}, pieces)
+        return [piece async for piece in reply.body_iterator], pieces.cancelled
+
+    got, cancelled = asyncio.run(run())
+    assert len(got) == passes and cancelled

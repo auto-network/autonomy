@@ -513,8 +513,17 @@ async def relayed_response(request: Request, record: dict, pieces) -> Response:
         return refused_response(record if not record.get("ok") else
                                 {"refusal": REPLY_NOT_STREAMED, "at": "peer"})
     result = record.get("result") or {}
-    return StreamingResponse(_relayed(pieces), status_code=int(result.get("status") or 502),
-                             headers=_reply_headers(result.get("headers"), request.url.path))
+    headers = _reply_headers(result.get("headers"), request.url.path)
+    ended = None
+    if headers.get("content-type", "").startswith("text/event-stream"):
+        # An open stream (a terminal) ends with the sign-in here, as this
+        # machine's own do; the far machine does not know it.
+        from tools.dashboard import unlock_routes
+
+        sid = unlock_routes.request_sid(request)
+        ended = lambda: unlock_routes.session_ended(sid)  # noqa: E731
+    return StreamingResponse(_relayed(pieces, ended), status_code=int(result.get("status") or 502),
+                             headers=headers)
 
 
 def _body_of(request: Request):
@@ -528,12 +537,14 @@ def _body_of(request: Request):
     return request.stream()
 
 
-async def _relayed(pieces):
+async def _relayed(pieces, ended=None):
     """The remote response's body, piece by piece as it arrives. If the
-    caller goes away first, the reply is cancelled, and with it the app on
+    caller goes away first, or has *ended* its sign-in, the reply is cancelled, and with it the app on
     the far machine."""
     try:
         async for piece, _end in pieces:
+            if ended is not None and ended():
+                return
             if piece:
                 yield piece
     finally:
