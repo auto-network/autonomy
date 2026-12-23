@@ -135,7 +135,7 @@ async function registerFoundedOrganizationLater({ org, orgId, openRoot, transpor
       headers: { 'X-Graph-Org': org, Accept: 'application/json' },
     });
     const orgKey = await responseJson(response);
-    if (!response.ok || !orgKey.sealed_root_key) throw new Error('this organization has no sealed signing key');
+    if (!response.ok || !orgKey.sealed_root_key) throw new Error('Created on another of your computers. Publish it there first; then it works here too.');
     rootSeed = await openSealedArmor(orgKey, opened.seed);
     rootSigningKey = await importEd25519RootSigningKey(rootSeed);
     const heads = await transport.fetch('/api/network/ledger/heads?org=' + encodeURIComponent(org), {

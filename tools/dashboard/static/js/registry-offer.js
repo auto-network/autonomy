@@ -158,7 +158,43 @@
     return (await offer(opts)) === 'chosen';
   }
 
+  // An organization's own key stays on the computer it was created on, and only
+  // it can register the organization. From there the registration reaches the
+  // person's other computers by itself. Unreadable: the offer goes on, and a
+  // failure shows as one.
+  async function createdElsewhere(org) {
+    try {
+      var response = await deps.fetch('/api/network/org-key?org=' + encodeURIComponent(org),
+        { cache: 'no-store', credentials: 'same-origin' });
+      return response.status === 404;
+    } catch (e) { return false; }
+  }
+
+  // Said instead of the offer; nothing is asked and no choice is recorded.
+  function sayElsewhere() {
+    return new Promise(function (resolve) {
+      var existing = document.getElementById('registry-offer');
+      if (existing) existing.remove();
+      var el = document.createElement('div');
+      el.id = 'registry-offer';
+      el.className = 'ob-theme';
+      el.setAttribute('data-testid', 'registry-offer-elsewhere');
+      el.innerHTML = '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
+        '<div class="ob-body"><h1 class="ob-title">Do this once on the computer where you created it</h1>' +
+        '<p class="ob-lede">This organization was created on another of your computers. Invite someone or share a link from there once; after that you can do it from here too.</p>' +
+        '<div class="ob-actions"><button data-testid="registry-offer-elsewhere-ok" class="ob-btn">OK</button></div></div></div>';
+      el.querySelector('button').addEventListener('click', function () { el.remove(); resolve('declined'); });
+      document.body.appendChild(el);
+    });
+  }
+
   function offer(opts) {
+    var org = opts && opts.org;
+    if (!org || org === 'personal') return ask(opts);
+    return createdElsewhere(org).then(function (elsewhere) { return elsewhere ? sayElsewhere() : ask(opts); });
+  }
+
+  function ask(opts) {
     opts = opts || {};
     return new Promise(function (resolve) {
       var existing = document.getElementById('registry-offer');

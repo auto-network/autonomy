@@ -172,7 +172,7 @@ test('inviting asks when the organization is not registered, and registers it in
   assert.equal(await registered.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' }), true);
   assert.equal(registered.w.document.getElementById('registry-offer'), null);
 
-  const missing = async () => ({ ok: false, status: 404 });
+  const missing = async (url) => (/org-key/.test(url) ? { ok: true, status: 200 } : { ok: false, status: 404 });
   const no = bootWith(missing);
   const declined = no.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
   await settle(); btn(no.w, 'decline').click();
@@ -191,10 +191,26 @@ test('inviting asks when the organization is not registered, and registers it in
 });
 
 test('an organization that could not be registered is a failure with Try again', async () => {
-  const it = bootWith(async () => ({ ok: false, status: 404 }), { orgFails: true });
+  const it = bootWith(async (url) => (/org-key/.test(url) ? { ok: true, status: 200 } : { ok: false, status: 404 }), { orgFails: true });
   const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
   await settle(); btn(it.w, 'register').click(); await settle();
   assert.match(it.w.document.body.textContent, /Not registered yet/);
   btn(it.w, 'decline').click();
   assert.equal(await asked, false);
+});
+
+test('on a computer the organization was not created on, it says where, and asks for nothing', async () => {
+  const it = bootWith(async (url) => ({ ok: false, status: 404, url }));
+  const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  await settle();
+  assert.match(it.w.document.body.textContent, /created on another of your computers/);
+  assert.equal(btn(it.w, 'register'), null);
+  btn(it.w, 'elsewhere-ok').click();
+  assert.equal(await asked, false);
+  assert.deepEqual([it.calls.opened, it.calls.choices, it.registered], [0, [], []], 'no password, no answer recorded');
+  // The person's own registration doesn't need an organization's key.
+  const own = bootWith(async () => ({ ok: false, status: 404 }));
+  own.w.AutonomyRegistry.offer({ reason: 'computer', org: 'personal' });
+  await settle();
+  assert.ok(btn(own.w, 'register'));
 });
