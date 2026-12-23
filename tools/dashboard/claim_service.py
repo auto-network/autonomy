@@ -23,6 +23,8 @@ from tools.network.ledger import (
     org_ledger_db_path,
 )
 from tools.network.ledger.fold import (
+    INVITE_DEAD,
+    INVITE_REVOKED,
     R_APPROVAL_MISSING,
     claim_requirement_status,
 )
@@ -61,6 +63,15 @@ def _open(org: str) -> LedgerStore:
     if not path.exists():
         raise FileNotFoundError("organization ledger is not founded")
     return LedgerStore(path)
+
+
+#: Invitation states in which a waiting request can no longer be approved.
+_ENDED_INVITES = {
+    INVITE_CLAIMED: "invite-already-claimed",
+    INVITE_EXHAUSTED: "invite-exhausted",
+    INVITE_REVOKED: "invite-withdrawn",
+    INVITE_DEAD: "invite-withdrawn",
+}
 
 
 def _terminal_pending(readiness: dict) -> dict | None:
@@ -179,6 +190,37 @@ def submit(org: str, event_wire) -> dict:
                 "need": readiness["need"],
             }
         return {"status": "rejected", "reason": reason}
+
+
+def may_answer(org: str, invite_ref: str) -> bool:
+    """Whether this computer may answer *invite_ref*: its person could approve
+    the request that comes in. A request is kept on the computer that answered
+    it, so one kept where nobody may approve is seen by nobody who can say
+    yes; the relay then tries the organization's next computer. Judged by the
+    fold's own acceptance rule. What can't be read is answered as before."""
+    try:
+        with _open(org) as store:
+            invite = store.get(invite_ref)
+            persona = _own_persona(store.ledger.genesis_id)
+            if persona is None:
+                return True
+            state = store.fold(now=int(time.time() * 1000))
+            role = invite.payload["granted_role"]
+            view = state.role_defs[role]
+            member = state.members.get(persona)
+            have, need = claim_requirement_status(
+                requires=view.claim_requires,
+                key_bound="invite_pub" in invite.payload,
+                approver_keys={persona, member.current_key if member else persona},
+                threshold=view.approver_threshold,
+                root=state.root,
+                sponsor=invite.payload["sponsor"],
+                role=role,
+                holds=state.holds,
+            )
+            return need == 0 or have > 0
+    except Exception:
+        return True
 
 
 def _project_member(org: str, claim_payload: dict) -> None:
@@ -471,12 +513,22 @@ def status(org: str, invite_ref: str, persona_pub: str) -> dict:
     _require_hex(persona_pub, "persona_pub")
     with _open(org) as store:
         claim_key = store.claim_key(invite_ref, persona_pub)
+        state = store.fold(now=int(time.time() * 1000))
+        # The ledger before the staged row: a request that reached two
+        # computers and was approved on the other one stays staged here.
+        member = state.members.get(persona_pub)
+        if member is not None and member.invite_id == invite_ref:
+            return {"status": "admitted"}
         pending = store.get_pending_claim(claim_key)
         if pending is not None:
             readiness = store.evaluate_pending_claim(claim_key)
             terminal = _terminal_pending(readiness)
             if terminal is not None:
                 return terminal
+            # Nobody can approve it any more: the waiting page is told so.
+            ended = _ENDED_INVITES.get(state.invites.get(invite_ref))
+            if ended is not None:
+                return {"status": "rejected", "reason": ended}
             invite = store.get(invite_ref)
             return {
                 "status": "pending",
@@ -491,9 +543,6 @@ def status(org: str, invite_ref: str, persona_pub: str) -> dict:
                 # admission event will carry.
                 "admitting": readiness["admitting"],
             }
-        member = store.fold().members.get(persona_pub)
-        if member is not None and member.invite_id == invite_ref:
-            return {"status": "admitted"}
         return {"status": "absent"}
 
 

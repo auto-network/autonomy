@@ -122,6 +122,11 @@ def resolve_channel(request):
     token, org, grant, _grant_id = _authorized_grant(request)
     if grant["target_type"] == "fleet:join":
         return {"ok": True, "protocol": "fleet-enrollment"}
+    if grant["target_type"] == "org:join":
+        from tools.dashboard import claim_service
+
+        if not claim_service.may_answer(org, grant.get("invite_ref")):
+            return {"ok": False, "not_served": True, "error": "link key resolution refused"}
     keyed = resolve(request)
     return {**keyed, "protocol": "public-link"}
 
@@ -235,6 +240,12 @@ def client(bootstrap):
             sock.sendall(json.dumps(request).encode() + b"\n")
             with sock.makefile("rb") as stream:
                 response = _read_message(stream)
+        if response.get("not_served") is True:
+            from tools.network.relaykit.close_codes import ChannelNotServed
+
+            # These words reach the stranger's browser: nothing about who is
+            # a member or with which rights.
+            raise ChannelNotServed("this computer can't answer right now")
         if response.get("ok") is not True:
             raise PermissionError("link key resolution refused")
         if response.get("protocol") == "fleet-enrollment":

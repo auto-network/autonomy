@@ -1219,6 +1219,15 @@ async def post_ledger_claim(request: Request) -> JSONResponse:
         return _claim_http_fault(exc)
 
 
+def _approver_guard(request: Request):
+    """Before an approval goes to the person's other computer that holds the
+    request: the signed-in person, from this dashboard's own page."""
+    from tools.dashboard import attention_routes
+
+    return attention_routes.operator_mutation_guard(request)
+
+
+@remote_api.remote("fleet", forward_guard=_approver_guard)
 async def post_ledger_admission(request: Request) -> JSONResponse:
     """The approver's admission event (OrgAdmission.tla admission event):
     ``{org, event}`` where event is the approver-signed member.admission
@@ -1307,6 +1316,7 @@ async def get_ledger_claim(request: Request) -> JSONResponse:
         return _claim_http_fault(exc)
 
 
+@remote_api.remote("fleet", forward_guard=_approver_guard)
 async def post_ledger_claim_approval(request: Request) -> JSONResponse:
     """Thin HTTP adapter for signature-verified countersignature merge."""
     if _mock_mode():
@@ -3400,6 +3410,7 @@ def _mc_chain_refusals() -> tuple:
     return CHAIN_REFUSALS
 
 
+@remote_api.remote("fleet", forward_guard=_approver_guard)
 async def post_membership_checkpoint(request: Request) -> JSONResponse:
     """Forward a SIGNED membership checkpoint to the registry and, on success,
     cache it as adopted (auto-tmers). The record is self-authenticating, so it

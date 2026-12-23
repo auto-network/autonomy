@@ -113,6 +113,13 @@ def _label(pub: str, roster: dict, names: dict) -> str:
     return names.get(roster.get(pub, "")) or pub[:12]
 
 
+def other_machines() -> list[dict]:
+    """The person's other active computers: ``{machine_pub, label}`` each."""
+    local, roster, names, _last = _context()
+    return [{"machine_pub": pub, "label": _label(pub, roster, names)}
+            for pub in sorted(roster) if pub != local.machine_pub]
+
+
 def _hex64(value) -> bool:
     return (isinstance(value, str) and len(value) == 64
             and all(c in "0123456789abcdef" for c in value))

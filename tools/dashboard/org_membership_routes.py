@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, remote_api
 from tools.graph.schemas.org import ORG_REVISION, ORG_SET_ID
 
 logger = logging.getLogger(__name__)
@@ -275,6 +275,8 @@ def _membership_view(slug: str) -> dict:
             })
         pending = []
         for record in store.list_pending_claims():
+            if record["persona_pub"] in state.members:
+                continue        # approved on another computer that held it too
             body = record["body"]
             profile = body.get("profile") if isinstance(body, dict) else None
             row = {
@@ -425,6 +427,58 @@ async def get_membership(request: Request) -> JSONResponse:
             {"error": "membership state is unavailable"}, status_code=503
         )
     return JSONResponse(view)
+
+
+#: How long the dialog waits for one of the person's other computers.
+ELSEWHERE_TIMEOUT_S = 6.0
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_join_requests(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/join-requests: the requests kept on THIS computer.
+    A request stays on the computer that answered the newcomer, so the
+    person's other computers ask for it here."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    slug = request.path_params.get("slug") or ""
+    try:
+        view = await asyncio.to_thread(_membership_view, slug)
+    except Exception:
+        logger.exception("join requests unreadable for %s", slug)
+        return JSONResponse({"error": "membership state is unavailable"}, status_code=503)
+    return JSONResponse({"genesis_id": view.get("genesis_id"),
+                         "requests": view.get("pending_claims") or []})
+
+
+async def get_join_requests_elsewhere(request: Request) -> JSONResponse:
+    """GET /api/orgs/{slug}/join-requests/elsewhere: the same from each of the
+    person's other computers, ``{machines: [{machine_pub, label, reachable,
+    genesis_id, requests}]}``. One that doesn't answer is named, because a
+    request may be waiting there."""
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    from urllib.parse import quote
+
+    from tools.dashboard import fleet_machines
+
+    path = f"/api/orgs/{quote(request.path_params.get('slug') or '', safe='')}/join-requests"
+
+    async def ask(machine: dict) -> dict:
+        try:
+            status, data, _record = await asyncio.wait_for(remote_api.call_json(
+                (remote_api.FLEET, machine["machine_pub"]), "GET", path,
+                timeout=ELSEWHERE_TIMEOUT_S), ELSEWHERE_TIMEOUT_S + 1)
+        except Exception:
+            status, data = None, None
+        good = status == 200 and isinstance(data, dict)
+        return {**machine, "reachable": good,
+                "genesis_id": data.get("genesis_id") if good else None,
+                "requests": (data.get("requests") or []) if good else []}
+
+    machines = await asyncio.to_thread(fleet_machines.other_machines)
+    return JSONResponse({"machines": list(await asyncio.gather(*(ask(m) for m in machines)))})
 
 
 async def get_hosts(request: Request) -> JSONResponse:
@@ -866,6 +920,9 @@ async def delete_org_icon(request: Request) -> JSONResponse:
 
 ROUTES = [
     Route("/api/orgs/{slug}/membership", get_membership, methods=["GET"]),
+    Route("/api/orgs/{slug}/join-requests", get_join_requests, methods=["GET"]),
+    Route("/api/orgs/{slug}/join-requests/elsewhere", get_join_requests_elsewhere,
+          methods=["GET"]),
     Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
     Route("/api/orgs/{slug}/network-usage", get_network_usage, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/usage", get_host_usage, methods=["GET"]),

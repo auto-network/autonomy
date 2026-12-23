@@ -37,12 +37,26 @@ const DEFAULT_POLL_MS = 2000;
 // is used up, which is exactly what their own admitted claim did to it.
 const RESUMABLE_REASONS = new Set(['invite-already-claimed', 'invite-exhausted']);
 const HEX_64 = /^[0-9a-f]{64}$/;
-const DEFAULT_MAX_POLLS = 600; // ~20 min ceiling at the default cadence
+// Letting somebody in can take days: the page asks on until there is an
+// answer or the invitation's end, less often as time goes by.
+const SLOW_POLL_MS = 15000;
+const QUICK_POLLS = 300; // ~10 min at the quick cadence
 
-function defaultDelay() {
+function defaultDelay(result, polls) {
+  const slow = polls >= QUICK_POLLS || (result && result.unreachable);
   return new Promise((resolve) => {
-    setTimeout(resolve, DEFAULT_POLL_MS);
+    setTimeout(resolve, slow ? SLOW_POLL_MS : DEFAULT_POLL_MS);
   });
+}
+
+// A line can die without saying so; a question left open this long is one
+// that wasn't answered.
+const ANSWER_MS = 30000;
+function answered(promise) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('no answer')), ANSWER_MS);
+  })]).finally(() => clearTimeout(timer));
 }
 
 // r7kk4: the sponsor avatar is org-delivered and must be a bounded inline
@@ -91,6 +105,9 @@ export class JoinSession {
     // with (an org running code that does not carry it, or an invitation
     // that was never in this ledger).
     this.resumable = null;
+    // Set once this session's own request went in: from then on neither a
+    // lost line nor another computer's "absent" ends the waiting.
+    this.submitted = false;
     this.channel = null;
     this.transport = null;
     this.context = null;
@@ -263,7 +280,9 @@ export class JoinSession {
       const fresh = await this._refreshHeads();
       if (!fresh) break;
     }
-    return this._fromLedger(reply);
+    const result = this._fromLedger(reply);
+    this.submitted = result.state === 'pending';
+    return result;
   }
 
   // Re-read the join context's heads over the same channel (after a
@@ -325,23 +344,63 @@ export class JoinSession {
     if (!this.claimKey || !this.personaPub) {
       throw new Error('pollOnce() called before accept()');
     }
-    let reply;
     try {
-      reply = await getClaimStatus({
-        context: this.context,
-        claimKey: this.claimKey,
-        inviteRef: this.inputs.inviteRef,
-        personaPub: this.personaPub,
-      });
+      if (this.submitted && !this.channel) await this._reopen();
+      const reply = this.submitted ? await answered(this._status()) : await this._status();
+      if (this.submitted && reply && reply.status === 'absent') return await answered(this._absent());
+      const result = this._fromLedger(reply);
+      if (result.state === 'closed') result.waited = this.submitted;
+      if (result.state === 'pending') this.submitted = true;
+      return result;
     } catch (_) {
-      return { state: 'link-lost', reason: 'status-failed' };
+      if (!this.submitted) return { state: 'link-lost', reason: 'status-failed' };
+      this.channel = null; // open a new line at the next question
+      return this._stillWaiting({ unreachable: true });
     }
-    return this._fromLedger(reply);
+  }
+
+  _status() {
+    return getClaimStatus({
+      context: this.context,
+      claimKey: this.claimKey,
+      inviteRef: this.inputs.inviteRef,
+      personaPub: this.personaPub,
+    });
+  }
+
+  async _reopen() {
+    this.channel = await this.openChannel(this.inputs);
+    this.transport = makeChannelTransport(this.channel);
+    this.context = { ...this.context, transport: this.transport };
+  }
+
+  // The request is kept on the computer that took it, and another one of the
+  // organization's answered now. It knows the invitation, though: only when
+  // that has ended is there nothing left to wait for.
+  async _absent() {
+    const reply = await sendOp(this.channel, { v: 1, op: 'context' });
+    const known = reply && reply.status === 'gone' && typeof reply.genesis_id === 'string';
+    if (known) {
+      // Let in between the two questions?
+      const again = await this._status();
+      if (again && again.status !== 'absent') return this._fromLedger(again);
+      const reason = reply.reason === 'invite-not-found' ? 'invite-withdrawn' : reply.reason;
+      return { state: 'closed', ledgerStatus: 'gone', reason, waited: true };
+    }
+    return this._stillWaiting({ elsewhere: true });
+  }
+
+  _stillWaiting(more) {
+    const end = this.context && this.context.inviteExpiry;
+    if (end && Date.now() > end) {
+      return { state: 'closed', ledgerStatus: 'gone', reason: 'invite-expired', waited: true };
+    }
+    return { state: 'pending', approvals: null, have: 0, need: 0, ...more };
   }
 
   async pollUntilTerminal({ onProgress, delay, maxPolls } = {}) {
     const step = typeof delay === 'function' ? delay : defaultDelay;
-    const limit = Number.isInteger(maxPolls) ? maxPolls : DEFAULT_MAX_POLLS;
+    const limit = Number.isInteger(maxPolls) ? maxPolls : Infinity;
     for (let i = 0; i < limit; i += 1) {
       const result = await this.pollOnce();
       if (result.state !== 'pending') {
@@ -350,7 +409,7 @@ export class JoinSession {
       if (typeof onProgress === 'function') {
         onProgress(result);
       }
-      await step();
+      await step(result, i);
     }
     return { state: 'pending-timeout' };
   }

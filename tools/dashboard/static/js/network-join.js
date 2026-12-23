@@ -506,12 +506,30 @@
     });
   }
 
+  // How it ended, in words. "waited": this page's own request had gone in.
+  function endingLine(state) {
+    var reason = state && state.reason;
+    if (reason === "org-unreachable") {
+      return "Nobody there can be reached right now. The invitation still counts: try again later.";
+    }
+    if (state && state.waited) {
+      if (reason === "invite-expired" || reason === "claim-expired") {
+        return "Nobody let you in before this expired. Ask for a new invitation.";
+      }
+      if (reason === "invite-already-claimed" || reason === "invite-exhausted") {
+        return "Somebody else used this invitation before you were let in. Ask for a new one.";
+      }
+      if (reason === "invite-withdrawn") {
+        return "This invitation was withdrawn. Ask the person who invited you.";
+      }
+    }
+    return reason ? "This invitation cannot be used: " + reason : "This invitation cannot be used.";
+  }
+
   function reportTerminal(state) {
     show("accept-block", false);
     show("waiting-block", false);
-    say("accept-hint", state && state.reason
-      ? "This invitation cannot be used: " + state.reason
-      : "This invitation cannot be used.");
+    say("accept-hint", endingLine(state));
     show("accept-block", true);
     var button = $("accept");
     if (button) button.classList.add("hidden");
@@ -607,6 +625,7 @@
   if (typeof module === "object" && module.exports) {
     module.exports = {
       safeIcon: safeIcon, safeColor: safeColor, looksComplete: looksComplete,
+      endingLine: endingLine,
     };
   }
 

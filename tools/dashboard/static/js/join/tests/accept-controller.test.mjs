@@ -488,3 +488,84 @@ for (const reason of ['invite-expired', 'invite-not-found']) {
   assert.notEqual(r.state, 'admitted');
   assert.equal(ch.calls.submit, 1);
 }
+
+// ── waiting to be let in ─────────────────────────────────────────────
+const waiting = async (channels, expiry = Date.now() + 3600_000) => {
+  let opened = 0;
+  const s = new JoinSession({ inputs: INPUTS,
+    openChannel: async () => {
+      const next = channels[Math.min(opened, channels.length - 1)];
+      opened += 1;
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    runCeremony: async ({ context }) => ({ event: { parents: context.heads }, personaPub: PERSONA, claimKey: CLAIMKEY }) });
+  await s.connect();
+  s.context = { ...s.context, inviteExpiry: expiry };
+  assert.equal((await s.accept('pw')).state, 'pending');
+  return { s, opened: () => opened };
+};
+const taker = (status) => new ScriptedChannel((req, n) => (req.op === 'context' ? okContext()
+  : req.op === 'submit' ? { v: 1, status: 'pending', have: 0, need: 1 } : status(n)));
+
+// W1. The line drops: a new one is opened, and the waiting goes on to the end.
+{
+  const first = taker(() => { throw new Error('dropped'); });
+  const second = taker((n) => (n === 1 ? { v: 1, status: 'pending', have: 0, need: 1 } : { v: 1, status: 'admitted' }));
+  const { s, opened } = await waiting([first, new Error('offline'), second]);
+  const seen = [];
+  const r = await s.pollUntilTerminal({ delay: async () => {}, onProgress: (p) => seen.push(!!p.unreachable) });
+  assert.equal(r.state, 'admitted');
+  assert.deepEqual(seen, [true, true, false]);
+  assert.equal(opened(), 3);
+  assert.equal(s.context.transport, s.transport);
+}
+
+// W2. Another computer of the organization answers and holds no request: that
+// ends nothing while the invitation counts, nor when it hasn't heard of it yet.
+for (const context of [okContext(), { v: 1, status: 'gone', reason: 'invite-not-found' }]) {
+  const first = taker(() => { throw new Error('dropped'); });
+  const other = new ScriptedChannel((req) => (req.op === 'context' ? context : { v: 1, status: 'absent' }));
+  const { s } = await waiting([first, other]);
+  await s.pollOnce();
+  const r = await s.pollOnce();
+  assert.equal(r.state, 'pending');
+  assert.equal(r.elsewhere, true);
+}
+
+// W3. The waiting has an end, and says which.
+for (const [reason, said] of [['invite-expired', 'invite-expired'],
+  ['invite-exhausted', 'invite-exhausted'], ['invite-not-found', 'invite-withdrawn']]) {
+  const first = taker(() => { throw new Error('dropped'); });
+  const other = new ScriptedChannel((req) => (req.op === 'context'
+    ? { v: 1, status: 'gone', reason, genesis_id: GENESIS } : { v: 1, status: 'absent' }));
+  const { s } = await waiting([first, other]);
+  await s.pollOnce();
+  const r = await s.pollOnce();
+  assert.deepEqual([r.state, r.reason, r.waited], ['closed', said, true]);
+}
+
+// W4. Let in between the two questions: the ledger's answer counts.
+{
+  const first = taker(() => { throw new Error('dropped'); });
+  const other = new ScriptedChannel((req, n) => (req.op === 'context'
+    ? { v: 1, status: 'gone', reason: 'invite-exhausted', genesis_id: GENESIS }
+    : { v: 1, status: n === 1 ? 'absent' : 'admitted' }));
+  const { s } = await waiting([first, other]);
+  await s.pollOnce();
+  assert.equal((await s.pollOnce()).state, 'admitted');
+}
+
+// W5. Nobody answers any more and the invitation has run out.
+{
+  const { s } = await waiting([taker(() => { throw new Error('dropped'); }), new Error('offline')], Date.now() - 1);
+  const r = await s.pollOnce();
+  assert.deepEqual([r.state, r.reason], ['closed', 'invite-expired']);
+}
+
+// W6. The computer that holds the request says it ended.
+{
+  const { s } = await waiting([taker(() => ({ v: 1, status: 'rejected', reason: 'claim-expired' }))]);
+  const r = await s.pollOnce();
+  assert.deepEqual([r.state, r.reason, r.waited], ['closed', 'claim-expired', true]);
+}

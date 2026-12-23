@@ -53,3 +53,77 @@ test('an admission reconciles the secured layer in the same unlock, seed still o
   for (let i = 0; i < 200 && !reconciled.length; i++) await new Promise(r => setTimeout(r, 5));
   assert.deepEqual(JSON.parse(JSON.stringify(reconciled)), [{ org: 'boatlore', firstByte: 7 }]);
 });
+
+// A request stays on the computer that answered the newcomer: the dialog shows
+// it on every computer of the inviter, and approves it where it lies.
+test('a request on the person\'s other computer is shown here and approved there', async (t) => {
+  const dom = new JSDOM('<body></body>', { url: 'https://example.test', runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const window = dom.window;
+  let page;
+  const HOME = 'a'.repeat(64);
+  const posts = [];
+  let admitted = false;
+  window.AutonomyOrgSettings = { register: definition => { page = definition; } };
+  window.AutonomyMembershipTestHooks = {
+    openRoot: () => ({ seed: new Uint8Array(32).fill(7), rootPub: 'root-pub' }),
+    claim: {
+      signClaimApproval: async () => ({ approval: 'signed' }),
+      signAdmission: async () => ({ wire: 'admission-wire' }),
+      submitAdmission: async ({ context }) => {
+        await context.transport.fetch('/api/network/ledger/admission', { method: 'POST', headers: { 'X-Graph-Org': 'boatlore' } });
+        admitted = true;
+        return { status: 'admitted' };
+      },
+    },
+    securedLayer: { reconcileAudiences: async () => {} },
+  };
+  const theirs = { ...CLAIM, introduction: { display_name: 'Sam' }, submitted_at: Date.now() };
+  window.fetch = async (url, options = {}) => {
+    if (options.method === 'POST') posts.push([url, options.headers['X-Autonomy-Machine']]);
+    if (url === '/api/orgs/boatlore/membership') return reply(200, { ...VIEW, pending_claims: [] });
+    if (url === '/api/orgs/boatlore/join-requests/elsewhere') {
+      return reply(200, { machines: [
+        { machine_pub: HOME, label: 'Home', reachable: true, genesis_id: 'genesis-1', requests: admitted ? [] : [theirs] },
+        { machine_pub: 'b'.repeat(64), label: 'Laptop', reachable: false, genesis_id: null, requests: [] },
+        { machine_pub: 'c'.repeat(64), label: 'Old', reachable: true, genesis_id: 'another', requests: [{ ...theirs, claim_key: 'x' }] },
+      ] });
+    }
+    if (url === '/api/network/ledger/claim/ck/approval') return reply(200, { status: 'ready', admission: { parents: [] } });
+    if (url === '/api/network/ledger/admission') return reply(200, {});
+    if (url === '/api/orgs') return reply(200, { orgs: [] });
+    throw new Error('Unexpected request ' + (options.method || 'GET') + ' ' + url);
+  };
+  window.eval(URL_SOURCE);
+  window.eval(SOURCE);
+  const root = await page.render('boatlore');
+  window.document.body.append(root);
+  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(ok(), root.textContent); };
+  // The page opens on it by itself, once.
+  await until(() => root.querySelectorAll('[data-claim]').length === 1);
+  assert.match(root.querySelector('[data-claim]').textContent, /Sam.*On Home/);
+  assert.match(root.textContent, /Laptop doesn't answer. A request may be waiting there./);
+  assert.equal(page.count().text, 1);
+  assert.match(root.textContent, /To turn somebody down, deactivate the invitation they came with./);
+  root.querySelector('[data-action="approve"]').click();
+  await until(() => /Approved on Home/.test(root.textContent));
+  assert.deepEqual(posts, [['/api/network/ledger/claim/ck/approval', HOME], ['/api/network/ledger/admission', HOME]]);
+});
+
+// This computer can know events the one holding the request hasn't heard of:
+// nothing it signs or sends names them.
+test('an approval names no ledger position, the admission only the other computer\'s', async () => {
+  const claim = await import('../static/js/ceremony/claim.js');
+  const at = (heads) => ({ transport: { fetch: async () => {} }, orgSlug: 'boatlore',
+    genesisId: '1'.repeat(64), heads, maxHlc: [1, 0] });
+  const ahead = at(['a'.repeat(64)]), theirs = at(['b'.repeat(64)]);
+  const seed = () => new Uint8Array(32).fill(7);
+  const who = { inviteRef: '2'.repeat(64), personaPub: '3'.repeat(64) };
+  const here = await claim.signClaimApproval({ context: ahead, personalRootSeed: seed(), ...who });
+  const there = await claim.signClaimApproval({ context: theirs, personalRootSeed: seed(), ...who });
+  assert.deepEqual(here, there);
+  assert.deepEqual(Object.keys(here).sort(), ['key', 'sig']);
+  const { event } = await claim.signAdmission({ context: ahead, personalRootSeed: seed(),
+    admission: { claim: 'wire', approvals: [here], parents: theirs.heads } });
+  assert.deepEqual(event.parents, theirs.heads);
+});

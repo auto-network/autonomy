@@ -128,6 +128,11 @@
     this.busy = null;
     this.error = '';
     this.readyClaims = {};
+    // A request stays on the computer that answered the newcomer: the
+    // person's other computers are asked too, and named when they are silent.
+    this.elsewhere = [];       // [{machine_pub, label, reachable, requests}]
+    this.approvedElsewhere = {};
+    this.tabChosen = false;
     this.roleStep = null;      // null | 'define' | 'version'
     this.roleDraft = null;     // {name, scopes, requires, threshold, baseVersion, baseScopes}
     this.mintRole = null;      // the picker's current choice
@@ -162,7 +167,48 @@
   Controller.prototype.liveInvites = function () {
     return (this.view.invites || []).filter(function (invite) { return invite.status === 'live'; });
   };
-  Controller.prototype.pendingClaims = function () { return this.view.pending_claims || []; };
+  Controller.prototype.pendingClaims = function () {
+    var self = this;
+    var rows = (this.view.pending_claims || []).slice();
+    var seen = {};
+    rows.forEach(function (claim) { seen[claim.claim_key] = true; });
+    var add = function (claim) {
+      if (seen[claim.claim_key]) return;
+      if (self.members().some(function (m) { return m.persona === claim.persona_pub; })) return;
+      seen[claim.claim_key] = true;
+      rows.push(claim);
+    };
+    this.elsewhere.forEach(function (machine) {
+      (machine.requests || []).forEach(function (claim) {
+        add(Object.assign({}, claim, { machine: { pub: machine.machine_pub, label: machine.label } }));
+      });
+    });
+    // Approved there, not heard of here yet.
+    Object.keys(this.approvedElsewhere).forEach(function (key) { add(self.approvedElsewhere[key]); });
+    return rows;
+  };
+  Controller.prototype.silentMachines = function () {
+    return this.elsewhere.filter(function (machine) { return !machine.reachable; });
+  };
+  Controller.prototype.occupied = function () {
+    return !!(this.busy || this.mintStep || this.roleStep || this.removing);
+  };
+  Controller.prototype.refreshElsewhere = function () {
+    var self = this;
+    if (!this.view.founded || this.askingElsewhere) return Promise.resolve();
+    this.askingElsewhere = true;
+    return request('/api/orgs/' + encodeURIComponent(this.slug) + '/join-requests/elsewhere').then(function (reply) {
+      self.elsewhere = (reply.machines || []).map(function (machine) {
+        // The same name can be another organization on another computer.
+        var same = !machine.genesis_id || machine.genesis_id === self.view.genesis_id;
+        return Object.assign({}, machine, { requests: same ? machine.requests : [] });
+      });
+      if (!self.tabChosen && !self.occupied() && self.pendingClaims().length) self.tab = 'invites';
+      if (!self.occupied()) self.render();
+    }).catch(function () { /* quiet; the next round asks again */ }).then(function () {
+      self.askingElsewhere = false;
+    });
+  };
   Controller.prototype.members = function () { return this.view.members || []; };
   Controller.prototype.filteredMembers = function () {
     var query = this.memberSearch.trim().toLowerCase();
@@ -185,6 +231,10 @@
   Controller.prototype.claimLine = function (claim) {
     var parts = [this.claimProvenance(claim)];
     parts.push('Asked to join ' + timeLabel(claim.submitted_at, ''));
+    if (claim.machine) {
+      parts.push((this.approvedElsewhere[claim.claim_key] ? 'Approved on ' : 'On ') + claim.machine.label);
+      if (this.approvedElsewhere[claim.claim_key]) return parts.join(' · ');
+    }
     if (claim.need > 1) parts.push(claim.have + ' of ' + claim.need + ' approvals');
     if (this.readyClaims[claim.claim_key] || claim.ready) {
       parts.push("Waiting for their machine to finish joining");
@@ -375,8 +425,12 @@
               + (self.busy === 'approve:' + claim.claim_key ? 'Approving' : 'Approve') + '</button>')
           + '</article>';
       });
-      html += '</div></div>';
+      html += '</div><p class="mem-once">To turn somebody down, deactivate the invitation they came with.</p></div>';
     }
+    this.silentMachines().forEach(function (machine) {
+      html += '<p class="mem-line2" data-silent-machine="' + esc(machine.machine_pub) + '">'
+        + esc(machine.label + " doesn't answer. A request may be waiting there.") + '</p>';
+    });
     if (this.mintStep === 'form') html += this.mintFormHtml();
     if (this.mintStep === 'show-once') html += this.showOnceHtml();
     html += '<div class="mem-section"><div class="mem-heading"><h2>Invitations</h2>'
@@ -442,7 +496,8 @@
     var can = (role.content_granting === false ? [] : ['write organization data'])
       .concat(chosenScopes(caps).map(function (scope) { return scopeLabel(scope).toLowerCase(); }));
     var what = caps.indexOf('*') !== -1
-      ? name + ': full authority' + (soleRole ? ' — the only role this organization defines today' : '') + '.'
+      ? name + ': full authority' + (soleRole ? ' — the only role this organization defines today' : '')
+        + '. They can do everything you can, also remove you.'
       : can.length
         ? name + ': ' + can.join(', ') + '.'
         : name + ': no organization authority.';
@@ -661,7 +716,7 @@
   Controller.prototype.bind = function () {
     var self = this;
     this.root.querySelectorAll('[data-tab]').forEach(function (button) {
-      button.onclick = function () { self.tab = button.dataset.tab; self.render(); };
+      button.onclick = function () { self.tabChosen = true; self.tab = button.dataset.tab; self.render(); };
     });
     var search = this.root.querySelector('.mem-search');
     if (search) {
@@ -1132,6 +1187,14 @@
   Controller.prototype.approve = function (claim) {
     var self = this;
     if (this.busy || !claim) return;
+    // The computer that holds the request takes the approval and lets them in.
+    var there = claim.machine ? { 'X-Autonomy-Machine': claim.machine.pub } : {};
+    var transport = { fetch: function (url, options) {
+      options = options || {};
+      return window.fetch(url, Object.assign({}, options, {
+        headers: Object.assign({}, options.headers || {}, there),
+      }));
+    } };
     this.busy = 'approve:' + claim.claim_key;
     this.error = '';
     this.render();
@@ -1146,7 +1209,7 @@
       var claimModule = loaded[1];
       return claimModule.signClaimApproval({
         context: {
-          transport: { fetch: window.fetch.bind(window) },
+          transport: transport,
           orgSlug: self.slug,
           genesisId: self.view.genesis_id,
           heads: self.view.heads,
@@ -1160,7 +1223,7 @@
       if (!entry) return null;
       return request('/api/network/ledger/claim/' + encodeURIComponent(claim.claim_key) + '/approval', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: Object.assign({ 'Content-Type': 'application/json' }, there),
         body: JSON.stringify({
           org: self.slug,
           invite_ref: claim.invite_ref,
@@ -1175,7 +1238,7 @@
       if (!(result && result.status === 'ready' && result.admission && opened)) return result;
       return self.loadClaim().then(function (claimModule) {
         var context = {
-          transport: { fetch: window.fetch.bind(window) },
+          transport: transport,
           orgSlug: self.slug,
           genesisId: self.view.genesis_id,
           heads: result.admission.parents,
@@ -1214,8 +1277,11 @@
       self.busy = null;
       if (result && (result.status === 'ready' || result.status === 'admitted')) {
         self.readyClaims[claim.claim_key] = true;
+        if (claim.machine && result.status === 'admitted') self.approvedElsewhere[claim.claim_key] = claim;
       }
-      return self.refresh();
+      return self.refresh().then(function () {
+        if (claim.machine) self.refreshElsewhere();
+      });
     }).catch(function (error) {
       self.busy = null;
       self.error = (error && error.message) || String(error);
@@ -1501,10 +1567,14 @@
       return request('/api/orgs/' + encodeURIComponent(slug) + '/membership').then(function (view) {
         var controller = new Controller(slug, root, view);
         controller.render();
+        controller.refreshElsewhere();
+        var rounds = 0;
         var timer = setInterval(function () {
           if (!root.isConnected) { clearInterval(timer); return; }
-          if (controller.busy || controller.mintStep || controller.roleStep || controller.removing) return;
+          if (controller.occupied()) return;
           controller.refresh();
+          rounds += 1;
+          if (rounds % 4 === 0) controller.refreshElsewhere();
         }, 5000);
         return root;
       });
