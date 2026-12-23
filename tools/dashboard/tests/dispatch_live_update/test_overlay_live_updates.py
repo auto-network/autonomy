@@ -98,6 +98,11 @@ def live_dashboard(tmp_path, monkeypatch):
     # cached session:messages into this file's subscribers (the overlay
     # then sees a foreign session_id and drops every event). Isolate it.
     env["DASHBOARD_EVENT_BUS_STATE"] = str(tmp_path / "event_bus.state")
+    # The worker's own stores hold whatever earlier files left there. An
+    # identity among it closes every page behind the sign-in.
+    (tmp_path / "orgs").mkdir()
+    env["AUTONOMY_ORGS_DIR"] = str(tmp_path / "orgs")
+    env.pop("AUTONOMY_DISPATCH_TOKEN_FILE", None)
     repo_root = str(Path(__file__).resolve().parents[4])
     env["PYTHONPATH"] = repo_root
 
@@ -109,25 +114,31 @@ def live_dashboard(tmp_path, monkeypatch):
     # impossible, which is what the probe below then relies on.
     global TEST_PORT
     sock, TEST_PORT = bind_free_port()
+    log = tmp_path / "server.log"               # a file: an undrained PIPE blocks the server once 64 KiB of logs queue
     proc = subprocess.Popen(
         ["python3", "-m", "uvicorn", "tools.dashboard.server:app",
          "--fd", str(sock.fileno())],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,  # an undrained PIPE blocks the server once 64 KiB of logs queue
+        stdout=log.open("wb"), stderr=subprocess.STDOUT,
         env=env, cwd=repo_root, pass_fds=(sock.fileno(),),
     )
     sock.close()
     import httpx
+    seen: dict[str, int] = {}
     for _ in range(40):
         try:
             r = httpx.get(f"http://localhost:{TEST_PORT}/dispatch", timeout=1)
             if r.status_code in (200, 404):
                 break
-        except Exception:
-            pass
+            what = f"{r.status_code} {r.headers.get('location', '')}".strip()
+        except Exception as exc:  # noqa: BLE001
+            what = type(exc).__name__
+        seen[what] = seen.get(what, 0) + 1
         time.sleep(0.5)
     else:
+        ended = proc.poll()
         proc.send_signal(signal.SIGTERM)
-        raise RuntimeError("server failed to start")
+        raise RuntimeError(f"server failed to start (ended with {ended}); its answers: {seen}; its log:\n"
+                           + log.read_text(errors="replace")[-3000:])
 
     yield {
         "tmp_path": tmp_path,
@@ -247,7 +258,11 @@ class TestOverlayLiveUpdatesUnmocked:
 
         # Append a real JSONL entry
         append_jsonl(jsonl, "overlay-live-test payload")
-        time.sleep(4)  # inotify + tailer + SSE + client
+        # inotify + tailer + SSE + client: until it is there, not for a time that is usually enough
+        _deadline = time.time() + 20
+        while time.time() < _deadline and not (_ab_eval("return (window._yawBroadcasts || []).length;") or 0):
+            time.sleep(0.5)
+        time.sleep(1)
 
         # Read the overlay's current entries length + the first broadcast's session_id
         result = _ab_eval("""
