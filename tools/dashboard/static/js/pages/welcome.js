@@ -287,6 +287,9 @@ function welcomeApp() {
       }
       if (wantsAssistant && this.hasIdentity) {
         this.splashSeen = true;
+        // Only after setup is finished does the sheet lead back to the front
+        // page; during onboarding it returns to step 6 as before.
+        this.assistantReturn = data.setup === 'done';
         this.goToWorkspace();
       }
       // The identity overlay asks this page for its count, so both say the
@@ -910,6 +913,7 @@ function welcomeApp() {
     imagesTimer: null,
     imagesBusy: false,
     imagesTryNote: '',       // "Try now" couldn't start a build (503)
+    assistantReturn: false,  // opened by /welcome?assistant=1 after setup: leave to the front page
     firstSession: null,      // {name, since, misses} while the first session starts
     firstTimer: null,
     firstSlow: false,        // a minute, or no answer: "longer than usual" and the way out
@@ -975,6 +979,9 @@ function welcomeApp() {
         return;
       }
       this.assistantOpen = false;
+      // Opened by /welcome?assistant=1 after setup: Back returns to the front
+      // page, not to the finished set-up list.
+      if (this.assistantReturn) location.assign('/summary');
     },
     signinName() {
       return (this.signin && this.assistantNames[this.signin.harness]) || '';
@@ -1105,6 +1112,8 @@ function welcomeApp() {
       this.assistantError = '';
       this.assistantReady = harness;
       this.assistantOpen = false;
+      // Signed in again from /welcome?assistant=1: done, back to the front page.
+      if (this.assistantReturn) location.assign('/summary');
     },
     // The last button: the first session, on the assistant that is ready.
     // On a new machine the images sessions run in take minutes to build and

@@ -14916,6 +14916,32 @@ _ONBOARDING_JS = r"""
 """
 
 
+_WELCOME_STEP6_JS = r"""
+(async () => {
+    const root = document.querySelector('[data-testid=welcome]');
+    if (!root || !window.Alpine) return JSON.stringify({fatal: 'welcome not loaded'});
+    const d = Alpine.$data(root);
+    d.refresh = async () => {};
+    d.loadImages = async () => {};
+    Object.assign(d, {splashSeen: true, hasIdentity: true, userName: 'Maya Chen',
+        reach: {recorded: true, mode: 'local', origin: 'http://localhost'}, hasRecovery: true,
+        recoveryRead: true, passkeysForHost: 1, vaultRemote: 'seen', orgSkipped: true,
+        assistantReady: '', images: null, startBusy: false});
+    const wait = () => new Promise((r) => setTimeout(r, 300));
+    const button = () => [...document.querySelectorAll('[data-testid=welcome-open-workspace]')]
+        .find((b) => b.offsetParent);
+    await wait();
+    const r = {};
+    r.no_assistant = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
+    d.images = {state: 'building'}; d.assistantReady = 'claude'; await wait();
+    r.building = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
+    d.images = {state: 'ready'}; await wait();
+    r.ready = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
+    return JSON.stringify(r);
+})()
+"""
+
+
 class TestOnboardingSurface:
     """L2.B for the Get-started onboarding: step 1 of the Welcome page's four
     (auto-ft7nt) is the name and password; the passkey part opens later, on
@@ -14936,10 +14962,23 @@ class TestOnboardingSurface:
         _hard_reset_sweep(browser)
         _navigate_and_check("/sessions", "", wait_ms=600)
         request.cls._checks = _run_async_eval(_ONBOARDING_JS)
+        # Step 6's button through the real Alpine (a '' from a condition
+        # sets a boolean attribute: Get started was greyed for every new
+        # person, played by auto-1223-000531 on 14589f53e).
+        _navigate_and_check("/welcome", "", wait_ms=800)
+        request.cls._step6 = _run_async_eval(_WELCOME_STEP6_JS)
 
     def test_surface_ran(self):
         c = self._checks
         assert c and not c.get("fatal"), f"onboarding eval failed: {c}"
+
+    def test_step6_button_is_pressable_without_an_assistant(self):
+        """Get started is open for a new person; Launch waits only for images."""
+        c = self._step6
+        assert c and not c.get("fatal"), f"step 6 eval failed: {c}"
+        assert c["no_assistant"] == {"text": "Get started", "disabled": False}
+        assert c["building"] == {"text": "Launch your first session", "disabled": True}
+        assert c["ready"] == {"text": "Launch your first session", "disabled": False}
 
     def test_step1_you(self):
         c = self._checks

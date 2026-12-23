@@ -695,6 +695,9 @@
     if (err) {
       err.textContent = (e && e.message) || String(e);
       err.classList.remove('hidden');
+      // On a phone the error may sit below the fold (Skip the passkey without
+      // the password, 390x844): bring it into sight.
+      if (err.scrollIntoView) err.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
   }
 

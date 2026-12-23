@@ -562,7 +562,7 @@
         <p style="margin:.6rem 0 0"><a href="/" data-testid="welcome-images-skip" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
       <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
-      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
+      <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" :disabled="startBusy || (!!assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
               x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
       <div x-show="firstSession && firstSlow" data-testid="welcome-first-slow">
         <p class="reach-state">This is taking longer than usual.</p>

@@ -325,6 +325,17 @@ async function main(){
   await new Promise(r=>setTimeout(r,20));
   assert.equal(appA.invited,false);
   assert.equal(appA.assistantOpen,true);
+  // During onboarding (no data-setup=done) Back stays on the page.
+  navigated=null;appA.assistantBack();
+  assert.equal(navigated,null);
+  // After setup (data-setup=done): Back and a finished sign-in lead to the front page.
+  const appB=factory();appB.$root={dataset:{setup:'done'}};appB.refresh=async function(){this.hasIdentity=true;};
+  await appB.init();await new Promise(r=>setTimeout(r,20));
+  assert.equal(appB.assistantReturn,true);
+  navigated=null;appB.assistantBack();
+  assert.equal(navigated,'/summary');
+  navigated=null;appB.assistantConnected('claude');
+  assert.equal(navigated,'/summary');
   sandbox.location.search='';
   // A launch that needs a sign-in reopens the sheet with its sentence.
   state.createNeedsSignin=true;
