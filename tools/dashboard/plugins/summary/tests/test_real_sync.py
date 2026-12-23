@@ -3,6 +3,7 @@ its own database and its own sync worker, over sockets (fleet_sync/harness).
 test_two_machines.py models that engine; this runs it."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -19,10 +20,10 @@ REPO = Path(__file__).resolve().parents[5]
 
 
 class Node:
-    def __init__(self, fleet, index, name, skew, code):
+    def __init__(self, fleet, index, name, skew, code, org=ORG, orgs_dir=None):
         self.name = name
         self.p = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("sync_node.py")), str(fleet.org_db_path(index, ORG).parent), ORG, name, str(skew)],
+            [sys.executable, str(Path(__file__).with_name("sync_node.py")), str(orgs_dir or fleet.org_db_path(index, ORG).parent), org, name, str(skew)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=code,
             env={**os.environ, "PYTHONPATH": str(code)})
         while "ready" not in (line := self.p.stdout.readline()):
@@ -227,6 +228,42 @@ def test_an_answer_and_a_withdrawal_that_cross_over_the_real_engine(tmp_path):
         heard = [h for h in sjc("heard") + home("heard") if h.startswith("Answer from the operator")]
         assert [sum(f"My words about {q}." in h for h in heard) for q in "abc"] == [1, 1, 1] and len(heard) == 3
         assert home("card", key="s1@sjc:a")["answer"]["late"] == "withdrawn"
+    finally:
+        for n in nodes:
+            n.p.kill()
+        fleet.shutdown()
+
+
+def test_a_question_in_the_operators_own_space_goes_between_their_machines_and_nowhere_else(tmp_path):
+    """Its sets are at home in an organization; the rows lie in the personal
+    store. The store decides where they go: asked on SJC, read and answered on
+    Home, delivered on SJC, and no organization's store ever holds one, while
+    that organization syncs beside it."""
+    fleet = HarnessFleet(tmp_path / "fleet", size=2, org_scopes=(ORG,)).build()
+    nodes = []
+    try:
+        fleet.start_all()
+        for i, name in enumerate(("home", "sjc")):
+            orgs = tmp_path / name / "orgs"                 # this machine's stores, where a dashboard looks for them
+            orgs.mkdir(parents=True)
+            (orgs / f"{ORG}.db").symlink_to(fleet.org_db_path(i, ORG))
+            (orgs.parent / "personal.db").symlink_to(fleet.machines[i].db_path)
+            nodes.append(Node(fleet, i, name, 0, REPO, org="personal", orgs_dir=orgs))
+        home, sjc = nodes
+        assert sjc.post("ask", {**GOOD, "id": "q1"})["status"] == 200
+        sjc("pass")
+        assert until(lambda: (home("card", key=KEY) or {}).get("state") == "shown")[0]
+        assert home.post("answer", {"ask": KEY, "option": "own-words", "text": "Yes, on Friday."})["status"] == 200
+        assert until(lambda: sjc("pass") or ((sjc("card", key=KEY) or {}).get("answer") or {}).get("delivery") == "delivered")[0]
+        assert "Yes, on Friday." in " ".join(sjc("heard")) and home("heard") == []
+        assert until(lambda: home("card", key=KEY)["answer"].get("delivery") == "delivered")[0]
+        fleet.write_org(0, ORG, "note-after", "the organization's own")
+        assert until(lambda: fleet.has_org(1, ORG, "note-after"))[0]
+        for i in (0, 1):
+            here, there = (sqlite3.connect(f"file:{p}?mode=ro", uri=True) for p in (fleet.machines[i].db_path, fleet.org_db_path(i, ORG)))
+            count = "SELECT COUNT(*) FROM settings WHERE set_id LIKE 'session.ask%'"
+            assert here.execute(count).fetchone()[0] >= 2 and there.execute(count).fetchone()[0] == 0
+            here.close(), there.close()
     finally:
         for n in nodes:
             n.p.kill()
