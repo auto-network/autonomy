@@ -91,7 +91,8 @@ from tools.network.relaykit.stream_wire import (
     build_ctrl_reset,
 )
 
-from .grants import DEFAULT_GRANT, Grant
+from .pair_rate import PairRate
+from .grants import DEFAULT_GRANT, PLACES, WIRE_DEFAULT, Grant, Places
 from .directed_pair import (
     DirectedPair,
     PAIR_OK,
@@ -112,6 +113,9 @@ PRIORITY_CUSTODY_BYTES = _env_int("AUTONOMY_RELAY_PRIORITY_CUSTODY_BYTES", 256 *
 #: Admission refusals this broker adds to the resolver's.
 PAIR_CAP_TUNNEL = "pair-cap-tunnel"
 PAIR_CAP_PROCESS = "pair-cap-process"
+#: An organization without a grant holds its share of the places (grants.PLACES).
+#: PAIR_CAP_PROCESS says the relay is full; this says the organization is.
+PAIR_CAP_ORGANIZATION = "organization-pair-cap"
 PAIR_INVALID_ARGS = "invalid-fleet-open-args"
 PAIR_OPEN_DELIVERY_FAILED = "open-delivery-failed"
 #: One pair per (source tunnel, destination tunnel, operation_id): the
@@ -302,16 +306,32 @@ class _TunnelScheduler:
         self._peer_cursor = 0
         self._pair_cursor: Dict[int, int] = {}
 
-    def _pick(self) -> Optional[_Leg]:
-        """The next leg on this tunnel with something queued, fair across
-        peers first and pairs within a peer second."""
+    def _wait_for(self, leg: _Leg) -> float:
+        """Seconds until this leg's next item may go. A control always may."""
+        kind, payload = leg.outbound[0]
+        if kind != "data":
+            return 0.0
+        return self.broker.rate.wait_for(
+            self.tunnel.org, self.broker._grant_of(self.tunnel.org), len(payload),
+            sync=leg.pair.capability == CAP_FLEET_DIRECTED_STREAM)
+
+    def _pick(self) -> tuple[Optional[_Leg], Optional[float]]:
+        """The next leg on this tunnel whose next item may go now, fair across
+        peers first and pairs within a peer second. Without one: None and the
+        seconds until the first may, or None when nothing is queued."""
         by_peer: Dict[int, list] = {}
+        soonest: Optional[float] = None
         for pair in self.broker._pairs_on(self.tunnel):
             leg = pair.source if pair.source.tunnel is self.tunnel else pair.destination
-            if leg.outbound:
-                by_peer.setdefault(id(leg.peer.tunnel), []).append(leg)
+            if not leg.outbound:
+                continue
+            wait = self._wait_for(leg)
+            if wait > 0:
+                soonest = wait if soonest is None else min(soonest, wait)
+                continue
+            by_peer.setdefault(id(leg.peer.tunnel), []).append(leg)
         if not by_peer:
-            return None
+            return None, soonest
         peers = sorted(by_peer)
         self._peer_cursor %= len(peers)
         peer_key = peers[self._peer_cursor]
@@ -319,14 +339,17 @@ class _TunnelScheduler:
         legs = sorted(by_peer[peer_key], key=lambda l: l.pair.pair_id)
         cursor = self._pair_cursor.get(peer_key, 0) % len(legs)
         self._pair_cursor[peer_key] = cursor + 1
-        return legs[cursor]
+        return legs[cursor], None
 
     async def _run(self) -> None:
         while True:
-            leg = self._pick()
+            leg, wait = self._pick()
             if leg is None:
+                # Something new may be allowed to go before the rest is.
                 self.wake.clear()
-                await self.wake.wait()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(
+                        self.wake.wait(), None if wait is None else max(0.005, wait))
                 continue
             kind, payload = leg.outbound.popleft()
             if kind == "data":
@@ -336,6 +359,8 @@ class _TunnelScheduler:
                 # follow its receipt of this frame, but recording after the
                 # await would race it.
                 leg.receipts.forwarded(len(payload))
+                self.broker.rate.spend(
+                    self.tunnel.org, self.broker._grant_of(self.tunnel.org), len(payload))
                 frame_type = FRAME_DATA
             else:
                 frame_type = FRAME_STREAM_CTRL
@@ -360,10 +385,14 @@ class DirectedStreamBroker:
                  pairs_per_process: int = FLEET_PAIRS_PER_PROCESS,
                  open_deadline: float = FLEET_OPEN_DEADLINE_S,
                  grants: Optional[Callable[[str], Grant]] = None,
-                 priority_custody_bytes: int = PRIORITY_CUSTODY_BYTES):
+                 priority_custody_bytes: int = PRIORITY_CUSTODY_BYTES,
+                 places: Optional[Dict[str, Places]] = None,
+                 rate: Optional[PairRate] = None):
         self.hub = hub
         #: org -> Grant; the relay's answer to "how much may this pair have".
         self.grants = grants or (lambda org: DEFAULT_GRANT)
+        self.places = PLACES if places is None else places
+        self.rate = rate or PairRate()
         self.priority_custody_bytes = int(priority_custody_bytes)
         self._priority_custody = 0
         self.pairs_per_tunnel = int(pairs_per_tunnel)
@@ -460,11 +489,19 @@ class DirectedStreamBroker:
         # starve each other.
         per_tunnel, per_process = self._caps(capability)
         same = [p for p in self._pairs.values() if p.capability == capability]
-        if len(same) >= per_process:
+        refusal = PAIR_CAP_PROCESS if len(same) >= per_process else None
+        places = self.places.get(capability)
+        if places is not None and not self._grant_of(source.org).priority:
+            without = [p for p in same if not self._grant_of(p.source.tunnel.org).priority]
+            if sum(p.source.tunnel.org == source.org for p in without) >= places.per_org:
+                refusal = PAIR_CAP_ORGANIZATION
+            elif len(without) >= per_process - places.reserved:
+                refusal = PAIR_CAP_PROCESS
+        if refusal is not None:
             metrics = getattr(source, "metrics", None)
             if metrics is not None:
-                metrics.refused_full()
-            raise DirectedStreamError(PAIR_CAP_PROCESS)
+                metrics.pair_refused("organization" if refusal == PAIR_CAP_ORGANIZATION else "relay")
+            raise DirectedStreamError(refusal)
         for tunnel in (source, destination):
             if len(self._pairs_on(tunnel, capability)) >= per_tunnel:
                 raise DirectedStreamError(PAIR_CAP_TUNNEL)
@@ -558,6 +595,13 @@ class DirectedStreamBroker:
             logger.exception("directed pair setup failed pair=%s", pair.pair_id[:8])
             self._close(pair, CLOSED_PROTOCOL, RESET_PROTOCOL, by=None)
 
+    def _grant_of(self, org: str) -> Grant:
+        try:
+            return self.grants(org)
+        except Exception:
+            logger.exception("directed grant lookup failed org=%s", org[:12])
+            return DEFAULT_GRANT
+
     def _grant(self, pair: _Pair) -> None:
         """Clamp both legs' offers to the organization's grant (and to the
         default toward a leg on code that predates grants), charging what
@@ -572,26 +616,21 @@ class DirectedStreamBroker:
             return sum(max(0, leg.offered_bytes - FLEET_STREAM_GRANT_BYTES)
                        for leg in pair.legs)
 
-        try:
-            grant = self.grants(org)
-        except Exception:
-            logger.exception("directed grant lookup failed pair=%s", pair.pair_id[:8])
-            grant = DEFAULT_GRANT
-        clamp(grant)
+        clamp(self._grant_of(org))
         # A leg whose code predates grants refuses a READY window above the
         # default: never send it one. Its READY carries its peer's offer.
         for leg in pair.legs:
             if CAP_FLEET_GRANTS not in (leg.tunnel.caps or ()):
                 peer = leg.peer
-                peer.offered_bytes = min(peer.offered_bytes, DEFAULT_GRANT.window_bytes)
-                peer.offered_slots = min(peer.offered_slots, DEFAULT_GRANT.window_slots)
+                peer.offered_bytes = min(peer.offered_bytes, WIRE_DEFAULT.window_bytes)
+                peer.offered_slots = min(peer.offered_slots, WIRE_DEFAULT.window_slots)
         extra = sum(max(0, leg.offered_bytes - FLEET_STREAM_GRANT_BYTES)
                     for leg in pair.legs)
         if extra and self._priority_custody + extra > self.priority_custody_bytes:
             logger.warning(
                 "directed priority budget full pair=%s org=%s held=%d: default grant",
                 pair.pair_id[:8], org[:12], self._priority_custody)
-            extra = clamp(DEFAULT_GRANT)
+            extra = clamp(WIRE_DEFAULT)
         pair.priority_custody = extra
         self._priority_custody += extra
 

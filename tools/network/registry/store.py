@@ -432,7 +432,8 @@ CREATE TABLE IF NOT EXISTS relay_grants (
     window_slots   INTEGER NOT NULL,
     shaping_exempt INTEGER NOT NULL DEFAULT 0,
     note           TEXT NOT NULL DEFAULT '',
-    granted_at     INTEGER NOT NULL
+    granted_at     INTEGER NOT NULL,
+    rate_bytes     INTEGER NOT NULL DEFAULT 67108864
 );
 
 -- Organizations blocked on this network (registry/blocks.py). A row is the
@@ -486,6 +487,10 @@ CREATE TABLE IF NOT EXISTS org_block_log (
 #: All encrypted bundles one organization may leave here. A bundle is a
 #: store-and-forward copy of what its members hold, not a store of record.
 MAX_ORG_BUNDLE_BYTES = 64 * 1024 * 1024
+
+
+#: Ciphertext in one fetch answer. The reader goes on from its cursor.
+MAX_FETCH_BYTES = 8 * 1024 * 1024
 
 
 class BundleStorageFull(Exception):
@@ -670,6 +675,11 @@ class RegistryStore:
         }
         if hint_cols and "descriptor" not in hint_cols:
             self._conn.execute("ALTER TABLE node_hints ADD COLUMN descriptor TEXT")
+        if "rate_bytes" not in {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(relay_grants)")
+        }:
+            self._conn.execute(
+                "ALTER TABLE relay_grants ADD COLUMN rate_bytes INTEGER NOT NULL DEFAULT 67108864")
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orgs)")}
         if "policy_epoch" not in cols:
             self._conn.execute(
@@ -783,16 +793,17 @@ class RegistryStore:
 
     @_locked
     def set_relay_grant(self, org_uuid: str, *, window_bytes: int, window_slots: int,
-                        shaping_exempt: bool, note: str, now: int) -> None:
+                        shaping_exempt: bool, note: str, now: int,
+                        rate_bytes: int = 64 * 1024 * 1024) -> None:
         self._conn.execute(
             "INSERT INTO relay_grants (org_uuid, window_bytes, window_slots,"
-            " shaping_exempt, note, granted_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " shaping_exempt, note, granted_at, rate_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(org_uuid) DO UPDATE SET window_bytes = excluded.window_bytes,"
             " window_slots = excluded.window_slots,"
             " shaping_exempt = excluded.shaping_exempt, note = excluded.note,"
-            " granted_at = excluded.granted_at",
+            " granted_at = excluded.granted_at, rate_bytes = excluded.rate_bytes",
             (org_uuid, int(window_bytes), int(window_slots), int(bool(shaping_exempt)),
-             note, int(now)),
+             note, int(now), int(rate_bytes)),
         )
         self._conn.commit()
 
@@ -1718,14 +1729,19 @@ class RegistryStore:
         *,
         meta_only: bool = False,
     ) -> list:
+        """In order from *since*; with ciphertext, as many as fit
+        MAX_FETCH_BYTES and always at least one."""
         columns = "seq, v, hashes, size" + ("" if meta_only else ", ciphertext")
         rows = self._conn.execute(
             f"SELECT {columns} FROM topic_bundles"
             " WHERE org_uuid = ? AND topic = ? AND seq > ? ORDER BY seq LIMIT ?",
             (org_uuid, topic, since, limit),
-        ).fetchall()
-        out = []
+        )
+        out, held = [], 0
         for r in rows:
+            held += 0 if meta_only else r["size"]
+            if out and held > MAX_FETCH_BYTES:
+                break
             entry = {"seq": r["seq"], "v": r["v"], "hashes": json.loads(r["hashes"]),
                      "size": r["size"]}
             if not meta_only:
@@ -1735,7 +1751,8 @@ class RegistryStore:
 
     @_locked
     def bundles_with(self, org_uuid: str, topic: str, want: list, limit: int = 64) -> list:
-        """Fetch-missing-by-hash: bundles containing any wanted event id.
+        """Fetch-missing-by-hash: bundles containing any wanted event id, as
+        many as fit MAX_FETCH_BYTES and always at least one.
 
         Two-phase so the manifest scan never materializes ciphertext:
         blob pages are read only for the (few) matching rows.
@@ -1751,13 +1768,16 @@ class RegistryStore:
                 matched.append(row["seq"])
                 if len(matched) >= limit:
                     break
-        out = []
+        out, held = [], 0
         for seq in matched:
             r = self._conn.execute(
                 "SELECT seq, v, hashes, size, ciphertext FROM topic_bundles"
                 " WHERE org_uuid = ? AND topic = ? AND seq = ?",
                 (org_uuid, topic, seq),
             ).fetchone()
+            held += r["size"]
+            if out and held > MAX_FETCH_BYTES:
+                break
             out.append(
                 {
                     "seq": r["seq"],

@@ -60,6 +60,8 @@ def main(argv=None) -> int:
     grant_set.add_argument("org_uuid")
     grant_set.add_argument("--window-mib", type=float, required=True,
                            help="directed-stream window the relay grants this organization")
+    grant_set.add_argument("--rate-mib", type=float, default=64,
+                           help="machine-to-machine MiB a second over all its machines")
     grant_set.add_argument("--shaping-exempt", action="store_true",
                            help="also skip link/organization shaping of its public links")
     grant_set.add_argument("--note", default="", help="why, for the record")
@@ -230,7 +232,7 @@ def _block(path: Path, args) -> dict:
 
 
 def _grant(path: Path, args) -> dict:
-    from .grants import check_grant, slots_for
+    from .grants import check_grant, check_rate, slots_for
     from .store import RegistryStore
     if args.operation != "list" and not re.fullmatch(r"[0-9a-f-]{8,64}", args.org_uuid):
         raise ValueError("org_uuid must be the organization's uuid")
@@ -239,9 +241,12 @@ def _grant(path: Path, args) -> dict:
         if args.operation == "set":
             window = int(args.window_mib * 1024 * 1024)
             check_grant(window)
+            rate = int(args.rate_mib * 1024 * 1024)
+            check_rate(rate)
             store.set_relay_grant(args.org_uuid, window_bytes=window,
                                   window_slots=slots_for(window),
                                   shaping_exempt=args.shaping_exempt, note=args.note,
+                                  rate_bytes=rate,
                                   now=int(time.time()))
         elif args.operation == "remove":
             if not store.remove_relay_grant(args.org_uuid):

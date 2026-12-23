@@ -171,11 +171,18 @@ class BrokerClient:
         want = sorted(set(want))
         rows: list = []
         for start in range(0, len(want), MAX_WANT_HASHES):
-            body = self._call(
-                self._topic_path(topic, "bundles/fetch"),
-                {"want": want[start:start + MAX_WANT_HASHES]},
-            )
-            rows.extend(body["bundles"])
+            missing = set(want[start:start + MAX_WANT_HASHES])
+            # One answer is bounded in bytes, so ask again for the rest until
+            # an answer brings nothing that was still missing.
+            while missing:
+                page = self._call(
+                    self._topic_path(topic, "bundles/fetch"), {"want": sorted(missing)},
+                )["bundles"]
+                found = missing & {h for row in page for h in row["hashes"]}
+                if not found:
+                    break
+                rows.extend(page)
+                missing -= found
         return rows
 
 

@@ -43,11 +43,11 @@ import pytest
 
 from tools.network.idkit import KeyPair, Subject, issue_cert
 from tools.network.registry.signing import sign_request
+from tools.network.registry.grants import DEFAULT_GRANT
 from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM as CAP,
     FLEET_STREAM_MAX_MESSAGE,
-    FLEET_STREAM_GRANT_BYTES,
     FLEET_STREAM_WINDOW_BYTES,
 )
 
@@ -62,7 +62,7 @@ PERSONA = "ab" * 32
 MIB = int(os.environ.get("AUTONOMY_FLEET_SOAK_MIB", "2724"))
 STALL_S = float(os.environ.get("AUTONOMY_FLEET_SOAK_STALL_S", "120"))
 #: What bounds a pair: the relay grants min(offer, its default grant).
-GRANTED = min(FLEET_STREAM_WINDOW_BYTES, FLEET_STREAM_GRANT_BYTES)
+GRANTED = min(FLEET_STREAM_WINDOW_BYTES, DEFAULT_GRANT.window_bytes)
 MESSAGE = min(FLEET_STREAM_MAX_MESSAGE, 192 * 1024)
 #: Declared bound for the relay's RSS growth above idle at the stall peak.
 #: Provisional; the freeze records the measured value.

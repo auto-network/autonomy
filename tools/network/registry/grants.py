@@ -5,7 +5,7 @@ never claims it: its endpoint offers the protocol's largest receive window
 (relaykit/fleet_stream_wire.py) and the directed-stream broker grants the
 sender ``min(offer, grant)`` in READY, where the grant is this module's
 answer for the pair's organization. An organization without a row gets the
-default grant (FLEET_STREAM_GRANT_BYTES), so a transfer that asked for more
+default grant (DEFAULT_GRANT) and a bounded number of pairs (PLACES), so a transfer that asked for more
 simply runs at the default speed, with no error and no retry.
 
 A grant may also exempt the organization's public links from byte and
@@ -27,6 +27,9 @@ from dataclasses import dataclass
 from typing import Callable, Dict, Iterable
 
 from tools.network.relaykit.fleet_stream_wire import (
+    CAP_FLEET_DIRECTED_STREAM,
+    CAP_MEMBER_MESSAGE,
+    CAP_SESSION_CONTROL,
     FLEET_STREAM_GRANT_BYTES,
     FLEET_STREAM_GRANT_SLOTS,
     FLEET_STREAM_MAX_WINDOW_BYTES,
@@ -49,13 +52,37 @@ class Grant:
     window_bytes: int
     window_slots: int
     shaping_exempt: bool = False
+    #: False only for DEFAULT_GRANT: an organization without a row.
+    priority: bool = True
+    #: Machine-to-machine bytes a second, over all its machines
+    #: (pair_rate.py; an organization without a row has ORG_RATE there).
+    rate_bytes: int = 64 * 1024 * 1024
 
-    @property
-    def priority(self) -> bool:
-        return self.window_bytes > FLEET_STREAM_GRANT_BYTES or self.shaping_exempt
+
+#: What an organization without a row gets. Smaller than the wire's default
+#: (FLEET_STREAM_GRANT_BYTES, which the machines read as well): it bounds what
+#: this relay retains for all of them together.
+DEFAULT_GRANT = Grant(256 * 1024, FLEET_STREAM_GRANT_SLOTS, priority=False)
+#: What a priority organization falls back to: past the process's priority
+#: budget, or toward a machine whose code predates grants.
+WIRE_DEFAULT = Grant(FLEET_STREAM_GRANT_BYTES, FLEET_STREAM_GRANT_SLOTS)
 
 
-DEFAULT_GRANT = Grant(FLEET_STREAM_GRANT_BYTES, FLEET_STREAM_GRANT_SLOTS)
+@dataclass(frozen=True)
+class Places:
+    """Machine-to-machine pairs, of one capability, without a grant."""
+    per_org: int
+    #: Kept free of them, for the organizations with a grant.
+    reserved: int
+
+
+PLACES = {
+    CAP_FLEET_DIRECTED_STREAM: Places(per_org=16, reserved=64),
+    # A machine holds one connection to each other machine, each direction its
+    # own: four machines need twelve.
+    CAP_SESSION_CONTROL: Places(per_org=16, reserved=16),
+    CAP_MEMBER_MESSAGE: Places(per_org=16, reserved=16),
+}
 
 
 def slots_for(window_bytes: int) -> int:
@@ -69,6 +96,11 @@ def check_grant(window_bytes: int) -> None:
         raise ValueError(
             f"a grant's window must be between {FLEET_STREAM_MIN_WINDOW_BYTES} and "
             f"{FLEET_STREAM_MAX_WINDOW_BYTES} bytes; got {window_bytes}")
+
+
+def check_rate(rate_bytes: int) -> None:
+    if not 1024 * 1024 <= int(rate_bytes) <= 1024 * 1024 * 1024:
+        raise ValueError(f"a grant's rate must be between 1 and 1024 MiB/s; got {rate_bytes} bytes")
 
 
 class RelayGrants:
@@ -98,7 +130,8 @@ class RelayGrants:
             return
         self._grants = {
             row["org_uuid"]: Grant(int(row["window_bytes"]), int(row["window_slots"]),
-                                   bool(row["shaping_exempt"]))
+                                   bool(row["shaping_exempt"]),
+                                   rate_bytes=int(row.get("rate_bytes") or Grant.rate_bytes))
             for row in rows
         }
 

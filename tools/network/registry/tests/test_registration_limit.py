@@ -55,3 +55,41 @@ def test_stored_bundles_have_a_ceiling_per_organization(client, app, clock, root
     with pytest.raises(store_module.BundleStorageFull):
         deposit(401)
     assert deposit(400) == 2
+
+
+def test_a_fetch_answer_is_bounded_and_nothing_is_lost(client, app, clock, root, monkeypatch):
+    register(client, clock, root)
+    store, topic = app.state.store, "0" * 64
+    monkeypatch.setattr(store_module, "MAX_FETCH_BYTES", 1000)
+    sizes = [400, 500, 200, 3000, 10]
+    for n, size in enumerate(sizes):
+        store.deposit_bundle(ORG, topic, 1, [f"{n:064x}"], b"x" * size, root.public_hex, now=NOW)
+    since, pages = 0, []
+    while rows := store.bundles_since(ORG, topic, since, limit=256):
+        pages.append([row["size"] for row in rows])
+        since = rows[-1]["seq"]
+    assert pages == [[400, 500], [200], [3000], [10]]       # one too large still comes
+    assert len(store.bundles_since(ORG, topic, 0, limit=256, meta_only=True)) == 5
+    found = store.bundles_with(ORG, topic, [f"{n:064x}" for n in range(5)], limit=256)
+    assert [row["size"] for row in found] == [400, 500]
+
+
+def test_fetching_by_name_asks_again_for_what_is_missing():
+    from tools.network.ledger.broker import BrokerClient
+
+    have, asked = {name: {"hashes": [name]} for name in "abc"}, []
+
+    class _Client(BrokerClient):
+        def __init__(self):
+            pass
+
+        def _topic_path(self, topic, suffix):
+            return suffix
+
+        def _call(self, _path, payload):
+            asked.append(payload["want"])
+            return {"bundles": [have[w] for w in payload["want"] if w in have][:1]}
+
+    rows = _Client().fetch_by_hash("t", ["a", "b", "c", "gone"])
+    assert [row["hashes"][0] for row in rows] == ["a", "b", "c"]
+    assert asked[-1] == ["gone"]

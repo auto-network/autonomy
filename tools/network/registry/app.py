@@ -1894,6 +1894,8 @@ def create_app(
                 entry["ciphertext"] = base64.b64encode(row["ciphertext"]).decode("ascii")
             bundles.append(entry)
         body = {"topic": topic, "bundles": bundles}
+        # An answer is bounded in bytes (store.MAX_FETCH_BYTES): with a cursor
+        # the reader just goes on, without one it must ask for what is missing.
         if "want" not in payload:
             # a want-mode match set is not a mailbox position — no cursor
             body["next_since"] = rows[-1]["seq"] if rows else payload.get("since", 0)

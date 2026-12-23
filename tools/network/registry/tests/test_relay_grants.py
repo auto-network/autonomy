@@ -77,11 +77,14 @@ def test_admin_sets_lists_and_removes_a_grant(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(admin.os, "geteuid", lambda: path.stat().st_uid)
     db = ["--db", str(path)]
     assert admin.main(db + ["grant", "set", ORG, "--window-mib", "16",
-                            "--shaping-exempt", "--note", "own fleet"]) == 0
+                            "--shaping-exempt", "--note", "own fleet",
+                            "--rate-mib", "128"]) == 0
     (row,) = json.loads(capsys.readouterr().out)["grants"]
     assert row["org_uuid"] == ORG and row["window_bytes"] == 16 * MIB
     assert row["window_slots"] == 1024 and row["shaping_exempt"] is True
+    assert row["rate_bytes"] == 128 * MIB
     assert admin.main(db + ["grant", "set", ORG, "--window-mib", "64"]) == 2
+    assert admin.main(db + ["grant", "set", ORG, "--window-mib", "8", "--rate-mib", "0"]) == 2
     assert admin.main(db + ["grant", "list"]) == 0
     assert len(json.loads(capsys.readouterr().out)["grants"]) == 1
     assert admin.main(db + ["grant", "remove", ORG]) == 0
@@ -98,3 +101,16 @@ def test_admin_forwards_a_grant_to_the_registry_host(monkeypatch):
     command = calls[0][-1]
     assert f"grant set {ORG} --window-mib 16" in command
     assert "--target" not in command
+
+
+def test_a_grant_from_before_rates_gets_the_default_rate(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "registry.db"
+    RegistryStore(str(path)).close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE relay_grants DROP COLUMN rate_bytes")
+        conn.execute("INSERT INTO relay_grants VALUES (?, ?, 1024, 1, 'old', 1)", (ORG, 16 * MIB))
+    grants = RelayGrants(RegistryStore(str(path)).relay_grants)
+    assert grants.for_org(ORG) == Grant(16 * MIB, 1024, True, rate_bytes=64 * MIB)
+    assert grants.for_org(ORG).priority

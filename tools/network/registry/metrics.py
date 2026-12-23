@@ -75,6 +75,7 @@ class RegistryMetrics:
         self._gauges: list[tuple[str, str, Callable[[], dict]]] = []
 
         self._bytes: Counter = Counter()             # (org, path, direction)
+        self._pair_refusals: Counter = Counter()     # full: relay | organization
         #: Process-wide, for the hourly totals (totals.py): no label at all.
         self._links_opened = 0
         self._refused_full = 0
@@ -95,6 +96,13 @@ class RegistryMetrics:
     def refused_full(self) -> None:
         """Turned away because the relay itself was at a ceiling."""
         self._refused_full += 1
+
+    def pair_refused(self, full: str) -> None:
+        """A machine-to-machine pair was turned away: *full* is the relay, or
+        the organization's own share of the places."""
+        if full == "relay":
+            self._refused_full += 1
+        self._pair_refusals["relay" if full == "relay" else "organization"] += 1
 
     def sums(self) -> dict:
         """Totals since this process started, with nobody in them."""
@@ -268,6 +276,9 @@ class RegistryMetrics:
         emit("relay_stream_bytes_total",
              "Raw-stream bytes forwarded, by direction.", "counter",
              self._stream_bytes, ("org", "direction"))
+        emit("relay_pair_refusals_total",
+             "Machine-to-machine pairs turned away, by what was full.", "counter",
+             {(full,): n for full, n in self._pair_refusals.items()}, ("full",))
         emit("relay_bytes_total",
              "Bytes handed on, by organization, path and direction.",
              "counter", self._bytes, ("org", "path", "direction"))

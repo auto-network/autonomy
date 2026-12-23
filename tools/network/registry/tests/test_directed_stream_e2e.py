@@ -50,12 +50,12 @@ from tools.network.fleet_sync_channel import (
 )
 from tools.network.idkit import KeyPair, Subject, issue_cert
 from tools.network.registry.app import create_app
+from tools.network.registry.grants import DEFAULT_GRANT
 from tools.network.registry.signing import sign_request
 from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.fleet_stream import FleetStreamClosed, FleetStreamRefused
 from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM as CAP,
-    FLEET_STREAM_GRANT_BYTES,
     FLEET_STREAM_MAX_MESSAGE,
     FLEET_STREAM_WINDOW_BYTES,
 )
@@ -67,7 +67,7 @@ MIB = int(os.environ.get("AUTONOMY_FLEET_E2E_MIB", "4"))
 STALL_S = float(os.environ.get("AUTONOMY_FLEET_E2E_STALL_S", "1.0"))
 MESSAGE = 100 * 1024
 #: What bounds a pair: the relay grants min(offer, its default grant).
-GRANTED = min(FLEET_STREAM_WINDOW_BYTES, FLEET_STREAM_GRANT_BYTES)
+GRANTED = min(FLEET_STREAM_WINDOW_BYTES, DEFAULT_GRANT.window_bytes)
 
 
 def _free_port() -> int:
@@ -95,11 +95,11 @@ def _live_registry(port: int):
         thread.join(timeout=10)
 
 
-def _register(port: int, root: KeyPair) -> None:
+def _register(port: int, root: KeyPair, org: str = ORG) -> None:
     resp = httpx.post(
         f"http://127.0.0.1:{port}/v1/orgs",
         json=sign_request(root, "POST", "/v1/orgs",
-                          {"org_uuid": ORG, "root_pub": root.public_hex,
+                          {"org_uuid": org, "root_pub": root.public_hex,
                            "recovery_policy": "none"},
                           ts=int(time.time())),
         timeout=10,
@@ -112,12 +112,12 @@ class Machine:
     relay slots by) and a DURABLE fleet identity for the fleet handshake
     (what the roster names). Different keys, as in production."""
 
-    def __init__(self, root: KeyPair, port: int, *, serving_key=None):
-        self.port = port
+    def __init__(self, root: KeyPair, port: int, *, serving_key=None, org: str = ORG):
+        self.port, self.org = port, org
         self.serve_key = KeyPair.generate()
         now = int(time.time())
         self.cert = issue_cert(
-            root, self.serve_key.public_hex, scope=("tunnel:serve",), org=ORG,
+            root, self.serve_key.public_hex, scope=("tunnel:serve",), org=org,
             subject=Subject("persona", PERSONA),
             not_before=now - 100, not_after=now + 30 * 86400,
         )
@@ -137,7 +137,7 @@ class Machine:
             return accept
 
         self.connector = TunnelConnector(
-            f"ws://127.0.0.1:{self.port}", ORG, self.serve_key, self.cert,
+            f"ws://127.0.0.1:{self.port}", self.org, self.serve_key, self.cert,
             machine_key=self.serving_machine, caps=(CAP,),
             fleet_stream_offer=on_offer,
             min_backoff=0.05, max_backoff=0.2,
