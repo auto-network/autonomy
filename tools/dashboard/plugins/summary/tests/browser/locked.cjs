@@ -20,5 +20,6 @@ require('./closed_world.cjs').play('locked', async w => {
 
     await begin(); w.mode = 'answers locked'; await type('Is the lamp there?'); await tap('k:1', '.opt'); await t.wait(900); out['each says its own reason'] = (await card('k:1')).includes(waits) && await line() === 'Waiting for the server.';
 
-    await begin(); await tap('k:1', '.never_'); await t.wait(4300); out['a dismissal comes back with the reason'] = /Your vault was locked, so that wasn’t sent\. The card is back\./.test(await toast()) && w.stored.length === 0;
+    await begin(); await t.wait(500);       /* a tap right after a card came up is ignored, against dismissing the wrong one */
+    await tap('k:1', '.never_'); await t.wait(4300); out['a dismissal comes back with the reason'] = /Your vault was locked, so that wasn’t sent\. The card is back\./.test(await toast()) && w.stored.length === 0;
 });
