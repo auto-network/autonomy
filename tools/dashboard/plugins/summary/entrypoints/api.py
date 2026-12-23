@@ -1583,7 +1583,10 @@ async def summary_page(request: Request):
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
         "<meta name=\"theme-color\" content=\"#0f1012\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
-        "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title></head><body>"
+        "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title>"
+        # First of all: whoever touches this or types here has begun something, and the app doesn't take them elsewhere (_landAtHome).
+        "<script>['pointerdown','touchstart','keydown'].forEach(function(n){addEventListener(n,function(){try{parent.HOME_TOUCHED=true}catch(e){}},{capture:true,once:true,passive:true})})</script>"
+        "</head><body>"
         "<script src=\"/static/plugins/summary/page/again.js\"></script>"
         "<script src=\"/static/plugins/summary/page/orgs.js\"></script>"
         "<script src=\"/static/plugins/summary/page/seam.js\"></script>"

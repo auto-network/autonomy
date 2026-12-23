@@ -5,10 +5,11 @@
 // it is the whole way by name, every step a way back. Too long, the kind goes
 // first, then words from the end: people know a thing by its name.
 //
-//   WayBack.draw(element, steps, { wide, back })
+//   WayBack.draw(element, steps, { wide, back, home })
 //
 // steps: [{ kind, name }], the first page first and this page last; name may
-// be missing. back(n) goes n steps back. Nothing before this page: no bar.
+// be missing. back(n) goes n steps back. *home*: the header's Home button, where
+// the header itself is hidden; the bar on a phone ends with it. Nothing before this page: no bar.
 // What the steps are, and going back itself, is app.js's (navigateTo, goBack).
 (function () {
   const BACK = 'M14.5 5.5 8 12l6.5 6.5';
@@ -50,7 +51,7 @@
     }
   }
 
-  function draw(host, steps, { wide, back }) {
+  function draw(host, steps, { wide, back, home }) {
     const now = JSON.stringify([steps, wide, host.clientWidth]);
     if (host.dataset.drawn === now) { host.hidden = steps.length < 2; return; }
     host.dataset.drawn = now;
@@ -66,6 +67,7 @@
       b.append(chevron(BACK), label);
       b.onclick = (e) => { e.stopPropagation(); back(1); };
       host.appendChild(b);
+      if (home) host.appendChild(home.cloneNode(true)).removeAttribute('id');
       fit(label, step);
       return;
     }

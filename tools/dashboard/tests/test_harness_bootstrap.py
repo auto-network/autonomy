@@ -171,7 +171,7 @@ def test_no_verified_harness_does_not_gate_the_front_page(test_client, monkeypat
     monkeypatch.setattr(server, "_welcome_gate_open", lambda: False)
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/beads"
+    assert r.headers["location"] == "/summary?home=1"
 
 
 def test_verified_harness_does_not_block(test_client, monkeypatch):
@@ -186,7 +186,7 @@ def test_verified_harness_does_not_block(test_client, monkeypatch):
     monkeypatch.setattr(server, "_welcome_gate_open", lambda: False)
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/beads"
+    assert r.headers["location"] == "/summary?home=1"
 
 
 def test_bootstrap_page_always_served(test_client):

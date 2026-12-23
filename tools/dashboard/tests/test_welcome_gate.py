@@ -8,7 +8,7 @@ Layer-0 harness bootstrap gate, one layer up.
 Covers:
 - the two detectors (identity, collaborative org) and their seed exclusion,
 - the gate predicate, incl. fail-open on read error,
-- the behavioral gate on GET / (open serves the shell; complete → /beads),
+- the behavioral gate on GET / (open serves the shell; complete → home),
 - the /welcome route always serving the shell,
 - copy speaks interface not engineering (same guard as bootstrap/join),
 - the shell is chrome only: no ceremony/crypto, no second implementation of
@@ -137,7 +137,7 @@ def test_fleet_member_materialises_synced_orgs_and_skips_onboarding(test_client,
     """A joined fleet member must NOT be shown 'create/join an org' for orgs it
     already belongs to via the synced roster. page_index materialises the org DB
     stubs from the roster first, so the empty-state gate then sees a
-    collaborative org and drops to the board."""
+    collaborative org and is home."""
     from tools.dashboard import server
     import tools.network.fleet_sync_scheduler as sched
     monkeypatch.setattr(hb, "has_verified_harness", lambda: True)
@@ -155,7 +155,7 @@ def test_fleet_member_materialises_synced_orgs_and_skips_onboarding(test_client,
 
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/beads"
+    assert r.headers["location"] == "/summary?home=1"
 
 
 def test_fresh_machine_with_empty_roster_still_onboards(test_client, monkeypatch):
@@ -175,14 +175,14 @@ def test_fresh_machine_with_empty_roster_still_onboards(test_client, monkeypatch
 
 
 def test_complete_state_falls_through(test_client, monkeypatch):
-    """Identity + a collaborative org → GET / falls through to the board."""
+    """Identity + a collaborative org → GET / leads home."""
     from tools.dashboard import server
     monkeypatch.setattr(hb, "has_verified_harness", lambda: True)
     monkeypatch.setattr(server, "_has_personal_identity", lambda: True)
     monkeypatch.setattr(server, "_has_collaborative_org", lambda: True)
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/beads"
+    assert r.headers["location"] == "/summary?home=1"
 
 
 def test_pending_fleet_enrollment_owns_first_render(test_client, monkeypatch):

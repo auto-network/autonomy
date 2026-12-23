@@ -2356,7 +2356,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
 
 def _only_a_line(org: str, line: str, why: str) -> dict:
     """An organization, or the page itself, that has nothing to show but why."""
-    face = _org_face(org) if org else {"name": "Front page"}
+    face = _org_face(org) if org else {"name": "Home"}
     return {"id": org, **face, "trouble": why, "updated_at": asks.now_iso(), "messages": [], "topics": [{
         "id": "quiet", "label": "All", "title": line, "source": {"kind": "session", "ref": ""}, "now": line, "asks": []}]}
 

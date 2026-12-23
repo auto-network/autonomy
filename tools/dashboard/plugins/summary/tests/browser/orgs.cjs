@@ -7,7 +7,7 @@ const ask = (o, i = 1) => ({id: 's@a:' + i, ask: 'Open the ' + o + ' gate ' + i 
 const bell = (o, it = 'bell') => ({kind: 'session', ref: it + '@' + o, label: 'The ' + o + ' ' + it}), exchange = (o, it) => ({id: 'msg:1', place: {kind: 'section', ref: 'p-desk', about: ''}, to: bell(o, it), text: 'Who rings?', at, state: 'replied', updated_at: at, seen_at: at, reply: {text: 'The ' + o + ' ' + it + ' rings at nine.', at}});
 const status = o => ({where: 'The ' + o + ' shed is dry.', at, changed: [], next: [], risks: [], decided: [], seen_at: at});
 let got = [], lost = [], none = false, off = [], bare = [], served_ = 0, busy = '', clash = false, needs = '', said = false, horn = '', names = ['acorn', 'birch', 'cedar'], slow = 0;
-const only = (id, now, trouble) => ({id, name: id || 'Front page', trouble, updated_at: at, messages: [], topics: [{id: 'quiet', label: 'All', title: now, now, source: {kind: 'session', ref: ''}, asks: []}]});
+const only = (id, now, trouble) => ({id, name: id || 'Home', trouble, updated_at: at, messages: [], topics: [{id: 'quiet', label: 'All', title: now, now, source: {kind: 'session', ref: ''}, asks: []}]});
 function one(o) {
   if (lost.includes(o)) return only(o, LOST, 'unreadable'); if (o === 'cedar') return only(o, 'This organization isn’t set up yet. Until it is, its sessions can’t ask you anything here.', 'not set up');
   const mine = got.filter(x => x.body.org === o), cards = bare.includes(o) ? [] : [ask(o), ask(o, 2)];

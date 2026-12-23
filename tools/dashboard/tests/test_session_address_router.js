@@ -193,7 +193,7 @@ describe('a session\u2019s back button', () => {
     w.history.replaceState({ front: { card: 'c2' } }, '');
     w.navigateTo('/session/auto-1@Home');
     await w.settle();   // finding the machine must not lose where it came from
-    assert.equal(w.Autonomy.backName(), 'Front page');
+    assert.equal(w.Autonomy.backName(), 'Home');
     const depth = w.history.length;
     w.Autonomy.goBack();
     await w.settle();

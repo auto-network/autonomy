@@ -1,4 +1,4 @@
-/* An app that was last on the front page opens on it, and shows nothing else first. Drives the shipped script of base.html, which runs
+/* The app opens at home, and shows nothing else first. Drives the shipped script of base.html, which runs
  * before anything is painted, and the shipped boot of app.js. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,43 +11,25 @@ const base = readFileSync(path.join(here, '../templates/base.html'), 'utf8'), ap
 const body = base.slice(base.indexOf('<body class='));
 const early = body.slice(body.indexOf('<script>') + 8, body.indexOf('</script>'));
 
-function open(at, kept = {}, session = {}, entry = null, framed = false) {
-  const [pathname, search = ''] = at.split('?'), out = { classes: [], vars: {}, state: undefined }, window = {}, location = { pathname, search: search && '?' + search, hash: '', replace: (to) => { out.to = to; } };
+function open(pathname, kept = {}, { framed = false, search = '', hash = '' } = {}) {
+  const out = { classes: [], vars: {} }, window = {};
   window.parent = framed ? {} : window;
-  const store = (m) => ({ getItem: (k) => (k in m ? m[k] : null) });
-  new Function('window', 'location', 'localStorage', 'sessionStorage', 'history', 'document', early)(window, location, store(kept), store(session),
-    { state: entry, replaceState: (s, _t, p) => { out.state = s; location.pathname = p; } },
+  new Function('window', 'location', 'localStorage', 'document', early)(window, { pathname, search, hash, replace: (to) => { out.to = to; } }, { getItem: (k) => (k in kept ? kept[k] : null) },
     { body: { classList: { add: (...c) => out.classes.push(...c) }, style: { setProperty: (k, v) => { out.vars[k] = v; } } } });
-  return { ...out, at: location.pathname };
+  return out;
 }
-const front = { lastSessionPath: '/summary', frontPagePlace: '{"org":"o","card":"q2"}', frontPageLook: '{"bg":"#eee","ink":"#111"}' };
+const look = { frontPageLook: '{"bg":"#eee","ink":"#111"}' };
 
 test('it is the first thing the page does', () => assert.ok(body.indexOf('<script>') < body.indexOf('<nav') && body.indexOf('<script>') < body.indexOf('<header')));
-test('last on the front page: there at once, on the same card, in its own colors, with nothing before it', () => {
-  for (const at of ['/', '/beads']) {
-    const r = open(at, front);
-    assert.equal(r.at, '/summary'); assert.deepEqual(r.state, { from: '', front: { org: 'o', card: 'q2' } });
-    assert.deepEqual(r.classes, ['front-page', 'opening']); assert.deepEqual(r.vars, { '--fp-bg': '#eee', '--fp-ink': '#111' });
-  }
+test('home has its own header and colors from the start; no other page does', () => {
+  assert.deepEqual(open('/summary', look), { classes: ['front-page', 'opening'], vars: { '--fp-bg': '#eee', '--fp-ink': '#111' } });
+  for (const at of ['/beads', '/sessions', '/session/a/b']) assert.deepEqual(open(at, look), { classes: [], vars: {} });
 });
-test('anything else opens as it did', () => {
-  for (const [at, kept] of [['/beads', { lastSessionPath: '/session/a/b' }], ['/beads', {}], ['/sessions', front], ['/beads?q=x', front]]) {
-    const r = open(at, kept); assert.equal(r.at, at.split('?')[0]); assert.equal(r.state, undefined); assert.deepEqual(r.classes, []);
-  }
-});
-test('Beads reached by the menu and reloaded stays Beads', () => {
-  const r = open('/beads', front, {}, { from: '/summary' }); assert.equal(r.at, '/beads'); assert.deepEqual(r.classes, []);
-});
-for (const key of ['pending-slot', 'slot-enrolled', 'open-credentials']) {
-  test('a pending enrollment (' + key + ') keeps the home page', () => assert.equal(open('/', front, { ['autonomy.factor.' + key]: '{}' }).at, '/'));
-}
-test('a place or colors that cannot be read: the front page as usual', () => {
-  const r = open('/', { ...front, frontPagePlace: '{broken', frontPageLook: 'null' }); assert.equal(r.at, '/summary'); assert.equal(r.state.front, null); assert.deepEqual(r.vars, {});
-});
+test('colors that cannot be read: home as usual', () => assert.deepEqual(open('/summary', { frontPageLook: 'null' }), { classes: ['front-page', 'opening'], vars: {} }));
 test('in the frame of an app loaded before: the page itself, never the app inside the app', () => {
-  const r = open('/summary', {}, {}, null, true); assert.deepEqual([r.to, r.classes], ['/summary?frame=1', []]);
-  assert.equal(open('/summary?document=n1', {}, {}, null, true).to, '/summary?frame=1&document=n1');
-  for (const at of ['/beads', '/summary?frame=1', '/summary?document=n1&frame=1']) assert.equal(open(at, {}, {}, null, true).to, undefined, at);
+  assert.deepEqual(open('/summary', look, { framed: true }), { classes: [], vars: {}, to: '/summary?frame=1' });
+  assert.equal(open('/summary', {}, { framed: true, search: '?document=n1', hash: '#x' }).to, '/summary?frame=1&document=n1#x');
+  for (const [at, search] of [['/beads', ''], ['/summary', '?frame=1'], ['/summary', '?document=n1&frame=1']]) assert.equal(open(at, {}, { framed: true, search }).to, undefined, at + search);
 });
 test('of two pages opened at once only the last is drawn', async () => {
   const from = app.indexOf('let _routeTurn = 0;'), to = app.indexOf("  const isTerminalPage", from), drawn = [], go = [];
@@ -59,13 +41,13 @@ test('of two pages opened at once only the last is drawn', async () => {
   go.forEach((ok) => ok()); await Promise.all([first, second]);
   assert.deepEqual(drawn, ['/summary']);
 });
-test('the front page is drawn before the plugins are asked for; every other page after', async () => {
+test('home is drawn before the plugins are asked for, and where it opens is decided before that; every other page after', async () => {
   const boot = app.slice(app.lastIndexOf('(async () => {'));
-  for (const [at, want] of [['/summary', 'place,route at once,plugins,sidebar'], ['/beads', 'plugins,sidebar,place,route,restore']]) {
+  for (const [at, want] of [['/summary', 'land,place,route at once,plugins,sidebar'], ['/beads', 'plugins,sidebar,route']]) {
     const did = [], say = (x) => () => { did.push(x); };
-    await new Function('window', 'document', '_frontPlaceOfARestart', 'route', '_renderSidebarPlugins', '_maybeRestoreLastSession', '_pluginScriptSrc', 'return ' + boot)(
+    await new Function('window', 'document', '_frontPlaceOfARestart', 'route', '_renderSidebarPlugins', '_landAtHome', '_pluginScriptSrc', 'return ' + boot)(
       { location: { pathname: at }, Autonomy: { refreshPlugins: async () => { did.push('plugins'); return []; } }, dispatchEvent() {} }, { addEventListener() {} },
-      say('place'), (o) => { did.push(o && o.atOnce ? 'route at once' : 'route'); }, say('sidebar'), say('restore'), String);
+      say('place'), (o) => { did.push(o && o.atOnce ? 'route at once' : 'route'); }, say('sidebar'), say('land'), String);
     assert.equal(did.join(), want);
   }
 });

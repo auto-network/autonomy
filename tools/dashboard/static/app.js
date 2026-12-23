@@ -2184,32 +2184,23 @@ function _frontPlaceOfARestart() {
   }
 }
 
-// On a cold app start that lands on the home start_url ('/'), drop straight
-// back into the front page, on the card they were on, or into the
-// most-recently-viewed session IF it is still live — mirrors a
-// native app reopening to its last screen. Runs once per page load (only from
-// the boot path), so client-side nav to the home page never triggers it: no
-// redirect loop, no surprise once you're already using the app.
+// The app opens at home. The server leads '/' (the start of the installed app, the
+// Home icon in a new tab, after signing in) to '/summary?home=1': home at the card
+// they were on, or back into the most recently viewed session IF that came last and
+// is still live, like a native app reopening on its last screen. A link or a
+// notification opens its own page and never comes by here; neither does home opened
+// by its own address, nor a page reached inside the app and reloaded.
 //
-// Non-blocking by design — the home page has already rendered (route() ran
-// first); this async liveness check only *then* navigates, so initial paint
-// pays zero extra cost. If the session is dead (or the check fails) we leave
-// the operator on the home page.
-async function _maybeRestoreLastSession() {
-  // Home landing only. The PWA start_url is '/', which the server 307s to
-  // '/beads' — so a cold boot lands on one of these. Restoring only from the
-  // home page means a deep-linked reload (already on a session URL, or any
-  // other page) is left untouched.
-  const home = window.location.pathname;
-  // '/summary?home=1' is the landing of a machine set up through the
-  // onboarding (the server's '/'); a /summary opened on purpose is not.
-  const landedOnFront = home === '/summary' && new URLSearchParams(window.location.search).get('home') === '1';
-  if (landedOnFront) {
-    try { history.replaceState(history.state, '', '/summary' + window.location.hash); } catch (_e) { /* the address keeps ?home=1 */ }
-  }
-  if (home !== '/' && home !== '/beads' && !landedOnFront) return;
-  // Only a start: a page reached inside the app has a history entry of ours, also when it is reloaded.
-  if (history.state) return;
+// Called once, before the first page is drawn: home remembers itself as the last
+// page as soon as it is there. The question whether the session is live doesn't
+// hold up the drawing; if it isn't, or there is no answer, they are at home.
+async function _landAtHome() {
+  if (window.location.pathname !== '/summary' || new URLSearchParams(window.location.search).get('home') !== '1') return;
+  const start = !history.state;
+  try {
+    history.replaceState(start ? { from: '', front: _storedFrontPlace() } : history.state, '', '/summary' + window.location.hash);
+  } catch (_e) { /* the address keeps ?home=1 */ }
+  if (!start) return;
   // A pending device enrollment OWNS this landing: the unlock flow routed here
   // deliberately so the profile drawer can greet with the enrollment dialog,
   // which immersive session views do not render. Jumping into the last session
@@ -2224,14 +2215,18 @@ async function _maybeRestoreLastSession() {
   } catch (_e) { /* storage unavailable — restore normally */ }
   let stored;
   try { stored = localStorage.getItem(_LAST_SESSION_KEY); } catch (_e) { return; }
-  if (stored === '/summary') {
-    navigateTo(stored, { unasked: true, front: _storedFrontPlace() });
-    return;
-  }
   if (!stored || !_isSessionPath(stored)) return;
+  // The answer may take a while. Whoever touches the page or writes on it before that has
+  // begun something here, and stays; and nobody is taken away after more than a moment.
+  // The page in the frame says so itself, from its first script on (summary_page).
+  window.HOME_TOUCHED = false;
+  ['pointerdown', 'touchstart', 'keydown'].forEach((what) => window.addEventListener(what, () => { window.HOME_TOUCHED = true; }, { capture: true, once: true, passive: true }));
+  // Home is drawn meanwhile, before the scripts after this one are there; an address needs one of them.
+  await (document.readyState === 'loading' ? new Promise((ready) => document.addEventListener('DOMContentLoaded', ready, { once: true })) : null);
   // Liveness gate, by the address in the path: decoded, since a path stored
   // earlier may have name%40machine.
   const tmux = window.SessionAddress.inPath(stored);
+  const asked = Date.now();
   try {
     const res = await fetch('/api/session/' + encodeURIComponent(tmux));
     if (!res.ok) return;                       // 404 = pruned/unknown session
@@ -2239,7 +2234,7 @@ async function _maybeRestoreLastSession() {
     if (!data.is_live) return;                 // dead session — stay home
   } catch (_e) { return; }
   // Bail if the operator navigated away while the check was in flight.
-  if (window.location.pathname !== home) return;
+  if (window.HOME_TOUCHED || Date.now() - asked > 1500 || window.location.pathname !== '/summary') return;
   navigateTo(stored, { sessionKnown: true, unasked: true });  // pushState — back returns home
 }
 
@@ -2281,6 +2276,8 @@ function _samePage(a, b) {
 }
 
 function navigateTo(path, opts) {
+  // Home, at the place they left there, not its top.
+  if (path === '/') { path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; }
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
@@ -2319,7 +2316,7 @@ function navigateTo(path, opts) {
 
 // What a page was opened from, as a back button names it: the first match.
 const _BACK_NAMES = [
-  [/^\/summary$/, 'Front page'], [/^\/sessions$/, 'Sessions'], [/^\/sessions\/board$/, 'Board'],
+  [/^\/summary$/, 'Home'], [/^\/sessions$/, 'Sessions'], [/^\/sessions\/board$/, 'Board'],
   [/^\/session\//, 'the session before'], [/^\/bead\//, 'the task'], [/^\/(graph|source)\//, 'the note'],
   [/^\/design\//, 'the design'], [/^\/design$/, 'Design Studio'],
   [/^\/(present|presentations)\//, 'the deck'], [/^\/presentations$/, 'Slides'],
@@ -2403,7 +2400,8 @@ function _drawWayBack() {
     document.body.classList.toggle('has-way-back', steps.length > 1);
     document.querySelectorAll('[data-way-back]').forEach((host) => {
       // A phone's session page has only the one step, also when it lies on its side.
-      window.WayBack.draw(host, steps, { wide: _wayWide.matches && host.dataset.wayBack !== 'page', back: _wayBack });
+      window.WayBack.draw(host, steps, { wide: _wayWide.matches && host.dataset.wayBack !== 'page', back: _wayBack,
+        home: host.dataset.wayBack === 'page' ? document.getElementById('home-button') : null });
     });
   } catch (e) {
     document.body.classList.remove('has-way-back');      // it hides the menu, and without the bar that is the only way
@@ -2470,7 +2468,7 @@ function renderSummaryFragment() {
   // mission screens below: opening it is a history push, leaving is a pop, and
   // the app stays loaded. It sits under the app header, so the menu and the
   // profile button are the app's own; body.front-page dresses the header.
-  pageTitle.textContent = 'Front page';
+  pageTitle.textContent = 'Home';
   // Its text boxes may use the capsule (voice_surfaces in /api/plugins).
   window.Autonomy._activePluginId = 'summary';
   _recordLastSessionView('/summary');
@@ -2481,7 +2479,7 @@ function renderSummaryFragment() {
   inner.set('frame', '1');
   _replaceFragment(content,
     '<div id="summary-frame-host" style="position:fixed;right:0;bottom:0;z-index:10;background:#0f1012">'
-    + '<iframe id="summary-frame" title="Front page" src="/summary?' + inner.toString().replace(/&/g, '&amp;') + window.location.hash.replace(/["<>&]/g, encodeURIComponent) + '"'
+    + '<iframe id="summary-frame" title="Home" src="/summary?' + inner.toString().replace(/&/g, '&amp;') + window.location.hash.replace(/["<>&]/g, encodeURIComponent) + '"'
     + ' style="display:block;width:100%;height:100%;border:0"></iframe></div>');
   const host = document.getElementById('summary-frame-host');
   const frame = document.getElementById('summary-frame');
@@ -2594,7 +2592,7 @@ function renderSummaryFragment() {
   // Leaving by the browser's own back or forward gives no moment to note the
   // place, so it is noted as it changes (iOS allows 100 writes in 30 seconds).
   // The installed app loses its history when it is restarted, so the place is
-  // also kept on the device (_maybeRestoreLastSession).
+  // also kept on the device (_landAtHome).
   let noted = null;      // so the first look always stores it: they may have stepped back to an older place
   const keeper = setInterval(() => {
     const { front } = _frontPagePlace();
@@ -2683,7 +2681,7 @@ async function route({ atOnce = false } = {}) {
   const isTerminalPage = path === '/terminal' || path.startsWith('/terminal/');
   const isSessionViewPage = _isSessionPath(path);
   // Remember the most-recently-viewed session so a cold app restart can drop
-  // straight back into it (see _maybeRestoreLastSession). Recorded on the
+  // straight back into it (see _landAtHome). Recorded on the
   // canonical /session/<project>/<name> path so restore needs no extra lookup.
   if (isSessionViewPage && _sessionKnown()) _recordLastSessionView(path);
   const handledBySessionOverlay = _sessionKnown() && _sessionOverlayCanHandle(path);
@@ -2725,6 +2723,7 @@ async function route({ atOnce = false } = {}) {
   // sticky filter strip against the global header (drops the 24px gap
   // caused by main's pt-6 baseline). See bead auto-kvka6 §7.
   document.body.classList.toggle('route-search', path === '/search');
+  document.body.classList.toggle('route-welcome', path === '/welcome');
   document.body.classList.toggle('route-present-deck', isPresentDeckPage);
   document.body.classList.toggle('route-immersive', isImmersiveUtilityPage);
 
@@ -3200,6 +3199,7 @@ if (typeof window !== 'undefined') {
   // header again once the scripts that draw them have run.
   const front = window.location.pathname === '/summary';
   if (front) {
+    _landAtHome();
     _frontPlaceOfARestart();
     route({ atOnce: true });
     document.addEventListener('DOMContentLoaded', () => window.dispatchEvent(new Event('resize')), { once: true });
@@ -3217,8 +3217,5 @@ if (typeof window !== 'undefined') {
   }
   _renderSidebarPlugins();
   if (front) return;
-  _frontPlaceOfARestart();
   route();
-  // After the home page paints, go back to the front page or the last live session.
-  _maybeRestoreLastSession();
 })();

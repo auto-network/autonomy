@@ -57,7 +57,7 @@ def _record_stopped_run(row: dict) -> None:
     from agents import dispatch_db
     from tools.dashboard.plugins.summary import activity
     from tools.data_paths import resolve_store
-    reason = "A kind of agent work started too often and stopped itself. The front page says which."
+    reason = "A kind of agent work started too often and stopped itself. The home screen says which."
     run_id = f"use-stopped-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(row['at']))}-{uuid.uuid4().hex[:6]}"
     out_dir = resolve_store("agent_runs") / run_id
     out_dir.mkdir(parents=True, exist_ok=True)

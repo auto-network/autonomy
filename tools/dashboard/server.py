@@ -16413,16 +16413,16 @@ async def page_index(request):
     # renders — same server-side-decision pattern, one layer up.
     if _welcome_gate_open():
         return _welcome_page()
-    # Where set-up was finished through this onboarding, home is the front
-    # page instead of the task board; no record, or one that can't be read,
-    # leaves it as it was (the operator's machines). 'Where I was last' is
-    # the page's own rule and stays (app.js treats ?home=1 as a landing).
+    # Home is where the operator's questions and their sessions' answers are.
+    # Whether it goes straight back to the last session is the page's own rule
+    # (_landAtHome in app.js, for which ?home=1 marks this as a landing).
+    # Only with its plugin switched off is there no such page.
     try:
-        from tools.dashboard import onboarding_state
-        finished_here = await asyncio.to_thread(onboarding_state.finished)
+        has_home = (await asyncio.to_thread(_plugin_enabled_map)).get("summary", False)
     except Exception:
-        finished_here = False
-    if finished_here:
+        logger.exception("plugin switches unreadable; '/' leads home")
+        has_home = True
+    if has_home:
         return RedirectResponse(url="/summary?home=1")
     return RedirectResponse(url="/beads")
 

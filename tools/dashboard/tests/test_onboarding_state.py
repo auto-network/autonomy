@@ -198,38 +198,32 @@ def test_a_machine_set_up_long_ago_never_records_a_finish(test_client, monkeypat
     assert r.status_code == 200 and store.get("org_step") == "skipped" and "finished_at" not in store
 
 
-# ── where '/' leads (its own commit, last in the stack) ───────────────────
+# ── where '/' leads ──────────────────────────────────────────────────────
 
-def _home(test_client, monkeypatch, *, finished):
+def _home(test_client, monkeypatch, switches):
     from tools.dashboard import harness_bootstrap as hb, server
     monkeypatch.setattr(hb, "has_verified_harness", lambda: True)
     monkeypatch.setattr(server, "_has_personal_identity", lambda: True)
     monkeypatch.setattr(server, "_has_collaborative_org", lambda: True)
     monkeypatch.setattr(server, "_fleet_enrollment_first_render", lambda: None)
-    monkeypatch.setattr(onboarding_state, "finished", finished)
+    monkeypatch.setattr(server, "_plugin_enabled_map", switches)
     monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)   # signed in: past the human gate
     monkeypatch.setattr(unlock_routes, "human_auth_enrolled", lambda: False)
-    return test_client.get("/", follow_redirects=False)
+    return test_client.get("/", follow_redirects=False).headers["location"]
 
 
-def test_a_machine_set_up_long_ago_keeps_its_home(test_client, monkeypatch, store):
-    """The operator's machine: no finish recorded, and opening /welcome
-    (start=1, assistant=1) posts a finish that is dropped with the gate closed."""
-    monkeypatch.setattr(onboarding_state, "_setup_open", lambda: False)
-    _as(monkeypatch, OPERATOR)
-    test_client.post(URL, json={"finished": True}, headers=SAME_ORIGIN)
-    assert "finished_at" not in store
-    r = _home(test_client, monkeypatch, finished=lambda: bool(store.get("finished_at")))
-    assert r.headers["location"] == "/beads"
+@pytest.mark.parametrize("finished_at", [None, "2026-12-23T10:00:00Z"])
+def test_every_machine_opens_at_home_however_it_was_set_up(test_client, monkeypatch, store, finished_at):
+    if finished_at:
+        store["finished_at"] = finished_at
+    assert _home(test_client, monkeypatch, lambda: {"summary": True}) == "/summary?home=1"
 
 
-def test_a_machine_set_up_through_this_onboarding_opens_the_front_page(test_client, monkeypatch, store):
-    r = _home(test_client, monkeypatch, finished=lambda: True)
-    assert r.headers["location"] == "/summary?home=1"
-
-
-def test_an_unreadable_record_leaves_home_as_it_was(test_client, monkeypatch, store):
+def test_switches_that_cannot_be_read_still_lead_home(test_client, monkeypatch, store):
     def broken():
         raise RuntimeError("store unreadable")
-    r = _home(test_client, monkeypatch, finished=broken)
-    assert r.headers["location"] == "/beads"
+    assert _home(test_client, monkeypatch, broken) == "/summary?home=1"
+
+
+def test_without_that_page_the_board_opens(test_client, monkeypatch, store):
+    assert _home(test_client, monkeypatch, lambda: {"summary": False}) == "/beads"

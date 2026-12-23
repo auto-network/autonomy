@@ -154,8 +154,7 @@ async def api_onboarding_state(request: Request) -> JSONResponse:
                                 status_code=403)
     if "finished" in body and not await asyncio.to_thread(_setup_open):
         # Only an onboarding in progress records a finish: the operator's own
-        # /welcome on a machine set up long ago never writes one (it would
-        # change where their '/' leads).
+        # /welcome on a machine set up long ago never writes one.
         body = {k: v for k, v in body.items() if k != "finished"}
         if not body:
             return JSONResponse({"ok": True, "state": await asyncio.to_thread(read_state)})

@@ -85,13 +85,20 @@ def test_only_the_apps_own_frame_gets_the_page_by_itself():
     assert not whole("/summary?frame=1", **other) and whole("/summary", **other)
 
 
+def test_the_page_in_the_frame_says_that_it_was_touched_from_its_first_script_on():
+    from tools.dashboard.plugins.summary.entrypoints.api import summary_page
+    text = TestClient(Starlette(routes=[Route("/summary", summary_page)])).get("/summary?frame=1").text
+    first = text.split("<script", 2)[1]
+    assert text.index("<script") < text.index("<body") and "parent.HOME_TOUCHED=true" in first
+    assert all(what in first for what in ("pointerdown", "touchstart", "keydown"))
+
+
 def test_the_app_router_knows_the_front_page():
     """A link followed inside the app never reaches the server, so a page the
     router does not know shows "Page not found" even though the URL serves."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     assert "path === '/summary'" in (root / "static" / "app.js").read_text()
-    assert 'href="/summary"' in (root / "templates" / "base.html").read_text()
 
 
 def test_the_front_page_keeps_the_app_header():
