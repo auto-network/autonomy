@@ -224,6 +224,8 @@ def record_waiting_review(org: str, key: str, row: dict) -> str | None:
     """One Activity entry for a finished review of waiting sessions, also
     when it found nothing: silence must be visible."""
     try:
+        from tools.dashboard.plugins.summary import waiting
+        started = waiting.started_at(key)
         sessions, ok = row.get("sessions") or [], row["state"] == "done"
         advice = [s for s in sessions if s.get("would") in ("send", "hold")]
         if row.get("stopped"):
@@ -238,8 +240,8 @@ def record_waiting_review(org: str, key: str, row: dict) -> str | None:
         tokens = _tokens_of(row["run_id"]) if row.get("run_id") else None
         cost = "" if not row.get("run_id") else f" Tokens: {tokens:,}." if tokens else " Tokens: not recorded yet."
         return _write_run(librarian_type=WAITING_TYPE, status="DONE" if ok else "FAILED", title=title, run={
-            "run_id": f"waiting-review-{key}", "started_at": row["started_at"],
-            "duration_ms": int((row["finished_at"] - row["started_at"]) * 1000),
+            "run_id": f"waiting-review-{key}", "started_at": started,
+            "duration_ms": int((row["finished_at"] - started) * 1000),
             "use": "summary.waiting-review", "org": org, "machine": _machine(), "for_session": None,
             "trigger": {"kind": "schedule", "ref": "twice a day"}, "outcome": "ok" if ok else "failed",
             "reason": title, "calls": [], "status": "done", "kind": WAITING_TYPE, "job": row.get("run_id", ""),

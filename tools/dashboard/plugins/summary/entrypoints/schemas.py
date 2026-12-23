@@ -475,7 +475,6 @@ class WaitingReviewV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     state: str = field(required=True, enum=list(WAITING_STATES), description="starting → open → done | failed")
-    started_at: float = field(required=True, description="Epoch seconds; counted before the job starts")
     running_at: float = field(default=0.0, description="Epoch seconds: the job left the queue")
     finished_at: float = field(default=0.0, description="Epoch seconds")
     run_id: str = field(default="", description="The job; only the session named by it may write verdicts")

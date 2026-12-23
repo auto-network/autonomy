@@ -13,6 +13,7 @@ as evidence. It holds one organization's sessions and is redacted.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
@@ -311,11 +312,19 @@ SESSIONS:
 }
 
 
+KEY_FORMAT = "%Y%m%d-%H%M%S"
+
+
+def started_at(key: str) -> float:
+    """When a run started: its key says so, and the row does not repeat it."""
+    return float(calendar.timegm(time.strptime(key, KEY_FORMAT)))
+
+
 def failures_in_a_row(rows: dict[str, dict]) -> int:
     """Failed runs since the last good one, the operator's last reset, or a
     change to this file. A run under way counts as neither."""
     n = 0
-    for r in sorted(rows.values(), key=lambda r: -float(r["started_at"])):
+    for _key, r in sorted(rows.items(), reverse=True):
         if r["state"] in ("starting", "open"):
             continue
         if r["state"] != "failed" or r.get("cleared") or r.get("code") != CODE:
@@ -366,9 +375,9 @@ class WaitingService:
                 return False, "a run is under way"
             if failures_in_a_row(rows) >= FAILURES_TO_STOP:
                 return False, f"stopped after {FAILURES_TO_STOP} failed runs in a row"
-            for r in rows.values():
+            for k, r in rows.items():
                 wait = EVERY_S if r["state"] == "done" else RETRY_S
-                if now - float(r["started_at"]) < wait:
+                if now - started_at(k) < wait:
                     return False, "too soon"
             reviewed = {s["fingerprint"] for r in rows.values() if r["state"] == "done" for s in r["sessions"]
                         if s.get("verdict")}          # one the job left out was not reviewed
@@ -377,8 +386,8 @@ class WaitingService:
             picked = [p for p in picked if packs.get(p["session_ref"])]
             while len(picked) > 1 and len(_job_input(picked, packs).encode()) > INPUT_BYTES:
                 picked.pop()                    # it is first in line next time
-            key = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-            row = {"state": "starting" if picked else "done", "started_at": now, "code": CODE,
+            key = time.strftime(KEY_FORMAT, time.gmtime(now))
+            row = {"state": "starting" if picked else "done", "code": CODE,
                    "sessions": [{"session_ref": p["session_ref"], "ask_key": p["ask_key"], "question": p["question"],
                                  "fingerprint": fingerprint(p), "context_tokens": int(p.get("context_tokens") or 0),
                                  "pack_chars": len(packs[p["session_ref"]]["pack"])} for p in picked]}
@@ -402,7 +411,7 @@ class WaitingService:
 
     def settle(self, org: str) -> None:
         for key, row in self.load(org).items():
-            if row["state"] == "starting" and self.clock() - float(row["started_at"]) > RETRY_S:
+            if row["state"] == "starting" and self.clock() - started_at(key) > RETRY_S:
                 self._close(org, key, "failed", "the dashboard stopped while starting it")
             if row["state"] != "open":
                 continue
@@ -413,7 +422,7 @@ class WaitingService:
                 self.save(org, key, {**row, "running_at": self.clock()})
                 continue
             ended = state in ("DONE", "FAILED", "BLOCKED")
-            late = self.clock() - float(row.get("running_at") or row["started_at"]) > RUN_TIMEOUT_S
+            late = self.clock() - float(row.get("running_at") or started_at(key)) > RUN_TIMEOUT_S
             if not ended and not late:
                 continue
             if any(s.get("verdict") for s in row["sessions"]):
@@ -436,7 +445,7 @@ class WaitingService:
             rows = self.load(org)
             if failures_in_a_row(rows) < FAILURES_TO_STOP:
                 return False
-            key = max((k for k, r in rows.items() if r["state"] == "failed"), key=lambda k: float(rows[k]["started_at"]))
+            key = max(k for k, r in rows.items() if r["state"] == "failed")
             self.save(org, key, {**rows[key], "cleared": True})
             return True
 

@@ -79,6 +79,13 @@ def w():
     return World()
 
 
+def test_a_runs_start_is_its_key(w):
+    w.now += 0.9
+    w.svc.tick("autonomy")
+    (key,) = w.rows
+    assert waiting.started_at(key) == NOW and "started_at" not in w.only()
+
+
 def test_a_run_is_recorded_and_says_what_sending_would_do(w):
     w.svc.tick("autonomy")
     assert [s["session_ref"] for s in w.launched[0]] == [REF]
@@ -415,13 +422,13 @@ def test_activity_shows_every_run(monkeypatch, w):
     monkeypatch.setattr(activity, "_tokens_of", lambda run: 41_000)
     w.svc.tick("autonomy")
     w.finish(verdict())
-    activity.record_waiting_review("autonomy", "k", w.only())
-    activity.record_waiting_review("autonomy", "k", {"state": "done", "started_at": 1.0, "finished_at": 1.0, "sessions": []})
-    activity.record_waiting_review("autonomy", "k", {"state": "failed", "started_at": 1.0, "finished_at": 2.0,
+    activity.record_waiting_review("autonomy", "20270115-080000", w.only())
+    activity.record_waiting_review("autonomy", "20270115-080000", {"state": "done", "finished_at": NOW + 1, "sessions": []})
+    activity.record_waiting_review("autonomy", "20270115-080000", {"state": "failed", "finished_at": NOW + 2,
                                                      "sessions": [], "reason": "no verdicts in time"})
     assert ["1 could keep working" in wrote[0]["title"], "nothing has changed" in wrote[1]["title"],
             wrote[2]["status"]] == [True, True, "FAILED"]
-    activity.record_waiting_review("autonomy", "k", {"state": "failed", "stopped": True, "started_at": 1.0,
-                                                     "finished_at": 2.0, "sessions": [], "reason": "no workspace"})
+    activity.record_waiting_review("autonomy", "20270115-080000", {"state": "failed", "stopped": True,
+                                                     "finished_at": NOW + 2, "sessions": [], "reason": "no workspace"})
     assert "stopped after three" in wrote[3]["title"] and "until you reset it" in wrote[3]["run"]["notes"]
     assert "nobody was messaged" in wrote[0]["run"]["notes"] and "41,000" in wrote[0]["run"]["notes"]
