@@ -207,6 +207,7 @@
       disk_detail: r.disk_detail || null,
       end_reason: r.end_reason || '',
       end_needs: r.end_needs || '',
+      start_again: !!r.start_again,
       setup_phase: r.setup_phase || 'pending',
       harness_phase: r.harness_phase || 'pending',
       harness_state: r.harness_state || {},

@@ -62,6 +62,9 @@
       errorTitle: '',     // a session that never started says so above its reason
       errorSignIn: false, // …and leads to the assistants' sign-in
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
+      errorAgain: false,  // …and can be started again with what was chosen for it
+      againBusy: false,
+      againSaid: '',      // why that was refused
 
       // ── Session identity ────────────────────────────────────────
       sessionKey: '',       // store key (tmux_name)
@@ -1540,12 +1543,7 @@
               // that never started has no transcript either, but a reason.
               store._loading = false;
               var failure = await this._startFailure();
-              this.errorMsg = (failure && failure.reason) || (e && e.message) || 'Session not found';
-              this.errorTitle = failure ? 'This session didn’t start' : '';
-              this.errorSignIn = !!failure && failure.needs === 'assistant-sign-in';
-              var needs = String((failure && failure.needs) || '');
-              this.errorSecret = needs.startsWith('secret:') ? needs.slice(7) : '';
-              this._lcSetState('error', 'configure: messages fetch failed');
+              this._showNotStarted(failure, (e && e.message) || 'Session not found', 'configure: messages fetch failed');
               return;
             }
             // New session with no JSONL yet. auto-ja51w C5: gate the
@@ -1711,14 +1709,7 @@
             var store = Alpine.store('sessions')[this.sessionKey];
             return store ? this._isStillLaunching(store) : false;
           },
-          (stillLaunching) => {
-            if (!stillLaunching && this.state === 'loading') {
-              this._lcSetState('ready', 'watch: launching ended (entries arrived or session resolved)');
-              // Repaint so the entries view replaces the loading slot.
-              this._rebuildDisplay();
-              this._scrollToBottom();
-            }
-          }
+          (stillLaunching) => { this._launchChanged(stillLaunching); }
         );
 
         // Publish the authoritative "composer surface active" signal to
@@ -3037,11 +3028,58 @@
 
       // ── Backfill fetch ──────────────────────────────────────────
 
+      // The card's Retry: the same session again, under its name. The page is
+      // read anew and follows the start as it does any other.
+      async startAgain() {
+        if (this.againBusy) return;
+        this.againBusy = true;
+        this.againSaid = await window.Autonomy.lifecycle.retry({ tmux_name: this.sessionId });
+        if (this.againSaid) this.againBusy = false;
+        else window.location.reload();
+      },
+
+      async _launchChanged(stillLaunching) {
+        if (!stillLaunching && this.state === 'loading') {
+          // It may have failed while the page waited: the reason then, not an
+          // empty session. The store can't say: a failed start still counts as
+          // running while it is cleaned up. With an entry it started.
+          var ended = Alpine.store('sessions')[this.sessionKey];
+          if (!ended || !(ended.entries || []).length) {
+            var key = this.sessionKey;
+            var failure = await this._startFailure();
+            if (this.sessionKey !== key || this.state !== 'loading') return;
+            if (failure) { this._showNotStarted(failure, '', 'watch: the start failed'); return; }
+          }
+          this._lcSetState('ready', 'watch: launching ended (entries arrived or session resolved)');
+          // Repaint so the entries view replaces the loading slot.
+          this._rebuildDisplay();
+          this._scrollToBottom();
+        }
+      },
+
+      _showNotStarted(failure, otherwise, why) {
+        var needs = String((failure && failure.needs) || '');
+        this.errorMsg = (failure && failure.reason) || otherwise;
+        this.errorTitle = failure ? 'This session didn’t start' : '';
+        this.errorSignIn = needs === 'assistant-sign-in';
+        this.errorSecret = needs.startsWith('secret:') ? needs.slice(7) : '';
+        this.errorAgain = !!(failure && failure.start_again) && this._mode === 'page'
+          && String(this.sessionId).indexOf('@') === -1;
+        this._lcSetState('error', why);
+      },
+
+      // Why it did not start, or null. A failed start is cleaned up before it
+      // is called failed again; that is waited for, a minute at most.
       async _startFailure() {
         try {
-          var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || this.sessionKey));
-          return (res.ok && (await res.json()).start_failure) || null;
-        } catch (e) { return null; }
+          for (var i = 0; i < 60; i++) {
+            var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || this.sessionKey));
+            var info = res.ok ? await res.json() : null;
+            if (!info || info.state !== 'STOPPING') return (info && info.start_failure) || null;
+            await new Promise(function (go) { setTimeout(go, 1000); });
+          }
+        } catch (e) { /* no answer: nothing to say */ }
+        return null;
       },
 
       async _fetchBacklog(store) {
