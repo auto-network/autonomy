@@ -11877,6 +11877,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             cmd_str = _host_terminal_command(
                 tmux_name=tmux_name,
                 run_dir=run_dir,
+                by_operator=cfg.get("by_operator") is True,
                 harness=cfg.get("harness"),
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
@@ -12103,6 +12104,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             cmd_str = _host_terminal_command(
                 tmux_name=tmux_name,
                 run_dir=run_dir,
+                by_operator=cfg.get("by_operator") is True,
                 model=cfg.get("model"),
                 claude_alias=cfg.get("claude_alias"),
             )
@@ -13662,6 +13664,10 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
             "pending": True,
         }, status_code=202)
     elif session_type == "host":
+        host_start: dict = {"kind": "host"}
+        refused = _host_start_refused(request, host_start)
+        if refused is not None:
+            return refused
         # The host terminal is a node session container on the
         # autonomy-host-terminal image (graph://89d3c8df-544 §3). Any
         # launchable account will do — a vault account is written into the
@@ -13710,7 +13716,7 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
             "start",
             tmux_name,
             {
-                "kind": "host",
+                **host_start,
                 "attempt": 1,
                 "harness": "claude",
                 "model": model,
@@ -13917,6 +13923,7 @@ def _host_terminal_command(
     *,
     tmux_name: str,
     run_dir: Path,
+    by_operator: bool,
     harness: str | None = None,
     model: str | None = None,
     claude_alias: str | None = None,
@@ -13927,6 +13934,8 @@ def _host_terminal_command(
     by the rendered host primer (graph://89d3c8df-544 §3-4)."""
     from agents.primer_renderer import render_host_terminal_primer
 
+    if by_operator is not True:
+        raise PermissionError("a host terminal starts only with the operator's authority")
     run_dir.mkdir(parents=True, exist_ok=True)
     primer_path = run_dir / ".claude_md"
     primer_path.write_text(render_host_terminal_primer())
@@ -14155,11 +14164,15 @@ async def _vm_resume(request, host):
 
 
 def _host_start_refused(request, config: dict) -> JSONResponse | None:
-    """Starting a host terminal again needs what starting one needs: the
-    operator's authority. Asked with the final *config*, right before anything
-    is started; None for every other session."""
+    """A host terminal starts, or starts again, with the operator's authority.
+    Asked with the final *config*, right before anything
+    is started; None for every other session. It marks the *config* it lets
+    through, and the worker starts no host terminal without that mark."""
     if config.get("session_type") == "host" or config.get("kind") == "host":
-        return api_auth.require_global_api_authority(request)
+        refused = api_auth.require_global_api_authority(request)
+        if refused is not None:
+            return refused
+        config["by_operator"] = True
     return None
 
 
@@ -14449,20 +14462,29 @@ async def _resume_session(request, body: dict):
             status_code=409,
         )
 
-    # ── Guard: reject if session is already active ──
+    # ── The session of that transcript, running or ended ──
     live_session = dashboard_db.find_live_session(
         session_uuid=session_uuid, file_path=file_path,
     )
+    dead_session = dashboard_db.find_dead_session(
+        session_uuid=session_uuid, file_path=file_path,
+    )
+    # An id is only the file's name. For a caller of an organization the row
+    # must be that organization's and its transcript this very file, before
+    # anything is said about it.
+    if api_auth.principal_from_request(request).org_bound:
+        for row in (live_session, dead_session):
+            if row and (_session_hidden_cross_org(request, row)
+                        or local_session_path(row.get("jsonl_path") or "") != file_path):
+                return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
+
+    # ── Guard: reject if session is already active ──
     if live_session:
         return JSONResponse(
             {"error": f"Session is already active as '{live_session['tmux_name']}'"},
             status_code=409,
         )
 
-    # ── Look up existing dead session in dashboard.db ──
-    dead_session = dashboard_db.find_dead_session(
-        session_uuid=session_uuid, file_path=file_path,
-    )
     if _is_vm_row(dead_session):
         # Its transcript copy is here, but the session is a VM's: it resumes
         # on its kept disk, on its own host, never as a local container.
@@ -14578,7 +14600,8 @@ async def _resume_session(request, body: dict):
         kind = "project" if proj_for_resume is not None else "container"
     else:
         kind = "host"
-    refused = _host_start_refused(request, {"kind": kind, "session_type": session_type})
+    start = {"kind": kind, "session_type": session_type}
+    refused = _host_start_refused(request, start)
     if refused is not None:
         return refused
 
@@ -14608,8 +14631,8 @@ async def _resume_session(request, body: dict):
         "start",
         tmux_name,
         {
+            **start,
             "resume": True,
-            "kind": kind,
             "attempt": 1,
             "project_id": proj_for_resume.id if (session_type == "container" and proj_for_resume is not None) else None,
             "workspace_name": proj_for_resume.name if (session_type == "container" and proj_for_resume is not None) else None,
@@ -14622,7 +14645,6 @@ async def _resume_session(request, body: dict):
             "harness": resume_harness,
             "model": model,
             "revived": bool(dead_session),
-            "session_type": session_type,
             "register_project": register_project,
             "event_loop": asyncio.get_running_loop(),
         },

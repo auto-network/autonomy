@@ -180,10 +180,10 @@ class TestResumeAuthorization:
         return call
 
     def test_a_host_terminal_is_resumed_only_by_the_operator(self, test_client, resume_env, as_session):
-        """That it belongs to the caller's organization is not enough."""
+        """Its source is in the caller's organization, its row is not."""
         _host_row(test_client, resume_env)
         response = as_session("/api/session/resume", {"source_id": resume_env["host_terminal_source_id"]})
-        assert response.status_code == 403, response.text
+        assert response.status_code == 404, response.text
         assert test_client._queued_jobs == [] and test_client._revived == []
 
     @pytest.mark.parametrize("who", ["a session", "the operator"])
@@ -233,6 +233,32 @@ class TestResumeAuthorization:
         response = test_client.post(path)                           # the operator
         assert response.status_code == 202, response.text
         assert [job.config["kind"] for job in queued] == ["host"]
+
+    @pytest.mark.parametrize("ended", [True, False])
+    @pytest.mark.parametrize("project, file, status", [
+        ("other-org", None, 404),           # another organization's session of that id
+        ("fixture-org", "another", 404),    # the organization's own, but another transcript
+        ("fixture-org", None, 202)])
+    def test_an_id_alone_leads_to_no_other_session(
+        self, test_client, resume_env, as_session, ended, project, file, status,
+    ):
+        """The id is a file's name. The answer says nothing about the session
+        it happens to name, running or ended."""
+        row = {"tmux_name": "auto-secret", "is_live": 0 if ended else 1, "label": "", "type": "container",
+               "project": project, "session_uuid": "abc123-def456",
+               "jsonl_path": "/data/agent-runs/auto-secret/sessions/x/abc123-def456.jsonl" if file
+               else resume_env["jsonl_file"]}
+        (test_client._dead_sessions if ended else test_client._live_sessions)["abc123-def456"] = row
+        source = resume_env["container_source_id"]
+        response = as_session("/api/session/resume", {"source_id": source})
+        if status == 404:
+            assert response.status_code == 404 and response.json() == {"error": f"Source '{source}' not found"}
+            assert test_client._queued_jobs == []
+            # The operator is told and served as before.
+            assert test_client.post("/api/session/resume", json={"source_id": source}).status_code == (
+                202 if ended else 409)
+        else:
+            assert response.status_code == (202 if ended else 409), response.text
 
     def test_cross_org_session_token_is_opaque_and_does_not_resolve_content(
         self, test_client, resume_env, monkeypatch, caplog,

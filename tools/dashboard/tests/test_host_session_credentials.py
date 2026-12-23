@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents import session_launcher
+from tools.dashboard import api_auth
 
 
 def test_an_alias_steers_the_choice(monkeypatch):
@@ -70,8 +71,11 @@ def test_an_operator_override_still_wins(monkeypatch):
 
 
 class _Request:
-    def __init__(self, body):
+    def __init__(self, body, kind=api_auth.ApiPrincipalKind.OPERATOR_COOKIE):
         self._body = body
+        self.method, self.url = "POST", SimpleNamespace(path="/api/session/create")
+        self.state = SimpleNamespace(api_principal=api_auth.ApiPrincipal(kind, subject="x", org=(
+            "personal" if kind is api_auth.ApiPrincipalKind.ORG_SESSION else None)))
 
     async def json(self):
         return self._body
@@ -204,6 +208,36 @@ async def test_host_create_with_unlaunchable_accounts_imports_nothing(host_creat
     assert b"none can launch" in resp.body
     assert calls["import"] == []
     assert calls["jobs"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_create_itself_asks_for_the_operator(host_create):
+    """Whatever route calls it."""
+    server, calls, state = host_create
+    state["rows"] = [{"type": "token", "token": "t"}]
+    asked = _Request({"type": "host"}, api_auth.ApiPrincipalKind.ORG_SESSION)
+
+    assert (await server._create_session_from_body({"type": "host"}, asked)).status_code == 403
+    assert calls["jobs"] == calls["pending"] == calls["resolve"] == []
+    assert (await server._create_session_from_body({"type": "host"}, _Request({}))).status_code == 202
+    assert calls["jobs"][0].config["by_operator"] is True
+
+
+@pytest.mark.parametrize("mark", [{}, {"by_operator": False}, {"by_operator": "yes"}])
+@pytest.mark.parametrize("resume", [False, True])
+def test_the_worker_starts_no_host_terminal_without_the_mark(monkeypatch, tmp_path, mark, resume):
+    from tools.dashboard import server
+    from tools.dashboard.session_lifecycle_worker import LifecycleJob
+
+    launched, failed = [], []
+    monkeypatch.setattr(server, "launch_session", lambda **kw: launched.append(kw) or "true")
+    monkeypatch.setattr(server, "resolve_store", lambda _name: tmp_path)
+    monkeypatch.setattr(server, "_fail_lifecycle_start_with_cleanup", lambda **kw: failed.append(kw["reason"]))
+    server._run_session_start(
+        LifecycleJob("start", "host-1", {"kind": "host", "resume": resume, "resume_uuid": "u",
+                                         "output_dir": str(tmp_path / "host-1"), **mark}),
+        SimpleNamespace(set_state=lambda *_a, **_k: None))
+    assert launched == [] and "operator's authority" in failed[0]
 
 
 def test_host_relaunch_config_carries_no_command_or_token(tmp_path):

@@ -378,6 +378,21 @@ def _is_primary_jsonl(jsonl_path: Path) -> bool:
     return _classify_transcript(jsonl_path).kind == "main"
 
 
+def _is_run_dir_of(run_dir_name: str, tmux_name: str) -> bool:
+    """Whether the launcher made this run directory for *tmux_name*. The file
+    inside is the session's to write, the directory's name is not."""
+    return re.fullmatch(re.escape(tmux_name) + r"-\d{8}-\d{6}", run_dir_name) is not None
+
+
+def _seeded_type(tmux_name: str, said: str | None) -> str:
+    """The type of a row made again from a run directory. This dashboard names
+    every host terminal, and nothing else, ``host-…``; what the file *said*
+    neither makes nor unmakes one."""
+    if tmux_name.startswith("host-"):
+        return "host"
+    return said if isinstance(said, str) and said and said != "host" else "container"
+
+
 def _find_primary_jsonls(directory: Path) -> list[Path]:
     """Find a session's main-thread JSONL rollouts, excluding subagent traces.
 
@@ -5756,6 +5771,8 @@ class SessionMonitor:
                 tmux_name = meta.get("tmux_session")
                 if not tmux_name or tmux_name not in dashboard_tmux:
                     continue
+                if not _is_run_dir_of(run_dir.name, tmux_name):
+                    continue
 
                 sess_dir = run_dir / "sessions"
                 jsonls = _find_primary_jsonls(sess_dir)
@@ -5766,7 +5783,7 @@ class SessionMonitor:
                 seed_msg = _read_latest_msg_from_tail(jsonl)
                 st = jsonl.stat()
 
-                stype = meta.get("type", "container")
+                stype = _seeded_type(tmux_name, meta.get("type"))
                 from tools.dashboard.dao.dashboard_db import upsert_session
                 upsert_session(
                     tmux_name=tmux_name,

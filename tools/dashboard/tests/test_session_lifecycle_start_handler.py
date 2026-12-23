@@ -511,6 +511,7 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
         LifecycleJob("start", "host-life", {
             "resume": True,
             "kind": "host",
+            "by_operator": True,
             "output_dir": str(run_dir),
             "jsonl_path": str(run_dir / "sessions" / "-workspace-repo" / "abc.jsonl"),
             "resume_uuid": "abc",
@@ -596,6 +597,7 @@ def test_simple_start_handler_host_kind_launches_a_node_container(monkeypatch, t
         server._run_simple_session_start(
             LifecycleJob("start", "host-new", {
                 "kind": "host",
+                "by_operator": True,
                 "harness": "claude",
                 "model": "claude-opus-5-5",
                 "claude_alias": "work",
