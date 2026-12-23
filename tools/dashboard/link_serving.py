@@ -1258,6 +1258,12 @@ async def _serve_read(token: str, org: str | None, request: dict, clock) -> byte
 #: Ops that hand a viewer the key to a fan-out stream (auto-albp6.8).
 SUBSCRIBE_OPS = ("subscribe",)
 
+#: No follower is answered until an organization's notes go out as releases,
+#: approved versions of them (tools/network/fleet_sync/releases.py). Refused
+#: before anything is read: the link stays, and a follower keeps what it has.
+#: Taken away by the change that brings the first releases.
+FOLLOWS_PAUSED = True
+
 #: The ONE op an ``org:follow`` link serves: a node following the org's public
 #: surface (design of record graph://5f2f5a49-00d §10.1). Accepted only on an
 #: ``org:follow`` grant, and an ``org:follow`` grant accepts nothing else. The
@@ -1409,6 +1415,8 @@ def make_grant_handler(org: str | None = None, *, now=None, fleet_runtime=None):
         )
         if grant is None or grant.get("target_type") != "org:follow":
             return REFUSED
+        if FOLLOWS_PAUSED:
+            raise FollowNoFrontier("this organization's first releases are not written yet")
         scheduler = getattr(fleet_runtime, "scheduler", None)
         if scheduler is None:
             # Unarmed: no fleet runtime armed to serve the follow. Refuse with

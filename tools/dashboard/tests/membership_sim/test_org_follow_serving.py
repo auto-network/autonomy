@@ -133,6 +133,12 @@ def _serving_member(registry, org, persona, *, seq, token, link_key, scheduler):
     )
 
 
+@pytest.fixture(autouse=True)
+def follows_are_served(monkeypatch):
+    """The way a follow takes, as it is without the pause."""
+    monkeypatch.setattr(link_serving, "FOLLOWS_PAUSED", False)
+
+
 GENESIS = "7e" * 32  # the org's ledger genesis id: the follow admission's org
 
 

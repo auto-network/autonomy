@@ -86,6 +86,8 @@ GENESIS = "9a" * 32
 
 @pytest.fixture
 def grants(monkeypatch):
+    """The serving as it is without the pause (FOLLOWS_PAUSED)."""
+    monkeypatch.setattr(link_serving, "FOLLOWS_PAUSED", False)
     monkeypatch.setattr(
         link_serving, "_follow_genesis_id",
         lambda slug: GENESIS if slug == ORG else None,
@@ -206,6 +208,28 @@ def test_follow_refused_on_an_unknown_token(grants):
 
 
 # ── member-local refusals (typed closes the relay fails over) ─────
+
+
+def test_no_follower_is_answered_while_follows_are_paused(grants, monkeypatch):
+    """As shipped: the typed close, before the ledger, the frontier or a row
+    is read, for a new follower and for one with a position. The link stays
+    what it is, and any other link is served as before."""
+    monkeypatch.undo()
+    assert link_serving.FOLLOWS_PAUSED is True
+
+    def unread(*_a, **_k):
+        raise AssertionError("something of the organization was read")
+
+    monkeypatch.setattr(link_serving, "_follow_genesis_id", unread)
+    monkeypatch.setattr(link_serving, "check_grant", lambda token, org=None, now=None, grant_id=None: grants.get(token))
+    for request in (PULL, {**PULL, "watermarks": {GENESIS: 5}}):
+        sched = StubScheduler(frontier=7)
+        with pytest.raises(FollowNoFrontier) as excinfo:
+            _call(FOLLOW_TOKEN, {"v": 1, "op": "follow", "request": request}, fleet_runtime=StubRuntime(sched))
+        assert classify_connector_error(excinfo.value)[0] == CLOSE_FOLLOW_NO_FRONTIER
+        assert sched.calls == [] and sched.frontier_calls == []
+    assert _call(NOTE_TOKEN, {"v": 1, "op": "follow", "request": PULL}) == link_serving.REFUSED
+    assert _call("no-such-token", {"v": 1, "op": "follow", "request": PULL}) == link_serving.REFUSED
 
 
 def test_follow_with_no_frontier_closes_no_frontier_before_any_serve(grants):
