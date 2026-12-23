@@ -212,6 +212,7 @@ from .dispatch_cmd import cmd_dispatch_default, cmd_dispatch_runs, cmd_dispatch_
 from .worktree_cmd import (
     cmd_worktree_default,
     cmd_worktree_host_prune,
+    cmd_worktree_kept,
     cmd_worktree_list,
     cmd_worktree_merge,
     cmd_worktree_status,
@@ -6989,6 +6990,13 @@ def main():
             help="Path inside the worktree (default: current directory)",
         )
         p_wt_action.set_defaults(func=handler)
+
+    p_wt_kept = wt_sub.add_parser(
+        "kept", help="OPERATOR ONLY: list or get back what was kept of removed worktrees")
+    p_wt_kept.add_argument("session", nargs="?", help="Only this session's")
+    p_wt_kept.add_argument("--unpack", metavar="NEW-FOLDER",
+                           help="Write that session's files and commits into this folder, which must not exist")
+    p_wt_kept.set_defaults(func=cmd_worktree_kept)
 
     p_wt_prune = wt_sub.add_parser(
         "host-prune",

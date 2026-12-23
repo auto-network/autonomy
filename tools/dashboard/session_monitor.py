@@ -81,7 +81,9 @@ from tools.dashboard.dao.dashboard_db import (
     count_live,
 )
 
+from agents import kept_work
 from agents.workspace_manager import (
+    NOT_KEPT,
     CleanupResult,
     WORKTREES_DIR,
     cleanup_session_worktrees,
@@ -516,7 +518,7 @@ WORKTREE_GC_HORIZON_S = float(
 )
 
 
-def _gc_worktrees_for_terminal_session(tmux_name: str) -> None:
+def _gc_worktrees_for_terminal_session(tmux_name: str) -> CleanupResult | None:
     """One GC step — never raises. The guard re-reads the row at EXECUTION
     time: a resume/retry can re-enter the FSM between scheduling and
     execution (proven: auto-0708-122535 revived 19s after its stop and a
@@ -536,16 +538,20 @@ def _gc_worktrees_for_terminal_session(tmux_name: str) -> None:
                 "session_monitor: worktree GC skipped for %s — state=%s",
                 tmux_name, state,
             )
-            return
+            return None
         ended_at = row.get("ended_at") or 0
         if (time.time() - ended_at) < WORKTREE_GC_HORIZON_S:
-            return
+            return None
     try:
         result = cleanup_session_worktrees(tmux_name, worktrees_dir=WORKTREES_DIR)
     except Exception:
         logger.exception("session_monitor: worktree GC raised for %s", tmux_name)
-        return
+        return None
     _log_worktree_cleanup(tmux_name, result)
+    return result
+
+
+_worktrees_that_stay = 0
 
 
 def _worktree_gc_pass() -> None:
@@ -567,12 +573,23 @@ def _worktree_gc_pass() -> None:
                 keep.add(row["tmux_name"])
             elif (now - (row.get("ended_at") or 0)) < WORKTREE_GC_HORIZON_S:
                 keep.add(row["tmux_name"])
+        stay = 0
         for entry in sorted(WORKTREES_DIR.iterdir()):
             if not entry.is_dir() or entry.name in keep:
                 continue
-            _gc_worktrees_for_terminal_session(entry.name)
+            result = _gc_worktrees_for_terminal_session(entry.name)
+            stay += sum(reason.startswith(NOT_KEPT) for _path, reason in (result.preserved if result else ()))
+        global _worktrees_that_stay
+        if stay != _worktrees_that_stay:
+            logger.warning("session_monitor: %d worktrees of ended sessions stay because what is in them "
+                           "could not be kept (was %d)", stay, _worktrees_that_stay)
+            _worktrees_that_stay = stay
     except Exception:
         logger.exception("session_monitor: worktree GC pass raised")
+    try:
+        kept_work.expire_daily()
+    except Exception:
+        logger.exception("session_monitor: removing what was kept too long raised")
 
 
 # A privileged session's nested Docker store lives on the named volume

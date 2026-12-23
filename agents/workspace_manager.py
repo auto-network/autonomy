@@ -59,7 +59,7 @@ from agents.workspace_settings import (
     WorkspaceMountFrameError,
     WorkspaceMountMissingError,
 )
-from agents import mount_plan
+from agents import kept_work, mount_plan
 
 #: The org-partitioned volume workspace mounts resolve inside (auto-m7vh7).
 ORGS_VOLUME_NAME = "autonomy-orgs"
@@ -4445,6 +4445,10 @@ def _worktree_has_commits_ahead_of_base(worktree: Path, ref: str = "HEAD") -> bo
     return any(line.startswith("+ ") for line in out.splitlines())
 
 
+#: How the reason starts when a worktree stays because kept_work.keep refused.
+NOT_KEPT = "could not be kept"
+
+
 def _reasons_to_preserve(worktree: Path, branch: str) -> tuple[list[str], str | None]:
     """``(why, checked)``: why cleanup must keep *worktree* and its session's
     *branch* (empty when nothing in either would be lost; what git can't
@@ -4456,6 +4460,9 @@ def _reasons_to_preserve(worktree: Path, branch: str) -> tuple[list[str], str | 
     cleanup deletes the session's branch by name. Any other branch it made
     stays in the clone.
     """
+    if _find_managed_clone_for_worktree(worktree) is None and any(worktree.iterdir()):
+        # Without its own .git, git would answer for the repository around it.
+        return ["its repository can't be found, so nothing says what is in it"], None
     if _worktree_has_uncommitted_changes(worktree):
         return ["uncommitted changes"], None
     # Commits only when the tree is clean: a mid-edit worktree is kept anyway.
@@ -4577,6 +4584,8 @@ def cleanup_session_worktrees(
     - If the worktree has uncommitted changes, or local commits on what is
       checked out or on its ``session/{session_name}`` branch, preserve it
       (unless ``force=True``) and record the reason.
+    - Otherwise keep for a while what git doesn't have (:mod:`agents.kept_work`);
+      what can't be kept preserves it too.
     - Otherwise run ``git worktree remove --force`` against the managed
       clone, delete the session branch, and prune the clone's worktree
       metadata.
@@ -4610,6 +4619,18 @@ def cleanup_session_worktrees(
                 result.preserved.append((str(entry), reason))
                 _log_preserve_verdict(entry, reason)
                 continue
+
+        if clone is not None:
+            try:
+                kept_work.keep(entry, clone, session_name, _logical_repo_name(entry.name, session_name),
+                               branch, forced=force)
+            except Exception as exc:  # noqa: BLE001 - what isn't kept isn't removed
+                reason = f"{NOT_KEPT}: {exc}"
+                if not force:
+                    result.preserved.append((str(entry), reason))
+                    _log_preserve_verdict(entry, reason)
+                    continue
+                logger.exception("workspace cleanup: %s is removed by force, nothing kept", entry)
 
         if clone is None:
             # Stale worktree with no resolvable clone — remove the directory.
@@ -4708,6 +4729,18 @@ def cleanup_session_worktree(
                 entry, ", ".join(reasons),
             )
             return result
+
+    if clone is not None:
+        try:
+            kept_work.keep(entry, clone, session_name, _logical_repo_name(entry.name, session_name),
+                           branch, forced=force)
+        except Exception as exc:  # noqa: BLE001 - what isn't kept isn't removed
+            reason = f"{NOT_KEPT}: {exc}"
+            if not force:
+                result.preserved.append((str(entry), reason))
+                _log_preserve_verdict(entry, reason)
+                return result
+            logger.exception("workspace cleanup: %s is removed by force, nothing kept", entry)
 
     if clone is None:
         try:

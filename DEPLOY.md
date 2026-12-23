@@ -687,6 +687,7 @@ live one.
 | `session-traces`/ | `DASHBOARD_TRACE_DIR` | session traces |
 | `dropbox`/ | `AUTONOMY_DROPBOX_DIR` | machine-global operator dropbox objects and receipt metadata |
 | `browser-profiles`/ | `BROWSER_PROFILES_DIR` | persistent browser profiles by organization and workspace (`<org>/<workspace>/<name>`) — site sign-in state; not backed up |
+| `kept-work`/ | `AUTONOMY_KEPT_WORK_DIR` | files nobody had added to git, kept for 30 days when a session's worktree is removed (`<session>/<repo>-<time>.tar.gz`, mode 0600); may hold secrets, so not backed up |
 | `shared-folders`/ | `AUTONOMY_SHARED_FOLDERS_DIR` | organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories |
 
 **Secret files kept on disk on purpose** (`pre_sign_in` in the manifest;

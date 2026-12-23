@@ -153,6 +153,9 @@ STORE_MANIFEST: tuple = (
     Store("browser_profiles", "browser-profiles", "BROWSER_PROFILES_DIR", "dir",
           "persistent browser profiles by organization and workspace "
           "(`<org>/<workspace>/<name>`) — site sign-in state; not backed up"),
+    Store("kept_work", "kept-work", "AUTONOMY_KEPT_WORK_DIR", "dir",
+          "files nobody had added to git, kept for 30 days when a session's worktree is removed "
+          "(`<session>/<repo>-<time>.tar.gz`, mode 0600); may hold secrets, so not backed up"),
     Store("shared_folders", "shared-folders", "AUTONOMY_SHARED_FOLDERS_DIR", "dir",
           "organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories"),
 )

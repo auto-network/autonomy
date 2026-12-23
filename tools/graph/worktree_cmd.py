@@ -363,13 +363,7 @@ def cmd_worktree_list(args) -> None:
         print(f"  [{status}] {entry.name}  repos={len(repos)}  {repos}")
 
 
-def cmd_worktree_host_prune(args) -> None:
-    """Prune worktrees that don't belong to any live session.
-
-    With ``--session NAME``, only clean that session's worktrees.
-    With ``--force``, also clean worktrees that have uncommitted changes
-    or local commits (otherwise those are preserved with a warning).
-    """
+def _refuse_in_a_session(verb: str, why: str) -> None:
     session_env = next(
         (
             name
@@ -382,12 +376,39 @@ def cmd_worktree_host_prune(args) -> None:
     if not session_env and ":" in bd_actor:
         session_env = bd_actor.split(":", 1)[1]
     if session_env or os.environ.get("CROSSTALK_TOKEN", "").strip():
-        print(
-            "ERROR: graph worktree host-prune cannot run inside a session; "
-            "session worktree cleanup is owned by the host lifecycle.",
-            file=sys.stderr,
-        )
+        print(f"ERROR: graph worktree {verb} cannot run inside a session; {why}.", file=sys.stderr)
         raise SystemExit(2)
+
+
+def cmd_worktree_kept(args) -> None:
+    """What cleanup kept of removed worktrees, and getting it back."""
+    _refuse_in_a_session("kept", "it can hold secrets of other sessions, so only the operator reads it")
+    from agents import kept_work
+
+    if args.unpack:
+        try:
+            for line in kept_work.unpack(args.session or "", Path(args.unpack).absolute()):
+                print(line)
+        except (kept_work.CannotKeep, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        return
+    rows = kept_work.listing(args.session or "")
+    for row in rows:
+        what = f"files, {row['bytes']} bytes" if "archive" in row else f"commits, {row['ref'].rsplit('-', 1)[1]}"
+        print(f"{row['stamp']}  {row['session']}  {row['repo']}  {what}")
+    print(f"{len(rows)} kept, each for {kept_work.KEEP_DAYS} days. To get a session's back: "
+          "graph worktree kept SESSION --unpack NEW-FOLDER" if rows else "Nothing is kept.")
+
+
+def cmd_worktree_host_prune(args) -> None:
+    """Prune worktrees that don't belong to any live session.
+
+    With ``--session NAME``, only clean that session's worktrees.
+    With ``--force``, also clean worktrees that have uncommitted changes
+    or local commits (otherwise those are preserved with a warning).
+    """
+    _refuse_in_a_session("host-prune", "session worktree cleanup is owned by the host lifecycle")
 
     worktrees_dir = Path(args.worktrees_dir) if args.worktrees_dir else WORKTREES_DIR
     force = bool(args.force)
