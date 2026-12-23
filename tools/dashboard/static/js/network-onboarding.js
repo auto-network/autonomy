@@ -333,8 +333,24 @@
     } catch (e) { return null; }
   }
 
+  // A second tap on Get started or Begin before the form is there drew it
+  // twice and lost what was typed in between (slow answers, round 4): while
+  // a step is opening, opening it again does nothing. Always released, also
+  // when the opening fails, so the next tap opens again.
+  var _opening = null;
   async function open(opts) {
     opts = opts || {};
+    var want = Math.min(opts.step || 1, 2);
+    if (_opening === want) return;
+    _opening = want;
+    try {
+      return await _openNow(opts);
+    } finally {
+      _opening = null;
+    }
+  }
+
+  async function _openNow(opts) {
     O = {
       // Two parts: 1 name and password, 2 passkey. An older caller asking
       // for the retired organization step gets the passkey part.

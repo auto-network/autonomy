@@ -417,3 +417,31 @@ test('skipping without ticking the box says what to do', async () => {
   await settle();
   assert.equal(w.document.querySelector('#onboarding-error').textContent, 'Save your recovery code first, then tick the box.');
 });
+
+test('a second tap while the step is opening draws it once, and a failed opening lets the next tap open', async () => {
+  const { w } = boot();
+  let statusCalls = 0;
+  const inner = w.fetch;
+  let failNext = false;
+  w.fetch = async (url, options) => {
+    if (url === '/api/identity/status') {
+      statusCalls += 1;
+      await new Promise((r) => setTimeout(r, 40));   // a slow answer
+      if (failNext) { failNext = false; throw new Error('network'); }
+    }
+    return inner(url, options);
+  };
+  const first = w.AutonomyOnboarding.open();
+  await new Promise((r) => setTimeout(r, 10));
+  const second = w.AutonomyOnboarding.open();      // the impatient second tap
+  await Promise.all([first, second]);
+  assert.equal(statusCalls, 1, 'opened once');
+  assert.equal(w.document.querySelectorAll('#network-onboarding').length, 1);
+  w.AutonomyOnboarding.close();
+  // An opening that fails must not leave the door shut.
+  failNext = true;
+  await w.AutonomyOnboarding.open();
+  await w.AutonomyOnboarding.open();
+  assert.ok(statusCalls >= 3, 'the next tap after a failure opens again');
+  assert.ok(w.document.querySelector('#network-onboarding'));
+});
