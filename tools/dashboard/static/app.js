@@ -2358,9 +2358,6 @@ function renderSummaryFragment() {
     host.style.background = bg;
   };
   document.body.classList.add('front-page');
-  // The capsule is not shown here, so a microphone it had open is let go first;
-  // the words said to a session stay with it (voice-store.js, rest).
-  try { const voice = window.Alpine && window.Alpine.store('voice'); if (voice && voice.rest) voice.rest(); } catch (_e) { /* no voice */ }
   window.closeSidebar();
   window.dispatchEvent(new Event('resize'));   // navigation and profile button move to the header
   place();

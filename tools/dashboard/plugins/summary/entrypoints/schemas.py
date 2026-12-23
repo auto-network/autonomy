@@ -406,7 +406,7 @@ class AskAnswerV1(SettingSchema):
     at: str = field(default="", description="ISO-8601; names this answer, and always moves forward on one card")
     by: str = field(default="", description="The operator's identity")
     taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
-    dismissed_at: str = field(default="", description="ISO-8601; the card is dismissed until a newer answer")
+    dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
 
 
 MESSAGE_REPLY_SET_ID = "session.message.reply"
