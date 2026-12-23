@@ -1782,3 +1782,17 @@ def test_plugin_skill_orgs_limits_which_organizations_get_the_skill(tmp_path, mo
 
     assert [b["id"] for b in primer_renderer._plugin_skill_blocks(_cfg(), "autonomy")] == ["scoped"]
     assert primer_renderer._plugin_skill_blocks(_cfg(), "anchore") == []
+
+
+@pytest.mark.parametrize("presence, says, never", [
+    ("here", None, "Autonomy's notes are not on this computer"),
+    ("coming", "not on this computer yet**", "hasn't switched them on"),
+    ("off", "hasn't switched them on", "not on this computer yet"),
+])
+def test_the_primer_says_when_autonomys_notes_are_not_here(monkeypatch, presence, says, never):
+    from tools.graph import platform_guides
+
+    monkeypatch.setattr(platform_guides, "presence", lambda: presence)
+    out = render_workspace_primer(_cfg())
+    assert "## Platform Baseline" in out and never not in out
+    assert says is None or says in out

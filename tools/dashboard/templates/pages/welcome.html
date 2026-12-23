@@ -259,6 +259,15 @@
             <input id="welcome-reach-origin" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" spellcheck="false">
           </div>
         </template>
+        <template x-if="reachChoice === 'local' || reachChoice === 'tailscale'">
+          <label class="pref">
+            <input type="checkbox" data-testid="welcome-reach-guides" x-model="reachGuides">
+            <span class="pref-copy">
+              <span class="pref-label">Get Autonomy’s guides from auto.network</span>
+              <span class="pref-detail">auto.network sees this computer’s address, nothing of your work. Without them your assistant knows less about Autonomy.</span>
+            </span>
+          </label>
+        </template>
         <template x-if="reachBusy && reachChoice === 'autonomy'">
           <div>
             <ul class="reach-progress" data-testid="welcome-reach-progress">

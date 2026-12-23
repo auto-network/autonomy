@@ -33,6 +33,7 @@ async function main(){
         const label=decodeURIComponent(url.split('=')[1]);
         return{ok:true,json:()=>json({ok:true,label:state.labelChecks[label]||{ok:true,label,code:'',against:'',reason:'',bound:false}})};
       }
+      if(url==='/api/network/guides')return{ok:!state.guidesHttp,status:state.guidesHttp||200,json:()=>json({ok:!state.guidesHttp})};
       if(url==='/api/network/remote-access/handoff'){
         if(state.handoff)return state.handoff();
         return{ok:true,status:200,json:()=>json({ok:true,url:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network/oauth2/handoff#t=one-time'})};
@@ -48,6 +49,7 @@ async function main(){
       throw new Error('unexpected fetch '+url);
     },
   };
+  const guides=()=>calls.filter(c=>c.url==='/api/network/guides').map(c=>c.body);
   const factory=new Function(...Object.keys(sandbox),script+'\nreturn welcomeApp;')(...Object.values(sandbox));
   const app=factory();
   app.$root={dataset:{}};
@@ -93,6 +95,8 @@ async function main(){
   await app.submitReach();
   const publish=calls.find(c=>c.url==='/api/network/remote-access/publish');
   assert.deepEqual(publish.body,{mode:'autonomy',label:'boat-lore',app_label:'macbook-air'});
+  // An address at auto.network brings Autonomy's guides along (auto-7w46n).
+  assert.deepEqual(guides(),[{on:true}]);
   assert.equal(app.reach.recorded,true);
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
@@ -223,6 +227,23 @@ async function main(){
   assert.deepEqual(published[published.length-1].body,{mode:'autonomy',app_label:'macbook-air'});
   if(app4.reachTimer){clearInterval(app4.reachTimer);app4.reachTimer=null;}
   delete sandbox.window.AutonomyRegistry;
+
+  // Whoever stays off auto.network is asked about the guides: nothing is
+  // ticked, and nothing goes on when the answer could not be stored.
+  for(const [mode,tick,http,answers,recorded] of [['local',false,0,[{on:false}],true],['local',true,0,[{on:true}],true],
+      ['tailscale',false,0,[{on:false}],true],['local',true,409,[{on:true}],true],['local',true,500,[{on:true}],undefined]]){
+    calls.length=0;state.guidesHttp=http;state.publish=null;state.status=unrecorded();
+    const own=factory();own.$root={dataset:{}};own.reach=null;
+    own.reachChoice=mode;own.reachOrigin='https://desktop.tail1234.ts.net';
+    assert.equal(own.reachGuides,false);
+    own.reachGuides=tick;
+    await own.submitReach();
+    assert.deepEqual(guides(),answers,mode+' '+tick+' '+http);
+    assert.equal(own.reach?.recorded,recorded);
+    assert.equal(calls.some(c=>c.url==='/api/network/remote-access/publish'),recorded===true);
+    assert.equal(Boolean(own.reachError),http===500);
+    own.destroy?.();
+  }
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

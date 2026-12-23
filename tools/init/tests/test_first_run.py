@@ -93,13 +93,10 @@ def test_initialize_creates_empty_deployment(tmp_path):
         assert (data / filename).exists(), filename
         assert _tables(data / filename), f"{filename} has no tables"
 
-    # Everything except TLS (disabled) actually happened, the org-follow seed
-    # included: the committed allowlist carries Autonomy's published follow
-    # link (2026-09-25, §10.1), and acme is not Autonomy, so the row is seeded.
+    # Everything except TLS (disabled) actually happened.
     actions = {s.name: s.action for s in report.steps}
     assert actions["tls"] == SKIPPED
-    assert actions["setting:org-follow"] == CREATED
-    skipped_by_design = {"tls", "setting:org-follow"}
+    skipped_by_design = {"tls"}
     assert all(
         a == CREATED for n, a in actions.items() if n not in skipped_by_design
     ), actions
@@ -204,208 +201,15 @@ def test_invalid_first_org_slug_rejected(tmp_path):
         initialize(tmp_path, first_org="../evil", tls=False)
 
 
-# ── Follow-defaults seed (bead auto-krbtk, graph://5f2f5a49-00d §10.5) ──
-
-from tools.init import first_run  # noqa: E402
-
-_AUTONOMY_UUID = "2d4b90cb-1e89-452b-82cb-68ca44fd8e52"
-_FAKE_RENDEZVOUS = "https://relay.example/l/abc123token"
-_FAKE_LINK_PUB = "a" * 64
-_ORG_FOLLOW_SET_ID = "autonomy.org.follow"
-
-
-def _write_allowlist(path, *, org="autonomy", follow=None):
-    """Write a minimal-but-valid bootstrap allowlist YAML, with an optional
-    ``follow:`` block, so both allowlist and follow seeds have something to
-    read."""
-    lines = [
-        f"org: {org}",
-        "version: 1",
-        "canonical:",
-        "  - e2c81892-0fb  # a canonical prefix",
-        "published:",
-        "  - 497cdc20-d43  # a published prefix",
-    ]
-    if follow is not None:
-        lines.append("follow:")
-        for key, value in follow.items():
-            lines.append(f'  {key}: "{value}"')
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
-def _follow_rows(root):
-    conn = sqlite3.connect(str(root / "data" / "personal.db"))
+def test_first_run_does_not_answer_for_the_person_about_the_guides(tmp_path):
+    """No follow of Autonomy without a yes (tools/graph/platform_guides.py)."""
+    report = initialize(tmp_path, tls=False)
+    conn = sqlite3.connect(str(tmp_path / "data" / "personal.db"))
     try:
-        rows = conn.execute(
-            "SELECT key, payload FROM settings WHERE set_id = ?",
-            (_ORG_FOLLOW_SET_ID,),
-        ).fetchall()
+        assert conn.execute("SELECT key FROM settings WHERE set_id = 'autonomy.org.follow'").fetchall() == []
     finally:
         conn.close()
-    return [(key, json.loads(payload)) for key, payload in rows]
-
-
-@pytest.fixture
-def full_follow_allowlist(tmp_path, monkeypatch):
-    """Point first-run at an allowlist whose follow: block is fully published
-    (rendezvous + link_pub present, org_uuid = Autonomy's)."""
-    path = _write_allowlist(
-        tmp_path / "allowlist_with_follow.yaml",
-        follow={
-            "org_uuid": _AUTONOMY_UUID,
-            "rendezvous": _FAKE_RENDEZVOUS,
-            "link_pub": _FAKE_LINK_PUB,
-        },
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", path)
-    return path
-
-
-def test_follow_defaults_seeded_no_env(tmp_path, full_follow_allowlist):
-    # No AUTONOMY_FIRST_ORG: a personal-only node seeds the Autonomy follow
-    # row from the published follow: block; no shared org is needed for it.
-    initialize(tmp_path, tls=False)
-    assert not list((tmp_path / "data" / "orgs").glob("*.db"))
-
-    rows = _follow_rows(tmp_path)
-    assert len(rows) == 1
-    key, payload = rows[0]
-    assert key == "autonomy"
-    assert payload["org_uuid"] == _AUTONOMY_UUID
-    assert payload["rendezvous"] == _FAKE_RENDEZVOUS
-    assert payload["link_pub"] == _FAKE_LINK_PUB
-    assert payload["enabled"] is True
-    assert payload["added_at"]
-
-    # Seeded payload validates against the follow schema.
-    from tools.graph import schemas
-    schemas.validate_payload(_ORG_FOLLOW_SET_ID, 1, payload)
-
-
-def test_follow_defaults_idempotent(tmp_path, full_follow_allowlist):
-    initialize(tmp_path, tls=False)
-    second = initialize(tmp_path, tls=False)
-
-    assert not second.changed
-    for step in second.steps:
-        assert step.action in (EXISTS, SKIPPED), (step.name, step.action)
-    # Exactly one follow row after two runs.
-    assert len(_follow_rows(tmp_path)) == 1
-    assert {s.action for s in second.steps if s.name == "setting:org-follow"} == {
-        EXISTS
-    }
-
-
-def test_follow_defaults_skipped_on_self_node(tmp_path, monkeypatch):
-    # First run founds the named org acme against an unpublished follow block
-    # (nothing seeded). Capture acme's id.
-    unpublished = _write_allowlist(
-        tmp_path / "unpublished.yaml", follow={"org_uuid": _AUTONOMY_UUID},
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", unpublished)
-    initialize(tmp_path, first_org="acme", tls=False)
-    assert _follow_rows(tmp_path) == []
-    conn = sqlite3.connect(str(tmp_path / "data" / "orgs" / "acme.db"))
-    try:
-        (own_org_id,) = conn.execute("SELECT id FROM orgs LIMIT 1").fetchone()
-    finally:
-        conn.close()
-
-    # Point the allowlist at a published follow: block whose org_uuid IS this
-    # node's own org — a node never follows itself.
-    path = _write_allowlist(
-        tmp_path / "self_follow.yaml",
-        follow={
-            "org_uuid": own_org_id,
-            "rendezvous": _FAKE_RENDEZVOUS,
-            "link_pub": _FAKE_LINK_PUB,
-        },
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", path)
-
-    report = initialize(tmp_path, tls=False)
-    assert _follow_rows(tmp_path) == []
-    step = next(s for s in report.steps if s.name == "setting:org-follow")
-    assert step.action == SKIPPED
-    assert "self-follow" in step.detail
-
-
-def test_follow_defaults_skipped_when_link_unpublished(tmp_path, monkeypatch):
-    # A follow: block with org_uuid but no rendezvous/link_pub (the shape the
-    # committed allowlist had before the org:follow link was published on
-    # 2026-09-25): first run seeds no follow row and reports why, never
-    # erroring.
-    path = _write_allowlist(
-        tmp_path / "unpublished.yaml", follow={"org_uuid": _AUTONOMY_UUID},
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", path)
-    report = initialize(tmp_path, tls=False)
-    assert _follow_rows(tmp_path) == []
-    step = next(s for s in report.steps if s.name == "setting:org-follow")
-    assert step.action == SKIPPED
-    assert "not yet published" in step.detail
-
-
-def test_follow_defaults_seed_from_the_committed_allowlist(tmp_path):
-    # The real committed allowlist: the org:follow link published 2026-09-25.
-    # A fresh personal-only node seeds the Autonomy follow row from it, with
-    # the URL's base64url fragment normalized to the row's 64-hex link_pub.
-    from tools.graph.curation.allowlist import load
-    from tools.graph.schemas.org_follow import normalize_link_pub
-
-    committed = load(first_run.ALLOWLIST_YAML).follow
-    report = initialize(tmp_path, tls=False)
-    step = next(s for s in report.steps if s.name == "setting:org-follow")
-    assert step.action == CREATED, step.detail
-    rows = _follow_rows(tmp_path)
-    assert len(rows) == 1
-    key, payload = rows[0]
-    assert key == "autonomy"
-    assert payload["org_uuid"] == committed["org_uuid"] == _AUTONOMY_UUID
-    assert payload["rendezvous"] == committed["rendezvous"]
-    assert payload["rendezvous"].startswith("https://") and "/l/" in payload["rendezvous"]
-    assert payload["link_pub"] == normalize_link_pub(committed["link_pub"])
-    assert len(payload["link_pub"]) == 64
-    assert payload["registry_url"] == committed["registry_url"]
-
-
-def test_follow_defaults_accept_base64url_fragment(tmp_path, monkeypatch):
-    # The operator pastes the fragment as published (unpadded base64url);
-    # the seeded row carries the 64-hex form the handshake uses.
-    import base64
-
-    raw = bytes(range(32))
-    fragment = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    path = _write_allowlist(
-        tmp_path / "b64.yaml",
-        follow={
-            "org_uuid": _AUTONOMY_UUID,
-            "rendezvous": _FAKE_RENDEZVOUS,
-            "link_pub": fragment,
-        },
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", path)
-    initialize(tmp_path, tls=False)
-    (_key, payload), = _follow_rows(tmp_path)
-    assert payload["link_pub"] == raw.hex()
-
-
-def test_follow_defaults_skip_a_wrong_length_key(tmp_path, monkeypatch):
-    path = _write_allowlist(
-        tmp_path / "short.yaml",
-        follow={
-            "org_uuid": _AUTONOMY_UUID,
-            "rendezvous": _FAKE_RENDEZVOUS,
-            "link_pub": "AAAA",
-        },
-    )
-    monkeypatch.setattr(first_run, "ALLOWLIST_YAML", path)
-    report = initialize(tmp_path, tls=False)
-    assert _follow_rows(tmp_path) == []
-    step = next(s for s in report.steps if s.name == "setting:org-follow")
-    assert step.action == SKIPPED
-    assert "not a channel key" in step.detail
+    assert not [step for step in report.steps if "follow" in step.name]
 
 
 @pytest.mark.skipif(

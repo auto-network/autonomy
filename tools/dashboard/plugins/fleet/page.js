@@ -813,6 +813,31 @@ function fleetPage() {
 
 if (window.Alpine) Alpine.data('fleetPage', fleetPage);
 
+/* Autonomy's guides, on or off for all of the person's computers (auto-7w46n). */
+function guidesControl() {
+  return {
+    available: false, on: false, busy: false, error: '',
+    async init() {
+      try {
+        const r = await fetch('/api/network/guides', {cache: 'no-store'});
+        if (r.ok) Object.assign(this, (({available, on}) => ({available, on}))(await r.json()));
+      } catch (_) { /* the rest of the page says when the dashboard is away */ }
+    },
+    async change(box) {
+      this.busy = true; this.error = '';
+      try {
+        const r = await fetch('/api/network/guides', {method: 'POST', cache: 'no-store',
+          headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: box.checked})});
+        if (!r.ok) throw new Error();
+        this.on = (await r.json()).on;
+      } catch (_) { this.error = 'This could not be saved. Try again.'; }
+      box.checked = this.on;
+      this.busy = false;
+    },
+  };
+}
+if (window.Alpine) Alpine.data('guidesControl', guidesControl);
+
 // ── Remote access (bead auto-fnj20, design 58b3dd5b) ──────────────────────
 //
 // One control per machine card: how the machine is reached (Autonomy

@@ -5012,7 +5012,40 @@ async def post_registration_choice(request: Request) -> JSONResponse:
                         headers={"Cache-Control": "no-store"})
 
 
+async def get_guides(request: Request) -> JSONResponse:
+    """Whether this person's computers fetch Autonomy's guides (auto-7w46n)."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.graph import platform_guides
+
+    return JSONResponse({"ok": True, **await asyncio.to_thread(platform_guides.state)},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def post_guides(request: Request) -> JSONResponse:
+    """The person's answer: {on: true|false}. Nothing is fetched before a yes."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict) or set(body) != {"on"} or not isinstance(body["on"], bool):
+        return JSONResponse({"ok": False, "error": "unknown_fields"}, status_code=400)
+    from tools.graph import platform_guides
+
+    try:
+        state = await asyncio.to_thread(platform_guides.switch, body["on"])
+    except platform_guides.GuidesUnavailable as exc:
+        return JSONResponse({"ok": False, "error": "guides_unavailable", "detail": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True, **state}, headers={"Cache-Control": "no-store"})
+
+
 ROUTES = [
+    Route("/api/network/guides", get_guides, methods=["GET"]),
+    Route("/api/network/guides", post_guides, methods=["POST"]),
     Route("/api/network/registration-choice", get_registration_choice, methods=["GET"]),
     Route("/api/network/registration-choice", post_registration_choice, methods=["POST"]),
     Route("/api/network/remote-access/label/check", get_remote_access_label_check, methods=["GET"]),

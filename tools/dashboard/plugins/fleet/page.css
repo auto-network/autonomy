@@ -120,3 +120,4 @@
 .invitation-card .inv-icon { width: 36px; height: 36px; border-radius: 9px; flex: none; display: grid; place-items: center; background: rgba(99,102,241,.12); color: #a5b4fc; }
 .invitation-card .inv-icon svg { width: 20px; height: 20px; }
 .invitation-card .inv-steps { margin: 14px 0 12px; padding-left: 1.4rem; line-height: 1.6; color: #cbd5e1; list-style: decimal; }
+.fv .guides-row{display:flex;align-items:flex-start;gap:10px;cursor:pointer}.fv .guides-row input{flex:0 0 auto;width:17px;height:17px;margin:2px 0 0}.fv .guides-row b{display:block;font-size:14px;font-weight:600}.fv .guides-row small{display:block;margin-top:3px;font-size:12px;line-height:1.45;color:var(--muted)}
