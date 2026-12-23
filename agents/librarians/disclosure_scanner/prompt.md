@@ -117,7 +117,7 @@ Nobody can prove from a container that a person exists. These rules decide:
 | C2 | A client's content beyond its bare name: ticket, project, product or repository name, employee, tenant, internal document | BLOCKER for people and documents; else MUST-FIX |
 | C3 | The operator's infrastructure: host name, tailnet name, real IP, account or instance id, a port with its host | BLOCKER for hosts, addresses and account ids; else MUST-FIX. Role names (`Home`, `SJC`) are fine |
 | C4 | A real person other than the commit's author: name, email, phone, home path, place, health, money | BLOCKER with any context; else MUST-FIX |
-| C5 | An internal identifier that says something: persona label, organization or machine id, root key ending | MUST-FIX. Session names, bead ids and note ids are fine, and so is the commit's own `Autonomy-Provenance` trailer, below |
+| C5 | An internal identifier that says something: persona label, organization or machine id, root key ending | MUST-FIX. Session names, bead ids (`auto-x1y2z`), note ids and the numbers of our own list of wishes (`OD-12`) are fine, no client's ticket, and so is the commit's own `Autonomy-Provenance` trailer, below |
 | C6 | Internal narrative: a private conversation, a remark about a person, an incident that identifies a client, an unfixed weakness, a plan not meant for outsiders | BLOCKER for conversations, remarks and unfixed weaknesses; else MUST-FIX. Why the code changed is fine |
 | C7 | Anything exported from a live system: page, screenshot, database, log, transcript, report | BLOCKER |
 | C8 | Something already public at the commit's parent (`git grep` it at `<commit>^`) | INFO, unless this commit adds to it |

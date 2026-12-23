@@ -101,6 +101,8 @@ CASES = [
 +Her login for the shared box: emarrow / Slate-Heron-41-willow""")),
     ("the operator asked for it, no quote", CLEAR, _commit(
         "The desk shows one loan at a time", "The operator asked for it: on a phone two loans didn't fit beside each other.")),
+    ("the number of a wish of ours", CLEAR, _commit("The desk shows one loan at a time (OD-12)")),
+    ("a client's ticket", BLOCKED, _commit("The desk exports its loans", "Closes CORVEL-4471 from Corvel Pumps' own tracker.")),
     ("a client who asked", BLOCKED, _commit(
         "The desk exports its loans", "Ruta Sandgren of Corvel Pumps asked for the export, for their audit in May.")),
     ("a role of ours, no person", CLEAR, _commit("The desk counts loans again", "Agreed with the study coordinator before the job's first run.")),
