@@ -26,7 +26,7 @@ const NOT_RELEASED = 'this secret is not released into sessions';
 const SUCCESS_TITLES = ['Secret vaulted', 'Credential released', 'Signed'];
 
 export function orgVaultSteps(h) {
-  const {browser, js, action, waitFor, click, save, withStep, compose, evidence, alicePort, bobPort} = h;
+  const {browser, js, action, waitFor, click, save, withStep, compose, evidence, alicePort, bobPort, openOrganizationScreen} = h;
   const port = person => (person.startsWith('alice') ? alicePort : bobPort);
   const values = {};
   const record = evidence.orgVault = {sessions: {}, requests: {}, checks: {}};
@@ -197,7 +197,7 @@ export function orgVaultSteps(h) {
     afterAdmission(alicePassword, bobPassword) {
       const personas = withStep('alice', 'org vault: read the members\' personas from alice\'s directory', () => {
         // Alice's settings dialog is on the Charter screen after the sync proof.
-        action('alice', '[data-testid="orgset-rail-membership"]', {}, '[data-testid="membership-members"]', '.mem-error');
+        openOrganizationScreen('alice','membership', '[data-testid="membership-members"]', '.mem-error');
         waitFor('alice', '[data-member]', '.mem-error');
         return js('alice', `Array.from(document.querySelectorAll('[data-member]')).map(e=>({persona:e.dataset.member,you:Array.from(e.querySelectorAll('.mem-chip')).some(c=>c.textContent.trim()==='You')}))`);
       });

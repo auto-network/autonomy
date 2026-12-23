@@ -258,7 +258,7 @@ function failureContext(person){
       url:window.location.href,
       title:document.title,
       orgSettings:!!document.querySelector('[data-testid=\"org-settings\"]'),
-      membershipRail:!!document.querySelector('[data-testid=\"orgset-rail-membership\"]'),
+      membershipRow:!!document.querySelector('[data-testid=\"identity-org-screen-membership\"]'),
       identityRows:Array.from(document.querySelectorAll('[data-testid^=\"identity-org-\"]')).map(el=>el.getAttribute('data-testid')),
       errors:Array.from(document.querySelectorAll('.mem-error,#error')).filter(e=>visible(e)&&e.textContent.trim()).map(e=>e.textContent.trim()),
       visibleText:(document.body?(document.body.innerText||'').replace(/\\s+/g,' ').slice(0,1200):'')
@@ -275,7 +275,18 @@ function openOrganizationSettings(person,organization='simulation-organization')
   browser(person,'click','[data-testid=\"identity-trigger\"]');
   waitFor(person,`[data-testid=\"identity-org-${organization}\"]`,'#onboarding-error, .mem-error');
   browser(person,'click',`[data-testid=\"identity-org-${organization}\"]`);
-  waitFor(person,'[data-testid=\"org-settings\"]','.mem-error, #error:not([hidden])');
+  // The profile sheet shows the organization's card: one row per screen.
+  waitFor(person,'[data-testid=\"identity-org-card\"]','.mem-error, #error:not([hidden])');
+}
+// One screen of the organization (membership, charter, ...): its row on the
+// organization's card in the profile sheet. From inside another screen the
+// sheet's Back leads to the card; a closed sheet is opened first.
+function openOrganizationScreen(person,screen,success,errorSelector='.mem-error',organization='simulation-organization'){
+  const row=`[data-testid="identity-org-screen-${screen}"]`;
+  const seen=sel=>js(person,`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e&&!!e.getClientRects().length})()`);
+  for(let i=0;i<3&&!seen(row)&&seen('[data-testid="identity-panel-back"]');i++){browser(person,'click','[data-testid="identity-panel-back"]');command('sleep',['0.3']);}
+  if(!seen(row))openOrganizationSettings(person,organization);
+  return tap(person,row,success,errorSelector);
 }
 // Until somebody has set a dashboard up, its HTTPS port asks a browser for
 // the code from its container. Taken from there, as a person does.
@@ -478,7 +489,7 @@ try{
   evidence.tls={selfSigned:true,ca:false,verification:'curl and browser',publicCertificate:tlsDirectory+'/server.crt'};
   // Desktop-height viewport so each evidence screenshot holds a whole screen.
 
-scenario({tap,fill,onboardToOrganization,finishSetup,browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
+scenario({tap,fill,onboardToOrganization,finishSetup,openOrganizationScreen,browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
 
 }catch(error){
   evidence.status='failed';

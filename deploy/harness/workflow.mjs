@@ -13,8 +13,8 @@ const orgVault=process.argv.includes('--org-vault');
 // relay issues no certificate, so the run ends there; it exists to witness the
 // personal connector behind a live publication (Windows run 5, 2026-09-27).
 const reachMode=(process.argv.find(arg=>arg.startsWith('--reach='))||'--reach=local').slice('--reach='.length);
-createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime,onboardToOrganization,finishSetup})=>{
-  const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort}):null;
+createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime,onboardToOrganization,finishSetup,openOrganizationScreen})=>{
+  const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort,openOrganizationScreen}):null;
   withStep('alice','open alice home',()=>{openFirstTime('alice',alicePort);browser('alice','set','viewport','1280','900');});
   withStep('alice','save fresh start',()=>save('alice','fresh-start',browser('alice','snapshot','-i')));
   // The browser's first page after a cold start can outlast one evaluation's
@@ -92,7 +92,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   }else{
     withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
     withStep('alice','open organization settings',()=>openOrganizationSettings('alice'));
-    withStep('alice','open membership rail',()=>action('alice','[data-testid="orgset-rail-membership"]',{},'[data-testid="membership-members"]'));
+    withStep('alice','open membership rail',()=>openOrganizationScreen('alice','membership','[data-testid="membership-members"]'));
     withStep('alice','open invites tab',()=>action('alice','button[data-tab="invites"]',{},'[data-action="open-mint"]'));
     withStep('alice','open mint form',()=>action('alice','[data-action="open-mint"]',{},'[data-action="mint"]'));
     // One approval (auto-xvqxz): the dialog opens before anything is signed,
@@ -156,7 +156,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     evidence.bobHomeAfterAdmission=js('bob','location.pathname');
     withStep('bob','open organization settings',()=>openOrganizationSettings('bob'));
     withStep('bob','save bob-organization-opened',()=>save('bob','bob-organization-opened',browser('bob','snapshot','-i')));
-    withStep('bob','open membership rail',()=>action('bob','[data-testid="orgset-rail-membership"]',{},'[data-testid="membership-members"]'));
+    withStep('bob','open membership rail',()=>openOrganizationScreen('bob','membership','[data-testid="membership-members"]'));
     withStep('bob','wait member directory',()=>waitFor('bob','[data-member]','.mem-error'));
     evidence.bobMembers=memberRows('bob');
     withStep('bob','save bob-member-directory',()=>save('bob','bob-member-directory',browser('bob','snapshot','-i')));
@@ -168,9 +168,9 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     // includes Bob, and Bob's join window minted his org keys. If the change
     // below does not reach Bob, that is the finding.
     // One organization change on Alice, observed on Bob through the same screen.
-    // Alice is still in the organization settings dialog (the member
-    // directory); the charter is the next rail in the same dialog.
-    withStep('alice','open charter',()=>action('alice','[data-testid="orgset-rail-charter"]',{},'#ch-byline','.mem-error'));
+    // Alice is still on the member directory in the profile sheet; its Back
+    // leads to the organization's card and the Charter row.
+    withStep('alice','open charter',()=>openOrganizationScreen('alice','charter','#ch-byline','.mem-error'));
     withStep('alice','save charter byline',()=>action('alice','[data-action="save"]',{'#ch-byline':'Synced from Alice'},'#ch-byline','.mem-error'));
     withStep('alice','wait charter saved',()=>waitValue('alice','[data-action="save"]','Saved'));
     withStep('alice','save alice-charter-saved',()=>save('alice','alice-charter-saved',browser('alice','snapshot','-i')));
@@ -183,8 +183,8 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
       let lastError=null;
       for(let attempt=0;attempt<8;attempt++){
         try{
-          action('bob','[data-testid="orgset-rail-membership"]',{},'[data-testid="membership-members"]','.mem-error');
-          action('bob','[data-testid="orgset-rail-charter"]',{},'#ch-byline','.mem-error');
+          openOrganizationScreen('bob','membership','[data-testid="membership-members"]','.mem-error');
+          openOrganizationScreen('bob','charter','#ch-byline','.mem-error');
           waitValue('bob','#ch-byline','Synced from Alice','value',10000);
           evidence.syncAttempts=attempt+1;
           return true;
@@ -200,7 +200,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     // attachment in the org store: the row replicates, the bytes follow by
     // content hash, and Bob's dashboard serves them at /api/attachment/<id>.
     // The proof is the image LOADING (naturalWidth > 0), not the tag existing.
-    withStep('bob','reopen member directory after sync',()=>action('bob','[data-testid="orgset-rail-membership"]',{},'[data-testid="membership-members"]','.mem-error'));
+    withStep('bob','reopen member directory after sync',()=>openOrganizationScreen('bob','membership','[data-testid="membership-members"]','.mem-error'));
     withStep('bob','observe alice photo synced',()=>waitFor('bob','[data-member] .mem-avatar img[src^="/api/attachment/"]','.mem-error'));
     withStep('bob','observe alice photo served',()=>{
       js('bob',`new Promise((resolve,reject)=>{
