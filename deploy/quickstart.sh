@@ -98,6 +98,12 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
     fi
 }
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
+# The images fetch bd, dolt, desync and others for amd64 only (auto-mt60k).
+platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+if [[ "$platform" != linux/amd64 ]]; then
+    echo "Autonomy does not run on this computer yet: it is for Intel and AMD processors (linux/amd64), and Docker here is $platform. Autonomy was not installed." >&2
+    exit 11
+fi
 # From API 1.48 (Engine 28) a port published on 127.0.0.1 cannot be reached from
 # the network the computer is on. Only then is the first screen on localhost open
 # without the code; the dashboard takes our word for it (AUTONOMY_LOCAL_DOOR).

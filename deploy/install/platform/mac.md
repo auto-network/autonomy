@@ -1,5 +1,10 @@
 # Platform notes: macOS
 
+**Macs with an Apple processor are not supported yet:** the images are for Intel
+and AMD processors, and both installers stop with that sentence before they
+build or pull anything. Tell your user; don't work around it. The rest of this
+page is for Macs with an Intel processor.
+
 - Docker Desktop (or Colima/OrbStack) provides the daemon; `docker compose`
   ships with all of them. Allocate ≥4 GB to the VM for comfortable builds.
 - File-watching and bind mounts are slower than Linux; Autonomy keeps its

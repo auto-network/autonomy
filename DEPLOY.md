@@ -262,9 +262,14 @@ authorize a release; it emits an **unsigned** `image-lock.env` artifact:
 ```dotenv
 AUTONOMY_IMAGE_LOCK_VERSION=1
 AUTONOMY_RELEASE_TAG=v1.2.3
+AUTONOMY_PLATFORMS=linux/amd64
 AUTONOMY_NODE_IMAGE=registry.example/autonomy/autonomy-node@sha256:...
 AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.example/autonomy/autonomy-service-gateway@sha256:...
 ```
+
+`AUTONOMY_PLATFORMS` names the processors the images are for. The installer
+stops on any other before it pulls an image; a lock without the line counts as
+`linux/amd64`.
 
 Set `AUTONOMY_IMAGE_SOURCE=https://github.com/<org>/<repo>` when publishing:
 every image is then stamped `org.opencontainers.image.source`, which is what

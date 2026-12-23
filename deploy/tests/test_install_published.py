@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "deploy" / "install-published.sh"
 PUBLIC_KEY = ROOT / "deploy" / "cosign.pub"
@@ -87,7 +89,7 @@ args = sys.argv[1:]
 with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
 if args[:1] == ["version"]:
-    print("1.47")
+    print(os.environ.get("T_PLATFORM", "linux/amd64") if "Arch" in args[-1] else "1.47")
 if args[:1] == ["info"]:
     print(os.environ.get("T_DOCKER_OS", "Ubuntu 24.04 LTS"))
 code = os.environ["T_CODE_VOLUME"]
@@ -190,6 +192,25 @@ def test_a_release_without_session_images_installs_and_leaves_the_machines_own_a
     assert sum(line.startswith("docker pull") for line in lines) == 2
     assert not any(line.startswith(("docker tag", "docker rmi")) for line in lines)
     assert any(_starts_the_node(line) for line in lines)
+
+
+@pytest.mark.parametrize("line,platform,runs", [
+    ("", "linux/amd64", True),  # the releases before the line existed
+    ("", "linux/arm64", False),
+    ("AUTONOMY_PLATFORMS=linux/amd64\n", "linux/arm64", False),
+    ("AUTONOMY_PLATFORMS=linux/amd64 linux/arm64\n", "linux/arm64", True),
+])
+def test_a_release_for_another_processor_is_refused_before_anything_is_pulled(tmp_path, line, platform, runs):
+    lock = _lock(tmp_path)
+    lock.write_text(lock.read_text(encoding="utf-8") + line, encoding="utf-8")
+    result, calls = _run(tmp_path, lock, env_extra={"T_PLATFORM": platform})
+    if runs:
+        assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
+        assert "docker pull" in calls
+    else:
+        assert result.returncode == 11
+        assert "it is for linux/amd64, and Docker here is linux/arm64. Autonomy was not installed." in result.stderr
+        assert not any(word in calls for word in ("docker pull", "docker run", "docker volume", "cosign verify"))
 
 
 def test_a_lock_without_the_node_image_is_refused(tmp_path):

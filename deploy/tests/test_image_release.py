@@ -37,6 +37,7 @@ def release_env(tmp_path):
         fake_bin / "docker",
         f"""#!/usr/bin/env bash
 set -euo pipefail
+[[ "${{1:-}}" == version ]] && {{ echo "${{T_PLATFORM:-linux/amd64}}"; exit 0; }}
 printf 'docker' >>"$RELEASE_TEST_LOG"
 printf ' %q' "$@" >>"$RELEASE_TEST_LOG"
 printf '\\n' >>"$RELEASE_TEST_LOG"
@@ -101,11 +102,12 @@ def test_publish_builds_pushes_and_records_exact_digests_without_signing(release
     assert not any(line.startswith("cosign ") for line in calls)
 
     lock = lock_file.read_text(encoding="utf-8").splitlines()
-    assert lock[:2] == [
+    assert lock[:3] == [
         "AUTONOMY_IMAGE_LOCK_VERSION=1",
         "AUTONOMY_RELEASE_TAG=v1.2.3",
+        "AUTONOMY_PLATFORMS=linux/amd64",
     ]
-    image_lines = [line for line in lock if line.startswith("AUTONOMY_")][2:]
+    image_lines = [line for line in lock if line.startswith("AUTONOMY_")][3:]
     assert len(image_lines) == 2
     assert image_lines[0].startswith(
         "AUTONOMY_NODE_IMAGE=registry.test:5000/operator/project/autonomy-node@sha256:"
@@ -480,9 +482,10 @@ def test_free_threaded_release_builds_the_base_first_then_the_node_from_it_witho
     assert not any("autonomy-python" in line for line in calls if line.startswith(("docker push", "docker rmi")))
 
     lock = lock_file.read_text(encoding="utf-8").splitlines()
-    assert lock[:3] == [
+    assert lock[:4] == [
         "AUTONOMY_IMAGE_LOCK_VERSION=1",
         "AUTONOMY_RELEASE_TAG=v1.2.3",
+        "AUTONOMY_PLATFORMS=linux/amd64",
         "AUTONOMY_PYTHON=3.14t",
     ]
     images = [line for line in lock if line.split("=", 1)[0].endswith("_IMAGE")]

@@ -33,6 +33,8 @@ case "$RELEASE_TAG" in
 esac
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 2; }
+PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+[[ "$PLATFORM" =~ ^linux/[a-z0-9]+$ ]] || { echo "could not read which processor this Docker builds for (got '$PLATFORM')" >&2; exit 2; }
 
 # Python flavour of the node image. The default builds FROM python:3.12-slim
 # (or AUTONOMY_BASE_IMAGE) with --pull. AUTONOMY_PYTHON=3.14t builds on
@@ -139,6 +141,9 @@ trap 'rm -f "$tmp_lock"' EXIT
 {
     printf 'AUTONOMY_IMAGE_LOCK_VERSION=1\n'
     printf 'AUTONOMY_RELEASE_TAG=%s\n' "$RELEASE_TAG"
+    # The processors the images are for, separated by spaces: this Docker's
+    # own. install-published.sh refuses a machine that is not among them.
+    printf 'AUTONOMY_PLATFORMS=%s\n' "$PLATFORM"
     # Absent means the default python:3.12-slim node; readers ignore keys
     # that are not AUTONOMY_*_IMAGE.
     [[ -z "$PYTHON_FLAVOUR" ]] || printf 'AUTONOMY_PYTHON=%s\n' "$PYTHON_FLAVOUR"

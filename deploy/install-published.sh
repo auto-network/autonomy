@@ -253,10 +253,11 @@ fi
 # bash 3.2 has no associative arrays. IMG_NAMES lists the names, in lock order.
 IMG_NAMES=""
 img() { local v="IMG_$1"; printf '%s' "${!v:-}"; }
-RELEASE_TAG="" PYTHON_FLAVOUR=""
+RELEASE_TAG="" PYTHON_FLAVOUR="" PLATFORMS="linux/amd64"  # what a lock without the line was built for
 while IFS='=' read -r name value; do
     case "$name" in
         AUTONOMY_RELEASE_TAG) RELEASE_TAG="$value" ;;
+        AUTONOMY_PLATFORMS) PLATFORMS="$value" ;;
         AUTONOMY_PYTHON) PYTHON_FLAVOUR="$value" ;;  # absent: the default python:3.12 node
         AUTONOMY_*_IMAGE)
             [[ "$value" =~ ^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || {
@@ -267,6 +268,14 @@ while IFS='=' read -r name value; do
 done <"$TOOLS/image-lock.env"
 [[ -n "$(img AUTONOMY_NODE_IMAGE)" ]] || { echo "lock is missing AUTONOMY_NODE_IMAGE" >&2; exit 2; }
 step "release ${RELEASE_TAG:-?}${PYTHON_FLAVOUR:+ (Python $PYTHON_FLAVOUR)}"
+# Docker's processor, not this shell's: Docker Desktop runs its own. Images for
+# another one do not start, or run translated and then build session images
+# with programs for the wrong processor in them.
+platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+if [[ " $PLATFORMS " != *" $platform "* ]]; then
+    echo "This release does not run on this computer yet: it is for ${PLATFORMS// /, }, and Docker here is $platform. Autonomy was not installed." >&2
+    exit 11
+fi
 
 # ── 4. Verify every signature, then pull ─────────────────────────────────────
 for name in $IMG_NAMES; do

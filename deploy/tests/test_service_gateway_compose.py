@@ -163,7 +163,7 @@ with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
 code = os.environ["T_CODE_VOLUME"]
 if args[:1] == ["version"]:
-    print("1.47")
+    print(os.environ.get("T_PLATFORM", "linux/amd64") if "Arch" in args[-1] else "1.47")
 if args[:2] == ["volume", "inspect"]:
     sys.exit(0 if os.path.isdir(code) else 1)
 if args[:2] == ["volume", "create"]:
@@ -203,10 +203,18 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
                T_LOG=str(log), T_CODE_VOLUME=str(code))
     env.pop("WSL_DISTRO_NAME", None)
 
-    result = subprocess.run(
-        ["bash", str(REPO_ROOT / "deploy" / "quickstart.sh"), "--bare", "--yes",
-         "--source", str(source), "--http-port", "18080"],
-        capture_output=True, text=True, env=env, timeout=60)
+    command = ["bash", str(REPO_ROOT / "deploy" / "quickstart.sh"), "--bare", "--yes",
+               "--source", str(source), "--http-port", "18080"]
+    # Another processor is refused before anything is built or created.
+    other = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                           env=dict(env, T_PLATFORM="linux/arm64"))
+    assert other.returncode == 11 and "Docker here is linux/arm64. Autonomy was not installed." in other.stderr
+    assert not code.exists()
+    assert set(log.read_text().splitlines()) <= {
+        "docker compose version", "docker version --format {{.Server.APIVersion}}",
+        "docker version --format {{.Server.Os}}/{{.Server.Arch}}"}
+
+    result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stderr
 
     calls = log.read_text().splitlines()
