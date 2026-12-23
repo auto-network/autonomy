@@ -65,7 +65,6 @@ without your asking, as recorded on a new installation in December 2026:
 | To | When and why | Stop it |
 |---|---|---|
 | github.com | Every 6 hours, to see whether there is an update | The choice "Automatically check for and notify me of updates" at the first set-up |
-| relay.auto.network | From the first start, to fetch the public notes of the Autonomy project; for now about every 12 seconds, also if you chose "This computer only". It sees your network address, nothing of your work | In a host terminal: `graph follow remove autonomy` |
 | Docker, Ubuntu, Node.js, npm, Python, GitHub, Google (for Chrome) and the assistants' makers | When the images your assistants run in are built, and when they are renewed | No assistant runs without them |
 
 Off until you switch it on:
