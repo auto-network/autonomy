@@ -345,11 +345,12 @@ def test_a_frozen_server_is_still_caught_on_the_first_frame_wait(tmp_path, monke
             # The verdict, not merely a retry: an earlier attempt can record a
             # retry for a connect refused before the listener accepted.
             await _eventually(lambda: _peer_row(puller_db, server_key.public_hex)[1] == "PeerUnresponsive", timeout=15)
+            # Read before the peer is let go: an attempt that then gets through clears the error, rightly.
+            retries, error = _peer_row(puller_db, server_key.public_hex)
         finally:
             frozen["release"].set()
             await puller.stop()
             await server.stop()
-        retries, error = _peer_row(puller_db, server_key.public_hex)
         assert retries >= 1 and error == "PeerUnresponsive"
         assert time.monotonic() - started < 8.0
     asyncio.run(run())
