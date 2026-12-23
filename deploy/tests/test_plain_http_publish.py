@@ -336,12 +336,6 @@ def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
     assert "code" not in _bash(body)
 
 
-def test_compose_passes_on_what_the_installer_found():
-    env = _compose_config({"AUTONOMY_LOCAL_DOOR": "checked"})["services"]["dashboard"]["environment"]
-    assert env["AUTONOMY_LOCAL_DOOR"] == "checked"
-    assert not _compose_config()["services"]["dashboard"]["environment"]["AUTONOMY_LOCAL_DOOR"]
-
-
 def test_the_guides_send_the_first_visit_to_the_local_door():
     guide = (REPO_ROOT / "deploy" / "install" / "INSTALL.md").read_text()
     assert "Open `https://localhost:8080`" not in guide

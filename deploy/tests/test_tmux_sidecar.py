@@ -60,24 +60,13 @@ def test_tmux_service_mounts_the_node_volumes_socket_and_socket_dir():
     assert config["volumes"]["autonomy-tmux"]["name"] == "autonomy-tmux"
 
 
-#: What only the dashboard's own container may be told.
-DASHBOARD_ONLY = {
-    # Vouches for the localhost port published for that container. A dashboard
-    # started by hand in a terminal would inherit it for a port nobody checked
-    # (tools/dashboard/first_setup.py).
-    "AUTONOMY_LOCAL_DOOR",
-}
-
-
 def test_tmux_service_carries_every_autonomy_variable_the_dashboard_gets():
     services = _compose_config()["services"]
     dashboard_env = {
         k: v for k, v in services["dashboard"]["environment"].items()
-        if k.startswith("AUTONOMY_") and k not in DASHBOARD_ONLY
+        if k.startswith("AUTONOMY_")
     }
     tmux_env = services["tmux"]["environment"]
-    assert DASHBOARD_ONLY <= set(services["dashboard"]["environment"])
-    assert not DASHBOARD_ONLY & set(tmux_env)
     for key, value in dashboard_env.items():
         assert tmux_env.get(key) == value, key
 
