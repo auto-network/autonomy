@@ -51,6 +51,7 @@ from tools.graph.schemas.registry import (
 OVERVIEW_SET_ID = "session.overview"
 GENERATION_SET_ID = "session.summary.generation"
 CONFIG_SET_ID = "session.summary.config"
+CONFIG_LISTS = ("page_orgs", "unattended_orgs")
 CONFIG_KEY = "default"
 SCHEMA_REVISION = 1
 
@@ -182,7 +183,7 @@ class SummaryConfigV1(SettingSchema):
         super().validate(payload)
         if not 1 <= int(payload.get("keyframe_every", 10)) <= 100:
             raise SchemaValidationError("keyframe_every must be 1-100")
-        for name in ("page_orgs", "unattended_orgs"):
+        for name in CONFIG_LISTS:
             orgs = payload.get(name, [])
             if not isinstance(orgs, list) or not all(isinstance(o, str) and is_org_slug(o) and o != "machine" for o in orgs):
                 raise SchemaValidationError(f"{name} is a list of organization slugs")
