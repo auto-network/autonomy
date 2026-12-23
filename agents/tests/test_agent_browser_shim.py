@@ -184,15 +184,29 @@ def test_idle_limit_closes_browser_and_notifies_session(shim):
     assert not (shim.state / "idle.sentinel").exists()
 
 
-def test_daemon_death_is_reported_and_orphaned_chrome_is_reaped(shim):
-    assert shim("--session", "crash", "open", "about:blank").returncode == 0
-    os.kill(_daemon_pid(shim, "crash"), signal.SIGKILL)
+def _summary_of_a_death(shim, session: str) -> str:
+    assert shim("--session", session, "open", "--new", "about:blank").returncode == 0
+    before = len(shim.posts)
+    os.kill(_daemon_pid(shim, session), signal.SIGKILL)
 
-    assert _wait(lambda: any(p["body"].get("status") == "exited" for p in shim.posts), 25)
-    summary = next(p["body"]["summary"] for p in shim.posts if p["body"]["status"] == "exited")
-    assert "exited without being closed" in summary
-    assert "reaped 1 orphaned Chrome tree" in summary
-    assert _counts(shim)["orphans"] == 0
+    def told():
+        return [p["body"]["summary"] for p in shim.posts[before:] if p["body"].get("status") == "exited"]
+    assert _wait(lambda: told(), 25)
+    return told()[0]
+
+
+def test_daemon_death_is_reported_and_orphaned_chrome_is_reaped(shim):
+    # Orphan sweeps are machine-wide by design: another test that closes its
+    # browser in this moment may take the orphan first. The death is reported
+    # all the same, every time; the sweep only has to be ours once.
+    for n in range(3):
+        summary = _summary_of_a_death(shim, f"crash{n}")
+        assert "exited without being closed" in summary
+        if "reaped 1 orphaned Chrome tree" in summary:
+            break
+    else:
+        pytest.fail(f"three orphans in a row were not reaped by their own sentinel: {summary}")
+    assert _wait(lambda: _counts(shim)["orphans"] == 0, 10)
 
 
 def _sentinel_is_sleeping(shim, name: str) -> bool:
