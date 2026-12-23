@@ -84,6 +84,9 @@ _TYPE_LABELS = {
 # ── trusted lookups ───────────────────────────────────────────
 
 
+NO_BINDING = "This organization is not registered on auto.network yet."
+
+
 def _load_binding(org: str | None) -> tuple[dict | None, str | None]:
     """The org's auto.network binding row → (payload, error).
 
@@ -98,9 +101,7 @@ def _load_binding(org: str | None) -> tuple[dict | None, str | None]:
     except Exception as e:
         return None, f"could not read the org's network binding: {e}"
     if not members:
-        return None, (
-            "This organization is not registered on auto.network yet."
-        )
+        return None, NO_BINDING
     payload = members[0].payload
     if not isinstance(payload, dict) or not payload.get("registry_url"):
         return None, "the org's network binding row is malformed"

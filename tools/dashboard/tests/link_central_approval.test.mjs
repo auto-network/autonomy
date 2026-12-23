@@ -257,3 +257,51 @@ test('a planner refusal reports its detail and opens no review', async () => {
   await assert.rejects(operateLinkDirectly({ op: 'publish', request: { org: 'autonomy' } }), /register autonomy from its organization page/);
   assert.equal(document.querySelector('[data-testid=approval-dialog]'), null);
 });
+
+
+/* ── nothing registered here: this computer only (auto-wfv8o) ── */
+
+const NOT_YET = { error: 'not_registered', detail: 'This dashboard is not registered with auto.network yet.' };
+function unregistered(answer, { stays = false } = {}) {
+  direct();
+  const usual = globalThis.fetch;
+  const seen = { asked: [], prepares: 0 };
+  let registered = false;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/links/operations') {
+      seen.prepares += 1;
+      if (!registered) return { ok: false, status: 422, json: async () => NOT_YET };
+    }
+    return usual(url, options);
+  };
+  window.AutonomyRegistry = { offer: async (o) => { seen.asked.push(o); registered = answer === 'chosen' && !stays; return answer; } };
+  return seen;
+}
+test.afterEach(() => { if (globalThis.window) delete window.AutonomyRegistry; });
+
+for (const [type, reason] of [['fleet:join', 'computer'], ['org:join', 'invite'], ['note', 'link']]) {
+  test(`publishing ${type} without a registration offers it with '${reason}', and goes on after a yes`, async () => {
+    const seen = unregistered('chosen');
+    const outcome = operateLinkDirectly({ op: 'publish', request: { org: 'personal', target_type: type } });
+    await until(() => q('#primary'));
+    assert.deepEqual(seen, { asked: [{ reason }], prepares: 2 });
+    q('#close').click();
+    assert.equal(await outcome, null);
+  });
+}
+test('Not now publishes nothing, says nothing and leaves the page as it was', async () => {
+  const seen = unregistered('declined');
+  assert.equal(await operateLinkDirectly({ op: 'publish', request: { org: 'personal', target_type: 'fleet:join' } }), null);
+  assert.deepEqual([seen.asked.length, seen.prepares], [1, 1]);
+  assert.equal(document.querySelector('[data-testid=approval-dialog]'), null);
+});
+test('still not registered after a yes: said once, not offered in a circle', async () => {
+  const seen = unregistered('chosen', { stays: true });
+  await assert.rejects(operateLinkDirectly({ op: 'publish', request: { org: 'personal', target_type: 'note' } }), /not registered with auto.network yet/);
+  assert.deepEqual([seen.asked.length, seen.prepares], [1, 2]);
+});
+test('taking a link back never offers to register', async () => {
+  const seen = unregistered('chosen');
+  await assert.rejects(operateLinkDirectly({ op: 'revoke', request: { org: 'personal' } }), /not registered/);
+  assert.equal(seen.asked.length, 0);
+});

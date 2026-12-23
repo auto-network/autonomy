@@ -5,7 +5,7 @@ import {openFleetApproval} from '../static/js/components/fleet-approval.js';
 import {mintPasswordArmor} from '../static/js/ceremony/root-factor-policy.js';
 import {bytesToHex} from '../static/js/ceremony/primitives.js';
 const {JSDOM}=createRequire(import.meta.url)('jsdom');
-let dom,dialog,armor,rootPub,calls;
+let dom,dialog,armor,rootPub,calls,choice;
 const q=s=>document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
 async function until(fn){for(let i=0;i<300&&!fn();i++)await new Promise(r=>setTimeout(r,10));assert.ok(fn(),q('#error')?.textContent+' / '+q('#result')?.textContent);}
 test.before(async()=>{
@@ -17,7 +17,7 @@ test.before(async()=>{
 test.beforeEach(()=>{
   dom=new JSDOM('<body></body>',{url:'https://example.test'});global.window=dom.window;global.document=dom.window.document;
   window.matchMedia=()=>({matches:false});window.Element.prototype.getAnimations=()=>[];window.Element.prototype.animate=()=>({cancel(){}});
-  calls=[];
+  calls=[];choice='opted_in';
   global.fetch=async(url,options)=>{
     calls.push({url,body:options?.body?JSON.parse(options.body):null});
     let value;
@@ -25,6 +25,7 @@ test.beforeEach(()=>{
     else if(url==='/api/identity/personal')value={armored_private_key:armor,root_pub:rootPub};
     else if(url==='/api/identity/factor-policy')value={armor_version:3,factors:[{factor_id:'pw',label:'Password'}]};
     else if(url.endsWith('/approval-decision'))value={resolution:{outcome:JSON.parse(options.body).outcome}};
+    else if(url==='/api/network/registration-choice')value={ok:true,choice};
     else if(url==='/api/fleet/runtime')value={ok:true};
     else value={review:{application_result:{execution:{ok:true}}}};
     return {ok:true,json:async()=>value};
@@ -38,6 +39,12 @@ function open(bootstrap=false){
     local_bootstrap_machine_id:bootstrap?'12'.repeat(32):null,
   }}},{onResolved(){},onClose(){}});
 }
+test('after a no to auto.network nothing is signed, and the person reads why',async()=>{
+  choice='declined';open();q('#machine-name').value='Studio Mac';q('#machine-name').dispatchEvent(new window.Event('input'));
+  q('#code-matches').checked=true;q('#code-matches').dispatchEvent(new window.Event('change'));
+  q('#primary').click();await until(()=>/adding one needs it/.test(document.querySelector('[data-testid=approval-dialog]').shadowRoot.textContent));
+  assert.deepEqual(calls.map(c=>c.url),['/api/network/registration-choice']);
+});
 test('review starts with a blank name; closing does not decide',()=>{
   open();assert.equal(q('#machine-name').value,'');assert.equal(q('#machine-name').maxLength,80);
   // The code the operator compares with the joining machine is on the review.

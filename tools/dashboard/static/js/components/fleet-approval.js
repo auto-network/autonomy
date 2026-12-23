@@ -51,6 +51,10 @@ export function openFleetApproval(item, { onResolved, onClose }) {
       if (!name || Array.from(name).length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
         throw new Error('Machine name must be 1–80 characters without ASCII controls.');
       }
+      // Said no to auto.network after inviting: say what adding needs, sign nothing.
+      if ((await request('/api/network/registration-choice')).choice === 'declined') {
+        throw new Error('You chose not to use auto.network. Your computers reach each other through it, so adding one needs it. To add this computer, invite it again and choose Register.');
+      }
       const opened = await openRoot({ ...options, title: 'Add a fleet machine' });
       if (!opened) throw new Error('Approval cancelled.');
       try {

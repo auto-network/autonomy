@@ -26,6 +26,9 @@ const ERRORS = {
   unavailable: 'The Dashboard could not complete this request. Try again.',
 };
 
+/* Links that let a computer or a person in, for the offer's own words. */
+const OFFER_REASONS = {'fleet:join': 'computer', 'org:join': 'invite'};
+
 async function readJson(url, init) {
   const response = await fetch(url, init);
   const data = await response.json().catch(() => ({}));
@@ -187,14 +190,24 @@ export async function openLinkCentralApproval(item, {
  * an unlock. Resolves to the executor's output, or null when the operator
  * closes the review without confirming. */
 export async function operateLinkDirectly({op, request, requester = 'This Dashboard'}, {sign = _signLinkDecision} = {}) {
-  const prepared = await readJson('/api/links/operations', {
+  const prepare = () => readJson('/api/links/operations', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({op, request}),
+  });
+  // Nothing is registered with auto.network here (this computer only): the
+  // one offer to register, explained, and after a yes what was asked for goes
+  // on. Asked once; Not now leaves the page as it was (auto-wfv8o).
+  const prepared = await prepare().catch(async (error) => {
+    const registry = globalThis.window?.AutonomyRegistry;
+    if (error.code !== 'not_registered' || op !== 'publish' || !registry) throw error;
+    const reason = OFFER_REASONS[request?.target_type] || 'link';
+    return await registry.offer({reason}) === 'chosen' ? prepare() : null;
   }).catch((error) => {
     // A planner refusal says exactly why; there is nothing to sign.
-    if (error.code === 'invalid_request') throw new Error(error.detail || error.message);
+    if (error.code === 'invalid_request' || error.code === 'not_registered') throw new Error(error.detail || error.message);
     throw error;
   });
+  if (!prepared) return null;
   const sheet = linkSheet({...(prepared.review || {}), op}, prepared.signing || {});
   const operationUrl = '/api/links/operations/' + encodeURIComponent(prepared.operation_id);
   return await new Promise((resolve, reject) => {

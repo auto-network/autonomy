@@ -74,6 +74,10 @@ def build_approval_runtime():
             if decision:
                 raise ValueError("Decline has no payload")
             return {}
+        from tools.dashboard import registration_choice
+        if registration_choice.declined():
+            # The new computer registers from its first sign-in on (auto-zind4).
+            raise ValueError("A second computer needs auto.network, which the person declined")
         staged = payload["staged"]
         expected = {"machine_name", "approval", "roster_entry"}
         if staged["local_bootstrap_machine_id"]:

@@ -72,6 +72,17 @@ test('Not now declines without registering', async () => {
   assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'reach' }], 'Not now is recorded');
 });
 
+test('adding another computer says why it needs auto.network', async () => {
+  const { w, calls } = boot();
+  const choice = w.AutonomyRegistry.offer({ reason: 'computer' });
+  const screen = w.document.querySelector('#registry-offer').textContent;
+  assert.match(screen, /To add another of your computers/);
+  assert.match(screen, /reach each other through auto\.network, so adding one needs it/);
+  btn(w, 'decline').click();
+  await choice;
+  assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'invite' }], 'a reason the stored choice knows');
+});
+
 test('Register runs the sign-on with the registry and resolves chosen', async () => {
   const { w, calls } = boot({ results: [[]] });
   const choice = w.AutonomyRegistry.offer({ reason: 'reach' });

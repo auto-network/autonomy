@@ -65,7 +65,8 @@ def op_for_kind(kind: str) -> str:
 
 def plan(op: str, request: Any) -> dict:
     """Validate and freeze one link operation, or raise LinkOperationError
-    ("invalid_request", reason) with the reason the requester should see.
+    ("invalid_request" or :data:`NOT_REGISTERED`, reason) with the reason the
+    requester should see.
 
     Returns ``{request, staged, review}``. ``staged`` is the exact registry
     request the operator signs plus the binding it was built against
@@ -82,16 +83,26 @@ def plan(op: str, request: Any) -> dict:
     raise LinkOperationError("invalid_request", "unknown link operation")
 
 
+#: Refused because nothing is registered with auto.network here. The page
+#: answers it with the offer to register (static/js/registry-offer.js).
+NOT_REGISTERED = "not_registered"
+SECOND_COMPUTER_NEEDS_IT = ("You chose not to use auto.network. Your computers reach each other "
+                            "through it, so adding one needs it.")
+
+
 def _binding_or_refuse(org: str | None) -> dict:
     binding, error = links._load_binding(org)
     if binding is not None:
         return binding
     if links._is_registerable_on_first_publish(org):
         raise LinkOperationError(
-            "invalid_request",
+            NOT_REGISTERED,
             f"{org} is not registered with auto.network yet: register it from its "
             f"organization page (/orgs/{org}) first, then publish",
         )
+    if error == links.NO_BINDING:
+        raise LinkOperationError(NOT_REGISTERED, "This dashboard is not registered with auto.network yet."
+                                 if org in (None, "personal") else error)
     raise LinkOperationError("invalid_request", error or f"{org} has no auto.network binding")
 
 
@@ -106,6 +117,13 @@ def _plan_publish(request: dict) -> dict:
         raise LinkOperationError("invalid_request", str(exc)) from None
     org = request.get("org")
     binding = _binding_or_refuse(org)
+    if request.get("target_type") == "fleet:join":
+        # Registered once and declined since: a second computer needs
+        # auto.network, so the page says so and asks again (auto-zind4).
+        from tools.dashboard import registration_choice
+
+        if registration_choice.declined():
+            raise LinkOperationError(NOT_REGISTERED, SECOND_COMPUTER_NEEDS_IT)
     target = links._resolve_target(request.get("target_type", ""),
                                    request.get("target_uuid", ""), org, request)
     if target.get("error"):

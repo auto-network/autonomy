@@ -37,7 +37,12 @@
     reach: 'To reach this dashboard from anywhere',
     invite: 'To invite people from other computers',
     link: 'To share a link other people can open',
+    computer: 'To add another of your computers',
   };
+  // Why it is needed, where the person may have chosen "this computer only".
+  var WHY = { computer: 'Your computers reach each other through auto.network, so adding one needs it.' };
+  // The reasons the stored choice knows (network_registration_choice.py).
+  var STORED = { reach: 'reach', invite: 'invite', link: 'link', computer: 'invite' };
 
   // What registering provides, each with its icon (merged design ab56bcb8,
   // "Connect beyond this machine").
@@ -68,7 +73,7 @@
   // never runs on an unrecorded choice.
   async function recordChoice(choice, reason) {
     var body = { choice: choice };
-    if (REASONS[reason]) body.reason = reason;
+    if (STORED[reason]) body.reason = STORED[reason];
     var response = await deps.fetch('/api/network/registration-choice', {
       method: 'POST', cache: 'no-store', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -147,6 +152,7 @@
             }).join('') + '</ul></details>'
           : (REASONS[opts.reason] ? '<p class="ob-kick">' + esc(REASONS[opts.reason]) + '</p>' : '') +
             '<h1 class="ob-title">Connect beyond this computer</h1>' +
+            (WHY[opts.reason] ? '<p class="ob-lede">' + esc(WHY[opts.reason]) + '</p>' : '') +
             '<div class="ro-feats">' + FEATURES.map(featureHtml).join('') + '</div>' +
             '<p class="ro-e2e">' + LOCK + '<span><b>End-to-end encrypted.</b> Only you and the people you share with can read it.</span></p>' +
             '<details class="ob-tech"><summary>What auto.network can see</summary><ul>' +

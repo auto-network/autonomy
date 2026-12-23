@@ -43,22 +43,59 @@ def _personal_binding() -> bool:
     return binding is not None
 
 
+def _joined_by_invitation() -> bool:
+    """Whether this computer was added to the person's others.
+
+    An invitation to add one is carried by auto.network and only a registered
+    person can publish one (link_operations refuses it, and the approval, after
+    a no). So an approved enrollment waiting for its first sign-in, or another
+    active computer beside this one in the roster, says the person is
+    registered, before their choice has synchronized to here.
+    """
+    from tools.dashboard import fleet_enrollment_routes as fleet
+    from tools.network import fleet_roster
+
+    _store, recovery, delivery = fleet._local_completion_state()
+    if recovery is not None and delivery is not None:
+        return True
+    context = fleet._runtime_context()
+    if context is None:
+        return False
+    root_pub, own = context
+    return bool(set(fleet_roster.current_roster(root_pub)) - {own.machine_pub})
+
+
+def declined() -> bool:
+    """True when the person said not to register."""
+    row = recorded()
+    return row is not None and row["choice"] == DECLINED
+
+
 def state() -> dict:
     """``{"registry", "choice", "bound"}``: whether sign-in does the personal
-    registry work. An explicit choice decides; with none, an existing personal
+    registry work. An explicit choice decides. With none, an existing personal
     binding counts as opted in (registered before the choice was recorded),
-    and no binding as not registered."""
+    and so does having joined by an invitation: the choice and the binding
+    reach a new computer only by the synchronization that needs both
+    (auto-zind4). Otherwise not registered."""
+    readable = True
     try:
         row = recorded()
     except Exception:
+        # Not "never asked": it may be a no, so nothing is inferred from it.
         logger.exception("registration choice unreadable")
-        row = None
+        row, readable = None, False
     try:
         bound = _personal_binding()
     except Exception:
         bound = False
     choice = row["choice"] if row else None
     registry = choice == OPTED_IN if choice else bound
+    if readable and not choice and not bound:
+        try:
+            registry = _joined_by_invitation()
+        except Exception:
+            logger.exception("fleet membership unreadable for the registration choice")
     return {"registry": registry, "choice": choice, "bound": bound,
             "decided_at": row.get("decided_at") if row else None}
 
@@ -83,4 +120,4 @@ def record(choice: str, reason: str | None = None) -> dict:
     return payload
 
 
-__all__ = ["DECLINED", "OPTED_IN", "recorded", "record", "registry_enabled", "state"]
+__all__ = ["DECLINED", "OPTED_IN", "declined", "recorded", "record", "registry_enabled", "state"]

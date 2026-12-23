@@ -134,6 +134,19 @@ def test_standalone_conversion_commits_both_public_roster_entries(ceremony, monk
     assert c.approvals.status(aid).resolution.payload['decision'] == decision
 
 
+def test_no_grant_after_a_no_to_auto_network(ceremony):
+    from tools.dashboard import registration_choice
+    c = ceremony
+    actor = HumanApprovalActor._verified(c.root.public_hex)
+    registration_choice.record('declined')
+    with pytest.raises(ApprovalServiceError, match='invalid_decision'):
+        c.approvals.decide(c.aid, actor, outcome='granted', decision=c.decision)
+    assert c.approvals.status(c.aid).resolution is None
+    registration_choice.record('opted_in')
+    c.approvals.decide(c.aid, actor, outcome='granted', decision=c.decision)
+    assert fleet.decision_status(c.aid) == 'granted'
+
+
 def test_roster_write_failure_is_not_reported_as_success(ceremony, monkeypatch):
     c = ceremony
     def fail_write(*args, **kwargs):

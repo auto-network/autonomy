@@ -169,3 +169,79 @@ def test_personal_relay_work_follows_the_choice(store, monkeypatch):
     assert fer._reachability_binding() == binding
     asyncio.run(delegate(peer_machine_pub="ab" * 32, scope="personal", operation_id="op3"))
     assert calls and calls[0][0] == "personal"
+
+
+# A computer added by an invitation (auto-zind4).
+
+@pytest.fixture
+def fleet_store(store, monkeypatch):
+    from tools.dashboard import fleet_enrollment_routes as fleet
+    from tools.graph.db import GraphDB
+    from tools.network import fleet_roster, machine_boot
+    from tools.network.idkit import KeyPair
+
+    GraphDB.create_org_db("machine", type_="personal").close()
+    root, waiting = KeyPair.generate(), {"value": (None, None, None)}
+    monkeypatch.setattr(fleet.fleet_tunnel_server, "_personal_root_pub", lambda: root.public_hex)
+    monkeypatch.setattr(fleet, "_local_completion_state", lambda: waiting["value"])
+
+    def computer(name, *, here=False):
+        entry = fleet_roster.enroll(root, machine_id=name * 32, machine_pub=KeyPair.generate().public_hex)
+        fleet_roster.store_entry(entry, org=None)
+        if here:
+            machine_boot._write_row({"machine_id": entry.machine_id}, org="machine")
+        return entry
+
+    return store[0], store[1], root, computer, waiting
+
+
+def test_a_computer_that_joined_nothing_and_was_not_asked_stays_unregistered(fleet_store):
+    module, _bound, _root, computer, _waiting = fleet_store
+    assert module.state()["registry"] is False
+    computer("11", here=True)           # the first computer's own roster entry
+    assert module.state() == {"registry": False, "choice": None, "bound": False, "decided_at": None}
+
+
+def test_an_approved_computer_registers_from_its_first_sign_in(fleet_store):
+    module, _bound, _root, _computer, waiting = fleet_store
+    waiting["value"] = (object(), object(), None)
+    assert module.state()["registry"] is False, "asked, not yet approved"
+    waiting["value"] = (object(), object(), object())
+    assert module.state()["registry"] is True
+
+
+def test_a_joined_computer_registers_until_the_synced_choice_decides(fleet_store):
+    module, bound, _root, computer, _waiting = fleet_store
+    computer("11", here=True)
+    computer("22")
+    assert module.state()["registry"] is True and module.state()["choice"] is None, "nothing is recorded for the person"
+    module.record("declined")           # as it arrives with the synchronization
+    assert module.state()["registry"] is False
+    module.record("opted_in")
+    assert module.state()["registry"] is True
+
+
+def test_a_computer_that_joined_before_the_choice_was_recorded_follows_its_binding(fleet_store):
+    module, bound, _root, computer, _waiting = fleet_store
+    computer("11", here=True)
+    computer("22")
+    bound["value"] = True
+    assert module.state()["registry"] is True
+    module.record("declined")
+    assert module.state()["registry"] is False
+
+
+def test_a_choice_that_cannot_be_read_is_not_taken_for_never_asked(fleet_store, monkeypatch, caplog):
+    """It may be a no: the binding decides, nothing is inferred, and the log says so."""
+    module, bound, _root, computer, _waiting = fleet_store
+    computer("11", here=True)
+    computer("22")
+
+    def busy():
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(module, "recorded", busy)
+    assert module.state()["registry"] is False
+    assert "registration choice unreadable" in caplog.text
+    bound["value"] = True
+    assert module.state()["registry"] is True

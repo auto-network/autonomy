@@ -39,7 +39,7 @@ from tools.dashboard import link_operations as ops
 #: A prepared operation not signed within this window is gone.
 PREPARED_WINDOW_SECONDS = 1800
 _STATUS = {
-    "invalid_request": 422, "not_found": 404, "stale_envelope": 409,
+    "invalid_request": 422, ops.NOT_REGISTERED: 422, "not_found": 404, "stale_envelope": 409,
     "authority_refused": 409, "running": 409, "window_closed": 409, "unavailable": 503,
 }
 
@@ -54,7 +54,7 @@ def _refusal(exc: Exception) -> JSONResponse:
         code = "unavailable"
     body = {"error": code}
     detail = getattr(exc, "detail", None)
-    if code in ("authority_refused", "invalid_request") and isinstance(detail, str):
+    if code in ("authority_refused", "invalid_request", ops.NOT_REGISTERED) and isinstance(detail, str):
         body["detail"] = detail[:500]
     return _no_store(body, status_code=_STATUS[code])
 

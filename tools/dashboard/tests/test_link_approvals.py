@@ -149,11 +149,11 @@ def _plan_publish(target, meta=None):
                                 "target_type": "present", "meta": meta or {}})
 
 
-def _plan_refusal(request):
+def _plan_refusal(request, code="invalid_request"):
     """Plan a publish that must be refused; return the reason it names."""
     with pytest.raises(ops.LinkOperationError) as exc:
         ops.plan("publish", request)
-    assert exc.value.code == "invalid_request"
+    assert exc.value.code == code
     assert isinstance(exc.value.detail, str) and exc.value.detail
     return exc.value.detail
 
@@ -470,7 +470,7 @@ def test_keyed_unregistered_org_plan_names_registration_not_c1(tmp_path, monkeyp
     _seed_org_key("unregorg", root)   # unregorg owns a key, no binding of its own
     _resolvable_target(monkeypatch)
     detail = _plan_refusal({"org": "unregorg", "target_uuid": TARGET,
-                            "target_type": "present", "meta": {"ttl": 3600}})
+                            "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered with auto.network yet" in detail
     assert "/orgs/unregorg" in detail
     assert "C1" not in detail and "ceremony" not in detail
@@ -494,7 +494,7 @@ def test_sealed_keyed_unregistered_org_is_registerable(tmp_path, monkeypatch, ro
     link_approvals._require_startable_serving("sealedorg")
     _resolvable_target(monkeypatch)
     detail = _plan_refusal({"org": "sealedorg", "target_uuid": TARGET,
-                            "target_type": "present", "meta": {"ttl": 3600}})
+                            "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered with auto.network yet" in detail
     assert "/orgs/sealedorg" in detail
     from tools.graph.db import GraphDB
@@ -508,7 +508,7 @@ def test_unkeyed_org_plan_errors_cleanly_without_codename(tmp_path, monkeypatch,
     _isolated_orgs_with_peer_binding(tmp_path, monkeypatch, root, "nokeyorg")
     _resolvable_target(monkeypatch)
     detail = _plan_refusal({"org": "nokeyorg", "target_uuid": TARGET,
-                            "target_type": "present", "meta": {"ttl": 3600}})
+                            "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered on auto.network" in detail   # the binding error
     assert "/orgs/nokeyorg" not in detail
     assert "C1" not in detail and "ceremony" not in detail
