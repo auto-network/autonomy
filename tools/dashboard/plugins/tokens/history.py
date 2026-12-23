@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable
 
 from tools.dashboard import model_prices
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens.week import SESSIONS
+from tools.dashboard.plugins.tokens.week import SESSIONS, provider
 from tools.dashboard.tokens_rollup import TOKENS_ROLLUP_ORG, TOKENS_ROLLUP_SET_ID
 
 MONTH_DAYS, YEAR_MONTHS = 30, 12
@@ -30,20 +30,23 @@ def months_of(today: date) -> list[str]:
     return [f"{m // 12}-{m % 12 + 1:02d}" for m in range(at - YEAR_MONTHS + 1, at + 1)]
 
 
-def settled(months: Iterable[str]) -> list[tuple[str, list[dict[str, Any]]]]:
-    """``[(day, entries)]`` of every machine."""
+def settled(months: Iterable[str]) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """``[(day, machine id, entries)]`` of every machine."""
     from tools.graph import settings_ops
-    return [(m.key.partition(":")[0], m.payload["entries"]) for month in months
+    return [(m.key.partition(":")[0], m.key.partition(":")[2], m.payload["entries"]) for month in months
             for m in settings_ops.read_set(TOKENS_ROLLUP_SET_ID, org=TOKENS_ROLLUP_ORG, peers=[], key_prefix=f"{month}-").members]
 
 
-def build(rows: list[tuple[str, list[dict[str, Any]]]], *, today: date, week: float | None, plan_of: Callable[[str], str | None]) -> dict[str, Any]:
-    """*week*: what one week of all plans holds (week.one_week)."""
+def build(rows: list[tuple[str, str, list[dict[str, Any]]]], *, today: date, week: float | None, plan_of: Callable[[str], str | None],
+          sizes: dict[str, float] | None = None) -> dict[str, Any]:
+    """*week*: what one week of all plans holds. *sizes*: of which plans that is
+    known (week.sizes); work of another is not in the bars, which are shares of
+    that week, but in the parts, which are not."""
     days = [(today - timedelta(days=MONTH_DAYS - i)).isoformat() for i in range(MONTH_DAYS)]        # up to yesterday
     months = months_of(today)
     bars = {"month": {d: dict.fromkeys(KINDS, 0.0) for d in days}, "year": {m: dict.fromkeys(KINDS, 0.0) for m in months}}
     by: dict[str, dict[str, dict[Any, float]]] = {r: {"org": {}, "model": {}, "plan": {}} for r in bars}
-    for day, entries in rows:
+    for day, _machine, entries in rows:
         places = [(r, k) for r, k in (("month", day), ("year", day[:7])) if k in bars[r]]
         for e in entries:
             if e.get("paid_by", "plan") != "plan":
@@ -51,8 +54,9 @@ def build(rows: list[tuple[str, list[dict[str, Any]]]], *, today: date, week: fl
             weight = model_prices.weight(e["model"], tuple(e[c] for c in USAGE_COMPONENTS)) or 0.0
             use = e.get("use")
             kind = "unknown" if not use else "sessions" if use in SESSIONS else "background"
+            told = sizes is None or e["account"] in sizes or f"?{provider(None, e['model'])}" in sizes
             for r, k in places:
-                bars[r][k][kind] += weight
+                bars[r][k][kind] += weight if told else 0.0
                 for name, key in (("org", e["org"]), ("model", model_prices.model_key(e["model"])), ("plan", plan_of(e["account"]))):
                     by[r][name][key] = by[r][name].get(key, 0.0) + weight
     share = lambda w: round(w / week * 100, 2) if week else None

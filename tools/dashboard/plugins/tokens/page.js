@@ -5,7 +5,7 @@
 
 /* Every fixed word on the screen; everything else is the view state. */
 window.TOKENS_WORDS = {
-  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits', estimated: 'Estimated from what each plan reports',
+  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits', estimated: 'Estimated from what each plan reports', uncounted: function (n, of) { return n.toLocaleString() + ' of ' + of.toLocaleString() + ' calls are missing here: their plan or their model can\u2019t be measured yet.'; },
   aboutTitle: 'How this is counted',
   about: ['Each plan says how much of its week is used. That is divided among everything that ran, by how heavy its calls were. So it is an estimate.',
     'Calls you pay for one by one, and work on your own computer, are not in it.'],

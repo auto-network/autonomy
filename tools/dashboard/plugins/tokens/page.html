@@ -41,6 +41,7 @@
   <div class="plot"><template x-for="(d,i) in days" :key="d.at"><button :class="i!==day&&'off'" @click="day=i" :aria-pressed="i===day" :aria-label="dayName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,days)"></i></template></button></template></div>
   <div class="ax"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
   <p class="sub sm" style="padding:12px 0 8px" x-show="week_known" x-text="W.estimated"></p>
+  <p class="chip" style="white-space:normal;padding-bottom:10px" x-show="days[day].uncounted" x-text="W.uncounted(days[day].uncounted,days[day].calls)"></p>
  </section>
  <section class="card" data-part="left" x-show="left.length">
   <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="leftWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)<30?'var(--warn)':'var(--s)')"></i></span></button></template>

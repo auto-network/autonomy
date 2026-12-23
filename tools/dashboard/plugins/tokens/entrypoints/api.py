@@ -384,13 +384,18 @@ async def get_week_local(request: Request) -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(_week_here, bounds, readings, read_at))
 
 
-def _history(now: float, size: float | None, accounts: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    today = datetime.fromtimestamp(now, timezone.utc).date()
+def _settled(now: float) -> list[tuple[str, str, list[dict[str, Any]]]] | None:
     try:
-        return history.build(history.settled(history.months_of(today)), today=today, week=size, plan_of=lambda account: (accounts.get(account) or {}).get("alias"))
-    except Exception:  # noqa: BLE001 — the days before it still show
+        return history.settled(history.months_of(datetime.fromtimestamp(now, timezone.utc).date()))
+    except Exception:  # noqa: BLE001 — the seven days still show
         logger.exception("tokens: the settled days could not be read")
         return None
+
+
+def _machine_ids(pubs: set[str]) -> set[str]:
+    from tools.dashboard import session_presence
+    roster = session_presence._active_roster() or {} if pubs else {}
+    return {roster[pub] for pub in pubs if pub in roster}
 
 
 async def get_screen(request: Request) -> JSONResponse:
@@ -406,8 +411,8 @@ async def get_screen(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     from agents import use_gate
     now = time.time()
-    accounts, reading, (uses, names), machines, what_runs = await asyncio.gather(
-        asyncio.to_thread(_accounts), asyncio.to_thread(_openrouter_reading), asyncio.to_thread(_uses), _machines(), _running(now))
+    accounts, reading, (uses, names), machines, what_runs, rows = await asyncio.gather(
+        asyncio.to_thread(_accounts), asyncio.to_thread(_openrouter_reading), asyncio.to_thread(_uses), _machines(), _running(now), asyncio.to_thread(_settled, now))
     readings, read_at = week.readings_of(accounts, now), openrouter_usage.reading_epoch(reading)
 
     async def ask(machine: dict) -> dict:
@@ -422,14 +427,20 @@ async def get_screen(request: Request) -> JSONResponse:
     asked = await asyncio.gather(*(ask(m) for m in machines))
     answers = [m for m in asked if m.get("data")]
     label_of = lambda use: names.get(use) or use_gate.label_for(use)
-    days = week.build(answers, bounds=bounds, accounts=accounts, label_of=label_of,
+    silent = await asyncio.to_thread(_machine_ids, {m["machine_pub"] for m in asked if not m.get("data")})
+    if silent and rows is None:         # then nobody knows what they did, and no share could be right
+        readings = {}
+    days = week.build(answers, bounds=bounds, accounts=accounts if readings else {a: {**x, "reading": None} for a, x in accounts.items()}, label_of=label_of,
+                      absent=week.settled_work(rows or (), machines=silent, readings=readings),
                       controls=week.controls_of(uses, label_of=label_of, machine=next(m["label"] for m in machines if m["local"])))
-    size = days.pop("week")
+    size, known = days.pop("week"), days.pop("sizes")
     running_on = {m["label"] for m in what_runs["machines"] if m["reachable"]}
     return JSONResponse({
         "at": now, "machines": [{"label": m["label"], "missing": [part for part, there in (("days", m.get("data")), ("working", m["label"] in running_on)) if not there]} for m in asked],
         "left": week.left(answers, accounts=accounts, openrouter=openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in asked])),
-        **days, "working": what_runs["by_kind"], "history": await asyncio.to_thread(_history, now, size, accounts)})
+        **days, "working": what_runs["by_kind"], 
+        "history": None if rows is None else history.build(rows, today=datetime.fromtimestamp(now, timezone.utc).date(), week=size, sizes=known,
+                                                          plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})
 
 
 routes: list = [

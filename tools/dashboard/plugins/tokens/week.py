@@ -7,13 +7,15 @@ answers for its own calls (:func:`local`) and one joins them (:func:`build`).
 What a plan covers is given in hundredths of ONE WEEK of all plans together. A
 provider only says how much of its week is used; how much work a whole week
 holds follows from that and from the work recorded in the same time. So it is
-an estimate, and None as long as no plan has used enough to tell. What an API
+an estimate, and None as long as no plan has used enough to tell. Work of a
+plan nobody can tell this of, and calls of a model without a price, are not in
+the shares: how many calls are missing is said for each day. What an API
 account was charged stays in dollars and what ran on the own computer in
 minutes: the three are never added together.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
 from agents import use_gate
@@ -29,8 +31,8 @@ NAMED = 60
 ENOUGH_PERCENT = 3
 WEEK_S = 7 * 86400
 KEPT_S = 600
-_SUMMED = ("weight", "runs", "cost_usd", "unknown", "ms")
-_days: dict[tuple[float, float], tuple[float, tuple[dict, dict, set[str]]]] = {}
+_SUMMED = ("runs", "cost_usd", "unknown", "ms")
+_days: dict[tuple[float, float], tuple[float, tuple[dict, dict, dict[str, str]]]] = {}
 SESSIONS = (use_gate.SESSION_USE, use_gate.CHILD_SESSION_USE)
 _SUMS = ", ".join(f"SUM({c})" for c in USAGE_COMPONENTS)
 
@@ -47,33 +49,43 @@ def bounds_of(text: str) -> list[float]:
     return days
 
 
-def _weight(model: str | None, counts: Iterable[Any]) -> float:
-    return model_prices.weight(model, tuple(int(c or 0) for c in counts)) or 0.0
+def _weight(model: str | None, counts: Iterable[Any]) -> float | None:
+    """None for a model without a price: its calls are ``uncounted``, never nothing."""
+    return model_prices.weight(model, tuple(int(c or 0) for c in counts))
 
 
-def _day(conn: Any, since: float, until: float) -> tuple[dict, dict, set[str]]:
-    """One day's sums: by (use, payer), and by session; and the plans that were used."""
-    plans: set[str] = set()
-    uses: dict[tuple, dict[str, float]] = {}
+def provider(harness: str | None, model: str | None) -> str:
+    """Whose plan a call was on, when its record doesn't say it by the account."""
+    name = model_prices.model_key(model)
+    return harness or next((h for h, starts in (("claude", "claude"), ("codex", "gpt"), ("grok", "grok")) if name.startswith(starts)), "")
+
+
+def _day(conn: Any, since: float, until: float) -> tuple[dict, dict, dict[str, str]]:
+    """One day's sums: by (use, payer), and by session; and the plans that were
+    used. ``plans`` in a sum: {plan: [weight, calls, calls without a price]}."""
+    plans: dict[str, str] = {}
+    uses: dict[tuple, dict[str, Any]] = {}
     sessions: dict[str, dict[str, Any]] = {}
 
-    def of(use: str | None, paid_by: str) -> dict[str, float]:
-        return uses.setdefault((use, paid_by), dict.fromkeys(_SUMMED, 0))
+    def of(use: str | None, paid_by: str) -> dict[str, Any]:
+        return uses.setdefault((use, paid_by), {**dict.fromkeys(_SUMMED, 0), "plans": {}})
 
     def session(name: str, org: str | None) -> dict[str, Any]:
-        return sessions.setdefault(name, {"org": org, "weight": 0.0, "cost_usd": 0.0, "accounts": {}})
-    for use, paid_by, name, model, account, org, cost, unknown, ms, *counts in conn.execute(
-            f"SELECT use, paid_by, tmux_name, model, account, MAX(org), SUM(cost_usd), SUM(cost_usd IS NULL), SUM(duration_ms), {_SUMS} "
-            "FROM token_usage WHERE kind = 'usage' AND at >= ? AND at < ? GROUP BY 1, 2, 3, 4, 5", (since, until)):
+        return sessions.setdefault(name, {"org": org, "cost_usd": 0.0, "plans": {}})
+    for use, paid_by, name, model, account, harness, org, cost, unknown, ms, calls, *counts in conn.execute(
+            f"SELECT use, paid_by, tmux_name, model, account, harness, MAX(org), SUM(cost_usd), SUM(cost_usd IS NULL), SUM(duration_ms), COUNT(*), {_SUMS} "
+            "FROM token_usage WHERE kind = 'usage' AND at >= ? AND at < ? GROUP BY 1, 2, 3, 4, 5, 6", (since, until)):
         into = of(use, paid_by)
         if paid_by == "plan":
             weight = _weight(model, counts)
-            into["weight"] += weight
-            plans |= {account} - {None, ""}
-            if use in SESSIONS and name:
-                s = session(name, org)
-                s["weight"] += weight
-                s["accounts"][account or ""] = s["accounts"].get(account or "", 0.0) + weight
+            # A call whose launch recorded no account goes by its provider.
+            harness = provider(harness, model)
+            plan = account or f"?{harness}"
+            for where in (into, *([session(name, org)] if use in SESSIONS and name else ())):
+                p = where["plans"].setdefault(plan, [0.0, 0, 0])
+                p[0], p[1], p[2] = p[0] + (weight or 0.0), p[1] + int(calls), p[2] + (int(calls) if weight is None else 0)
+            if account:
+                plans[account] = harness
         elif paid_by == "api":
             into["cost_usd"] += float(cost or 0.0)
             into["unknown"] += int(unknown or 0)
@@ -88,7 +100,7 @@ def _day(conn: Any, since: float, until: float) -> tuple[dict, dict, set[str]]:
     return uses, sessions, plans
 
 
-def _kept_day(conn: Any, since: float, until: float, now: float) -> tuple[dict, dict, set[str]]:
+def _kept_day(conn: Any, since: float, until: float, now: float) -> tuple[dict, dict, dict[str, str]]:
     """A day that is over hardly changes, so its sums are kept for a while."""
     if until > now:
         return _day(conn, since, until)
@@ -105,41 +117,52 @@ def local(conn: Any, *, bounds: list[float], readings: dict[str, tuple[float, fl
     """This machine's part. *readings*: for each plan the time its provider's
     percentage is about, from the start of its week to when it was read;
     *openrouter_at*: when OpenRouter's own figures were read."""
-    plans: set[str] = set()
+    plans: dict[str, str] = {}
     days = len(bounds) - 1
     uses: dict[tuple, dict[str, Any]] = {}
     sessions: dict[str, dict[str, Any]] = {}
+
+    def spread(into: dict[str, Any], day: int, found: dict[str, list]) -> None:
+        for plan, sums in found.items():
+            into.setdefault(plan, [[0, 0, 0] for _ in range(days)])[day] = sums
     for day, (since, until) in enumerate(zip(bounds, bounds[1:])):
         by_use, by_session, used = _kept_day(conn, since, until, now)
-        plans |= used
+        plans.update(used)
         for (use, paid_by), sums in by_use.items():
-            into = uses.setdefault((use, paid_by), {"use": use, "paid_by": paid_by, **{k: [0] * days for k in _SUMMED}})
+            into = uses.setdefault((use, paid_by), {"use": use, "paid_by": paid_by, "plans": {}, **{k: [0] * days for k in _SUMMED}})
             for k in _SUMMED:
                 into[k][day] = sums[k]
+            spread(into["plans"], day, sums["plans"])
         for name, sums in by_session.items():
-            s = sessions.setdefault(name, {"session": name, "org": sums["org"], "weight": [0.0] * days, "cost_usd": [0.0] * days, "accounts": {}})
-            s["weight"][day], s["cost_usd"][day] = sums["weight"], sums["cost_usd"]
-            for account, weight in sums["accounts"].items():
-                s["accounts"][account] = s["accounts"].get(account, 0.0) + weight
+            s = sessions.setdefault(name, {"session": name, "org": sums["org"], "cost_usd": [0.0] * days, "plans": {}})
+            s["cost_usd"][day] = sums["cost_usd"]
+            spread(s["plans"], day, sums["plans"])
+    weight = lambda s, day: sum(p[day][0] for p in s["plans"].values())
+    unweighed = lambda s, day: 0 if weight(s, day) else sum(p[day][1] for p in s["plans"].values())        # by its calls, so that it is named too
     # Every day's heaviest first, so that none of them loses its own to a busier day.
     keep: set[str] = set()
-    ranked = [sorted((n for n in sessions if sessions[n][unit][day]), key=lambda n: -sessions[n][unit][day])
-              for unit in ("weight", "cost_usd") for day in range(days)]
+    ranked = [sorted((n for n in sessions if of(sessions[n], day)), key=lambda n: -of(sessions[n], day))
+              for of in (weight, lambda s, day: s["cost_usd"][day], unweighed) for day in range(days)]
     for place in range(max(map(len, ranked), default=0)):
         for names in ranked:
             if place < len(names) and len(keep) < NAMED:
                 keep.add(names[place])
     marks = ",".join("?" for _ in keep)
     labels = dict(conn.execute(f"SELECT tmux_name, label FROM tmux_sessions WHERE tmux_name IN ({marks})", sorted(keep))) if keep else {}
-    named = [{**{k: v for k, v in s.items() if k != "accounts"}, "label": labels.get(n) or "",
-              "account": max(s["accounts"], key=s["accounts"].get, default="") or None} for n, s in sessions.items() if n in keep]
+    named = [{**s, "label": labels.get(n) or ""} for n, s in sessions.items() if n in keep]
     rest = [s for n, s in sessions.items() if n not in keep]
+    others: dict[str, list[list]] = {}
+    for s in rest:
+        for plan, sums in s["plans"].items():
+            into = others.setdefault(plan, [[0, 0, 0] for _ in range(days)])
+            for d in range(days):
+                into[d] = [a + b for a, b in zip(into[d], sums[d])]
     return {
         "uses": list(uses.values()), "sessions": named,
-        "others": {"n": len(rest), **{k: [sum(s[k][d] for s in rest) for d in range(days)] for k in ("weight", "cost_usd")}},
-        "hits": use_gate.hits(since=bounds[0]), "plans": sorted(plans), "starts": use_gate.starts_by_hour(bounds),
+        "others": {"n": len(rest), "plans": others},
+        "hits": use_gate.hits(since=bounds[0]), "plans": plans, "starts": use_gate.starts_by_hour(bounds),
         "openrouter": None if openrouter_at is None else ledger_read.recorded_at_openrouter(conn, openrouter_at),
-        "read": {account: sum(_weight(model, counts) for model, *counts in conn.execute(
+        "read": {account: sum(_weight(model, counts) or 0.0 for model, *counts in conn.execute(
             f"SELECT model, {_SUMS} FROM token_usage WHERE kind = 'usage' AND paid_by = 'plan' AND account = ? AND at >= ? AND at < ? GROUP BY 1",
             (account, since, until))) for account, (since, until) in readings.items()},
     }
@@ -161,21 +184,22 @@ def readings_of(accounts: dict[str, dict[str, Any]], now: float) -> dict[str, tu
     return out
 
 
-def one_week(accounts: dict[str, dict[str, Any]], read: dict[str, float]) -> float | None:
-    """How much work one week of all plans together holds. A plan that can't be
-    told yet counts as the average of the others of its provider."""
+def sizes(accounts: dict[str, dict[str, Any]], read: dict[str, float]) -> dict[str, float]:
+    """How much work one week of each plan holds, for the plans it can be told
+    of. One that can't be told yet counts as the average of the others of its
+    provider; with none of them known it isn't here. ``?claude`` stands for
+    calls whose launch recorded no account."""
     own: dict[str, float] = {}
     for account, a in accounts.items():
         percent = (a.get("reading") or {}).get("weekly_used_percent")
         if read.get(account) and isinstance(percent, (int, float)) and percent >= ENOUGH_PERCENT:
             own[account] = read[account] / percent * 100
-    if not own:
-        return None
-    week = 0.0
-    for account, a in accounts.items():
-        others = [size for other, size in own.items() if accounts[other]["harness"] == a["harness"]]
-        week += own.get(account) or (sum(others) / len(others) if others else 0.0)
-    return week
+    out = {}
+    for harness in {accounts[account]["harness"] for account in own}:
+        alike = [size for account, size in own.items() if accounts[account]["harness"] == harness]
+        average = out[f"?{harness}"] = sum(alike) / len(alike)
+        out.update({account: own.get(account, average) for account, a in accounts.items() if a["harness"] == harness})
+    return out
 
 
 def _by(who: str) -> str:
@@ -213,47 +237,91 @@ def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], 
     return out
 
 
+def settled_work(rows: Iterable[tuple[str, str, list[dict[str, Any]]]], *, machines: set[str],
+                 readings: dict[str, tuple[float, float]]) -> dict[str, float]:
+    """What the machines that don't answer now did for each plan in the time its
+    percentage is about, from the days they had settled: without it a plan's
+    week would look smaller than it is, and every share larger. A day that
+    lies partly in that time counts for that part."""
+    out: dict[str, float] = {}
+    for day, machine, entries in rows:
+        if machine not in machines:
+            continue
+        begins = datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
+        for e in entries:
+            since, until = readings.get(e["account"], (0.0, 0.0))
+            inside = min(begins + 86400, until) - max(begins, since)
+            if inside > 0 and e.get("paid_by", "plan") == "plan":
+                out[e["account"]] = out.get(e["account"], 0.0) + inside / 86400 * (_weight(e["model"], (e[c] for c in USAGE_COMPONENTS)) or 0.0)
+    return out
+
+
 def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[str, dict[str, Any]],
-          label_of: Callable[[str], str], controls: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+          label_of: Callable[[str], str], controls: dict[str, list[dict[str, Any]]] | None = None, absent: dict[str, float] | None = None) -> dict[str, Any]:
     """The seven days of the view state, from each machine's ``{label, data}``.
-    *controls*: the limits and stops of each kind of work, by its use."""
+    *controls*: the limits and stops of each kind of work, by its use. *absent*:
+    :func:`settled_work` of the machines that did not answer."""
     days = len(bounds) - 1
-    read: dict[str, float] = {}
+    read = dict(absent or {})
+    harness: dict[str, str] = {}
     for m in answers:
+        harness.update(m["data"]["plans"])
         for account, weight in m["data"]["read"].items():
             read[account] = read.get(account, 0.0) + weight
-    week = one_week(accounts, read)
+    known = sizes(accounts, read)
+    week = sum(known.get(account, 0.0) for account in accounts) or None
+    # An account that isn't signed in any more goes by its provider, too.
+    told = lambda plan: plan in known or f"?{harness.get(plan, '')}" in known
+    weight = lambda plans: [sum(p[d][0] for plan, p in plans.items() if told(plan)) for d in range(days)]
     share = lambda weights: [round(w / week * 100, 2) for w in weights] if week else None
+
+    def join(into: dict[str, list], more: dict[str, list]) -> None:
+        for plan, sums in more.items():
+            mine = into.setdefault(plan, [[0, 0, 0] for _ in range(days)])
+            for d in range(days):
+                mine[d] = [a + b for a, b in zip(mine[d], sums[d])]
     plus = lambda into, more: [a + b for a, b in zip(into, more)]
     none = [0.0] * days
     kinds: dict[tuple, dict[str, Any]] = {}
     where: dict[str, dict[str, list[int]]] = {}
     for m in answers:
         for u in m["data"]["uses"]:
-            k = kinds.setdefault((u["use"], u["paid_by"]), {n: list(none) for n in ("weight", "runs", "cost_usd", "unknown", "ms")})
-            for n in k:
+            k = kinds.setdefault((u["use"], u["paid_by"]), {"plans": {}, **{n: list(none) for n in _SUMMED}})
+            for n in _SUMMED:
                 k[n] = plus(k[n], u[n])
+            join(k["plans"], u["plans"])
             if u["use"]:
                 at = where.setdefault(u["use"], {})
                 at[m["label"]] = plus(at.get(m["label"], none), u["runs"])
+    for k in kinds.values():
+        k["weight"] = weight(k["plans"])
     total = lambda chosen: [sum(k["weight"][d] for (use, paid_by), k in kinds.items() if paid_by == "plan" and chosen(use)) for d in range(days)]
+    # One of which nothing could be counted has no share; nothing used is 0.
+    any_told = lambda plans: not plans or any(told(plan) and any(p[d][1] > p[d][2] for d in range(days)) for plan, p in plans.items())
     agents = []
     for use in sorted({use for use, paid_by in kinds if use and use not in SESSIONS and paid_by != "local" and not use.startswith("session.")}):
         plan, api = kinds.get((use, "plan")), kinds.get((use, "api"))
         agents.append({
             "id": use, "label": label_of(use), "runs": [int(r) for r in plus((plan or {}).get("runs", none), (api or {}).get("runs", none))],
-            "used": share(plan["weight"]) if plan else None, "cost": [round(c, 4) for c in api["cost_usd"]] if api else None,
+            "used": share(plan["weight"]) if plan and any_told(plan["plans"]) else None, "cost": [round(c, 4) for c in api["cost_usd"]] if api else None,
             **({"unknown": [int(n) for n in api["unknown"]]} if api and any(api["unknown"]) else {}),
             "hit": sorted({d for m in answers for at in m["data"].get("hits", {}).get(use, ()) for d in range(days) if bounds[d] <= at < bounds[d + 1]}),
             "controls": (controls or {}).get(use, []),
             "hours": [[sum(h) for h in zip([0] * 24, *(m["data"]["starts"][use][d] for m in answers if use in m["data"].get("starts", {})))] for d in range(days)],
             "where": {label: [int(n) for n in runs] for label, runs in where[use].items()}})
-    sessions = [{"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m['label']}", "label": s["label"] or s["session"], "org": s["org"],
-                 "plan": (accounts.get(s["account"] or "") or {}).get("alias"), "used": share(s["weight"]),
-                 **({"cost": [round(c, 4) for c in s["cost_usd"]]} if any(s["cost_usd"]) else {})}
-                for m in answers for s in m["data"]["sessions"]]
-    others = [sum(m["data"]["others"]["weight"][d] for m in answers) for d in range(days)]
+    def one(m: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
+        most = max(s["plans"], key=lambda plan: sum(p[1] for p in s["plans"][plan]), default="")
+        return {"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m['label']}", "label": s["label"] or s["session"], "org": s["org"],
+                "plan": (accounts.get(most) or {}).get("alias"), "used": share(weight(s["plans"])) if any_told(s["plans"]) else None,
+                **({"cost": [round(c, 4) for c in s["cost_usd"]]} if any(s["cost_usd"]) else {})}
+    sessions = [one(m, s) for m in answers for s in m["data"]["sessions"]]
+    others: dict[str, list] = {}
+    for m in answers:
+        join(others, m["data"]["others"]["plans"])
     sums = {"sessions": share(total(lambda use: use in SESSIONS)), "background": share(total(lambda use: use and use not in SESSIONS)), "unknown": share(total(lambda use: not use))}
+    plans = [x for (_use, paid_by), k in kinds.items() if paid_by == "plan" for x in k["plans"].items()]
+    calls = [sum(p[d][1] for _plan, p in plans) for d in range(days)]
+    uncounted = [sum(p[d][2] if told(plan) else p[d][1] for plan, p in plans) for d in range(days)]
     # If each kind ran up to its limit with its heaviest run of these days. The
     # limits hold for an organization on each machine by itself.
     most = 0.0
@@ -262,10 +330,10 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
         runs = max((plan["weight"][d] / plan["runs"][d] for d in range(days) if plan and plan["runs"][d]), default=0.0)
         most += runs * sum(c["per_day"] for c in a["controls"] if c["state"] != "stopped") * len(answers)
     return {
-        "week": week, "estimated": True, "week_known": week is not None,
-        "days": [{"at": bounds[d], **{n: v[d] if v else None for n, v in sums.items()}} for d in range(days)],
+        "week": week, "sizes": known, "estimated": True, "week_known": week is not None,
+        "days": [{"at": bounds[d], **{n: v[d] if v else None for n, v in sums.items()}, "calls": calls[d], "uncounted": uncounted[d]} for d in range(days)],
         "background": {"agents": agents, "most_in_a_day": round(most / week * 100, 1) if week else None},
         "sessions": sorted(sessions, key=lambda s: -sum(s["used"] or none)),
-        "others": {"n": sum(m["data"]["others"]["n"] for m in answers), "used": share(others)},
+        "others": {"n": sum(m["data"]["others"]["n"] for m in answers), "used": share(weight(others))},
         "local": [{"id": use, "label": label_of(use), "minutes": [round(ms / 60000, 1) for ms in k["ms"]]} for (use, paid_by), k in sorted(kinds.items(), key=lambda x: str(x[0])) if paid_by == "local" and use],
     }

@@ -49,6 +49,9 @@ async function open(answer) {
   check("five sessions and the others", p.text('[data-part="sessions"] .r').endsWith("Volunteer rota 0.7% | Others 1.6%"));
   await p.tap('[data-part="sessions"] .r', "Others");
   check("all of them, and those without a name on their own", p.text('[data-part="sessions"] .r').endsWith("far too long for one line of a phone 0.3% | Others 0.2%"));
+  check("nothing is missing today", !p.text(".tk").includes("are missing here"));
+  await p.tap('[data-part="use"] .plot button:nth-of-type(6)');
+  check("calls that can't be weighed are said, for their day", p.text('[data-part="use"] .chip') === "12 of 905 calls are missing here: their plan or their model can\u2019t be measured yet.");
   await p.tap('[data-part="use"] .plot button:nth-of-type(4)');
   check("another day", p.text('[data-part="use"] h2') === "Sunday" && p.text('[data-part="background"] .r').startsWith("Project status 2.1% 150 of 150 runs Limit reached"));
   await p.tap('[data-part="use"] .plot button:nth-of-type(7)');

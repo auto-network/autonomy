@@ -38,7 +38,7 @@ def db(tmp_path, monkeypatch):
     n = iter(range(10**6))
 
     def add(day, millions=0.0, *, use=WORK, name="s1", paid_by="plan", account="a1", hour=12, **more):
-        dashboard_db.record_usage_events([{"event_key": str(next(n)), "tmux_name": name, "at": CHICAGO[day] + hour * 3600, "account": account, "org": "acme",
+        dashboard_db.record_usage_events([{"event_key": str(next(n)), "tmux_name": name, "at": CHICAGO[day] + hour * 3600, "account": account, "org": "acme", "harness": "claude",
                                            "model": MODEL, "output_tokens": int(millions * 1_000_000), "use": use, "paid_by": paid_by, **more}])
     yield add
     dashboard_db.reset_conn()
@@ -76,9 +76,49 @@ def test_sessions_background_and_what_nobody_named_are_three(db):
     db(6, 1), db(6, 2, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r2"), db(6, 1, use=None, name="old")
     db(5, 1, use=use_gate.CHILD_SESSION_USE, name="s2")
     got = _whole({"a1": _account(70)})
-    assert got["days"][6] == {"at": CHICAGO[6], "sessions": 10, "background": 40, "unknown": 10} and got["days"][5]["sessions"] == 10
+    assert got["days"][6] == {"at": CHICAGO[6], "sessions": 10, "background": 40, "unknown": 10, "calls": 5, "uncounted": 0} and got["days"][5]["sessions"] == 10
     (agent,) = got["background"]["agents"]
     assert (agent["label"], agent["runs"][6], agent["used"][6], agent["cost"], agent["where"]["m0"][6], agent["hit"], agent["hours"][6][:2]) == ("Checks for private information", 2, 40, None, 2, [3], [2, 0])
+
+
+def test_a_model_without_a_price_is_said_and_never_silently_nothing(db):
+    """On 23 December 2026 more than half of a machine's calls were of such a model, and their share stood there as nothing."""
+    db(6, 1), db(6, 3, name="s2", model="claude-new-9"), db(6, 3, name="s2", model="claude-new-9"), db(6, 1, model="claude-haiku-5.5"), db(5, 1, use=SCAN, name="", run_id="r", model="")
+    got = _whole({"a1": _account(20)})
+    assert [(d["calls"], d["uncounted"]) for d in got["days"]] == [(0, 0)] * 5 + [(1, 1), (4, 2)]
+
+
+def test_work_of_a_plan_nobody_can_measure_is_no_share_of_the_others(db):
+    """Codex gave no reading: its 9,000 calls stood in the Claude plans' week."""
+    db(6, 1), db(6, 50, name="s2", account="x1", harness="codex", model="gpt-6.3-astra"), db(6, 7, use=SCAN, name="", run_id="r", account="x1", harness="codex", model="gpt-6.3-astra")
+    got = _whole({"a1": _account(10), "x1": _account(None, harness="codex", alias="Codex")})
+    assert (got["days"][6]["sessions"], got["days"][6]["background"], got["days"][6]["calls"], got["days"][6]["uncounted"]) == (10, 0, 3, 2)
+    assert {s["label"]: s["used"] and s["used"][6] for s in got["sessions"]} == {"s1": 10, "s2": None} and got["background"]["agents"][0]["used"] is None
+    assert _whole({"a1": _account(10), "x1": _account(50, harness="codex")})["days"][6]["uncounted"] == 0
+
+
+def test_a_call_without_an_account_or_of_one_that_is_gone_goes_by_its_provider(db):
+    db(6, 1), db(6, 1, account=None), db(6, 1, account="signed-out"), db(6, 1, account=None, harness=None), db(6, 1, account=None, harness=None, model="gpt-6-sol")
+    got = _whole({"a1": _account(10)})
+    assert (got["days"][6]["sessions"], got["days"][6]["uncounted"]) == (40, 1)
+
+
+def test_a_computer_that_is_off_does_not_make_the_week_smaller(db):
+    """What it had settled counts for the size of the week; the day bars are only of those that answer."""
+    db(6, 1)
+    entry = {"org": "acme", "account": "a1", "model": MODEL, "input_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": 9_000_000, "turns": 1}
+    accounts = {"a1": _account(10)}
+    readings = week.readings_of(accounts, NOW)
+    rows = [("2026-12-20", "off", [entry]), ("2026-12-20", "here", [entry]), ("2026-12-10", "off", [entry]), ("2026-12-20", "off", [{**entry, "paid_by": "api"}])]
+    absent = week.settled_work(rows, machines={"off"}, readings=readings)
+    assert absent == {"a1": pytest.approx(9 * ONE)}
+    data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings=readings, now=NOW)
+    build = lambda absent: week.build([{"label": "Desk", "data": data}], bounds=CHICAGO, accounts=accounts, label_of=label, absent=absent)["days"][6]["sessions"]  # noqa: E731
+    assert (build({}), build(absent)) == (10, 1)
+    since = readings["a1"][0]                                       # a day the week began in the middle of
+    begins = datetime.fromtimestamp(since, timezone.utc)
+    part = week.settled_work([(begins.date().isoformat(), "off", [entry])], machines={"off"}, readings=readings)["a1"] / (9 * ONE)
+    assert part == pytest.approx(1 - (begins.hour * 3600 + begins.minute * 60) / 86400)
 
 
 def test_dollars_and_minutes_stay_apart_from_the_plan(db):
@@ -126,11 +166,12 @@ def test_the_named_ones_and_the_others_are_the_whole_day(db, monkeypatch):
 
 def test_a_day_that_is_over_is_worked_out_once_in_a_while(db, monkeypatch):
     db(5, 1), db(6, 1)
-    conn, read = dashboard_db.get_conn(), lambda now: week.local(conn, bounds=CHICAGO, readings={}, now=now)["uses"][0]["weight"]
+    conn, read = dashboard_db.get_conn(), lambda now: week.local(conn, bounds=CHICAGO, readings={}, now=now)["uses"][0]["plans"]["a1"]
     first = read(NOW)
+    double = lambda day: [2 * x for x in day]             # noqa: E731
     db(5, 1), db(6, 1)
-    assert read(NOW + 60)[5:] == [first[5], 2 * first[6]]           # today is always fresh
-    assert read(NOW + 700)[5:] == [2 * first[5], 2 * first[6]]
+    assert read(NOW + 60)[5:] == [first[5], [*double(first[6])]]           # today is always fresh
+    assert read(NOW + 700)[5:] == [double(first[5]), double(first[6])]
 
 
 def test_what_is_left_of_a_plan_and_at_openrouter(db):
@@ -168,6 +209,7 @@ def _screen(monkeypatch, machines, *, settled=lambda months: [], **parts):
                         "_openrouter_reading": lambda: None, "_refuse_unless_operator": lambda request: None, **parts}.items():
         monkeypatch.setattr(api, name, value)
     monkeypatch.setattr(api.history, "settled", settled)
+    monkeypatch.setattr(api, "_machine_ids", lambda pubs: {f"id-{p}" for p in pubs})
     return json.loads(asyncio.run(api.get_screen(_request(("days=" + ",".join(map(str, CHICAGO))).encode()))).body)
 
 
@@ -197,6 +239,11 @@ def test_a_part_that_cannot_be_read_is_none_and_the_rest_shows(db, monkeypatch):
     db(6, 1)
     got = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=broken)
     assert got["history"] is None and got["days"][6]["sessions"] == 40 and got["working"]["sessions"] == 1
+    # With a computer off as well nobody knows how large the week is: no share rather than a wrong one.
+    async def off(machine, path, params):
+        return {**machine, "data": None, "error": "timed out"}
+    got = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}, {"machine_pub": "b", "local": False, "label": "Home"}], settled=broken, _ask_peer=off)
+    assert got["days"][6]["sessions"] is None and got["week_known"] is False and got["machines"][1]["missing"] == ["days"]
 
 
 def test_what_is_asked_wrongly_is_refused(monkeypatch):
@@ -205,6 +252,15 @@ def test_what_is_asked_wrongly_is_refused(monkeypatch):
     assert asyncio.run(api.get_screen(_request(b"days=1,2"))).status_code == 400
     for bad in ("", good + "&readings=[1]", good + "&openrouter_at=soon"):
         assert asyncio.run(api.get_week_local(_request(bad.encode()))).status_code == 400
+
+
+def test_a_session_whose_work_cannot_be_weighed_is_named_beside_the_heavy_ones(db, monkeypatch):
+    monkeypatch.setattr(week, "NAMED", 3)
+    for i in range(6):
+        db(6, 1 + i, name=f"b{i}")
+    db(6, 9, name="new", model="claude-new-9")
+    got = _whole({"a1": _account(50)})
+    assert {s["label"]: s["used"] is None for s in got["sessions"]} == {"b5": False, "b4": False, "new": True}
 
 
 def test_only_the_operator_sees_it():
@@ -265,7 +321,7 @@ def test_the_pages_invented_state_has_the_names_of_a_real_answer(db, monkeypatch
     async def running_(now):
         return api.running.merge([{"label": "Desk", "machine_pub": "a", "local": True, "data": {
             "running": 1, "spans": [], "since": None, "queued": [], "delayed": [], "started": {}, "approved": []}}], now=now)
-    real = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=lambda months: [("2026-12-22", [entry])], _running=running_,
+    real = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=lambda months: [("2026-12-22", "id-a", [entry])], _running=running_,
                    _uses=lambda: ([row], {}), _openrouter_reading=lambda: reading)
     drawn = json.loads((Path(__file__).parent / "jsdom" / "screen_state.json").read_text())
     for state in (real, drawn):
