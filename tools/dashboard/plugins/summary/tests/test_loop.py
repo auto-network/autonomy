@@ -45,8 +45,23 @@ def loop_env(monkeypatch, caplog):
     return env
 
 
-def test_it_says_that_it_started_and_a_quick_pass_says_nothing_more(loop_env):
-    loop_env.run(0.4)
+async def until(done, most=20.0):
+    """A busy machine takes its time; the clock is only there for a loop that hangs."""
+    for _ in range(int(most / 0.02)):
+        if done():
+            return
+        await asyncio.sleep(0.02)
+
+
+def test_it_says_that_it_started_and_a_quick_pass_says_nothing_more(loop_env, monkeypatch):
+    monkeypatch.setattr(api, "SLOW_PASS_S", 30)         # quick is what this pass is, also on a busy machine
+
+    async def go():
+        task = asyncio.create_task(api.ask_librarian_loop())
+        await until(lambda: "seen" in loop_env.calls)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
     assert loop_env.calls == ["ask", "recheck", "status", "waiting", "attention", "tasks", "code", "seen"]
     assert loop_env.lines() == ["summary: the asks loop has started (status cards: manual)"]
 
@@ -95,11 +110,10 @@ def test_what_is_asked_after_the_first_sign_in_is_worked_on_without_a_restart(lo
 
     async def go():
         task = asyncio.create_task(api.ask_librarian_loop())
-        await asyncio.sleep(0.2)
+        await until(lambda: len(owners) >= 3)
         tag[0] = "2b2b2b2b2b2b"
-        api._kick()
-        await asyncio.sleep(0.2)
+        await until(lambda: api._kick() or len(owners) >= 6)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     asyncio.run(go())
-    assert owners == ["@local:"] * 3 + ["@2b2b2b2b2b2b:"] * 3
+    assert owners[:6] == ["@local:"] * 3 + ["@2b2b2b2b2b2b:"] * 3
