@@ -14,7 +14,7 @@ async function main(){
   const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
-    document:{addEventListener(){},visibilityState:'visible'},
+    document:{addEventListener(){},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
     location:{search:'',hash:'',assign(url){navigated=url;},replace(){}},
     URLSearchParams,
     Event:class{constructor(n){this.type=n;}},
@@ -49,7 +49,7 @@ async function main(){
       throw new Error('unexpected fetch '+url);
     },
   };
-  const guides=()=>calls.filter(c=>c.url==='/api/network/guides').map(c=>c.body);
+  const guides=()=>calls.filter(c=>c.url==='/api/network/guides'&&c.body).map(c=>c.body);
   const factory=new Function(...Object.keys(sandbox),script+'\nreturn welcomeApp;')(...Object.values(sandbox));
   const app=factory();
   app.$root={dataset:{}};
@@ -95,8 +95,8 @@ async function main(){
   await app.submitReach();
   const publish=calls.find(c=>c.url==='/api/network/remote-access/publish');
   assert.deepEqual(publish.body,{mode:'autonomy',label:'boat-lore',app_label:'macbook-air'});
-  // An address at auto.network brings Autonomy's guides along (auto-7w46n).
-  assert.deepEqual(guides(),[{on:true}]);
+  // Nothing is asked or fetched for the guides; they come with Autonomy.
+  assert.deepEqual(guides(),[]);
   assert.equal(app.reach.recorded,true);
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
@@ -228,20 +228,14 @@ async function main(){
   if(app4.reachTimer){clearInterval(app4.reachTimer);app4.reachTimer=null;}
   delete sandbox.window.AutonomyRegistry;
 
-  // Whoever stays off auto.network is asked about the guides: nothing is
-  // ticked, and nothing goes on when the answer could not be stored.
-  for(const [mode,tick,http,answers,recorded] of [['local',false,0,[{on:false}],true],['local',true,0,[{on:true}],true],
-      ['tailscale',false,0,[{on:false}],true],['local',true,409,[{on:true}],true],['local',true,500,[{on:true}],undefined]]){
-    calls.length=0;state.guidesHttp=http;state.publish=null;state.status=unrecorded();
+  // On no choice does Reach send anything about the guides.
+  for(const mode of ['local','tailscale']){
+    calls.length=0;state.guidesHttp=0;state.publish=null;state.status=unrecorded();
     const own=factory();own.$root={dataset:{}};own.reach=null;
     own.reachChoice=mode;own.reachOrigin='https://desktop.tail1234.ts.net';
-    assert.equal(own.reachGuides,false);
-    own.reachGuides=tick;
     await own.submitReach();
-    assert.deepEqual(guides(),answers,mode+' '+tick+' '+http);
-    assert.equal(own.reach?.recorded,recorded);
-    assert.equal(calls.some(c=>c.url==='/api/network/remote-access/publish'),recorded===true);
-    assert.equal(Boolean(own.reachError),http===500);
+    assert.deepEqual(guides(),[],mode);
+    assert.equal(own.reach?.recorded,true);
     own.destroy?.();
   }
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');

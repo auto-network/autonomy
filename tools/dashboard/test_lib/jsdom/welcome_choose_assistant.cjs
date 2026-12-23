@@ -11,7 +11,7 @@ async function main(){
   const state={scan:null,importUsable:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
-    document:{addEventListener(){},visibilityState:'visible'},
+    document:{addEventListener(){},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
     location:{search:'',hash:'',hostname:'localhost',host:'localhost',assign(url){navigated=url;},replace(){}},
     localStorage:(()=>{const m=new Map();return{getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),clear:()=>m.clear()};})(),
     navigator:{clipboard:null},
@@ -261,9 +261,12 @@ async function main(){
   const appH=factory();appH.userName='Maya Chen';
   assert.equal(appH.youLine(),'You\u2019re Maya Chen on this computer.');
   assert.equal(appH.hereOnlyLabel(),'This computer only');
+  assert.equal(appH.hereOnlyLine(),'Only this machine can open Autonomy. You can change this later.');
   sandbox.location.hostname='192.168.1.20';
   assert.equal(appH.youLine(),'You\u2019re Maya Chen on the computer it runs on.');
   assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
+  // The line follows the label: from a phone, 'this machine' would be the phone.
+  assert.equal(appH.hereOnlyLine(),'Only the computer Autonomy runs on can open it. You can change this later.');
   // Copy says what happened.
   appH.signin={code:'ABCD-1234'};
   sandbox.navigator.clipboard={writeText:async()=>{}};

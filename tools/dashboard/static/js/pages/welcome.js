@@ -84,9 +84,6 @@ function welcomeApp() {
     reachMachineTimer: null,
     handoffBusy: false,        // asking for the one-time sign-in link
     handoffError: '',
-    // Autonomy's guides come from auto.network, so whoever stays off it is
-    // asked; with an address there they come along (auto-7w46n).
-    reachGuides: false,
     reachOrigin: '',           // Tailscale: the Tailnet address the operator names
     reachBusy: false,
     reachError: '',
@@ -412,14 +409,6 @@ function welcomeApp() {
       if (this.reachChoice === 'tailscale') return /^https?:\/\/[^\s/]+$/.test((this.reachOrigin || '').trim());
       return this.reachChoice === 'local';
     },
-    async saveGuides(on) {
-      var response = await fetch('/api/network/guides', {
-        method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ on: on }),
-      });
-      // 409: this computer holds the organization they come from.
-      if (!response.ok && response.status !== 409) throw new Error('Your choice about the guides could not be saved. Try again.');
-    },
     reachSubmitText() {
       if (this.reachBusy) return 'Publishing…';
       return 'Continue';
@@ -496,7 +485,6 @@ function welcomeApp() {
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {
-        await this.saveGuides(this.reachChoice === 'autonomy' || this.reachGuides);
         var response = await fetch('/api/network/remote-access/publish', {
           method: 'POST', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -1133,6 +1121,10 @@ function welcomeApp() {
     },
     hereOnlyLabel() {
       return this.onItsComputer() ? 'This computer only' : 'Only the computer it runs on';
+    },
+    // The line follows the label: opened from a phone, 'this' would be the phone.
+    hereOnlyLine() {
+      return (this.onItsComputer() ? 'Only this machine can open Autonomy.' : 'Only the computer Autonomy runs on can open it.') + ' You can change this later.';
     },
     secureDoneLine() {
       var passkey = this.passkeysForHost ? 'a passkey for this address' : '';

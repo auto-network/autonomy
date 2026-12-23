@@ -296,7 +296,7 @@ def test_shell_carries_no_ceremony_code():
                    "publickeycredential", "/api/identity/personal",
                    "/api/identity/passkey", "deriveorgslug"):
         assert banned not in lowered, banned
-    # Thirteen POSTs: one advances an already-persisted Fleet request, one runs
+    # Twelve POSTs: one advances an already-persisted Fleet request, one runs
     # the harness sign-in scan (graph://5f2f5a49-00d v12 FR7a), one starts
     # the first session through the ordinary session-create path (v11
     # §10.6), and one records the reach choice through the remote-access
@@ -309,9 +309,9 @@ def test_shell_carries_no_ceremony_code():
     # Three record the onboarding state on the dashboard: "Just me for now",
     # Getting started finishing it (auto-3my4s), and the Your vault answer.
     # One asks the session images to be built again ("Try now", auto-g5pi0).
-    # One stores the answer about Autonomy's guides (auto-7w46n: a Settings write).
-    assert lowered.count("method: 'post'") == 13
-    assert "/api/network/guides" in lowered
+    # Nothing is asked or stored about Autonomy's guides: they come with it.
+    assert lowered.count("method: 'post'") == 12
+    assert "/api/network/guides" not in lowered
     assert "/api/session-images/try" in lowered
     assert "/api/onboarding/state" in lowered
     assert "/api/network/remote-access/handoff" in lowered

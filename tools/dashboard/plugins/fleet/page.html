@@ -153,9 +153,4 @@
  <p class="activity-caption" x-show="copyError" x-text="copyError"></p>
  <p class="activity-caption" role="alert" x-show="invitationError" x-text="invitationError"></p>
 </section>
-<section class="invitation-card guides-card" aria-label="Autonomy’s guides" x-data="guidesControl()" x-show="available">
- <label class="guides-row"><input type="checkbox" data-testid="fleet-guides" :checked="on" :disabled="busy" @change="change($event.target)">
-  <span><b>Get Autonomy’s guides from auto.network</b><small>auto.network sees this computer’s address, nothing of your work. Without them your assistant knows less about Autonomy. This applies to all your computers.</small></span></label>
- <p class="activity-caption" role="alert" x-show="error" x-text="error"></p>
-</section>
     </div>

@@ -1786,8 +1786,8 @@ def test_plugin_skill_orgs_limits_which_organizations_get_the_skill(tmp_path, mo
 
 @pytest.mark.parametrize("presence, says, never", [
     ("here", None, "Autonomy's notes are not on this computer"),
-    ("coming", "not on this computer yet**", "hasn't switched them on"),
-    ("off", "hasn't switched them on", "not on this computer yet"),
+    ("coming", "not on this computer yet**", "Autonomy's notes are not on this computer.**"),
+    ("off", "Autonomy's notes are not on this computer.**", "not on this computer yet"),
 ])
 def test_the_primer_says_when_autonomys_notes_are_not_here(monkeypatch, presence, says, never):
     from tools.graph import platform_guides

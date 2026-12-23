@@ -184,7 +184,7 @@
         <button data-testid="welcome-begin" @click="beginIdentity()">Begin</button></div>
       <div class="step locked"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
-        <p>It lives on this computer, not on anyone else’s servers. Choose how your phone and your other computers reach it.</p></div></div>
+        <p>Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p></div></div>
       <div class="step locked"><div class="n" x-text="displayNo(3)"></div><div class="body">
         <h2>Secure your account</h2>
         <p>A recovery code and a passkey.</p></div></div>
@@ -211,22 +211,24 @@
       <div class="step current" style="align-items:flex-start" data-testid="welcome-step-reach"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
         <template x-if="!reachChosen()"><div>
-        <p>It lives on this computer, not on anyone else’s servers. Choose how your phone and your other computers reach it.</p>
+        <p>Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p>
         <div class="reach-options">
+          <!-- Each choice: a name and one line (design review, 2026-12-23).
+               What it gives, what it costs; Tailscale's last, for those who use it. -->
           <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
             <input type="radio" name="reach" value="autonomy" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-autonomy"><span class="tick" aria-hidden="true"></span>
-            <div><b>From anywhere</b><span>A web address for your phone and other computers, opened with your passkey.</span></div>
-          </label>
-          <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
-            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-tailscale"><span class="tick" aria-hidden="true"></span>
-            <div><b>My Tailnet</b><span>If you use Tailscale: open it by its Tailnet name on your own devices.</span></div>
+            <div><b>Autonomy Network</b><span>Our relay network lets you reach your dashboard over the internet, end-to-end encrypted and secured by your passkey.</span></div>
           </label>
           <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
             <input type="radio" name="reach" value="local" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-local"><span class="tick" aria-hidden="true"></span>
-            <div><b x-text="hereOnlyLabel()">This computer only</b></div>
+            <div><b x-text="hereOnlyLabel()">This computer only</b><span x-text="hereOnlyLine()">Only this machine can open Autonomy. You can change this later.</span></div>
+          </label>
+          <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
+            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-tailscale"><span class="tick" aria-hidden="true"></span>
+            <div><b>My Tailnet</b><span>If you use Tailscale: open Autonomy by its Tailnet name on your own devices.</span></div>
           </label>
         </div>
-        <!-- From anywhere: two boxes, this computer's name and your domain
+        <!-- Autonomy Network: two boxes, this computer's name and your domain
              (operator, Mac run 5); both permanent, since passkeys belong to
              the exact address. -->
         <template x-if="reachChoice === 'autonomy'">
@@ -258,15 +260,6 @@
             <label for="welcome-reach-origin">This dashboard's Tailnet address</label>
             <input id="welcome-reach-origin" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" spellcheck="false">
           </div>
-        </template>
-        <template x-if="reachChoice === 'local' || reachChoice === 'tailscale'">
-          <label class="pref">
-            <input type="checkbox" data-testid="welcome-reach-guides" x-model="reachGuides">
-            <span class="pref-copy">
-              <span class="pref-label">Get Autonomy’s guides from auto.network</span>
-              <span class="pref-detail">auto.network sees this computer’s address, nothing of your work. Without them your assistant knows less about Autonomy.</span>
-            </span>
-          </label>
         </template>
         <template x-if="reachBusy && reachChoice === 'autonomy'">
           <div>
