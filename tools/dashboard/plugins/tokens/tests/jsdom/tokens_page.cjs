@@ -1,208 +1,107 @@
-// Tokens page fragment (jsdom + vendored Alpine): the approved design fed by
-// /api/tokens/summary. Asserts what the operator asked the screen to answer:
-// is tracking live per machine, spend by account with session counts, an
-// account's weekly reading and its refusals, and a long session drawn by day.
+// The Spend screen (jsdom + vendored Alpine), fed screen_state.json as
+// GET /api/tokens/screen answers it: what stands there, what a tap does, what
+// goes out to stop work or change a limit, and what is said when a figure, a
+// machine or the whole answer is missing.
 "use strict";
-const fs = require("fs");
-const path = require("path");
-const { JSDOM } = require("jsdom");
-
-const ROOT = path.resolve(__dirname, "..", "..");
-const REPO = path.resolve(ROOT, "..", "..", "..", "..");
-const fragment = fs.readFileSync(path.join(ROOT, "page.html"), "utf8");
-const pageJs = fs.readFileSync(path.join(ROOT, "page.js"), "utf8");
-const alpine = fs.readFileSync(path.join(
-  REPO, "tools", "dashboard", "static", "vendor", "alpine-3.15.12.min.js"), "utf8");
-
-let failures = 0;
-function check(name, cond) {
-  if (!cond) { failures += 1; console.error("FAIL: " + name); }
-}
-
-const NOW = Math.floor(Date.now() / 1000);
-const GMAIL = "aaaaaaaa-0000-4000-8000-00000000000a";
-const NET = "bbbbbbbb-0000-4000-8000-00000000000b";
-const counts = (out) => ({ input_tokens: 10, cache_creation_tokens: 20,
-  cache_read_tokens: 1000, output_tokens: out, calls: 3 });
-const accounts = {
-  [GMAIL]: { account: GMAIL, alias: "gmail", harness: "claude",
-             reading: { weekly_used_percent: 97, weekly_resets_at: NOW + 3 * 86400 } },
-  [NET]: { account: NET, alias: "auto-network", harness: "claude",
-           reading: { weekly_used_percent: 7, weekly_resets_at: NOW + 5 * 86400 } },
-};
-const session = (name, out, first, last) => Object.assign(counts(out), {
-  tmux_name: name, machine: "SJC-2", label: "PROJ-9984", org: "anchore",
-  accounts: [GMAIL], model: "claude-opus-5-5", first_at: first, last_at: last });
-const machines = [
-  { label: "Home", machine_pub: "h", local: true, reachable: true,
-    health: { last_call_at: NOW - 60, calls_today: 342 } },
-  { label: "SJC-2", machine_pub: "s", local: false, reachable: false, error: "timed out", health: null },
-];
-const day = 86400, since30 = Math.floor((NOW - 30 * day) / day) * day;
-const limit = { at: NOW - 3600, tmux_name: "auto-1005-151028", account: GMAIL,
-                model: "claude-opus-5-5", detail: "You're out of usage credits.", machine: "SJC-2" };
-const overview = {
-  range: "30d", since: since30, until: NOW, bucket: day, accounts, machines,
-  totals: Object.assign(counts(500), { sessions: 2 }),
-  buckets: [Object.assign({ t: since30 + day, account: GMAIL }, counts(400)),
-            Object.assign({ t: since30 + 2 * day, account: NET }, counts(100))],
-  by_account: [Object.assign({ key: GMAIL, harness: "claude", sessions: 4 }, counts(400)),
-               Object.assign({ key: NET, harness: "claude", sessions: 2 }, counts(100))],
-  by_org: [Object.assign({ key: "anchore", sessions: 3 }, counts(500))],
-  by_model: [Object.assign({ key: "claude-opus-5-5", sessions: 3 }, counts(500))],
-  sessions: [session("auto-1005-151028", 400, NOW - 30 * day, NOW - 60)],
-  limits: [limit], account_history: [],
-};
-const since48 = Math.floor((NOW - 2 * day) / 3600) * 3600;
-const account = Object.assign({}, overview, {
-  range: "48h", since: since48, bucket: 3600,
-  buckets: [Object.assign({ t: since48 + 7200, account: GMAIL }, counts(400))],
-  by_account: [overview.by_account[0]],
-});
-const sessionDaily = Object.assign({}, overview, { range: "90d", bucket: day, since: since30,
-  account_history: [{ since: NOW - 30 * day, account: GMAIL }] });
-const sessionHourly = Object.assign({}, sessionDaily, { bucket: 3600 });
-
-// What spend_state.build made of a filled ledger (test_spend_state writes it).
-const spend = JSON.parse(fs.readFileSync(path.join(__dirname, "spend_state.json"), "utf8"));
-const asked = [], sent = [];
-function respond(url, options) {
-  if (options && options.method) {
-    sent.push([options.method, String(url), options.body ? JSON.parse(options.body) : null]);
-    if (String(url).includes("/resume")) spend.stopped = [];
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
-  }
-  if (String(url) === "/api/tokens/spend") {
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(spend))) });
-  }
-  const q = String(url).split("?")[1] || "";
-  asked.push(q);
-  let body = null;
-  if (q === "range=30d") body = overview;
-  else if (q.startsWith("range=48h&account=")) body = account;
-  else if (q.includes("session=") && q.includes("bucket=86400")) body = sessionDaily;
-  else if (q.includes("session=")) body = sessionHourly;
-  return Promise.resolve({ ok: !!body, status: body ? 200 : 404,
-    json: () => Promise.resolve(body || { error: "unexpected " + q }) });
-}
-
-const html = `<!doctype html><html><head></head><body>
-<header><input id="global-search"><div id="app-topbar-slot"></div></header>
-<main id="content">${fragment}</main></body></html>`;
-const dom = new JSDOM(html, { runScripts: "dangerously", url: "https://localhost:8080/tokens",
-                              pretendToBeVisual: true });
-const { window } = dom;
-window.fetch = respond;
-window.scrollTo = () => {};
-window.eval(pageJs);
-window.eval(alpine);
-
+process.env.TZ = "America/Chicago";
+const fs = require("fs"), path = require("path"), { JSDOM } = require("jsdom");
+const ROOT = path.resolve(__dirname, "..", ".."), REPO = path.resolve(ROOT, "..", "..", "..", "..");
+const read = (...p) => fs.readFileSync(path.join(...p), "utf8");
+const STATE = JSON.parse(read(__dirname, "screen_state.json"));
+let failures = 0, n = 0;
+const check = (name, ok) => { n += 1; if (!ok) { failures += 1; console.error("FAIL: " + name); } };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function open(answer) {
+  const dom = new JSDOM(`<body>${read(ROOT, "page.html")}</body>`, { runScripts: "outside-only", url: "https://dash/tokens", pretendToBeVisual: true });
+  const w = dom.window, sent = [], errors = [];
+  w.addEventListener("error", (e) => errors.push(String(e.message)));
+  w.console.warn = w.console.error = (...a) => errors.push(a.join(" "));
+  const p = { w, sent, errors, answer };
+  w.fetch = (url, opt = {}) => {
+    sent.push({ url, method: opt.method || "GET", body: opt.body ? JSON.parse(opt.body) : null });
+    const a = p.answer(url, opt);
+    return Promise.resolve({ ok: a.status === undefined || a.status < 400, status: a.status || 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(a.body || {}))) });
+  };
+  w.eval(read(ROOT, "page.js"));
+  w.eval(read(REPO, "tools", "dashboard", "static", "vendor", "alpine-3.15.12.min.js"));
+  await wait(60);
+  const visible = (e) => { for (let x = e; x && x.style; x = x.parentElement) if (x.style.display === "none") return false; return true; };
+  p.text = (sel) => [...w.document.querySelectorAll(sel)].filter(visible).map((e) => [...(function* leaf(x) { for (const c of x.childNodes) if (c.nodeType === 3) yield c.data; else if (c.nodeName !== "TEMPLATE" && c.nodeName !== "STYLE" && visible(c)) yield* leaf(c); })(e)].join(" ").replace(/\s+/g, " ").trim()).join(" | ");
+  p.tap = async (sel, words) => { const e = [...w.document.querySelectorAll(sel)].find((x) => visible(x) && (!words || x.textContent.includes(words))); if (!e) { check("there is " + sel + " " + words, false); return; } e.click(); await wait(40); };
+  return p;
+}
+
 (async () => {
-  try {
-    await wait(300);
-    const d = window.document;
-    const root = d.querySelector('[data-testid="tokens-fragment-root"]');
-    check("fragment mounted", !!root);
-    const comp = window.Alpine.$data(root);
-    const text = () => d.body.textContent.replace(/\s+/g, " ");
+  const good = () => ({ body: STATE });
+  let p = await open(good);
+  // -- the page
+  const q = new URL(p.sent[0].url, "https://dash");
+  const days = q.searchParams.get("days").split(",").map(Number);
+  check("it asks for its own eight midnights", q.pathname === "/api/tokens/screen" && days.length === 8 && days.every((d) => new Date(d * 1000).getHours() === 0));
+  const march = p.w.eval("tokensPage()").midnights(new Date(2027, 2, 16, 12));
+  check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
+  check("today: sessions and background, and the most of it in a day", /Today of your weekly limits 6\.6% Your sessions 0\.6% Background at most 5\.4% a day/.test(p.text('[data-part="use"]')));
+  check("what is left", /Work resets in 5 days 67% left \| Personal resets in 30 hours 21% left \| Codex not known \| OpenRouter resets in 8 days \$2\.91 left/.test(p.text('[data-part="left"] .r')));
+  check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
+  check("one organization of two stopped it", p.text('[data-part="background"] .r').includes("Building tasks 0.1% 1 of 40 runs Stopped in Tools"));
+  check("five sessions and the others", p.text('[data-part="sessions"] .r').endsWith("Volunteer rota 0.7% | Others 1.6%"));
+  await p.tap('[data-part="sessions"] .r', "Others");
+  check("all of them, and those without a name on their own", p.text('[data-part="sessions"] .r').endsWith("far too long for one line of a phone 0.3% | Others 0.2%"));
+  await p.tap('[data-part="use"] .plot button:nth-of-type(4)');
+  check("another day", p.text('[data-part="use"] h2') === "Sunday" && p.text('[data-part="background"] .r').startsWith("Project status 2.1% 150 of 150 runs Limit reached"));
+  await p.tap('[data-part="use"] .plot button:nth-of-type(7)');
+  // -- one kind of work
+  await p.tap('[data-part="background"] .r', "Building tasks");
+  check("it says what stopping means, for each organization", p.text(".sheet .btn") === "Start again | Stop" && p.text(".sheet h2") === "Tools | Seedlings" && p.text(".sheet").includes("Tasks wait in line while this is stopped."));
+  p.sent.length = 0;
+  await p.tap(".sheet .btn", "Start again");
+  check("start again goes to its own organization", p.sent[0].method === "POST" && p.sent[0].url === "/api/use/bead.build/resume?org=tools" && p.sent[1].url.startsWith("/api/tokens/screen"));
+  p.sent.length = 0;
+  for (const _ of [1, 2, 3]) await p.tap(".sheet .pm button[aria-label=Raise]");
+  check("a tap is seen at once and not sent yet", p.text(".sheet .pm b").startsWith("20 | 20") && p.sent.length === 0);
+  await wait(700);
+  check("three taps are one save", p.sent.filter((s) => s.method === "PUT").length === 1 && p.sent[0].url === "/api/use/bead.build/limit?org=tools" && p.sent[0].body.per_hour === 20 && p.sent[0].body.per_day === 20);
+  p.answer = (url, o) => o.method ? { status: 500 } : good();
+  await p.tap(".sheet .btn", "Stop");
+  check("what wasn't saved is said, and the old state stands there", p.text(".sheet .say") === "That wasn\u2019t saved. Try again." && p.text(".sheet .btn") === "Start again | Stop");
+  p.answer = good; await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
+  check("the next refresh doesn't take that away", p.text(".sheet .say") === "That wasn\u2019t saved. Try again.");
+  await p.tap(".sheet .back");
+  check("the way back does", p.text(".tk > .say") === "");
+  // -- the other views
+  await p.tap('[data-part="sessions"] .r', "Seed catalogue");
+  check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/auto-7@Desk");
+  await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "OpenRouter");
+  check("who paid by the call, and what nobody recorded", /\$2\.91 left of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
+  await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Personal");
+  check("a plan: where, and by which sessions", /21% left · resets in 30 hours Used on Home Phone app 1\.2% Volunteer rota 0\.7%$/.test(p.text(".sheet")));
+  await p.tap(".sheet .back"); await p.tap('[data-part="working"]');
+  check("working now, with the hours to come", /8 Your sessions 1 Background 2 AM now 2 AM Expected$/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .guess").length === 12);
+  await p.tap(".sheet .back"); await p.tap('[data-part="history"]');
+  check("history: thirty days, and what wasn't recorded has its own name", /Nov 23 Yesterday Your sessions Background Not recorded which/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .c").length === 30);
+  await p.tap(".sheet .seg button", "Model");
+  check("models by their names", p.text(".sheet .r") === "Opus 5.6 80% | Haiku 5.5 20%");
+  await p.tap(".sheet .seg button", "12 months"); await p.tap(".sheet .seg button", "Plan");
+  check("twelve months, by plan", p.w.document.querySelectorAll(".sheet .c").length === 12 && p.text(".sheet .r").endsWith("No plan recorded 5.0%") && p.text(".sheet").includes("Jan This month"));
+  check("no error so far", p.errors.length === 0 || (console.error(p.errors.slice(0, 3)), false));
 
-    check("overview asks the fleet summary", asked[0] === "range=30d");
-    check("Home is live", /Home\s*live/.test(text()));
-    check("an unreachable machine is named", text().includes("SJC-2 (unreachable)"));
-    check("accounts by alias", text().includes("gmail") && text().includes("auto-network"));
-    const rows = comp.breakdowns()[0].rows;
-    check("account rows carry session counts", rows[0].t.sessions === 4 && rows[1].t.sessions === 2);
-    check("top session listed", text().includes("auto-1005-151028"));
-    check("chart has the 30 days", comp.chart().bars.length >= 30);
-
-    comp.open("account", GMAIL);
-    await wait(200);
-    check("account asks its 48 hours", asked.includes("range=48h&account=" + GMAIL));
-    check("weekly reading shown", text().includes("97%"));
-    check("refusal listed", text().includes("You're out of usage credits."));
-
-    comp.back();
-    await wait(100);
-    comp.open("session", "auto-1005-151028");
-    await wait(300);
-    check("a month-long session is redrawn by day",
-      asked.some((q) => q.includes("session=auto-1005-151028") && q.includes("bucket=86400")));
-    check("session chart titled per day", comp.chartTitle().includes("per day"));
-    check("session account span shown", comp.sess().account_spans[0].alias === "gmail");
-
-    // ── Spend: only labels, and values of the state ──
-    comp.show("spend");
-    await wait(300);
-    const sp = d.querySelector('[data-testid="tokens-spend"]');
-    check("spend shows how many run", sp.querySelector(".big").textContent === String(spend.running));
-    check("25 hours are drawn", sp.querySelectorAll(".plot button").length === 25);
-    check("the address names the view", window.location.search === "?view=spend");
-    const words = () => {
-      const walk = d.createTreeWalker(sp, window.NodeFilter.SHOW_TEXT), out = [];
-      let n;
-      while ((n = walk.nextNode())) if (n.textContent.trim() && !n.parentElement.closest("template")) out.push(n.textContent.trim());
-      return out;
-    };
-    const names = [];
-    JSON.stringify(spend, (k, v) => { if (typeof v === "string") names.push(v); return v; });
-    const LABELS = ["Running", "Incomplete", "Missing", "at once", "Estimate", "Next", "Since", "Runs", "Weekly limits", "OpenRouter", "Limit",
-      "None", "Total", "Unexplained", "Balance", "Resume", "Stop", "Not recorded", "Started at", "Last hour", "Last 24 hours",
-      "\u2190 Tokens", "run", "runs", "\u00b7", "\u2212", "+", "Loading", "now"]
-      .concat(...["payer", "amount", "lined", "by"].map((k) => Object.values(window.SPEND_LABELS[k])));
-    const shown = (t) => LABELS.includes(t) || names.includes(t) || spend.accounts.some((a) => [a.harness, a.alias].filter(Boolean).join(" ") === t)
-      || /^[\u2014\u00d7<$\d.,:/% ]*( ?[AP]M)?$/.test(t.replace(/\u202f/g, " ")) || /^(in )?\d+[smhd]( left| ago)?$/.test(t);
-    const typed = words().filter((t) => !shown(t));
-    check("every word is a label or a value: " + JSON.stringify(typed), typed.length === 0);
-    const c = spend.stopped[0];
-    sp.querySelector('[data-testid="resume"]').click();
-    await wait(200);
-    check("resume names the use and its organization",
-      sent[0][0] === "POST" && sent[0][1] === "/api/use/" + encodeURIComponent(c.use) + "/resume?org=" + c.org);
-    check("the page follows the state", !sp.querySelector('[data-testid="stopped"]'));
-    sp.querySelector('[data-testid="use-' + c.use + '"]').click();
-    await wait(100);
-    const typed2 = words().filter((t) => !shown(t));
-    check("nor on the detail: " + JSON.stringify(typed2), typed2.length === 0);
-    sp.querySelectorAll(".pm button")[1].click();
-    sp.querySelectorAll(".pm button")[1].click();
-    await wait(900);
-    check("a limit is saved once, as it ended", sent.length === 2 && sent[1][0] === "PUT"
-      && sent[1][2].per_hour === c.per_hour + 10 && sent[1][2].per_day === c.per_day);
-    // two controls within the same moment, then the page is left at once
-    const view = window.Alpine.$data(sp);
-    const other = view.uses.flatMap((u) => u.controls).find((x) => x.use !== c.use)
-      || Object.assign(JSON.parse(JSON.stringify(c)), { use: "another.use" });
-    view.limit(c, "per_hour", 5);
-    view.limit(other, "per_day", 10);
-    await wait(900);
-    check("each control's limit is saved", sent.slice(2).map((s) => s[1]).sort().join() ===
-      [c.use, other.use].map((u) => "/api/use/" + u + "/limit?org=autonomy").sort().join());
-    view.limit(c, "per_hour", 5);
-    const before = sent.length;
-    comp.show("overview");
-    await wait(100);
-    check("leaving the view sends what still waits", sent.length === before + 1 && sent[before][2].per_hour === c.per_hour);
-    comp.show("spend");
-    await wait(300);
-    const again = window.Alpine.$data(d.querySelector('[data-testid="tokens-spend"]'));
-    again.limit(c, "per_hour", 5);
-    window.dispatchEvent(new window.Event("pagehide"));
-    check("closing the page does too", sent.length === before + 2);
-    await wait(200);                                    // saving reads the state again
-    again.machines[0].missing = ["spend"];
-    await wait(50);
-    check("a missing machine is named where its share is missing",
-      /Missing\s*Home/.test(d.querySelector('[data-testid="today"]').textContent)
-      && !/Missing/.test(d.querySelector('[data-testid="running"]').textContent));
-    comp.show("overview");
-    await wait(100);
-    check("back to accounts", window.location.search === "" && text().includes("Top sessions"));
-  } catch (err) {
-    failures += 1;
-    console.error("FAIL: exception " + (err && err.stack || err));
-  }
-  if (failures) { console.error(failures + " failure(s)"); process.exit(1); }
-  console.log("PASS tokens_page");
+  // -- what nobody knows
+  const bare = JSON.parse(JSON.stringify(STATE));
+  bare.days.forEach((d) => { d.sessions = d.background = d.unknown = null; });
+  bare.sessions.forEach((s) => { s.used = null; }); bare.background.agents.forEach((a) => { if (a.used) a.used = null; });
+  Object.assign(bare, { week_known: false, others: { n: 0, used: null }, history: null, left: [], local: [], machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] });
+  bare.background.most_in_a_day = null;
+  p = await open(() => ({ body: bare }));
+  check("no week can be told: a dash, never zero", /– Your sessions – Background$/.test(p.text('[data-part="use"] .three')) && !p.text(".tk").includes("0%") && !p.text(".tk").includes("NaN"));
+  check("a machine that didn't answer is named", p.text(".tk > .say") === "No answer from Home, so this is not everything.");
+  check("no history, no way to it", p.text('[data-part="history"]') === "" && p.text('[data-part="sessions"]').endsWith("Nothing"));
+  check("no error without figures", p.errors.length === 0 || (console.error(p.errors.slice(0, 3)), false));
+  p = await open(() => ({ status: 503 }));
+  check("nothing could be loaded", p.text(".tk") === "This can\u2019t be loaded right now." && p.errors.length === 0);
+  p.answer = good; await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
+  check("and then it could", p.text(".tk").startsWith("Today") && p.text(".tk > .say") === "");
+  if (failures) process.exit(1);
+  console.log(`PASS tokens_page (${n} checks)`);
   process.exit(0);
-})();
+})().catch((e) => { console.error(e); process.exit(1); });

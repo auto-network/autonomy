@@ -1,563 +1,116 @@
-<div x-data="tokensPage()"
-     data-testid="tokens-fragment-root"
-     class="tk-page max-w-5xl mx-auto px-3 md:px-6 pt-3 pb-12">
-
+<div class="tk" x-data="tokensPage()" data-testid="tokens-fragment-root" @keydown.escape.window="open=null">
 <style>
-  .tk-page { color: rgb(226 232 240); --surface: #0f172a;
-    --s-gmail: #3987e5; --crit: #d03b3b; --warn: #fab219; --good: #0ca30c; }
-  .tk-page .tk-card {
-    background: rgb(15 23 42 / 0.6);
-    border: 1px solid rgb(51 65 85);
-    border-radius: 14px;
-    padding: 14px 16px;
-  }
-  .tk-page .tk-muted { color: rgb(148 163 184); }
-  .tk-page .tk-dim { color: rgb(100 116 139); }
-  .tk-page .tk-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .tk-page .tk-num { font-variant-numeric: tabular-nums; }
-  .tk-page h2 {
-    font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase;
-    color: rgb(148 163 184); margin: 22px 0 2px; font-weight: 600;
-  }
-  .tk-page .tk-sub { font-size: 12px; color: rgb(100 116 139); margin: 0 0 8px; }
-  .tk-page table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .tk-page td, .tk-page th { padding: 7px 8px; text-align: left; border-bottom: 1px solid rgb(30 41 59); }
-  .tk-page th { color: rgb(148 163 184); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-  .tk-page tr:last-child td { border-bottom: none; }
-  .tk-page .tk-r { text-align: right; font-variant-numeric: tabular-nums; }
-  .tk-page .tk-seg { display: inline-flex; border: 1px solid rgb(51 65 85); border-radius: 9px; padding: 2px; background: rgb(2 6 23 / 0.5); }
-  .tk-page .tk-seg button { font-size: 12px; padding: 4px 9px; border-radius: 7px; color: rgb(148 163 184); white-space: nowrap; }
-  .tk-page .tk-seg button:hover { color: rgb(226 232 240); background: rgb(30 41 59 / 0.6); }
-  .tk-page .tk-seg button.is-on { background: rgb(51 65 85); color: rgb(241 245 249); font-weight: 600; }
-  .tk-page .tk-tile { background: rgb(15 23 42 / 0.6); border: 1px solid rgb(51 65 85); border-radius: 12px; padding: 10px 12px; text-align: left; min-width: 0; }
-  .tk-page .tk-tile.is-on { border-color: rgb(148 163 184); background: rgb(30 41 59 / 0.7); }
-  .tk-page .tk-tile .tk-tl { font-size: 11px; color: rgb(148 163 184); }
-  .tk-page .tk-tile .tk-tv { font-size: 20px; font-weight: 600; color: rgb(241 245 249); line-height: 1.25; }
-  .tk-page .tk-plot { position: relative; }
-  .tk-page .tk-grid { position: absolute; left: 0; right: 0; height: 1px; background: #1e293b; }
-  .tk-page .tk-base { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: #334155; }
-  .tk-page .tk-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; }
-  .tk-page .tk-slot { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; outline: none; }
-  .tk-page .tk-col { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
-  .tk-page .tk-slot:hover .tk-col, .tk-page .tk-slot.is-hover .tk-col, .tk-page .tk-slot:focus-visible .tk-col { filter: brightness(1.25); }
-  .tk-page .tk-mark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--crit); pointer-events: none; }
-  .tk-page .tk-mark-flag { position: absolute; top: -18px; transform: translateX(-50%); font-size: 10px; font-weight: 700; color: #fecaca;
-    background: #7f1d1d; border: 1px solid var(--crit); border-radius: 5px; padding: 0 4px; line-height: 15px; white-space: nowrap; pointer-events: none; }
-  .tk-page .tk-tip { position: absolute; z-index: 5; top: 4px; min-width: 170px; max-width: 240px; background: #020617; border: 1px solid #334155;
-    border-radius: 9px; padding: 8px 10px; font-size: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); pointer-events: none; }
-  .tk-page .tk-key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; vertical-align: middle; }
-  .tk-page .tk-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; }
-  .tk-page .tk-share { height: 4px; border-radius: 999px; background: rgb(71 85 105 / 0.32); overflow: hidden; }
-  .tk-page .tk-share > span { display: block; height: 100%; border-radius: inherit; }
-  .tk-page .tk-meter { height: 8px; border-radius: 999px; overflow: hidden; }
-  .tk-page .tk-meter > span { display: block; height: 100%; border-radius: inherit; }
-  .tk-page .tk-link { color: rgb(165 180 252); }
-  .tk-page .tk-link:hover { text-decoration: underline; }
-  .tk-page .tk-row-btn { cursor: pointer; }
-  .tk-page .tk-row-btn:hover { background: rgb(30 41 59 / 0.5); }
-  .tk-page .tk-pill { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid rgb(71 85 105); color: rgb(148 163 184); white-space: nowrap; }
-/* Spend (Design Studio 4ef54226) */
-.tk-page .sp{--warn:#fab219;--blue:#3987e5;color:#e2e8f0;font:400 15px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-.tk-page .sp *{box-sizing:border-box;margin:0;padding:0}
-.tk-page .sp button,.tk-page .sp a{font:inherit;color:inherit;border:0;background:none;cursor:pointer;text-align:left;text-decoration:none;-webkit-tap-highlight-color:transparent}
-.tk-page .sp button:focus-visible,.tk-page .sp a:focus-visible{outline:2px solid #94a3b8;outline-offset:2px;border-radius:8px}
-.tk-page .sp [x-cloak]{display:none!important}
-.tk-page .sp .top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
-.tk-page .sp h1{font-size:18px;font-weight:600;color:#f1f5f9}
-.tk-page .sp h2,.tk-page .sp th{text-transform:none;letter-spacing:0}
-.tk-page .sp h2{font-size:14px;font-weight:600;color:#f1f5f9}
-.tk-page .sp .seg{display:inline-flex;border:1px solid #334155;border-radius:10px;padding:2px;background:rgb(2 6 23/.5)}
-.tk-page .sp .seg>*{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:8px;font-size:14px;color:#94a3b8}
-.tk-page .sp .seg .on{background:#334155;color:#f1f5f9;font-weight:600}
-.tk-page .sp .card{background:rgb(15 23 42/.6);border:1px solid #334155;border-radius:14px;padding:14px 16px;margin-top:12px}
-.tk-page .sp .hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.tk-page .sp .mut{color:#94a3b8}.tk-page .sp .num{font-variant-numeric:tabular-nums}
-.tk-page .sp .big{font-size:32px;line-height:1.1;font-weight:600;color:#f1f5f9;font-variant-numeric:tabular-nums}
-.tk-page .sp .pill{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid #475569;color:#cbd5e1;white-space:nowrap}
-.tk-page .sp .pill.w{border-color:#8a6410;color:#fcd34d}
-.tk-page .sp .stop{border-color:#8a6410}
-.tk-page .sp .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:46px;width:100%;border-top:1px solid #1e293b}
-.tk-page .sp .row:first-of-type{border-top:0}
-.tk-page .sp .row>span:first-child{min-width:0;overflow-wrap:anywhere}
-.tk-page .sp .btn{min-height:44px;padding:0 18px;border-radius:10px;background:#334155;color:#f1f5f9;font-weight:600;text-align:center;white-space:nowrap}
-.tk-page .sp .btn:hover{background:#3f4f67}
-.tk-page .sp .plot{display:flex;gap:2px;height:132px;margin-top:12px;border-bottom:1px solid #334155}
-.tk-page .sp .plot button{flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end}
-.tk-page .sp .plot i{display:block;width:100%;border-radius:4px 4px 0 0;background:#1f5fae}
-.tk-page .sp .plot .now i{background:#6db0ff}.tk-page .sp .plot .est i{background:none;border:1px dashed #64748b;border-bottom:0}
-.tk-page .sp .plot .on i{filter:brightness(1.3)}
-.tk-page .sp .ax{position:relative;display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-top:5px;font-variant-numeric:tabular-nums}
-.tk-page .sp .key{display:inline-block;width:10px;height:10px;border:1px dashed #94a3b8;border-radius:2px;margin-right:6px}
-.tk-page .sp table{font-size:inherit;width:100%;border-collapse:collapse;table-layout:fixed}.tk-page .sp col.n{width:58px}.tk-page .sp col.v{width:96px}
-.tk-page .sp th{font-weight:500;font-size:12px;color:#94a3b8;text-align:right;padding:0 0 4px 14px;white-space:nowrap}.tk-page .sp th:first-child{text-align:left;padding-left:0;font-size:14px;font-weight:600;color:#f1f5f9}
-.tk-page .sp td{border-top:1px solid #1e293b;height:46px;padding:6px 0 6px 14px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;vertical-align:middle}
-.tk-page .sp td:first-child{text-align:left;padding-left:0;white-space:normal}
-.tk-page .sp tr.go{cursor:pointer}.tk-page .sp tr.go:hover td{background:rgb(30 41 59/.45)}
-.tk-page .sp td.t{padding-top:0;padding-bottom:0}.tk-page .sp td .lk{color:#a5b4fc;min-height:46px;width:100%}
-.tk-page .sp tbody+tbody::before{content:none}
-.tk-page .sp .meter{height:8px;border-radius:999px;background:rgb(57 135 229/.22);overflow:hidden;margin-top:6px}.tk-page .sp .meter i{display:block;height:100%;border-radius:inherit;background:var(--blue)}
-.tk-page .sp .meter.hi{background:rgb(250 178 25/.2)}.tk-page .sp .meter.hi i{background:var(--warn)}
-.tk-page .sp .m{padding:10px 0;border-top:1px solid #1e293b}.tk-page .sp .m:first-of-type{border-top:0}
-.tk-page .sp .cols{display:flex;flex-direction:column}.tk-page .sp .cols .a,.tk-page .sp .cols .b{display:contents}.tk-page .sp [data-testid=next]{order:1}.tk-page .sp [data-testid=today]{order:2}.tk-page .sp [data-testid=accounts]{order:3}.tk-page .sp [data-testid=openrouter]{order:4}
-.tk-page .sp .sheet{position:fixed;inset:0;z-index:60;background:#0b1120;overflow-y:auto;overscroll-behavior:contain;padding:calc(12px + env(safe-area-inset-top)) 12px 48px}
-.tk-page .sp .sheet>div{max-width:34rem;margin:0 auto}
-.tk-page .sp .pm{display:flex;align-items:center;gap:6px}.tk-page .sp .pm button{width:44px;height:44px;border-radius:10px;background:#1e293b;text-align:center;font-size:20px}.tk-page .sp .pm b{min-width:44px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
-@media(min-width:768px){.tk-page .sp .cols{display:grid;grid-template-columns:3fr 2fr;gap:0 12px;align-items:start}.tk-page .sp .cols .a,.tk-page .sp .cols .b{display:block;min-width:0}.tk-page .sp .plot{height:170px}}
+@font-face{font-family:"FP News";src:url(/static/plugins/summary/page/fonts/newsreader-latin.woff2) format("woff2");font-weight:300 600}
+@font-face{font-family:"FP Text";src:url(/static/plugins/summary/page/fonts/hanken-grotesk-latin.woff2) format("woff2");font-weight:300 600}
+.tk{--ink:oklch(.955 .013 80);--sub:oklch(.80 .022 250);--card:oklch(.30 .036 250);--sheet:oklch(.215 .022 250);--raise:oklch(.40 .05 250);--rule:oklch(.39 .035 250);--s:#2f7bd9;--b:#d95926;--u:oklch(.62 .02 250);--warn:oklch(.84 .13 85);
+ --news:"FP News","Iowan Old Style",Charter,Georgia,serif;color:var(--ink);font:400 17px/1.4 "FP Text",-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Roboto,sans-serif;max-width:460px;margin:0 auto;padding:14px 16px 56px;-webkit-font-smoothing:antialiased}
+.tk,.tk *{box-sizing:border-box}.tk *{margin:0;padding:0}
+.tk button,.tk a{font:inherit;color:inherit;border:0;background:none;cursor:pointer;text-align:left;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.tk button:focus-visible,.tk a:focus-visible{outline:2px solid var(--s);outline-offset:2px;border-radius:10px}
+.tk [x-cloak]{display:none!important}
+.tk .card{background:var(--card);border-radius:28px;padding:20px 20px 12px;margin-bottom:14px}
+.tk h1,.tk h2{font-family:var(--news);font-weight:400;letter-spacing:-.02em;font-variant-numeric:lining-nums;color:inherit}
+.tk h2{font-size:27px;line-height:1.1}.tk h1{font-size:40px;line-height:1.05;text-wrap:balance;margin:8px 0 4px}
+.tk .f{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.tk .sub{color:var(--sub)}.tk .sm{font-size:15px}
+.tk .n{font-variant-numeric:tabular-nums;white-space:nowrap}.tk .el{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tk .m{display:block;height:5px;border-radius:9px;background:var(--rule);overflow:hidden;margin-top:7px}.tk .m i{display:block;height:100%;border-radius:9px;background:var(--c,var(--s))}
+.tk .r{display:block;width:100%;padding:11px 0;min-height:52px}.tk .r.f{display:flex;align-items:center}.tk .r+.r{border-top:1px solid var(--rule)}
+.tk .dot{display:inline-block;width:10px;height:10px;border-radius:4px;margin-right:5px;background:var(--c)}
+.tk .three{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0 16px;width:100%;align-items:start}.tk .three b{display:block;font-family:var(--news);font-weight:400;font-size:40px;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:lining-nums}
+.tk .plot{display:flex;gap:6px;height:148px;align-items:stretch}.tk .plot.thin{gap:2px}
+.tk .plot button,.tk .plot .c{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;border-radius:8px}
+.tk .plot i{display:block;border-radius:3px;min-height:0}.tk .plot i:first-child{border-radius:5px 5px 3px 3px}
+.tk .plot .off i{opacity:.42}.tk .plot .guess i{background:none!important;border:1.5px dashed var(--sub);opacity:.6}
+.tk .ax{display:flex;gap:6px;margin-top:7px;font-size:13.5px;color:var(--sub)}.tk .ax span{flex:1 1 0;text-align:center}.tk .ax .on{color:var(--ink);font-weight:600}
+.tk .chip{font-size:13.5px;font-weight:600;color:var(--warn);white-space:nowrap}
+.tk .go{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:58px;padding:0 20px;border-radius:22px;background:oklch(.245 .02 250);margin-bottom:10px}
+.tk .btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:54px;border-radius:18px;background:var(--raise);font-weight:600;margin-top:16px}
+.tk .sheet{position:fixed;inset:0;z-index:60;background:var(--sheet);overflow-y:auto;padding:calc(14px + env(safe-area-inset-top)) 20px 56px}.tk .sheet>div{max-width:428px;margin:0 auto}
+.tk .back{min-height:46px;color:var(--sub)}.tk .gap{margin-top:22px}
+.tk .pm{display:flex;align-items:center;gap:4px}.tk .pm button{width:46px;height:46px;border-radius:14px;background:var(--raise);text-align:center;font-size:21px}.tk .pm b{min-width:48px;text-align:center;font-weight:600}
+.tk .seg{display:flex;gap:4px;background:oklch(.27 .02 250);border-radius:16px;padding:4px;margin:14px 0}.tk .seg button{flex:1;min-height:44px;border-radius:12px;text-align:center;color:var(--sub)}.tk .seg .on{background:var(--raise);color:var(--ink);font-weight:600}
+.tk .say{padding:2px 4px 14px;color:var(--warn)}
+@media(min-width:1000px){.tk{max-width:1240px;padding-top:32px}.tk .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px;align-items:start}.tk .card{padding:22px 24px 14px}.tk .plot{height:190px}.tk .foot{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px}}
 </style>
-
-<div class="sp"><div class="top" x-show="route.view === 'spend' || (route.view === 'overview' && ready())">
-  <h1>Tokens</h1>
-  <nav class="seg">
-    <button :class="route.view === 'spend' && 'on'" @click="show('spend')" data-testid="tokens-go-spend">Spend</button>
-    <button :class="route.view === 'overview' && 'on'" @click="show('overview')" data-testid="tokens-go-accounts">Accounts</button>
-  </nav>
-</div></div>
-
-<!-- ── Spend: draws /api/tokens/spend and nothing else ───────────────── -->
-<template x-if="route.view === 'spend'">
-<div class="sp" x-data="tokensSpend()" @keydown.escape.window="open = null" data-testid="tokens-spend">
- <div class="mut" style="padding:32px 0" x-show="!at || failed" x-text="failed || 'Loading'"></div>
- <template x-if="at"><div>
- <template x-for="c in stopped" :key="c.org+c.use"><section class="card stop" data-testid="stopped">
-  <div class="hd" style="align-items:center"><div><h2 x-text="c.label"></h2><div class="mut" style="margin-top:2px"><span x-text="SPEND_LABELS.by[c.by]"></span> · <span x-text="ago(c.at)"></span></div></div><button class="btn" @click="set(c,'on')" data-testid="resume">Resume</button></div></section></template>
-
- <section class="card" data-testid="running">
-  <div class="hd"><h2>Running</h2><span><template x-for="m in lacks('running')" :key="m.label"><span class="pill w">Missing <span x-text="m.label"></span></span></template><template x-if="!complete && !machines.some(m=>m.missing.length)"><span class="pill w">Incomplete</span></template></span></div>
-  <div class="hd" style="margin-top:4px"><span class="big" x-text="running"></span><span class="mut num" style="display:flex;gap:14px"><template x-for="m in machines" :key="m.label"><span><span x-text="m.label"></span> <b style="color:#e2e8f0;font-weight:600" x-text="m.running==null?'—':m.running"></b></span></template></span></div>
-  <div class="plot"><template x-for="(h,i) in hours" :key="h.t"><button :class="{now:i===nowIx(),est:h.estimated,on:pick()===h}" @click="sel=i" @mouseenter="sel=i" @mouseleave="sel=null" @focus="sel=i" :aria-label="hour(h.t)+' '+(h.n==null?'—':h.n)"><i :style="'height:'+(h.n?Math.max(3,h.n/top()*100):0)+'%'"></i></button></template></div>
-  <div class="ax"><span x-text="hour(hours[0].t)"></span><span x-text="hour(hours[nowIx()].t)"></span><span x-text="hour(hours[hours.length-1].t)"></span></div>
-  <div class="hd" style="margin-top:10px;font-size:14px"><span class="num"><span class="mut" x-text="hour(pick().t)"></span> <b style="font-weight:600" x-text="pick().n==null?'—':Math.round(pick().n)"></b> <span class="mut">at once</span></span><span class="mut"><span class="key"></span>Estimate</span></div>
+<p class="say sm" x-cloak x-show="said()" x-text="said()" role="status"></p>
+<template x-if="days"><div>
+ <div class="cols"><div>
+ <section class="card" data-part="use">
+  <div class="f"><h2 x-text="dayName(day)"></h2><span class="sub sm" x-text="W.unit"></span></div>
+  <button class="three" @click="show('about')"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="pct(days[day][k.f])"></b><span class="sub sm n" style="display:block"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span><span class="sm n" x-show="k.f==='background'&&background.most_in_a_day!==null" x-text="W.most(pct(background.most_in_a_day))"></span></span></template></button>
+  <div class="plot"><template x-for="(d,i) in days" :key="d.at"><button :class="i!==day&&'off'" @click="day=i" :aria-pressed="i===day" :aria-label="dayName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,days)"></i></template></button></template></div>
+  <div class="ax"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
+  <div style="height:8px"></div>
  </section>
+ <section class="card" data-part="left" x-show="left.length">
+  <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="leftWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)<30?'var(--warn)':'var(--s)')"></i></span></button></template>
+ </section></div>
+ <div><section class="card" data-part="background">
+  <div class="f"><h2 x-text="W.background"></h2><span class="sub sm n" x-text="pct(days[day].background)"></span></div>
+  <div style="margin-top:6px"><template x-for="a in agents()" :key="a.id"><button class="r" @click="show('agent',a.id)"><span class="f"><span class="el" x-text="a.label"></span><span class="n" x-text="value(a)"></span></span><span class="m" style="--c:var(--b)"><i :style="'width:'+Math.min(100,100*a.runs[day]/(perDay(a)||1))+'%'"></i></span><span class="f sm sub n" style="margin-top:5px"><span x-text="W.runsOf(a.runs[day],perDay(a))"></span><span class="chip" x-show="note(a)" x-text="note(a)"></span></span></button></template>
+  <p class="sub sm" style="padding:8px 0 10px" x-show="!background.agents.length" x-text="W.none"></p></div>
+ </section></div>
+ <div><section class="card" data-part="sessions">
+  <div class="f"><h2 x-text="W.yours"></h2><span class="sub sm n" x-text="pct(days[day].sessions)"></span></div>
+  <div style="margin-top:6px"><template x-for="s in some()" :key="s.id"><button class="r" :disabled="s.id==='others'" @click="s.id==='rest'?all=true:show('session',s.id)"><span class="f"><span class="el" :class="!s.org&&'sub'" x-text="s.label"></span><span class="n" x-text="amount(s)"></span></span></button></template>
+  <p class="sub sm" style="padding:8px 0 10px" x-show="!some().length" x-text="W.none"></p></div>
+ </section></div></div>
+ <div class="foot">
+  <button class="go" data-part="working" @click="show('working')"><span x-text="W.working"></span><span class="n"><template x-for="k in kinds" :key="k.f"><span style="margin-left:14px"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="working[k.f]"></span></span></template></span></button>
+  <template x-for="l in local" :key="l.id"><div class="go" style="cursor:default"><span><span x-text="l.label"></span> <span class="sub sm" x-text="W.here"></span></span><span class="n" x-text="W.minutes(l.minutes[day])"></span></div></template>
+  <button class="go" data-part="history" x-show="history" @click="show('history')"><span x-text="W.history"></span><span class="sub">›</span></button>
+ </div>
+</div></template>
 
- <div class="cols"><div class="a">
- <section class="card" data-testid="today"><div class="hd" style="margin-bottom:10px"><h2>Since <span x-text="hour(since)"></span></h2><span><template x-for="m in lacks('spend')" :key="m.label"><span class="pill w">Missing <span x-text="m.label"></span></span></template></span></div>
-  <template x-for="(p,k) in payers()" :key="p"><table :style="k&&'margin-top:20px'"><colgroup><col><col class="n"><col class="v"></colgroup><thead><tr><th x-text="SPEND_LABELS.payer[p]"></th><th>Runs</th><th x-text="SPEND_LABELS.amount[p]"></th></tr></thead><tbody>
-   <template x-for="u in of(p)" :key="p+u.use"><tr :class="u.controls.length&&'go'" @click="u.controls.length&&(open=u)"><td class="t"><template x-if="u.controls.length"><button class="lk" x-text="u.label||'Not recorded'" :data-testid="'use-'+u.use"></button></template><template x-if="!u.controls.length"><span x-text="u.label||'Not recorded'"></span></template></td><td class="mut" x-text="u.runs"></td><td x-text="amount(u)"></td></tr></template></tbody></table></template></section>
+<div class="sheet" x-cloak x-show="open" role="dialog" aria-modal="true"><template x-if="open"><div>
+  <button class="back" @click="open=null;unsaved=''">‹ Tokens</button>
+  <h1 x-text="title()"></h1>
+  <p class="say sm" style="padding:6px 0" x-show="said()" x-text="said()"></p>
 
- </div><div class="b">
- <template x-if="lined.length"><section class="card" data-testid="next"><h2 style="margin-bottom:4px">Next</h2>
-  <template x-for="q in lined" :key="q.state+q.label"><div class="row"><span><span x-text="q.label"></span> <span class="mut num" x-show="q.n>1" x-text="'×'+q.n"></span></span><span class="pill" :class="q.state==='stopped'&&'w'" x-text="when(q)"></span></div></template></section></template>
+  <template x-if="open.what==='agent'"><div>
+   <div class="sub" x-text="[dayName(day),W.runs(it().runs[day]),value(it())].join(' · ')"></div>
+   <div class="plot thin gap" style="height:120px" x-show="Math.max(...it().hours[day])>0"><template x-for="(n,i) in it().hours[day]" :key="i"><span class="c"><i :style="'height:'+100*n/Math.max(...it().hours[day])+'%;background:var(--b)'"></i></span></template></div>
+   <div class="f sm sub n" style="margin-top:6px" x-show="Math.max(...it().hours[day])>0"><span x-text="clock(0)"></span><span x-text="clock(12)"></span><span x-text="clock(24)"></span></div>
+   <div class="gap"><template x-for="(runs,w) in it().where" :key="w"><div class="r f"><span class="sub" x-text="w"></span><span class="n" x-text="W.runs(runs[day])"></span></div></template></div>
+   <template x-for="c in it().controls" :key="c.org"><div class="gap"><h2 x-show="it().controls.length>1" x-text="orgName(c.org)"></h2>
+    <div class="r f"><span class="sub" x-text="W.perHour"></span><span class="pm n"><button @click="limit(c,'per_hour',-5)" :aria-label="W.lower">−</button><b x-text="c.per_hour"></b><button @click="limit(c,'per_hour',5)" :aria-label="W.raise">+</button></span></div>
+    <div class="r f"><span class="sub" x-text="W.perDay"></span><span class="pm n"><button @click="limit(c,'per_day',-10)" :aria-label="W.lower">−</button><b x-text="c.per_day"></b><button @click="limit(c,'per_day',10)" :aria-label="W.raise">+</button></span></div>
+    <button class="btn" :disabled="busy" @click="set(c)" x-text="c.state==='stopped'?W.resume:W.stop"></button><div class="sub sm" style="text-align:center;margin-top:10px" x-text="W.without[it().id]||W.without.other"></div></div></template></div></template>
 
- <section class="card" data-testid="accounts"><h2 style="margin-bottom:4px">Weekly limits</h2>
-  <template x-for="a in accounts" :key="a.harness+a.alias"><div class="m"><div class="hd"><span x-text="name(a)"></span><span class="num"><span class="mut" x-text="a.resets_at?left(a.resets_at):''"></span> <b style="font-weight:600;margin-left:8px" x-text="a.used_percent==null?'—':a.used_percent+'%'"></b></span></div><div class="meter" :class="a.used_percent>=70&&'hi'"><i :style="'width:'+(a.used_percent||0)+'%'"></i></div></div></template></section>
- <template x-if="openrouter"><section class="card" data-testid="openrouter"><h2 style="margin-bottom:4px">OpenRouter</h2>
-  <template x-if="openrouter.limit!=null"><div class="m"><div class="hd"><span style="text-transform:capitalize" x-text="openrouter.limit_reset||'Total'"></span><span class="num"><span class="mut" x-text="openrouter.resets_at?left(openrouter.resets_at):''"></span> <b style="font-weight:600;margin-left:8px" x-text="usd(openrouter.limit-openrouter.limit_remaining)+' / '+usd(openrouter.limit)"></b></span></div><div class="meter" :class="openrouter.limit_remaining<openrouter.limit*.3&&'hi'"><i :style="'width:'+(100-100*openrouter.limit_remaining/openrouter.limit)+'%'"></i></div></div></template>
-  <template x-if="openrouter.limit==null"><div class="row"><span>Limit</span><span class="pill w">None</span></div></template>
-  <div class="row num"><span>Since <span x-text="hour(since)"></span></span><span x-text="usd(openrouter.usage_daily)"></span></div>
-  <div class="row num"><span>Unexplained</span><span x-text="usd(openrouter.unexplained)"></span></div>
-  <div class="row num"><span>Balance</span><span x-text="usd(openrouter.balance)"></span></div></section></template>
- </div></div>
+  <template x-if="open.what==='session'"><div>
+   <div class="sub" x-text="orgName(it().org)"></div>
+   <div class="plot gap" style="height:120px" x-show="it().used"><template x-for="(n,i) in it().used||[]" :key="i"><span class="c" :class="i!==day&&'off'"><i :style="'height:'+(100*n/(Math.max(...it().used)||1))+'%;background:var(--s)'"></i></span></template></div>
+   <div class="ax" x-show="it().used"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
+   <div class="gap"><div class="r f"><span class="sub" x-text="dayName(day)"></span><span class="n" x-text="pct(it().used&&it().used[day])"></span></div>
+   <div class="r f" x-show="it().cost"><span class="sub" x-text="W.paid"></span><span class="n" x-text="usd(it().cost&&it().cost[day])"></span></div>
+   <div class="r f" x-show="it().plan"><span class="sub" x-text="W.plan"></span><span x-text="it().plan"></span></div></div>
+   <a class="btn" :href="'/session/'+it().session" x-text="W.openSession"></a></div></template>
 
- <div class="sheet" x-cloak x-show="open" role="dialog" aria-modal="true"><template x-if="open"><div>
-  <div class="top"><button style="min-height:44px;color:#a5b4fc" @click="open=null" data-testid="back">← Tokens</button></div>
-  <h1 style="font-size:20px" x-text="open.label"></h1>
-  <div class="num mut" style="margin-top:4px"><span x-text="open.runs"></span> <span x-text="open.runs===1?'run':'runs'"></span> · <span x-text="amount(open)"></span></div>
-  <template x-for="c in open.controls" :key="c.org"><section class="card" data-testid="control">
-   <div class="hd" style="align-items:center"><h2 style="text-transform:capitalize" x-text="c.org"></h2><template x-if="c.state==='stopped'"><span class="pill w" x-text="SPEND_LABELS.by[c.by]"></span></template></div>
-   <div class="hd mut" style="margin-top:10px;font-size:13px"><span>Started at <span x-text="c.machine"></span></span><span>Limit</span></div>
-   <div class="row" style="min-height:60px;margin-top:2px"><span>Last hour <b class="num" style="font-weight:600;margin-left:6px" x-text="c.last_hour"></b></span><span class="pm"><button @click="limit(c,'per_hour',-5)" aria-label="Lower hourly limit">−</button><b x-text="c.per_hour"></b><button @click="limit(c,'per_hour',5)" aria-label="Raise hourly limit">+</button></span></div>
-   <div class="row" style="min-height:60px"><span>Last 24 hours <b class="num" style="font-weight:600;margin-left:6px" x-text="c.last_day"></b></span><span class="pm"><button @click="limit(c,'per_day',-10)" aria-label="Lower daily limit">−</button><b x-text="c.per_day"></b><button @click="limit(c,'per_day',10)" aria-label="Raise daily limit">+</button></span></div>
-   <button class="btn" style="width:100%;margin-top:10px" @click="set(c,c.state==='stopped'?'on':'stopped')" x-text="c.state==='stopped'?'Resume':'Stop'" data-testid="toggle"></button></section></template>
+  <template x-if="open.what==='money'"><div>
+   <div class="sub n" x-text="moneyWords(it())"></div>
+   <div class="f gap"><h2 x-text="dayName(day)"></h2><span class="sub n" x-text="usd(paid().reduce((s,x)=>s+x.cost[day],0))"></span></div>
+   <div><template x-for="u in paid()" :key="u.id"><div class="r f"><span class="el" x-text="u.label"></span><span class="n" x-text="usd(u.cost[day])+(u.unknown&&u.unknown[day]?' '+W.andMore:'')"></span></div></template>
+   <div class="r f" x-show="day===days.length-1&&it().unexplained>=.005"><span class="sub" x-text="W.unexplained"></span><span class="n" x-text="usd(it().unexplained)"></span></div></div></div></template>
+
+  <template x-if="open.what==='plan'"><div>
+   <div class="sub n" x-text="[leftWords(it()),it().resets_at&&W.resets(until(it().resets_at))].filter(Boolean).join(' · ')"></div>
+   <div class="gap"><div class="r f" x-show="it().on.length"><span class="sub" x-text="W.usedOn"></span><span x-text="it().on.join(', ')"></span></div>
+   <template x-for="s in ofPlan(it())" :key="s.id"><button class="r f" @click="show('session',s.id)"><span class="el" x-text="s.label"></span><span class="n" x-text="pct(s.used&&s.used[day])"></span></button></template></div></div></template>
+
+  <template x-if="open.what==='working'"><div>
+   <div class="three"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="working[k.f]"></b><span class="sub sm"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span></span></template></div>
+   <div class="plot thin"><template x-for="h in working.hours" :key="h.t"><span class="c" :class="h.guess&&'guess'"><template x-for="k in stack" :key="k.f"><i :style="bar(h,k,working.hours)"></i></template></span></template></div>
+   <div class="f sm sub n" style="margin-top:6px"><span x-text="hour(working.hours[0].t)"></span><span x-text="W.now"></span><span x-text="hour(working.hours[working.hours.length-1].t)"></span></div>
+   <div class="sm sub" style="margin-top:12px" x-show="working.hours.some(h=>h.guess&&h.sessions!==null)"><span style="display:inline-block;width:11px;height:11px;border:1.5px dashed;border-radius:3px;margin-right:8px"></span><span x-text="W.guess"></span></div></div></template>
+
+  <template x-if="open.what==='about'"><div class="sub" style="margin-top:14px"><template x-for="t in W.about" :key="t"><p style="margin-bottom:14px" x-text="t"></p></template></div></template>
+
+  <template x-if="open.what==='history'"><div>
+   <div class="seg"><template x-for="r in ['month','year']" :key="r"><button :class="range===r&&'on'" :aria-pressed="range===r" @click="range=r" x-text="W.range[r]"></button></template></div>
+   <div class="plot thin" style="height:170px"><template x-for="d in history[range].bars" :key="d.at"><span class="c"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,history[range].bars)"></i></template></span></template></div>
+   <div class="f sm sub" style="margin-top:6px"><span x-text="date(history[range].bars[0].at)"></span><span x-text="range==='month'?W.yesterday:W.thisMonth"></span></div>
+   <div class="sub sm" style="margin-top:12px;display:flex;gap:16px;flex-wrap:wrap"><template x-for="k in shown()" :key="k.f"><span><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span></template></div>
+   <div class="seg gap"><template x-for="k in ['org','model','plan']" :key="k"><button :class="split===k&&'on'" :aria-pressed="split===k" @click="split=k" x-text="W.by[k]"></button></template></div>
+   <div><template x-for="(x,i) in history[range].by[split]" :key="split+i"><div class="r f"><span class="el" x-text="partName(x)"></span><span class="n" x-text="pct(100*x.part)"></span></div></template></div></div></template>
  </div></template></div>
- </div></template>
-</div>
-</template>
-
-<template x-if="route.view !== 'spend' && !ready()">
-  <div class="tk-muted text-sm py-8" x-text="error || 'Loading token usage…'"></div>
-</template>
-<template x-if="route.view !== 'spend' && ready()">
-<div>
-  <!-- ── Header ──────────────────────────────────────────────────────── -->
-  <div class="flex items-center gap-2 min-w-0 mb-2">
-    <template x-if="route.view !== 'overview'">
-      <button class="tk-link text-sm shrink-0" data-testid="tokens-back" @click="back()">← <span x-text="backLabel()"></span></button>
-    </template>
-  </div>
-
-  <!-- ── Collection health (overview) ─────────────────────────────────── -->
-  <template x-if="route.view === 'overview'">
-    <div class="flex flex-col md:flex-row md:flex-wrap gap-x-5 gap-y-1 text-xs" data-testid="tokens-health">
-      <template x-for="m in api.health.machines" :key="m.machine">
-        <div class="flex flex-wrap items-baseline gap-x-1.5 min-w-0" :data-testid="'tokens-health-' + m.machine">
-          <span class="text-[10px]" :style="'color:' + healthOf(m).color" x-text="healthOf(m).icon"></span>
-          <span class="font-semibold text-slate-200 whitespace-nowrap" x-text="m.machine"></span>
-          <span class="whitespace-nowrap" :style="'color:' + healthOf(m).text" x-text="healthOf(m).label"></span>
-          <span class="tk-dim whitespace-nowrap" x-text="healthOf(m).write"></span>
-          <span class="tk-dim whitespace-nowrap" x-text="healthOf(m).count"></span>
-        </div>
-      </template>
-    </div>
-  </template>
-
-  <!-- ── Empty: no ledger rows on any machine ─────────────────────────── -->
-  <template x-if="route.view === 'overview' && noLedger()">
-    <div class="tk-card mt-4" data-testid="tokens-empty">
-      <div class="text-base font-semibold text-slate-100">No token usage recorded yet</div>
-      <p class="text-sm tk-muted mt-1">This machine's ledger has no rows. Usage appears here once a session on this machine
-        receives its first assistant message.</p>
-    </div>
-  </template>
-
-  <!-- ── Account header ──────────────────────────────────────────────── -->
-  <template x-if="route.view === 'account' && acct()">
-    <div data-testid="tokens-account">
-      <div class="flex items-baseline gap-2 flex-wrap">
-        <span class="tk-sw" :style="'background:' + colorOf(acct().account.account_id)"></span>
-        <span class="text-xl font-semibold text-slate-100" x-text="acct().account.alias"></span>
-        <span class="tk-pill" x-text="acct().account.harness"></span>
-      </div>
-      <div class="tk-mono text-[11px] tk-dim truncate mt-0.5" x-text="acct().account.account_id"></div>
-
-      <div class="grid gap-3 md:grid-cols-2 mt-3">
-        <div class="tk-card" data-testid="tokens-weekly">
-          <div class="flex items-baseline justify-between gap-2">
-            <div class="text-sm tk-muted">Weekly limit</div>
-            <div class="text-xs flex items-center gap-1" :style="'color:' + weekly().statusText">
-              <span x-text="weekly().icon"></span><span x-text="weekly().status"></span>
-            </div>
-          </div>
-          <div class="flex items-baseline gap-1 mt-1">
-            <span class="text-3xl font-semibold text-slate-100" x-text="acct().usage.weekly.used_percent + '%'"></span>
-            <span class="text-sm tk-muted">used</span>
-          </div>
-          <div class="tk-meter mt-2" :style="'background:' + weekly().track"
-               role="meter" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="acct().usage.weekly.used_percent">
-            <span :style="'width:' + acct().usage.weekly.used_percent + '%;background:' + weekly().fill"></span>
-          </div>
-          <div class="text-xs tk-muted mt-2">
-            Resets <span class="text-slate-200" x-text="fmtWhen(acct().usage.weekly.resets_at)"></span>
-            · in <span x-text="until(acct().usage.weekly.resets_at)"></span>
-          </div>
-        </div>
-
-        <div class="tk-card" data-testid="tokens-limit-events">
-          <div class="text-sm tk-muted">Refused for usage limit · last 48 hours</div>
-          <template x-if="!acct().limit_events.length">
-            <div class="text-sm tk-dim mt-2">No session on this account was refused in this window.</div>
-          </template>
-          <div class="mt-1.5 space-y-2">
-            <template x-for="e in acct().limit_events" :key="e.at">
-              <div class="text-sm min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <span class="text-xs font-bold" style="color:#f87171">!</span>
-                  <span class="text-slate-100 font-semibold tk-num" x-text="fmtWhen(e.at)"></span>
-                  <span class="tk-pill" x-text="'HTTP ' + e.status"></span>
-                </div>
-                <div class="ml-4 text-xs">
-                  <button class="tk-link tk-mono" @click="open('session', e.tmux_name)" x-text="e.tmux_name"></button>
-                  <span class="tk-dim" x-text="' · ' + e.model"></span>
-                </div>
-                <div class="ml-4 text-xs tk-muted" x-text="'“' + e.message + '”'"></div>
-              </div>
-            </template>
-          </div>
-        </div>
-      </div>
-    </div>
-  </template>
-
-  <!-- ── Session header ──────────────────────────────────────────────── -->
-  <template x-if="route.view === 'session' && sess()">
-    <div data-testid="tokens-session">
-      <div class="tk-mono text-base font-semibold text-slate-100 break-all" x-text="sess().session.tmux_name"></div>
-      <div class="text-sm text-slate-300" x-text="sess().session.label"></div>
-      <div class="text-xs tk-muted mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-        <span x-text="sess().session.machine"></span><span class="tk-dim">·</span>
-        <span x-text="sess().session.org"></span><span class="tk-dim">·</span>
-        <span class="tk-mono" x-text="sess().session.model"></span>
-      </div>
-      <div class="text-xs tk-muted mt-0.5">
-        <span x-text="fmtWhen(sess().session.first_at)"></span> → <span x-text="fmtWhen(sess().session.last_at)"></span>
-        <span class="tk-dim" x-text="' · ' + duration(sess().session.first_at, sess().session.last_at)"></span>
-      </div>
-
-      <div class="tk-card mt-3" data-testid="tokens-account-spans">
-        <div class="text-sm tk-muted mb-1.5">Accounts used</div>
-        <div class="space-y-1.5">
-          <template x-for="(sp, i) in sess().account_spans" :key="i">
-            <div class="flex items-center gap-2 text-sm min-w-0">
-              <span class="tk-sw shrink-0" :style="'background:' + colorOf(sp.account_id)"></span>
-              <template x-if="sp.account_id">
-                <button class="tk-link font-semibold shrink-0" @click="open('account', sp.account_id)" x-text="sp.alias"></button>
-              </template>
-              <template x-if="!sp.account_id"><span class="font-semibold shrink-0 tk-muted" x-text="sp.alias"></span></template>
-              <span class="tk-muted tk-num text-xs truncate" x-text="fmtTime(sp.from) + ' → ' + fmtTime(sp.to) + ' UTC'"></span>
-            </div>
-          </template>
-          <template x-for="e in sess().limit_events" :key="e.at">
-            <div class="flex items-center gap-2 text-xs">
-              <span class="font-bold w-[10px] text-center" style="color:#f87171">!</span>
-              <span class="tk-muted" x-text="'Refused at ' + fmtTime(e.at) + ' UTC · “' + e.message + '” (HTTP ' + e.status + ')'"></span>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-  </template>
-
-  <template x-if="hasData()">
-    <div>
-      <!-- ── Filter row: scopes everything below ─────────────────────── -->
-      <div class="flex flex-wrap items-center gap-2 mt-4" data-testid="tokens-filters">
-        <template x-if="route.view === 'overview'">
-          <div class="tk-seg" role="group" aria-label="Range">
-            <template x-for="r in ranges" :key="r.id">
-              <button :class="range === r.id && 'is-on'" @click="setRange(r.id)" x-text="r.label"></button>
-            </template>
-          </div>
-        </template>
-        <div class="tk-seg" role="group" aria-label="Token component">
-          <template x-for="c in components" :key="c.id">
-            <button :class="component === c.id && 'is-on'" @click="component = c.id; hover = null" x-text="c.label"></button>
-          </template>
-        </div>
-        <template x-if="route.view !== 'overview'">
-          <span class="text-xs tk-dim" x-text="route.view === 'account' ? 'Last 48 hours' : 'Whole session'"></span>
-        </template>
-      </div>
-
-      <!-- ── Totals strip ────────────────────────────────────────────── -->
-      <div class="grid grid-cols-2 md:grid-cols-6 gap-2 mt-3" data-testid="tokens-totals">
-        <template x-for="t in tiles()" :key="t.id">
-          <button class="tk-tile" :class="t.id === component && 'is-on'" :disabled="!t.component"
-                  @click="t.component && (component = t.id, hover = null)">
-            <div class="tk-tl" x-text="t.label"></div>
-            <div class="tk-tv" x-text="fmt(t.value)"></div>
-          </button>
-        </template>
-      </div>
-
-      <!-- ── History chart ───────────────────────────────────────────── -->
-      <div class="tk-card mt-3" data-testid="tokens-chart">
-        <div class="flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-slate-100" x-text="chartTitle()"></div>
-            <div class="text-xs tk-dim" x-text="chartSub()"></div>
-          </div>
-          <div class="tk-seg shrink-0" role="group" aria-label="View">
-            <button :class="!tableView && 'is-on'" @click="tableView = false">Chart</button>
-            <button :class="tableView && 'is-on'" @click="tableView = true">Table</button>
-          </div>
-        </div>
-
-        <template x-if="chart().series.length > 1">
-          <div class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-slate-300" data-testid="tokens-legend">
-            <template x-for="s in chart().series" :key="s.key">
-              <span class="inline-flex items-center gap-1.5"><span class="tk-sw" :style="'background:' + s.color"></span><span x-text="s.label"></span></span>
-            </template>
-            <template x-if="chart().markers.length">
-              <span class="inline-flex items-center gap-1.5"><span class="inline-block w-[2px] h-3" style="background:var(--crit)"></span><span>refused for usage limit</span></span>
-            </template>
-          </div>
-        </template>
-        <template x-if="chart().series.length <= 1 && chart().markers.length">
-          <div class="flex gap-4 mt-2 text-xs text-slate-300">
-            <span class="inline-flex items-center gap-1.5"><span class="inline-block w-[2px] h-3" style="background:var(--crit)"></span><span>refused for usage limit</span></span>
-          </div>
-        </template>
-
-        <template x-if="chart().empty">
-          <div class="text-sm tk-dim py-10 text-center">No usage recorded in this range.</div>
-        </template>
-
-        <template x-if="!chart().empty && !tableView">
-          <div class="flex gap-2" :style="'margin-top:' + chart().padTop + 'px'">
-            <!-- y axis -->
-            <div class="relative w-9 shrink-0 h-40 md:h-56 text-[10px] tk-dim tk-num">
-              <template x-for="tk in chart().ticks" :key="tk.v">
-                <div class="absolute right-0 -translate-y-1/2" :style="'bottom:' + tk.pct + '%'" x-text="fmt(tk.v)"></div>
-              </template>
-            </div>
-            <div class="flex-1 min-w-0">
-              <div class="tk-plot h-40 md:h-56" @mouseleave="hover = null">
-                <template x-for="tk in chart().ticks" :key="tk.v">
-                  <div class="tk-grid" :style="'bottom:' + tk.pct + '%'"></div>
-                </template>
-                <div class="tk-base"></div>
-                <div class="tk-bars" :style="'gap:' + chart().gap + 'px'">
-                  <template x-for="(b, i) in chart().bars" :key="b.t">
-                    <div class="tk-slot" tabindex="0" :class="hover === i && 'is-hover'"
-                         :aria-label="b.label + ': ' + fmt(b.total)"
-                         @mouseenter="hover = i" @focus="hover = i" @click="hover = (hover === i ? null : i)">
-                      <div class="tk-col" :style="'height:' + b.pct + '%'">
-                        <template x-for="sg in b.segs" :key="sg.key">
-                          <div :style="'flex:' + sg.v + ' 1 0;min-height:1px;background:' + sg.color"></div>
-                        </template>
-                      </div>
-                    </div>
-                  </template>
-                </div>
-                <template x-for="mk in chart().markers" :key="mk.at">
-                  <div>
-                    <div class="tk-mark" :style="'left:' + mk.pct + '%'"></div>
-                    <div class="tk-mark-flag" :style="'left:' + mk.pct + '%;top:' + mk.flagTop + 'px'" x-text="mk.short"></div>
-                  </div>
-                </template>
-                <template x-if="hover !== null && chart().bars[hover]">
-                  <div class="tk-tip" :style="tipStyle()">
-                    <div class="text-[11px] tk-muted" x-text="chart().bars[hover].label"></div>
-                    <div class="text-base font-semibold text-slate-100 tk-num" x-text="fmtLong(chart().bars[hover].total)"></div>
-                    <template x-if="chart().series.length > 1">
-                      <div class="mt-1 space-y-0.5">
-                        <template x-for="s in chart().series" :key="s.key">
-                          <div class="flex items-center gap-2">
-                            <span class="tk-key" :style="'background:' + s.color"></span>
-                            <span class="text-slate-100 font-semibold tk-num" x-text="fmt(chart().bars[hover].vals[s.key] || 0)"></span>
-                            <span class="tk-muted truncate" x-text="s.label"></span>
-                          </div>
-                        </template>
-                      </div>
-                    </template>
-                    <template x-for="mk in chart().bars[hover].events" :key="mk.at">
-                      <div class="mt-1 text-[11px]" style="color:#fca5a5" x-text="'! ' + fmtTime(mk.at) + ' refused · ' + mk.tmux_name"></div>
-                    </template>
-                  </div>
-                </template>
-              </div>
-              <div class="relative h-5 mt-1 text-[10px] tk-dim tk-num">
-                <template x-for="xl in chart().xlabels" :key="xl.i">
-                  <div class="absolute -translate-x-1/2 whitespace-nowrap" :style="'left:' + xl.pct + '%'" x-text="xl.text"></div>
-                </template>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template x-if="!chart().empty && tableView">
-          <div class="mt-3 max-h-80 overflow-y-auto" data-testid="tokens-chart-table">
-            <table class="text-xs">
-              <thead><tr>
-                <th x-text="chart().bucket === 'hour' ? 'Hour (UTC)' : 'Day (UTC)'"></th>
-                <template x-for="s in chart().series" :key="s.key"><th class="tk-r" x-text="s.label"></th></template>
-                <template x-if="chart().series.length > 1"><th class="tk-r">Total</th></template>
-              </tr></thead>
-              <tbody>
-                <template x-for="b in chart().bars.slice().reverse()" :key="b.t">
-                  <tr>
-                    <td class="tk-num whitespace-nowrap" x-text="b.short"></td>
-                    <template x-for="s in chart().series" :key="s.key"><td class="tk-r" x-text="fmt(b.vals[s.key] || 0)"></td></template>
-                    <template x-if="chart().series.length > 1"><td class="tk-r text-slate-100" x-text="fmt(b.total)"></td></template>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-        </template>
-      </div>
-
-      <!-- ── Breakdowns (overview) ───────────────────────────────────── -->
-      <template x-if="route.view === 'overview'">
-        <div class="grid gap-3 md:grid-cols-1">
-          <template x-for="bd in breakdowns()" :key="bd.id">
-            <div :data-testid="'tokens-by-' + bd.id">
-              <h2 x-text="bd.title"></h2>
-              <p class="tk-sub" x-text="bd.sub"></p>
-              <!-- desktop table -->
-              <div class="tk-card hidden md:block !py-1.5">
-                <table>
-                  <thead><tr>
-                    <th x-text="bd.col"></th>
-                    <th class="w-40" x-text="'Share of ' + compLabel().toLowerCase()"></th>
-                    <template x-for="c in components" :key="c.id"><th class="tk-r" :class="c.id === component && 'text-slate-200'" x-text="c.label"></th></template>
-                    <th class="tk-r">Messages</th><th class="tk-r">Sessions</th>
-                  </tr></thead>
-                  <tbody>
-                    <template x-for="row in bd.rows" :key="row.key">
-                      <tr :class="row.go && 'tk-row-btn'" @click="row.go && open('account', row.key)">
-                        <td class="min-w-0">
-                          <div class="flex items-center gap-2">
-                            <template x-if="row.color"><span class="tk-sw shrink-0" :style="'background:' + row.color"></span></template>
-                            <span :class="row.go ? 'tk-link font-medium' : 'text-slate-200'" :style="row.mono ? 'font-family:ui-monospace,monospace;font-size:12px' : ''" x-text="row.name"></span>
-                            <template x-if="row.tag"><span class="tk-pill" x-text="row.tag"></span></template>
-                          </div>
-                        </td>
-                        <td>
-                          <div class="flex items-center gap-2">
-                            <div class="tk-share flex-1"><span :style="'width:' + row.share + '%;background:' + (row.color || '#3987e5')"></span></div>
-                            <span class="tk-num text-xs tk-muted w-9 text-right" x-text="pct(row.share)"></span>
-                          </div>
-                        </td>
-                        <template x-for="c in components" :key="c.id"><td class="tk-r" :class="c.id === component ? 'text-slate-100 font-semibold' : 'tk-muted'" x-text="fmt(row.t[c.id])"></td></template>
-                        <td class="tk-r tk-muted" x-text="fmt(row.t.messages)"></td>
-                        <td class="tk-r tk-muted" x-text="row.t.sessions"></td>
-                      </tr>
-                    </template>
-                  </tbody>
-                </table>
-              </div>
-              <!-- phone cards -->
-              <div class="md:hidden space-y-2">
-                <template x-for="row in bd.rows" :key="row.key">
-                  <div class="tk-card !py-2.5" :class="row.go && 'tk-row-btn'" @click="row.go && open('account', row.key)">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <template x-if="row.color"><span class="tk-sw shrink-0" :style="'background:' + row.color"></span></template>
-                      <span class="truncate" :class="row.go ? 'tk-link font-medium' : 'text-slate-200'" :style="row.mono ? 'font-family:ui-monospace,monospace;font-size:12px' : ''" x-text="row.name"></span>
-                      <template x-if="row.tag"><span class="tk-pill" x-text="row.tag"></span></template>
-                      <span class="ml-auto text-sm font-semibold text-slate-100 tk-num shrink-0" x-text="fmt(row.t[component])"></span>
-                    </div>
-                    <div class="flex items-center gap-2 mt-1.5">
-                      <div class="tk-share flex-1"><span :style="'width:' + row.share + '%;background:' + (row.color || '#3987e5')"></span></div>
-                      <span class="tk-num text-[11px] tk-muted" x-text="pct(row.share) + ' of ' + compLabel().toLowerCase()"></span>
-                    </div>
-                    <div class="text-[11px] tk-dim mt-1 tk-num" x-text="otherComponents(row.t)"></div>
-                  </div>
-                </template>
-              </div>
-            </div>
-          </template>
-        </div>
-      </template>
-
-      <!-- ── Sessions (overview: top in range; account: everything on it) -->
-      <template x-if="route.view !== 'session'">
-        <div data-testid="tokens-sessions">
-          <h2 x-text="route.view === 'overview' ? 'Top sessions' : 'Sessions on this account'"></h2>
-          <p class="tk-sub" x-text="route.view === 'overview'
-              ? 'Ranked by ' + compLabel().toLowerCase() + ' tokens spent in this range.'
-              : 'Every session that spent on ' + acct().account.alias + ' in the last 48 hours, most recent first.'"></p>
-          <div class="tk-card hidden md:block !py-1.5">
-            <table>
-              <thead><tr>
-                <th>Session</th><th>Machine</th><th>Org</th><th>Account</th><th>Model</th>
-                <th class="tk-r" x-text="compLabel()"></th><th class="tk-r">Messages</th><th class="tk-r">Last active</th>
-              </tr></thead>
-              <tbody>
-                <template x-for="s in sessionRows()" :key="s.tmux_name">
-                  <tr class="tk-row-btn" @click="open('session', s.tmux_name)">
-                    <td class="min-w-0 max-w-[16rem]">
-                      <div class="tk-link tk-mono text-xs" x-text="s.tmux_name"></div>
-                      <div class="text-xs tk-muted truncate" x-text="s.label"></div>
-                    </td>
-                    <td class="tk-muted" x-text="s.machine"></td>
-                    <td class="tk-muted" x-text="s.org"></td>
-                    <td class="tk-muted" x-text="s.account_alias"></td>
-                    <td class="tk-muted tk-mono text-xs" x-text="s.model"></td>
-                    <td class="tk-r text-slate-100 font-semibold" x-text="fmt(s[component])"></td>
-                    <td class="tk-r tk-muted" x-text="fmt(s.messages)"></td>
-                    <td class="tk-r tk-muted whitespace-nowrap" x-text="ago(s.last_at)"></td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-          <div class="md:hidden space-y-2">
-            <template x-for="s in sessionRows()" :key="s.tmux_name">
-              <div class="tk-card !py-2.5 tk-row-btn" @click="open('session', s.tmux_name)">
-                <div class="flex items-baseline gap-2 min-w-0">
-                  <span class="tk-link tk-mono text-xs truncate" x-text="s.tmux_name"></span>
-                  <span class="ml-auto text-sm font-semibold text-slate-100 tk-num shrink-0" x-text="fmt(s[component])"></span>
-                </div>
-                <div class="text-xs text-slate-300 truncate" x-text="s.label"></div>
-                <div class="text-[11px] tk-dim truncate" x-text="[s.machine, s.org, s.account_alias, s.model].join(' · ')"></div>
-                <div class="text-[11px] tk-dim tk-num" x-text="fmt(s.messages) + ' messages · last active ' + ago(s.last_at)"></div>
-              </div>
-            </template>
-          </div>
-        </div>
-      </template>
-    </div>
-  </template>
-</div>
-</template>
 </div>

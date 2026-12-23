@@ -242,6 +242,22 @@ def hits(*, since: float) -> dict[str, list[float]]:
         conn.close()
 
 
+def starts_by_hour(bounds: list[float]) -> dict[str, list[list[int]]]:
+    """How often each use started on this machine: for each day between two of
+    *bounds* its 24 hours. The hour a clock change adds counts with the last."""
+    conn = _connect()
+    try:
+        out: dict[str, list[list[int]]] = {}
+        for day, (since, until) in enumerate(zip(bounds, bounds[1:])):
+            for use, hour, n in conn.execute(
+                    "SELECT use, MIN(23, CAST((started_at - ?) / 3600 AS INTEGER)), COUNT(*) FROM use_starts "
+                    "WHERE started_at >= ? AND started_at < ? GROUP BY 1, 2", (since, since, until)):
+                out.setdefault(use, [[0] * 24 for _ in bounds[1:]])[day][hour] = n
+        return out
+    finally:
+        conn.close()
+
+
 def _span(seconds: float) -> str:
     minutes = max(1, round(seconds / 60))
     if minutes < 120:

@@ -1,0 +1,1744 @@
+{
+ "at": 1798056000,
+ "machines": [
+  {
+   "label": "Desk",
+   "missing": []
+  },
+  {
+   "label": "Home",
+   "missing": []
+  }
+ ],
+ "left": [
+  {
+   "id": "a1",
+   "kind": "plan",
+   "name": "Work",
+   "harness": "claude",
+   "left": 67,
+   "resets_at": 1798488000,
+   "on": [
+    "Desk",
+    "Home"
+   ]
+  },
+  {
+   "id": "a2",
+   "kind": "plan",
+   "name": "Personal",
+   "harness": "claude",
+   "left": 21,
+   "resets_at": 1798164000,
+   "on": [
+    "Home"
+   ]
+  },
+  {
+   "id": "a3",
+   "kind": "plan",
+   "name": null,
+   "harness": "codex",
+   "left": null,
+   "resets_at": null,
+   "on": []
+  },
+  {
+   "id": "openrouter",
+   "kind": "money",
+   "name": "OpenRouter",
+   "left": 2.91,
+   "of": 10.0,
+   "per": "monthly",
+   "resets_at": "2027-01-01T00:00:00Z",
+   "read_at": 1798055400,
+   "today": 1.4,
+   "unexplained": 0.28
+  }
+ ],
+ "estimated": true,
+ "week_known": true,
+ "days": [
+  {
+   "at": 1797487200,
+   "sessions": 3.2,
+   "background": 0.3,
+   "unknown": 0.5
+  },
+  {
+   "at": 1797573600,
+   "sessions": 4.2,
+   "background": 0.8,
+   "unknown": 0
+  },
+  {
+   "at": 1797660000,
+   "sessions": 1.9,
+   "background": 0.3,
+   "unknown": 0
+  },
+  {
+   "at": 1797746400,
+   "sessions": 1.1,
+   "background": 2.4,
+   "unknown": 0
+  },
+  {
+   "at": 1797832800,
+   "sessions": 4.7,
+   "background": 1.0,
+   "unknown": 0
+  },
+  {
+   "at": 1797919200,
+   "sessions": 6.1,
+   "background": 0.5,
+   "unknown": 0
+  },
+  {
+   "at": 1798005600,
+   "sessions": 6.6,
+   "background": 0.6,
+   "unknown": 0
+  }
+ ],
+ "background": {
+  "agents": [
+   {
+    "id": "librarian.disclosure_scanner",
+    "label": "Checks for private information",
+    "runs": [
+     22,
+     31,
+     20,
+     36,
+     33,
+     51,
+     48
+    ],
+    "used": [
+     0.2,
+     0.3,
+     0.2,
+     0.3,
+     0.3,
+     0.4,
+     0.4
+    ],
+    "cost": null,
+    "hit": [],
+    "controls": [
+     {
+      "use": "librarian.disclosure_scanner",
+      "org": "tools",
+      "label": "Checks for private information",
+      "state": "on",
+      "by": null,
+      "at": null,
+      "per_hour": 30,
+      "per_day": 150,
+      "machine": "Desk",
+      "last_hour": 1,
+      "last_day": 9
+     }
+    ],
+    "hours": [
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      3,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      3,
+      3,
+      3,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      4,
+      4,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      6,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      4,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "where": {
+     "Desk": [
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      40
+     ],
+     "Home": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      8
+     ]
+    }
+   },
+   {
+    "id": "summary.project-status",
+    "label": "Project status",
+    "runs": [
+     41,
+     52,
+     44,
+     150,
+     55,
+     70,
+     79
+    ],
+    "used": [
+     0.1,
+     0.1,
+     0.1,
+     2.1,
+     0.1,
+     0.1,
+     0.1
+    ],
+    "cost": null,
+    "hit": [
+     3
+    ],
+    "controls": [
+     {
+      "use": "summary.project-status",
+      "org": "tools",
+      "label": "Project status",
+      "state": "on",
+      "by": null,
+      "at": null,
+      "per_hour": 30,
+      "per_day": 150,
+      "machine": "Desk",
+      "last_hour": 1,
+      "last_day": 9
+     }
+    ],
+    "hours": [
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      5,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      6,
+      6,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      5,
+      5,
+      5,
+      5,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      15,
+      15,
+      15,
+      15,
+      15,
+      15,
+      15,
+      15,
+      15,
+      15,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      6,
+      6,
+      6,
+      6,
+      6,
+      5,
+      5,
+      5,
+      5,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      7,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "where": {
+     "Home": [
+      41,
+      52,
+      44,
+      150,
+      55,
+      70,
+      79
+     ]
+    }
+   },
+   {
+    "id": "bead.build",
+    "label": "Building tasks",
+    "runs": [
+     0,
+     3,
+     0,
+     0,
+     4,
+     0,
+     1
+    ],
+    "used": [
+     0,
+     0.4,
+     0,
+     0,
+     0.6,
+     0,
+     0.1
+    ],
+    "cost": null,
+    "hit": [],
+    "controls": [
+     {
+      "use": "bead.build",
+      "org": "tools",
+      "label": "Building tasks",
+      "state": "stopped",
+      "by": "operator",
+      "at": 1798055100,
+      "per_hour": 5,
+      "per_day": 20,
+      "machine": "Desk",
+      "last_hour": 1,
+      "last_day": 9
+     },
+     {
+      "use": "bead.build",
+      "org": "seedlings",
+      "label": "Building tasks",
+      "state": "on",
+      "by": null,
+      "at": null,
+      "per_hour": 5,
+      "per_day": 20,
+      "machine": "Desk",
+      "last_hour": 1,
+      "last_day": 9
+     }
+    ],
+    "hours": [
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "where": {
+     "Desk": [
+      0,
+      3,
+      0,
+      0,
+      4,
+      0,
+      1
+     ]
+    }
+   },
+   {
+    "id": "summary.question-review",
+    "label": "Question reviews",
+    "runs": [
+     9,
+     12,
+     8,
+     14,
+     18,
+     30,
+     38
+    ],
+    "used": null,
+    "cost": [
+     0.01,
+     0.01,
+     0.01,
+     0.01,
+     0.01,
+     0.02,
+     0.003
+    ],
+    "hit": [],
+    "controls": [
+     {
+      "use": "summary.question-review",
+      "org": "tools",
+      "label": "Question reviews",
+      "state": "on",
+      "by": null,
+      "at": null,
+      "per_hour": 40,
+      "per_day": 200,
+      "machine": "Desk",
+      "last_hour": 1,
+      "last_day": 9
+     }
+    ],
+    "hours": [
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      2,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4,
+      3,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    ],
+    "where": {
+     "Desk": [
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      26
+     ],
+     "Home": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      12
+     ]
+    },
+    "unknown": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     2
+    ]
+   }
+  ],
+  "most_in_a_day": 5.4
+ },
+ "sessions": [
+  {
+   "id": "auto-1@Desk",
+   "session": "auto-1@Desk",
+   "label": "Lending desk",
+   "org": "tools",
+   "plan": "Work",
+   "used": [
+    1.2,
+    1.1,
+    0.4,
+    0.3,
+    0.9,
+    1.0,
+    1.3
+   ]
+  },
+  {
+   "id": "auto-2@Desk",
+   "session": "auto-2@Desk",
+   "label": "Garden website",
+   "org": "seedlings",
+   "plan": "Work",
+   "used": [
+    0.6,
+    0.8,
+    0.4,
+    0.1,
+    0.7,
+    0.9,
+    0.8
+   ]
+  },
+  {
+   "id": "auto-3@Desk",
+   "session": "auto-3@Desk",
+   "label": "Phone app",
+   "org": "seedlings",
+   "plan": "Personal",
+   "used": [
+    0.4,
+    0.6,
+    0.2,
+    0,
+    0.8,
+    1.3,
+    1.2
+   ]
+  },
+  {
+   "id": "auto-4@Desk",
+   "session": "auto-4@Desk",
+   "label": "Harvest planner",
+   "org": "seedlings",
+   "plan": "Work",
+   "used": [
+    0.2,
+    0.4,
+    0.1,
+    0,
+    0.5,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "id": "auto-5@Home",
+   "session": "auto-5@Home",
+   "label": "Volunteer rota",
+   "org": "tools",
+   "plan": "Personal",
+   "used": [
+    0.3,
+    0.5,
+    0.2,
+    0.1,
+    0.3,
+    0.6,
+    0.7
+   ]
+  },
+  {
+   "id": "auto-6@Desk",
+   "session": "auto-6@Desk",
+   "label": "Launch plan",
+   "org": "seedlings",
+   "plan": "Work",
+   "used": [
+    0,
+    0.3,
+    0.3,
+    0.4,
+    0.6,
+    0.7,
+    0.7
+   ]
+  },
+  {
+   "id": "auto-7@Desk",
+   "session": "auto-7@Desk",
+   "label": "Seed catalogue, with a title that is far too long for one line of a phone",
+   "org": "seedlings",
+   "plan": "Work",
+   "used": [
+    0.1,
+    0.2,
+    0,
+    0,
+    0.3,
+    0.2,
+    0.3
+   ],
+   "cost": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0.31,
+    1.12
+   ]
+  },
+  {
+   "id": "auto-8@Desk",
+   "session": "auto-8@Desk",
+   "label": "Newsletter",
+   "org": "tools",
+   "plan": "Work",
+   "used": [
+    0.2,
+    0.1,
+    0.1,
+    0,
+    0.4,
+    0.3,
+    0.4
+   ]
+  }
+ ],
+ "others": {
+  "n": 3,
+  "used": [
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2
+  ]
+ },
+ "local": [
+  {
+   "id": "voice.dictation",
+   "label": "Dictation",
+   "minutes": [
+    12,
+    31,
+    8,
+    4,
+    25,
+    38,
+    42.4
+   ]
+  }
+ ],
+ "working": {
+  "sessions": 8,
+  "background": 1,
+  "hours": [
+   {
+    "t": 1798012800,
+    "sessions": 3,
+    "background": 0,
+    "guess": false
+   },
+   {
+    "t": 1798016400,
+    "sessions": 4,
+    "background": 1,
+    "guess": false
+   },
+   {
+    "t": 1798020000,
+    "sessions": 5,
+    "background": 2,
+    "guess": false
+   },
+   {
+    "t": 1798023600,
+    "sessions": 6,
+    "background": 0,
+    "guess": false
+   },
+   {
+    "t": 1798027200,
+    "sessions": 7,
+    "background": 1,
+    "guess": false
+   },
+   {
+    "t": 1798030800,
+    "sessions": 3,
+    "background": 2,
+    "guess": false
+   },
+   {
+    "t": 1798034400,
+    "sessions": 4,
+    "background": 0,
+    "guess": false
+   },
+   {
+    "t": 1798038000,
+    "sessions": 5,
+    "background": 1,
+    "guess": false
+   },
+   {
+    "t": 1798041600,
+    "sessions": 6,
+    "background": 2,
+    "guess": false
+   },
+   {
+    "t": 1798045200,
+    "sessions": 7,
+    "background": 0,
+    "guess": false
+   },
+   {
+    "t": 1798048800,
+    "sessions": 3,
+    "background": 1,
+    "guess": false
+   },
+   {
+    "t": 1798052400,
+    "sessions": 4,
+    "background": 2,
+    "guess": false
+   },
+   {
+    "t": 1798056000,
+    "sessions": 5,
+    "background": 0,
+    "guess": false
+   },
+   {
+    "t": 1798059600,
+    "sessions": 6,
+    "background": 1,
+    "guess": true
+   },
+   {
+    "t": 1798063200,
+    "sessions": 7,
+    "background": 2,
+    "guess": true
+   },
+   {
+    "t": 1798066800,
+    "sessions": 3,
+    "background": 0,
+    "guess": true
+   },
+   {
+    "t": 1798070400,
+    "sessions": 4,
+    "background": 1,
+    "guess": true
+   },
+   {
+    "t": 1798074000,
+    "sessions": 5,
+    "background": 2,
+    "guess": true
+   },
+   {
+    "t": 1798077600,
+    "sessions": 6,
+    "background": 0,
+    "guess": true
+   },
+   {
+    "t": 1798081200,
+    "sessions": 7,
+    "background": 1,
+    "guess": true
+   },
+   {
+    "t": 1798084800,
+    "sessions": 3,
+    "background": 2,
+    "guess": true
+   },
+   {
+    "t": 1798088400,
+    "sessions": null,
+    "background": null,
+    "guess": true
+   },
+   {
+    "t": 1798092000,
+    "sessions": null,
+    "background": null,
+    "guess": true
+   },
+   {
+    "t": 1798095600,
+    "sessions": null,
+    "background": null,
+    "guess": true
+   },
+   {
+    "t": 1798099200,
+    "sessions": null,
+    "background": null,
+    "guess": true
+   }
+  ]
+ },
+ "history": {
+  "month": {
+   "bars": [
+    {
+     "at": 1795392000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795478400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795564800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795651200,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795737600,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795824000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795910400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1795996800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796083200,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796169600,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796256000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796342400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796428800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796515200,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796601600,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796688000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796774400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796860800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1796947200,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797033600,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797120000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797206400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797292800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797379200,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797465600,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797552000,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797638400,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797724800,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1797811200,
+     "sessions": 3,
+     "background": 0.55,
+     "unknown": 0
+    },
+    {
+     "at": 1797897600,
+     "sessions": 5,
+     "background": 0.8,
+     "unknown": 0
+    }
+   ],
+   "by": {
+    "org": [
+     {
+      "label": "seedlings",
+      "part": 0.62
+     },
+     {
+      "label": "tools",
+      "part": 0.38
+     }
+    ],
+    "model": [
+     {
+      "label": "claude-opus-5-6",
+      "part": 0.8
+     },
+     {
+      "label": "claude-haiku-5-5",
+      "part": 0.2
+     }
+    ],
+    "plan": [
+     {
+      "label": "Work",
+      "part": 0.7
+     },
+     {
+      "label": "Personal",
+      "part": 0.25
+     },
+     {
+      "label": null,
+      "part": 0.05
+     }
+    ]
+   }
+  },
+  "year": {
+   "bars": [
+    {
+     "at": 1767225600,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1769855616,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1772485632,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1775115648,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1777745664,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1780375680,
+     "sessions": 2,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1783005696,
+     "sessions": 4,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1785635712,
+     "sessions": 6,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1788265728,
+     "sessions": 3,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1790895744,
+     "sessions": 5,
+     "background": 0,
+     "unknown": 0.6
+    },
+    {
+     "at": 1793525760,
+     "sessions": 2,
+     "background": 0.55,
+     "unknown": 0
+    },
+    {
+     "at": 1796155776,
+     "sessions": 4,
+     "background": 0.8,
+     "unknown": 0
+    }
+   ],
+   "by": {
+    "org": [
+     {
+      "label": "seedlings",
+      "part": 0.62
+     },
+     {
+      "label": "tools",
+      "part": 0.38
+     }
+    ],
+    "model": [
+     {
+      "label": "claude-opus-5-6",
+      "part": 0.8
+     },
+     {
+      "label": "claude-haiku-5-5",
+      "part": 0.2
+     }
+    ],
+    "plan": [
+     {
+      "label": "Work",
+      "part": 0.7
+     },
+     {
+      "label": "Personal",
+      "part": 0.25
+     },
+     {
+      "label": null,
+      "part": 0.05
+     }
+    ]
+   }
+  }
+ }
+}

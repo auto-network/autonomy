@@ -137,7 +137,7 @@ def local(conn: Any, *, bounds: list[float], readings: dict[str, tuple[float, fl
     return {
         "uses": list(uses.values()), "sessions": named,
         "others": {"n": len(rest), **{k: [sum(s[k][d] for s in rest) for d in range(days)] for k in ("weight", "cost_usd")}},
-        "hits": use_gate.hits(since=bounds[0]), "plans": sorted(plans),
+        "hits": use_gate.hits(since=bounds[0]), "plans": sorted(plans), "starts": use_gate.starts_by_hour(bounds),
         "openrouter": None if openrouter_at is None else ledger_read.recorded_at_openrouter(conn, openrouter_at),
         "read": {account: sum(_weight(model, counts) for model, *counts in conn.execute(
             f"SELECT model, {_SUMS} FROM token_usage WHERE kind = 'usage' AND paid_by = 'plan' AND account = ? AND at >= ? AND at < ? GROUP BY 1",
@@ -176,6 +176,25 @@ def one_week(accounts: dict[str, dict[str, Any]], read: dict[str, float]) -> flo
         others = [size for other, size in own.items() if accounts[other]["harness"] == a["harness"]]
         week += own.get(account) or (sum(others) / len(others) if others else 0.0)
     return week
+
+
+def _by(who: str) -> str:
+    return who if who in ("limit", "operator") else "session"
+
+
+def _control(row: dict[str, Any], label: str, machine: str) -> dict[str, Any]:
+    stopped = bool(row["stopped"])
+    return {"use": row["use"], "org": row["org"], "label": label, "state": "stopped" if stopped else "on",
+            "by": _by(row["by"]) if stopped else None, "at": row["at"] if stopped else None,
+            "per_hour": row["per_hour"], "per_day": row["per_day"], "machine": machine,
+            "last_hour": row["last_hour"], "last_day": row["last_day"]}
+
+
+def controls_of(uses: list[dict[str, Any]], *, label_of: Callable[[str], str], machine: str) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in uses:
+        out.setdefault(row["use"], []).append(_control(row, label_of(row["use"]), machine))
+    return out
 
 
 def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], openrouter: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -227,6 +246,7 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
             **({"unknown": [int(n) for n in api["unknown"]]} if api and any(api["unknown"]) else {}),
             "hit": sorted({d for m in answers for at in m["data"].get("hits", {}).get(use, ()) for d in range(days) if bounds[d] <= at < bounds[d + 1]}),
             "controls": (controls or {}).get(use, []),
+            "hours": [[sum(h) for h in zip([0] * 24, *(m["data"]["starts"][use][d] for m in answers if use in m["data"].get("starts", {})))] for d in range(days)],
             "where": {label: [int(n) for n in runs] for label, runs in where[use].items()}})
     sessions = [{"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m['label']}", "label": s["label"] or s["session"], "org": s["org"],
                  "plan": (accounts.get(s["account"] or "") or {}).get("alias"), "used": share(s["weight"]),

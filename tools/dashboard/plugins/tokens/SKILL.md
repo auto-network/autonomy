@@ -44,10 +44,20 @@ work back registers with `running.report_delays` so that it shows as lined up.
 
 ## The Spend screen
 
-`/tokens?view=spend` draws `/api/tokens/spend` and nothing else. The state
-holds numbers, times, stored names and enums; the page owns a short list of
-labels. To add something, add a field with a source to `spend_state.py` first.
-The page test fails on any visible word that is neither a label nor a value.
+`/tokens` draws `/api/tokens/screen` and nothing else: numbers, times, stored
+names and enums. The page owns its fixed words (`TOKENS_WORDS` in page.js).
+
+- `days`, `background`, `sessions`, `others`, `left`: `week.py`. The page sends
+  the operator's own eight midnights; a day is theirs, not UTC's.
+- Plan use is in hundredths of one week of all plans together, an estimate; it
+  is null while no plan has used enough to tell. Null is drawn as a dash, never
+  as zero.
+- `working`: `running.py`, split into sessions and background work.
+- `history`: `history.py`, from the settled days, which are UTC days.
+- `machines[].missing` names what a machine did not answer.
+
+To add something, add a field with a source first, then the same name to
+`tests/jsdom/screen_state.py`; a test holds the two to the same names.
 
 ## Session verbs
 
@@ -81,7 +91,8 @@ Operator authority only: an organization session is refused.
 
 ```text
 GET /api/tokens/summary?range=today|48h|7d|30d|90d&bucket=3600|86400&account=&session=
-GET /api/tokens/spend                                           # the Spend screen's view state; every field: spend_state.py
+GET /api/tokens/screen?days=                                    # the Spend screen's view state; days: eight midnights, epoch seconds
+GET /api/tokens/week/local?days=&readings=&openrouter_at=       # one machine's seven days; fleet remote route
 GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
 GET /api/tokens/running/local?at=                               # one machine; fleet remote route
 GET /api/tokens/local?since=&until=&bucket=&account=&session=   # one machine; fleet remote route

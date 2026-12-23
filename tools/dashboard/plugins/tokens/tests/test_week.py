@@ -33,6 +33,7 @@ label = {WORK: "Sessions", SCAN: "Checks for private information", REVIEW: "Ques
 def db(tmp_path, monkeypatch):
     monkeypatch.setattr(week, "_days", {})
     monkeypatch.setattr(use_gate, "hits", lambda *, since: {SCAN: [CHICAGO[3] + 5, CHICAGO[3] + 9]})
+    monkeypatch.setattr(use_gate, "starts_by_hour", lambda bounds: {SCAN: [[0] * 24] * 6 + [[2] + [0] * 23]})
     dashboard_db.init_db(tmp_path / "dashboard.db")
     n = iter(range(10**6))
 
@@ -77,7 +78,7 @@ def test_sessions_background_and_what_nobody_named_are_three(db):
     got = _whole({"a1": _account(70)})
     assert got["days"][6] == {"at": CHICAGO[6], "sessions": 10, "background": 40, "unknown": 10} and got["days"][5]["sessions"] == 10
     (agent,) = got["background"]["agents"]
-    assert (agent["label"], agent["runs"][6], agent["used"][6], agent["cost"], agent["where"]["m0"][6], agent["hit"]) == ("Checks for private information", 2, 40, None, 2, [3])
+    assert (agent["label"], agent["runs"][6], agent["used"][6], agent["cost"], agent["where"]["m0"][6], agent["hit"], agent["hours"][6][:2]) == ("Checks for private information", 2, 40, None, 2, [3], [2, 0])
 
 
 def test_dollars_and_minutes_stay_apart_from_the_plan(db):
@@ -223,3 +224,39 @@ def test_a_limit_that_was_reached_is_remembered_after_it_runs_again(tmp_path, mo
     for at in (NOW + 20, NOW + 30, NOW + 4000):
         use_gate.note_hit("y", org="acme", at=at)
     assert use_gate.hits(since=NOW) == {"x": [NOW + 2], "y": [NOW + 20, NOW + 4000]} and use_gate.hits(since=NOW + 5000) == {}
+    march = midnights(datetime(2026, 11, 3, 12, tzinfo=timezone.utc).timestamp(), "America/Chicago")     # on 1 November a day has 25 hours
+    for at in (march[4] + 60, march[4] + 3 * 3600, march[4] + 24.5 * 3600, march[5] + 60):
+        use_gate.admit("z", org="acme", now=at)
+    hours = use_gate.starts_by_hour(march)["z"]
+    assert [sum(day) for day in hours] == [0, 0, 0, 0, 2, 0, 0] or [sum(day) for day in hours] == [0, 0, 0, 0, 3, 1, 0]
+
+
+def _shape(x):
+    """The names in an answer; of a list, those of its first that has any."""
+    if isinstance(x, dict):
+        return {k: _shape(v) for k, v in x.items()}
+    return next((s for s in map(_shape, x) if s), None) if isinstance(x, list) else None
+
+
+def test_the_pages_invented_state_has_the_names_of_a_real_answer(db, monkeypatch):
+    """The page's own test draws jsdom/screen_state.json. A name only one of the two has is a page that works in its test alone."""
+    from pathlib import Path
+    db(6, 1), db(6, 1, name="s2", use="session.openrouter", paid_by="api", account=None, cost_usd=0.5), db(6, 1, use=SCAN, name="", run_id="r1")
+    db(6, use=REVIEW, name="", paid_by="api", account=None), db(6, use="voice.dictation", name="", paid_by="local", account=None, duration_ms=90_000)
+    row = {"org": "acme", "use": SCAN, "kind": "run", "stopped": False, "by": "", "at": None, "per_hour": 1, "per_day": 9, "last_hour": 0, "last_day": 1}
+    entry = {"org": "acme", "account": "a1", "model": MODEL, "input_tokens": 1, "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": 9, "turns": 1}
+    reading = {"updated_at": "2026-12-23T19:30:00Z", "spend": {"usage_daily": 0.6, "limit": 10.0, "limit_remaining": 7.0, "balance": 3.0}}
+
+    async def running_(now):
+        return api.running.merge([{"label": "Desk", "machine_pub": "a", "local": True, "data": {
+            "running": 1, "spans": [], "since": None, "queued": [], "delayed": [], "started": {}, "approved": []}}], now=now)
+    real = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=lambda months: [("2026-12-22", [entry])], _running=running_,
+                   _uses=lambda: ([row], {}), _openrouter_reading=lambda: reading)
+    drawn = json.loads((Path(__file__).parent / "jsdom" / "screen_state.json").read_text())
+    for state in (real, drawn):
+        for agent in state["background"]["agents"]:
+            agent["where"], agent["unknown"] = {}, []
+        for rows in (state["sessions"], state["background"]["agents"]):
+            rows[:] = [{k: next((x[k] for x in rows if x.get(k)), None) for k in {k for x in rows for k in x}}]
+        state["left"] = {x["kind"]: x for x in state["left"]}
+    assert _shape(real) == _shape(drawn)

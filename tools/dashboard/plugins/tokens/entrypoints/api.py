@@ -26,7 +26,7 @@ from starlette.routing import Route
 from tools.dashboard import openrouter_usage, remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import history, ledger_read, running, spend_state, week
+from tools.dashboard.plugins.tokens import history, ledger_read, running, week
 
 logger = logging.getLogger(__name__)
 
@@ -363,20 +363,6 @@ def _uses() -> tuple[list[dict[str, Any]], dict[str, str]]:
     return rows, names
 
 
-async def get_spend(request: Request) -> JSONResponse:
-    """GET /api/tokens/spend -- the Spend screen's view state (spend_state.py)."""
-    refused = _refuse_unless_operator(request)
-    if refused is not None:
-        return refused
-    from agents import use_gate
-    now = time.time()
-    since = float(now // 86400 * 86400)
-    summary, what_runs, (uses, names) = await asyncio.gather(
-        _summary(since, now, 3600), _running(now), asyncio.to_thread(_uses))
-    return JSONResponse(spend_state.build({**summary, "since": since}, what_runs, uses,
-                                          label_of=lambda use: names.get(use) or use_gate.label_for(use)))
-
-
 def _week_here(bounds: list[float], readings: dict[str, tuple[float, float]], openrouter_at: float | None) -> dict[str, Any]:
     from tools.dashboard.dao import dashboard_db
     return week.local(dashboard_db.get_conn(), bounds=bounds, readings=readings, now=time.time(), openrouter_at=openrouter_at)
@@ -437,7 +423,7 @@ async def get_screen(request: Request) -> JSONResponse:
     answers = [m for m in asked if m.get("data")]
     label_of = lambda use: names.get(use) or use_gate.label_for(use)
     days = week.build(answers, bounds=bounds, accounts=accounts, label_of=label_of,
-                      controls=spend_state.controls_of(uses, label_of=label_of, machine=next(m["label"] for m in machines if m["local"])))
+                      controls=week.controls_of(uses, label_of=label_of, machine=next(m["label"] for m in machines if m["local"])))
     size = days.pop("week")
     running_on = {m["label"] for m in what_runs["machines"] if m["reachable"]}
     return JSONResponse({
@@ -449,7 +435,6 @@ async def get_screen(request: Request) -> JSONResponse:
 routes: list = [
     Route("/api/tokens/screen", get_screen, methods=["GET"]),
     Route("/api/tokens/week/local", get_week_local, methods=["GET"]),
-    Route("/api/tokens/spend", get_spend, methods=["GET"]),
     Route("/api/tokens/running", get_running, methods=["GET"]),
     Route("/api/tokens/running/local", get_running_local, methods=["GET"]),
     Route("/api/tokens/summary", get_summary, methods=["GET"]),
