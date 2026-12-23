@@ -243,6 +243,52 @@ def test_publish_is_refused_through_the_relay_route(remote_api):
     assert remote_api.remote_access.current()["mode"] == "autonomy"
 
 
+def test_a_page_opened_through_tailscale_serve_may_change_the_reach(remote_api):
+    """`tailscale serve` with HTTPS adds X-Forwarded-Host naming the Tailnet
+    host the browser asked for (seen 2026-12-23): that is the person's own
+    network, not the published relay route."""
+    host = "box.tail1234.ts.net"
+    published = remote_api.client.post(
+        "/api/network/remote-access/publish", json={"mode": "tailscale", "origin": f"https://{host}"},
+        headers={**_headers(), "Host": host, "X-Forwarded-Host": host, "X-Forwarded-For": "100.64.0.2"})
+    assert published.status_code == 200, published.text
+    assert remote_api.remote_access.current()["mode"] == "tailscale"
+
+
+@pytest.mark.parametrize("extra", [{}, {"Tailscale-Funnel-Request": "?1"}])
+@pytest.mark.parametrize("host, forwarded", [
+    ("{relay}", "{relay}"),                                # the public gateway as it is
+    ("{relay}", "box.tail1234.ts.net"),                    # a visitor's own marker behind it
+    ("box.tail1234.ts.net", "{relay}"),
+    ("box.tail1234.ts.net", "box.tail1234.ts.net, {relay}"),
+    ("box.tail1234.ts.net", "other.tail1234.ts.net"),      # the two must agree
+    ("app.example.com", "app.example.com"),                # a custom public domain
+    ("box.tail1234.ts.net.example.com", "box.tail1234.ts.net.example.com"),
+])
+def test_a_visitor_through_the_public_gateway_still_cannot_change_the_reach(remote_api, host, forwarded, extra):
+    relay = _publish(remote_api.client, mode="autonomy").json()["remote_access"]
+    public = relay["origin"].removeprefix("https://")
+    refused = remote_api.client.post(
+        "/api/network/remote-access/publish", json={"mode": "local"},
+        headers={**_headers(), **extra, "Host": host.format(relay=public),
+                 "X-Forwarded-Host": forwarded.format(relay=public)})
+    assert refused.status_code == 403 and refused.json()["error"] == "through_gateway"
+    assert remote_api.remote_access.current()["mode"] == "autonomy"
+
+
+def test_tailscale_funnel_is_public_whatever_name_it_carries(remote_api):
+    """`tailscale funnel` puts the same page on the internet under the same
+    .ts.net name in both headers. Tailscale marks it and clears a visitor's own
+    value (ipn/ipnlocal/serve.go, addTailscaleIdentityHeaders)."""
+    _publish(remote_api.client, mode="autonomy")
+    host = "box.tail1234.ts.net"
+    refused = remote_api.client.post(
+        "/api/network/remote-access/publish", json={"mode": "local"},
+        headers={**_headers(), "Host": host, "X-Forwarded-Host": host, "Tailscale-Funnel-Request": "?1"})
+    assert refused.status_code == 403 and refused.json()["error"] == "through_gateway"
+    assert remote_api.remote_access.current()["mode"] == "autonomy"
+
+
 def test_the_chosen_label_names_the_persona_label_slug(remote_api):
     refused = _publish(remote_api.client, mode="autonomy", label="aut0n0my")
     assert refused.status_code == 400 and refused.json()["error"] == "label_platform_name"

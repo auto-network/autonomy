@@ -298,10 +298,23 @@ def request_came_through_gateway(headers, relay_origin: str | None) -> bool:
     gateway strips every client X-Forwarded-* header and adds its own
     X-Forwarded-Host for the upstream, and the Host is the relay hostname.
     The publish and enrollment calls are local-listener operations and are
-    refused on that path (reviewer, and the note's enrollment rule)."""
+    refused on that path (reviewer, and the note's enrollment rule).
+
+    `tailscale serve` with HTTPS adds the same header, naming the Tailnet host
+    the browser asked for. Only that exact case is the person's own network:
+    one name, a Tailnet one, equal to the request's own Host. The gateway
+    drops a visitor's X-Forwarded-* and matches its route on the public Host,
+    so nothing that came through it can look like this. `tailscale funnel`
+    looks the same but is the open internet; Tailscale marks it with a header
+    it takes from no visitor."""
     host = (headers.get("host") or "").split(":")[0].rstrip(".").lower()
-    if headers.get("x-forwarded-host"):
+    forwarded = (headers.get("x-forwarded-host") or "").strip()
+    if headers.get("tailscale-funnel-request"):
         return True
+    if forwarded:
+        name = forwarded.split(":")[0].rstrip(".").lower()
+        if name != host or not name.endswith(".ts.net"):
+            return True
     return bool(relay_origin) and host == _host_of(relay_origin)
 
 
