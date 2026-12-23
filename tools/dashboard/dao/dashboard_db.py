@@ -1949,6 +1949,11 @@ def get_session_status_rows(*, live_only: bool, since_cutoff: float | None = Non
     return [dict(r) for r in rows]
 
 
+def session_names() -> set[str]:
+    """Every session this machine has ever run and still knows."""
+    return {r[0] for r in get_conn().execute("SELECT tmux_name FROM tmux_sessions")}
+
+
 def get_session(tmux_name: str) -> dict | None:
     """Return a single session by tmux_name, or None."""
     conn = get_conn()

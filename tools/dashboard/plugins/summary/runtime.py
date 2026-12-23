@@ -283,6 +283,20 @@ def _personal_rows(set_id: str, clause: str, params: tuple) -> list[dict]:
         db.close()
 
 
+#: Where a row of a set names a session. The address is read as it is written
+#: today (addresses.now), so whoever compares two of them needs no rule for it.
+ADDRESSED = {ASK_SET_ID: ("session_ref",), MESSAGE_SET_ID: ("to", "named"), MESSAGE_REPLY_SET_ID: ("to",), SUCCESSOR_SET_ID: ("ref", "to"),
+             ANSWERING_SET_ID: ("session",), SAY_SET_ID: ("ref",), REQUEST_SET_ID: ("session_ref", "named_by")}
+
+
+def _today(set_id: str, row: dict) -> dict:
+    from tools.dashboard.plugins.summary import addresses
+    for k in ADDRESSED.get(set_id, ()):
+        if row.get(k):
+            row[k] = addresses.now(row[k])
+    return row
+
+
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
              key: str | None = None, strict: bool = False, only: tuple[str, tuple] | None = None) -> list[tuple[str, dict]]:
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
@@ -339,7 +353,7 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
         ours = [row for row, persona, _by_persona in rows if operator is not None and persona == operator]
     latest: dict[str, dict] = {}
     for row in ours:
-        latest[row["key"]] = key_wins(set_id, row["key"], jobs._payload(row))        # oldest first: the last one wins
+        latest[row["key"]] = _today(set_id, key_wins(set_id, row["key"], jobs._payload(row)))        # oldest first: the last one wins
     out = sorted(latest.items())
     if load is not None:
         load[memo] = out
@@ -511,17 +525,20 @@ def _run(coro, timeout: float = DELIVER_TIMEOUT_S):
 
 
 def machine_label() -> str:
+    """This machine in the address of a session (addresses.py). Not for people:
+    vault_open_central.this_machine_label is what an approval shows."""
     try:
+        from tools.dashboard.plugins.summary import addresses
         from tools.dashboard.vault_open_central import this_machine_label
-        return this_machine_label()
+        return addresses.here() or this_machine_label()
     except Exception:  # noqa: BLE001
         return "local"
 
 
 async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool:
     from tools.dashboard import remote_api
-    name, _, machine = session_ref.partition("@")
-    target = remote_api.resolve(machine) if machine else None
+    from tools.dashboard.plugins.summary import addresses
+    name, target = session_ref.partition("@")[0], addresses.at(session_ref)
     if target is None:
         from tools.dashboard import tmux_route
         from tools.dashboard.tmux_send import tmux_send
@@ -541,8 +558,8 @@ async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool
 
 async def _hand_async(session_ref: str, org: str, key: str, row: dict) -> bool:
     from tools.dashboard import remote_api
-    machine = session_ref.partition("@")[2]
-    target = remote_api.resolve(machine) if machine else None
+    from tools.dashboard.plugins.summary import addresses
+    target = addresses.at(session_ref)
     if target is None or target[0] == "unknown":            # its row is in this machine's own store, or nobody is there
         return False
     status, _data, _record = await remote_api.call_json(
@@ -863,10 +880,10 @@ def live_here() -> dict[str, dict]:
     """``{card: {kind, done, total, label}}`` of the cards whose session runs on
     this machine, each read from its source here, where its data is."""
     from tools.dashboard import live_sources
-    here, out = machine_label().lower(), {}
+    out = {}
     for c in live_cards_recent():
-        name, _, machine = c["session_ref"].partition("@")
-        if machine and machine.lower() != here:
+        name = _here(c["session_ref"])
+        if not name:
             continue
         got = live_sources.reader.read(c["live_from"], c["org"], name)
         if got:
@@ -1236,8 +1253,9 @@ _DOCUMENTS = None
 
 def _here(ref: str) -> str:
     """The name of the session *ref* when it is this machine's, else ''."""
+    from tools.dashboard.plugins.summary import addresses
     name, _, machine = ref.partition("@")
-    return name if not machine or machine.lower() == machine_label().lower() else ""
+    return name if not machine or machine.lower() == machine_label().lower() or not MOCK and addresses.is_here(ref) else ""
 
 
 def _ended_here(ref: str) -> bool:
@@ -1268,9 +1286,8 @@ def session_name(ref: str) -> str:
     machine doesn't know it."""
     try:
         from tools.dashboard.dao import dashboard_db
-        name, _, machine = ref.partition("@")
-        here = not machine or machine.lower() == machine_label().lower()
-        row = dashboard_db.get_session(name) if here else _sessions_everywhere().get(ref)
+        name = _here(ref)
+        row = dashboard_db.get_session(name) if name else _sessions_everywhere().get(ref)
         return str((row or {}).get("label") or "")
     except Exception:  # noqa: BLE001
         return ""
@@ -1341,9 +1358,10 @@ async def _ended_there(ref: str) -> bool:
     """Whether the session *ref* of another machine has ended, as that machine
     says now. One that can't be asked is not assumed to have."""
     from tools.dashboard import remote_api
-    name, _, machine = ref.partition("@")
+    from tools.dashboard.plugins.summary import addresses
+    name = ref.partition("@")[0]
     try:
-        target = remote_api.resolve(machine)
+        target = addresses.at(ref)
         if target is None or target[0] == "unknown":
             return False
         status, data, _record = await remote_api.call_json(target, "GET", f"/api/session/{name}", None, timeout=ASK_THERE_S)
@@ -1434,12 +1452,13 @@ def machines_of(org: str, session: str) -> set[str]:
     """Tags of the machines a session called *session* ran on, as far as this
     machine knows: from its questions, a handover, and who is running."""
     from tools.dashboard import remote_api, session_presence
+    from tools.dashboard.plugins.summary import addresses
     found = {r.get("owner") or k.partition(":")[0].rpartition("@")[2] for k, r in ask_service().store.rows(org)
              if r["session_ref"].partition("@")[0] == session}
     found |= {k.rpartition("@")[2] for k, _r in own_rows(org, SUCCESSOR_SET_ID) if k.rpartition("@")[0] == session}
     for s in live_session_rows(org):
         if s["session"] == session and s["ref"]:
-            at = remote_api.resolve(s["ref"].partition("@")[2])
+            at = addresses.at(s["ref"])
             tag = librarian.machine_tag() if at is None else (session_presence._active_roster() or {}).get(at[1], "")[:12] \
                 if at[0] == remote_api.FLEET else ""
             found |= {tag} - {""}
@@ -1450,10 +1469,11 @@ async def take_over(org: str, old: str, session: str) -> dict:
     """*session*, on this machine, carries on the work of *old* (its name, or
     name@machine). The old session's machine makes the change (successor.py)."""
     from tools.dashboard import remote_api, session_presence
+    from tools.dashboard.plugins.summary import addresses
     name, _, machine = old.partition("@")
     me, tag = f"{session}@{machine_label()}", librarian.machine_tag()
     if machine:
-        target = remote_api.resolve(machine)
+        target = addresses.at(old)
         if target is not None and target[0] != remote_api.FLEET:
             return {"status": "refused", "error": f"no machine of the operator's is called {machine}"}
     else:
@@ -1667,8 +1687,8 @@ def session_state(ref: str) -> str:
     from tools.dashboard import remote_api, server
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
-    name, _, machine = ref.partition("@")
-    at = remote_api.resolve(machine) if machine else None
+    from tools.dashboard.plugins.summary import addresses
+    name, at = ref.partition("@")[0], addresses.at(ref)
     if at is None:
         row = dashboard_db.get_session(name)
         if not row or derive_lifecycle_state(row) in ("ENDED", "FAILED"):
@@ -1829,11 +1849,11 @@ def live_session_rows(org: str) -> list[dict]:
         return rows
     from tools.dashboard import session_presence
     from tools.graph.schemas.org_session_presence import ORG_SESSION_PRESENCE_SET_ID
-    names = session_presence._machine_names()
+    from tools.dashboard.plugins.summary import addresses
     found = sorted(((p.get("since") or 0, k.partition(":")[2], p) for k, p in own_rows(org, ORG_SESSION_PRESENCE_SET_ID)
                     if p.get("state") == "ACTIVE"), key=lambda x: x[:2], reverse=True)
     rows = [{"session": name, "title": " ".join(str(p.get("label") or "").split())[:120],
-             "ref": f"{name}@{names[p['machine_id']]}" if names.get(p.get("machine_id") or "") else "",
+             "ref": f"{name}@{at}" if (at := addresses.by_id(p.get("machine_id") or "")) else "",
              "type": str(p.get("type") or ""), "harness": str(p.get("harness") or "claude")}
             for _since, name, p in found]
     _LIVE_SESSIONS[org] = (_time.monotonic(), rows)

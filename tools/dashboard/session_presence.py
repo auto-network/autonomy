@@ -134,6 +134,17 @@ def said_there(machine_pub: str, tmux_name: str) -> tuple[str | None, str | None
     return _whose[1].get(f"{machine_pub}:{tmux_name}", (None, None))
 
 
+def ran_on() -> dict[str, set[str]]:
+    """{session name: the keys of the machines whose presence rows have it,
+    running or ended}."""
+    said_there("", "")                      # reads them anew when they are old
+    out: dict[str, set[str]] = {}
+    for key in _whose[1]:
+        pub, _, name = key.partition(":")
+        out.setdefault(name, set()).add(pub)
+    return out
+
+
 def organization_there(machine_pub: str, tmux_name: str) -> str | None:
     return said_there(machine_pub, tmux_name)[1]
 
