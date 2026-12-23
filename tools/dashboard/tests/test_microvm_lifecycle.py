@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -156,7 +157,7 @@ async def test_the_terminal_list_never_ends_a_microvm_session(db, monkeypatch):
 
     _vm("auto-vm")
     monkeypatch.setattr(server, "_list_dashboard_tmux", lambda: [])
-    reply = await server.api_terminals(None)
+    reply = await server.api_terminals(SimpleNamespace(state=SimpleNamespace()))
     assert _state("auto-vm") == ("ACTIVE", None)
     listed = json.loads(reply.body)
     rows = listed if isinstance(listed, list) else listed.get("terminals") or listed

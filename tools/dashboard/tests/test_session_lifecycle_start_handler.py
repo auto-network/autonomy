@@ -1172,7 +1172,7 @@ def test_terminals_poll_never_kills_a_launching_session(monkeypatch, tmp_path):
     killed = []
     monkeypatch.setattr(server.dashboard_db, "mark_dead", lambda name: killed.append(name))
 
-    resp = asyncio.run(server.api_terminals(SimpleNamespace(query_params={})))
+    resp = asyncio.run(server.api_terminals(SimpleNamespace(query_params={}, state=SimpleNamespace())))
 
     assert json.loads(resp.body) == [] or isinstance(json.loads(resp.body), list)
     assert "host-launching" not in killed
