@@ -38,3 +38,18 @@ def test_no_name_of_the_page_is_declared_twice():
     assert len(functions) > 100 and len(variables) > 50 and names_of("a=1,b=f(2,3),c={x:1,y:[4,5]},d;e=6") == ["a", "b", "c", "d"]
     names = functions + list(dict.fromkeys(variables))
     assert [n for n in set(names) if names.count(n) > 1] == []
+
+
+#: In tests/browser, but no check of its own: what the checks share.
+SHARED = {"closed_world", "played_rule", "served", "touch"}
+
+
+def test_every_browser_check_is_started_by_a_test():
+    """A check nobody starts is green forever: locked.cjs was in no full run until somebody looked."""
+    here = Path(__file__).parent
+    files = {f.stem for f in (here / "browser").glob("*.cjs")}
+    listed = next(m for m in test_in_chromium.pytestmark if m.name == "parametrize").args[1]
+    started = set(listed) | {n for f in here.glob("test_*.py") for n in re.findall(r"""browser\.run\(["'](\w+)["']\)""", f.read_text())}
+    assert SHARED <= files, f"no longer there: {SHARED - files}"
+    assert not files - SHARED - started, f"no test starts {sorted(files - SHARED - started)}: add it to the list of test_in_chromium"
+    assert not started - files, f"started, but not there: {sorted(started - files)}"
