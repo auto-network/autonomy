@@ -313,6 +313,7 @@ test('an unreadable armor is neither "has a code" nor "needs one"', async () => 
 for (const [what, stored, goesOn] of [
   ['the code shown here (its reply was lost)', { recipient_public_key: 'ef', recovery_pub: 'pub-7' }, true],
   ['a code saved from another device', { recipient_public_key: 'ef', recovery_pub: 'pub-9' }, false],
+  ['but the identity can\'t be read now', 'unreadable', 'unknown'],
 ]) {
   test(`a recovery code already stored: ${what}`, async () => {
     let saved = false;
@@ -326,7 +327,10 @@ for (const [what, stored, goesOn] of [
     const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
     q('#onboarding-skip-passkey').click();
     for (let i = 0; i < 20 && q('#network-onboarding') && !(q('#onboarding-error') || {}).textContent; i++) await settle();
-    if (goesOn) {
+    if (goesOn === 'unknown') {
+      assert.equal(q('#onboarding-error').textContent, 'That couldn\u2019t be checked. Try again.');
+      assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'CODE-7', 'the code stays');
+    } else if (goesOn) {
       assert.equal(q('#network-onboarding'), null);
     } else {
       assert.equal(q('#onboarding-error').textContent,

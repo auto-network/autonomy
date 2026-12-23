@@ -308,17 +308,22 @@
   }
 
   // Whether *code* is the recovery code the stored identity carries: what
-  // the code derives must be the stored entry's recovery key.
+  // the code derives must be the stored entry's recovery key. Three
+  // answers: true, false, or null when it can't be told (the identity
+  // couldn't be read); on null the code stays on the screen.
   async function _recoveryFits(code) {
+    var envelope;
     try {
       var personal = await _fetchJson('/api/identity/personal');
       var policy = await _deps.load('./ceremony/root-factor-policy.js');
-      var envelope = await policy.parseFactorPolicyArmor(personal.armored_private_key);
-      if (!envelope.recovery || !envelope.recovery.recovery_pub) return false;
+      envelope = await policy.parseFactorPolicyArmor(personal.armored_private_key);
+    } catch (e) { return null; }
+    if (!envelope.recovery || !envelope.recovery.recovery_pub) return null;
+    try {
       var derive = await _deps.load('./ceremony/recovery.js');
       var factors = await derive.deriveRecoveryFactors(code);
       return factors.recoveryPub === envelope.recovery.recovery_pub;
-    } catch (e) { return false; }
+    } catch (e) { return null; }
   }
 
   async function open(opts) {
@@ -453,7 +458,9 @@
         // A recovery code is stored already. Go on only if it is THIS one
         // (the reply to an earlier try was lost); one saved from another
         // device means the code shown here opens nothing.
-        if (!(await _recoveryFits(_pendingRecovery.code))) {
+        var fits = await _recoveryFits(_pendingRecovery.code);
+        if (fits === null) throw new Error('That couldn\u2019t be checked. Try again.');
+        if (!fits) {
           _dropRecovery();
           try { sessionStorage.removeItem(_shownKey()); } catch (e2) { /* nothing to forget */ }
           if (O) { O.needsRecovery = false; _render(); }
