@@ -15,7 +15,9 @@ from tools.dashboard.plugins.summary.tests.test_asks import GOOD, Env
 from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401  (the signed-organization fixture)
 
 REF = [{"kind": "ask", "ref": "s1@tag:q1"}]
-STATUS = {"where": {"text": "The desk blocks overdue tools; volunteers are next.", "refs": REF},
+STATUS = {"about": "Overdue tools kept leaving with people who had not brought the last one back. The desk now asks for it first, and a volunteer can "
+                   "still allow one more day when there is a reason.",
+          "where": {"text": "The desk blocks overdue tools; volunteers are next.", "refs": REF},
           "changed": [{"text": "The block is on at the desk.", "refs": REF}],
           "next": [{"text": "Tell the volunteers on Saturday.", "refs": REF}], "risks": []}
 
@@ -411,7 +413,7 @@ def test_decided_without_you_comes_from_the_questions(page, w):
     w.svc.start("autonomy", "lending")
     w.post()
     d = page.topics()[0]["status"]["decided"]
-    assert [x["text"] for x in d] == ["Block them: " + GOOD["ask"]] and d[0]["refs"][0]["label"] == "Open the session"
+    assert [x["text"] for x in d] == ["Block them: " + GOOD["ask"]] and d[0]["refs"] == []     # its session is the one the card's box writes to
 
 
 def test_the_route_refuses_an_ordinary_session_and_takes_the_job(page, w, monkeypatch):
@@ -556,3 +558,16 @@ def test_a_status_held_back_says_when_it_will_start(w):
     w.now = began + status_limits.FLOOR_S
     w.svc.tick("autonomy")
     assert len(w.launched) == 2 and w.svc.delayed() == []
+
+
+def test_a_status_has_a_light_paragraph_or_says_why_not():
+    good = "Members can borrow again since the scales were repaired on Tuesday. The desk still writes returns by hand, so a queue forms on Saturdays until the scanner is back."
+    raw = {"where": {"text": "Borrowing works again.", "refs": [{"kind": "ask", "ref": "k"}]}, "about": good}
+    one = lambda r: projects.check_status(r, org="autonomy", asks={"k"}, sessions=set())  # noqa: E731
+    out, dropped = one(raw)
+    assert out["about"] == good and dropped == [] and projects.page_status({"status": out})["about"] == good
+    for bad in (None, "Short.", good + " See /graph/abc-1."):
+        out, dropped = one({**raw, "about": bad})
+        assert out["where"] and "about" not in out and len(dropped) == 1 and dropped[0].startswith("about: left out, it ")
+        assert "about" not in projects.page_status({"status": out})
+    assert "about" in projects.ACTION["prompt_template"]

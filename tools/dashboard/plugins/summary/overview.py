@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from tools.dashboard.plugins.summary import projects, updates
-from tools.dashboard.plugins.summary.asks import INTERNAL
 
 KEY = "overview"
 USE = "summary.org-overview"
@@ -141,20 +140,6 @@ def who_did(kind: str, ref: str, askers: dict[str, str], persona: str) -> str:
     return ""
 
 
-def story(text: Any) -> tuple[str, str]:
-    """(detail, why it was dropped) of a line's paragraph: the same rule as an
-    update's detail. A line without one still stands."""
-    detail = " ".join(str(text or "").split())
-    if not detail:
-        return "", "has no detail"
-    for pat, what in INTERNAL:
-        if pat.search(detail):
-            return "", f"its detail contains {what}"
-    if len(detail) < updates.DETAIL_MIN:
-        return "", f"its detail is under {updates.DETAIL_MIN} characters"
-    return updates.clip(detail, updates.DETAIL_MAX), ""
-
-
 def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Callable[[], set[str]],
           changed: Callable[[], dict[str, str]], resolve=projects._resolver, when=when,
           who: Callable[[str, str], str] = lambda kind, ref: "",
@@ -203,7 +188,7 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
         if by:
             out["by"] = by                              # resolved to a live session when the page is built
         if where != "where":
-            detail, problem = story(item.get("detail"))
+            detail, problem = updates.paragraph(item.get("detail"))
             if detail:
                 out["detail"] = detail
             else:

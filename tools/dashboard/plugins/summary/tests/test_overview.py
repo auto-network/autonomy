@@ -341,3 +341,17 @@ def test_a_link_that_only_searches_is_not_shown():
 def test_the_prompt_asks_for_the_goal_and_not_for_the_newest_change():
     t = overview.ACTION["prompt_template"]
     assert "where the goal stands" in t and "Never retell one change" in t and '"waiting": []' in t and "done_in" in t
+
+
+def test_a_session_link_carries_its_title_once_and_not_the_one_you_write_to(monkeypatch):
+    live = [{"session": "auto-1222-000001", "title": "Lending desk", "ref": "auto-1222-000001@SJC"},
+            {"session": "auto-1222-000002", "title": "auto-1222-000002", "ref": "auto-1222-000002@Home"}]
+    monkeypatch.setattr(runtime, "live_session_rows", lambda org: live)
+    at = lambda n: {"label": "Open the session", "href": f"/session/auto-1222-00000{n}"}  # noqa: E731
+    lines = [{"text": "a", "refs": [at(1), at(1), {"label": "See the task", "href": "/bead/x"}]}, {"text": "b", "refs": [at(2), at(3)]}, {"text": "c"}]
+    runtime.name_links("autonomy", lines)
+    assert lines[0]["refs"] == [{"label": "Lending desk", "href": "/session/auto-1222-000001@SJC"}, {"label": "See the task", "href": "/bead/x"}]
+    assert [r["label"] for r in lines[1]["refs"]] == ["The session that did this"] * 2 and lines[2]["refs"] == []     # never an id
+    assert lines[1]["refs"][1]["href"] == "/session/auto-1222-000003"                                                 # ended: still reachable
+    runtime.name_links("autonomy", lines, "auto-1222-000001@SJC")
+    assert [r["label"] for r in lines[0]["refs"]] == ["See the task"]

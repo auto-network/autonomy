@@ -160,6 +160,11 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
     if where:
         out["where"] = updates.clip(where["text"], WHERE_MAX)
         out["where_refs"] = where["refs"]
+    about, problem = updates.paragraph(raw.get("about"))
+    if about:
+        out["about"] = about
+    else:
+        dropped.append(f"about: left out, it {problem.removeprefix('its detail ')}")
     for name in LISTS:
         given = raw.get(name) if isinstance(raw.get(name), list) else []
         items = [line(it, f"{name}[{i}]") for i, it in enumerate(given[:LIST_MAX + 3])]
@@ -168,7 +173,7 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
 
 
 def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
-    """topic.status for the page: where, changed[], next[], risks[],
+    """topic.status for the page: where, about?, changed[], next[], risks[],
     decided[], at; each line {text, refs: [{label, href}]}. ``note`` is the
     plain truth when the job has stopped for this project.
 
@@ -182,6 +187,8 @@ def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     # A link that only opens a search shows nobody the thing.
     out = {k: [{**x, "refs": [r for r in x.get("refs") or [] if not r["href"].startswith("/search")]} for x in st.get(k) or []]
            for k in LISTS}
+    if st.get("about"):
+        out["about"] = st["about"]
     out.update(where=st.get("where", ""), decided=decided or [], at=rec.get("status_at") or None)
     if rec.get("stopped"):
         out["note"] = "The last three tries failed."
@@ -285,6 +292,7 @@ Everything you need is in the JSON below: the project's landed commits, its ques
 
 Write:
 - where: one sentence, at most 110 characters. What the work has reached: what is true of the project now, in terms of what the person has.
+- about: a light paragraph under it, 120 to 400 characters: why it stands there and what that means for them. Two or three plain sentences, no ids or addresses. Never repeat the sentence above or list the lines below.
 - changed: up to 3 lines, newest first: what is different since operator_last_looked (or since the last status, if that is empty).
 - next: up to 3 lines: what happens next.
 - risks: up to 3 lines: what is stuck, failing or doubtful. Leave it empty when nothing is.
@@ -296,7 +304,7 @@ Each line is at most 90 characters, in plain words a person outside the code und
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session" | "bead" | "note", "ref": "..."}}. For commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped.
 
 Write the status to /tmp/status.json in this shape:
-{{"where": {{"text": "...", "refs": [...]}}, "changed": [{{"text": "...", "refs": [...]}}], "next": [], "risks": []}}
+{{"where": {{"text": "...", "refs": [...]}}, "about": "...", "changed": [{{"text": "...", "refs": [...]}}], "next": [], "risks": []}}
 
 Then send it once:
 curl -sk -X POST "$GRAPH_API/api/summary/project/status" -H "Authorization: Bearer $CROSSTALK_TOKEN" -H "Content-Type: application/json" --data @/tmp/status.json

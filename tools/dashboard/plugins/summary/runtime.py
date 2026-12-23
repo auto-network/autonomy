@@ -986,6 +986,28 @@ def plan_of(org: str) -> dict | None:
     return overview.plan_from(goal, epic, org)
 
 
+def name_links(org: str, lines: list[dict], writes_to: str = "") -> None:
+    """A link to a session carries that session's own title, once on a line, and
+    is left out for the one the card's box writes to: its name stands there
+    (the operator, 2026-12-23: the name itself is the link)."""
+    live = {s["session"]: s for s in live_session_rows(org)}
+    for x in lines:
+        kept, seen = [], {writes_to.partition("@")[0]} - {""}
+        for r in x.get("refs") or []:
+            to = r["href"]
+            if to.startswith("/session/"):
+                name = to[len("/session/"):].partition("@")[0]
+                s = live.get(name) or {}
+                title = s.get("title") or ""
+                r = {"label": title[:60] if title and not SESSION_ID.match(title) else "The session that did this",
+                     "href": f"/session/{s['ref']}" if s.get("ref") else to}
+                to = name
+            if to not in seen:
+                seen.add(to)
+                kept.append(r)
+        x["refs"] = kept
+
+
 def session_to_ask(org: str, names: list[str], rows: list[tuple[str, dict]] | None = None) -> dict | None:
     """{ref, label} of the first of *names* that is still running, or of the
     session that took over from it. A label is its working title, never an id."""
@@ -1063,7 +1085,10 @@ def page_overview(org: str) -> dict | None:
         records = svc.load(org)
         rec = records.get(overview.KEY)
         run = run_info(org, records, overview.KEY, svc) if rec else None
-        return overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names, ask_service().current(org)))
+        out = overview.for_page(rec, aim=aim_of(org), run=run, session_of=lambda names: session_to_ask(org, names, ask_service().current(org)))
+        for x in (x for k in overview.LISTS for x in (out or {}).get(k) or []):
+            name_links(org, [x], (x.get("session") or {}).get("ref") or "")
+        return out
     except Exception:  # noqa: BLE001
         logger.warning("summary: overview of %s unreadable", org, exc_info=True)
         return None
@@ -1248,7 +1273,7 @@ def build_state(selected: dict | None = None) -> dict:
             run = run_info(org, projs, pkey)
             if status is not None and seen is not None:
                 status["seen_at"] = seen.get(STATUS_SEEN + pkey)
-            topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24), "title": rec["name"][:80],
+            topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
                                    "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
         for key, row in rows:
@@ -1294,6 +1319,9 @@ def build_state(selected: dict | None = None) -> dict:
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
                 t["now"] = ("" if t["source"] is None else f"{n} question{'s' if n != 1 else ''} {'in this project' if t['id'].startswith('p-') else 'from this session'}." if n
                             else "" if told or t.get("status") or not t["asks"] else "Working on your answers.")
+            if t.get("status"):
+                from tools.dashboard.plugins.summary import projects
+                name_links(org, [x for k in (*projects.LISTS, "decided") for x in t["status"].get(k) or []], (t["source"] or {}).get("ref") or "")
             out.append(t)
         stamps = [r.get("updated_at", "") for _, r in rows]
         over = page_overview(org)

@@ -199,3 +199,16 @@ def return_text(row: dict, notes: list[str], example: dict) -> str:
               f"; they show as you send them. Without a resend, this update shows as it was in "
               f"{RETURN_GRACE_S // 60} minutes.")
 
+
+def paragraph(text: Any) -> tuple[str, str]:
+    """(detail, why it was dropped) of a light paragraph in a job's text: the
+    same rule as an update's detail. What it belongs to stands without it."""
+    detail = " ".join(str(text or "").split())
+    if not detail:
+        return "", "has no detail"
+    for pat, what in INTERNAL:
+        if pat.search(detail):
+            return "", f"its detail contains {what}"
+    if len(detail) < DETAIL_MIN:
+        return "", f"its detail is under {DETAIL_MIN} characters"
+    return clip(detail, DETAIL_MAX), ""
