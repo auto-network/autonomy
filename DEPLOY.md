@@ -81,16 +81,16 @@ dashboard instead.
 
 **Sovereign means:** the image builds from the source you chose
 (`deploy/Dockerfile`); no account, token, or login to any registry is
-required; there is no license check and no phone-home. The only external
-fetches are anonymous and happen at **build time** — the base image
-(`python:3.12-slim`), PyPI wheels (`deploy/requirements.txt`), and the
-tailwind binary — and each is overridable to mirrors you control via
-compose env (`AUTONOMY_BASE_IMAGE`, `AUTONOMY_TAILWIND_URL`). At
-**runtime** the deployment is fully self-contained: every UI library the
-dashboard serves is vendored in the image
-(`tools/dashboard/static/vendor/`, see `VENDOR.md` there), the CSP names
-no third-party origin, and browsers never contact a CDN — a fresh
-install works offline. Pinned by
+required; there is no license check and no usage reporting. Building fetches
+anonymously: the base image (`python:3.12-slim`), PyPI wheels
+(`deploy/requirements.txt`) and the tailwind binary, each overridable to
+mirrors you control via compose env (`AUTONOMY_BASE_IMAGE`,
+`AUTONOMY_TAILWIND_URL`), and what the session images install. A **running**
+node contacts a few servers by itself; the list, and how to stop each, is in
+`README.md`, "What it contacts by itself". Every UI library the dashboard
+serves is vendored in the image (`tools/dashboard/static/vendor/`, see
+`VENDOR.md` there), the CSP names no third-party origin, and browsers never
+contact a CDN. Pinned by
 `tools/dashboard/tests/test_no_cdn_dependencies.py`. Distribution is a
 git source you build from (`quickstart.sh` clones it temporarily), or an image
 you push to a registry *you* choose —
@@ -222,8 +222,15 @@ interactive acceptance remains a browser-local identity ceremony.
 ### Verified published images
 
 Building from source (`quickstart.sh`) remains the default path above. A release
-operator may additionally publish the node and session image family to any
-OCI registry they choose. The registry is distribution only: trust comes from
+operator may additionally publish the node and the Service gateway image to any
+OCI registry they choose. **The session images are never published.** They
+contain programs only their makers may distribute (Claude Code, Google Chrome),
+so each machine builds them itself, with each maker's own installer, from the
+code in the signed node image: the dashboard starts that on its first start,
+in the background, and rebuilds them when an update changes them
+(`agents/image_builder.py`). Until it is done, no session starts. For the same
+reason the published node leaves out `av` (`deploy/requirements.webrtc.txt`).
+ The registry is distribution only: trust comes from
 the project-controlled cosign key and the immutable digest.
 
 Production signing-key provisioning is intentionally outside the repository
@@ -247,8 +254,8 @@ no services, so nothing contacts Rekor or Fulcio.
 
 The manual **Build and publish Autonomy images** workflow takes a registry host,
 namespace, and release label. Its self-hosted `autonomy-release` runner uses
-the existing source builds (`deploy/Dockerfile` and `agents/build.sh`) to
-publish the node plus base/dashboard/DinD/host-terminal session images. Every pushed tag is
+the existing source builds (`deploy/Dockerfile` and
+`deploy/Dockerfile.service-gateway`). Every pushed tag is
 resolved to `image@sha256:...`. The workflow has no signing key and cannot
 authorize a release; it emits an **unsigned** `image-lock.env` artifact:
 
@@ -256,10 +263,6 @@ authorize a release; it emits an **unsigned** `image-lock.env` artifact:
 AUTONOMY_IMAGE_LOCK_VERSION=1
 AUTONOMY_RELEASE_TAG=v1.2.3
 AUTONOMY_NODE_IMAGE=registry.example/autonomy/autonomy-node@sha256:...
-AUTONOMY_SESSION_IMAGE=registry.example/autonomy/autonomy-session@sha256:...
-AUTONOMY_SESSION_PLATFORM_IMAGE=registry.example/autonomy/autonomy-session-platform@sha256:...
-AUTONOMY_SESSION_DIND_IMAGE=registry.example/autonomy/autonomy-session-dind@sha256:...
-AUTONOMY_HOST_TERMINAL_IMAGE=registry.example/autonomy/autonomy-host-terminal@sha256:...
 AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.example/autonomy/autonomy-service-gateway@sha256:...
 ```
 
@@ -332,8 +335,7 @@ digest validation.”
 To start a node from a signed release without a checkout or any build, use
 `deploy/install-published.sh`. It is a single self-contained file that embeds
 the project public key. It verifies every digest in the lock before pulling
-anything, tags the session images under the names the launcher uses, starts
-the node from its code volume (below) and waits for `/api/ping`:
+anything, starts the node from its code volume (below) and waits for `/api/ping`:
 
 ```bash
 bash install-published.sh --lock <image-lock.env URL or path> --install-docker --yes
@@ -530,7 +532,7 @@ bash install-published.sh --lock <image-lock.env naming autonomy-node@sha256:<di
 ```
 
 This is an additional verified-published path. It does not replace the
-no-login source build and does not add a runtime CDN or phone-home.
+no-login source build and does not add a runtime CDN.
 
 #### A free-threaded (Python 3.14t) release
 
@@ -543,8 +545,7 @@ fresh), then builds the node with `BASE_IMAGE=autonomy-python:3.14t-slim` and
 **without** `--pull` — a pull of that local-only base would fail with
 "pull access denied for autonomy-python". Naming that base in
 `AUTONOMY_BASE_IMAGE` selects the same mode; any other base image with
-`AUTONOMY_PYTHON=3.14t` is refused. The session images and the Service
-gateway are unchanged. The base is only a build input: it is neither pushed
+`AUTONOMY_PYTHON=3.14t` is refused. The Service gateway is unchanged. The base is only a build input: it is neither pushed
 nor listed in the lock. It pins everything it fetches: `debian:trixie-slim`
 by digest, uv as a release tarball checked with `sha256sum -c` (a mismatch
 fails the build), and the exact CPython 3.14.x, which uv in turn verifies
@@ -571,7 +572,7 @@ docker run --rm --entrypoint python3 <AUTONOMY_NODE_IMAGE from the lock> \
 
 #### Base-image CVE republishing
 
-Release engineering reviews the node and session base images at least weekly
+Release engineering reviews the node and gateway base images at least weekly
 and on every upstream critical/high CVE notice. A patch release is a complete
 rebuild with `--pull`, never an in-place package update:
 
@@ -587,7 +588,7 @@ rebuild with `--pull`, never an in-place package update:
 Old tags may remain for rollback, but a digest is never overwritten and an
 old signature is never treated as authorization for a rebuilt artifact.
 Session containers are not updated in place; newly launched sessions use the
-new verified session-image digests.
+session images the machine built last.
 
 #### Retention: keep every release; withdraw one deliberately
 

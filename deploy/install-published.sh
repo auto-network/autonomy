@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Start an Autonomy node from signed, published images: nothing is built here.
+# Start an Autonomy node from signed, published images. The dashboard then builds
+# the session images on this machine, in the background: they contain programs
+# only their makers may distribute (Claude Code, Google Chrome). A lock that
+# still names session images (releases up to 2026.11.29) installs with those.
 #
 #   curl -fsSLO <this file>; bash install-published.sh --lock <image-lock.env URL or path>
 #
@@ -262,9 +265,7 @@ while IFS='=' read -r name value; do
             IMG_NAMES="$IMG_NAMES $name" ;;
     esac
 done <"$TOOLS/image-lock.env"
-for need in AUTONOMY_NODE_IMAGE AUTONOMY_SESSION_IMAGE AUTONOMY_SESSION_PLATFORM_IMAGE AUTONOMY_SESSION_DIND_IMAGE; do
-    [[ -n "$(img "$need")" ]] || { echo "lock is missing $need" >&2; exit 2; }
-done
+[[ -n "$(img AUTONOMY_NODE_IMAGE)" ]] || { echo "lock is missing AUTONOMY_NODE_IMAGE" >&2; exit 2; }
 step "release ${RELEASE_TAG:-?}${PYTHON_FLAVOUR:+ (Python $PYTHON_FLAVOUR)}"
 
 # ── 4. Verify every signature, then pull ─────────────────────────────────────
@@ -390,15 +391,19 @@ if [[ $NODE_EXISTS -eq 1 ]]; then
           [[ $rc -eq 0 ]] || echo "the node may be stopped on the new release'"'"'s code: rerun this same command to finish the upgrade" >&2' EXIT
 fi
 
-# The session launcher starts sessions from these local names.
-docker tag "$(img AUTONOMY_SESSION_IMAGE)" autonomy-session
-docker tag "$(img AUTONOMY_SESSION_PLATFORM_IMAGE)" autonomy-session-platform
-docker tag "$(img AUTONOMY_SESSION_DIND_IMAGE)" autonomy-session-dind
-# Releases cut after the in-node host terminal (deploy/publish-images.sh)
-# carry its image; a release whose node predates it has none and needs none.
-if [[ -n "$(img AUTONOMY_HOST_TERMINAL_IMAGE)" ]]; then
-    docker tag "$(img AUTONOMY_HOST_TERMINAL_IMAGE)" autonomy-host-terminal
-fi
+# The session launcher starts sessions from these local names. A lock that
+# names none leaves them alone: the dashboard builds what is absent or older
+# than its code (agents/image_builder.py).
+for name in AUTONOMY_SESSION_IMAGE AUTONOMY_SESSION_PLATFORM_IMAGE \
+            AUTONOMY_SESSION_DIND_IMAGE AUTONOMY_HOST_TERMINAL_IMAGE; do
+    [[ -n "$(img "$name")" ]] || continue
+    case "$name" in
+        AUTONOMY_SESSION_IMAGE) docker tag "$(img "$name")" autonomy-session ;;
+        AUTONOMY_SESSION_PLATFORM_IMAGE) docker tag "$(img "$name")" autonomy-session-platform ;;
+        AUTONOMY_SESSION_DIND_IMAGE) docker tag "$(img "$name")" autonomy-session-dind ;;
+        AUTONOMY_HOST_TERMINAL_IMAGE) docker tag "$(img "$name")" autonomy-host-terminal ;;
+    esac
+done
 
 # ── 7. Settings into the code volume ─────────────────────────────────────────
 # A first install creates the volume and seeds it from the verified node image

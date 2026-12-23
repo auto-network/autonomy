@@ -58,17 +58,6 @@ if [[ "${1:-}" == verify && "${*: -1}" == *@sha256:00000000000000000000000000000
 fi
 """,
     )
-    agent_build = tmp_path / "agent-build.sh"
-    _write_executable(
-        agent_build,
-        """#!/usr/bin/env bash
-set -euo pipefail
-printf 'agent-build' >>"$RELEASE_TEST_LOG"
-printf ' %q' "$@" >>"$RELEASE_TEST_LOG"
-printf '\\n' >>"$RELEASE_TEST_LOG"
-""",
-    )
-
     env = os.environ.copy()
     env.update(
         {
@@ -79,7 +68,6 @@ printf '\\n' >>"$RELEASE_TEST_LOG"
             "AUTONOMY_RELEASE_TAG": "v1.2.3",
             "AUTONOMY_COSIGN_PUBLIC_KEY": str(public_key),
             "AUTONOMY_COSIGN_PRIVATE_KEY": str(private_key),
-            "AUTONOMY_AGENT_BUILD_SCRIPT": str(agent_build),
             "AUTONOMY_IMAGE_LOCK": str(tmp_path / "image-lock.env"),
         }
     )
@@ -104,13 +92,12 @@ def test_publish_builds_pushes_and_records_exact_digests_without_signing(release
     ctx = node_build.split()[-1]
     assert ctx != str(ROOT), f"publish must build from a temp clone, not {ROOT}"
     assert ctx.endswith("/repo"), f"expected a clone context dir, got {ctx}"
-    assert "agent-build --pull --core-only" in calls
     # The Service gateway is built from the same clone and published with the
     # rest: the dashboard starts it on a published node (Windows run 5).
     gateway_build = next(line for line in calls if "Dockerfile.service-gateway" in line)
     assert gateway_build.startswith("docker build --pull ")
     assert gateway_build.split()[-1] == ctx
-    assert sum(line.startswith("docker push ") for line in calls) == 6
+    assert sum(line.startswith("docker push ") for line in calls) == 2
     assert not any(line.startswith("cosign ") for line in calls)
 
     lock = lock_file.read_text(encoding="utf-8").splitlines()
@@ -119,16 +106,28 @@ def test_publish_builds_pushes_and_records_exact_digests_without_signing(release
         "AUTONOMY_RELEASE_TAG=v1.2.3",
     ]
     image_lines = [line for line in lock if line.startswith("AUTONOMY_")][2:]
-    assert len(image_lines) == 6
-    assert image_lines[-2].startswith(
-        "AUTONOMY_HOST_TERMINAL_IMAGE=registry.test:5000/operator/project/"
-        "autonomy-host-terminal@sha256:"
+    assert len(image_lines) == 2
+    assert image_lines[0].startswith(
+        "AUTONOMY_NODE_IMAGE=registry.test:5000/operator/project/autonomy-node@sha256:"
     )
     assert image_lines[-1].startswith(
         "AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.test:5000/operator/project/"
         "autonomy-service-gateway@sha256:"
     )
     assert all(f"@sha256:{DIGEST}" in line for line in image_lines)
+
+
+def test_nothing_is_published_that_only_its_maker_may_distribute(release_env):
+    """The session images hold Claude Code and Google Chrome, and av's wheel
+    holds GPL codecs (operator, 2026-12-22 and 2026-08-13): no session image is
+    built, tagged or pushed, and the node is built without av on any Python."""
+    env, log, lock_file, _ = release_env
+    for python in ({}, {"AUTONOMY_PYTHON": "3.14t"}):
+        log.unlink(missing_ok=True)
+        subprocess.run(["bash", str(PUBLISH)], env={**env, **python}, check=True)
+        assert "autonomy-session" not in log.read_text() + lock_file.read_text()
+        assert "host-terminal" not in log.read_text() + lock_file.read_text()
+        assert "--build-arg WEBRTC=0" in _node_build(_builds(log))
 
 
 def test_publish_stamps_the_source_repository_on_every_image_it_builds(release_env):
@@ -198,7 +197,7 @@ def test_operator_signing_requires_confirmation_and_signs_exact_digests(release_
     calls = log.read_text(encoding="utf-8").splitlines()
     signed = [line for line in calls if line.startswith("cosign sign ")]
     verified = [line for line in calls if line.startswith("cosign verify ")]
-    assert len(signed) == len(verified) == 6
+    assert len(signed) == len(verified) == 2
     for line in signed + verified:
         assert f"@sha256:{DIGEST}" in line
         assert ":v1.2.3" not in line
@@ -354,7 +353,7 @@ def test_real_cosign_ephemeral_key_rejects_tampered_blob(tmp_path):
 
 def test_publish_removes_only_what_it_pushed_after_the_lock_is_written(release_env):
     """auto-ipq3l / D-D: after the push, the pushed release tags and unused
-    build cache go; the local session family (a node's launch images) stays."""
+    build cache go."""
     env, log, lock_file, _ = release_env
     subprocess.run(["bash", str(PUBLISH)], env=env, check=True)
 
@@ -363,10 +362,9 @@ def test_publish_removes_only_what_it_pushed_after_the_lock_is_written(release_e
     rmi = [i for i, line in enumerate(calls) if line.startswith("docker rmi ")]
     assert len(rmi) == 1 and rmi[0] > last_push and lock_file.exists()
     removed = calls[rmi[0]].split()[2:]
-    assert len(removed) == 6
+    assert len(removed) == 2
     assert all(ref.startswith("registry.test:5000/operator/project/") and ref.endswith(":v1.2.3")
                for ref in removed)
-    assert not any("autonomy-session" == ref.split(":")[0] for ref in removed)
     assert "docker image prune -f" in calls
     assert "docker builder prune -f" in calls
     assert not any(line.startswith("docker builder prune") and "-a" in line.split() for line in calls)
@@ -433,7 +431,7 @@ def test_free_threaded_release_builds_the_base_first_then_the_node_from_it_witho
     gateway = next(line for line in builds if "Dockerfile.service-gateway" in line)
     assert gateway.startswith("docker build --pull ")
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert sum(line.startswith("docker push ") for line in calls) == 6
+    assert sum(line.startswith("docker push ") for line in calls) == 2
     assert not any("autonomy-python" in line for line in calls if line.startswith(("docker push", "docker rmi")))
 
     lock = lock_file.read_text(encoding="utf-8").splitlines()
@@ -443,7 +441,7 @@ def test_free_threaded_release_builds_the_base_first_then_the_node_from_it_witho
         "AUTONOMY_PYTHON=3.14t",
     ]
     images = [line for line in lock if line.split("=", 1)[0].endswith("_IMAGE")]
-    assert len(images) == 6 and all(f"@sha256:{DIGEST}" in line for line in images)
+    assert len(images) == 2 and all(f"@sha256:{DIGEST}" in line for line in images)
 
 
 def test_free_threaded_release_refuses_a_conflicting_or_unknown_python(release_env):
@@ -461,14 +459,14 @@ def test_free_threaded_release_refuses_a_conflicting_or_unknown_python(release_e
 
 
 def test_signing_accepts_a_free_threaded_lock(release_env):
-    """AUTONOMY_PYTHON is not an image entry: signing covers the same six."""
+    """AUTONOMY_PYTHON is not an image entry: signing covers the same two."""
     env, log, lock_file, _ = release_env
     subprocess.run(["bash", str(PUBLISH)], env={**env, "AUTONOMY_PYTHON": "3.14t"}, check=True)
     log.unlink()
     subprocess.run(["bash", str(SIGN), str(lock_file)], env=env, input="SIGN v1.2.3\n",
                    text=True, check=True, capture_output=True)
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert sum(line.startswith("cosign sign ") for line in calls) == 6
+    assert sum(line.startswith("cosign sign ") for line in calls) == 2
 
 
 def test_free_threaded_base_pins_debian_uv_and_cpython():

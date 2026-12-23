@@ -22,16 +22,18 @@ def _exe(path: Path, body: str) -> None:
 
 
 def _lock(tmp_path: Path, node_digest: str = GOOD, node_ref: str | None = None,
-          host_terminal: bool = True, service_gateway: bool = True) -> Path:
+          host_terminal: bool = True, service_gateway: bool = True,
+          sessions: bool = True) -> Path:
     node = node_ref or f"ghcr.io/example/autonomy-node@sha256:{node_digest}"
     lock = tmp_path / "image-lock.env"
     lock.write_text(
         "AUTONOMY_IMAGE_LOCK_VERSION=1\n"
         "AUTONOMY_RELEASE_TAG=test\n"
         f"AUTONOMY_NODE_IMAGE={node}\n"
-        f"AUTONOMY_SESSION_IMAGE=ghcr.io/example/autonomy-session@sha256:{GOOD}\n"
-        f"AUTONOMY_SESSION_PLATFORM_IMAGE=ghcr.io/example/autonomy-session-platform@sha256:{GOOD}\n"
-        f"AUTONOMY_SESSION_DIND_IMAGE=ghcr.io/example/autonomy-session-dind@sha256:{GOOD}\n"
+        + (f"AUTONOMY_SESSION_IMAGE=ghcr.io/example/autonomy-session@sha256:{GOOD}\n"
+           f"AUTONOMY_SESSION_PLATFORM_IMAGE=ghcr.io/example/autonomy-session-platform@sha256:{GOOD}\n"
+           f"AUTONOMY_SESSION_DIND_IMAGE=ghcr.io/example/autonomy-session-dind@sha256:{GOOD}\n"
+           if sessions else "")
         + (f"AUTONOMY_HOST_TERMINAL_IMAGE=ghcr.io/example/autonomy-host-terminal@sha256:{GOOD}\n"
            if host_terminal else "")
         + (f"AUTONOMY_SERVICE_GATEWAY_IMAGE=ghcr.io/example/autonomy-service-gateway@sha256:{GOOD}\n"
@@ -172,6 +174,30 @@ def test_a_release_lock_without_the_host_terminal_image_still_installs(tmp_path)
     assert len(verifies) == 4
     assert not any(line.endswith(" autonomy-host-terminal") for line in calls.splitlines())
     assert "AUTONOMY_SERVICE_GATEWAY_IMAGE" not in _env_file(tmp_path)
+
+
+def test_a_release_without_session_images_installs_and_leaves_the_machines_own_alone(tmp_path):
+    """Session images are not published (deploy/publish-images.sh): the
+    dashboard builds them on the machine. The installer verifies and pulls the
+    two images there are and tags no session image, on a first install and on
+    an upgrade of a machine that has some."""
+    lock = _lock(tmp_path, sessions=False, host_terminal=False)
+    result, calls = _run(tmp_path, lock)
+    assert result.returncode == 5, result.stderr  # fakes never answer /api/ping
+    lines = calls.splitlines()
+    assert sum(line.startswith("cosign verify") for line in lines) == 2
+    assert sum(line.startswith("docker pull") for line in lines) == 2
+    assert not any(line.startswith(("docker tag", "docker rmi")) for line in lines)
+    assert any(_starts_the_node(line) for line in lines)
+
+
+def test_a_lock_without_the_node_image_is_refused(tmp_path):
+    lock = _lock(tmp_path)
+    lock.write_text("\n".join(line for line in lock.read_text(encoding="utf-8").splitlines()
+                              if not line.startswith("AUTONOMY_NODE_IMAGE")) + "\n", encoding="utf-8")
+    result, calls = _run(tmp_path, lock)
+    assert result.returncode == 2 and "lock is missing AUTONOMY_NODE_IMAGE" in result.stderr
+    assert "docker pull" not in calls
 
 
 def test_a_free_threaded_release_lock_installs_and_names_its_python(tmp_path):

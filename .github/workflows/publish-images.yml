@@ -21,8 +21,8 @@ permissions:
 
 jobs:
   publish:
-    # Session images consume operator-installed bd/dolt/Claude binaries through
-    # agents/build.sh. Signing is deliberately absent: an operator signs the
+    # Publishes the node and the Service gateway; session images are built on
+    # each machine. Signing is deliberately absent: an operator signs the
     # emitted digest lock later with their password-armored project key.
     runs-on: [self-hosted, linux, autonomy-release]
     env:
