@@ -11,24 +11,46 @@
 # turn/deploy/issue-certificate.sh).
 {
 	default_bind {$AUTONOMY_BIND_IP}
+
+	# An error line carries the whole request, and the path of a share link
+	# is the link's credential. Caddy writes such a line whenever the registry
+	# does not answer, a restart included, so no log line keeps the request.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
+}
+
+# What every hostname does. The registry reads a request body whole before it
+# can check who sent it; its largest legitimate body is a 4 MiB bundle in
+# base64 (registry/app.py MAX_BUNDLE_BYTES), so nothing above 8 MB passes.
+(registry_edge) {
+	request_body {
+		max_size 8MB
+	}
+	reverse_proxy 127.0.0.1:8477
 }
 
 # registry.auto.network: automatic HTTPS (Let's Encrypt) -> loopback registry.
 registry.auto.network {
-	reverse_proxy 127.0.0.1:8477
+	import registry_edge
 }
 
 # Raw-IP HTTP access for pre-DNS / off-tailnet reachability testing.
 {$AUTONOMY_BIND_IP}:80 {
-	reverse_proxy 127.0.0.1:8477
+	import registry_edge
 }
 
 # relay.auto.network: public share hostname -> same loopback registry.
 relay.auto.network {
-	reverse_proxy 127.0.0.1:8477
+	import registry_edge
 }
 
 # auto.network apex: TLS ingress to the same loopback registry (auto-9q7a5).
 auto.network {
-	reverse_proxy 127.0.0.1:8477
+	import registry_edge
 }

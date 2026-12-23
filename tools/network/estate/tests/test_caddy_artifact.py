@@ -21,7 +21,7 @@ def test_one_authored_file_no_per_host_file():
 
 def test_complete_caddyfile_has_exact_current_routes():
     text = CADDYFILE.read_text(encoding="utf-8")
-    blocks = re.findall(r"(?m)^([^#\s][^\s{]*) \{\n([^}]*)\}", text)
+    blocks = re.findall(r"(?m)^([^#\s(][^\s{]*) \{\n([^}]*)\}", text)
     assert [address for address, _ in blocks] == [
         "registry.auto.network",
         f"{BIND}:80",
@@ -30,7 +30,10 @@ def test_complete_caddyfile_has_exact_current_routes():
     ]
     for _address, body in blocks:
         directives = [line.strip() for line in body.splitlines() if line.strip()]
-        assert directives[-1] == "reverse_proxy 127.0.0.1:8477"
+        assert directives == ["import registry_edge"]
+    edge = text[text.index("(registry_edge) {"):text.index("# registry.auto.network: automatic")]
+    assert "reverse_proxy 127.0.0.1:8477" in edge
+    assert text.count("reverse_proxy") == 1
     assert "encode " not in text
     assert "base-url" not in text
 
@@ -50,7 +53,7 @@ def test_no_host_specific_ip_only_the_bind_placeholder():
 def test_global_default_bind_pins_listeners_via_placeholder():
     text = CADDYFILE.read_text(encoding="utf-8")
     assert re.search(
-        r"(?m)^\{\n\s*default_bind \{\$AUTONOMY_BIND_IP\}\n\}", text)
+        r"(?m)^\{\n\s*default_bind \{\$AUTONOMY_BIND_IP\}\n", text)
     # default_bind covers every vhost; no redundant per-vhost bind lines.
     assert "\n\tbind " not in text
 
@@ -77,3 +80,30 @@ def test_deploy_passes_bind_ip_and_validates_before_install():
 def test_one_time_apex_append_path_is_gone():
     assert not (ESTATE / "deploy-apex-vhost.sh").exists()
     assert not (ESTATE / "caddy" / "auto.network.caddy").exists()
+
+
+def test_no_log_line_keeps_the_request():
+    """A share link's path is its credential, and an error line carries the
+    whole request: path, address and headers."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    assert re.search(
+        r"log default \{\s*format filter \{\s*wrap json\s*fields \{\s*request delete\s*\}", text)
+    # The filter sits in the global block; a site's own `log` would write an
+    # access log beside it, unfiltered.
+    assert len(re.findall(r"(?m)^\s*log\b", text)) == 1
+
+
+def test_a_request_body_is_bounded_above_the_largest_bundle():
+    from tools.network.registry.app import MAX_BUNDLE_BYTES
+
+    text = CADDYFILE.read_text(encoding="utf-8")
+    limit = int(re.search(r"max_size (\d+)MB", text).group(1)) * 1_000_000
+    envelope_and_hashes = 1_000_000
+    assert MAX_BUNDLE_BYTES * 4 / 3 + envelope_and_hashes < limit <= 16_000_000
+
+
+def test_log_retention_is_at_most_fourteen_days():
+    text = (ESTATE / "journal" / "autonomy-retention.conf").read_text(encoding="utf-8")
+    kept = int(re.search(r"(?m)^MaxRetentionSec=(\d+)day$", text).group(1))
+    file_open = int(re.search(r"(?m)^MaxFileSec=(\d+)day$", text).group(1))
+    assert kept + file_open <= 14
