@@ -57,12 +57,10 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   // A connected organization closes its screen at once and the set-up moves
   // on to Software updates; only a failed registration stays, saying so.
   withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
-  // Founding registers the organization on the registry in the same ceremony
-  // (auto-2vseu). A failed registration stays on the create screen with the
-  // product's reason, so it fails here, before any invite step. The registry's
-  // anonymous membership read is retired (auto-qy39h answers it as unknown on
-  // purpose); Bob's admission below is what proves the registration.
-  withStep('alice','organization registered, no failure shown',()=>{const failed=js('alice',`(()=>{const e=document.querySelector('[data-testid="create-org-unregistered"]');return e&&e.getClientRects().length?e.textContent.trim():''})()`);if(failed)throw new Error('the organization is not registered: '+failed);});
+  // Alice chose "This computer only" and said yes to nothing: the organization
+  // is founded on her machine alone (auto-za800) and no failure is shown.
+  withStep('alice','organization founded, no failure shown',()=>{const failed=js('alice',`(()=>{const e=document.querySelector('[data-testid="create-org-unregistered"]');return e&&e.getClientRects().length?e.textContent.trim():''})()`);if(failed)throw new Error('creating the organization reported a failure: '+failed);});
+  withStep('alice','the organization is not registered',()=>{const status=js('alice',"fetch('/api/network/binding?org=simulation-organization').then(r=>r.status)");if(status!==404)throw new Error('the organization was registered without a yes: '+status);});
   withStep('alice','the dashboard lists the organization',()=>{
     const orgId=js('alice',"fetch('/api/orgs').then(r=>r.json()).then(j=>{const list=Array.isArray(j)?j:(j.orgs||[]);const hit=list.map(o=>o.org||o).find(o=>o.slug==='simulation-organization');return hit?hit.id:null})");
     if(!orgId)throw new Error('the dashboard lists no organization with slug simulation-organization');
@@ -95,9 +93,13 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     withStep('alice','open membership rail',()=>openOrganizationScreen('alice','membership','[data-testid="membership-members"]'));
     withStep('alice','open invites tab',()=>action('alice','button[data-tab="invites"]',{},'[data-action="open-mint"]'));
     withStep('alice','open mint form',()=>action('alice','[data-action="open-mint"]',{},'[data-action="mint"]'));
+    // The first invitation asks to register, before anything is signed; the
+    // yes registers Alice and the organization in one unlock.
+    withStep('alice','the invitation offers to register',()=>action('alice','[data-action="mint"]',{'[data-mint-label]':'Bob invitation'},'[data-testid="registry-offer-register"]','.mem-error'));
+    withStep('alice','register',()=>action('alice','[data-testid="registry-offer-register"]',{},'.or-in-bare'));
     // One approval (auto-xvqxz): the dialog opens before anything is signed,
     // and its single unlock signs the invitation and publishes its link.
-    withStep('alice','set invite label and review',()=>action('alice','[data-action="mint"]',{'[data-mint-label]':'Bob invitation'},'[data-testid="approval-dialog"]','.mem-error'));
+    withStep('alice','registered, the review follows',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="approval-dialog"]','[data-testid="registry-offer-detail"], .mem-error',45000));
     withStep('alice','show approval password',()=>action('alice','#primary',{},'#password','.mem-error'));
     withStep('alice','submit approval password',()=>action('alice','.verify',{'#password':alicePassword},'#result[aria-busy="false"] #result-title','.mem-error, #error:not([hidden])'));
     const publicationResult=js('alice',`document.querySelector('[data-testid="approval-dialog"]').shadowRoot.querySelector('#result-title').textContent`);
