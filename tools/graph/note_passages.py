@@ -49,6 +49,11 @@ def split(body: str) -> list[dict]:
     return out
 
 
+def shown(markdown: str) -> list[dict]:
+    """The words of a piece of prose, as a sentence's ``spans``."""
+    return _spans(_flat(markdown, "quote"))
+
+
 def _unit_table(body: str):
     """String index to UTF-16 position."""
     wide = [i for i, c in enumerate(body) if ord(c) > 0xFFFF]

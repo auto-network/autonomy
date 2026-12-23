@@ -377,7 +377,9 @@ class SessionMessageV1(SettingSchema):
     files: list = field(default_factory=list, description="Photos and files added to it: [{name, path, rel_path, mime, session}]; "
                                                           "session = name@machine whose run directory holds the file")
     place: dict = field(default_factory=dict,
-                        description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}")
+                        description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or "
+                                    "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, follows, "
+                                    "waiting, decided: {state: kept | put_back, comment}} (documents.py)")
     showing: dict = field(default_factory=dict,
                           description="The question on the card when they began to write: {ask: its key, revision: when it was last "
                                       "worded}, so that an answer that crosses a new question belongs to what they saw")
@@ -433,7 +435,7 @@ class SessionMessageReplyV1(SettingSchema):
     set_id = MESSAGE_REPLY_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    replies: list = field(default_factory=list, description="The last three: [{text, at}]")
+    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording}")
     returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
     to: str = field(default="", description="Before session.successor: name@machine of the successor")
 
@@ -606,6 +608,26 @@ class SessionSayReadV1(SettingSchema):
 
     text: str = field(required=True, description="Markdown, up to 20,000 characters")
     at: str = field(required=True, description="ISO-8601")
+
+
+WRITER_SET_ID = "document.writer"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="persona:note")
+@written_by("dashboard")
+class DocumentWriterV1(SettingSchema):
+    """The session that answers one person when they talk about a document from
+    their front page. Key: ``<persona>:<note id>``, that person's persona in
+    the organization. A session of theirs says so itself, with ``graph document
+    take``; the last to do so answers them (documents.py)."""
+
+    set_id = WRITER_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session: str = field(required=True, description="name@machine; a handover is followed from session.successor")
+    at: str = field(required=True, description="ISO-8601, when it took the document")
 
 
 ANSWERING_SET_ID = "session.answering"

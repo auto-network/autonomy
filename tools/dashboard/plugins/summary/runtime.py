@@ -15,13 +15,14 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
 MOCK = bool(os.environ.get("DASHBOARD_MOCK"))
 PAGE_ORGS = ("autonomy",)          # slice 1: the autonomy organization only
 DELIVER_TIMEOUT_S = 20
+HAND_TIMEOUT_S = 5
 
 
 # --------------------------------------------------------------------------
@@ -275,6 +276,23 @@ async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool
     status, _data, _record = await remote_api.call_json(
         target, "POST", "/api/session/send", {"tmux_session": name, "message": message, "client_id": client_id})
     return status is not None and 200 <= status < 300
+
+
+async def _hand_async(session_ref: str, org: str, key: str, row: dict) -> bool:
+    from tools.dashboard import remote_api
+    machine = session_ref.partition("@")[2]
+    target = remote_api.resolve(machine) if machine else None
+    if target is None or target[0] == "unknown":            # its row is in this machine's own store, or nobody is there
+        return False
+    status, _data, _record = await remote_api.call_json(
+        target, "POST", "/api/summary/message/arrived", {"org": org, "key": key, "row": row}, timeout=HAND_TIMEOUT_S)
+    return status == 200
+
+
+def hand(session_ref: str, org: str, key: str, row: dict) -> bool:
+    """Give what the operator wrote to the session's machine ahead of its sync,
+    so the session can answer as soon as it reads it."""
+    return False if MOCK else bool(_run(_hand_async(session_ref, org, key, row)))
 
 
 def session_ended(name: str) -> bool:
@@ -809,8 +827,23 @@ def message_service():
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
             deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag(),
-            follow=lambda org, ref: succession().follow(org, ref))
+            follow=lambda org, ref: succession().follow(org, ref), hand=hand)
     return _MESSAGES
+
+
+_DOCUMENTS = None
+
+
+def document_service():
+    global _DOCUMENTS
+    if _DOCUMENTS is None:
+        from tools.dashboard.plugins.summary import documents
+        from tools.graph import ops as graph_ops
+        _DOCUMENTS = documents.DocumentService(
+            message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
+            read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
+            keep=graph_ops.keep_suggestion, me=my_persona)
+    return _DOCUMENTS
 
 
 _SUCCESSION = None
@@ -942,7 +975,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 

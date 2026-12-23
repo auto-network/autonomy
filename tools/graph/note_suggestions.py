@@ -57,6 +57,20 @@ def _index(text: str, unit: int) -> int | None:
     return len(text) if seen == unit else None
 
 
+def cut(body: str, start: int, end: int) -> str | None:
+    """The text between two UTF-16 positions; None when they aren't places in it."""
+    a, b = _index(body, start), _index(body, end)
+    return body[a:b] if a is not None and b is not None and a < b else None
+
+
+def context(body: str, start: int, end: int) -> tuple[str, str]:
+    """What stands before and after two UTF-16 positions, to find them again."""
+    a, b = _index(body, start), _index(body, end)
+    if a is None or b is None:
+        raise ValueError("not a place in this text")
+    return _context(body, a, b)
+
+
 def _context(body: str, start: int, end: int) -> tuple[str, str]:
     prefix, suffix = body[max(0, start - CONTEXT):start], body[end:end + CONTEXT]
     while units(prefix) > CONTEXT:
@@ -152,13 +166,19 @@ def validate(record: object) -> dict:
     return record
 
 
+def locate(body: str, version: int, words: str, *, at_version: int, start: int, prefix: str,
+           suffix: str) -> int | None:
+    """The string index of *words*, last seen at *start* of *at_version*, in
+    *body*, the note's text at *version*."""
+    at = _index(body, start) if version == at_version else None
+    return at if at is not None and body.startswith(words, at) else find(body, words, prefix, suffix)
+
+
 def _swap(body: str, version: int, old: str, new: str, *, at_version: int, start: int,
           prefix: str, suffix: str) -> tuple[str, int]:
     """*body* with *old* replaced by *new*, and where; NoteConflict when *old*
     can't be placed."""
-    at = _index(body, start) if version == at_version else None
-    if at is None or not body.startswith(old, at):
-        at = find(body, old, prefix, suffix)
+    at = locate(body, version, old, at_version=at_version, start=start, prefix=prefix, suffix=suffix)
     if at is None:
         raise NoteConflict("passage_changed", "this passage has changed since", current_version=version)
     out = body[:at] + new + body[at + len(old):]
@@ -199,9 +219,8 @@ def place(record: dict, body: str, version: int) -> tuple[int, int] | None:
         old, there = s["after"], s["kept"]
     else:
         return None
-    at = _index(body, there["start"]) if version == there["version"] else None
-    if at is None or not body.startswith(old, at):
-        at = find(body, old, there["prefix"], there["suffix"])
+    at = locate(body, version, old, at_version=there["version"], start=there["start"],
+                prefix=there["prefix"], suffix=there["suffix"])
     return None if at is None else (units(body[:at]), units(body[:at]) + units(old))
 
 

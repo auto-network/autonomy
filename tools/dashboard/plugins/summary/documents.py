@@ -1,0 +1,218 @@
+"""Talking about a document, one passage at a time.
+
+The operator opens a note from a card, taps a sentence and says what they
+think. That is a message like any other from the page (messages.py): stored
+first, delivered to the session that answers for the document, retried while
+it isn't running. The session answers once, with one command that carries the
+one sentence they see and, when the text should change, the new wording.
+
+The session's machine only sends its words. The machine the operator is on
+places them: it holds the text they are looking at, and version numbers are
+each machine's own (fleet sync renumbers them). New wording waits in the
+reply; keeping it writes a suggestion on the note and keeps that, so the note
+gains one version and one comment with what was said. Putting it back writes
+nothing to the note.
+
+Design: graph://850376e9-3f5.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from typing import Callable
+
+from tools.dashboard.plugins.summary import asks, updates
+from tools.dashboard.plugins.summary.messages import MISSING, MessageService
+from tools.graph import note_passages, note_suggestions
+
+SENTENCE_MAX = 160
+SUB_MAX = 240
+SHOWN = 40                      # remarks the page gets, newest last
+
+
+class DocumentService:
+    def __init__(self, messages: MessageService, writers, *, read: Callable[[str, str], dict | None],
+                 suggest: Callable[..., dict], keep: Callable[..., dict], me: Callable[[str], str]) -> None:
+        self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
+        self.me = me
+        self._deciding = threading.Lock()
+        messages.compose["passage"] = compose
+
+    def writer(self, org: str, note: str) -> str:
+        me = self.me(org)
+        ref = ((self.writers.get(org, f"{me}:{note}") if me else None) or {}).get("session") or ""
+        return self.messages.follow(org, ref) if ref else ""
+
+    def take(self, org: str, note: str, session_ref: str) -> dict:
+        document, me = self._own(org, note), self.me(org)
+        if document is None or not me:
+            return {"status": "missing", "error": "no such note in your organization"}
+        self.writers.write(org, f"{me}:{document['note']}", {"session": session_ref, "at": asks.now_iso()})
+        return {"status": "ok", "note": document["note"], "title": document["title"], "version": document["version"]}
+
+    def _own(self, org: str, note: str) -> dict | None:
+        document = self.read(org, note)
+        return document if document and document["org"] == org else None
+
+    def _remarks(self, org: str, note: str) -> list[tuple[str, dict]]:
+        return sorted(((k, r) for k, r in self.messages.current(org)
+                       if (r.get("place") or {}).get("kind") == "passage" and r["place"].get("ref") == note),
+                      key=lambda kv: kv[1]["at"])
+
+    @staticmethod
+    def _open(remarks: list[tuple[str, dict]]) -> dict[str, dict]:
+        """``{message id: row}`` of the remarks whose new wording still waits:
+        the last one for each passage, until it is kept or put back."""
+        last: dict[tuple, tuple[str, dict]] = {}
+        group: dict[str, tuple] = {}
+        for key, row in remarks:
+            mid, place = key.rpartition(":")[2], row["place"]
+            of = group.get(place.get("follows") or "") or (place["version"], place["start"], place["source"])
+            group[mid] = of
+            if ((row.get("replies") or [None])[-1] or {}).get("wording") is not None:
+                last[of] = (mid, row)
+        return {mid: row for mid, row in last.values() if not row["place"].get("decided")}
+
+    # ---- the operator ---------------------------------------------------
+    def view(self, org: str, note: str, label_of: Callable[[str], str]) -> dict | None:
+        """The document, who answers for it, what was said about it, and the
+        new wording that waits, each in its place in the text as it is now."""
+        document = self._own(org, note)
+        if document is None:
+            return None
+        remarks, said = self._remarks(org, document["note"]), []
+        for key, row in remarks:
+            place, last = row["place"], (row.get("replies") or [None])[-1]
+            said.append({"id": key.rpartition(":")[2], "text": row["text"], "at": row["at"],
+                         "state": "replied" if last else "delivered" if row.get("delivery") == "delivered" else "waiting",
+                         **({"reply": {k: v for k, v in last.items() if k != "wording"}} if last else {})})
+        talked = []
+        for mid, row in self._open(remarks).items():
+            place, after = row["place"], row["replies"][-1]["wording"]
+            at = self._where(document, place)
+            talked.append({"id": mid, "talk": True, "state": note_suggestions.WAITING, "after": after,
+                           "at": at[0] if at else None, "end": at[1] if at else None,
+                           "before_spans": note_passages.shown(place["source"]), "after_spans": note_passages.shown(after)})
+        ref = self.writer(org, document["note"])
+        return {**{k: v for k, v in document.items() if k != "source"},
+                "suggestions": document["suggestions"] + talked,
+                "writer": {"ref": ref, "label": label_of(ref)} if ref else None, "said": said[-SHOWN:]}
+
+    @staticmethod
+    def _where(document: dict, place: dict) -> tuple[int, int] | None:
+        """Where a remark's passage is in the document now, in UTF-16 units."""
+        i = note_suggestions.locate(document["source"], document["version"], place["source"], at_version=place["version"],
+                                    start=place["start"], prefix=place["prefix"], suffix=place["suffix"])
+        if i is None:
+            return None
+        start = note_suggestions.units(document["source"][:i])
+        return start, start + note_suggestions.units(place["source"])
+
+    def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str) -> dict:
+        """What the operator said about the passage from *start* to *end* of
+        *version*: whole sentences of one paragraph."""
+        document = self._own(org, note)
+        if document is None:
+            return {"status": "missing", "error": "that document isn't here"}
+        ref = self.writer(org, document["note"])
+        if not ref:
+            return {"status": "rejected", "error": "no session answers for this document yet"}
+        if version != document["version"]:
+            return {"status": "changed", "error": "the document has changed since; look again", "version": document["version"]}
+        block = next((b for b in document["blocks"] if any(s["start"] == start for s in b["sentences"])
+                      and any(s["end"] == end for s in b["sentences"])), None)
+        passage = note_suggestions.cut(document["source"], start, end) if block and start < end else None
+        if passage is None:
+            return {"status": "rejected", "error": "choose whole sentences of one paragraph"}
+        if note_suggestions.units(passage) > note_suggestions.MAX_BEFORE:
+            return {"status": "rejected", "error": "that passage is too long to talk about at once"}
+        prefix, suffix = note_suggestions.context(document["source"], start, end)
+        last = next(((mid, row) for mid, row in self._open(self._remarks(org, document["note"])).items()
+                     if self._where(document, row["place"]) == (start, end)), None)
+        chosen = " ".join("".join(x["t"] for x in s["spans"]) for s in block["sentences"] if start <= s["start"] < end)
+        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, place={
+            "kind": "passage", "ref": document["note"], "about": updates.clip(chosen, 120), "title": document["title"][:120],
+            "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
+            **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {})})
+
+    def decide(self, org: str, note: str, mid: str, *, keep: bool, persona_id: str | None = None) -> dict:
+        """The operator keeps the new wording of remark *mid*, or puts it
+        back. Doing the same twice changes nothing."""
+        with self._deciding:
+            document = self._own(org, note)
+            remarks = self._remarks(org, document["note"]) if document else []
+            found = next(((k, r) for k, r in remarks if k.rpartition(":")[2] == mid), None)
+            wording = ((found[1].get("replies") or [None])[-1] or {}).get("wording") if found else None
+            if wording is None:
+                return {"status": "missing", "error": "there is no new wording there"}
+            key, row = found
+            decided, want = row["place"].get("decided") or {}, "kept" if keep else "put_back"
+            if decided:
+                return {"status": "ok", "changed": False, **decided} if decided["state"] == want else {
+                    "status": "conflict", "reason": "suggestion_state", "error": f"that wording is already {decided['state'].replace('_', ' ')}"}
+            decided = {"state": want}
+            if keep:
+                at = self._where(document, row["place"])
+                if at is None or mid not in self._open(remarks):
+                    return {"status": "conflict", "reason": "passage_changed", "error": "this passage has changed since"}
+                exchange = f"{row['text']}\n\n{row['replies'][-1]['text']}"
+                try:
+                    comment = self.suggest(document["note"], row["place"]["source"], wording, base_version=document["version"],
+                                           start=at[0], content=exchange, persona_id=persona_id, org=org)
+                    self.keep_wording(comment["id"], persona_id=persona_id, org=org)
+                except note_suggestions.NoteConflict as exc:
+                    return {"status": "conflict", "reason": exc.reason, "error": str(exc)}
+                decided["comment"] = comment["id"]
+            stored = self.messages.store.get(org, key)
+            self.messages.store.write(org, key, {**stored, "place": {**stored["place"], "decided": decided}})
+            return {"status": "ok", "changed": True, **decided}
+
+    # ---- the session ----------------------------------------------------
+    def answer(self, org: str, mid: str, session_ref: str, *, sentence: str, sub: str = "", wording: str | None = None) -> dict:
+        """The session answers a remark. Its words are checked once, by the
+        fixed rules alone, and shown the second time: this is a conversation."""
+        found = self.messages.mine(org, mid, session_ref)
+        if not found or (found[1].get("place") or {}).get("kind") != "passage":
+            return dict(MISSING)
+        key, row = found
+        sentence, sub = " ".join((sentence or "").split()), " ".join((sub or "").split())
+        if not sentence:
+            return {"status": "rejected", "error": "say one sentence to them"}
+        if wording is not None:
+            wording = wording.strip("\n")
+            if wording == row["place"]["source"]:
+                return {"status": "rejected", "error": "that wording is the text as it is; leave --wording out to change nothing"}
+            if note_suggestions.units(wording) > note_suggestions.MAX_AFTER:
+                return {"status": "rejected", "error": f"keep the wording to {note_suggestions.MAX_AFTER} characters"}
+        problems = []
+        if len(sentence) > SENTENCE_MAX:
+            problems.append(f"Keep the sentence to {SENTENCE_MAX} characters; the rest can go in --sub.")
+        if len(sub) > SUB_MAX:
+            problems.append(f"Keep --sub to {SUB_MAX} characters.")
+        problems += [f"Your words to them contain {what}; say it plainly." for pat, what in asks.INTERNAL
+                     if pat.search(f"{sentence} {sub}")][:1]
+        said = self.messages.answers.get(org, key) or {}
+        if problems and not said.get("returned"):
+            self.messages.answers.write(org, key, {**said, "returned": True})
+            return {"status": "returned", "notes": problems}
+        self.messages.say(org, key, {
+            "text": updates.clip(asks.redact(sentence), SENTENCE_MAX),
+            **({"sub": updates.clip(asks.redact(sub), SUB_MAX)} if sub else {}), **({"wording": wording} if wording is not None else {})})
+        return {"status": "ok", "wording": wording is not None}
+
+
+def compose(row: dict, mid: str) -> str:
+    """How a remark reads to the session."""
+    place = row["place"]
+    fence = "~" * max(3, 1 + max((len(m) for m in re.findall(r"~+", place["source"] + place.get("waiting", ""))), default=0))
+    out = [f"The operator is reading \u201c{place.get('title') or 'your document'}\u201d on their phone and chose this passage:",
+           f"{fence}\n{place['source']}\n{fence}"]
+    if place.get("waiting") is not None:
+        out.append(f"You last suggested this instead, and they haven't kept it:\n{fence}\n{place['waiting']}\n{fence}")
+    out.append(f"They said: {row['text']}")
+    out.append(
+        "They are waiting, so answer now, before anything else, with one command:\n"
+        f"graph document say {mid} \"One sentence to them.\" --wording - <<'EOF'\nthe whole passage, reworded, in markdown\nEOF\n"
+        f"The sentence is all they read: at most {SENTENCE_MAX} characters, plain words, no ids. --sub \"...\" adds a quieter second "
+        "line. Leave --wording out (and the <<EOF part) when the text shouldn't change, for example when they asked a question.")
+    return "\n\n".join(out)

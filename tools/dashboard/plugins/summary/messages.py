@@ -29,7 +29,12 @@ REPLY_MAX = 400
 KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
 QUIET_S = 10 * 60
-KINDS = ("card", "line", "section", "overview")
+KINDS = ("passage", "card", "line", "section", "overview")
+
+
+MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
+                                         "delivered, its record is still on its way: try again in a minute."}
+HANDED = 200                    # messages kept from a hand-over until their rows arrive
 
 
 class MessageService:
@@ -40,10 +45,17 @@ class MessageService:
     got there)."""
 
     def __init__(self, store, answers, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time,
-                 tag: Callable[[], str] | None = None, follow: Callable[[str, str], str] = lambda org, ref: ref) -> None:
+                 tag: Callable[[], str] | None = None, follow: Callable[[str, str], str] = lambda org, ref: ref,
+                 hand: Callable[[str, str, str, dict], object] | None = None) -> None:
         self.store, self.answers, self.deliver, self.clock, self.tag = store, answers, deliver, clock, tag
         #: Who a session is now: itself, or the one that carries on its work (successor.py).
         self.follow = follow
+        #: Gives the row to the session's machine with the delivery: a session
+        #: can answer before the row has synced. {(org, key): row} received so.
+        self.hand, self._handed = hand, {}
+        #: How a kind of message reads to the session, where it isn't the usual
+        #: words: {kind: (row, id) -> text}.
+        self.compose: dict[str, Callable[[dict, str], str]] = {}
         self._lock, self._last = threading.Lock(), ""
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
@@ -91,7 +103,8 @@ class MessageService:
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
         said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
-        msg = (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
+        compose = self.compose.get((row.get("place") or {}).get("kind") or "")
+        msg = compose({**row, "text": said}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" else (
                "Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
@@ -101,8 +114,14 @@ class MessageService:
                  f"graph ask reply {mid} \"...\"\nIf they ask for something, name each thing in their words, so that they see it "
                  "was heard: --took \"A button to add a photo\" (once for each).\nIf your graph has no such command, commit your work and run "
                  "graph worktree sync first.")
+        to = self._join(org, row, self.answers.get(org, key))["to"]
         try:
-            ok = bool(self.deliver(self._join(org, row, self.answers.get(org, key))["to"], msg, f"message-{key}"))
+            if self.hand:
+                self.hand(to, org, key, row)
+        except Exception:  # noqa: BLE001 — the row syncs either way
+            logger.info("summary: %s not handed over; it syncs", key, exc_info=True)
+        try:
+            ok = bool(self.deliver(to, msg, f"message-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row
@@ -117,10 +136,9 @@ class MessageService:
     def reply(self, org: str, mid: str, session_ref: str, text: str) -> dict:
         """The session the message went to replies. Its words are checked once,
         by the fixed rules alone: a reply should be quick."""
-        found = next(((k, r) for k, r in self.view(org) if k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+        found = self.mine(org, mid, session_ref)
         if not found:
-            return {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
-                                                  "delivered, its record is still on its way: try again in a minute."}
+            return dict(MISSING)
         key, _row = found
         said = self.answers.get(org, key) or {}
         text = " ".join((text or "").split())
@@ -136,9 +154,31 @@ class MessageService:
         if problems and not said.get("returned"):
             self.answers.write(org, key, {**said, "returned": True})
             return {"status": "returned", "notes": problems}
-        self.answers.write(org, key, {**said, "returned": False, "replies": (list(said.get("replies") or []) + [
-            {"text": updates.clip(asks.redact(text), REPLY_MAX), "at": asks.now_iso()}])[-3:]})
+        self.say(org, key, {"text": updates.clip(asks.redact(text), REPLY_MAX)})
         return {"status": "ok"}
+
+    def mine(self, org: str, mid: str, session_ref: str) -> tuple[str, dict] | None:
+        """The message *mid*, when it is for the session *session_ref*: from its
+        row, or as it was handed over with the delivery, before the row synced."""
+        rows = dict(self.view(org))
+        for (o, key), row in list(self._handed.items()):
+            if o == org and key not in rows:
+                rows[key] = self._join(org, row, self.answers.get(org, key))
+        return next(((k, r) for k, r in rows.items()
+                     if k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+
+    def handed(self, org: str, key: str, row: dict) -> None:
+        """A message for a session here, from the machine it was written on."""
+        with self._lock:
+            self._handed[(org, key)] = dict(row)
+            while len(self._handed) > HANDED:
+                self._handed.pop(next(iter(self._handed)))
+
+    def say(self, org: str, key: str, reply: dict) -> None:
+        """Add a checked reply to the message *key*."""
+        said = self.answers.get(org, key) or {}
+        self.answers.write(org, key, {**said, "returned": False, "replies": (
+            list(said.get("replies") or []) + [{**reply, "at": asks.now_iso()}])[-3:]})
 
     def unanswered(self, org: str, *refs: str) -> list[dict]:
         """What the operator wrote to the sessions *refs*, or to one they carry
@@ -166,6 +206,8 @@ class MessageService:
         now, count, out = self.clock(), {}, []
         for key, row in sorted(self.current(org), key=lambda kv: kv[1]["at"], reverse=True):
             place = row.get("place") or {}
+            if place.get("kind") == "passage":              # it shows in the document (documents.py)
+                continue
             if place.get("kind") == "overview":             # a conversation of its own (say.py)
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")

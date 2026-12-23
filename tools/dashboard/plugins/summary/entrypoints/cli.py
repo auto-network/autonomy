@@ -376,7 +376,38 @@ def cmd_say(args) -> None:
                                else "your last line is still unseen above it" if seen is False else "it's your first there"))
 
 
+def cmd_document(args) -> None:
+    call = _api()
+    if args.document_verb == "take":
+        out = call("POST", f"/api/summary/document/{urllib.parse.quote(args.note)}/take", {})
+        print(f"you answer for \u201c{out['title']}\u201d (version {out['version']}); what they say about it comes to you")
+        return
+    wording = None
+    if args.wording is not None:
+        wording = sys.stdin.read() if args.wording == "-" else open(args.wording, encoding="utf-8").read()
+    out = call("POST", f"/api/summary/document/answer/{urllib.parse.quote(args.message)}",
+               {"sentence": args.sentence, "sub": args.sub, "wording": wording})
+    if out.get("status") == "returned":
+        print("not shown yet; put it differently (once):")
+        for n in out.get("notes", []):
+            print("  - " + n)
+    else:
+        print("they see it now" + (" with the new wording" if out.get("wording") else ""))
+
+
 def register(sub) -> None:
+    d = sub.add_parser("document", help="Talk with the operator about a document, from their front page")
+    dv = d.add_subparsers(dest="document_verb", required=True)
+    t = dv.add_parser("take", help="Answer for this note: what they say about it comes to you")
+    t.add_argument("note")
+    y = dv.add_parser("say", help="Answer what they said about a passage: one sentence, and the new wording if it should change")
+    y.add_argument("message", metavar="MESSAGE-ID")
+    y.add_argument("sentence")
+    y.add_argument("--sub", default="", help="a quieter second line")
+    y.add_argument("--wording", metavar="FILE", help="the whole passage reworded, in markdown; - reads stdin")
+    for v in (t, y):
+        v.set_defaults(func=cmd_document)
+
     y = sub.add_parser("say", help="Say one sentence to the operator on their front page")
     y.add_argument("text", help="one sentence, about 90 characters, never more than 120: one thing they should know now")
     y.add_argument("--more", help="a subtitle, about 140 characters, never more than 280")

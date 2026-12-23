@@ -2074,10 +2074,12 @@ def note_document(source_id: str, *, org: str | None = None) -> dict | None:
             continue
         spot = note_suggestions.place(record, body, version)
         suggestions.append({"id": row["id"], **note_suggestions.public(record), "said": row["content"],
-                            "at": spot[0] if spot else None, "end": spot[1] if spot else None})
+                            "at": spot[0] if spot else None, "end": spot[1] if spot else None,
+                            "before_spans": note_passages.shown(record["quote"]["exact"]),
+                            "after_spans": note_passages.shown(record["suggestion"]["after"])})
     return {"note": source["id"], "org": home or "", "version": version,
             "title": heading or source.get("title") or "", "lines": prose[:3],
-            "blocks": blocks, "suggestions": suggestions}
+            "blocks": blocks, "suggestions": suggestions, "source": body}
 
 
 def suggest_wording(

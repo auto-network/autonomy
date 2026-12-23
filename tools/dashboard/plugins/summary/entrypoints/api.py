@@ -632,6 +632,148 @@ async def get_say_seen(request: Request) -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(rt.say_service().seen_last, org, session, on))
 
 
+# ---- a document they talk about (documents.py)
+
+def _document_reply(out: dict | None) -> JSONResponse:
+    if out is None:
+        return _err("not found", 404)
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400, "changed": 409, "conflict": 409}.get(out.get("status"), 200))
+
+
+async def get_document(request: Request) -> JSONResponse:
+    """The operator's view of a document: its sentences, suggestions, who
+    answers for it, what was said, and the wording that waits."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    rt, note = _asks(), request.path_params["note"]
+
+    def find():
+        for org in rt.PAGE_ORGS:
+            out = rt.document_service().view(org, note, _session_label)
+            if out:
+                return out
+        return None
+    try:
+        return _document_reply(await asyncio.to_thread(find))
+    except (ValueError, LookupError) as exc:
+        return _err(str(exc), 400)
+
+
+async def post_document_say(request: Request) -> JSONResponse:
+    """``{start, end, version, text}``: what the operator says about a passage."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        start, end, version, text = (body[k] for k in ("start", "end", "version", "text"))
+    except (ValueError, KeyError, TypeError):
+        return _err("start, end, version and text are required", 400)
+    if any(isinstance(n, bool) or not isinstance(n, int) for n in (start, end, version)) or not isinstance(text, str):
+        return _err("start, end and version are whole numbers; text is text", 400)
+    rt, note = _asks(), request.path_params["note"]
+    principal = api_auth.principal_from_request(request)
+    by = principal.persona_id or principal.subject or "operator"
+
+    def say():
+        out = None
+        for org in rt.PAGE_ORGS:
+            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by,
+                                            machine_tag=librarian.machine_tag())
+            if out["status"] != "missing":
+                break
+        return out
+    try:
+        return _document_reply(await asyncio.to_thread(say))
+    except (ValueError, LookupError) as exc:
+        return _err(str(exc), 400)
+
+
+async def post_document_decide(request: Request) -> JSONResponse:
+    """``{message, keep}``: keep the new wording of that remark, or put it back."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        mid, keep = str(body["message"]), body["keep"]
+    except (ValueError, KeyError, TypeError):
+        return _err("message and keep are required", 400)
+    if not isinstance(keep, bool):
+        return _err("keep is true or false", 400)
+    rt, note = _asks(), request.path_params["note"]
+    persona = api_auth.principal_from_request(request).persona_id
+
+    def decide():
+        out = None
+        for org in rt.PAGE_ORGS:
+            out = rt.document_service().decide(org, note, mid, keep=keep, persona_id=persona)
+            if out["status"] != "missing":
+                break
+        return out
+    try:
+        return _document_reply(await asyncio.to_thread(decide))
+    except (ValueError, LookupError) as exc:
+        return _err(str(exc), 400)
+
+
+async def post_document_take(request: Request) -> JSONResponse:
+    """A session answers for this document from now on (`graph document take`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    try:
+        return _document_reply(await asyncio.to_thread(
+            rt.document_service().take, org, request.path_params["note"], f"{session}@{rt.machine_label()}"))
+    except (ValueError, LookupError) as exc:
+        return _err(str(exc), 400)
+
+
+async def post_document_answer(request: Request) -> JSONResponse:
+    """The session answers a remark (`graph document say`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        body = await request.json()
+        sentence, sub, wording = str(body.get("sentence") or ""), str(body.get("sub") or ""), body.get("wording")
+    except (ValueError, AttributeError):
+        return _err("body must be JSON", 400)
+    if wording is not None and not isinstance(wording, str):
+        return _err("wording must be text", 400)
+    rt = _asks()
+    out = await asyncio.to_thread(
+        rt.document_service().answer, org, request.path_params["message_id"], f"{session}@{rt.machine_label()}",
+        sentence=sentence, sub=sub, wording=wording)
+    return _document_reply(out)
+
+
+# FLEET only: the machine the operator wrote on, ahead of the row's sync.
+@remote_api.remote(remote_api.FLEET)
+async def post_message_arrived(request: Request) -> JSONResponse:
+    """What the operator wrote to a session here, handed over with the delivery."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind is not api_auth.ApiPrincipalKind.REMOTE_MACHINE:
+        return _err("operator authority required", 403)
+    from tools.dashboard.plugins.summary.entrypoints.schemas import SessionMessageV1
+    from tools.graph.schemas.registry import SchemaValidationError
+    rt = _asks()
+    try:
+        body = await request.json()
+        org, key, row = str(body["org"]), str(body["key"]), dict(body["row"])
+        rt.validate_row(SessionMessageV1, row)
+    except (ValueError, KeyError, TypeError, SchemaValidationError):
+        return _err("org, key and row required", 400)
+    if org not in rt.PAGE_ORGS:
+        return _err("not an organization of the page", 404)
+    rt.message_service().handed(org, key, row)
+    return JSONResponse({"ok": True})
+
+
 async def _operator_ask_call(request: Request, method: str) -> JSONResponse:
     denied = _operator_guard(request)
     if denied:
@@ -1207,6 +1349,12 @@ routes: list[Route] = [
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
+    Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
+    Route("/api/summary/document/{note}", get_document, methods=["GET"]),
+    Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),
+    Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),
+    Route("/api/summary/document/{note}/take", post_document_take, methods=["POST"]),
+    Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
