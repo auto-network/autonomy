@@ -187,3 +187,30 @@ def test_the_operator_decides_and_the_decision_carries_nothing():
     assert central._validate_decision(None, {}, {}, True) == {}
     with pytest.raises(ValueError):
         central._validate_decision(None, {}, {"x": 1}, True)
+
+
+def test_the_operator_sees_whether_a_grant_still_stands(world):
+    state = lambda status: (central.operator_result(status) or {}).get("state")  # noqa: E731
+    assert state(_status()) == "standing"
+    assert state(_status(outcome=None)) is None and state(_status(outcome="declined")) is None
+    world.ended.add("a-1")
+    assert state(_status()) == "ended"
+    world.ended.clear()
+    world.live.clear()
+    assert state(_status()) == "ended"
+
+
+def test_a_standing_grant_stays_listed_after_a_week(world, monkeypatch):
+    from tools.dashboard import attention_routes
+
+    def item(approval_id, status):
+        return SimpleNamespace(status=status, approval_id=approval_id, occurred_at=0.0,
+                               registration=SimpleNamespace(kind=status.request.payload["kind"]))
+
+    items = {"a-1": item("a-1", _status("a-1")), "a-2": item("a-2", _status("a-2")),
+             "a-3": item("a-3", _status("a-3", kind="email_send"))}
+    monkeypatch.setattr(attention_routes, "_runtime", SimpleNamespace(approvals=SimpleNamespace(
+        now=lambda: 30 * 86400.0, list_statuses=lambda: list(items))))
+    monkeypatch.setattr(attention_routes, "_inbox_item", items.get)
+    world.ended.add("a-2")
+    assert [i.approval_id for i in attention_routes._inbox_items()] == ["a-1"]

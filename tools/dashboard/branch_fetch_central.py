@@ -137,6 +137,19 @@ def _grants(session: str) -> list[ApprovalStatus]:
             and (status.request.payload.get("request") or {}).get("session") == session]
 
 
+def operator_result(status: ApprovalStatus) -> dict[str, Any] | None:
+    """Whether a decided grant still stands, for the operator's review; None
+    before the decision and for a declined one. A session this machine does
+    not know runs on another of the operator's machines."""
+    from tools.dashboard.dao import dashboard_db
+
+    if not _granted(status):
+        return None
+    row = dashboard_db.get_session(status.request.payload["request"]["session"])
+    ended = status.request.approval_id in _taken_back() or (row is not None and not row.get("is_live"))
+    return {"state": "ended" if ended else "standing"}
+
+
 def allows(session: str, org: str, repo: str) -> bool:
     """Whether *session* of *org* holds a standing grant for *repo*."""
     if repo != REPO or not session or not org or not _session_live(session):

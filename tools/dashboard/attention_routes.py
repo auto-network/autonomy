@@ -448,6 +448,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     jira_central.KIND: jira_desk.operator_result,
                                     github_write.KIND: github_desk.operator_result,
                                     vault_seal.KIND: vault_seal.project_result,
+                                    branch_fetch.KIND: branch_fetch.operator_result,
                                     commit_sign.KIND: commit_sign_desk.operator_result,
                                     serve_publish.KIND: serve_publish_desk.operator_result,
                                     org_create.KIND: org_create_desk.operator_result,
@@ -693,12 +694,21 @@ def _inbox_item(status: ApprovalStatus) -> InboxItem | None:
     return InboxItem(status, registration, title, summary)
 
 
+def _stands(item: InboxItem) -> bool:
+    from tools.dashboard import branch_fetch_central
+
+    if item.registration.kind != branch_fetch_central.KIND:
+        return False
+    return (branch_fetch_central.operator_result(item.status) or {}).get("state") == "standing"
+
+
 def _inbox_items() -> list[InboxItem]:
-    """Every open approval, and those decided in the last week."""
+    """Every open approval, those decided in the last week, and a permission
+    that still stands, so the operator can always take it back."""
     since = _runtime.approvals.now() - _DECIDED_SHOWN_SECONDS
     items = [
         item for item in map(_inbox_item, _runtime.approvals.list_statuses())
-        if item and (item.status.resolution is None or item.occurred_at >= since)
+        if item and (item.status.resolution is None or item.occurred_at >= since or _stands(item))
     ]
     items.sort(key=lambda item: (-item.occurred_at, item.approval_id))
     return items
