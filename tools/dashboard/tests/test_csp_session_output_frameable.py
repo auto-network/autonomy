@@ -117,3 +117,20 @@ def test_the_front_page_keeps_the_app_header():
     assert "#nav-toggle" not in hidden and "#identity-indicator" not in hidden
     assert "header.getBoundingClientRect()" in app and "host.style.top" in app
     assert "SUMMARY_NEXT" in (root / "plugins/summary/page/summary-view.html").read_text()
+
+
+def test_after_an_update_the_page_never_runs_with_scripts_from_before():
+    """Each script is asked for by the version of what the page is made of, and a
+    copy is kept only as long as the server says that it is still the current one."""
+    import re
+    from tools.dashboard import server
+    from tools.dashboard.plugins.summary.entrypoints.api import summary_page
+    text = TestClient(Starlette(routes=[Route("/summary", summary_page)])).get("/summary?frame=1", headers={"Sec-Fetch-Dest": "iframe"}).text
+    scripts = re.findall(r'<script src="([^"]+)"', text)
+    assert len(scripts) == 6 and all(s.endswith(f".js?v={server._page_version()}") for s in scripts), scripts
+    mounts = [r for r in server._build_plugin_routes() if str(getattr(r, "path", "")).startswith("/static/plugins/summary")]
+    client = TestClient(Starlette(routes=mounts))
+    for url in (*scripts, scripts[0].split("?")[0]):
+        got = client.get(url)
+        assert got.status_code == 200 and got.headers["cache-control"] == "no-cache", url
+        assert client.get(url, headers={"If-None-Match": got.headers["etag"]}).status_code == 304

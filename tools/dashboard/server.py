@@ -451,6 +451,17 @@ class _VersionedStatic(StaticFiles):
         return response
 
 
+class _PluginStatic(StaticFiles):
+    """A plugin's own files. The browser asks each time whether its copy is
+    still the current one: without that word it kept them for as long as it
+    saw fit, and after an update a new page ran with old scripts."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["cache-control"] = "no-cache"
+        return response
+
+
 def _static_version() -> str:
     import time as _time
     t0 = _time.monotonic()
@@ -26863,7 +26874,7 @@ def _build_plugin_routes() -> list:
                 plugin=True))
         out.append(Mount(
             f"/static/plugins/{p.id}",
-            app=StaticFiles(directory=str(p.plugin_dir)),
+            app=_PluginStatic(directory=str(p.plugin_dir)),
             name=f"plugin-static-{p.id}",
         ))
     return out

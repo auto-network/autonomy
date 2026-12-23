@@ -1648,13 +1648,14 @@ async def summary_page(request: Request):
     one: the browser says that a frame asks, and where it doesn't, the shell
     notices that it is in one (base.html)."""
     from starlette.responses import HTMLResponse
+    from tools.dashboard import server
     asks = request.headers.get("sec-fetch-dest")
     # ?frame=1 counts whatever is said in between (a service worker asks as "empty"),
     # or the shell in the frame would send itself here again and again.
     if asks != "iframe" and ("frame" not in request.query_params or asks == "document"):
-        from tools.dashboard import server
         return HTMLResponse(server._load_template("base.html"))
     from pathlib import Path
+    version = server._page_version()
     here = Path(__file__).resolve().parents[1] / "page"
     body = (here / "summary-view.html").read_text()
     whole_page = (here.parents[2] / "templates" / "partials" / "whole-page.html").read_text()
@@ -1666,12 +1667,14 @@ async def summary_page(request: Request):
         # First of all: whoever touches this or types here has begun something, and the app doesn't take them elsewhere (_landAtHome).
         "<script>['pointerdown','touchstart','keydown'].forEach(function(n){addEventListener(n,function(){try{parent.HOME_TOUCHED=true}catch(e){}},{capture:true,once:true,passive:true})})</script>"
         "</head><body>"
-        "<script src=\"/static/plugins/summary/page/again.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/orgs.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/seam.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/dictate.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/card-talk.js\"></script>"
-        "<script src=\"/static/plugins/summary/page/document.js\"></script>" + body + "<template id=\"page-end\"></template></body></html>")
+        # The version belongs to the name, so that no copy from before an update runs beside this page.
+        f"<script src=\"/static/plugins/summary/page/again.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/orgs.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/seam.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/dictate.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/card-talk.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/document.js?v={version}\"></script>"
+        + body + "<template id=\"page-end\"></template></body></html>")
 
 
 # --------------------------------------------------------------------------
