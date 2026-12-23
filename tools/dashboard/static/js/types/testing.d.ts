@@ -74,6 +74,12 @@ export interface AgentTestRunV1 {
   hang_elapsed_seconds?: number;
   /** Adaptive threshold that triggered hang suspicion. */
   hang_threshold_seconds?: number;
+  /** HEAD commit the run tested; empty when unknown. */
+  commit?: string;
+  /** Merge-base of HEAD with the integration branch. */
+  base_commit?: string;
+  /** Whether the working tree differed from HEAD, so the run judged uncommitted code. */
+  dirty?: boolean;
 }
 
 /**
@@ -93,6 +99,14 @@ export interface AgentTestObservationV1 {
   outcome: string;
   /** Unix timestamp when the observation was recorded. */
   recorded_at: number;
+  /** Agent session whose run produced this observation. */
+  session?: string;
+  /** HEAD commit the run tested; empty when unknown. */
+  commit?: string;
+  /** Merge-base of HEAD with the integration branch. */
+  base_commit?: string;
+  /** Whether the run judged uncommitted code rather than exactly commit. */
+  dirty?: boolean;
 }
 
 /**
