@@ -14898,6 +14898,8 @@ _ONBOARDING_JS = r"""
             'Open this dashboard with') !== -1;
         r.step2_primary = text('onboarding-primary');
         r.step2_skip = text('onboarding-skip-passkey');
+        r.step2_no_passkey = !!document.querySelector('[data-testid="onboarding-no-passkey"]');
+        r.step2_host = location.hostname;
 
         // The organization step lives on the Welcome page (auto-ft7nt): a
         // caller asking for the retired step 3 gets the passkey part.
@@ -14957,9 +14959,17 @@ class TestOnboardingSurface:
     def test_step2_this_device(self):
         c = self._checks
         assert c["step2_heading"] == "Secure your account"
-        assert c["step2_opens_dashboard"] is True
-        assert c["step2_primary"] == "Create passkey"   # never "Face ID" on a Mac
-        assert c["step2_skip"] == "Skip the passkey"
+        if c["step2_host"].replace(".", "").isdigit():
+            # This harness serves a number address (127.0.0.1), where a browser
+            # makes no passkey: the sentence and Continue, never a raw error
+            # (review, 2026-12-23). The passkey path is covered on localhost
+            # in network_onboarding_local.test.mjs.
+            assert c["step2_no_passkey"] is True
+            assert c["step2_primary"] == "Continue"
+        else:
+            assert c["step2_opens_dashboard"] is True
+            assert c["step2_primary"] == "Create passkey"   # never "Face ID" on a Mac
+            assert c["step2_skip"] == "Skip the passkey"
 
     def test_no_organization_step(self):
         c = self._checks

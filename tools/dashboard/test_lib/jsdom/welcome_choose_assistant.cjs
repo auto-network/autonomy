@@ -12,7 +12,8 @@ async function main(){
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
     document:{addEventListener(){},visibilityState:'visible'},
-    location:{search:'',hash:'',assign(url){navigated=url;},replace(){}},
+    location:{search:'',hash:'',hostname:'localhost',assign(url){navigated=url;},replace(){}},
+    navigator:{clipboard:null},
     URLSearchParams,
     Event:class{constructor(n){this.type=n;}},
     setInterval,clearInterval,setTimeout,clearTimeout,
@@ -24,7 +25,10 @@ async function main(){
         const pick=JSON.parse(options.body).harness;
         return{ok:true,json:()=>json({harnesses:[],usable:state.importUsable||[pick]})};
       }
-      if(url==='/api/session/create')return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
+      if(url==='/api/session/create'){
+        if(state.createFails)return{ok:false,status:500,json:()=>json({error:'no room'})};
+        return{ok:true,json:()=>json({tmux_name:'auto-1203-000001'})};
+      }
       if(url==='/api/onboarding/state'&&options.method==='POST'){
         if(state.onboardingStatus)return{ok:false,status:state.onboardingStatus,json:()=>json({})};
         return{ok:true,json:()=>json({ok:true})};
@@ -140,10 +144,21 @@ async function main(){
   await app5.startSignin();
   assert.match(app5.assistantError,/already running/);
   state.signinStatus=null;
-  // 9. Getting started records the finished onboarding before the session
-  //    starts, so the Welcome page stops opening by itself.
+  // 9. Getting started records the finished onboarding once the session
+  //    exists, so the Welcome page stops opening by itself; a failed start
+  //    leaves onboarding open (review, 2026-12-23).
   const finished=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST'&&c.body&&c.body.finished);
   assert.ok(finished.length>=1);
+  const createdAt=calls.findIndex(c=>c.url==='/api/session/create');
+  const finishedAt=calls.findIndex(c=>c.url==='/api/onboarding/state'&&c.method==='POST'&&c.body&&c.body.finished);
+  assert.ok(createdAt>=0&&finishedAt>createdAt,'finished after the session exists');
+  state.createFails=true;
+  const appF=factory();appF.assistantReady='claude';
+  const before=calls.filter(c=>c.body&&c.body.finished).length;
+  await appF.launchFirstSession();
+  assert.match(appF.startError,/no room/);
+  assert.equal(calls.filter(c=>c.body&&c.body.finished).length,before,'a failed start records nothing');
+  state.createFails=false;
   // 10. "Just me for now" resolves step 4 without an organization.
   const app6=factory();
   app6.hasIdentity=true;app6.reach={recorded:true,mode:'local',origin:'http://localhost'};app6.hasRecovery=true;app6.passkeysForHost=1;
@@ -191,13 +206,27 @@ async function main(){
   assert.equal(appV.displayNo(3),3);
   assert.equal(appV.displayNo('vault'),4);
   assert.equal(appV.displayNo(5),6);
-  appV.vaultChoice='local_only';
-  await appV.saveVault();
-  assert.deepEqual(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').pop().body,{vault_remote_unlock:'local_only'});
-  assert.equal(appV.vaultRemote,'local_only');
+  // The question is asked only once a restart obeys it (review,
+  // 2026-12-23): until then the Autonomy Network path explains and stores
+  // nothing, like the others.
+  assert.equal(appV.vaultAsks(),false);
+  const postsV=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
+  appV.vaultContinue();
+  assert.equal(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length,postsV);
+  assert.equal(appV.vaultRemote,'seen');
   assert.equal(appV.step,4);
   assert.equal(appV.stepCount(),'Step 5 of 6');
-  assert.match(appV.vaultSummary(),/Waits for you on this computer/);
+  assert.doesNotMatch(appV.vaultSummary(),/Waits for you/);
+  // The assistant sheet counts like every other step (Step 6 of 6).
+  appV.hasOrg=true;
+  assert.equal(appV.stepCount(),'Step 6 of 6');
+  // "Recovery code saved." only when it was really read.
+  appV.recoveryRead=false;appV.passkeysForHost=0;
+  assert.equal(appV.secureDoneLine(),'Your account is set up.');
+  appV.recoveryRead=true;
+  assert.equal(appV.secureDoneLine(),'Recovery code saved.');
+  appV.passkeysForHost=1;
+  assert.equal(appV.secureDoneLine(),'Recovery code saved, and a passkey for this address.');
   // On a Tailnet the vault step explains and moves on: no question, nothing
   // POSTed, remembered for this address.
   const appT=factory();
@@ -211,6 +240,22 @@ async function main(){
   assert.equal(appT.vaultRemote,'seen');
   assert.equal(appT.step,4);
   assert.equal(calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length,postsBefore);
+  // A device setting up from elsewhere isn't "this computer".
+  sandbox.location.hostname='localhost';
+  const appH=factory();appH.userName='Maya Chen';
+  assert.equal(appH.youLine(),'You\u2019re Maya Chen on this computer.');
+  assert.equal(appH.hereOnlyLabel(),'This computer only');
+  sandbox.location.hostname='192.168.1.20';
+  assert.equal(appH.youLine(),'You\u2019re Maya Chen on the computer it runs on.');
+  assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
+  // Copy says what happened.
+  appH.signin={code:'ABCD-1234'};
+  sandbox.navigator.clipboard={writeText:async()=>{}};
+  appH.copySigninCode();await new Promise(r=>setTimeout(r,0));
+  assert.equal(appH.signinCopied,'Copied');
+  sandbox.navigator.clipboard={writeText:async()=>{throw new Error('denied');}};
+  appH.copySigninCode();await new Promise(r=>setTimeout(r,0));
+  assert.match(appH.signinCopied,/Couldn\u2019t copy, select it instead/);
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

@@ -31,6 +31,10 @@ function welcomeApp() {
     // address and skippable for the password alone.
     passkeysForHost: 0,
     hasRecovery: true,         // read from the identity ceremony; unknown blocks nothing
+    // Flip once a restart obeys vault_remote_unlock (its own piece, after landing B).
+    vaultQuestionLive: false,
+    recoveryRead: false,       // the recovery code was really read (never assumed)
+    signinCopied: '',          // what Copy said: Copied, or couldn't
     // "Just me for now" (operator, Mac run 5): step 4 resolves without an
     // organization. Recorded on the dashboard (/api/onboarding/state) so the
     // Welcome gate lets the person in once Get started finishes.
@@ -180,6 +184,7 @@ function welcomeApp() {
       if (this.handoffTimer || !this.handoffReady()) return;
       this.handoffSeconds = 5;
       this.handoffTimer = setInterval(function () {
+
         self.handoffSeconds -= 1;
         if (self.handoffSeconds <= 0) self.goToFinal();
       }, 1000);
@@ -282,7 +287,11 @@ function welcomeApp() {
           if (state.vault_remote_unlock) this.vaultRemote = state.vault_remote_unlock;
         } catch (e) { /* no record yet: the step stays */ }
         var ob = window.AutonomyOnboarding;
-        if (this.hasIdentity && ob && ob.hasRecoveryCode) this.hasRecovery = await ob.hasRecoveryCode();
+        if (this.hasIdentity && ob && ob.hasRecoveryCode) {
+          var recovery = await ob.hasRecoveryCode();   // true, false, or null when unreadable
+          this.hasRecovery = recovery !== false;
+          this.recoveryRead = recovery === true;
+        }
       } catch (e) { /* fresh install: no status yet → step 1 */ }
       try {
         var o = await (await fetch('/api/orgs')).json();
@@ -553,10 +562,13 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       return !!(this.reach && this.reach.recorded) && !!st.mode;
     },
-    // Only the Autonomy Network path asks the question. On a Tailnet the
-    // operator's Tailscale sentence takes its place; on "This computer
-    // only" the explanation stands alone (operator, 2026-12-04, choice A).
+    // The question about remote unlock after a restart is asked only once a
+    // restart obeys the answer (review, 2026-12-23): until then it would
+    // promise a protection nobody enforces. The Autonomy Network path then
+    // shows the explanation alone, as "This computer only" does, and no
+    // answer is stored. The operator's text stays in the page, word for word.
     vaultAsks() {
+      if (!this.vaultQuestionLive) return false;
       var st = this.reachStatus || this.reach || {};
       return st.mode === 'autonomy';
     },
@@ -1021,7 +1033,28 @@ function welcomeApp() {
       this.startSignin();
     },
     copySigninCode() {
-      if (this.signin && this.signin.code && navigator.clipboard) navigator.clipboard.writeText(this.signin.code).catch(function () {});
+      var self = this;
+      var cant = function () { self.signinCopied = 'Couldn\u2019t copy, select it instead.'; };
+      if (!(this.signin && this.signin.code) || !navigator.clipboard) { cant(); return; }
+      navigator.clipboard.writeText(this.signin.code).then(function () { self.signinCopied = 'Copied'; }, cant);
+    },
+    // "This computer" only when the page is open on it; a device setting
+    // the dashboard up from elsewhere reads "the computer it runs on".
+    onItsComputer() {
+      var host = (location.hostname || '').toLowerCase();
+      return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    },
+    youLine() {
+      var where = this.onItsComputer() ? 'on this computer' : 'on the computer it runs on';
+      return this.userName ? ('You\u2019re ' + this.userName + ' ' + where + '.') : ('Your identity is set ' + where + '.');
+    },
+    hereOnlyLabel() {
+      return this.onItsComputer() ? 'This computer only' : 'Only the computer it runs on';
+    },
+    secureDoneLine() {
+      var passkey = this.passkeysForHost ? 'a passkey for this address' : '';
+      if (this.recoveryRead) return passkey ? 'Recovery code saved, and ' + passkey + '.' : 'Recovery code saved.';
+      return passkey ? 'A passkey for this address.' : 'Your account is set up.';
     },
     assistantConnected(harness) {
       this.stopSigninWatch();
@@ -1043,7 +1076,6 @@ function welcomeApp() {
       }
     },
     async startAssistantSession(harness) {
-      await this.recordFinished();
       var response = await fetch('/api/session/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1054,6 +1086,9 @@ function welcomeApp() {
       if (!response.ok || !body.tmux_name) {
         throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
       }
+      // Finished only once the first session exists: a failed start leaves
+      // onboarding open.
+      await this.recordFinished();
       location.assign('/session/' + encodeURIComponent(body.tmux_name));
     },
     // Import only the chosen sign-in, then start the first session with it.

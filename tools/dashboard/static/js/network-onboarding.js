@@ -68,9 +68,22 @@
   // creating the identity IS establishing the root the passkey enrolls against.
   var _ceremonyRoot = null;
 
-  // The recovery code shown on Secure your account, held only until it is
-  // enrolled (or the overlay closes), then zeroed.
+  // Whether a passkey can be made here: the browser must support them, and
+  // the address must be a name. Browsers make no passkey for a number
+  // address (an IP, as a device setting up from elsewhere may use).
+  function _canMakePasskey() {
+    if (!window.PublicKeyCredential || !navigator.credentials) return false;
+    var host = (location.hostname || '').toLowerCase();
+    return !(/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(':') !== -1 || host.charAt(0) === '[');
+  }
+
+  // The recovery code shown on Secure your account. It is kept while the
+  // page lives, so going Back and coming again shows the same code; it is
+  // zeroed once enrolled. If the page was reloaded after a code was shown,
+  // the browser remembers only THAT one was shown (never the code), and the
+  // new one says so.
   var _pendingRecovery = null;
+  function _shownKey() { return 'autonomy.onboarding.recoveryShown:' + location.host; }
 
   function _dropRecovery() {
     if (_pendingRecovery && _pendingRecovery.code) _pendingRecovery.code.fill(0);
@@ -225,7 +238,7 @@
   // browser API wants ArrayBuffers; the verify route wants base64url
   // back. The server pinned challenge/RP ID/origin at options time.
   async function _enrollPasskey() {
-    if (!window.PublicKeyCredential || !navigator.credentials) {
+    if (!_canMakePasskey()) {
       throw new Error('this browser does not support passkeys — ' +
         'you can enroll a passkey from a supported browser later');
     }
@@ -281,16 +294,17 @@
   var O = null;
 
   // Whether the identity's armor already carries a recovery code, the slot
-  // founding checks (auto-60mc9). Unreadable reads as "carries one", so a
-  // failed read never asks for a second code.
+  // founding checks (auto-60mc9): true, false, or null when it can't be
+  // read. Callers never ask for a second code on null, and never say
+  // "saved" on it either.
   async function hasRecoveryCode() {
     try {
       var personal = await _fetchJson('/api/identity/personal');
-      if (typeof personal.armored_private_key !== 'string') return true;
+      if (typeof personal.armored_private_key !== 'string') return null;
       var policy = await _deps.load('./ceremony/root-factor-policy.js');
       var envelope = await policy.parseFactorPolicyArmor(personal.armored_private_key);
       return !!envelope.recovery;
-    } catch (e) { return true; }
+    } catch (e) { return null; }
   }
 
   async function open(opts) {
@@ -313,13 +327,14 @@
     if (O.step === 2) {
       // The recovery code is asked for only when the identity has none.
       try {
-        O.needsRecovery = !(await hasRecoveryCode());
-        if (O.needsRecovery) {
+        O.needsRecovery = (await hasRecoveryCode()) === false;
+        if (O.needsRecovery && !_pendingRecovery) {
           var recovery = await _deps.load('./ceremony/recovery-enrol.js');
           var fresh = await recovery.newRecoveryCode();
           if (!O) { fresh.code.fill(0); return; }
-          _dropRecovery();
-          _pendingRecovery = { code: fresh.code, printable: fresh.printable };
+          var shownBefore = false;
+          try { shownBefore = sessionStorage.getItem(_shownKey()) === '1'; } catch (e) { /* unknown: no notice */ }
+          _pendingRecovery = { code: fresh.code, printable: fresh.printable, renewed: shownBefore };
         }
       } catch (e) {
         // No recovery module on this dashboard yet: the passkey alone.
@@ -344,7 +359,7 @@
   function close() {
     O = null;
     _ceremonyRoot = null;  // a closed ceremony keeps no signing key
-    _dropRecovery();
+    // The recovery code is kept while the page lives (see _pendingRecovery).
     _secretsDone = null;
     var el = document.getElementById('network-onboarding');
     if (el) el.remove();
@@ -417,7 +432,14 @@
       var password = el && el.value;
       if (!password) throw new Error('enter your password');
       var recovery = await _deps.load('./ceremony/recovery-enrol.js');
-      await recovery.enrolRecoveryCode({ password: password, recoveryCode: _pendingRecovery.code });
+      try {
+        await recovery.enrolRecoveryCode({ password: password, recoveryCode: _pendingRecovery.code });
+      } catch (e) {
+        // The reply to an earlier try may have been lost after the code was
+        // saved: if the identity now carries a recovery code, go on.
+        if (!/already has a recovery code/.test((e && e.message) || '') || (await hasRecoveryCode()) !== true) throw e;
+      }
+      try { sessionStorage.removeItem(_shownKey()); } catch (e) { /* stale notice at worst */ }
       _dropRecovery();
       if (O) O.needsRecovery = false;
     }
@@ -537,7 +559,7 @@
   // Secure your account: the password once, the recovery code when there
   // is none yet, then a passkey for this address (operator, 2026-12-03).
   function _step2Html() {
-    var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
+    var canEnroll = _canMakePasskey();
     var word = _passkeyWord();
     // The identity's name sits beside the password as its username, so
     // Passwords offers and saves "<name> @ this address" (Mac run 5).
@@ -559,12 +581,15 @@
     var recovery = !(O && O.needsRecovery) ? '' :
       '<div data-testid="onboarding-recovery">' +
       '<h2 class="ob-h2">Your recovery code</h2>' +
+      (_pendingRecovery && _pendingRecovery.renewed
+        ? '<p class="ob-p" data-testid="onboarding-recovery-new"><strong>This is a new code. The one you saw before doesn’t work.</strong></p>' : '') +
       '<p class="ob-p">Save it in a password manager or on paper: it gets you back in if you forget your password.</p>' +
       '<div style="display:flex;gap:10px;align-items:stretch">' +
       '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="ob-code">' +
       _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
       '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="ob-btn ghost">Copy</button>' +
       '</div>' +
+      '<p class="ob-hint" id="onboarding-recovery-copied" data-testid="onboarding-recovery-copied" role="status"></p>' +
       '<label class="ob-check">' +
       '<input type="checkbox" id="onboarding-recovery-saved" data-testid="onboarding-recovery-saved"> I’ve saved my recovery code</label>' +
       '</div>';
@@ -589,7 +614,7 @@
     } else {
       secondary = '<button id="onboarding-back" data-testid="onboarding-back" class="ob-link ob-secondary">Back</button>';
     }
-    var canEnroll = !!(window.PublicKeyCredential && navigator.credentials);
+    var canEnroll = _canMakePasskey();
     var primaryLabel = step === 2 && canEnroll ? 'Create passkey' : 'Continue';
     // Skip the passkey sits on the bottom line with the other choices
     // (operator, Mac run 5).
@@ -682,10 +707,22 @@
         nameInput.addEventListener('input', function () { userInput.value = nameInput.value; });
       }
     }
+    if (_pendingRecovery && overlay.querySelector('#onboarding-recovery-code')) {
+      try { sessionStorage.setItem(_shownKey(), '1'); } catch (e) { /* the notice can't be shown later */ }
+    }
     on('onboarding-recovery-copy', function () {
-      if (_pendingRecovery && navigator.clipboard) {
-        navigator.clipboard.writeText(_pendingRecovery.printable).catch(function () {});
-      }
+      var said = overlay.querySelector('#onboarding-recovery-copied');
+      var cant = function () {
+        if (said) said.textContent = 'Couldn’t copy, select it instead.';
+        var code = overlay.querySelector('#onboarding-recovery-code');
+        if (code && window.getSelection) {
+          var range = document.createRange(); range.selectNodeContents(code);
+          var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        }
+      };
+      if (!_pendingRecovery || !navigator.clipboard) { cant(); return; }
+      navigator.clipboard.writeText(_pendingRecovery.printable)
+        .then(function () { if (said) said.textContent = 'Copied'; }, cant);
     });
     var saved = overlay.querySelector('#onboarding-recovery-saved');
     var primary = overlay.querySelector('#onboarding-primary');
@@ -720,7 +757,7 @@
           })
           .catch(_fail);
       } else {
-        _secure(overlay, !!(window.PublicKeyCredential && navigator.credentials));
+        _secure(overlay, _canMakePasskey());
       }
     });
   }
@@ -738,7 +775,7 @@
     close: close,
     maybeOpen: maybeOpen,
     openSecrets: openSecrets,
-    canCreatePasskey: function () { return !!(window.PublicKeyCredential && navigator.credentials); },
+    canCreatePasskey: _canMakePasskey,
     hasRecoveryCode: hasRecoveryCode,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.

@@ -206,7 +206,7 @@
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+        <p x-text="youLine()"></p></div></div>
       <div class="step current" style="align-items:flex-start" data-testid="welcome-step-reach"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
         <template x-if="!reachChosen()"><div>
@@ -222,7 +222,7 @@
           </label>
           <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
             <input type="radio" name="reach" value="local" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-local"><span class="tick" aria-hidden="true"></span>
-            <div><b>This computer only</b></div>
+            <div><b x-text="hereOnlyLabel()">This computer only</b></div>
           </label>
         </div>
         <!-- From anywhere: two boxes, this computer's name and your domain
@@ -326,7 +326,7 @@
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+        <p x-text="youLine()"></p></div></div>
       <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
@@ -343,7 +343,7 @@
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
-        <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
+        <p x-text="secureDoneLine()"></p></div></div>
       <!-- Your vault (operator, 2026-12-04): the operator's final text, shipped exactly as written. -->
       <div class="step current" style="align-items:flex-start" data-testid="welcome-step-vault"><div class="n" x-text="displayNo('vault')"></div><div class="body">
         <h2>Your vault</h2>
@@ -397,7 +397,7 @@
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+        <p x-text="youLine()"></p></div></div>
       <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
@@ -435,7 +435,7 @@
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+        <p x-text="youLine()"></p></div></div>
       <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
@@ -452,7 +452,7 @@
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
-        <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
+        <p x-text="secureDoneLine()"></p></div></div>
       <div class="step done" x-show="showVault()"><div class="n">&check;</div><div class="body">
         <h2>Your vault</h2>
         <p x-text="vaultSummary()"></p>
@@ -495,7 +495,7 @@
       <p class="sub" data-testid="welcome-count" x-text="stepCount()"></p>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>You</h2>
-        <p x-text="userName ? ('You’re ' + userName + ' on this computer.') : 'Your identity is set on this computer.'"></p></div></div>
+        <p x-text="youLine()"></p></div></div>
       <div class="step done" style="align-items:flex-start" data-testid="welcome-reach-done"><div class="n">&check;</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
@@ -512,7 +512,7 @@
         <p class="reach-error" x-show="stayHere && handoffError" x-text="handoffError"></p></div></div>
       <div class="step done"><div class="n">&check;</div><div class="body">
         <h2>Secure your account</h2>
-        <p x-text="passkeysForHost ? 'Recovery code saved, and a passkey for this address.' : 'Recovery code saved.'"></p></div></div>
+        <p x-text="secureDoneLine()"></p></div></div>
       <div class="step done" x-show="showVault()"><div class="n">&check;</div><div class="body">
         <h2>Your vault</h2>
         <p x-text="vaultSummary()"></p>
@@ -559,7 +559,7 @@
   <template x-if="assistantOpen">
     <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
       <div class="assistant-card">
-        <p class="sub" style="margin:0 0 10px">Step 5 of 5</p>
+        <p class="sub" style="margin:0 0 10px" data-testid="welcome-assistant-count" x-text="stepCount()"></p>
         <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'
@@ -606,6 +606,7 @@
                 <template x-if="signin.code">
                   <div class="assistant-coderow"><code class="assistant-code" x-text="signin.code" data-testid="welcome-signin-code"></code>
                     <button type="button" class="secondary" @click="copySigninCode()">Copy</button></div>
+                  <p class="reach-state" role="status" x-show="signinCopied" x-text="signinCopied" data-testid="welcome-signin-copied"></p>
                 </template>
                 <p><a class="assistant-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="'Open ' + signinName() + '\u2019s sign-in'"></a></p>
                 <template x-if="signin.needs_paste">

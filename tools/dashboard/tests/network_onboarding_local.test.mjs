@@ -61,7 +61,11 @@ function boot({ failed = [], submitThrows = null, passkeys = true, recovery = nu
     './ceremony/fleet-enrollment.js': { mintLocalFleetRosterEntry: async () => ({}) },
     './ceremony/root-factor-policy.js': {
       openArmorWithPassword: async () => ({ seed: new Uint8Array(32), signingKey: {} }),
-      parseFactorPolicyArmor: async () => (armorHasRecovery ? { recovery: { recipient_public_key: 'ef' } } : {}),
+      parseFactorPolicyArmor: async () => {
+        const has = typeof armorHasRecovery === 'function' ? armorHasRecovery() : armorHasRecovery;
+        if (has === 'unreadable') throw new Error('armor unreadable');
+        return has ? { recovery: { recipient_public_key: 'ef' } } : {};
+      },
     },
     './onboarding-secrets.js': { loadOrgSecrets: async () => [] },
     './ceremony/recovery-enrol.js': recovery || undefined,
@@ -264,4 +268,78 @@ test('on the new address, the password hint says where the saved password is', a
   await w.AutonomyOnboarding.open({ step: 2 });
   assert.equal(w.document.querySelector('[data-testid="onboarding-password-hint"]').textContent,
     'Your password may be saved under localhost. Re-enter it now to save it under your new domain.');
+});
+
+// ── review of landing B (auto-1222-192551, 2026-12-23) ────────────────────
+
+function recoveryStub(made) {
+  return {
+    newRecoveryCode: async () => { made.push(1); return { code: new Uint8Array([made.length]), printable: 'CODE-' + made.length }; },
+    enrolRecoveryCode: async () => ({ generation: 1 }),
+  };
+}
+
+test('going Back and coming again shows the same recovery code', async () => {
+  const made = [];
+  const { w } = boot({ armorHasRecovery: false, recovery: recoveryStub(made) });
+  const q = s => w.document.querySelector(s);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'CODE-1');
+  w.AutonomyOnboarding.close();
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'CODE-1');
+  assert.equal(made.length, 1);
+  assert.equal(q('[data-testid="onboarding-recovery-new"]'), null);
+});
+
+test('a new code after one was shown (a reload) says the old one does not work', async () => {
+  const made = [];
+  const { w } = boot({ armorHasRecovery: false, recovery: recoveryStub(made) });
+  w.sessionStorage.setItem('autonomy.onboarding.recoveryShown:' + w.location.host, '1');
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(w.document.querySelector('[data-testid="onboarding-recovery-new"]').textContent,
+    'This is a new code. The one you saw before doesn\u2019t work.');
+});
+
+test('an unreadable armor is neither "has a code" nor "needs one"', async () => {
+  const { w } = boot({ armorHasRecovery: 'unreadable', recovery: { newRecoveryCode: async () => { throw new Error('not asked'); } } });
+  assert.equal(await w.AutonomyOnboarding.hasRecoveryCode(), null);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.equal(w.document.querySelector('[data-testid="onboarding-recovery"]'), null);
+});
+
+test('a lost reply on saving the recovery code: it is saved now, so onboarding goes on', async () => {
+  let saved = false;
+  const { w } = boot({ armorHasRecovery: () => saved, recovery: {
+    newRecoveryCode: async () => ({ code: new Uint8Array([7]), printable: 'CODE-7' }),
+    enrolRecoveryCode: async () => { saved = true; throw new Error('this identity already has a recovery code'); },
+  } });
+  const q = s => w.document.querySelector(s);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  q('#onboarding-addkey-password').value = 'correct-horse-battery';
+  const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
+  q('#onboarding-skip-passkey').click();
+  for (let i = 0; i < 20 && q('#network-onboarding'); i++) await settle();
+  assert.equal(q('#network-onboarding'), null);
+  assert.equal(q('#onboarding-error'), null);
+});
+
+test('a number address can make no passkey: the sentence, not a raw error', async () => {
+  const { w } = boot({ url: 'https://192.168.1.20:8080/welcome' });
+  assert.equal(w.AutonomyOnboarding.canCreatePasskey(), false);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  assert.ok(w.document.querySelector('[data-testid="onboarding-no-passkey"]'));
+  assert.equal(w.document.querySelector('#onboarding-primary').textContent, 'Continue');
+});
+
+test('Copy says Copied, or that it could not', async () => {
+  const { w } = boot({ armorHasRecovery: false, recovery: recoveryStub([]) });
+  const q = s => w.document.querySelector(s);
+  await w.AutonomyOnboarding.open({ step: 2 });
+  Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
+  q('#onboarding-recovery-copy').click(); await settle();
+  assert.equal(q('[data-testid="onboarding-recovery-copied"]').textContent, 'Copied');
+  Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+  q('#onboarding-recovery-copy').click(); await settle();
+  assert.equal(q('[data-testid="onboarding-recovery-copied"]').textContent, 'Couldn\u2019t copy, select it instead.');
 });
