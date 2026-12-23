@@ -1352,6 +1352,24 @@ def _vault_link_payloads(vault_links, carried=None, group_id=None):
     return payloads, dests, accounts
 
 
+def open_job_vault_links(job_id: str) -> dict[str, bytes] | str:
+    """The secrets that running librarian job *job_id* is handed, opened here,
+    as ``{filename: content}``, or a refusal naming what did not open. Which
+    ones is the job type's own list, and whose is the job's organization, both
+    read here: whoever asks names only the job."""
+    from agents.dispatcher import librarian_vault_links
+    from agents.librarian_db import get_running_librarians
+
+    job = next((j for j in get_running_librarians() if j["id"] == job_id), None)
+    if job is None:
+        return f"no librarian job {job_id} is running"
+    org = str(json.loads(job.get("payload") or "{}").get("org") or "").strip() or "personal"
+    links = librarian_vault_links(job["job_type"], org)
+    payloads, _dests, _accounts = _vault_link_payloads(links)
+    closed = [link.key for link in links if f"{VAULT_LINK_FILE_PREFIX}{link.vault}" not in payloads]
+    return f"{', '.join(closed)} could not be opened" if closed else payloads
+
+
 def _image_entrypoint(image: str) -> list[str] | None:
     """The image's own ENTRYPOINT (exec form), or None when it has none or
     it cannot be read. Read at launch, never assumed: images differ, and a
@@ -3096,11 +3114,22 @@ def prepare_launch(
             file=sys.stderr,
         )
         return None
-    # The workspace's vault links (auto-2eqpb), on the same carrier.
-    vault_payloads, vault_dests, vault_accounts = (
-        _vault_link_payloads(vault_links, carried, credential_group))
+    # The workspace's vault links (auto-2eqpb), on the same carrier. A job's,
+    # started by a launcher that has its sign-ins delivered by the dashboard,
+    # come from there too: the argv waits for them by name, and the delivery
+    # names the job, never a secret (auto-atkxk).
+    vault_job = ((metadata or {}).get("job_id") if vault_links and from_dashboard is not None
+                 and signin_choice is None and session_type == "librarian" else None)
+    if vault_job:
+        vault_payloads, vault_accounts = {}, {}
+        vault_dests = {f"{VAULT_LINK_FILE_PREFIX}{link.vault}": link.path for link in vault_links}
+        from_dashboard = {**from_dashboard, "vault_job": vault_job,
+                          "signins": [*from_dashboard.get("signins", ()), *vault_dests]}
+    else:
+        vault_payloads, vault_dests, vault_accounts = (
+            _vault_link_payloads(vault_links, carried, credential_group))
     vault_entrypoint = None
-    if vault_payloads:
+    if vault_payloads or vault_job:
         vault_entrypoint = _image_entrypoint(image)
         if vault_entrypoint is None:
             print(
@@ -3709,7 +3738,7 @@ def launch_session(
     # launch) with the same argv as always. An image whose entrypoint cannot
     # be read keeps the prefix after the image: the harness still gets every
     # secret; only such an image's own startup runs without them.
-    head_entrypoint = (vault_entrypoint if vault_payloads
+    head_entrypoint = (vault_entrypoint if vault_entrypoint is not None
                        else _image_entrypoint(image) if awaited else None)
     if head_entrypoint is not None:
         # The tmpfs gives the session user the directory the Anchore scripts
@@ -3761,8 +3790,9 @@ def launch_session(
         if not failed and from_dashboard is not None and from_dashboard.get("account_id"):
             from tools.graph import harness_credentials as _hv
             try:
-                _hv.request_signin_delivery(container_id, harness,
-                                            from_dashboard["account_id"])
+                job = from_dashboard.get("vault_job")
+                _hv.request_signin_delivery(container_id, harness, from_dashboard["account_id"],
+                                            **({"job_id": job} if job else {}))
             except Exception as exc:
                 logger.error("session_launcher: the dashboard did not deliver "
                              "sign-ins into %s: %s", name, exc)

@@ -486,13 +486,16 @@ def request_signin_choice(harness: str, account_id: str | None = None) -> dict[s
                            {"harness": harness, "account_id": account_id})
 
 
-def request_signin_delivery(container_id: str, harness: str, account_id: str) -> dict[str, Any]:
+def request_signin_delivery(container_id: str, harness: str, account_id: str,
+                            job_id: str | None = None) -> dict[str, Any]:
     """Ask the dashboard to open *account_id* and deliver its sign-ins into
-    the running container *container_id*. Returns the delivered filenames;
-    RuntimeError when nothing was delivered."""
+    the running container *container_id*, with the secrets that librarian job
+    *job_id* is handed. Returns the delivered filenames; RuntimeError when
+    nothing was delivered."""
     return _post_dashboard(DISPATCH_DELIVER_PATH, {"container": container_id,
                                                    "harness": harness,
-                                                   "account_id": account_id})
+                                                   "account_id": account_id,
+                                                   **({"job_id": job_id} if job_id else {})})
 
 
 def read_credential(harness: str, account_id: str, *,

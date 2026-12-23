@@ -105,3 +105,59 @@ def test_the_dispatcher_token_holds_the_routes_and_no_settings_read(tmp_path, mo
     paths = [c["path"] for c in minted["capabilities"]]
     assert CHOOSE in paths and DELIVER in paths
     assert not any(p.startswith("/api/graph/settings") for p in paths)
+
+
+@pytest.fixture
+def jobs(monkeypatch, tmp_path):
+    """The real job table, with one running job; ``add`` puts in another."""
+    from agents import dispatch_db, librarian_db, session_launcher as sl
+
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "dispatch.db")
+    dispatch_db.init_db()
+    vault = {"widgets:disclosure.denylist": "SECRET-TERMS", "widgets:other": "SECRET-OTHER"}
+    monkeypatch.setattr(sl, "_resolve_credential", lambda key, **_k: vault.get(key))
+
+    def add(job_type="disclosure_scan", org="widgets", status="running"):
+        job_id = librarian_db.enqueue(job_type, json.dumps({"org": org}))
+        if status != "pending":
+            assert librarian_db.dequeue(100)["id"] == job_id
+        if status not in ("pending", "running"):
+            librarian_db.complete_job(job_id, status=status)
+        return job_id
+
+    return add
+
+
+def _deliver(**body):
+    from tools.dashboard import server
+
+    return _call(server.api_monitor_dispatch_signin_deliver, DELIVER, DISPATCHER,
+                 {"container": "0123abcd", "harness": "claude", "account_id": "org-A", **body})
+
+
+def test_a_running_job_is_handed_its_types_secret(launcher, jobs):
+    status, body = _deliver(job_id=jobs())
+    assert (status, body) == (200, {"delivered": ["claude-credentials.json", "vault.disclosure.denylist"]})
+    assert launcher[0][1]["vault.disclosure.denylist"] == b"SECRET-TERMS"
+
+
+@pytest.mark.parametrize("job", [{"status": "pending"}, {"status": "done"}, {"status": "failed"}, {"org": "gadgets"}])
+def test_a_job_that_waits_or_ended_or_is_another_organizations_gets_nothing(launcher, jobs, job):
+    jobs()                                      # one that may have it runs beside it
+    status, body = _deliver(job_id=jobs(**job))
+    assert status == 409 and "SECRET" not in json.dumps(body) and launcher == []
+
+
+def test_a_job_of_another_type_gets_no_secret(launcher, jobs):
+    assert _deliver(job_id=jobs("review_report"))[1] == {"delivered": ["claude-credentials.json"]}
+
+
+def test_a_job_nobody_queued_gets_nothing(launcher, jobs):
+    assert _deliver(job_id="made-up")[0] == 409 and launcher == []
+
+
+def test_only_the_jobs_id_counts_of_what_the_dispatcher_sends(launcher, jobs):
+    status, _body = _deliver(job_id=jobs(org="gadgets"), org="widgets", job_type="disclosure_scan", vault=["other"])
+    assert status == 409 and launcher == []
+    _deliver(job_id=jobs(), vault=["other"], vault_links=[{"vault": "other"}])
+    assert sorted(launcher[0][1]) == ["claude-credentials.json", "vault.disclosure.denylist"]

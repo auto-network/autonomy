@@ -2860,6 +2860,13 @@ def _librarian_key(job: dict) -> tuple[str, str]:
     return org or "personal", use_gate.librarian_use(job["job_type"])
 
 
+def librarian_vault_links(job_type: str, org: str) -> tuple[VaultLink, ...]:
+    """What a job of this type is handed from *org*'s vault. The dashboard
+    asks this too, for a running job, so the dispatcher never names a secret."""
+    named = (LIBRARIAN_TYPES.get(job_type) or {}).get("vault") or {}
+    return tuple(VaultLink(key=f"{org}:{name}", vault=name, path=path) for name, path in named.items())
+
+
 def start_librarian(job: dict) -> RunningLibrarian | None:
     """Launch a librarian container in detached mode. Returns immediately.
 
@@ -2927,8 +2934,7 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
         output_dir=output_dir,
         model=model,
         mounts=mounts,
-        vault_links=tuple(VaultLink(key=f"{librarian_org}:{name}", vault=name, path=path)
-                          for name, path in (config.get("vault") or {}).items()),
+        vault_links=librarian_vault_links(job_type, librarian_org),
     )
     if not container_id:
         return None

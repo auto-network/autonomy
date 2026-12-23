@@ -5400,11 +5400,14 @@ async def api_monitor_dispatch_signin_choose(request):
 async def api_monitor_dispatch_signin_deliver(request):
     """POST /api/monitor/dispatch-signins/deliver — deliver a dispatched launch's sign-ins.
 
-    Body: {container: <id docker run returned>, harness: str, account_id: str}
+    Body: {container: <id docker run returned>, harness: str, account_id: str,
+    job_id?: str}
 
     After ``docker run`` succeeded, the dashboard opens the chosen account
     here and writes its sign-ins into that running container's private
-    ramfs. The reply names the files delivered — never a secret."""
+    ramfs, with the secrets its librarian job is handed, when *job_id* names
+    a running one (auto-atkxk). The reply names the files delivered — never
+    a secret."""
     from agents import session_launcher as sl
 
     body = await _dispatch_signin_body(request, "/api/monitor/dispatch-signins/deliver")
@@ -5414,6 +5417,11 @@ async def api_monitor_dispatch_signin_deliver(request):
                                        body["account_id"])
     if isinstance(payloads, str):
         return JSONResponse({"error": payloads}, status_code=409)
+    if body.get("job_id"):
+        handed = await asyncio.to_thread(sl.open_job_vault_links, body["job_id"])
+        if isinstance(handed, str):
+            return JSONResponse({"error": handed}, status_code=409)
+        payloads = {**payloads, **handed}
     failed = await asyncio.to_thread(sl.deliver_signins, body["container"], payloads)
     if failed:
         return JSONResponse({"error": f"sign-ins not delivered: {', '.join(failed)}"},

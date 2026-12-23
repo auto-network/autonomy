@@ -68,7 +68,7 @@ CHOICE = {"account_id": "org-A", "signins": [sl.CLAUDE_BUNDLE_FILENAME],
                         "candidates_count": 1, "excluded_count": 0}}
 
 
-def _dashboard_mode(monkeypatch, choice=CHOICE, error=None):
+def _dashboard_mode(monkeypatch, choice=CHOICE, error=None, refuse=None):
     calls = []
 
     def request_choice(harness, account_id=None):
@@ -77,8 +77,10 @@ def _dashboard_mode(monkeypatch, choice=CHOICE, error=None):
             raise RuntimeError(error)
         return choice
 
-    def request_delivery(container_id, harness, account_id):
-        calls.append(("deliver", container_id, harness, account_id))
+    def request_delivery(container_id, harness, account_id, **job):
+        if refuse:
+            raise RuntimeError(refuse)
+        calls.append(("deliver", container_id, harness, account_id, *job.values()))
         return {"delivered": choice["signins"]}
 
     def forbidden(*a, **k):
@@ -131,3 +133,33 @@ def test_a_refused_choice_refuses_the_launch(
     assert _run(name="auto-d2", output_dir=str(tmp_path / "run"), harness="claude") is None
     assert captured_run == [] and [c[0] for c in calls] == ["choose"]
     assert "no launchable claude account" in capsys.readouterr().err
+
+
+# ── a job's secrets, by the same way (auto-atkxk) ──
+
+def _scan(tmp_path, monkeypatch, **mode):
+    from agents.dispatcher import librarian_vault_links
+
+    calls = _dashboard_mode(monkeypatch, **mode)
+    monkeypatch.setattr(sl, "_resolve_credential", lambda *a, **k: pytest.fail("the launcher opened the vault itself"))
+    monkeypatch.setattr(sl, "_image_entrypoint", lambda _image: ["/entrypoint.sh"])
+    return calls, _run(name="lib-1", output_dir=str(tmp_path / "run"), harness="claude", session_type="librarian",
+                       metadata={"job_id": "job-1", "job_type": "disclosure_scan", "org": "widgets",
+                                 "use": "librarian.disclosure_scan"},
+                       vault_links=librarian_vault_links("disclosure_scan", "widgets"))
+
+
+def test_a_jobs_container_waits_for_its_secret_and_the_dashboard_is_told_only_the_job(
+        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries):
+    calls, launched = _scan(tmp_path, monkeypatch)
+    assert launched == "fake-container-id"
+    assert calls[1] == ("deliver", "fake-container-id", "claude", "org-A", "job-1")
+    script = " ".join(captured_run[0])
+    assert "vault.disclosure.denylist:/home/agent/disclosure.denylist" in script
+    assert "/entrypoint.sh" in captured_run[0]
+
+
+def test_a_job_without_its_secret_does_not_start(
+        tmp_path, monkeypatch, fake_crosstalk, captured_run, signin_deliveries, capsys):
+    _calls, launched = _scan(tmp_path, monkeypatch, refuse="widgets:disclosure.denylist could not be opened")
+    assert launched is None and "vault.disclosure.denylist" in capsys.readouterr().err
