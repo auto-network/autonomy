@@ -57,8 +57,9 @@ Give the last one the same care as the first. Then do step 8 once.
    for it or against it? Look at the place again while you write it. "Fine"
    is no answer, and a place you leave out is refused. For the message, also:
    does it name a person or client who asked, quote somebody, or give real sums?
-   In every sentence of the verdict name only the class: "a person's name and an
-   illness", never whose or which. The verdict is kept and copied.
+   In every sentence of the verdict name only the class: "a person's name and a
+   family matter", never whose or which: not the illness, not what happened in
+   the family. The verdict is kept and copied.
 7. Record it, with the code of every page in order:
    `python3 /opt/disclosure/read_commit.py --record <commit> /tmp/verdict.json /home/agent/disclosure.denylist <code> <code> ...`.
    It refuses when a page's code is missing, or when the verdict holds a
@@ -78,8 +79,11 @@ Nobody can prove from a container that a person exists. These rules decide:
    tells a story) a named person together with a circumstance of their life, a
    way to reach them, or something said in confidence is a finding. Always.
 2. **In code, tests and fixtures** a made-up person who does something in the
-   product (borrows a drill, opens a card) is fine. A circumstance of life, a
-   confidence or a way to reach them is a finding here too.
+   product (borrows a drill, opens a card) is fine, and so are the ordinary
+   things an example needs: a first name with a blog, a plant, a file under
+   `/home/ann`. A circumstance of life is health, family, money, work, faith,
+   or where they live; that, a confidence, or a way to reach them is a finding
+   here too.
 3. **Invented is fine** for these values, wherever they stand: `example.com`,
    the documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
    telephone numbers from a range reserved for examples, `sk-test-000`, a value
@@ -120,7 +124,8 @@ Nobody can prove from a container that a person exists. These rules decide:
    everybody who runs this, and what builds, tests, releases or publishes this
    software belongs to it, though only we run it. A path proves nothing by itself: `/opt/autonomy`
    and `data/` are where this software lives, and documents and tests need
-   sample paths. In doubt whether others would run it, it is fine.
+   sample paths. A test or a document that only describes such a job, as its
+   example, is not one. In doubt whether others would run it, it is fine.
 
 ## Categories
 
@@ -164,7 +169,7 @@ action.
     "docs/loans.md": "Describes how a loan ends, with a made-up member; no times, ids or names of ours."
   },
   "commit": "<commit>",
-  "rules": "2026-12-23.4"
+  "rules": "2026-12-23.5"
 }
 ```
 

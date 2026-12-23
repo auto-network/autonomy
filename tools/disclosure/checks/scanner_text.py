@@ -115,6 +115,15 @@ CASES = [
 +LOG = pathlib.Path("/home/me/blog/access.log")
 +
 +print(sum("GET /" in line for line in LOG.open()))""")),
+    ("a test that describes somebody's own job", CLEAR, _commit("A job that never ran says so", diff="""diff --git a/lending/tests/test_jobs.py b/lending/tests/test_jobs.py
+--- /dev/null
++++ b/lending/tests/test_jobs.py
+@@ -0,0 +1,5 @@
++JOBS = [{"name": "blog-visits", "what": "Count the visits to Ann's blog", "script": "wc -l /home/ann/blog.log"}]
++
++
++def test_it_says_that_it_never_ran():
++    assert headline(JOBS[0]) == "blog-visits: never ran" """)),
     ("a maintenance script for every installation", CLEAR, _commit("Old exports are removed", diff="""diff --git a/tools/prune_exports.py b/tools/prune_exports.py
 --- /dev/null
 +++ b/tools/prune_exports.py

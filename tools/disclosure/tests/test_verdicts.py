@@ -436,7 +436,7 @@ def test_the_rules_have_a_version():
     is judged again by it. Then put the new digest here."""
     import hashlib
     text = (primer.SCANNER_DIR / "prompt.md").read_bytes()
-    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.4", "c8aedfb068815c28")
+    assert (verdicts.rules_version(), hashlib.sha256(text).hexdigest()[:16]) == ("2026-12-23.5", "a4ea93373ed6a9f5")
 
 
 def test_the_check_of_the_text_reports_a_miss(capsys):
