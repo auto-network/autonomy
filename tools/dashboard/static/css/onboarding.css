@@ -347,12 +347,15 @@ body:has([data-testid="welcome"]) .identity-trigger-bootstrap { display: none !i
 /* Before setup is finished, the app's own bars lead a newcomer nowhere
    (every page sends them back here) and stand empty, so the side bar and the
    top bar are hidden and the set-up has the page to itself (operator,
-   2026-12-23).
+   2026-12-23); so is joining by an invitation during set-up.
    data-setup comes from the server's Welcome gate, so /welcome opened on
    purpose after setup keeps them (an app on the phone has no other way out). */
 body:has([data-testid="welcome"][data-setup="open"]) #sidebar,
 body:has([data-testid="welcome"][data-setup="open"]) #sidebar-overlay,
-body:has([data-testid="welcome"][data-setup="open"]) header[data-app-chrome] { display: none !important; }
+body:has([data-testid="welcome"][data-setup="open"]) header[data-app-chrome],
+body:has([data-testid="network-join"][data-setup="open"]) #sidebar,
+body:has([data-testid="network-join"][data-setup="open"]) #sidebar-overlay,
+body:has([data-testid="network-join"][data-setup="open"]) header[data-app-chrome] { display: none !important; }
 /* With the bars gone the set-up's own paper reaches every edge (the --ob-bg
    values above; the variables live on .ob-theme, below the body). */
 body:has([data-testid="welcome"][data-setup="open"]) { background: #F6F1E8 !important; }

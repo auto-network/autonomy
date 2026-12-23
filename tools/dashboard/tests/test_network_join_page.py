@@ -61,11 +61,14 @@ class TestRoute:
         full = client.get("/pages/network-join?org=x&invite_ref=y")
         assert bare.status_code == full.status_code == 200
         assert bare.text == full.text  # the server reads neither query nor fragment
-        # The one server-decided block: "Back to set-up" while set-up is open
+        # The server-decided blocks: "Back to set-up" while set-up is open
         # (round 4, A); everything else is the template as it is.
         import re as _re
         block = _re.compile(r"\{% if setup_open %\}(.*?)\{% endif %\}", _re.S)
-        shown, hidden = block.sub(lambda m: m.group(1), TEMPLATE), block.sub("", TEMPLATE)
+        # ...and the set-up state on the root, which hides the app's bars.
+        state = "{{ 'open' if setup_open else 'done' }}"
+        shown = block.sub(lambda m: m.group(1), TEMPLATE).replace(state, "open")
+        hidden = block.sub("", TEMPLATE).replace(state, "done")
         assert bare.text.strip() in (shown.strip(), hidden.strip())
         assert "no-store" in bare.headers["cache-control"] \
             or "no-cache" in bare.headers["cache-control"]
@@ -275,3 +278,25 @@ def test_back_to_set_up_only_while_set_up_is_open(test_client, monkeypatch, gate
     monkeypatch.setattr(server, "_welcome_gate_open", lambda: gate_open)
     html = test_client.get("/pages/network-join").text
     assert ('data-testid="invite-back-to-setup"' in html) is shown
+
+
+@_pytest.mark.parametrize("gate_open, setup", [(True, "open"), (False, "done")], ids=["set-up-open", "set-up-done"])
+def test_waiting_to_be_let_in_has_a_way_on_during_set_up(test_client, monkeypatch, gate_open, setup):
+    """Waiting for approval during set-up: the set-up goes on, and the app's
+    bars stay hidden as on the welcome page; after set-up neither applies."""
+    from tools.dashboard import server
+    monkeypatch.setattr(server, "_welcome_gate_open", lambda: gate_open)
+    html = test_client.get("/pages/network-join").text
+    assert f'data-testid="network-join" data-setup="{setup}"' in html
+    assert ('data-testid="waiting-continue-setup"' in html) is (setup == "open")
+    assert "Once they say yes, open the invitation link again to finish." in html
+    css = (Path(__file__).resolve().parents[1] / "static" / "css" / "onboarding.css").read_text(encoding="utf-8")
+    assert 'body:has([data-testid="network-join"][data-setup="open"]) header[data-app-chrome]' in css
+
+
+def test_the_waiting_words_say_who_lets_them_in_and_where():
+    js = (Path(__file__).resolve().parents[1] / "static" / "js" / "network-join.js").read_text(encoding="utf-8")
+    body = js[js.index("function showWaiting"):js.index("function showAdmitted")]
+    assert '" or somebody else there"' in body and '"Somebody there"' in body
+    assert "Tell them: on their dashboard they open the members of " in body
+    assert ", and your request stands at the top." in body

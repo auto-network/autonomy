@@ -72,7 +72,7 @@
     .njoin .seal, .njoin .seal path, .njoin .dot { animation:none; stroke-dashoffset:0; opacity:1; }
   }
 </style>
-<div class="njoin" data-testid="network-join">
+<div class="njoin" data-testid="network-join" data-setup="{{ 'open' if setup_open else 'done' }}">
   <!-- Step 1: paste — shown when the page opens without an invitation -->
   <section id="step-paste" class="hidden">
     <h1>Accept an invitation</h1>
@@ -134,9 +134,9 @@
            and the link opened again to see where the request stands. -->
       <div id="waiting-block" class="hidden">
         <p class="waiting"><span class="dot"></span><span id="waiting-line"></span></p>
-        <p class="sub" style="margin:.8rem 0 0">Your request is in. You can
-          close this page — open the link again at any time to see where it
-          stands.</p>
+        <p class="sub" style="margin:.8rem 0 0" id="waiting-who" data-testid="waiting-who"></p>
+        {% if setup_open %}<p style="margin:1rem 0 0"><a href="/welcome" class="btn-continue" data-testid="waiting-continue-setup">Go on with the set-up</a></p>{% endif %}
+        <p class="sub" style="margin:.6rem 0 0" data-testid="waiting-after">Once they say yes, open the invitation link again to finish. You don’t have to wait here.</p>
       </div>
 
       <!-- Admitted. -->

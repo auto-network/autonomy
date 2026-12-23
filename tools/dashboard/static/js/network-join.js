@@ -126,6 +126,8 @@
     tile.classList.remove("hidden");
   }
 
+  var inviterName = '';   // who invited, for the waiting words
+
   function renderPresentation(presentation, joiningProfile) {
     renderProfile("joining", {
       display_name: joiningProfile.display_name,
@@ -136,6 +138,7 @@
     if (!presentation || !presentation.sponsorName) {
       throw new Error("inviter profile presentation unavailable");
     }
+    inviterName = presentation.sponsorName;
     renderProfile("inviter", {
       display_name: presentation.sponsorName,
       byline: presentation.sponsorByline,
@@ -291,8 +294,12 @@
   function showWaiting(orgName) {
     show("accept-block", false);
     show("waiting-block", true);
-    say("waiting-line", "Waiting for " + (orgName || "the organization")
-      + " to approve you");
+    say("waiting-line", "Waiting for " + (orgName || "the organization"));
+    // Who lets them in, and where: the request shows only in the
+    // organization's Join requests today.
+    say("waiting-who", (inviterName ? inviterName + " or somebody else there" : "Somebody there")
+      + " has to let you in. Tell them: on their dashboard they open the members of "
+      + (orgName || "the organization") + ", and your request stands at the top.");
   }
 
   function showAdmitted(orgName, role) {
