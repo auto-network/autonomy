@@ -182,6 +182,15 @@ LIBRARIAN_TYPES: dict[str, dict] = {
         "prompt_path": LIBRARIAN_DIR / "mission_curator" / "prompt.md",
         "primer_module": "agents.librarians.mission_curator.primer",
     },
+    # Optional: ``model``, an alias of MODEL_ALIASES, instead of the job's
+    # organization's; ``mounts``, True when the primer module's
+    # ``mounts(payload)`` gives the container more to read.
+    "disclosure_scan": {
+        "prompt_path": LIBRARIAN_DIR / "disclosure_scanner" / "prompt.md",
+        "primer_module": "agents.librarians.disclosure_scanner.primer",
+        "model": "sonnet-5",
+        "mounts": True,
+    },
 }
 
 
@@ -2868,8 +2877,11 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
 
     print(f"  Starting librarian: {job_type} (job {job_id[:8]})")
 
+    config = LIBRARIAN_TYPES.get(job_type) or {}
     try:
         prompt = _build_librarian_prompt(job_type, payload)
+        mounts = (importlib.import_module(config["primer_module"]).mounts(payload)
+                  if config.get("mounts") else None)
     except Exception as e:
         print(f"  ERROR: failed to build librarian prompt for {job_type}: {e}",
               file=sys.stderr)
@@ -2888,6 +2900,12 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
     workspace = _workspace_for_graph_project(librarian_org)
     if workspace is not None:
         harness = workspace.harness
+    if config.get("model"):
+        # The type names a Claude model, whatever the organization's workspace runs.
+        harness, model = "claude", MODEL_ALIASES[config["model"]]
+    else:
+        model = (workspace.model if workspace and workspace.model else
+                 (DEFAULT_SONNET_MODEL if harness == "claude" else None))
 
     container_id = launch_session(
         session_type="librarian",
@@ -2903,8 +2921,8 @@ def start_librarian(job: dict) -> RunningLibrarian | None:
         image=_rig_image,
         harness=harness,
         output_dir=output_dir,
-        model=(workspace.model if workspace and workspace.model else
-               (DEFAULT_SONNET_MODEL if harness == "claude" else None)),
+        model=model,
+        mounts=mounts,
     )
     if not container_id:
         return None

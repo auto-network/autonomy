@@ -68,6 +68,7 @@ LABELS = {
     "voice.dictation": "Dictation",
     "librarian.review_report": "Experience reviews",
     "librarian.mission_curate": "Mission upkeep",
+    "librarian.disclosure_scan": "Checks for private information",
 }
 
 #: An agent action's key is used as given, so this only keeps a use fit for a
