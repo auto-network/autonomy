@@ -868,11 +868,13 @@ def test_a_new_machine_is_not_slowed_down(stores, repo, machine):
         assert not any("cpu-shares" in a or "--pause" in a for a in command)
 
 
-@pytest.mark.parametrize("run, waits", [
-    (a_run(**FULL), True), (a_run(estimated_seconds=900.0), True), (a_run(selector_count=400), True),
-    (a_run(), False), ({**a_run(**FULL), "expires_at": 1.0}, False)])
-def test_a_renewal_waits_for_a_full_test_pass_only(stale, repo, machine, run, waits):
-    machine.leases = [run]
+# Only the fields here: a run made while this file is loaded has ended by the
+# time a full pass gets to the test.
+@pytest.mark.parametrize("fields, waits", [
+    (FULL, True), ({"estimated_seconds": 900.0}, True), ({"selector_count": 400}, True),
+    ({}, False), ({**FULL, "expires_at": 1.0}, False)])
+def test_a_renewal_waits_for_a_full_test_pass_only(stale, repo, machine, fields, waits):
+    machine.leases = [a_run(**fields)]
     results = refresh(repo, stale, background=True)
     assert [r.action for r in results] == (["waiting"] if waits else ["built"] * 3)
     assert bool(builds(stale)) != waits
