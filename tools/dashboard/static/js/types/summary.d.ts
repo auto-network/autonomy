@@ -215,7 +215,7 @@ export interface SessionAskV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:ask)
  */
 export interface AskSeenV1 {
-  /** ISO-8601 (UTC, seconds): the card's newest change the operator saw */
+  /** ISO-8601 (UTC, seconds): the card's newest change the operator saw; for away:asked:<request>, when it was dismissed and its state then, <time>/<state> */
   at: string;
 }
 

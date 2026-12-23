@@ -212,7 +212,7 @@ def test_section_names_are_never_session_ids(monkeypatch):
                  subject="auto-0101-000000@tag")          # shown after two returns, still without a section
     e.svc.tick("autonomy")
     t = runtime.build_state()["orgs"][0]["topics"][0]
-    assert (t["label"], t["title"]) == ("Untitled work", "Untitled work")
+    assert (t["label"], t["title"]) == ("Other work", "Other work")
     monkeypatch.setattr(runtime, "_overview_topic", lambda org, s: {"_title": "Session summary surface: build"})
     t = runtime.build_state()["orgs"][0]["topics"][0]
     assert t["label"] == "Session summary surface" and "_title" not in t

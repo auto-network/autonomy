@@ -1357,7 +1357,8 @@ def flush_seen() -> int:
         as old as they are: the card may only not have arrived here yet."""
         now, old = _time.time(), _changed_since()
         cards = {k: r for org in PAGE_ORGS for k, r in ask_service().current(org)}
-        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and (
+        requests = {ASKED_AWAY + k.rpartition(":")[2] for org in PAGE_ORGS for k, _r in asked_service().store.rows(org)}
+        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
             not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
 
@@ -1374,6 +1375,48 @@ def dismiss_status(key: str, at: str = "") -> bool:
             seen_book().mark("away:" + key, min(at or rec["status_at"], rec["status_at"]))
             return True
     return False
+
+
+#: "You asked for" of a section, as the page names it when it is dismissed. The
+#: mark is one for each line, with the state it was in: a line that moves to
+#: another section is not new, and one that is added or changes state is.
+ASKED, ASKED_AWAY = "asked:", "away:asked:"
+
+
+def asked_is_away(items: list[dict], seen: dict[str, str] | None) -> bool:
+    """Dismissed, and nothing on it is new since. What was finished over a day
+    ago is no news either way."""
+    import time as _time
+    from tools.dashboard.plugins.summary import asked
+    known = [(seen or {}).get(ASKED_AWAY + v["id"], "").rpartition("/")[2] == v["state"] for v in items]
+    old = [v["state"] in asked.DONE and _time.time() - asks._ts(v["since"]) >= 86400 for v in items]
+    return any(known) and all(k or o for k, o in zip(known, old))
+
+
+def dismiss_asked(key: str, at: str) -> bool | None:
+    """The operator dismissed "You asked for" of the section *key*, as it was at
+    *at*. False when it isn't on the page; None when it changed meanwhile, and
+    then it stays: they haven't seen that."""
+    for o in build_state()["orgs"]:
+        for t in o["topics"]:
+            if ASKED + t["id"] == key and t.get("asked"):
+                if at != t["asked"]["at"]:
+                    return None
+                now = asks.now_iso()
+                for part in ("open", "today", "earlier"):
+                    for x in t["asked"][part]:
+                        seen_book().mark(ASKED_AWAY + x["id"], f"{now}/{x['state']}")
+                return True
+    return False
+
+
+def _places(org: str) -> dict[str, dict]:
+    """``{message id: where it was written}``."""
+    try:
+        return {k.rpartition(":")[2]: r.get("place") or {} for k, r in message_service().current(org)}
+    except Exception:  # noqa: BLE001 — the section of its session does as well
+        logger.warning("summary: the messages of %s are unreadable", org, exc_info=True)
+        return {}
 
 
 def put_message_away(org: str, key: str) -> bool:
@@ -1422,9 +1465,13 @@ def _overview_topic(org: str, session: str) -> dict:
 SESSION_ID = re.compile(r"^(?:auto|host|chat|chatwith)-[\w-]+(?:@[\w.-]+)?$")
 
 
+#: The one section of an organization for what has no other: never one for each.
+OTHER_WORK, OTHER_ID = "Other work", "other-work"
+
+
 def _names(row: dict, overview: dict) -> tuple[str, str]:
     """(short label, title) for a section. Never a session id: the overview's
-    title, else the session's working label, else "Untitled work"."""
+    title, else the session's working label, else OTHER_WORK."""
     if (row.get("section") or "").strip():
         sec = row["section"].strip()
         return sec[:24], sec[:80]
@@ -1435,7 +1482,7 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
             if len(short) > 24:
                 short = short[:25].rsplit(" ", 1)[0] if " " in short[:25] else short[:24]
             return short, c[:80]
-    return "Untitled work", "Untitled work"
+    return OTHER_WORK, OTHER_WORK
 
 
 RECEIPT_DAYS = 7
@@ -1514,6 +1561,9 @@ def build_state(selected: dict | None = None) -> dict:
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
                                    "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
+        def other_work() -> dict:
+            return topics.setdefault(OTHER_ID, {"id": OTHER_ID, "label": OTHER_WORK, "title": OTHER_WORK, "source": None, "now": "", "asks": [], "_t": ""})
+
         def section(row: dict) -> dict:
             """The section a card of this session belongs to, made when it is the first there."""
             sid = row["session_ref"]
@@ -1524,7 +1574,9 @@ def build_state(selected: dict | None = None) -> dict:
             t = topics.get(sid)
             if t is None:
                 ov = _overview_topic(org, row["session"])
-                label, title = _names(row, ov)
+                label, title = _names({**row, "session_label": row.get("session_label") or titles.get(row["session_ref"])}, ov)
+                if title == OTHER_WORK:
+                    return other_work()
                 ov.pop("_title", None)
                 t = topics[sid] = {"id": asks.slug(sid, 48), "label": label, "title": title,
                                    # A card the dashboard filed has no session to open or write to.
@@ -1551,10 +1603,31 @@ def build_state(selected: dict | None = None) -> dict:
                     card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
             t["asks"].append(card)
         requests: dict[str, tuple[dict, list]] = {}
-        for v in asked_for(org):
-            t = section({"session_ref": v["ref"], "session": v["ref"].partition("@")[0], "created_at": v["at"]})
+        wanted = asked_for(org)
+        said_in = _places(org) if any(v["message"] for v in wanted) else {}
+
+        def asked_section(v: dict) -> dict:
+            """Where it was said: the section of its message, else of the session
+            that named it; else of the one that does it. A request alone never
+            makes a section (the operator, OD-149: three "Untitled work")."""
+            place = said_in.get(v["message"]) or {}
+            for t in topics.values():
+                if place.get("ref") and (t["id"] == place["ref"] if place.get("kind") != "card" else any(a["id"] == place["ref"] for a in t["asks"])):
+                    return t
+            who = [r for r in (v["named_by"], v["ref"]) if r]
+            if projs:
+                from tools.dashboard.plugins.summary import projects
+                for r in who:
+                    proj = projects.project_of(projs, r)
+                    if proj:
+                        return topics["p-" + proj]
+            return next((topics[r] for r in who if r in topics), None) or other_work()
+        for v in wanted:
+            t = asked_section(v)
             requests.setdefault(t["id"], (t, []))[1].append(v)
         for t, items in requests.values():
+            if asked_is_away(items, seen):
+                continue
             t["asked"] = asked_service().for_page(items, lambda ref: next(
                 (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
         # A project with neither a question nor a status is sent only when a

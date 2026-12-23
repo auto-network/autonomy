@@ -15,6 +15,7 @@ Design: auto-vcpfh.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import subprocess
@@ -325,14 +326,17 @@ class AskedService:
 
     def for_page(self, items: list[dict], label_of: Callable[[str], str]) -> dict:
         """One section's card: what isn't live yet, what is being built before
-        what waits; what went live within a day; and the rest."""
+        what waits; what went live within a day; and the rest. ``at`` changes
+        when a line is added or changes state, and for nothing else."""
         out, now = {"open": [], "today": [], "earlier": []}, self.clock()
         for v in items:
             part = "open" if v["state"] not in DONE else "today" if now - asks._ts(v["since"]) < 86400 else "earlier"
+            if part == "earlier" and len(out[part]) >= EARLIER_MAX:
+                continue
             out[part].append({**{k: v[k] for k in ("id", "line", "words", "state", "at", "since")}, "stands": says(v),
                               "ref": {"kind": "session", "ref": v["ref"], "label": label_of(v["ref"])}})
         out["open"].sort(key=lambda x: x["state"] not in ("making", "built"))        # each still newest first
-        out["earlier"] = out["earlier"][:EARLIER_MAX]
+        out["at"] = hashlib.sha256("|".join(sorted(f"{v['id']}:{v['state']}" for v in items)).encode()).hexdigest()[:16]
         return out
 
     def overdue(self, org: str) -> list[dict]:

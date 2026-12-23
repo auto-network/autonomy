@@ -259,7 +259,8 @@ class AskSeenV1(SettingSchema):
     set_id = SEEN_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw")
+    at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw; for "
+                                               "away:asked:<request>, when it was dismissed and its state then, <time>/<state>")
 
 
 PROJECT_SET_ID = "summary.project"

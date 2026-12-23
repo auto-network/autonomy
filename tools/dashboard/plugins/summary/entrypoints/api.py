@@ -655,7 +655,8 @@ async def post_revert(request: Request) -> JSONResponse:
 
 
 async def post_dismiss(request: Request) -> JSONResponse:
-    """The operator dismisses a card: an answered question, or a status."""
+    """The operator dismisses a card: an answered question, a status, or what
+    they asked for in a section."""
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -668,6 +669,9 @@ async def post_dismiss(request: Request) -> JSONResponse:
     if key.startswith(rt.STATUS_SEEN):
         ok = await asyncio.to_thread(rt.dismiss_status, key, at)
         return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
+    if key.startswith(rt.ASKED):
+        done = await asyncio.to_thread(rt.dismiss_asked, key, at)
+        return _err("that card is not on the summary page", 404) if done is False else JSONResponse({"ok": True, "changed": done is None})
     return await _operator_ask_call(request, "dismiss")
 
 

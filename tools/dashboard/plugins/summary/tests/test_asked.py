@@ -370,7 +370,8 @@ def test_the_page_never_waits_for_the_machine_with_the_tracker(q, repo):
     t = time.monotonic()
     for minutes in (0, 14, 16):
         now[0] = minutes * 60.0
-        states = {i["id"]: i["state"] for part in q.card().values() for i in part}
+        card = q.card()
+        states = {i["id"]: i["state"] for part in ("open", "today", "earlier") for i in card[part]}
         assert states == {done: "live" if minutes < 15 else "making", new: "making"}, minutes
     assert time.monotonic() - t < 5 and reads == [["auto-abcde", "auto-fghij"]]             # only the loop asked, once
     let_go.set()
@@ -391,6 +392,107 @@ def test_only_the_operators_machines_read_task_statuses():
     from tools.dashboard import remote_api
     from tools.dashboard.plugins.summary.entrypoints import api
     assert remote_api.rule_of(api.get_tasks_local).kinds == (remote_api.FLEET,)
+
+
+def sections(kind="asked"):
+    return {t["title"]: t for t in runtime.build_state()["orgs"][0]["topics"] if t.get(kind)}
+
+
+def with_projects(monkeypatch, **members):
+    monkeypatch.setattr(runtime, "page_projects", lambda org: {k: {"name": k.title(), "members": [{"session": s, "last_seen": 1} for s in v]} for k, v in members.items()})
+    monkeypatch.setattr(runtime, "run_info", lambda *a: None)
+    monkeypatch.setattr(runtime, "_member_ref", lambda rec: "s1@alpha")
+
+
+def test_sessions_without_a_project_share_one_section_and_none_is_untitled(q, monkeypatch):
+    """The operator, 2026-12-23 (OD-149): "Notice the duplicate untitled
+    categories"."""
+    with_projects(monkeypatch, desk=["s9"])
+    for who in ("s1", "s2", "s3"):
+        q.who = who
+        q.took(line=f"Said to {who}")
+    [(title, t)] = sections().items()
+    assert title == "Other work" and len(t["asked"]["open"]) == 3 and t["source"] is None
+    assert not any("ntitled" in t["title"] + t["label"] for t in runtime.build_state()["orgs"][0]["topics"])
+
+
+def test_a_request_stands_in_the_section_it_was_said_in(q, monkeypatch):
+    with_projects(monkeypatch, desk=["s1"], shed=["s2"], roof=["s4"])
+    q.reqs.known = lambda org, name: f"{name}@alpha"
+    q.took(line="Named at the desk, done in the shed", session="s2")
+    q.who = "s3"                                                        # in no project; the one that does it is
+    q.took(line="Named nowhere, done in the shed", session="s2")
+    msgs = runtime.message_service()
+    sent = msgs.send(A, to="s1@alpha", text=WORDS, place={"kind": "section", "ref": "p-roof", "about": ""}, by="op", machine_tag="tag")
+    q.who = "s1"
+    q.took(line="Written on the roof", message=sent["id"], words="")
+    gone = msgs.send(A, to="s1@alpha", text=WORDS, place={"kind": "section", "ref": "no-longer-there", "about": ""}, by="op", machine_tag="tag")
+    q.took(line="Its section is gone", message=gone["id"], words="")
+    assert {k: sorted(i["line"] for i in t["asked"]["open"]) for k, t in sections().items()} == {
+        "Desk": ["Its section is gone", "Named at the desk, done in the shed"], "Shed": ["Named nowhere, done in the shed"], "Roof": ["Written on the roof"]}
+
+
+def test_dismissed_until_a_line_is_added_or_changes_state(q, monkeypatch):
+    with_projects(monkeypatch, desk=["s1"], shed=["s2"])
+    one = q.took(line="One").json()["id"]
+    q.took(line="Two")
+    at = lambda: sections()["Desk"]["asked"]["at"]  # noqa: E731
+    first = at()
+    assert q.post("dismiss", {"ask": "asked:p-desk", "at": "something else"}).json() == {"ok": True, "changed": True} and at() == first
+    assert q.post("dismiss", {"ask": "asked:p-desk", "at": first}).json() == {"ok": True, "changed": False}
+    assert sections() == {} and "Desk" not in [t["title"] for t in runtime.build_state()["orgs"][0]["topics"]]      # an empty section goes with it
+    q.post(f"took/{one}", {"waits_for": "after the box"})                                      # other words are no change
+    assert sections() == {}
+    q.reqs.known = lambda org, name: f"{name}@alpha"
+    with_projects(monkeypatch, shed=["s1", "s2"])                                              # it moves: not new there either
+    assert sections() == {}
+    q.post(f"took/{one}", {"begun": True})
+    assert len(sections()["Shed"]["asked"]["open"]) == 2
+    q.post("dismiss", {"ask": "asked:p-shed", "at": sections()["Shed"]["asked"]["at"]})
+    assert sections() == {}
+    q.took(line="Three")
+    assert len(sections()["Shed"]["asked"]["open"]) == 3
+    assert q.post("dismiss", {"ask": "asked:p-nowhere", "at": "x"}).status_code == 404
+
+
+def test_what_became_live_a_moment_before_their_tap_is_not_hidden(q, repo):
+    """Their page still showed "Being built" when they dismissed it."""
+    repo("checkout", "-q", "-b", "session")
+    link = repo.link(repo.commit(PAGE, "a page"))
+    repo("checkout", "-q", "master")
+    rid = q.took(commits=[link]).json()["id"]
+    shown = q.card()["at"]
+    assert q.state(rid) == "making"
+    repo.land("session")
+    assert q.post("dismiss", {"ask": "asked:other-work", "at": shown}).json()["changed"] is True
+    assert q.card()["today"][0]["stands"] == "Live"
+    assert q.post("dismiss", {"ask": "asked:other-work", "at": q.card()["at"]}).json()["changed"] is False and q.card() is None
+
+
+def test_old_finished_lines_neither_bring_it_back_nor_dismiss_it():
+    line = lambda i, state, since: {"id": i, "state": state, "since": since}  # noqa: E731
+    old, new = "2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z"
+    seen = {"away:asked:a": "2026-12-23T00:00:00Z/heard"}
+    assert runtime.asked_is_away([line("a", "heard", new), line("b", "live", old)], seen)
+    assert not runtime.asked_is_away([line("a", "heard", new), line("b", "live", new)], seen)
+    assert not runtime.asked_is_away([line("b", "live", old)], seen) and not runtime.asked_is_away([line("a", "heard", new)], None)
+
+
+def test_a_dismissal_outlives_the_cleaning_of_old_marks_as_long_as_its_line(q):
+    rid = q.took().json()["id"]
+    book = runtime.seen_book()
+    book.store.rows.update({"away:asked:" + rid: "2020-01-01T00:00:00Z/heard", "away:asked:ffffffff": "2020-01-01T00:00:00Z/heard"})
+    book.mark("x", "2026-12-23T00:00:00Z")
+    runtime.flush_seen()
+    assert "away:asked:" + rid in book.store.rows and "away:asked:ffffffff" not in book.store.rows
+
+
+def test_only_the_operator_dismisses_it(q, monkeypatch):
+    from starlette.responses import JSONResponse
+    from tools.dashboard.plugins.summary.entrypoints import api
+    q.took()
+    monkeypatch.setattr(api, "_operator_guard", lambda request: JSONResponse({"error": "operator only"}, status_code=403))
+    assert q.post("dismiss", {"ask": "asked:other-work", "at": "x"}).status_code == 403 and q.card()
 
 
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
