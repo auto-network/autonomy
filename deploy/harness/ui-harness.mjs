@@ -358,7 +358,8 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
 // the front page, which is the whole app with its header; a front page
 // without one is the fault a new person would meet, so the run fails on it.
 function finishSetup(person){
-  tap(person,'[data-testid="welcome-step6-skip"]',null);
+  // While the session images aren't ready the way out sits under them.
+  tap(person,'[data-testid="welcome-step6-skip"], [data-testid="welcome-images-skip"]',null);
   for(let i=0;i<40;i++){
     command('sleep',['0.25']);
     try{if(js(person,'location.pathname')!=='/welcome')break;}catch{/* between two pages */}

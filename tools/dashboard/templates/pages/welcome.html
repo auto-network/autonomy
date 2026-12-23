@@ -574,7 +574,7 @@
         <button type="button" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
         <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       </div>
-      <p style="margin:.9rem 0 0" x-show="!assistantReady && !firstSession && !firstFailure"><a href="/" data-testid="welcome-step6-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
+      <p style="margin:.9rem 0 0" x-show="!assistantReady && !firstSession && !firstFailure && imagesReady()"><a href="/" data-testid="welcome-step6-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
       <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
     </div>
   </template>

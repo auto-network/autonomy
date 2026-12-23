@@ -14935,6 +14935,9 @@ _WELCOME_STEP6_JS = r"""
     r.no_assistant = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
     const skip = document.querySelector('[data-testid=welcome-step6-skip]');
     r.no_assistant_way_out = !!(skip && skip.offsetParent);
+    // Images that could not be built: the way out once, under them.
+    d.images = {state: 'failed', reason: 'x'}; await wait();
+    r.failed_ways_out = Array.from(document.querySelectorAll('a')).filter(a => a.offsetParent && /without a session/.test(a.textContent)).map(a => a.dataset.testid);
     d.images = {state: 'building'}; d.assistantReady = 'claude'; await wait();
     r.building = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
     d.images = {state: 'ready'}; await wait();
@@ -14980,6 +14983,8 @@ class TestOnboardingSurface:
         assert c and not c.get("fatal"), f"step 6 eval failed: {c}"
         assert c["no_assistant"] == {"text": "Get started", "disabled": False}
         assert c["no_assistant_way_out"] is True   # round 3: never a door without a handle
+        # Not twice when the images failed: once, under Try now (fleet-reg-5).
+        assert c["failed_ways_out"] == ["welcome-images-skip"]
         assert c["building"] == {"text": "Launch your first session", "disabled": True}
         assert c["ready"] == {"text": "Launch your first session", "disabled": False}
 
