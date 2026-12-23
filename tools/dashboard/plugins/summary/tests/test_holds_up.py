@@ -76,6 +76,12 @@ def test_one_at_a_time_for_each_session(e):
     assert ask(e, "q4", holds_up="The door stays locked")["status"] == "review"
 
 
+def test_a_dismissed_one_frees_the_place(e):
+    assert ask(e, "q1", holds_up=STILL)["status"] == "review"
+    assert e.svc.dismiss("autonomy", "s1@tag:q1", "Should q1 go ahead now?", "op")["status"] == "dismissed"
+    assert ask(e, "q2", holds_up="The van stays parked")["status"] == "review"
+
+
 def test_what_holds_something_up_comes_first_oldest_first_and_so_does_its_section(e, monkeypatch):
     w = World()
     monkeypatch.setattr(runtime, "_STATUS", w.svc)
@@ -119,10 +125,15 @@ def judged(e, monkeypatch, said, **says):
     return e.row(asks.slug(said, 20))
 
 
-@pytest.mark.parametrize("said,theirs", [("Launch goal: members lend from their phone by March?", True), ("Should the lamp be moved to the left?", False),
-                                         ("Do you want tabs or spaces in this list?", False), ("Would you like the lamp lit?", False)])
-def test_answers_that_change_nothing_keep_any_question_off_and_set_no_goal(e, monkeypatch, said, theirs):
-    row = judged(e, monkeypatch, said, their_words=theirs)
+GOAL = "Launch goal: members lend from their phone by March?"
+
+
+@pytest.mark.parametrize("said,their_words,theirs", [
+    (GOAL, True, True), (GOAL, False, True),                                  # also when the librarian forgets to say that it is theirs
+    ("Should the yard come before the shed?", True, True), ("Should the lamp be moved to the left?", False, False),
+    ("Do you want tabs or spaces in this list?", False, False), ("Would you like the lamp lit?", False, False)])
+def test_answers_that_change_nothing_keep_any_question_off_and_set_no_goal(e, monkeypatch, said, their_words, theirs):
+    row = judged(e, monkeypatch, said, their_words=their_words)
     assert row["state"] == "decided"
     assert (row["decided"]["option"], row["decided"]["label"]) == (("", "Nothing was set") if theirs else ("coord", "Block them"))
 

@@ -3,7 +3,7 @@
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
 const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
 const long = 'I do not want to see my whole message filling the screen. '.repeat(20).trim(), at = '2026-12-22T22:00:00Z';
-const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'Launch 2027 study: coordinator (2), and a name longer than any phone is wide'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
+const msg = (id, more) => ({id: 'msg:' + id, place: {kind: 'section', ref: 'a'}, to: {label: 'Spring 1905 study: coordinator (2), and a name longer than any phone is wide'}, text: long, at, updated_at: at, seen_at: at, state: 'delivered', ...more});
 const html = messages => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
   orgs: [{id: 'o', name: 'Library', updated_at: at, messages, topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's@a', label: 'The lending desk'},
     asks: [{id: 'q', ask: 'Block them?', why: 'w', default: 'y', ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]}]}]}]})

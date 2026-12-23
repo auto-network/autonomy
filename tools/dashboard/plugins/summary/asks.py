@@ -99,6 +99,12 @@ def _card_words(row: dict) -> str:
     return " ".join([row.get("ask") or "", row.get("why") or ""] + [o.get("label") or "" for o in row.get("options") or []])
 
 
+def names_a_goal(row: dict, r: dict) -> bool:
+    """Whether it is about a goal or a wish of theirs: the librarian says so, or
+    the card's own words do. Either is enough, so a forgotten word sets nothing."""
+    return bool(r["their_words"] or GOALS.search(_card_words(row)))
+
+
 def _always_theirs(row: dict) -> bool:
     """Questions the test of worth never takes from the operator: one only
     their own words can answer; one about a design, since a design they will
@@ -124,11 +130,12 @@ def stays_off(row: dict, r: dict) -> bool:
     """Whether the question stays off the operator's page: the librarian says
     it doesn't need them, and, when it is sent again, that its session names no
     difference the answer makes. Until 2026-12-23 sending it again was enough:
-    "Launch goal: ... by mid-January?" was called unnecessary twice, shown, and
-    answered with "a question like this should never be asked"."""
+    a question such as "Launch goal: members lend from their phone by March?" was
+    called unnecessary twice, shown, and answered with "a question like this
+    should never be asked"."""
     if r["needs_operator"] or _always_theirs(row) or high_stakes(row):
         return False
-    if r["answers_differ"] and (r["their_words"] or GOALS.search(_card_words(row))):
+    if r["answers_differ"] and names_a_goal(row, r):
         return False                            # their goal, and work hangs on it: nobody else decides it
     return not (row.get("worth_returned") and (row.get("submitted") or {}).get("changes") and r["answers_differ"])
 
@@ -510,7 +517,7 @@ REVIEW_PRIMER = """You review one question that an AI agent session wants to put
 
 First decide whether it needs the operator at all. It does NOT when a sensible default exists and choosing it can be undone later; then the session should go ahead with its default. It ALWAYS does when it touches security, money, anything made public, or anything that cannot be undone, and when it asks them to accept a design or a screen they will see.
 
-Then ask what the answer would change. Each option has a "then": what the session does after it. When every answer leads to nearly the same work, or the question only records a wish, a goal or an opinion and no work differs by it, it does NOT need the operator, however well it is written. "answers_differ" is true only when two answers lead to clearly different work. "changes", when present, is the session's own account of what the answer changes: believe it only if it names what will be done under one answer and not under another. "It matters", "it sets the direction" or a repeated question names nothing.
+Then ask what the answer would change. Each option has a "then": what the session does after it. When every answer leads to nearly the same work, or the question only records a wish, a goal or an opinion and no work differs by it, it does NOT need the operator, however well it is written. "answers_differ" is true only when two answers lead to clearly different work. Only what the session will build, stop or change next is work. A date, a number or other words in the goal itself are not: writing a goal down is the same work whatever it says. "changes", when present, is the session's own account of what the answer changes: believe it only if it names what will be done under one answer and not under another. "It matters", "it sets the direction" or a repeated question names nothing.
 
 "their_words" is true when acting on the default would put a goal, a wish or a decision into the operator's mouth: then nothing is set at all. "reason" is one short plain sentence to the operator, saying why this was not put to them. No session or task names in it.
 
@@ -526,7 +533,7 @@ The default is part of the form. Never ask for it to be removed: for a high-stak
 
 Some questions say what they hold up ("holds_up"): what stands still until there is an answer. That puts them first on the operator's page, so it must be true and checkable. Return the question when it only says that it is urgent or important, or when the session could plainly go on with its default meanwhile, and say which. In your cleaned version, leave "holds_up" out then; otherwise keep its meaning.
 
-Words that would be said or signed in the operator's own name can never be decided by the session: such a question always needs the operator. A goal or a wish is theirs too, as soon as two answers lead to clearly different work; when they don't, it does not need them, and nothing is set.
+Words that would be said or signed in the operator's own name can never be decided by the session: such a question always needs the operator. For a goal or a wish the test above decides like for anything else: shown when the answers lead to different work, and when they do not, nothing is set.
 
 Reply with JSON only:
 {"needs_operator": true | false, "answers_differ": true | false, "their_words": true | false, "reason": "...", "risk": "security" | "money" | "public" | "irreversible" | "none",
@@ -1139,14 +1146,14 @@ class AskService:
     @staticmethod
     def _decide(row: dict, r: dict) -> str:
         """The question stays off the page; returns what its session is told."""
-        again = bool(row.get("worth_returned"))
+        again, unset = bool(row.get("worth_returned")), names_a_goal(row, r)
         label = next((o["label"] for o in row["options"] if o["id"] == row.get("default")), row.get("default") or "")
         row["worth_returned"] = True
-        row["decided"] = {"option": "" if r["their_words"] else row.get("default"), "label": "Nothing was set" if r["their_words"] else label,
+        row["decided"] = {"option": "" if unset else row.get("default"), "label": "Nothing was set" if unset else label,
                           "at": now_iso(), "by": "librarian", "reason": r["reason"] or " ".join(r["notes"])[:200]}
-        AskService._set(row, "decided", ("nothing was set" if r["their_words"] else f"go with your default ({label})")
+        AskService._set(row, "decided", ("nothing was set" if unset else f"go with your default ({label})")
                         + "; decided without the operator" + (", after it was sent again" if again else ""))
-        do = ("Don't act on a goal or wish they haven't given: leave it unset and go on without it." if r["their_words"]
+        do = ("Don't act on a goal or wish they haven't given: leave it unset and go on without it." if unset
               else f"Go with your default ({label}).")
         return (f"Your question \u201c{row['ask']}\u201d was NOT shown to the operator, and no answer will come. "
                 + (f"Why: {row['decided']['reason']} " if row["decided"]["reason"] else "") + do

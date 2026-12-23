@@ -55,6 +55,17 @@ def test_a_no_changes_nothing_and_is_not_asked_again(w):
     assert w.card("s1").get("answer") is None and w.yes("s1").status_code == 200 and w.answers() == "s1@alpha"
 
 
+def test_dismissed_counts_as_no(w):
+    w.propose("s1")
+    assert w.post("dismiss", {"ask": w.key("s1"), "asked": w.card("s1")["ask"]}).json()["undo_s"]
+    svc = runtime.ask_service()
+    svc.clock = lambda: 9e12                                                  # the time to undo has passed
+    svc.tick(A)
+    assert w.answers() == "" and w.row() is None and w.card("s1") is None
+    w.t[0] += 5 * 86400
+    assert w.propose("s1")[0] == 409
+
+
 def test_taken_back_the_one_before_answers_again(w):
     w.propose("s1")
     w.yes("s1")
