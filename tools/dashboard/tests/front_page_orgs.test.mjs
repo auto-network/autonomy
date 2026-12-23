@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { make, move } = createRequire(import.meta.url)('../plugins/summary/page/orgs.js');
+const { make } = createRequire(import.meta.url)('../plugins/summary/page/orgs.js');
 
 const card = (id, more = {}) => ({ id, ask: 'Block it?', ...more });
 const org = (id, topics, more = {}) => ({ id, name: id, updated_at: 'x', messages: [], topics, unattended: true, ...more });
@@ -59,8 +59,26 @@ test('one that isn\'t set up, or is not known here, is no memory of an earlier o
   assert.deepEqual([s.orgs[0].line, s.orgs[0].topics[0].id], [undefined, 'quiet']);
 });
 
-test('words begun under "Other work" before are still there', () => {
-  const g = make(), s = g.take(state(org('acorn', [desk(), other()]), org('birch', [desk(), other()])));
-  const d = { 't:birch/other-work': 'one', 's:status:other-work': 'two', 'sent 12.1 t:acorn/other-work': 'three', 'q:s@a:1': 'four' }; move(d, s); move(d, s);
-  assert.deepEqual(d, { 't:birch/other-work~birch': 'one', 's:status:other-work~acorn': 'two', 'sent 12.1 t:acorn/other-work~acorn': 'three', 'q:s@a:1': 'four' });
+const memory = (text = null) => ({ text, get() { return this.text; }, set(x) { this.text = x; } }), all = s => ids(s).flat(2);
+test('an id never changes, whatever comes or goes elsewhere: words begun and a dictation hang on it', () => {
+  const m = memory(), g = make(m), birch = () => org('birch', [desk(card('s@a:1')), other()]), acorn = () => org('acorn', [desk(card('s@a:1')), other()]);
+  const alone = ids(g.take(state(birch())))[0]; assert.deepEqual(alone, [['p-desk', 's@a:1'], ['other-work']]);
+  const s = g.take(state(acorn(), birch())); assert.deepEqual(ids(s)[1], alone); assert.equal(new Set(all(s)).size, all(s).length);        // the other one arrives, and comes first
+  const its = ids(s)[0]; assert.deepEqual(ids(g.take(state(acorn())))[0], its); assert.deepEqual(ids(g.take(state(birch())))[0], alone);     // either of them goes
+  assert.deepEqual(ids(g.take(state(birch(), acorn()))), [alone, its]);
+  const later = make(memory(m.text)); assert.deepEqual(ids(later.take(state(acorn(), birch()))), [its, alone]);                                // the page is opened again
+  assert.deepEqual([later.out({ ask: alone[0][1] }).org, later.out({ ask: its[0][1] }).org], ['birch', 'acorn']);
+  const only = make(memory(m.text)); assert.deepEqual(ids(only.take(state(acorn())))[0], its);
+});
+
+test('closed, and the same name arrives meanwhile: the words are still with their own', () => {
+  const m = memory(); make(m).take(state(org('birch', [desk(card('s@a:1'))]))); const s = make(memory(m.text)).take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk(card('s@a:1'))])));
+  assert.deepEqual(ids(s)[1], [['p-desk', 's@a:1']]); assert.notEqual(ids(s)[0][0][1], 's@a:1');
+});
+
+test('the memory forgets what is long gone, stays small, and the page does without it', () => {
+  let day = 20000; const m = memory(), g = make(m, () => day * 864e5); g.take(state(org('acorn', [desk(card('s@a:1'))]))); day += 61; g.take(state(org('acorn', [desk(card('s@a:2'))])));
+  assert.deepEqual(Object.keys(JSON.parse(m.text)).sort(), ['as@a:2', 'tp-desk']);
+  g.take(state(org('acorn', [desk(...Array.from({ length: 2500 }, (_x, i) => card('s@a:n' + i)))]))); assert.ok(Object.keys(JSON.parse(m.text)).length <= 2000);
+  for (const broken of [memory('{no'), memory('null'), { get() { throw new Error('denied'); }, set() { throw new Error('denied'); } }, undefined]) assert.deepEqual(all(make(broken).take(state(org('acorn', [desk(card('s@a:1'))])))), ['p-desk', 's@a:1']);
 });

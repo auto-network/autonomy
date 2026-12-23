@@ -1,14 +1,19 @@
 /* Several organizations on one page (auto-u5pjk). The server's ids are unique within an organization; the page finds a card, a section and a
  * draft by the id alone. So here, where a state arrives and where something leaves, and nowhere else, they are told apart:
  *
- * take(state): "Other work" is in every organization, so its id always carries its organization's ("other-work~acorn"); any other id only
- * when two organizations have it. An organization that can't be read right now keeps what was last known of it, and `line` says so.
+ * take(state): the organization in which this device saw an id first has it as it is; the same id in another one carries that one's name
+ * ("p-desk~birch"). Which was first is kept on the device, so an id never changes, neither while the page is open nor when it is opened again,
+ * whatever comes or goes elsewhere: words begun, a dictation, an open card all hang on it. An organization that can't be read right now keeps
+ * what was last known of it, and `line` says so.
  * out(body): what the person did, as the server knows it: its own id, and `org`. */
 (function (root) {
   'use strict';
-  var OTHER = 'other-work';
+  var DAY = 864e5, KEEP = 60 * DAY, MOST = 2000;       // longer than words wait in a box for a card that has gone
 
-  function make() {
+  /* store: {get() -> text or null, set(text)}, the device's memory; now() */
+  function make(store, now) {
+    now = now || Date.now;
+    var first = {}; try { first = JSON.parse(store && store.get() || '{}') || {}; } catch (e) { first = {}; }
     var ids = {}, topics = {}, kept = {}, order = [];
     function copy(x) { return JSON.parse(JSON.stringify(x)); }
     function still(id, line) { var o = copy(kept[id]); o.trouble = 'unreadable'; o.line = line; return o; }
@@ -21,29 +26,34 @@
         order = [];
         s.orgs.forEach(function (o) { if (o.id && !o.trouble) kept[o.id] = copy(o); if (kept[o.id] && (!o.trouble || o.line)) order.push(o.id); });
       }
-      var a = {}, t = {};                                 // id -> in how many organizations
-      function count(n, l) { l.filter(function (id, i) { return l.indexOf(id) === i; }).forEach(function (id) { n[id] = (n[id] || 0) + 1; }); }
+      var today = Math.floor(now() / DAY), changed = false;
+      function own(kind, id, org) {
+        var k = kind + id, f = first[k];
+        if (!f) { f = first[k] = [org, today]; changed = true; } else if (f[1] !== today) { f[1] = today; changed = true; }
+        return f[0] === org ? id : id + '~' + org;
+      }
       s.orgs.forEach(function (o) {
-        count(t, o.topics.map(function (x) { return x.id; }).filter(function (id) { return id !== 'quiet'; }));
-        count(a, [].concat.apply([], o.topics.map(function (x) { return (x.asks || []).map(function (y) { return y.id; }); })));
-      });
-      s.orgs.forEach(function (o) {
-        function mine(n, id) { return id && (id === OTHER || n[id] > 1) ? id + '~' + o.id : id; }
+        function there(kind, id) { var f = id && first[kind + id]; return f && f[0] !== o.id ? id + '~' + o.id : id; }
         function known(id, raw) { ids[id] = { id: raw, org: o.id }; }
         o.topics.forEach(function (x) {
-          var raw = x.id; x.id = mine(t, raw); topics[x.id] = raw;
+          var raw = x.id; x.id = raw === 'quiet' ? raw : own('t', raw, o.id); topics[x.id] = raw;
           known('status:' + x.id, 'status:' + raw); known('asked:' + x.id, 'asked:' + raw);
-          (x.asks || []).forEach(function (y) { var was = y.id; y.id = mine(a, was); known(y.id, was); });
-          ((x.progress || {}).items || []).forEach(function (i) { if (i.ask) i.ask = mine(a, i.ask); });
+          (x.asks || []).forEach(function (y) { var was = y.id; y.id = own('a', was, o.id); known(y.id, was); });
+          ((x.progress || {}).items || []).forEach(function (i) { if (i.ask) i.ask = there('a', i.ask); });
         });
         (o.messages || []).forEach(function (m) {
-          known(m.id, m.id); var p = m.place || {}; if (p.kind === 'card') p.ref = mine(a, p.ref); else if (p.kind === 'section' || p.kind === 'line') p.ref = mine(t, p.ref);
+          known(m.id, m.id); var p = m.place || {}; if (p.kind === 'card') p.ref = there('a', p.ref); else if (p.kind === 'section' || p.kind === 'line') p.ref = there('t', p.ref);
         });
-        ['done', 'now', 'waiting', 'next'].forEach(function (k) { ((o.overview || {})[k] || []).forEach(function (x) { if (x.ask) x.ask = mine(a, x.ask); if (x.card) x.card = mine(a, x.card); if (x.topic) x.topic = mine(t, x.topic); }); });
+        ['done', 'now', 'waiting', 'next'].forEach(function (k) { ((o.overview || {})[k] || []).forEach(function (x) { if (x.ask) x.ask = there('a', x.ask); if (x.card) x.card = there('a', x.card); if (x.topic) x.topic = there('t', x.topic); }); });
       });
+      if (changed && store) keep(today);
       if (s.selected) { var so = s.orgs.find(function (o) { return o.id === s.selected.org; }) || s.orgs[0], id = s.selected.topic;
         s.selected = { org: so.id, topic: (so.topics.find(function (x) { return x.id === id || topics[x.id] === id; }) || so.topics[0]).id }; }
       return s;
+    }
+    function keep(today) {
+      var l = Object.keys(first).filter(function (k) { return today - first[k][1] <= KEEP / DAY; }).sort(function (x, y) { return first[y][1] - first[x][1]; }).slice(0, MOST), out = {};
+      l.forEach(function (k) { out[k] = first[k]; }); try { store.set(JSON.stringify(out)); } catch (e) { /* full: it still holds while the page is open */ }
     }
     function raw(id) { return ids[id] ? ids[id].id : id; }
     function out(m) {
@@ -56,15 +66,6 @@
     }
     return { take: take, out: out, raw: raw, org: function (id) { return ids[id] ? ids[id].org : ''; } };
   }
-  /* words begun under "Other work" before it carried its organization go to the one named beside them, else to the first that has it */
-  function move(drafts, s) {
-    var o = s.orgs.find(function (o) { return o.topics.some(function (t) { return t.id === OTHER + '~' + o.id; }); });
-    Object.keys(drafts).forEach(function (k) {
-      if (!/(^|[:\/])other-work$/.test(k)) return;
-      var named = (/t:([^\/ ]+)\/other-work$/.exec(k) || [])[1] || (o && o.id); if (!named) return;
-      var to = k + '~' + named; if (!String(drafts[to] || '').trim()) drafts[to] = drafts[k]; delete drafts[k];
-    });
-  }
-  root.SummaryOrgs = { make: make, move: move };
+  root.SummaryOrgs = { make: make };
   if (typeof module !== 'undefined') module.exports = root.SummaryOrgs;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -144,6 +144,13 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     D.querySelector('.dv-tray .send').click();await wait(100);out.documentSends=posts.length===1&&posts[0][1].text==='say which room'&&posts[0][1].start===15&&ed().value===''&&!v.surfaceClaim;
     mic(ed()).click();await wait();v.setBufferText('and then');await wait();D.querySelector('.dv-done').click();await wait(900);out.leavingADocumentStops=!v.surfaceClaim&&v.micMode==='muted'&&!D.querySelector('.dv');
     W.DocumentView.open({note:'n1'});for(let n=0;n<40&&!D.querySelector('.dv-tray .ed');n++)await wait(50);out.documentKeepsUnsentWords=ed().value==='and then';ed().value='';W.DocumentView.close();await wait(500);W.fetch=real;
+    // another organization comes in with a section and a card of the same names: the dictation goes on, and its words stay and go where they were begun
+    await wait(500);W.eval(${JSON.stringify(read(path.join(page, 'orgs.js')))});W.sent.length=0;{const copy=()=>JSON.parse(JSON.stringify(W.SUMMARY_VIEW.state())),g=W.SummaryOrgs.make(),key=()=>say().key_(),was=key();g.take(copy());
+    say().value='';mic(say()).click();await wait();v.setBufferText('water the beds');await wait();
+    const s=copy(),twin=JSON.parse(JSON.stringify(s.orgs[0]));twin.id='p';twin.name='Orchard';twin.updated_at='z2';s.orgs[0].updated_at='z2';s.orgs.unshift(twin);W.SUMMARY_VIEW.replace(g.take(s));await wait(1300);v.setBufferText('water the beds on Sunday');await wait(300);
+    out.aTwinArrivingKeepsListening=say().value==='water the beds on Sunday'&&say().classList.contains('talking')&&!!v.surfaceClaim&&key()===was;
+    v.setMicMode('muted');await wait(1600);W.SUMMARY_VIEW.again();await wait(600);out.itsWordsStay=say().value==='water the beds on Sunday'&&key()===was&&!D.querySelector('.whose_');
+    D.querySelector('.say .send').click();await wait(1700);out.andGoWhereTheyWereBegun=W.sent.length===1&&W.sent[0].org==='o'&&W.sent[0].text==='water the beds on Sunday'&&W.SUMMARY_VIEW.state().orgs.length===2&&key()===was}
     // leaving the page in the app
     await wait(500);const box=say();box.value='';mic(box).click();await wait();v.setBufferText('on my way out');await wait();
     window.dispatchEvent(new Event('app:navigating'));await wait();out.leaving=!v.surfaceClaim&&v.micMode==='muted'&&box.value==='on my way out';

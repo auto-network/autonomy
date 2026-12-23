@@ -41,7 +41,7 @@
     })).then(function (r) { return r.ok ? r.json() : r.json().catch(function () { return {}; }).then(function (d) { var e = new Error('HTTP ' + r.status); e.status = r.status; e.data = d; throw e; }); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
-  var orgs = window.SummaryOrgs.make();
+  var orgs = window.SummaryOrgs.make({ get: function () { return localStorage.getItem('sv.first'); }, set: function (x) { localStorage.setItem('sv.first', x); } });
   window.SUMMARY_ORG = orgs.org;            // the organization of a card, a section's own card or a message, by its id on this page
   // What they do goes again by itself until the server has it. Words and answers wait for an hour, then they are given back; a card
   // that was dismissed or an answer taken back shows at once, so a minute later the page says that it didn't work.
