@@ -408,6 +408,9 @@ class TestLaunchSessionMetaAndEnv:
         # test's subject: its fake mounts have no on-disk sources.
         monkeypatch.setattr(launch_preflight, "preflight",
                             lambda **_kw: [])
+        # This docker never says that the container runs, and the delivery
+        # would wait five minutes for that.
+        monkeypatch.setattr(session_launcher, "deliver_signins", lambda *_a, **_k: [])
         return calls
 
     def test_end_to_end_meta_and_env(
