@@ -212,12 +212,10 @@ def sent(monkeypatch):
     Principal.principal = None
 
 
-def _post(path, principal, origin="http://testserver"):
+def _post(path, principal, origin="https://testserver"):
     Principal.principal = principal
-    with TestClient(_app()) as client:
-        return client.post(path, json={}, headers={
-            "X-Autonomy-Machine": MACHINE, "Origin": origin, "Sec-Fetch-Site":
-            "same-origin" if origin == "http://testserver" else "cross-site"})
+    with TestClient(_app(), base_url="https://testserver") as client:
+        return client.post(path, json={}, headers={"X-Autonomy-Machine": MACHINE, "Origin": origin})
 
 
 @pytest.mark.parametrize("path", APPROVALS)
