@@ -132,34 +132,82 @@ def test_a_day_that_is_over_is_worked_out_once_in_a_while(db, monkeypatch):
     assert read(NOW + 700)[5:] == [2 * first[5], 2 * first[6]]
 
 
-def test_the_address_joins_the_machines_and_names_one_that_does_not_answer(db, monkeypatch):
-    db(6, 1)
-    monkeypatch.setattr(api.time, "time", lambda: NOW)
-    asked = []
+def test_what_is_left_of_a_plan_and_at_openrouter(db):
+    db(6, 1), db(2, 1, account="a2")
+    accounts = {"a1": _account(40), "a2": _account(None, alias="Personal"), "a3": _account(100, alias="Spare")}
+    data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings={}, now=NOW)
+    got = week.left([{"label": "Desk", "data": data}, {"label": "Home", "data": {"plans": ["a1"]}}], accounts=accounts,
+                    openrouter={"limit": 10.0, "limit_remaining": 2.5, "limit_reset": "monthly", "resets_at": "2027-01-01T00:00:00Z", "balance": 9.0, "usage_daily": 0.4, "unexplained": None})
+    assert [(x["name"], x["left"], x.get("on")) for x in got] == [("Work", 60, ["Desk", "Home"]), ("Personal", None, ["Desk"]), ("Spare", 0, []), ("OpenRouter", 2.5, None)]
+    assert got[3]["unexplained"] is None and got[3]["of"] == 10
+    broke = week.left([], accounts={}, openrouter={"limit": None, "balance": -0.02})
+    assert broke[0]["left"] == 0 and broke[0]["of"] is None and week.left([], accounts={}, openrouter={}) == []
 
-    async def machines():
-        return [{"machine_pub": "a", "local": True, "label": "Desk"}, {"machine_pub": "b", "local": False, "label": "Home"}, {"machine_pub": "c", "local": False, "label": "Attic"}]
+
+def test_the_most_background_work_could_use_in_a_day(db):
+    """Two runs of one and three million: at worst every allowed run is like the heavier day's."""
+    db(5, 1, use=SCAN, name="", run_id="r1"), db(6, 3, use=SCAN, name="", run_id="r2"), db(6, 6)
+    accounts, limit = {"a1": _account(100)}, {"use": SCAN, "per_day": 4, "state": "on"}
+    data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings=week.readings_of(accounts, NOW), now=NOW)
+    most = lambda controls, machines=1: week.build([{"label": f"m{i}", "data": data} for i in range(machines)], bounds=CHICAGO, accounts=accounts,  # noqa: E731
+                                                   label_of=label, controls={SCAN: controls})["background"]["most_in_a_day"]
+    assert most([limit]) == 120 and most([limit, {**limit, "state": "stopped"}]) == 120 and most([]) == 0
+    assert most([limit], machines=2) == 120                         # twice the runs, of a week twice as large
+
+
+def _screen(monkeypatch, machines, *, settled=lambda months: [], **parts):
+    monkeypatch.setattr(api.time, "time", lambda: NOW)
+
+    async def there():
+        return machines
+
+    async def running(now):
+        return {"by_kind": {"sessions": 1, "background": 0, "hours": []}, "machines": [{"label": m["label"], "reachable": m["label"] != "Attic"} for m in machines]}
+    for name, value in {"_machines": there, "_running": running, "_accounts": lambda: {"a1": _account(40)}, "_uses": lambda: ([], {}),
+                        "_openrouter_reading": lambda: None, "_refuse_unless_operator": lambda request: None, **parts}.items():
+        monkeypatch.setattr(api, name, value)
+    monkeypatch.setattr(api.history, "settled", settled)
+    return json.loads(asyncio.run(api.get_screen(_request(("days=" + ",".join(map(str, CHICAGO))).encode()))).body)
+
+
+def test_the_screen_joins_the_machines_and_names_one_that_does_not_answer(db, monkeypatch):
+    db(6, 1), db(6, 0, use=REVIEW, name="", paid_by="api", account=None, cost_usd=0.25, provider="openrouter")
+    asked = []
 
     async def peer(machine, path, params):
         asked.append((path, params))
         if machine["label"] == "Attic":
             return {**machine, "data": None, "error": "HTTP 404"}   # still runs older code
-        got = await api.get_week_local(_request(("days=" + params["days"] + "&readings=" + params["readings"]).encode()))
+        got = await api.get_week_local(_request("&".join(f"{k}={v}" for k, v in params.items()).encode()))
         return {**machine, "data": json.loads(got.body)}
-    monkeypatch.setattr(api, "_machines", machines)
-    monkeypatch.setattr(api, "_ask_peer", peer)
-    monkeypatch.setattr(api, "_accounts", lambda: {"a1": _account(40)})
-    monkeypatch.setattr(api, "_uses", lambda: ([], {}))
-    monkeypatch.setattr(api, "_refuse_unless_operator", lambda request: None)
-    got = json.loads(asyncio.run(api.get_week(_request(("days=" + ",".join(map(str, CHICAGO))).encode()))).body)
-    assert got["machines"] == [{"label": "Desk", "answered": True}, {"label": "Home", "answered": True}, {"label": "Attic", "answered": False}]
+    three = [{"machine_pub": x, "local": x == "a", "label": n} for x, n in (("a", "Desk"), ("b", "Home"), ("c", "Attic"))]
+    reading = {"updated_at": "2026-12-23T19:30:00Z", "spend": {"usage_daily": 0.6, "limit": 10.0, "limit_remaining": 7.0, "balance": 3.0}}
+    got = _screen(monkeypatch, three, _ask_peer=peer, _openrouter_reading=lambda: reading)
+    assert got["machines"] == [{"label": "Desk", "missing": []}, {"label": "Home", "missing": []}, {"label": "Attic", "missing": ["days", "working"]}]
     assert got["days"][6]["sessions"] == 40 and len(asked) == 2     # 40 % in all: both machines' work, on both
-    assert asyncio.run(api.get_week(_request(b"days=1,2"))).status_code == 400
-    assert asyncio.run(api.get_week_local(_request(("days=" + ",".join(map(str, CHICAGO)) + "&readings=[1]").encode()))).status_code == 400
+    assert got["left"][0]["on"] == ["Desk", "Home"] and got["left"][1]["left"] == 3 and got["left"][1]["unexplained"] is None       # Attic didn't say what it recorded
+    got = _screen(monkeypatch, three[:2], _ask_peer=peer, _openrouter_reading=lambda: reading)
+    assert got["left"][1]["unexplained"] == pytest.approx(0.1) and got["history"]["year"]["bars"][-1]["sessions"] == 0 and "week" not in got
+
+
+def test_a_part_that_cannot_be_read_is_none_and_the_rest_shows(db, monkeypatch):
+    def broken(months):
+        raise OSError("locked")
+    db(6, 1)
+    got = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=broken)
+    assert got["history"] is None and got["days"][6]["sessions"] == 40 and got["working"]["sessions"] == 1
+
+
+def test_what_is_asked_wrongly_is_refused(monkeypatch):
+    monkeypatch.setattr(api, "_refuse_unless_operator", lambda request: None)
+    good = "days=" + ",".join(map(str, CHICAGO))
+    assert asyncio.run(api.get_screen(_request(b"days=1,2"))).status_code == 400
+    for bad in ("", good + "&readings=[1]", good + "&openrouter_at=soon"):
+        assert asyncio.run(api.get_week_local(_request(bad.encode()))).status_code == 400
 
 
 def test_only_the_operator_sees_it():
-    for handler in (api.get_week, api.get_week_local):
+    for handler in (api.get_screen, api.get_week_local):
         assert asyncio.run(handler(_request(b""))).status_code == 403
 
 

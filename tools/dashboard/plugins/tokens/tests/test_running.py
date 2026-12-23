@@ -272,3 +272,20 @@ def test_a_machine_without_a_shared_tracker_reads_its_organizations(world, monke
     monkeypatch.setattr(server, "run_cli_json", broken)
     monkeypatch.setattr(running, "_APPROVED", (float("-inf"), None))
     assert asyncio.run(running.approved()) is None              # one that is there and does not answer
+
+
+def test_sessions_and_background_work_apart(world):
+    t = H - 2 * HOUR
+    _run("bead-1", t, t + 1800), _run("bead-2", t + 60, t + 900)
+    _call("k1", at=t + 300, session="bead-1")                       # its own calls don't make it a session
+    _call("k2", at=t + 2400, session="auto-1")
+    _run("now", NOW - 60)
+    here = _answer(sessions=[{"tmux_name": "auto-1", "attention": "thinking"}, {"tmux_name": "auto-2", "attention": "thinking"}, {"tmux_name": "now", "attention": "thinking"}])
+    there = {**here, "label": "SJC", "data": {**here["data"], "background": 0, "running": 1, "spans": [[t + 2400, t + 2460]], "session_spans": [[t + 2400, t + 2460]], "background_spans": []}}
+    out = running.merge([here, there], now=NOW)
+    kinds = out["by_kind"]
+    assert (kinds["sessions"], kinds["background"], out["running"]) == (3, 1, 4)
+    hour = next(h for h in kinds["hours"] if h["t"] == t)
+    assert hour == {"t": t, "sessions": 1, "background": 2, "guess": False} and _hour(out, t)["n"] == 2       # never three at one moment
+    assert next(h for h in kinds["hours"] if h["t"] == H) == {"t": H, "sessions": 3, "background": 1, "guess": False}
+    assert [h["guess"] for h in kinds["hours"]] == [False] * 13 + [True] * 12

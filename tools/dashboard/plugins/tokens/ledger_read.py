@@ -104,13 +104,13 @@ def summarize(conn: Any, *, since: float, until: float, bucket: int,
         out = _answer(conn, since=since, until=until, bucket=bucket, account=account, session=session,
                       now=now or time.time())
         if openrouter_at is not None:
-            out["openrouter"] = _openrouter(conn, openrouter_at)
+            out["openrouter"] = recorded_at_openrouter(conn, openrouter_at)
         return out
     finally:
         conn.execute("DROP TABLE IF EXISTS temp.ledger_window")
 
 
-def _openrouter(conn: Any, at: float) -> dict[str, Any]:
+def recorded_at_openrouter(conn: Any, at: float) -> dict[str, Any]:
     """What this machine's calls to OpenRouter cost on the UTC day of *at*, up
     to then, to set beside OpenRouter's own figure of that moment."""
     cost, unknown = conn.execute(

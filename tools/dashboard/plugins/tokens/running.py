@@ -114,16 +114,17 @@ def _clip(span: Span, window: Span) -> Span | None:
     return (start, end) if end > start else None
 
 
-def spans(runs: list[tuple[str, str, float, float | None]], ledger: Any, now: float) -> list[Span]:
-    """This machine's work inside :func:`windows`."""
-    names, out = {r[0] for r in runs}, []
+def spans(runs: list[tuple[str, str, float, float | None]], ledger: Any, now: float) -> tuple[list[Span], list[Span]]:
+    """This machine's work inside :func:`windows`: background runs, sessions."""
+    names, out = {r[0] for r in runs}, ([], [])
     work = [(start, now if end is None else end) for _id, status, start, end in runs
             if end is not None or status in RUNNING_STATES]
     for window in windows(now):
-        for span in (*work, *_session_spans(ledger, window, names)):
-            clipped = _clip(span, window)
-            if clipped:
-                out.append((round(clipped[0]), math.ceil(clipped[1])))
+        for into, found in zip(out, (work, _session_spans(ledger, window, names))):
+            for span in found:
+                clipped = _clip(span, window)
+                if clipped:
+                    into.append((round(clipped[0]), math.ceil(clipped[1])))
     return out
 
 
@@ -187,8 +188,9 @@ def local(now: float, *, ledger: Any = None, sessions: list[dict[str, Any]] | No
     try:
         runs = _run_rows(dispatch, windows(now)[-1][0])
         going = {r[0] for r in runs if r[3] is None and r[1] in RUNNING_STATES}
-        return {"running": len(going) + working_sessions(sessions, {r[0] for r in runs}),
-                "spans": spans(runs, ledger, now), "since": _since(dispatch, ledger),
+        background, at_work = spans(runs, ledger, now)
+        return {"running": len(going) + working_sessions(sessions, {r[0] for r in runs}), "background": len(going),
+                "spans": background + at_work, "background_spans": background, "session_spans": at_work, "since": _since(dispatch, ledger),
                 "queued": _queued(dispatch), "delayed": _delayed(now), "started": _started_today(dispatch, now)}
     finally:
         dispatch.close()
@@ -226,6 +228,18 @@ def hours(work: list[Span], *, now: float, since: float | None, running: int) ->
             out.append({"t": int(t), "estimated": True, "n": statistics.median(
                 most_at_once(work, h, h + HOUR) for h in known) if enough and known else None})
     return out
+
+
+def by_kind(answers: list[dict[str, Any]], *, now: float, since: float | None) -> dict[str, Any]:
+    """What runs, split into sessions and background work. The most of each at
+    once in an hour: their sum can be more than the most at once of both."""
+    kinds = {}
+    for name, field in (("sessions", "session_spans"), ("background", "background_spans")):
+        n = sum(m["data"].get("background", 0) if name == "background" else m["data"]["running"] - m["data"].get("background", 0) for m in answers)
+        kinds[name] = (n, hours([(a, b) for m in answers for a, b in m["data"].get(field) or ()], now=now, since=since, running=n))
+    return {**{name: n for name, (n, _hours) in kinds.items()},
+            "hours": [{"t": s["t"], "sessions": s["n"], "background": b["n"], "guess": bool(s.get("estimated"))}
+                      for s, b in zip(kinds["sessions"][1], kinds["background"][1])]}
 
 
 def _lined_up(machines: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -266,6 +280,7 @@ def merge(machines: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     return {
         "at": now, "running": running,
         "hours": hours(work, now=now, since=since, running=running), "history_since": since,
+        "by_kind": by_kind(answers, now=now, since=since),
         "lined": _lined_up(answers),
         "top": [{"use": use, "label": use_gate.label_for(use), "n": n}
                 for use, n in sorted(started.items(), key=lambda kv: (-kv[1], kv[0]))],
