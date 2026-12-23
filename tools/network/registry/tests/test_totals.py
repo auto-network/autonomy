@@ -4,8 +4,11 @@ network's operator reads it. Old links are deleted only once switched on."""
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
+
+from tools.network.fleet_runtime import personal_org_uuid
 
 from tools.network.idkit import KeyPair
 from tools.network.registry import admin, retention
@@ -14,7 +17,9 @@ from tools.network.registry.store import RegistryStore
 from tools.network.registry.tests.conftest import (
     NOW, ORG, ORG_NONE, mint_link, open_tunnel, register, revoke_link, signed,
 )
-from tools.network.registry.totals import HOUR_S, OPERATOR_ORG, NetworkTotals
+from tools.network.registry.totals import (
+    HOUR_S, OPERATOR_ORG, NetworkTotals, is_person, joined,
+)
 from tools.network.relaykit.frames import FRAME_DATA, FRAME_OPEN, decode_frame, encode_frame
 
 DAY = 86_400
@@ -113,6 +118,11 @@ def test_only_the_operators_signed_question_is_answered(client, app, clock, root
     answer = ask(ORG, root)
     assert answer.status_code == 200
     assert [row["orgs_registered"] for row in answer.json()["rows"]] == [2]
+    assert answer.json()["addresses_new_7_days"] == 0
+    assert sum(d["people"] + d["orgs"] for d in answer.json()["joined"]) == 2
+    for days, who in ((1, "p1"), (6, "p2"), (8, "p3")):
+        app.state.store.bind_persona_label(who * 32, f"{who}-label", now=NOW - days * DAY)
+    assert ask(ORG, root).json()["addresses_new_7_days"] == 2
     assert ask(ORG_NONE, other).status_code == 404      # signed, but not the operator
     assert ask(ORG, other).status_code == 403           # the operator's name, another key
     assert ask(ORG, root, {"hours": 0}).status_code == 400
@@ -182,3 +192,63 @@ def test_old_bundles_go_and_the_next_one_still_comes_after(client, app, clock, r
     assert leave() == 4                     # a reader at 3 sees it
     assert [row["seq"] for row in store.bundles_since(ORG, topic, 0)] == [3, 4]
     assert retention.delete_due(store, now=clock()) == (0, 1)
+
+
+ANNA = str(uuid.uuid5(uuid.NAMESPACE_URL, "anna"))
+BEN = str(uuid.uuid5(uuid.NAMESPACE_URL, "ben"))
+CLUB, OURS = str(uuid.uuid4()), str(uuid.uuid4())
+PEOPLE = ("people_today", "people_new_today", "people_peak", "orgs_today", "orgs_peak")
+
+
+def _counting(tmp_path, *created):
+    store = RegistryStore(str(tmp_path / "registry.db"))
+    for org, at in created:
+        store.create_org(org, "ab" * 32, "none", None, now=at, expires_at=NOW + DAY)
+    hub, metrics = _Hub(), RegistryMetrics()
+    return store, hub, metrics, NetworkTotals(
+        hub, store, metrics, lambda: NOW, ours=lambda org: org == OURS)
+
+
+def test_a_personal_areas_number_is_told_from_an_organizations():
+    root = KeyPair.generate().public_hex
+    assert is_person(personal_org_uuid(root))
+    assert not is_person(str(uuid.uuid4())) and not is_person("not a number")
+
+
+def test_one_person_with_an_area_and_an_organization_is_one(tmp_path):
+    store, hub, _metrics, totals = _counting(
+        tmp_path, (ANNA, NOW - 3 * DAY), (CLUB, NOW), (BEN, NOW))
+    hub._tunnels = {ANNA: {1: _Tunnel("m1"), 2: _Tunnel("m2")}, CLUB: {1: _Tunnel("m1")}}
+    totals.sample()
+    (row,) = store.network_totals(since=0, until=2 * NOW)
+    assert [row[c] for c in PEOPLE] == [1, 0, 1, 2, 2]
+    hub._tunnels = {BEN: {1: _Tunnel("m1")}}
+    totals.sample()
+    (row,) = store.network_totals(since=0, until=2 * NOW)
+    assert [row[c] for c in PEOPLE] == [2, 1, 1, 3, 2]
+    for org in (ANNA, BEN, CLUB):
+        assert org not in json.dumps(row)
+
+
+def test_ours_and_who_is_left_out_are_counted_only_in_the_bytes(tmp_path, monkeypatch, capsys):
+    store, hub, metrics, totals = _counting(tmp_path, (OURS, NOW), (ANNA, NOW), (BEN, NOW))
+    path = tmp_path / "registry.db"
+    monkeypatch.setattr(admin.os, "geteuid", lambda: path.stat().st_uid)
+
+    def leave_out(*args):
+        code = admin.main(["--db", str(path), "totals", "leave-out", *args])
+        return json.loads(capsys.readouterr().out)["left_out"] if code == 0 else code
+
+    assert leave_out(ANNA) == [ANNA] and leave_out() == [ANNA]
+    assert leave_out(CLUB) == 2                     # nobody by that number
+    hub._tunnels = {OURS: {1: _Tunnel("m1")}, ANNA: {1: _Tunnel("m1")}, BEN: {1: _Tunnel("m1")}}
+    metrics.moved(OURS, "machine", "through", 700)
+    totals.sample()
+    (row,) = store.network_totals(since=0, until=2 * NOW)
+    assert [row[c] for c in PEOPLE] == [1] * 5 and row["machines_today"] == 1
+    assert row["bytes_machine"] == 700
+    ours = lambda org: org == OURS                  # noqa: E731
+    today = NOW // DAY * DAY
+    assert joined(store, ours, since=today) == [{"day": today, "people": 1, "orgs": 0}]
+    assert leave_out(ANNA, "--again") == []
+    assert joined(store, ours, since=today) == [{"day": today, "people": 2, "orgs": 0}]

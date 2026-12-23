@@ -848,8 +848,13 @@ def create_app(
     metrics.bind_state(hub=hub, host_routes=host_routes, store=store,
                        directed_streams=directed_streams)
     from . import retention
-    from .totals import HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG, running_low
-    totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path)
+    from .totals import DAY_S, HOUR_S, MAX_HOURS, NetworkTotals, OPERATOR_ORG, joined, running_low
+
+    def has_grant(org: str) -> bool:
+        return grants.for_org(org).priority
+
+    totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path,
+                           ours=has_grant)
     app.state.totals = totals
     from .pair_rate import ORG_RATE
     from .usage import KEEP_DAYS, OrgUsage
@@ -2053,8 +2058,12 @@ def create_app(
         if type(hours) is not int or not 1 <= hours <= MAX_HOURS:
             raise _bad_request(f"hours must be an integer in 1..{MAX_HOURS}")
         this_hour = t // HOUR_S * HOUR_S
-        return {"now": t, "build": build_info, "rows": store.network_totals(
-            since=this_hour - (hours - 1) * HOUR_S, until=this_hour + HOUR_S)}
+        since = this_hour - (hours - 1) * HOUR_S
+        return {"now": t, "build": build_info,
+                "joined": joined(store, has_grant, since=since // DAY_S * DAY_S),
+                "addresses_new_7_days": store.count_serve_labels(since=t - 7 * 86_400),
+                "rows": store.network_totals(
+            since=since, until=this_hour + HOUR_S)}
 
     # -- §6 equivocation witness (F4): signed, append-only head-set log ---------
     #

@@ -6,13 +6,19 @@ keeps it. It is added to every minute, so a crash loses a minute at most.
 
 What a number means, and does not:
 
-* An *organization* here is what the registry calls one; every person has a
-  personal one as well, so there are more organizations than people.
+* An *organization* here is what the registry calls one, and every person who
+  registered has one of their own as well. Its number is made from the
+  person's root key (fleet_runtime.personal_org_uuid) and every other one is
+  random, so *people* can be counted. That is used for these counts only: no
+  row, log line or answer says of an organization that it is a person.
 * A *machine* is one connection key. A machine uses another key for each
   organization, on purpose, so it counts once in each.
 * ``*_today`` counts distinct ones since midnight UTC, from memory: after a
   restart it counts again from zero and the higher value stays, so it can be
   too low on such a day, never too high.
+* The administrator's own are counted nowhere but in the bytes: who has a
+  grant (grants.py), and whoever ``admin totals leave-out`` names, such as the
+  people of a test.
 * Bytes count once, as handed to the receiving side.
 
 With one organization connected the row IS that organization, so the hourly
@@ -25,8 +31,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import secrets
+import uuid
 
 from . import disk
 
@@ -38,6 +46,8 @@ DAY_S = 86_400
 #: network_settings name: whose signed request may read the rows.
 OPERATOR_ORG = "operator_org"
 MAX_HOURS = 24 * 92
+#: network_settings name: a JSON list of the organizations not counted.
+LEFT_OUT = "totals_left_out"
 
 
 #: Said before it is full: the phone can ring while there is time to act.
@@ -55,15 +65,43 @@ def running_low(store, path: str) -> list[str]:
     return low
 
 
+def left_out(store) -> set[str]:
+    return set(json.loads(store.network_setting(LEFT_OUT) or "[]"))
+
+
+def is_person(org_uuid: str) -> bool:
+    """Whether this is somebody's own area: its number is a derived one."""
+    try:
+        return uuid.UUID(org_uuid).version == 5
+    except ValueError:
+        return False
+
+
+def joined(store, ours, *, since: int) -> list[dict]:
+    """By UTC day: how many people and organizations registered, without ours."""
+    days: dict[int, dict] = {}
+    skip = left_out(store)
+    for org, created_at in store.orgs_created(since=since):
+        if org in skip or ours(org):
+            continue
+        day = created_at // DAY_S * DAY_S
+        row = days.setdefault(day, {"day": day, "people": 0, "orgs": 0})
+        row["people" if is_person(org) else "orgs"] += 1
+    return [days[day] for day in sorted(days)]
+
+
 class NetworkTotals:
     def __init__(self, hub, store, metrics, now_fn, *, relay: str = "relay",
-                 path: str = ":memory:"):
+                 path: str = ":memory:", ours=lambda org: False):
         self._hub, self._store, self._metrics = hub, store, metrics
         self._now, self._relay, self._path = now_fn, relay, path
+        self._ours = ours
         self._secret = secrets.token_bytes(32)
         self._day: int | None = None
         self._orgs: set[bytes] = set()
         self._machines: set[bytes] = set()
+        self._people: set[bytes] = set()
+        self._new_people: set[bytes] = set()
         self._before = metrics.sums()
 
     def _mark(self, *parts: str) -> bytes:
@@ -73,8 +111,14 @@ class NetworkTotals:
         now = int(self._now())
         if now // DAY_S != self._day:
             self._day, self._orgs, self._machines = now // DAY_S, set(), set()
+            self._people, self._new_people = set(), set()
+        skip = left_out(self._store)
         live = [(org, tunnel.machine or "") for org, slots in list(self._hub._tunnels.items())
-                for tunnel in list(slots.values())]
+                if org not in skip and not self._ours(org) for tunnel in list(slots.values())]
+        people = {org for org, _ in live if is_person(org)}
+        new = {org for org, _ in self._store.orgs_created(since=now // DAY_S * DAY_S)}
+        self._people |= {self._mark(org) for org in people}
+        self._new_people |= {self._mark(org) for org in people & new}
         self._orgs |= {self._mark(org) for org, _ in live}
         self._machines |= {self._mark(org, machine) for org, machine in live}
         sums = self._metrics.sums()
@@ -83,6 +127,8 @@ class NetworkTotals:
             now // HOUR_S * HOUR_S, self._relay,
             highest={"orgs_registered": self._store.count_registered_orgs(now=now),
                      "orgs_today": len(self._orgs), "machines_today": len(self._machines),
+                     "people_today": len(self._people),
+                     "people_new_today": len(self._new_people), "people_peak": len(people),
                      "orgs_peak": len({org for org, _ in live}),
                      "machines_peak": len(set(live)),
                      "mailbox_shared": self._store.shared_bundle_bytes(),

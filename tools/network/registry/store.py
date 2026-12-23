@@ -475,6 +475,9 @@ CREATE TABLE IF NOT EXISTS network_totals (
     machines_today   INTEGER NOT NULL DEFAULT 0,
     orgs_peak        INTEGER NOT NULL DEFAULT 0,
     machines_peak    INTEGER NOT NULL DEFAULT 0,
+    people_today     INTEGER NOT NULL DEFAULT 0,
+    people_new_today INTEGER NOT NULL DEFAULT 0,
+    people_peak      INTEGER NOT NULL DEFAULT 0,
     links_opened     INTEGER NOT NULL DEFAULT 0,
     pages_opened     INTEGER NOT NULL DEFAULT 0,
     bytes_link       INTEGER NOT NULL DEFAULT 0,
@@ -932,6 +935,17 @@ class RegistryStore:
                 "INSERT INTO network_settings (name, value) VALUES (?, ?)"
                 " ON CONFLICT(name) DO UPDATE SET value = excluded.value", (name, value))
         self._conn.commit()
+
+    @_locked
+    def orgs_created(self, *, since: int) -> list[tuple[str, int]]:
+        return [tuple(row) for row in self._conn.execute(
+            "SELECT org_uuid, created_at FROM orgs WHERE created_at >= ?", (since,))]
+
+    @_locked
+    def count_serve_labels(self, *, since: int) -> int:
+        """How many got an address of their own since then."""
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM serve_labels WHERE created_at >= ?", (since,)).fetchone()[0]
 
     @_locked
     def count_registered_orgs(self, *, now: int) -> int:

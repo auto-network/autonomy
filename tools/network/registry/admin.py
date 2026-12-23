@@ -113,6 +113,9 @@ def main(argv=None) -> int:
     totals.add_parser("show").add_argument("--hours", type=int, default=24)
     totals.add_parser("operator").add_argument("org_uuid", nargs="?",
                                                help="who may read them; none shows it")
+    leave = totals.add_parser("leave-out", help="organizations not counted, such as a test's people")
+    leave.add_argument("org_uuid", nargs="?", help="none shows the list")
+    leave.add_argument("--again", action="store_true", help="count it again")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     try:
@@ -246,6 +249,8 @@ def _switches(path: Path, args) -> dict:
         if args.command == "totals":
             if args.operation == "show":
                 return {"rows": store.network_totals(since=now - args.hours * HOUR_S, until=now + 1)}
+            if args.operation == "leave-out":
+                return _leave_out(store, args)
             if args.org_uuid is not None:
                 if store.get_org(args.org_uuid) is None:
                     raise ValueError(f"no organization {args.org_uuid} is registered here")
@@ -269,6 +274,20 @@ def _switches(path: Path, args) -> dict:
                 "due_now": count(before=cutoff(int(days or args.days), now))}
     finally:
         store.close()
+
+
+def _leave_out(store, args) -> dict:
+    from .totals import LEFT_OUT, left_out
+    listed = left_out(store)
+    if args.org_uuid is not None:
+        if args.again:
+            listed.discard(args.org_uuid)
+        elif store.get_org(args.org_uuid) is None:
+            raise ValueError("no such organization is registered here")
+        else:
+            listed.add(args.org_uuid)
+        store.set_network_setting(LEFT_OUT, json.dumps(sorted(listed)) if listed else None)
+    return {"left_out": sorted(listed)}
 
 
 def _switch(path: Path, args) -> dict:
