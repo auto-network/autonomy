@@ -42,10 +42,11 @@ PUBLIC_EXCEPTIONS: dict[tuple[str, str], str] = {
         "Liveness probe. Returns no data and touches no state.",
     ("GET", "/api/vault/status"):
         "Reports whether THIS dashboard process holds the warm audited "
-        "delegate key: one boolean plus the pid, no secret and no org "
-        "disclosure. Lets `graph vault status` read warmth from the live "
-        "process instead of a cold side-process (the source of false 'vault "
-        "is locked' reports).",
+        "delegate key, and whether the vault is locked: two booleans plus "
+        "the pid, no secret and no org disclosure. Lets `graph vault status` "
+        "read warmth from the live process instead of a cold side-process "
+        "(the source of false 'vault is locked' reports), and lets a page "
+        "say the vault is locked before anyone signs in.",
     ("GET", "/api/ping"):
         "Liveness probe. Returns no data and touches no state.",
     ("GET", "/api/identity/personal"):

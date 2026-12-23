@@ -892,13 +892,28 @@ async def api_vault_status(request):
     that imports ``settings_ops`` in a fresh process always sees it cold — the
     source of repeated false "the vault is locked" reports. This reports the
     flag from the running dashboard process itself, so ``graph vault status`` is
-    authoritative. A single boolean plus the pid: no secret, no org disclosure,
-    hence a public route.
+    authoritative. No secret, no org disclosure, hence a public route.
+
+    ``locked`` is what a page asks before sign-in: this machine has a personal
+    identity, so there is a vault, and this process isn't unlocked now. It
+    says locked or not locked and nothing else. If the identity cannot be read
+    it follows warmth alone, so a locked vault is never reported open.
     """
     from tools.graph import settings_ops
+    warm = settings_ops.personal_delegate_audited_is_warm()
+    try:
+        # Off the event loop: the route is public, and a store read in the
+        # loop would let anybody slow the dashboard by asking often.
+        has_vault = await asyncio.to_thread(_has_personal_identity)
+    except Exception as exc:
+        # No stack trace: an open route would fill the log.
+        logger.warning("vault status: identity read failed (%s); locked follows warmth",
+                       type(exc).__name__)
+        has_vault = True
     return JSONResponse({
         "pid": os.getpid(),
-        "audited_delegate_warm": settings_ops.personal_delegate_audited_is_warm(),
+        "audited_delegate_warm": warm,
+        "locked": bool(has_vault and not warm),
     })
 
 async def api_vault_organizations(request):
