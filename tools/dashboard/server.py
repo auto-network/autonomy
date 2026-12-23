@@ -1561,7 +1561,9 @@ async def api_disclosure_verdicts(request):
     """POST /api/disclosure/verdicts ``{keys}`` -- ``{verdicts: {key:
     verdict}}``: those that count (signed by this operator's own dashboards),
     for ``graph disclosure check`` and ``scan``. A key without one is absent;
-    ``again`` marks one that was judged by older rules than today's."""
+    ``again`` marks one that was judged by older rules than today's, and
+    ``waits_for_second`` one that a second reader has still to clear, ``queued``
+    when a scan of it is waiting or under way."""
     from tools.disclosure import verdicts
     from tools.graph.schemas.disclosure_verdict import KEY_RE
 
@@ -1583,7 +1585,9 @@ async def api_disclosure_verdicts(request):
     found = {}
     for start in range(0, len(keys), 500):
         found.update(await asyncio.to_thread(verdicts.read, keys[start:start + 500], DISCLOSURE_ORG))
-    return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict)}
+    queued = await asyncio.to_thread(verdicts.waiting, DISCLOSURE_ORG)
+    return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict),
+                                            "queued": key in queued}
                                       for key, verdict in found.items()}})
 
 

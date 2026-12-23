@@ -98,6 +98,18 @@ def test_the_commands_are_registered():
     assert done.returncode == 0 and "clear verdict" in done.stdout
 
 
+def test_a_commit_that_waits_for_its_second_reader_is_not_clear(world, capsys):
+    half = {"verdict": "clear", "findings": [], "waits_for_second": True}
+    world.verdicts.update({world.keys[0]: {**half, "queued": True}, world.keys[1]: {**half, "queued": False},
+                           world.keys[2]: {"verdict": "clear", "findings": []}})
+    assert _check(*world.shas) == 1
+    out = capsys.readouterr().out
+    assert out.count("not judged yet by its second reader") == 2 and "1 of 3 clear" in out
+    disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
+    [job] = world.jobs                                  # only the one whose job was lost
+    assert [c["key"] for c in job["payload"]["commits"]] == [world.keys[1]]
+
+
 def test_scan_asks_again_for_what_older_rules_judged(world, capsys):
     stopped_today, stopped_before, cleared_before = world.keys
     world.verdicts.update({stopped_today: {**STOP, "again": False}, stopped_before: {**STOP, "again": True},

@@ -62,14 +62,16 @@ def cmd_scan(args) -> None:
     session = os.environ.get("AUTONOMY_SESSION") or _fail("AUTONOMY_SESSION is not set: run it in a session")
     commits = _commits(args.commits)
     known = _verdicts(commits)
-    todo = [(sha, key) for sha, key, _title in commits if key not in known or known[key].get("again")]
+    todo = [(sha, key) for sha, key, _title in commits if key not in known or known[key].get("again")
+            # Its second reader's job was lost.
+            or (known[key].get("waits_for_second") and not known[key].get("queued"))]
     for start in range(0, len(todo), JOB_COMMITS):
         out = _dashboard_json("POST", "/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": {
             "session": args.author or session, "clone_session": session, "repo": repo_name(),
             "commits": [{"sha": sha, "key": key} for sha, key in todo[start:start + JOB_COMMITS]]}}, timeout=60)
         if not out.get("job_id"):
             _fail(out.get("error") or "the scan was not queued")
-    again = sum(key in known for _sha, key in todo)
+    again = sum(bool(known.get(key, {}).get("again")) for _sha, key in todo)
     print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged"
           + (f"; {again} of those queued were judged by older rules" if again else ""))
 
@@ -82,11 +84,12 @@ def cmd_check(args) -> None:
     for sha, key, title in commits:
         verdict = known.get(key)
         older = bool(verdict and verdict.get("again"))
-        if verdict and verdict.get("verdict") == "clear" and not older:
+        waits = bool(verdict and verdict.get("waits_for_second"))
+        if verdict and verdict.get("verdict") == "clear" and not older and not waits:
             print(f"  ✓ {sha[:12]} {title}")
             continue
         stopped += 1
-        print(f"  ✗ {sha[:12]} {title}: {'not judged yet' if not verdict else 'stopped' if verdict.get('verdict') != 'clear' else 'cleared, but by older rules'}")
+        print(f"  ✗ {sha[:12]} {title}: {'not judged yet' if not verdict else 'stopped' if verdict.get('verdict') != 'clear' else 'cleared, but by older rules' if older else 'not judged yet by its second reader'}")
         for finding in (verdict or {}).get("findings") or []:
             print(f"      {finding['severity']} {finding['category']} at {finding['location']}: {finding['summary']}")
         if older:

@@ -121,20 +121,78 @@ def test_what_the_caller_says_names_no_other_change(world):
     assert store == {}
 
 
-def test_nothing_is_cleared_with_a_document_passed_over(world, monkeypatch):
-    repo, shas, store = world
+@pytest.fixture
+def document(world):
+    """A commit that adds a document, given to two scans: (sha, key, their containers)."""
+    repo, _shas, _store = world
     (repo / "notes.md").write_text("The desk lends one tool at a time.\n" * 6)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "notes")
-    sha = _git(repo, "rev-parse", "HEAD").strip()
+    sha = _git(repo, "rev-parse", "HEAD")
+    payload = {"session": "auto-1", "repo": "autonomy", "org": ORG, "commits": [{"sha": sha, "key": scan_key(repo, sha)}]}
+    holders = [f"librarian-disclosure_scan-7-{name}" for name in ("aaaa1111", "bbbb2222")]
+    conn = dispatch_db._get_conn()
+    for holder in holders:
+        job = holder[-8:]
+        conn.execute("INSERT INTO librarian_jobs (id, job_type, payload, status) VALUES (?, 'disclosure_scan', ?, 'running')",
+                     (f"{job}-0000-4000-8000-000000000000", json.dumps(payload)))
+        conn.execute("INSERT INTO dispatch_runs (id, container_name, kind, librarian_type, status) VALUES (?, ?, "
+                     "'librarian', 'disclosure_scan', 'RUNNING')", (f"librarian-disclosure_scan-{job}-20261223-010000", holder))
+    conn.commit()
+    conn.close()
+    return sha, scan_key(repo, sha), holders
+
+
+def test_nothing_is_cleared_with_a_document_passed_over(world, document):
+    _repo, _shas, store = world
+    sha, key, (one, _two) = document
     for said in ({}, {"notes.md": "Fine."}, {"notes.md": None}, {"other.md": "Made up for this test."}):
-        assert verdicts._passed_over(repo, sha, said) == ["notes.md"]
-    assert verdicts._passed_over(repo, sha, {"notes.md": "Made up for this test."}) == []
-    monkeypatch.setattr(verdicts, "_passed_over", lambda *_: ["notes.md"])
-    with pytest.raises(verdicts.VerdictRefused, match="notes.md"):
-        verdicts.record(HOLDER, ORG, _body(shas[0]))
+        with pytest.raises(verdicts.VerdictRefused, match="notes.md"):
+            verdicts.record(one, ORG, _body(sha, places=said))
     assert store == {}
-    verdicts.record(HOLDER, ORG, _body(shas[0], "blocked", STOP))
+    verdicts.record(one, ORG, _body(sha, "blocked", STOP, places={}))
+    assert store[key]["verdict"] == "blocked"
+
+
+def test_a_document_is_cleared_by_two_readers(world, document):
+    repo, _shas, store = world
+    sha, key, (one, two) = document
+    for _twice in range(2):                             # one job that records twice is one reader
+        verdicts.record(one, ORG, _body(sha))
+        assert store[key]["waits_for_second"] and verdicts.not_judged(store[key])
+    [job] = _queued()                                   # and the second is asked once
+    assert [c["sha"] for c in job["commits"]] == [sha] and job["session"] == "auto-1"
+    [line] = verdicts.unclear(repo, "autonomy", [sha], ORG, "auto-9")
+    assert "not checked for private information yet by a second reader" in line
+    verdicts.record(two, ORG, _body(sha))
+    assert not verdicts.not_judged(store[key]) and store[key]["readers"] == [one, two]
+    assert len(_queued()) == 1 and verdicts.unclear(repo, "autonomy", [sha], ORG, "auto-9") == []
+
+
+@pytest.mark.parametrize("stops", [0, 1])
+def test_either_reader_stops_a_document(world, document, stops):
+    _repo, _shas, store = world
+    sha, key, holders = document
+    for number, holder in enumerate(holders):
+        if number == stops:
+            verdicts.record(holder, ORG, _body(sha, "blocked", STOP))
+        elif stops == 0:
+            with pytest.raises(verdicts.VerdictRefused, match="stopped before"):
+                verdicts.record(holder, ORG, _body(sha))
+        else:
+            verdicts.record(holder, ORG, _body(sha))
+    assert store[key]["verdict"] == "blocked" and not verdicts.not_judged(store[key])
+    assert len(_queued()) == stops                      # a stop asks for no second
+
+
+def test_a_reader_by_older_rules_is_none_of_the_two(world, document, monkeypatch):
+    _repo, _shas, store = world
+    sha, key, (one, two) = document
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "old")
+    verdicts.record(one, ORG, _body(sha))
+    monkeypatch.setattr(verdicts, "rules_version", lambda: "new")
+    verdicts.record(two, ORG, _body(sha))
+    assert store[key]["waits_for_second"] and store[key]["readers"] == [two]
 
 
 def test_what_was_stopped_is_not_cleared_by_asking_again(world):
@@ -291,7 +349,7 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
 
     ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
     assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {
-        "verdict": "clear", "rubric": verdicts.rules_version(), "again": False}}})
+        "verdict": "clear", "rubric": verdicts.rules_version(), "again": False, "queued": True}}})
     store[key] = {"verdict": "blocked", "rubric": "older"}
     assert ask(ours, {"keys": [key]})[1]["verdicts"][key]["again"] is True
     assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200

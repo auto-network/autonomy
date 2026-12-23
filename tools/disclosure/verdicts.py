@@ -77,14 +77,20 @@ def _scanners_own(clone: Path, *args: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=120)
 
 
-def _passed_over(clone: Path, sha: str, said) -> list[str]:
-    """The documents, samples and long texts of *sha* that a verdict's
-    ``places`` says nothing about. Raises VerdictRefused when they can't be found."""
+def _places(clone: Path, sha: str) -> list[str]:
+    """What a verdict on *sha* has to say something about (read_commit.places).
+    Raises VerdictRefused when that can't be found."""
     found = _scanners_own(clone, "--places", sha)
     if found.returncode != 0:
         raise VerdictRefused("the documents and samples of that commit could not be listed")
-    return [place for place in json.loads(found.stdout)
-            if not isinstance(said.get(place), str) or len(said[place].split()) < 3]
+    return json.loads(found.stdout)
+
+
+def _needs_two(places: list[str]) -> bool:
+    """Whether a commit with these *places* adds to a document or a sample.
+    One reader passes over a copied one now and then (trials of 2026-12-23), so
+    two have to clear it; code, and its message, are cleared by one."""
+    return any(place != "commit message" and not re.search(r":\d+$", place) for place in places)
 
 
 def record(holder: str, org: str, body: dict) -> str:
@@ -112,7 +118,9 @@ def record(holder: str, org: str, body: dict) -> str:
     if _scanners_own(clone, "--codes", sha, *codes).returncode != 0:
         raise VerdictRefused("a page of that commit was not read")
     # A stop may leave out a file whose name is itself private; its reader's script checks the rest.
-    silent = _passed_over(clone, sha, body["places"])
+    places = _places(clone, sha)
+    silent = [place for place in places
+              if not isinstance(body["places"].get(place), str) or len(body["places"][place].split()) < 3]
     if silent and body["verdict"] == "clear":
         raise VerdictRefused(f"the verdict says nothing about {', '.join(silent)[:400]}")
     # Asked often enough, a judge says yes once. What was stopped stays stopped
@@ -124,12 +132,22 @@ def record(holder: str, org: str, body: dict) -> str:
     earlier = [*(before.get("earlier") or []),
                *([{name: before[name] for name in ("verdict", "findings", "rubric", "scanned_at")}]
                  if before and judged_by_older_rules(before) else [])]
+    # Two readers are two jobs: one that records twice is still one.
+    readers = [] if judged_by_older_rules(before) else before.get("readers") or []
+    first_time, readers = holder not in readers, list(dict.fromkeys([*readers, holder]))
+    waits = body["verdict"] == "clear" and len(readers) < 2 and _needs_two(places)
     settings_ops.upsert_by_key(
         DISCLOSURE_VERDICT_SET_ID, DISCLOSURE_VERDICT_REVISION, keys[sha],
         {"verdict": body["verdict"], "findings": body["findings"], "places": body["places"], "commit": sha,
          "session": payload["session"], "rubric": rules,
-         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "readers": readers,
+         **({"waits_for_second": True} if waits else {}),
          **({"earlier": earlier} if earlier else {})}, org=org)
+    if waits and first_time:
+        from agents.librarian_db import enqueue
+
+        # The second reader is told nothing of the first.
+        enqueue(JOB_TYPE, payload=json.dumps({**payload, "commits": [{"sha": sha, "key": keys[sha]}]}))
     return keys[sha]
 
 
@@ -138,6 +156,12 @@ def judged_by_older_rules(verdict: dict) -> bool:
     nothing any more: what was stopped may be judged once more, and what was
     cleared has to be. ``graph disclosure scan`` asks for both by itself."""
     return verdict.get("rubric") != rules_version()
+
+
+def not_judged(verdict: dict | None) -> bool:
+    """Whether *verdict* decides nothing yet: there is none, the rules have
+    changed since, or one of two readers has still to read."""
+    return verdict is None or judged_by_older_rules(verdict) or bool(verdict.get("waits_for_second"))
 
 
 # ── the check before publishing ─────────────────────────────────────────────
@@ -158,7 +182,7 @@ def read(keys: list[str], org: str) -> dict[str, dict]:
             if operator is not None and persona == operator}
 
 
-def _waiting(org: str) -> set[str]:
+def waiting(org: str) -> set[str]:
     """The keys a pending or running scan already covers."""
     from agents.librarian_db import list_jobs
 
@@ -181,11 +205,11 @@ def scan(repo: Path, repo_name: str, commits: list[tuple[str, str]], org: str, s
     for each author's run of them. Returns how many jobs."""
     from agents.librarian_db import enqueue
 
-    waiting, stacks = _waiting(org), []
+    covered, stacks = waiting(org), []
     for sha, key in commits:
-        if key in waiting:
+        if key in covered:
             continue
-        waiting.add(key)
+        covered.add(key)
         named = _PROVENANCE.search(_git(repo, "log", "-1", "--format=%B", sha, "--"))
         author = named[1] if named else session
         if not stacks or stacks[-1][0] != author or len(stacks[-1][1]) == JOB_COMMITS:
@@ -206,10 +230,11 @@ def unclear(repo: Path, repo_name: str, shas: list[str], org: str, session: str)
     for sha, key in keys:
         name = f"{sha[:12]} {_git(repo, 'log', '-1', '--format=%s', sha, '--').strip()[:80]}"
         verdict = verdicts.get(key)
-        if verdict is None or judged_by_older_rules(verdict):
+        if not_judged(verdict):
             missing.append((sha, key))
             lines.append(f"{name}: not checked for private information yet"
-                         + (" by today's rules" if verdict else "") + "; the check is queued, try again")
+                         + ("" if not verdict else " by today's rules" if judged_by_older_rules(verdict)
+                            else " by a second reader") + "; the check is queued, try again")
         elif verdict.get("verdict") != "clear":
             lines += [f"{name}: {finding['severity']} {finding['category']} at {finding['location']}: "
                       f"{finding['summary']}" for finding in verdict.get("findings") or []

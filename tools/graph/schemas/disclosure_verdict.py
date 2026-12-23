@@ -78,6 +78,9 @@ class DisclosureVerdictV1(SettingSchema):
         "{commit message, path or path:line: one sentence}, for the message and each document, sample, long text "
         "and run of figures the change adds: could it be "
         "copied from something real, and what speaks for or against it. Never the value."))
+    readers: list = field(default=None, description="The scanner jobs that judged it by these rules, by container name.")
+    waits_for_second: bool = field(default=None, description=(
+        "True while a clear verdict still needs a second, independent reader: it decides nothing until then."))
     earlier: list = field(default=None, description=(
         "The verdicts on this change under older rules, oldest first: "
         "[{verdict, findings, rubric, scanned_at}]. Absent when there were none."))
@@ -104,6 +107,11 @@ class DisclosureVerdictV1(SettingSchema):
         if places is not None and not (isinstance(places, dict) and all(
                 isinstance(text, str) and text.strip() for pair in places.items() for text in pair)):
             raise SchemaValidationError(f"{cls.__name__}: 'places' is {{place: sentence}}")
+        readers = payload.get("readers")
+        if readers is not None and not (isinstance(readers, list) and all(isinstance(r, str) and r for r in readers)):
+            raise SchemaValidationError(f"{cls.__name__}: 'readers' is a list of names")
+        if payload.get("waits_for_second") not in (None, True) or (payload.get("waits_for_second") and verdict != "clear"):
+            raise SchemaValidationError(f"{cls.__name__}: 'waits_for_second' is true, and only of a clear verdict")
         earlier = payload.get("earlier")
         if earlier is not None and not isinstance(earlier, list):
             raise SchemaValidationError(f"{cls.__name__}: 'earlier' must be a list")
