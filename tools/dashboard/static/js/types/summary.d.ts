@@ -17,6 +17,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentWriterV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
@@ -321,7 +322,7 @@ export interface SessionMessageV1 {
   text: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
-  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about} */
+  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, follows, waiting, decided: {state: kept | put_back, comment}} (documents.py) */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
   showing?: Record<string, unknown>;
@@ -369,7 +370,7 @@ export interface AskAnswerV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:message)
  */
 export interface SessionMessageReplyV1 {
-  /** The last three: [{text, at}] */
+  /** The last three: [{text, at}]; about a passage also {sub, wording} */
   replies?: unknown[];
   /** A reply came back once for its words; the next shows */
   returned?: boolean;
@@ -392,6 +393,17 @@ export interface SessionSuccessorV1 {
   named_at?: string;
   /** ISO-8601, when the successor last took over; empty = not yet */
   taken_at?: string;
+}
+
+/**
+ * document.writer#1
+ * Access pattern: keyed_per_entity (key strategy: persona:note)
+ */
+export interface DocumentWriterV1 {
+  /** name@machine; a handover is followed from session.successor */
+  session: string;
+  /** ISO-8601, when it took the document */
+  at: string;
 }
 
 /**
