@@ -715,8 +715,21 @@ def ask_service() -> asks.AskService:
                                 answers=None if MOCK else SettingsAnswers(),
                                 tag=None if MOCK else lambda: librarian.machine_tag())
         from tools.dashboard.plugins.summary import better
+        _ASKS.remark = _remark
         _ASKS.better_asked = lambda org, key: [r["id"] for r in better.requests(message_service(), org).get(key, [])]
     return _ASKS
+
+
+def _remark(org: str, key: str, row: dict, op: dict) -> None:
+    """Their own words, taken back as an answer, stay on the card as a message
+    (AskService.revert). Its number is the answer's own time: whatever sends it
+    again finds the first."""
+    from tools.dashboard.plugins.summary import attached, updates
+    text, files = op.get("text") or "", op.get("files")
+    message_service().send(org, to=row["session_ref"], text="" if files and text == attached.words(files) else text, files=files, by=op.get("by") or "operator",
+                           machine_tag=librarian.machine_tag(), n=f"taken back {key} {op['at']}",
+                           place={"kind": "card", "ref": key, "about": updates.clip(op.get("asked") or row["ask"], 118), "taken_back": op["at"],
+                                  **({"withdrawn": True} if row.get("state") == "withdrawn" else {})})
 
 
 _RECHECKS = None
@@ -1745,6 +1758,8 @@ def section_talks(org: str, sections: dict[str, str], seen: dict[str, str] | Non
 def _said(key: str, r: dict) -> list[dict]:
     """One message of the operator's and its replies, as lines of a conversation."""
     mine = {"id": f"msg:{key}", "who": "you", "text": r["text"], "at": r["at"], "state": "replied" if r["replies"] else r.get("delivery")}
+    if (r.get("place") or {}).get("taken_back"):
+        mine["back"] = True
     if r.get("files"):
         from tools.dashboard.plugins.summary import attached
         mine["files"] = attached.for_page(r["files"])

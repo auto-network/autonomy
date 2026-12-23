@@ -101,6 +101,39 @@ def stands(op: dict | None) -> bool:
     return bool(op and op.get("at") and (op.get("taken_back_at") or "") < op["at"])
 
 
+def earlier(op: dict | None, standing: str = "") -> list[dict]:
+    """The answers they gave on this card besides the one of the time *standing*,
+    oldest first: what happened stays in the conversation, whatever they did
+    after it. ``how`` it ended: "back", taken back; "changed", they edited it;
+    "", the card was asked anew."""
+    if not op or not op.get("at"):
+        return []
+    now = [] if op.get("dismissal") or op["at"] == standing else [_entry(op, "" if stands(op) else "back")]
+    return list(op.get("past") or []) + now
+
+
+def past(was: dict | None, replaced: bool) -> dict:
+    """What a new answer's row takes over from the one before it, *was*."""
+    if not was or not was.get("at"):
+        return {}
+    old = list(was.get("past") or [])
+    if not was.get("dismissal"):
+        old.append(_entry(was, "changed" if replaced and stands(was) else "" if stands(was) else "back"))
+    return {"past": old[-PAST_MAX:]} if old else {}
+
+
+def _entry(op: dict, how: str) -> dict:
+    own = op.get("option") == OWN_WORDS
+    return {**{k: op.get(k) or "" for k in ("option", "label", "at")}, "how": how, **({"remark": True} if op.get("remark") else {}),
+            **({"text": op.get("text") or ""} if own and not op.get("remark") else {}), **({"files": op["files"]} if own and op.get("files") and not op.get("remark") else {})}
+
+
+def is_remark(op: dict | None, at: str) -> bool:
+    """Whether the answer of the time *at* was taken back and its words went to
+    the session as a message, which says that too."""
+    return any(x.get("at") == at and x.get("remark") for x in [op or {}, *((op or {}).get("past") or [])])
+
+
 def first_work(row: dict, op: dict) -> dict:
     """The receipt as it starts, from the option's own promise."""
     from tools.dashboard.plugins.summary import updates
@@ -141,6 +174,7 @@ def seen_as(row: dict, asked: str = "", option: str = "", label: str = "") -> di
 #: question can't be asked again. It is never permission for anything. Which
 #: answer is one, the operator's row says (``dismissal``), never this word: a
 #: session names the ids of its options.
+PAST_MAX = 12                           # earlier answers of one card that stay in its conversation
 OWN_WORDS, DISMISSED = "own-words", "dismissed"
 RESERVED = (OWN_WORDS, DISMISSED)
 
@@ -213,7 +247,13 @@ def is_dismissed(row: dict, op: dict) -> bool:
 
 def join(row: dict, op: dict | None, now: float | None = None) -> dict:
     """The card as it is: the operator's row decides whether and what they
-    answered, the ask's row what came of it."""
+    answered, the ask's row what came of it. ``earlier``: :func:`earlier`."""
+    out = _join(row, op, now)
+    before = earlier(op, (out.get("answer") or {}).get("at") or "" if out.get("state") == "answered" else "")
+    return {**out, "earlier": before} if before else out
+
+
+def _join(row: dict, op: dict | None, now: float | None) -> dict:
     if not op:
         return row
     held = row.get("answer") or {}

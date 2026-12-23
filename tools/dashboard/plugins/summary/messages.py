@@ -165,9 +165,10 @@ class MessageService:
         compose = self.compose.get((row.get("place") or {}).get("kind") or "")
         msg = compose({**row, "text": said, "org": org}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" and not row.get("comment") else (
-               ("Nobody has answered this comment of the operator's, so it is yours to answer. Written on their front page" if (row.get("comment") or {}).get("offered")
+               (_taken_back(row["place"], said) if (row.get("place") or {}).get("taken_back") else
+                ("Nobody has answered this comment of the operator's, so it is yours to answer. Written on their front page" if (row.get("comment") or {}).get("offered")
                 else "Message from the operator, written on their front page")
-               + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
+               + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n")
                + ("They are talking about that question, not answering it: it is still open, and its answer comes to you by itself.\n"
                   if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
@@ -317,6 +318,14 @@ class MessageService:
                 m["seen_at"] = seen.get(m["id"]) if last else row["at"]
             out.append(m)
         return out
+
+
+def _taken_back(place: dict, said: str) -> str:
+    """How words read that they had given as an answer and took back."""
+    return (f"The operator took back what they had answered to your question \u201c{place.get('about')}\u201d; "
+            + ("the question stays withdrawn." if place.get("withdrawn") else "the question is open again on their page.")
+            + f" Their words remain, as a remark to you and not as an answer: {said}\n"
+              "Read it and reply. Don't go on with anything you began because it was an answer; if you had begun something, say in your reply what, and what state it is in.\n")
 
 
 def message_id(n: str) -> str:

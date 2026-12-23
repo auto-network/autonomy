@@ -106,12 +106,18 @@
   function linesOf(v, a) {
     var have = a.talk && a.talk.lines || [];
     v.sending = v.sending.filter(function (m) { return !have.some(function (l) { return l.who === 'you' && l.id !== 'local' && (l.text === m.text || !l.text) && Date.parse(l.at) >= Date.parse(m.at) - 60000 && !m.taken && !l.taken_ && (l.taken_ = m.taken = true); }); });
-    /* an answer in their own words is where the conversation begins; until something else is said it stands on the card alone */
-    var w = a.answer, first = w && (have.length || v.sending.length) && w.option === 'own-words' && (w.text || (w.files || []).length) ? [{ id: 'answer', who: 'you', text: w.text, files: w.files, at: w.at || '', state: w.undelivered ? 'waiting' : 'delivered' }] : [];
-    /* the server's order stands; the answer goes in before the first line that came after it */
-    var i = 0; while (first.length && i < have.length && (have[i].at || '') < first[0].at) i++;
-    return have.slice(0, i).concat(first, have.slice(i), v.sending);
+    /* What they answered stands among the messages, at its time: a button by its exact words, their own words as they wrote them; also the
+       ones they took back or changed since. It is a record: the session has it as an answer, and nobody is waited for. Where nothing
+       has been said it opens no conversation; only words of theirs that were taken back do, until they come as a message. */
+    var w = a.answer, own = w && w.option === 'own-words', old = (a.earlier || []).map(function (x) { return { id: 'was:' + x.at, who: 'you', text: x.own ? x.text : picked(x.text), files: x.files, at: x.at || '', own: x.own, how: x.how, record: true }; });
+    if (own && (w.text || (w.files || []).length)) old.push({ id: 'answer', who: 'you', text: w.text, files: w.files, at: w.at || '', state: w.undelivered ? 'waiting' : 'delivered' });
+    else if (w && !own && w.option !== 'dismissed') old.push({ id: 'answer', who: 'you', text: picked(w.label || w.text), at: w.at || '', record: true });
+    if (!have.length && !v.sending.length && !old.some(function (l) { return l.own && l.how === 'back'; })) return [];
+    /* the server's order stands; each goes in before the first line that came after it */
+    var all = have.slice(); old.forEach(function (l) { var i = 0; while (i < all.length && ((all[i].at || '') < l.at || all[i].record)) i++; all.splice(i, 0, l); });
+    return all.concat(v.sending);
   }
+  function picked(t) { return 'You selected, \u201c' + t + '\u201d'; }
   function draw(mine) {
     var v = view; if (!v) return; var x = V().find(v.id), a = x && x.a;
     if (!a || a.dismissed) { close(); return; }
@@ -153,14 +159,14 @@
     v.words = { id: a.id, text: words };
   }
   function drawLines(v, a, mine) {
-    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
+    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state, l.how, l.back, l.record ? sentLine(l) : 0]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : ''); if (sig === v.lines) return;
     var s = v.said, end = s.scrollHeight - s.scrollTop - s.clientHeight < 60, y = s.scrollTop, first = !v.lines, box = el('div', 'ct-in_'), last = L.length - 1, news = last >= 0 && L[last].who === 'them' && L[last].id !== v.newest; v.lines = sig;
     L.forEach(function (l, i) {
       if (l.who === 'you') {
         var p = el('p', 'me'); (l.files || []).forEach(function (f) { if (f.image) { var g = el('img'); g.src = f.href; g.alt = f.name; p.appendChild(g); } });
         p.appendChild(el('span', null, l.text || (l.files && l.files[0] ? l.files[0].image ? 'A photo' : l.files[0].name : ''))); p.dataset.key = keyOf(l);
         if (v.opened[keyOf(l)]) p.classList.add('open'); box.appendChild(p);
-        if (i === last) box.appendChild(el('p', 'got', sentLine(l)));
+        if (i === last || l.record) box.appendChild(el('p', 'got', sentLine(l))); else if (l.back) box.appendChild(el('p', 'got', BACK_));
       } else if (i === last) add(box, add(el('div', 'now_' + (l.text.length > 130 ? ' long' : '') + (news && !first ? ' fresh' : '')), el('h2', null, l.text), l.more ? el('p', null, l.more) : null));
       else add(box, el('p', 'ln', l.text), l.more ? el('p', 'sb', l.more) : null);
     });
@@ -168,7 +174,8 @@
     s.textContent = ''; s.appendChild(box);
     [].forEach.call(box.querySelectorAll('.me'), function (p) { opens(v, p); });
     s.scrollTop = 0; s.scrollTop = end || mine || first ? s.scrollHeight : y;
-    if (last >= 0 && L[last].who === 'them') { v.newest = L[last].id; saw(v, a, L[last]); }
+    if (last >= 0 && L[last].who === 'them') v.newest = L[last].id;
+    var heard_ = L.filter(function (l) { return l.who === 'them'; }).pop(); if (heard_) saw(v, a, heard_);       /* also when something of theirs came after it */
   }
   function keyOf(l) { return l.text + '|' + ((l.files || []).length); }     // its id changes when the server has it
   /* their own words stand whole; only from the seventh line on they are folded, and say so */
@@ -181,12 +188,18 @@
   }
   /* one quiet line, the same words as on the card itself (OD-148) */
   function waits(x, n) { return window.SUMMARY_WAITS ? SUMMARY_WAITS(x, n) : x; }
+  var BACK_ = 'Taken back as an answer';
+  function since(at) {
+    var m = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 60000)), h = Math.round(m / 60);
+    return m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago';
+  }
   function sentLine(l) {
+    if (l.record) { var t = since(l.at); return l.own && l.how === 'back' ? BACK_ : t.charAt(0).toUpperCase() + t.slice(1) + (l.how === 'back' ? ', taken back' : l.how === 'changed' ? ', changed since' : ''); }
+    if (l.back) return BACK_ + '. ' + sentLine({ state: l.state, n: l.n, at: l.at });
     if (l.state === 'sending') return 'Sending';
     if (l.state === 'slow') return waits('Waiting for the server.', l.n);
     if (l.state === 'lost') return waits('No answer yet. It keeps trying.', l.n);
-    var m = Math.max(0, Math.floor((Date.now() - Date.parse(l.at)) / 60000)), h = Math.round(m / 60);
-    var when = 'Sent ' + (m < 1 ? 'just now' : m === 1 ? '1 minute ago' : m < 60 ? m + ' minutes ago' : h === 1 ? '1 hour ago' : h < 48 ? h + ' hours ago' : Math.round(h / 24) + ' days ago');
+    var when = 'Sent ' + since(l.at);
     return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';
   }
   /* read once it has been on the screen for a moment */
@@ -217,7 +230,7 @@
     if (!view) return; var x = V().find(view.id); if (!x) return;
     if (x.a.kind === 'info') { (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { if (t.id === x.a.topic && t.status) { x.t.talk = t.talk; x.t.status = t.status; x.t.run = t.run; } }); }); draw(); return; }
     (s.orgs || []).forEach(function (o) { o.topics.forEach(function (t) { t.asks.forEach(function (a) {
-      if (a.id !== view.id) return; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); answered(x.a, a.answer); asked(x.a, a);
+      if (a.id !== view.id) return; if (a.earlier) x.a.earlier = JSON.parse(JSON.stringify(a.earlier)); else delete x.a.earlier; if (a.talk) x.a.talk = JSON.parse(JSON.stringify(a.talk)); answered(x.a, a.answer); asked(x.a, a);
     }); }); });
     draw();
   }

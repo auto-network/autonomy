@@ -98,12 +98,12 @@
   function hold() {
     var on = {}, count = 0;
     function each(s, f) { s.orgs.forEach(function (o) { o.topics.forEach(function (t) { t.asks.forEach(function (a, i) { f(a, t, o, i); }); }); }); }
-    function put(p, a) { if (p.answer) a.answer = p.answer; else delete a.answer; }
+    function put(p, a) { if (p.answer) a.answer = p.answer; else delete a.answer; if (p.earlier) a.earlier = p.earlier; }
     return {
       /* they did something: answer is what stands on the card now, null after a taking back; ask, topic, org: where. -> its mark, for last() */
       tap: function (id, answer, ask, topic, org) {
         var p = on[id] = on[id] || { n: 0 }; p.n++; p.answer = answer; p.settled = null;
-        if (ask) { p.ask = ask; p.topic = topic; p.org = org; }
+        if (ask) { p.earlier = ask.earlier; p.ask = ask; p.topic = topic; p.org = org; }
         return p.mark = {};
       },
       /* only the reply to the last thing they did may change what the card shows */

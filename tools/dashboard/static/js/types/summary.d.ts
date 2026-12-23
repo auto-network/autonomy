@@ -334,7 +334,7 @@ export interface SessionMessageV1 {
   text: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
-  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py) */
+  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py) */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
   showing?: Record<string, unknown>;
@@ -383,6 +383,10 @@ export interface AskAnswerV1 {
   taken_back_at?: string;
   /** ISO-8601; the card is put away until a newer answer */
   dismissed_at?: string;
+  /** Taken back, and the words went to the session as a message on the card, which says so */
+  remark?: boolean;
+  /** Their earlier answers on this card, for its conversation: [{option, label, at, how: back | changed | '', text?, files?, remark?}], oldest first */
+  past?: unknown[];
   /** What they did to this card in the last two days, each under the number their page gave it: [{n, what: answered | reverted | dismissed, of: digest of the answer, at}]; the same number again changes nothing */
   did?: unknown[];
 }

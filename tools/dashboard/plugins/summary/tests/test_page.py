@@ -9,7 +9,7 @@ from tools.dashboard.plugins.summary.tests import browser
 PAGE = Path(__file__).parents[1] / "page" / "summary-view.html"
 
 
-@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "foot", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "kept_for", "kept_back", "edit", "better", "answer_shown", "orgs", "first_session", "row", "clear", "clear_engine", "send_last", "send_touched"])
+@pytest.mark.parametrize("name", ["sections", "rows", "overview", "swipe", "place", "cards", "sent", "asked", "fits", "foot", "overview_phone", "card_talk", "own", "leaves", "document", "talk", "flip", "gone", "replies", "seen", "recheck", "empty", "silent", "lines", "again", "closed", "last_word", "underway", "underway_talk", "locked", "box_owner", "kept_for", "kept_back", "edit", "better", "answer_shown", "picked", "orgs", "first_session", "row", "clear", "clear_engine", "send_last", "send_touched"])
 def test_in_chromium(name):
     assert "PASS" in browser.run(name)
 

@@ -390,6 +390,10 @@ def page_ask(row: dict, key: str) -> dict:
             out["answer"]["files"] = attached.for_page(ans["files"], again=True)
         if ans.get("delivery") == "waiting":
             out["answer"]["undelivered"] = True
+    if any(not x.get("remark") for x in row.get("earlier") or []):       # those with it are messages by now
+        from tools.dashboard.plugins.summary import attached
+        out["earlier"] = [{"at": x["at"], "how": x["how"], "own": x["option"] == "own-words", "text": x.get("text") or x["label"],
+                           **({"files": attached.for_page(x["files"])} if x.get("files") else {})} for x in row["earlier"] if not x.get("remark")]
     out["asked_at"] = row.get("created_at", "")
     out["state"], out["updated_at"] = card_state(row), updated_at(row)
     return out
@@ -733,6 +737,8 @@ class AskService:
         self.on_call = on_call or (lambda call, **kw: None)
         #: The ids of what the operator asked for with "Update these choices"
         #: on a card (better.py): (org, key).
+        #: remark(org, key, card, op): their own words, taken back as an answer, become a message on the card.
+        self.remark: Callable[[str, str, dict, dict], object] | None = None
         self.better_asked: Callable[[str, str], list[str]] = lambda org, key: []
         #: Carries out the answer to a card the dashboard filed: (action,
         #: option), or (action, None) when the operator takes it back.
@@ -887,7 +893,8 @@ class AskService:
                 self.store.write(org, key, row)
             elif undone:
                 self.store.write(org, key, row)
-        if undone and not (edited and not is_dashboards(row)):         # an edited answer is one message, with the new words
+        # An edited answer is one message, with the new words; so are words of theirs that were taken back (keep_words).
+        if undone and not (edited and not is_dashboards(row)) and not answers_mod.is_remark(op, undone.get("at") or ""):
             self._tell_undone(row, undone)
         return self._try_deliver(org, key, row) if todo else None
 
@@ -1396,7 +1403,7 @@ class AskService:
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
               "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"dismissal": True} if dismissal else {}),
-              **({"replaces": replaces} if replaces else {}),
+              **({"replaces": replaces} if replaces else {}), **answers_mod.past(was, bool(replaces)),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
         op = answers_mod.with_number(op, was, n, what, of, op["at"])
@@ -1535,10 +1542,20 @@ class AskService:
         """The operator takes the answer back: the ask is open again, and the
         session is told to stop or undo. *n*: as in :meth:`answer`. *only*:
         just the answer given under that number, *at*: just the one of that
-        time, as the page got it; never one they gave elsewhere since."""
+        time, as the page got it; never one they gave elsewhere since. An
+        answer in their own words doesn't vanish: it stays on the card as a
+        message, and that one tells the session."""
         with self._acts:
             out, op = self._revert(org, key, n, only, at)
-        return self._done_here(org, key, out, op) if op else out
+        out = self._done_here(org, key, out, op) if op else out
+        if out["status"] == "reverted":         # also when it is sent again: the first time may have ended before this
+            self._keep_words(org, key)
+        return out
+
+    def _keep_words(self, org: str, key: str) -> None:
+        op, row = self.answers.get(org, key) or {}, self.card(org, key)
+        if self.remark and row and op.get("remark") and not answers_mod.stands(op):
+            self.remark(org, key, row, op)
 
     def _revert(self, org: str, key: str, n: str, only: str, at: str) -> tuple[dict, dict | None]:
         again = self._again(org, key, n, "reverted", "")
@@ -1555,6 +1572,8 @@ class AskService:
             op = {**answers_mod.of_legacy(was), "asked": row["ask"]}
         op["taken_back_at"] = answers_mod.after(now_iso(), op["at"], op.get("taken_back_at"))
         op["dismissed_at"] = ""
+        if self.remark and op.get("option") == answers_mod.OWN_WORDS and not op.get("dismissal") and not is_dashboards(row):
+            op["remark"] = True
         op = answers_mod.with_number(op, op, n, "reverted", "", op["taken_back_at"])
         self.answers.write(org, key, op)
         return {"status": "reverted", "told_session": self.owns(key, row) and was.get("delivery") == "delivered" and not is_dashboards(row)}, op
