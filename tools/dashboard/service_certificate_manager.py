@@ -37,24 +37,25 @@ CHECK_INTERVAL_SECONDS = 6 * 60 * 60.0
 
 
 def desired_personas() -> set[tuple[str, str]]:
-    """Return unique org/identity pairs with an active or paused publication.
+    """Return unique org/identity pairs with an active or paused publication
+    whose target names THIS machine.
+
+    The rows are copied to every member's computer. Only the one that serves an
+    address needs its certificate; one each would use up the few that are given
+    a week for the same name. An address that moves here is wanted from then on.
 
     An identity is the persona serving label (``<persona>.serve.auto.network``)
     or an organization-owned zone (``<app>.<zone>`` Services share one
     wildcard certificate for the zone).
     """
-    from tools.dashboard.web_gateway_supervisor import PUBLISHING_ORG_TYPES
+    from tools.dashboard.web_gateway_supervisor import PUBLISHING_ORG_TYPES, _local_reservation_ids
     from tools.graph import org_ops
 
     desired: set[tuple[str, str]] = set()
     for ref in org_ops.list_orgs():
         if ref.type not in PUBLISHING_ORG_TYPES:
             continue
-        targets = {
-            row.get("reservation_id")
-            for row in service_publication.list_service_targets(ref.slug)
-            if isinstance(row, dict)
-        }
+        targets = _local_reservation_ids(ref.slug)
         for row in service_publication.list_reservations(ref.slug):
             if not isinstance(row, dict):
                 continue

@@ -510,8 +510,9 @@ def test_desired_personas_include_the_personal_publisher(monkeypatch):
         "anchore": [{"reservation_id": "a1", "state": "paused", "persona_label": "persona-0f1e2d3c4b5a69788796"}],
         "mirror": [{"reservation_id": "m1", "state": "active", "persona_label": "persona-0000000000000000dead"}],
     }
-    targets = {"personal": [{"reservation_id": "p1"}], "anchore": [{"reservation_id": "a1"}],
-               "mirror": [{"reservation_id": "m1"}]}
+    targets = {org: [{"reservation_id": key, "machine_id": HERE}]
+               for org, key in (("personal", "p1"), ("anchore", "a1"), ("mirror", "m1"))}
+    monkeypatch.setattr(service_publication, "_read_local_machine_id", lambda: HERE)
     monkeypatch.setattr(service_publication, "list_reservations", lambda org: reservations[org])
     monkeypatch.setattr(service_publication, "list_service_targets", lambda org: targets[org])
 
@@ -614,3 +615,48 @@ def test_the_wait_for_a_new_address_is_one_line_and_a_real_refusal_keeps_its_tra
     asyncio.run(lifecycle.reconcile_once())
     [_hold, failed] = caplog.records
     assert failed.levelname == "WARNING" and failed.exc_info
+
+
+HERE, THERE = "aa" * 32, "bb" * 32
+
+
+@pytest.fixture
+def published(monkeypatch):
+    """An organization's address and one under its own domain; ``serve`` says
+    which computer their targets name."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import service_publication
+    from tools.graph import org_ops
+
+    monkeypatch.setattr(org_ops, "list_orgs", lambda: [SimpleNamespace(slug="club", type="shared")])
+    monkeypatch.setattr(service_publication, "list_reservations", lambda org: [
+        {"reservation_id": "r1", "state": "active", "persona_label": "persona-0f1e2d3c4b5a69788796"},
+        {"reservation_id": "r2", "state": "active", "persona_label": "persona-0f1e2d3c4b5a69788796",
+         "zone": "club.example"},
+    ])
+
+    def serve(here, **machines):
+        monkeypatch.setattr(service_publication, "_read_local_machine_id", lambda: here)
+        monkeypatch.setattr(service_publication, "list_service_targets", lambda org: [
+            {"reservation_id": key, "machine_id": machine} for key, machine in machines.items()])
+        return manager.desired_personas()
+    return serve
+
+
+def test_a_computer_wants_no_certificate_for_what_another_one_serves(published):
+    """The entries of an organization are copied to every member's computer. A
+    certificate each would use up the few there are a week for one name."""
+    assert published(HERE, r1=THERE, r2=THERE) == set()
+    assert published(HERE, r1=THERE, r2=HERE) == {("club", "club.example")}
+
+
+def test_the_serving_computer_and_one_that_takes_over_want_theirs(published):
+    both = {("club", "persona-0f1e2d3c4b5a69788796"), ("club", "club.example")}
+    assert published(HERE, r1=HERE, r2=HERE) == both
+    assert published(THERE, r1=HERE, r2=HERE) == set()
+    assert published(THERE, r1=THERE, r2=THERE) == both       # moved to the second one
+
+
+def test_a_computer_that_cannot_say_who_it_is_wants_none(published):
+    assert published(None, r1=HERE, r2=HERE) == set()

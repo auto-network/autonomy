@@ -379,7 +379,8 @@ def test_manager_desires_one_certificate_per_zone_with_a_live_target(monkeypatch
         slug = "autonomy"
         type = "shared"
     monkeypatch.setattr(manager.service_publication, "list_service_targets",
-                        lambda org: [{"reservation_id": "z1"}, {"reservation_id": "z2"}, {"reservation_id": "p1"}])
+                        lambda org: [{"reservation_id": key, "machine_id": "aa" * 32} for key in ("z1", "z2", "p1")])
+    monkeypatch.setattr(manager.service_publication, "_read_local_machine_id", lambda: "aa" * 32)
     monkeypatch.setattr(manager.service_publication, "list_reservations", lambda org: [
         {"reservation_id": "z1", "zone": ZONE, "persona_label": None, "state": "active"},
         {"reservation_id": "z2", "zone": ZONE, "persona_label": None, "state": "paused"},
