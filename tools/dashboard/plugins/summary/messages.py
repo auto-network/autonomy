@@ -142,6 +142,21 @@ class MessageService:
         """As AskService.ready."""
         getattr(self.store, "ready", lambda org: None)(org)
 
+    def pass_on(self, org: str, key: str, to: str) -> None:
+        """The message *key* is for the session *to* now, and goes out again."""
+        with self._sending:
+            row, said = self.store.get(org, key), self.answers.get(org, key)
+            if row:
+                self.store.write(org, key, {**{k: v for k, v in row.items() if k != "delivered_at"}, "to": to, "delivery": "pending"})
+            if said and said.get("to"):
+                self.answers.write(org, key, {**said, "to": to})
+
+    def again(self, org: str, key: str) -> bool:
+        """Send the message *key* now if it hasn't arrived, without waiting for the loop."""
+        with self._sending:
+            row = self.store.get(org, key)
+            return bool(row) and row.get("delivery") != "delivered" and self._try(org, key, row)
+
     def _try(self, org: str, key: str, row: dict) -> bool:
         self.ready(org)                                 # what can't be noted as delivered would go out again
         mid = key.rpartition(":")[2]
@@ -161,12 +176,12 @@ class MessageService:
                  "graph worktree sync first.")
         to = self._join(org, row, self.answers.get(org, key))["to"]
         try:
-            if self.hand:
+            if self.hand and to:
                 self.hand(to, org, key, row)
         except Exception:  # noqa: BLE001 — the row syncs either way
             logger.info("summary: %s not handed over; it syncs", key, exc_info=True)
         try:
-            ok = not msg or bool(self.deliver(to, msg, f"message-{key}"))
+            ok = not msg or bool(to and self.deliver(to, msg, f"message-{key}"))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row

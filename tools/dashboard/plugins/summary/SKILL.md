@@ -45,6 +45,14 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   or a detail; the operator would see it as raw text.
 - `--link "Read the note=/graph/ID"` puts anything else to open on the card: a
   path on the dashboard, or https.
+- **Text you want their opinion on goes in as a document they can talk over**:
+  write it as a graph note, run `graph document take NOTE-ID` so that you are the
+  one who answers, and give the question
+  `--link "Read it and talk it over=/summary?document=NOTE-ID"`. They tap a
+  sentence and say what they think; it reaches you with the command that
+  answers, and they keep the new wording or put it back. Any note opens the
+  same way from its own menu; when nobody took it, their first tap starts a session
+  for it.
 - **An open question** has no answers to choose from, only their own words,
   such as what they think of something you made. Use `--open` with `--design`,
   and leave out `--option` and `--default`. If a few options would do, give

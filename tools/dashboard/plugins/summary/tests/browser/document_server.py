@@ -59,7 +59,7 @@ def deliver(_ref, text, cid):
         time.sleep(wait)
         said = text.split("They said: ")[1].split("\n")[0].lower()
         sentence, sub, wording = next((v for k, v in PLAN.items() if k in said), ("The desk answers until ten.", "", None))
-        S["docs"].answer("autonomy", cid.rpartition(":")[2], "w@a", sentence=sentence, sub=sub, wording=wording, paragraph="whole rule" in said)
+        S["docs"].answer("autonomy", cid.rpartition(":")[2], S["docs"].writer("autonomy", S["note"]), sentence=sentence, sub=sub, wording=wording, paragraph="whole rule" in said)
     threading.Thread(target=answer, daemon=True).start()
     return True
 
@@ -71,7 +71,8 @@ def start():
     service.compose["passage"] = documents.compose
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
-        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False))
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False),
+        starting=lambda _ref: S.get("starting", False))
     S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
     S["docs"].take("autonomy", S["note"], "w@a")
 
@@ -113,6 +114,20 @@ async def say(request):
     return JSONResponse(out, status_code={"changed": 409, "rejected": 400}.get(out["status"], 200))
 
 
+async def attend(request):
+    S["asked"] = S.get("asked", 0) + 1
+    body = await request.json()
+    await asyncio.sleep(S.get("slow", 0))
+
+    def start(_org, _document):
+        if S.get("cannot"):
+            raise documents.CantStart("No session can answer you here.")
+        S.update(live=False, starting=True, gone=False, starts=S.get("starts", 0) + 1)
+        return "new@a"
+    return JSONResponse(out := await asyncio.to_thread(lambda: S["docs"].attend("autonomy", request.path_params["note"], start, anew=body.get("anew") is True)),
+                        status_code=200 if out["status"] == "ok" else 409)
+
+
 async def decide(request):
     body = await request.json()
     out = await asyncio.to_thread(lambda: S["docs"].decide("autonomy", request.path_params["note"], body["message"], keep=body["keep"]))
@@ -130,12 +145,19 @@ async def control(request):
         S["live"] = q["live"] == "1"
     if "gone" in q:
         S["gone"] = q["gone"] == "1"
+    if "slow" in q:
+        S["slow"] = float(q["slow"])
+    if "cannot" in q:
+        S["cannot"] = q["cannot"] == "1"
+    if "runs" in q:                         # the session that was starting is there now
+        S.update(live=True, starting=False)
+        await asyncio.to_thread(S["docs"].bring, "autonomy", S["note"])
     if "delay" in q:
         S["delay"] = float(q["delay"])
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard")})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0)})
 
 
 async def events(_request):
@@ -149,6 +171,7 @@ async def events(_request):
 app = Starlette(routes=[
     Route("/", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
     Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
+    Route("/api/summary/document/{note}/attend", attend, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", undo, methods=["POST"])])
 

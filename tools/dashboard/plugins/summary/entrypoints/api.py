@@ -970,6 +970,29 @@ async def get_document(request: Request) -> JSONResponse:
         return _document_refused(exc)
 
 
+async def post_document_attend(request: Request) -> JSONResponse:
+    """The operator is about to talk about a document: somebody answers for it,
+    started now when nobody does, or in any case with ``{anew: true}``.
+    ``{started, session?}``, or 409 with why not."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        named, anew = str(body.get("org") or ""), body.get("anew") is True
+    except (ValueError, AttributeError):
+        named, anew = "", False
+    rt, note = _asks(), request.path_params["note"]
+    try:
+        org = await _holder(rt, lambda o: rt.document_service()._own(o, note), named)
+    except ValueError as exc:                   # a note that is a page of its own
+        return _document_refused(exc)
+    if isinstance(org, JSONResponse):
+        return org
+    out = await rt.attend_document(org, note, anew)
+    return JSONResponse(out, status_code={"ok": 200, "missing": 404}.get(out["status"], 409))
+
+
 async def post_document_say(request: Request) -> JSONResponse:
     """``{start, end, version, text, files?, part?}``: what the operator says about a passage."""
     denied = _operator_guard(request)
@@ -1828,6 +1851,8 @@ async def ask_librarian_loop() -> None:
                               lambda o=org: runtime.waiting_service().tick(o))
                     await run(f"attention reviews of {org}", "attention review tick failed",
                               lambda o=org: runtime.attention_service().tick(o))
+            if status_due:
+                await run("sessions about a document", "could not end what has gone quiet", runtime.end_quiet_documents)
             # Seconds the first time, and answers come first: last in the pass.
             for org in [o for o in got.shown if o not in held]:
                 await run(f"tasks of {org}", "could not read the tasks behind what they asked for", lambda o=org: runtime.asked_service().refresh_tasks(o))
@@ -1903,6 +1928,7 @@ routes: list[Route] = [
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),
     Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),
+    Route("/api/summary/document/{note}/attend", post_document_attend, methods=["POST"]),
     Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", post_document_undo, methods=["POST"]),

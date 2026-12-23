@@ -2647,6 +2647,16 @@
                x-show="visible && panelOpen"
                x-cloak
                @click.outside="closePanel()">
+            <template x-if="discuss">
+              <a class="action-item" :href="discuss" @click.prevent="closePanel(); navigateTo(discuss)" data-testid="agent-action-discuss">
+                <div class="action-item-icon icon-send-to"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 3h11v8H7l-3 2.500V11H2.500z"/></svg></div>
+                <div class="action-item-body">
+                  <div class="action-item-label">Discuss this document</div>
+                  <div class="action-item-meta">Tap a sentence, say what you think, keep the new wording</div>
+                </div>
+              </a>
+            </template>
+            <div class="actions-divider" x-show="discuss && members.length"></div>
             <template x-if="members.some(m => m.universal)">
               <div>
                 <div class="actions-section-label">Universal</div>

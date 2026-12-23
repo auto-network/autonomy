@@ -123,7 +123,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
 
 
 OPERATORS = {"state", "answer", "message", "message/dismiss", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
-             "project/run", "project/reset", "document/{note}", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended"}
+             "project/run", "project/reset", "document/{note}", "document/{note}/attend", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "reviews/local", "project/run/local"}
 
 

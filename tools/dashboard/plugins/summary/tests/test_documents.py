@@ -308,13 +308,15 @@ def test_a_photo_goes_with_the_words_or_without_any(d):
     assert d.say("Push gently.", "")["status"] == "rejected"
 
 
-def test_no_writer_no_remark_and_another_organizations_note_is_not_there(d):
+def test_no_writer_keeps_the_remark_and_another_organizations_note_is_not_there(d):
     other = ops.create_note("Theirs. Really.", org="anchore")["id"]
     assert d.docs.view("autonomy", other, str) is None
     assert d.docs.take("autonomy", other, W)["status"] == "missing"
     loose = ops.create_note("Nobody writes this one.", org="autonomy")["id"]
     assert d.docs.view("autonomy", loose, str)["writer"] is None
-    assert d.docs.say("autonomy", loose, start=0, end=23, version=1, text="x", by="op", machine_tag="t")["status"] == "rejected"
+    kept = d.docs.say("autonomy", loose, start=0, end=23, version=1, text="x", by="op", machine_tag="t")
+    assert (kept["status"], kept["delivered"], d.out) == ("sent", False, [])
+    assert d.docs.say("autonomy", other, start=0, end=7, version=1, text="x", by="op", machine_tag="t")["status"] == "missing"
 
 
 def test_remarks_stay_in_the_document_and_a_fence_cannot_be_closed_from_inside(d):
@@ -403,3 +405,154 @@ def test_who_answers_is_each_persons_own(d):
     assert d.view()["writer"]["ref"] == W
     d.docs.me = lambda org: ""
     assert d.view()["writer"] is None and d.docs.take("autonomy", d.note, W)["status"] == "missing"
+
+
+def test_a_document_nobody_answers_for_gets_one_session(d):
+    fresh, started, ended = ops.create_note("# Tea\n\nHot.\n", org="autonomy")["id"], [], set()
+    d.docs.ended = lambda ref: ref in ended
+    d.docs.starting = lambda ref: ref == "new1@a"
+
+    def start(org, document):
+        started.append(document["title"])
+        return f"new{len(started)}@a"
+    assert d.docs.attend("autonomy", fresh, start) == {"status": "ok", "started": True, "session": "new1@a"}
+    assert d.docs.attend("autonomy", fresh, start) == {"status": "ok", "started": False} and started == ["Tea"]
+    assert d.docs.view("autonomy", fresh, str)["writer"] == {"ref": "new1@a", "label": "new1@a", "ended": False, "starting": True}
+    ended.add("new1@a")
+    assert d.docs.attend("autonomy", fresh, start)["session"] == "new2@a"
+    assert d.docs.attend("autonomy", d.note, start)["started"] is False          # a session took this one itself
+    assert d.docs.attend("anchore", fresh, start)["status"] == "missing"
+
+    def cannot(org, document):
+        raise documents.CantStart("No room.")
+    ended.add("new2@a")
+    assert d.docs.attend("autonomy", fresh, cannot) == {"status": "cannot", "error": "No room."}
+    assert d.docs.writer("autonomy", fresh) == "new2@a"
+
+
+def test_who_takes_over_gets_what_nobody_answered_and_what_was_said(d):
+    first, second = d.say("Push hard.", "Softer.")["id"], d.say("Both doors stick.", "Which door?")["id"]
+    d.answer(first, "Softer now.")
+    told = []
+
+    def start(org, document):
+        told.append(documents.brief(document))
+        return "new@a"
+    assert d.docs.attend("autonomy", d.note, start)["started"] is False
+    assert d.docs.attend("autonomy", d.note, start, gone=lambda ref: ref == W)["started"]   # its own machine said that it ended
+    assert "- Softer.\n  Answer: Softer now." in told[0] and "- Which door?\n  Not answered yet" in told[0]
+    d.docs.bring("autonomy", d.note)
+    assert [ref for ref, _t in d.out] == [W, W, "new@a"] and second in d.out[-1][1]
+    assert d.answer(second, "The side door.")["status"] == "missing"                        # it is no longer the old one's
+    assert d.answer(second, "The side door.", who="new@a")["status"] == "ok"
+    assert d.docs.attend("autonomy", d.note, lambda *_a: "here@a", anew=True)["session"] == "here@a"
+
+
+def test_what_is_said_while_it_starts_arrives_once_it_runs(d):
+    d.live = False
+    mid = d.say("Push hard.", "Softer.")["id"]
+    assert d.out == [] and d.view()["said"][0]["state"] == "waiting"
+    d.live = True
+    d.docs.bring("autonomy", d.note)
+    d.docs.bring("autonomy", d.note)
+    assert len(d.out) == 1 and mid in d.out[0][1] and d.view()["said"][0]["state"] == "delivered"
+
+
+def test_the_brief_names_the_note_and_keeps_its_title_out_of_the_shell():
+    text = documents.brief({"note": "n-1", "title": 'Tea "for" $(two) `now`'}, "auto-1")
+    assert 'graph set-label "Tea for (two) now"' in text and "graph read n-1 --all-comments" in text and "graph tail auto-1 20" in text
+    plain = documents.brief({"note": "n-1", "title": ""})
+    assert "graph tail" not in plain and "about it before" not in plain
+
+
+def test_the_route_starts_a_session_where_the_operator_last_worked(d, monkeypatch):
+    import json as _json
+
+    from starlette.responses import JSONResponse
+
+    from agents import workspace_settings
+    from tools.dashboard import server, session_presence
+    from tools.dashboard.dao import dashboard_db
+    made, rows = [], [{"tmux_name": "x", "project": "gone", "type": "container"}, {"tmux_name": "b", "project": "desk", "type": "container", "bead_id": "b1"},
+                      {"tmux_name": "y", "project": "shed", "type": "container"}, {"tmux_name": "z", "project": "desk", "type": "container"}]
+
+    async def create(body, **kw):
+        made.append((body, kw))
+        return JSONResponse({"tmux_name": "auto-new"} if len(made) == 1 else {"error": "full"}, status_code=202 if len(made) == 1 else 503)
+    monkeypatch.setattr(server, "_create_session_from_body", create)
+    monkeypatch.setattr(workspace_settings, "_workspaces_in_org", lambda org: {"desk": 1, "shed": 1})
+    monkeypatch.setattr(dashboard_db, "get_all_sessions", lambda: rows)
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: None)
+    monkeypatch.setattr(session_presence, "session_org", lambda row: "autonomy")
+    monkeypatch.setattr(runtime, "org_holding", lambda has, named="": "autonomy")
+    monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
+    note = ops.create_note("# Tea\n\nHot.\n", org="autonomy", session_id="auto-wrote")["id"]
+    c, _e = client(OPERATOR, monkeypatch)
+    monkeypatch.setattr(runtime, "document_service", lambda: d.docs)
+    assert c.post(f"/api/summary/document/{note}/attend", json={}).json() == {"status": "ok", "started": True, "session": "auto-new@alpha"}
+    body, kw = made[0]
+    assert body == {"project": "shed"} and kw["workspace_org"] == "autonomy" and "auto-wrote" in kw["primer_text"]
+    assert kw["provenance"]["launched_by"] == f"document:{note}"
+    assert d.docs.writer("autonomy", note) == "auto-new@alpha"
+    other = ops.create_note("# Milk\n\nCold.\n", org="autonomy")["id"]
+    refused = c.post(f"/api/summary/document/{other}/attend", json={})
+    assert refused.status_code == 409 and "couldn\u2019t be started" in refused.json()["error"] and "full" not in _json.dumps(refused.json())
+    assert client(SESSION, monkeypatch)[0].post(f"/api/summary/document/{other}/attend", json={}).status_code == 403
+
+
+def test_only_quiet_sessions_started_for_a_document_are_ended(monkeypatch):
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+    now, long_ago = 1_000_000.0, 1_000_000.0 - 4 * 3600
+    rows = [{"tmux_name": "quiet", "launched_by": "document:n", "last_activity": long_ago, "created_at": long_ago},
+            {"tmux_name": "talking", "launched_by": "document:n", "last_activity": now - 60, "created_at": long_ago},
+            {"tmux_name": "new", "launched_by": "document:n", "last_activity": None, "created_at": now - 60},
+            {"tmux_name": "somebodys", "launched_by": "session:a", "last_activity": long_ago, "created_at": long_ago},
+            {"tmux_name": "theirs", "launched_by": None, "last_activity": long_ago, "created_at": long_ago}]
+    ended = []
+
+    async def stop(name):
+        ended.append(name)
+    monkeypatch.setattr(server, "_stop_session", stop)
+    monkeypatch.setattr(runtime, "_run", lambda coro, *a: __import__("asyncio").run(coro))
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: rows)
+    assert runtime.end_quiet_documents(now) == ["quiet"] == ended
+
+
+def test_a_start_that_never_ends_does_not_keep_messages_away(monkeypatch):
+    from tools.dashboard.dao import dashboard_db
+    row = {"state": "LAUNCHING", "created_at": time.time() - 20}
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: row)
+    assert runtime._starting("x")
+    row["created_at"] -= runtime.STARTING_S
+    assert not runtime._starting("x")
+
+
+@pytest.mark.parametrize("status, data, ended", [(200, {"is_live": False}, True), (200, {"is_live": True}, False), (404, {"error": "not found"}, True),
+                                                 (404, {"error": "not found", "refusal": "route-not-remote"}, False), (404, {"error": "unknown machine"}, False), (404, {}, False), (None, None, False), (503, {}, False)])
+def test_the_other_machine_says_whether_its_session_ended(monkeypatch, status, data, ended):
+    import asyncio
+
+    from tools.dashboard import remote_api
+
+    async def call(target, method, path, body=None, **_kw):
+        assert (method, path) == ("GET", "/api/session/w")
+        return status, data, None
+    monkeypatch.setattr(remote_api, "resolve", lambda m: ("fleet", "pub"))
+    monkeypatch.setattr(remote_api, "call_json", call)
+    assert asyncio.run(runtime._ended_there("w@beta")) is ended
+
+
+def test_what_is_said_before_anybody_is_found_is_kept_for_who_comes(d):
+    d.docs.writers = runtime.MemorySetStore("DocumentWriterV1")
+    first = d.say("Push hard.", "Softer.")
+    assert (first["status"], first["delivered"], d.out) == ("sent", False, []) and d.view()["said"][0]["state"] == "waiting"
+    between = []
+
+    def start(org, document):                       # and this one while the session is being started
+        between.append(d.say("Both doors stick.", "Which door?")["id"])
+        return W
+    d.docs.attend("autonomy", d.note, start)
+    d.docs.bring("autonomy", d.note)
+    assert {ref for ref, _t in d.out} == {W} and len(d.out) == 2
+    assert d.answer(first["id"])["status"] == d.answer(between[0])["status"] == "ok"

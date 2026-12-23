@@ -81,6 +81,20 @@
     return '';
   }
 
+  // Whether the operator can talk this note over (plugins/summary/documents.py):
+  // a plain note of an organization of theirs. '' or the address that opens it.
+  async function discussAddress(asset, org) {
+    if (asset.type !== 'note' || !org) return '';
+    try {
+      var id = encodeURIComponent(asset.id);
+      var resp = await fetch('/api/summary/document/' + id + '?org=' + encodeURIComponent(org));
+      if (!resp.ok) return '';
+      return '/summary?from=note&document=' + encodeURIComponent((await resp.json()).note);
+    } catch (e) {
+      return '';
+    }
+  }
+
   async function fetchAssetOrg(asset) {
     if (!asset || !asset.id) return '';
     if (asset.type === 'bead') return fetchBeadOrg(asset.id);
@@ -176,6 +190,7 @@
       inputModalMember: null,
       inputModalText: '',
       members: [],
+      discuss: '',
       asset: { id: '', type: '' },
       org: '',
       liveSessions: [],
@@ -223,6 +238,7 @@
       async refresh() {
         var asset = deriveAsset();
         this.asset = asset;
+        this.discuss = '';
         if (!asset.id) {
           this.visible = false;
           this.members = [];
@@ -235,10 +251,11 @@
           this.members = [];
           return;
         }
-        var raw = await fetchActionsForOrg(org);
-        var members = applicableMembers(raw, asset.type);
-        this.members = members;
-        this.visible = members.length > 0;
+        var got = await Promise.all([fetchActionsForOrg(org), discussAddress(asset, org)]);
+        if (this.asset.id !== asset.id) return;           // they went on to another page meanwhile
+        this.members = applicableMembers(got[0], asset.type);
+        this.discuss = got[1];
+        this.visible = this.members.length > 0 || !!this.discuss;
       },
 
       openPanel() {

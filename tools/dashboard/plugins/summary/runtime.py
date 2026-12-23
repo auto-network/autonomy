@@ -526,7 +526,7 @@ async def _deliver_async(session_ref: str, message: str, client_id: str) -> bool
         from tools.dashboard import tmux_route
         from tools.dashboard.tmux_send import tmux_send
         try:
-            if not tmux_route.deliverable(name):
+            if _starting(name) or not tmux_route.deliverable(name):     # what is typed while it starts is lost
                 return False
         except Exception:  # noqa: BLE001
             return False
@@ -1221,11 +1221,33 @@ def decide_comment(org: str, key: str, what: str, ref: str = "") -> dict:
 _DOCUMENTS = None
 
 
+def _here(ref: str) -> str:
+    """The name of the session *ref* when it is this machine's, else ''."""
+    name, _, machine = ref.partition("@")
+    return name if not machine or machine.lower() == machine_label().lower() else ""
+
+
 def _ended_here(ref: str) -> bool:
     """A session of this machine that is known not to run. One on another
-    machine isn't assumed to have ended."""
-    name, _, machine = ref.partition("@")
-    return (not machine or machine.lower() == machine_label().lower()) and session_ended(name)
+    machine isn't assumed to have ended, nor is one that is still starting."""
+    name = _here(ref)
+    return bool(name) and not _starting(name) and session_ended(name)
+
+
+STARTING_S = 300                       # one that says for longer that it is starting is taken to run: it must not miss every message
+
+
+def _starting(name: str) -> bool:
+    """Whether this machine is still starting the session *name*."""
+    if MOCK or not name:
+        return False
+    try:
+        from tools.dashboard.dao import dashboard_db
+        from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+        row = dashboard_db.get_session(name)
+        return bool(row) and derive_lifecycle_state(row) == "LAUNCHING" and time.time() - float(row.get("created_at") or 0) < STARTING_S
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def session_name(ref: str) -> str:
@@ -1264,8 +1286,107 @@ def document_service():
         _DOCUMENTS = documents.DocumentService(
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
-            keep=graph_ops.keep_suggestion, undo=graph_ops.undo_suggestion, me=my_persona, ended=_ended_here)
+            keep=graph_ops.keep_suggestion, undo=graph_ops.undo_suggestion, me=my_persona, ended=_ended_here,
+            starting=lambda ref: _starting(_here(ref)))
     return _DOCUMENTS
+
+
+def document_workspace(org: str) -> str:
+    """Where a session for one of *org*'s documents starts: the workspace the
+    operator last started one of that organization's sessions in, here."""
+    from agents import workspace_settings
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    there = workspace_settings._workspaces_in_org(org)
+    for row in dashboard_db.get_all_sessions():
+        if row.get("project") in there and not row.get("bead_id") and row.get("type") == "container" and session_presence.session_org(row) == org:
+            return row["project"]
+    return next(iter(sorted(there)), "")
+
+
+FOR_DOCUMENT = "document:"             # in ``launched_by`` of a session started here to talk about one
+DOCUMENT_QUIET_S = 3 * 3600
+ASK_THERE_S = 5
+
+
+def end_quiet_documents(now: float | None = None) -> list[str]:
+    """End the sessions this machine started to talk about a document once
+    nothing has happened in them for some hours, whether or not they are still
+    the ones who answer. The next tap in the document starts a new one."""
+    from tools.dashboard import server
+    from tools.dashboard.dao import dashboard_db
+    now, out = time.time() if now is None else now, []
+    for row in dashboard_db.get_live_sessions():
+        if str(row.get("launched_by") or "").startswith(FOR_DOCUMENT) \
+                and now - max(float(row.get(k) or 0) for k in ("last_activity", "last_input_at", "created_at")) >= DOCUMENT_QUIET_S:
+            _run(server._stop_session(row["tmux_name"]))
+            out.append(row["tmux_name"])
+    return out
+
+
+async def _ended_there(ref: str) -> bool:
+    """Whether the session *ref* of another machine has ended, as that machine
+    says now. One that can't be asked is not assumed to have."""
+    from tools.dashboard import remote_api
+    name, _, machine = ref.partition("@")
+    try:
+        target = remote_api.resolve(machine)
+        if target is None or target[0] == "unknown":
+            return False
+        status, data, _record = await remote_api.call_json(target, "GET", f"/api/session/{name}", None, timeout=ASK_THERE_S)
+        # Its own "not found" only: a machine that doesn't know the route, or isn't known, says 404 as well.
+        return isinstance(data, dict) and (status == 200 and data.get("is_live") is False or status == 404 and data == {"error": "not found"})
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def attend_document(org: str, note: str, anew: bool = False) -> dict:
+    """Somebody answers for the document from now on (documents.attend). What
+    the operator says while the session starts goes to it once it runs."""
+    from tools.dashboard import server, session_presence
+    from tools.dashboard.plugins.summary import documents
+    from tools.graph import ops as graph_ops
+    loop, docs, local = asyncio.get_running_loop(), document_service(), session_presence.local_machine()
+
+    def gone(ref: str) -> bool:
+        return _ended_here(ref) if _here(ref) else asyncio.run_coroutine_threadsafe(_ended_there(ref), loop).result(ASK_THERE_S + 5)
+
+    async def launch(workspace: str, text: str) -> str:
+        response = await server._create_session_from_body({"project": workspace}, workspace_org=org, primer_text=text, provenance={
+            "launched_by": FOR_DOCUMENT + note, "home_machine": local.machine_pub if local else "", "launch_op_id": ""})
+        said = json.loads(response.body)
+        if response.status_code >= 300:
+            logger.warning("summary: no session for a document: %s", said.get("error"))
+            raise documents.CantStart("A session to answer you couldn\u2019t be started. You can still read it.")
+        return said["tmux_name"]
+
+    def start(org: str, document: dict) -> str:
+        workspace = document_workspace(org)
+        if not workspace:
+            raise documents.CantStart("This organization has no workspace on this computer, so no session can answer you here.")
+        wrote = str((graph_ops.get_source(document["note"], org=org, peers=[]) or {}).get("session_id") or "")
+        text = documents.brief(document, wrote if re.fullmatch(r"[\w-]{1,80}", wrote) else "")
+        return f"{asyncio.run_coroutine_threadsafe(launch(workspace, text), loop).result(60)}@{machine_label()}"
+
+    out = await asyncio.to_thread(functools.partial(docs.attend, org, note, start, gone=gone, anew=anew))
+    if out.get("started"):
+        task = asyncio.create_task(_bring_when_running(docs, org, note, out["session"].partition("@")[0]))
+        _ATTENDING.add(task)
+        task.add_done_callback(_ATTENDING.discard)
+    return out
+
+
+_ATTENDING: set = set()                # kept, or a running task may be collected
+
+
+async def _bring_when_running(docs, org: str, note: str, name: str) -> None:
+    for _ in range(STARTING_S + 5):
+        await asyncio.sleep(1)
+        if not await asyncio.to_thread(_starting, name):
+            document = await asyncio.to_thread(docs._own, org, note)
+            if document:
+                await asyncio.to_thread(docs.bring, org, document["note"])
+            return
 
 
 _SUCCESSION = None

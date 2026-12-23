@@ -148,7 +148,7 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     pick(0);await wait(700);out.documentCanTalk=ed().classList.contains('can-talk')&&mic(ed()).getBoundingClientRect().width>=44;
     mic(ed()).click();await wait();v.setBufferText('say which');await wait();out.documentHears=ed().value==='say which'&&ed().classList.contains('talking');
     pick(1);await wait(1600);v.setBufferText('say which room');await wait();out.choosingAnotherSentenceKeepsListening=ed().value==='say which room'&&!!v.surfaceClaim&&D.querySelector('.dv-s.sel').textContent==='Sweep the room.';
-    D.querySelector('.dv-tray .send').click();await wait(100);out.documentSends=posts.length===1&&posts[0][1].text==='say which room'&&posts[0][1].start===15&&ed().value===''&&!v.surfaceClaim;
+    D.querySelector('.dv-tray .send').click();await wait(100);const said=posts.filter(p=>p[0].endsWith('/say'));out.documentSends=said.length===1&&said[0][1].text==='say which room'&&said[0][1].start===15&&ed().value===''&&!v.surfaceClaim;
     mic(ed()).click();await wait();v.setBufferText('and then');await wait();D.querySelector('.dv-done').click();await wait(900);out.leavingADocumentStops=!v.surfaceClaim&&v.micMode==='muted'&&!D.querySelector('.dv');
     W.DocumentView.open({note:'n1'});for(let n=0;n<40&&!D.querySelector('.dv-tray .ed');n++)await wait(50);out.documentKeepsUnsentWords=ed().value==='and then';ed().value='';W.DocumentView.close();await wait(500);W.fetch=real;
     // another organization comes in with a section and a card of the same names: the dictation goes on, and its words stay and go where they were begun
