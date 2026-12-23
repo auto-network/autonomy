@@ -279,9 +279,11 @@ def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runtime, "MOCK", False)
     monkeypatch.setattr(librarian, "_SERVICE", librarian.SummaryService(store))
     monkeypatch.setattr(librarian, "build_renderer", lambda *a: "openrouter")
-    assert runtime.reviewer() == "openrouter"                                    # never set: the default
+    keys = {f"{ORG}:openrouter.api-key": "sk-x"}
+    monkeypatch.setattr(librarian, "_credential_fn", lambda name: lambda: keys.get(name))
+    assert runtime.reviewer(ORG) == "openrouter"                                    # never set: the default
     settings_ops.write_by_key("session.summary.config", 1, "default", {"review_on": "plan"}, org="personal")
-    assert isinstance(runtime.reviewer(), plan_review.PlanFirst)
+    assert isinstance(runtime.reviewer(ORG), plan_review.PlanFirst)
 
     def broken(*a, **k):
         raise OSError("database is locked")
@@ -291,5 +293,6 @@ def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
     for read, who in ((broken, None), (lambda *a, **k: unusable, None), (lambda *a, **k: no_fields, None),
                       (lambda *a, **k: retired, "openrouter")):
         monkeypatch.setattr(settings_ops, "read_set", read)
-        assert runtime.reviewer() == who
+        assert runtime.reviewer(ORG) == who
+        assert runtime.reviewer("beta") is None                                     # it has no key: nobody either way
         assert store.config()["review_on"] == "openrouter"                       # everything else goes on with the defaults

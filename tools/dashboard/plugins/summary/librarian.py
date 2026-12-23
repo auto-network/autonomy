@@ -180,6 +180,14 @@ class MemoryStore:
 # --------------------------------------------------------------------------
 # Renderers from config
 
+def key_of(org: str, configured: str) -> str:
+    """The name of *org*'s own key, of the kind the setting *configured* names:
+    ``<organization>:<name>``, and the bare name in the operator's own space.
+    Empty when the endpoint takes none."""
+    name = configured.rpartition(":")[2]
+    return name if not name or org == "personal" else f"{org}:{name}"
+
+
 def _credential_fn(key: str):
     if not key:
         return lambda: None
@@ -359,10 +367,10 @@ class SummaryService:
                 self._dirty.discard(key)
                 self.notify(*key)
 
-    def _tiers(self, cfg: dict):
+    def _tiers(self, cfg: dict, org: str):
         if self._renderers is not None:
             return self._renderers
-        cred = str(cfg.get("credential") or "")
+        cred = key_of(org, str(cfg.get("credential") or ""))
         return (build_renderer(str(cfg["keyframe_model"]), str(cfg["keyframe_endpoint"]), cred),
                 build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]), cred))
 
@@ -394,7 +402,7 @@ class SummaryService:
                 kit_version=str(shown.get("kit_version") or ""),
                 primer_version=str(shown.get("primer_version") or ""),
                 deltas_since_keyframe=int(shown.get("deltas_since_keyframe") or 0))
-        keyframe, delta = (_Recorded(r, org) for r in self._tiers(cfg))
+        keyframe, delta = (_Recorded(r, org) for r in self._tiers(cfg, org))
         rows = pipeline.generate(
             session=session, new_markdown=latest["markdown"], overview_rev=int(latest["rev"]),
             prev=prev, keyframe=keyframe, delta=delta,

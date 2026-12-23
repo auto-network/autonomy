@@ -406,10 +406,12 @@ def notify(session_ref: str, text: str) -> bool:
 
 
 
-def reviewer():
-    """Who reads a question before it's shown, by ``review_on``. None: the
-    fixed checks alone, also while the setting can't be read: it may say that
-    the text is not for the default provider."""
+def reviewer(org: str):
+    """Who reads *org*'s questions before they are shown, by ``review_on``.
+    None: the fixed checks alone, first of all while the setting can't be read:
+    it may say that the text is not for the default provider. Then, without the
+    organization's own key: another's never pays for its questions, and without
+    one nothing is sent at all."""
     if MOCK:
         return None
     try:
@@ -418,10 +420,13 @@ def reviewer():
         logger.warning("summary: who reviews questions is unreadable; no model is asked", exc_info=True)
         return None
     try:
-        openrouter = librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]),
-                                              str(cfg.get("credential") or ""))
-    except Exception:  # noqa: BLE001
-        openrouter = None
+        credential = librarian.key_of(org, str(cfg.get("credential") or ""))
+        if credential and not librarian._credential_fn(credential)():
+            return None
+        openrouter = librarian.build_renderer(str(cfg["delta_model"]), str(cfg["delta_endpoint"]), credential)
+    except Exception:  # noqa: BLE001 — a key that can't be looked up is like none, for every kind of review
+        logger.warning("summary: the key for %s's reviews can't be looked up; no model is asked", org, exc_info=True)
+        return None
     on = cfg.get("review_on") or "openrouter"
     if on not in ("compare", "plan"):
         return openrouter

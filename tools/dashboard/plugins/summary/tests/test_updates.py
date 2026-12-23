@@ -146,7 +146,7 @@ def test_a_report_during_the_review_is_not_overwritten():
     second = {"headline": "The block is on at the desk.", "detail": DONE["detail"]}
     e = answered()
     rv = Reviewer(during=lambda: report(e, step=2, **second) if len(rv.seen) == 1 else None)
-    e.svc.reviewer = lambda: rv
+    e.svc.reviewer = lambda org: rv
     report(e, step=1, **WORDS)
     e.svc.tick("autonomy")
     assert [s["state"] for s in work(e)["steps"]] == ["done", "active"] and "update" not in work(e)
@@ -154,7 +154,7 @@ def test_a_report_during_the_review_is_not_overwritten():
     assert work(e)["update"]["headline"] == second["headline"]
 
     rv2 = Reviewer(during=lambda: e.svc.revert("autonomy", KEY))
-    e.svc.reviewer = lambda: rv2
+    e.svc.reviewer = lambda org: rv2
     report(e, step=2, headline="Two checkouts were stopped so far.", detail=DONE["detail"])
     e.svc.tick("autonomy")
     row = e.store.get("autonomy", KEY)

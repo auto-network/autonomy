@@ -190,7 +190,7 @@ def test_the_librarian_does_not_undo_a_handover():
             inside.set()
             time.sleep(0.2)
             raise TimeoutError("slow")
-    e.svc.reviewer = Slow
+    e.svc.reviewer = lambda org: Slow()
     e.submit(GOOD)
     t = threading.Thread(target=lambda: e.svc.tick(ORG))
     t.start()

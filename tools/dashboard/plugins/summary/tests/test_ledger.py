@@ -89,7 +89,7 @@ def _service(renderer, store=None):
     from tools.dashboard.plugins.summary import asks
     from tools.dashboard.plugins.summary.runtime import MemoryAskStore
     return asks.AskService(store or MemoryAskStore(), notify=lambda *a: True, deliver=lambda *a: True,
-                           reviewer=lambda: renderer, on_review=activity.record_review, on_call=activity.record_call)
+                           reviewer=lambda org: renderer, on_review=activity.record_review, on_call=activity.record_call)
 
 
 ASK = {"ask_id": "a", "section": "Lending", "ask": "Should late tools block checkouts?", "why": "Two members have late tools.",

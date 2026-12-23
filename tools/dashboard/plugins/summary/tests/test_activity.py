@@ -434,7 +434,7 @@ def test_the_worth_test_never_takes_back_a_shown_card_or_a_design():
     e.now = time.time()
     e.submit(GOOD)
     e.svc.tick("autonomy")
-    e.svc.reviewer = lambda: _reviewer(needs_operator=False, risk="none")
+    e.svc.reviewer = lambda org: _reviewer(needs_operator=False, risk="none")
     e.submit({**GOOD, "why": "Shorter now."})
     e.svc.tick("autonomy")
     row = e.store.get("autonomy", "s1@tag:q1")

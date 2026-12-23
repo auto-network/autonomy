@@ -904,7 +904,7 @@ class AskService:
                 pass
 
     def _reviewer_within_budget(self, org: str, **keep):
-        renderer = self.reviewer() if self.reviewer else None
+        renderer = self.reviewer(org) if self.reviewer else None
         if renderer is None:
             return None, ""
         ok, why = self.reserve(org, **keep)

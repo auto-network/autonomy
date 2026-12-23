@@ -21,7 +21,7 @@ class Env:
         self.store = runtime.MemoryAskStore()
         self.sent, self.notes, self.live, self.now = [], [], live, 1_800_000_000.0
         self.svc = asks.AskService(self.store, notify=lambda ref, t: self.notes.append(t) or True,
-                                   deliver=self._deliver, reviewer=(lambda: review) if review else None,
+                                   deliver=self._deliver, reviewer=(lambda org: review) if review else None,
                                    clock=lambda: self.now)
 
     def _deliver(self, ref, msg, cid):
@@ -85,7 +85,7 @@ def test_a_review_that_ends_late_undoes_nothing(what, fails):
             if fails:
                 raise TimeoutError("slow")
             return RenderResult(output='{"verdict": "ok", "notes": []}', renderer="r", model="m", latency_ms=3)
-    e.svc.reviewer = lambda: Slow()
+    e.svc.reviewer = lambda org: Slow()
     e.submit({**GOOD, "why": "Newer words."})
     e.svc.tick("autonomy")
     row = e.store.get("autonomy", key)

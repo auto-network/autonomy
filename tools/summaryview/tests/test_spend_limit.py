@@ -25,7 +25,7 @@ def _renderer(status, metadata=None, *, headers=None, in_band=False, provider=""
         if in_band:
             return io.BytesIO(body)
         raise urllib.error.HTTPError(request.full_url, status, "no", headers or {}, io.BytesIO(body))
-    r = LLMRenderer(model="anthropic/claude-haiku-5.5", opener=open_, provider=provider)
+    r = LLMRenderer(model="anthropic/claude-haiku-5.5", opener=open_, provider=provider, api_key=lambda: "sk-x")
     r.sent = sent
     return r
 
@@ -97,3 +97,11 @@ def test_the_session_client_prints_what_a_call_cost(monkeypatch, capsys):
     openrouter.main(["chat", "--model", "m", "--prompt", "x"])
     assert "cost $0.001200" in capsys.readouterr().err and asked[0]["usage"] == {"include": True}
     assert openrouter.cost_of({"usage": {}}) == "cost not reported"
+
+
+def test_without_a_key_nothing_leaves():
+    sent = []
+    r = LLMRenderer(model="m", api_key=lambda: None, opener=lambda *a, **k: sent.append(a))
+    with pytest.raises(RenderError, match="nothing was sent"):
+        r.render(REQ)
+    assert sent == []

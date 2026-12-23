@@ -115,7 +115,7 @@ def test_the_setting_chooses(monkeypatch, on, kind):
     monkeypatch.setattr(runtime, "MOCK", False)
     monkeypatch.setattr(runtime.librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda strict: cfg)))
     monkeypatch.setattr(runtime.librarian, "build_renderer", lambda *a: "openrouter")
-    got = runtime.reviewer()
+    got = runtime.reviewer("alpha")
     assert (got if isinstance(got, str) else type(got).__name__) == kind
 
 
@@ -130,3 +130,34 @@ def test_the_account_is_the_dashboards_own_choice(monkeypatch):
     monkeypatch.setattr(session_launcher, "choose", lambda harness: (None, None))
     with pytest.raises(plan_review.PlanUnavailable, match="no Claude account"):
         plan_review.sign_in()
+
+
+@pytest.mark.parametrize("on", ["openrouter", "compare", "plan"])
+def test_each_organization_pays_with_its_own_key_or_nothing_is_sent(monkeypatch, on):
+    from tools.dashboard.plugins.summary import librarian
+    vault = {"alpha:openrouter.api-key": "sk-alpha", "openrouter.api-key": "sk-own"}
+    cfg = {"delta_model": "m", "delta_endpoint": "https://openrouter.ai/api/v1", "review_on": on, "credential": "alpha:openrouter.api-key"}
+    asked = []
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda strict=False: cfg)))
+    monkeypatch.setattr("agents.session_launcher._resolve_credential", lambda key: asked.append(key) or vault.get(key))
+
+    def key(org):
+        r = runtime.reviewer(org)
+        return getattr(r, {"openrouter": "", "compare": "decides", "plan": "fallback"}[on], r)._api_key()
+    assert (key("alpha"), key("personal")) == ("sk-alpha", "sk-own")
+    asked.clear()
+    assert runtime.reviewer("beta") is None and asked == ["beta:openrouter.api-key"]
+    with monkeypatch.context() as m:                            # a locked vault that raises: like no key, also for the plan
+        m.setattr(librarian, "_credential_fn", lambda name: lambda: 1 / 0)
+        assert runtime.reviewer("alpha") is None
+    cfg.update(credential="", delta_endpoint="http://localhost:8080/v1")        # one on this machine takes no key
+    assert runtime.reviewer("beta") is not None and key("beta") is None
+
+
+def test_the_session_pages_use_the_same_key(monkeypatch):
+    from tools.dashboard.plugins.summary import librarian
+    monkeypatch.setattr("agents.session_launcher._resolve_credential", lambda key: f"value of {key}")
+    svc = librarian.SummaryService(librarian.MemoryStore())
+    for org, name in (("beta", "beta:openrouter.api-key"), ("personal", "openrouter.api-key")):
+        assert {r._api_key() for r in svc._tiers(librarian.config_defaults(), org)} == {f"value of {name}"}

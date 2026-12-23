@@ -58,7 +58,7 @@ def test_the_librarian_may_take_the_claim_away(e, monkeypatch):
         return {"verdict": "return", "notes": ["You could go on with your default."], "cleaned": {"ask": a["ask"]}, "call": {}, "model": "m",
                 "cost_usd": 0, "latency_ms": 1, "needs_operator": True, "risk": "none"}
     monkeypatch.setattr(asks, "librarian_review", review)
-    e.svc.reviewer = lambda: SimpleNamespace()
+    e.svc.reviewer = lambda org: SimpleNamespace()
     for _ in range(3):
         ask(e, "q1", holds_up=STILL)
     assert seen[0]["holds_up"] == STILL and e.row("q1")["state"] == "shown" and e.row("q1")["holds_up"] == ""
@@ -120,7 +120,7 @@ def judged(e, monkeypatch, said, **says):
     monkeypatch.setattr(asks, "librarian_review", lambda a, r, **_kw: {
         "verdict": "ok", "notes": [], "cleaned": {}, "call": {}, "model": "m", "cost_usd": 0, "latency_ms": 1, "needs_operator": False, "risk": "none",
         "answers_differ": False, "their_words": False, "reason": "Both answers lead to the same work.", **says})
-    e.svc.reviewer = lambda: SimpleNamespace()
+    e.svc.reviewer = lambda org: SimpleNamespace()
     ask(e, asks.slug(said, 20), ask=said)
     return e.row(asks.slug(said, 20))
 

@@ -104,6 +104,8 @@ class LLMRenderer:
         key = self._api_key()
         if key:
             headers["Authorization"] = "Bearer " + key
+        elif self.provider == "openrouter":     # it would refuse, but it would have the words by then
+            raise RenderError("there is no OpenRouter key, so nothing was sent")
         if self.provider == "openrouter":
             headers["X-Title"] = "Autonomy summary renderer"
         data = json.dumps(self._body(req)).encode()
