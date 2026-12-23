@@ -27420,6 +27420,22 @@ def _loop_stall_sampler(stop: threading.Event):
             _stall_logger.debug("stall sampler error", exc_info=True)
 
 
+#: Whether this process answers requests: from the end of its start on.
+_answers_requests = False
+
+
+def _who_waits() -> str:
+    """Who a standstill of this process keeps waiting, for the log. While it
+    starts beside its predecessor nobody: that one serves until this one is
+    ready (reload_with_notice)."""
+    if _answers_requests:
+        return f"process {os.getpid()}, all requests hung this long"
+    before = worker_handoff.predecessor_pid()
+    if before is None:
+        return f"process {os.getpid()} was starting, nothing answered meanwhile"
+    return f"process {os.getpid()} was starting, process {before} serves until it is ready"
+
+
 async def _event_loop_watchdog():
     """Detect event-loop stalls and log them LOUD.
 
@@ -27441,6 +27457,7 @@ async def _event_loop_watchdog():
     try:
         while True:
             t0 = time.monotonic()
+            felt = _who_waits()
             await asyncio.sleep(_TICK)
             now = time.monotonic()
             _loop_heartbeat = now
@@ -27449,11 +27466,11 @@ async def _event_loop_watchdog():
             if lag >= _LAG_HANG_S:
                 _stall_logger.error(
                     "EVENT-LOOP STALL: loop blocked %.2fs — a sync or CPU-bound "
-                    "(GIL-holding) call is not yielding; all requests hung this long",
-                    lag,
+                    "(GIL-holding) call is not yielding; %s",
+                    lag, felt,
                 )
             elif lag >= _LAG_WARN_S:
-                _stall_logger.warning("EVENT-LOOP LAG: loop blocked %.2fs", lag)
+                _stall_logger.warning("EVENT-LOOP LAG: loop blocked %.2fs; %s", lag, felt)
     finally:
         # A loop that has shut down is not stalled. Leaving the id set made the
         # sampler thread report a phantom stall, with stack dumps, forever
@@ -27574,6 +27591,7 @@ _fleet_pause_watch_task: asyncio.Task | None = None
 
 
 async def _on_startup():
+    global _answers_requests
     global _dispatch_watcher_task, _mock_event_watcher_task, _harness_usage_poller_task
     global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task, _machine_disk_task
     global _codex_credentials_refresh_task
@@ -27888,6 +27906,7 @@ async def _on_startup():
         if os.environ.get("DASHBOARD_MOCK_EVENTS"):
             from tools.dashboard.dao.mock import mock_event_watcher
             _mock_event_watcher_task = asyncio.create_task(mock_event_watcher())
+        _answers_requests = True
         worker_handoff.mark_ready()
         await _emit_restart_complete()
         return
@@ -28351,6 +28370,7 @@ async def _on_startup():
     # exited. On a cold start (no predecessor) activation is immediate and the
     # restart-complete event keeps its pre-hand-off meaning.
     global _activation_task
+    _answers_requests = True
     worker_handoff.mark_ready()
     if worker_handoff.predecessor_pid() is not None:
         _activation_task = asyncio.create_task(
