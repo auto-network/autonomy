@@ -269,39 +269,43 @@ def test_result_and_title_of_the_work_are_titles():
 
 REAL = "Coming back to the page now returns you to the exact card you left."
 LIVE = "# Page\n## Done\n- Live, after one app restart: coming back to the exact card you left.\n"
-TRIED = "# Page\n## Done\n- ✅ Tried:  the session's back button returns to the card,  on a phone\n* tried: the row drags\n- We tried: nothing\n"
+TRIED = ("# Page\n## Done\n- ✅ Tried:  the session's back button returns to the card,  on a phone\n* tried: the row drags\n"
+         "- **Tried:** the box grows\n- **Tried**: it shrinks\n- We tried: nothing\n")
 
 
 def test_what_a_session_says_somebody_tried():
-    assert updates.tried_lines(TRIED) == ["the session's back button returns to the card, on a phone", "the row drags"]
+    assert updates.tried_lines(TRIED) == ["the session's back button returns to the card, on a phone", "the row drags", "the box grows", "it shrinks"]
     assert updates.tried_lines(LIVE) == [] == updates.tried_lines("")
 
 
-def test_the_promise_the_operator_tried_in_vain_goes_back_with_its_real_references():
-    """The stored line of 2026-12-23, as it was: it cited its commit and the
-    session whose overview said "live"."""
+@pytest.mark.parametrize("text", [REAL, "Back button goes to the card you opened", "You keep your place when you come back", "Swipe a card down to close it",
+                                  "Your phone remembers the card you left", "The page opens where you were", "Repaired the scales", "Built to last: you can come back"])
+def test_every_finished_line_is_built_unless_its_session_says_somebody_tried_it(text):
+    """No word decides it. The first is the stored line of 2026-12-23, with the
+    commit and the session it really cited; that session said "live"."""
     from tools.dashboard.plugins.summary import overview, projects
     seen = lambda kind, ref, **kw: (kind, "/" + ref)  # noqa: E731
-    refs = [{"kind": "commit", "ref": "f19d81fed639"}, {"kind": "session", "ref": "auto-1222-192551@SJC"}]
-    where = {"text": "The desk works.", "refs": [{"kind": "ask", "ref": "k"}]}
+    quote, where = "the session's back button returns to the card, on a phone", {"text": "The desk is open.", "refs": [{"kind": "ask", "ref": "k"}]}
 
-    def both(markdown, **more):
+    def shown(markdown, session="auto-1222-192551@SJC", text=text, **more):
+        refs = [{"kind": "commit", "ref": "f19d81fed639"}, {"kind": "session", "ref": session}]
         kw = dict(org="o", asks=set(), sessions=set(), resolve=seen, tried={"auto-1222-192551": updates.tried_lines(markdown)})
-        a = projects.check_status({"where": where, "changed": [{"text": REAL, "refs": refs, **more}]}, **kw)
-        b = overview.check({"where": where, "done": [{"text": REAL[:59], "refs": refs, **more}]}, topics=set, changed=dict, when=lambda *x: "", **kw)
-        return [len(a[0]["changed"]), len(b[0]["done"])], a[1] + b[1]
-    quote = "the session's back button returns to the card, on a phone"
-    for md, more in ((LIVE, {}), (LIVE, {"tried": "coming back to the exact card you left"}), (TRIED, {}), (TRIED, {"tried": "it works"}), (TRIED, {"tried": 7})):
-        kept, dropped = both(md, **more)
-        assert kept == [0, 0] and sum("Built:" in d for d in dropped) == 2
-    assert both(TRIED, tried="Tried: " + quote)[0] == both(TRIED, tried=quote)[0] == [1, 1]
-    refs[1]["ref"] = "auto-1222-000009@SJC"                      # another session's word is not this one's
-    assert both(TRIED, tried=quote)[0] == [0, 0]
+        a, _ = projects.check_status({"where": where, "changed": [{"text": text, "refs": refs, **more}], "next": [{"text": text, "refs": refs}]}, **kw)
+        b, _ = overview.check({"where": where, "done": [{"text": text[:59], "refs": refs, **more}]}, topics=set, changed=dict, when=lambda *x: "", **kw)
+        page = projects.page_status({"status": a})
+        assert page["next"][0]["text"] == text                                                          # what comes next has no proof to give
+        return [page["changed"][0], overview.for_page({"status": b}, aim="", run=None)["done"][0]]
+    for lines in (shown(LIVE), shown(LIVE, tried="coming back to the exact card you left"), shown(TRIED), shown(TRIED, tried="it works"),
+                  shown(TRIED, tried=7), shown(TRIED, session="auto-1222-000009", tried=quote)):         # another session's word is not this one's
+        assert [x["text"] for x in lines] == ["Built: " + text, "Built: " + text[:59]] and not any("proof" in x for x in lines)
+    assert shown(LIVE, text="**Built:** the desk opens")[0]["text"] == "Built: The desk opens"             # said once
+    for q in (quote, "Tried: " + quote):
+        assert [x["text"] for x in shown(TRIED, tried=q)] == [text, text[:59]]
 
 
-@pytest.mark.parametrize("text", ["Built: coming back returns you to the card you left", "Repaired the scales at the desk"])
-def test_a_line_that_promises_nothing_stands(text):
-    assert updates.untried(text, None, set(), {}) == ""
+def test_a_line_stored_before_there_was_a_proof_is_built():
+    from tools.dashboard.plugins.summary import projects
+    assert projects.page_status({"status": {"where": "x", "changed": [{"text": REAL, "refs": []}]}})["changed"][0]["text"] == "Built: " + REAL
 
 
 def test_both_writers_are_told():

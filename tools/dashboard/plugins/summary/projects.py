@@ -151,10 +151,8 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
         if not refs:
             dropped.append(f"{where}: \u201c{text[:60]}\u201d has no reference that resolves")
             return None
-        problem = updates.untried(text, item.get("tried"), cited, tried or {}) if where.startswith("changed") else ""
-        if problem:
-            dropped.append(f"{where}: \u201c{text[:60]}\u201d: {problem}")
-            return None
+        if where.startswith("changed"):
+            return {"text": updates.bare(text), "refs": refs, "proof": updates.proof(item.get("tried"), cited, tried or {})}
         return {"text": text, "refs": refs}
 
     out: dict[str, Any] = {}
@@ -194,6 +192,7 @@ def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     # A link that only opens a search shows nobody the thing.
     out = {k: [{**x, "refs": [r for r in x.get("refs") or [] if not r["href"].startswith("/search")]} for x in st.get(k) or []]
            for k in LISTS}
+    out["changed"] = [updates.as_shown(x) for x in out["changed"]]
     if st.get("about"):
         out["about"] = st["about"]
     out.update(where=st.get("where", ""), decided=decided or [], at=rec.get("status_at") or None)
@@ -306,12 +305,12 @@ Write:
 
 An open question (state "ask") has a card of its own beside this one. Never report it here, in any line: not that something awaits their answer, nor what they have to decide. When a project has only open questions to show, say what the work had reached before them.
 
-Each line is at most 90 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means, not that work happened. Never state more than the data shows: an overview that says "building" is not "done". A commit proves that something was built, never that it works for the person. Say that something works, or what they can do now, only when a session's overview has a line that begins with "Tried:" for it: cite that session and copy the line, word for word, into "tried". "Live" or "landed" there means only that it runs. Otherwise start the line with "Built:" or leave it out. They will try what you promise.
+Each line is at most 90 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means, not that work happened. Never state more than the data shows: an overview that says "building" is not "done". A commit proves that something was built, never that it works for the person; "live" or "landed" means only that it runs. The page writes "Built:" before every finished line, unless a session's overview has a line that begins with "Tried:" for exactly this: then cite that session and copy the line, word for word, into "tried". Don't write "Built:" yourself. "where" and the paragraphs may promise no more than the lines do. They will try what you promise.
 
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session" | "bead" | "note", "ref": "..."}}. For commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped.
 
 Write the status to /tmp/status.json in this shape:
-{{"where": {{"text": "...", "refs": [...]}}, "about": "...", "changed": [{{"text": "...", "refs": [...], "tried": "only for a promise"}}], "next": [], "risks": []}}
+{{"where": {{"text": "...", "refs": [...]}}, "about": "...", "changed": [{{"text": "...", "refs": [...], "tried": "the Tried: line, if there is one"}}], "next": [], "risks": []}}
 
 Then send it once:
 curl -sk -X POST "$GRAPH_API/api/summary/project/status" -H "Authorization: Bearer $CROSSTALK_TOKEN" -H "Content-Type: application/json" --data @/tmp/status.json

@@ -19,7 +19,7 @@ REF = [{"kind": "ask", "ref": KEY}]
 STORY = ("The desk now refuses a checkout while a tool is overdue, and shows which tool it is. A volunteer can still allow one "
          "more day. What remains is telling everyone who works the desk on Saturdays.")
 RAW = {"where": {"text": "The desk stops overdue tools; the volunteers are next.", "refs": REF},
-       "done": [{"text": "A block for overdue tools", "topic": "p-lending", "detail": STORY, "refs": REF}],
+       "done": [{"text": "Overdue tools can't be borrowed again", "topic": "p-lending", "detail": STORY, "refs": REF}],
        "now": [{"text": "Telling the volunteers", "topic": "p-lending", "detail": STORY, "refs": REF}], "next": []}
 PROJECTS = {"lending": {"name": "Lending rules", "members": [{"session": "s1@pub"}], "status_at": "2026-12-22T21:00:00Z",
                         "status": {"where": "The block is on.", "changed": [], "next": [], "risks": []}}}
@@ -64,7 +64,7 @@ def chk(raw, **kw):
 
 
 def test_lines_are_bounded_sourced_and_point_only_at_real_sections():
-    line = {"detail": STORY, "text": "A page with the whole history of a tool, every photo and every repair", "refs": REF}
+    line = {"detail": STORY, "text": "Members can now see a tool's whole history on one page, with photos", "refs": REF}
     out, dropped = chk({**RAW, "done": [{**line, "topic": "p-secret"}] * 9, "now": [{"text": "It is all live."}, "x"], "next": "no"})
     assert len(out["done"]) == 5 and all(len(x["text"]) <= 60 and x["topic"] is None for x in out["done"])
     assert out["now"] == [] and out["next"] == [] and len(dropped) == 2 and "It is all live." in dropped[0]

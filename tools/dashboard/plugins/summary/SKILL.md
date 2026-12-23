@@ -133,7 +133,8 @@ The page writes your project's status from it, and the operator tries what it
 promises. When somebody did a thing the way the operator would, on the live app,
 begin its line in `## Done` with `Tried:` ("- Tried: a session's back button
 returns to the card it was opened from, on a phone"). Only such a line lets the
-page say that it works; everything else it calls built. Say what wasn't tried.
+page say that it works; before everything else it writes "Built:". Only what
+worked is `Tried:`; what was tried and failed belongs in `## Now`.
 
 ## How their page looks
 

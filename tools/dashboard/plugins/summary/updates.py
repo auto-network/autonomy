@@ -214,28 +214,34 @@ def paragraph(text: Any) -> tuple[str, str]:
     return clip(detail, DETAIL_MAX), ""
 
 
-#: Words that promise the reader how something works for them today.
-_PROMISE = re.compile(r"\b(now|no longer|any ?more|from now on|you can|can't|cannot|works?|live|returns?|stays?|shows?)\b", re.I)
-
-
-_TRIED = re.compile(r"^\s*[-*]\s*(?:\u2705\s*)?Tried:\s*(.+?)\s*$", re.I | re.M)
+_TRIED = re.compile(r"^\s*[-*]\s*(?:\u2705\s*)?(?:\*\*Tried:\*\*|__Tried:__|\*\*Tried\*\*:|Tried:)\s*(.+?)\s*$", re.I | re.M)
+_BUILT = re.compile(r"^(?:\*\*)?built:(?:\*\*)?\s*", re.I)
 
 
 def tried_lines(markdown: str) -> list[str]:
     """What a session says in its overview that somebody has tried, the way the
-    operator would: its lines that begin with "Tried:"."""
+    operator would, and that worked: its lines that begin with "Tried:"."""
     return [" ".join(m.split()) for m in _TRIED.findall(markdown or "")]
 
 
-def untried(text: str, quote: Any, sessions: set[str], tried: dict[str, list[str]]) -> str:
-    """Why a finished line may not stand, or "". Told "coming back now returns
-    you to the exact card", the operator tried it, and it did not (2026-12-23):
-    a commit stood behind it, and a session whose overview said "live". So a
-    promise needs *quote*, a "Tried:" line, whole, of a session it cites."""
-    if not _PROMISE.search(text) or re.match(r"built\b", text, re.I):
-        return ""
+def proof(quote: Any, sessions: set[str], tried: dict[str, list[str]]) -> str:
+    """"tried" when *quote* is, whole, a "Tried:" line of a session in
+    *sessions*; else "built". Told "coming back now returns you to the exact
+    card", the operator tried it, and it did not (2026-12-23): a commit stood
+    behind it, and a session whose overview said "live". No word list decides
+    what is a promise; every finished line says which of the two it is."""
     said = " ".join(str(quote or "").split()).lower().removeprefix("tried:").strip()
-    if said and any(said == line.lower() for s in sessions for line in tried.get(s, ())):
-        return ""
-    return ("it promises how something works, and no session it cites says that somebody tried it. Start it with \"Built:\", or cite "
-            "the session and put its \"Tried:\" line, word for word, in \"tried\"")
+    return "tried" if said and any(said == line.lower() for s in sessions for line in tried.get(s, ())) else "built"
+
+
+def bare(text: str) -> str:
+    """*text* without a "Built:" of the writer's own: the page puts it there."""
+    out = _BUILT.sub("", text)
+    return out[:1].upper() + out[1:]
+
+
+def as_shown(line: dict) -> dict:
+    """A finished line for the page: "Built:" stands before it unless somebody
+    tried it. One written before there was a proof is built."""
+    return {**{k: v for k, v in line.items() if k != "proof"},
+            "text": line["text"] if line.get("proof") == "tried" else f"Built: {line['text']}"}

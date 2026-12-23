@@ -180,11 +180,10 @@ def check(raw: Any, *, org: str, asks: set[str], sessions: set[str], topics: Cal
         if not text or not refs:
             dropped.append(f"{where}: " + (f"\u201c{text[:60]}\u201d has no reference that resolves" if text else "empty"))
             return None
-        problem = updates.untried(text, item.get("tried"), cited, tried or {}) if where.startswith("done") else ""
-        if problem:
-            dropped.append(f"{where}: \u201c{text[:60]}\u201d: {problem}")
-            return None
-        out = {"text": updates.clip(text, n), "refs": refs}
+        finished = where.startswith("done")
+        out = {"text": updates.clip(updates.bare(text) if finished else text, n), "refs": refs}
+        if finished:
+            out["proof"] = updates.proof(item.get("tried"), cited, tried or {})
         topic = str(item.get("topic") or "")
         out["topic"] = topic if topic in known else None
         if at:
@@ -254,6 +253,7 @@ def for_page(rec: dict | None, *, aim: str, run: dict | None,
         session = session_of(x.pop("by", None) or [])
         if session:
             x["session"] = session
+    out["done"] = [updates.as_shown(x) for x in out["done"]]
     for x in out["done"]:
         x.setdefault("at", out["at"])
     if run:
@@ -280,12 +280,12 @@ A part of the goal that is "not finished" may be partly done: the commits and qu
 
 Give every line of done, now, waiting and next a detail: a light paragraph of 120 to 400 characters that opens when they tap the line: what it is, what it means for them, and what remains. Plain words, no ids or addresses, and nothing the data does not show.
 
-Each line is at most 60 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means for them, not that work happened. A commit proves that something was built, never that it works for the person. Say that something works, or what they can do now, only when there is a line in "tried" for it: cite that session and copy the line, word for word, into "tried". "Live" or "landed" there means only that it runs. Otherwise start the line with "Built:" or leave it out. They will try what you promise. Never state more than the data shows; a short list is better than a padded one.
+Each line is at most 60 characters, in plain words a person outside the code understands: no ids, file names, codenames or commit subjects. Say what it means for them, not that work happened. A commit proves that something was built, never that it works for the person; "live" or "landed" means only that it runs. The page writes "Built:" before every finished line, unless "tried" in the data has a line for exactly this: then cite that session and copy the line, word for word, into "tried". Don't write "Built:" yourself. "where" and the paragraphs may promise no more than the lines do. They will try what you promise. Never state more than the data shows; a short list is better than a padded one.
 
 Every line, and where, needs refs: 1 to 3 of {{"kind": "commit" | "ask" | "session" | "bead", "ref": "..."}}. For bead use the "ref" of a part of the goal; for commit use the "commit" value; for ask the question's "ref"; for session the "session" value. A line whose refs do not resolve is dropped. For what you take from a project's status, cite one of that project's commits, questions or sessions. Give each line the "topic" of the project its subject belongs to, judged by the project's name. "done_in" only says where the session that did it sits, which is often another subject. When no project fits, use null.
 
 Write it to /tmp/overview.json in this shape:
-{{"where": {{"text": "...", "refs": [...]}}, "done": [{{"text": "...", "detail": "...", "topic": "p-...", "refs": [...], "tried": "only for a promise"}}], "now": [], "waiting": [], "next": []}}
+{{"where": {{"text": "...", "refs": [...]}}, "done": [{{"text": "...", "detail": "...", "topic": "p-...", "refs": [...], "tried": "the line from \"tried\", if there is one"}}], "now": [], "waiting": [], "next": []}}
 
 Then send it once:
 curl -sk -X POST "$GRAPH_API/api/summary/overview/status" -H "Authorization: Bearer $CROSSTALK_TOKEN" -H "Content-Type: application/json" --data @/tmp/overview.json
