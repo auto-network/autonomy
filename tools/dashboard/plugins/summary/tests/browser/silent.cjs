@@ -24,7 +24,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await fresh(); await type('.say', 'When do we open?'); await send('.say'); await t.wait(120);
     out['the box is free at once'] = await box('.say') === '' && await line() === 'Sending'; await t.wait(400); out['it says what it waits for'] = await line() === 'Waiting for the server.';
     await type('.say', 'And on Sunday?'); await send('.say'); await t.wait(120); out['the next one goes too'] = await t.js('sent.length') === 2 && await box('.say') === '';
-    await t.wait(3300); out['after a minute it claims nothing'] = await line() === 'No answer yet. It may have arrived.'; await reply('ok'); await reply('ok'); await t.wait(200); out['an answer that late still counts'] = /^Delivered to/.test(await line()) && await t.js('sent.length') === 2;
+    await t.wait(3300); out['after a minute it claims nothing'] = await line() === 'No answer yet. It keeps trying.'; await reply('ok'); await reply('ok'); await t.wait(200); out['an answer that late still counts'] = /^Delivered to/.test(await line()) && await t.js('sent.length') === 2;
     // refused: back in the box, before what stands there by now
     await fresh(); await type('.say', 'First'); await send('.say'); await t.wait(80); await type('.say', 'Second'); await reply('no', 'new Error("HTTP 500")'); await t.wait(200); out['refused, both are there'] = /^First\s+Second$/.test(await box('.say'));
     // the page is loaded anew while it is on its way

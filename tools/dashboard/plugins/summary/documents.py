@@ -130,7 +130,7 @@ class DocumentService:
         return start, start + note_suggestions.units(place["source"])
 
     def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
-            files: list[dict] | None = None, part: str = "") -> dict:
+            files: list[dict] | None = None, part: str = "", n: str = "") -> dict:
         """What the operator said about the passage from *start* to *end* of
         *version*: whole sentences of one paragraph."""
         document = self._own(org, note)
@@ -160,7 +160,7 @@ class DocumentService:
         shown = "".join(" " if x.get("br") else x["t"] for x in note_passages.shown(last[1]["replies"][-1]["wording"])) if last else ""
         part = " ".join(part.split()) if part and " ".join(part.split()) in " ".join(shown.split()) else ""
         chosen = " ".join("".join(x["t"] for x in s["spans"]) for s in block["sentences"] if start <= s["start"] < end)
-        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, place={
+        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
             "kind": "passage", "ref": document["note"], "about": updates.clip(chosen, 120), "title": document["title"][:120],
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),

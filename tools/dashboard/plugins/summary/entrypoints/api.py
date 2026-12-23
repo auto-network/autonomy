@@ -740,15 +740,22 @@ async def post_document_say(request: Request) -> JSONResponse:
         return _err("start, end, version and text are required", 400)
     if any(isinstance(n, bool) or not isinstance(n, int) for n in (start, end, version)) or not isinstance(text, str):
         return _err("start, end and version are whole numbers; text is text", 400)
+    number = _number(body)
+    if isinstance(number, JSONResponse):
+        return number
     rt, note = _asks(), request.path_params["note"]
     principal = api_auth.principal_from_request(request)
     by = principal.persona_id or principal.subject or "operator"
 
     def say():
         out = None
+        for org in rt.PAGE_ORGS if number else ():      # said already, whatever has become of the document since
+            again = rt.document_service().messages.sent(org, number, text)
+            if again:
+                return again
         for org in rt.PAGE_ORGS:
             out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files, part=str(body.get("part") or "")[:4096],
-                                            machine_tag=librarian.machine_tag())
+                                            machine_tag=librarian.machine_tag(), n=number)
             if out["status"] != "missing":
                 break
         return out
@@ -1204,6 +1211,7 @@ async def summary_page(request: Request):
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
         "<meta name=\"theme-color\" content=\"#0f1012\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
         "<link rel=\"manifest\" href=\"/static/manifest.json\"><title>Autonomy</title></head><body>"
+        "<script src=\"/static/plugins/summary/page/again.js\"></script>"
         "<script src=\"/static/plugins/summary/page/seam.js\"></script>"
         "<script src=\"/static/plugins/summary/page/dictate.js\"></script>"
         "<script src=\"/static/plugins/summary/page/card-talk.js\"></script>"

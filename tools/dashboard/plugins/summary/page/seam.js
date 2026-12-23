@@ -2,8 +2,9 @@
  *
  * - window.FIXTURE: the first state, from GET /api/summary/state.
  * - window.SUMMARY_TRANSPORT: answer / message / revert / dismiss / seen, each one
- *   POST to the summary plugin; a non-2xx reply rejects, so the page says
- *   "That didn't send" and puts the question back.
+ *   POST to the summary plugin. What the person does is tried until the server
+ *   has it (again.js); a refusal rejects, so the page says "That didn't send"
+ *   and puts the question back.
  * - Live updates: the dashboard's event stream (setting.changed for asks and
  *   overviews), with polling as the fallback. Progress on an answered card
  *   goes through SUMMARY_VIEW.work() (in place, never disturbs); any other
@@ -40,6 +41,16 @@
     })).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) { if (!quiet) schedule(300); return d; });
   }
+  // What they do goes again by itself until the server has it. Words and answers wait for an hour, then they are given back; a card
+  // that was dismissed or an answer taken back shows at once, so a minute later the page says that it didn't work.
+  var HOUR = 3600e3, SOON = 50e3, again = window.SummaryAgain.make({
+    fetch: function (path, init) { return fetch(path, init); }, now: function () { return Date.now(); },
+    later: function (f, ms) { var t = setTimeout(f, ms); return function () { clearTimeout(t); }; },
+  });
+  function until(path, m, key, keep, hinge) { return answered(again.send(path, m, key, keep, hinge)).then(function (d) { schedule(300); return d; }); }
+  window.SUMMARY_UNTIL = until;
+  addEventListener('online', again.now);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) again.now(); });
   // Files go to the session's own machine, over the session viewer's upload; once the words are sent they show in that session as well.
   function tiles(m, d) {
     var by = {}; (m.files || []).forEach(function (f) { (by[f.session] = by[f.session] || []).push({ filename: f.name, rel_path: f.rel_path, mime: f.mime, size: f.size }); });
@@ -57,13 +68,13 @@
         return { name: f.filename, path: f.path, rel_path: f.rel_path, mime: f.mime, size: f.size, session: ref };
       });
     },
-    answer: function (m) { return post('/api/summary/answer', m).then(function (d) { return tiles(m, d); }); },
+    answer: function (m) { return until('/api/summary/answer', m, m.ask, HOUR).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
-    message: function (m) { return post('/api/summary/message', m).then(function (d) { return tiles(m, d); }); },
+    message: function (m) { return until('/api/summary/message', m, 'to ' + ((m.to || {}).ref || m.org), HOUR).then(function (d) { return tiles(m, d); }); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return post('/api/summary/message/dismiss', m); },
-    revert: function (m) { return post('/api/summary/revert', m); },
-    dismiss: function (m) { return post('/api/summary/dismiss', m); },
+    revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
+    dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
     // {topic} -> {started, reason}: write this project's status now.
     status: function (m) { return post('/api/summary/project/run', { project: String(m.topic || '').replace(/^p-/, '') }); },
     // {org} -> {started, reason}: write the organization's overview now.
@@ -115,7 +126,7 @@
 
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
   function load() {
-    if (inflight) return; inflight = true;
+    if (inflight) return; inflight = true; var asked = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
     answered(fetch('/api/summary/state', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
       if (r.status === 401) { location.href = '/unlock?next=' + encodeURIComponent('/summary'); throw new Error('auth'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -133,12 +144,13 @@
       var w = works(s), onPage = works(V.state()), needReplace = false;
       Object.keys(w).forEach(function (id) {
         if (JSON.stringify(w[id]) === JSON.stringify(lastWork[id])) return;
-        if (onPage[id]) V.work(id, w[id]); else needReplace = true;
+        if (onPage[id] && !(V.held && V.held(id))) V.work(id, w[id]); else needReplace = true;
       });
       lastWork = JSON.parse(JSON.stringify(w));
       var sh = shape(s);
       Object.keys(live).forEach(function (id) { if (w[id]) w[id].live = live[id]; });   // a full redraw keeps the ring
-      if (sh !== lastShape || needReplace) { lastShape = sh; V.replace(s); }
+      // While something of theirs is under way the page is handed every state: the first one asked for after it is settled frees the card.
+      if (sh !== lastShape || needReplace || V.held && V.held()) { lastShape = sh; V.replace(s, asked); }
     }).catch(function () { failed++; /* keep showing what we have */ })
       .then(function () { inflight = false; });
   }

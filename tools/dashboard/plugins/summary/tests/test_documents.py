@@ -349,6 +349,12 @@ def test_the_operator_through_the_routes(monkeypatch, d):
     assert c.post(f"/api/summary/document/{d.note}/undo", json={"comment": kept.json()["comment"]}).status_code == 200 and d.source() == TEXT
     assert c.post(f"/api/summary/document/{d.note}/decide", json={"message": ok.json()["id"], "keep": True}).status_code == 200
     assert c.post(f"/api/summary/document/{d.note}/decide", json={"message": "nope", "keep": True}).status_code == 404
+    once = {**d.at("Push gently."), "version": c.get(f"/api/summary/document/{d.note}").json()["version"], "text": "Slower.", "n": "1766500000000.1.a7c3e1"}
+    first = c.post(f"/api/summary/document/{d.note}/say", json=once).json()
+    assert first["status"] == "sent"
+    for version in (once["version"], 9):                      # sent again, also when the document has changed since: the first result
+        assert c.post(f"/api/summary/document/{d.note}/say", json={**once, "version": version}).json() == {**first, "repeat": True}
+    assert c.post(f"/api/summary/document/{d.note}/say", json={**once, "n": "short"}).status_code == 400
     assert c.post(f"/api/summary/document/{d.note}/say", json={**d.at("Push gently."), "version": 9, "text": "x"}).status_code == 409
     assert c.post(f"/api/summary/document/{d.note}/say", json={"start": "0", "end": 1, "version": 1, "text": "x"}).status_code == 400
     assert c.get("/api/summary/document/00000000-0000-4000-8000-000000000000").status_code == 404
