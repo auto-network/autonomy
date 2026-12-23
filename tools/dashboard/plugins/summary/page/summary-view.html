@@ -748,13 +748,45 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function barHeight(){if(sayBox.row&&!sayBox.hidden){box_=sayBox.full();return Math.ceil($('.say').getBoundingClientRect().height-sayBox.getBoundingClientRect().height+box_)||74}var on=sayBox.contains(document.activeElement)||sayBox.classList.contains('talking'),h=sayBox.getBoundingClientRect().height;box_=on&&box_||h;return Math.ceil($('.say').getBoundingClientRect().height-h+box_)||74}
  /* and what was said leaves the card its title and its buttons: beyond that it scrolls in itself */
  function talkRoom(){var c=pile[0],k=c&&c.querySelector('.acts'),h=c&&c.querySelector('h2');return Math.max(132,Math.round(innerHeight-stack.getBoundingClientRect().top-(box_||48)-26-28-10-52-(h?Math.min(96,h.offsetHeight):0)-(k?k.offsetHeight:0)))}
+ /* ---- what stands under a card glides, it doesn't jump ----
+    One number moves everything that touches: the card's lower edge and the message's upper one can't drift apart. It goes on from where it is and as fast
+    as it is when something new comes. Only words that are new appear; the others stay. Nothing moves while they type, speak, drag or read a card laid
+    open, nor for another section. A finger that comes down holds it where it is until its click has
+    come, which is a moment after it lifts: so a tap hits what it was meant for. The tap that began the glide holds nothing up. Measured (4 times slowed): a layout of the pile takes 0.23 ms, so the edge may be a real one. */
+ var AIM_MS=250;
+ var Glide=(function(){var m={x:0,v:0},k=300,bar=0,raf_=0,last=0,fresh=false,el_=null,nat=0,where='',went=[],aimed=true;
+   function gone(d){var t=Date.now();went=went.filter(function(w){return t-w[0]<AIM_MS});went.push([t,d])}
+   function still(){var e=document.activeElement;return calm.matches||wide.matches||document.hidden||down>0||!!openAsk||talking()||busyBox()||sayBox.contains(e)||sayBox.classList.contains('talking')||!!pile[0]&&body_(pile[0]).go!=='rest'}
+   function clear(){stack.style.marginBottom='';if(el_)el_.style.height=el_.style.boxSizing=el_.style.overflow=''}
+   function show(){if(!m.x){clear();return}stack.style.marginBottom=-m.x.toFixed(2)+'px';if(el_&&nat&&el_.isConnected){el_.style.boxSizing='border-box';el_.style.overflow='hidden';el_.style.height=Math.max(0,nat-m.x).toFixed(2)+'px'}}
+   function step(t){if(down>0||Date.now()-lifted<120){last=t;m.v=0;raf_=requestAnimationFrame(step);return}if(m.x&&(busyBox()||sayBox.contains(document.activeElement)||sayBox.classList.contains('talking')||openAsk||talking())){end();return}var dt=Math.max(1,Math.min(18,t-last)),n=Math.ceil(dt/4);last=t;var x0=m.x;for(var i=0;i<n;i++)pull(m,0,k,1,dt/n);gone(m.x-x0);if(calm.matches||wide.matches||Math.abs(m.x)<.3&&Math.abs(m.v)<.004){m.x=m.v=0;raf_=0;show();return}show();raf_=requestAnimationFrame(step)}
+   /* at once where it ends: a card is about to be laid open from its place, or the keyboard comes */
+   function end(){gone(-m.x);m.x=m.v=0;if(raf_)cancelAnimationFrame(raf_);raf_=0;show()}
+   function words(n){return n?[].slice.call(n.querySelectorAll('p,small,button')):[]}
+   function appear(e){e.animate([{opacity:0},{opacity:1}],{duration:240,delay:70,easing:'ease-out',fill:'backwards'})}
+   function soon(){lifted=0;fresh=true;clearTimeout(soon.t);soon.t=setTimeout(function(){fresh=false},60)}
+   function sweep(){$('.say').querySelectorAll('.ghost_').forEach(function(g){g.remove()})}
+   /* they aimed at a button that then moved on: another one may be under the finger when it lands, so such a tap counts for nothing */
+   addEventListener('pointerdown',function(){var t=Date.now();aimed=Math.abs(went.reduce(function(n,w){return t-w[0]<AIM_MS?n+w[1]:n},0))<=10},true);
+   stack.addEventListener('click',function(e){if(aimed||!e.isTrusted||!e.detail||!e.target.closest('.acts'))return;e.stopPropagation();e.preventDefault()},true);
+   return {end:end,off:clear,on:function(){nat=el_&&el_.isConnected?el_.offsetHeight:0;show()},soon:function(){if(!still())soon()},
+     /* a long way is not gone faster than about 11 px in a frame, and one that came late is not made up for: it takes longer, it doesn't jump */
+     set:function(h){if(bar)gone(bar-h);bar=h;root.style.setProperty('--bar',h+'px')},       /* the box of the row moves the edge by itself while it is in use */
+     bar:function(h){var was=bar,far;bar=h;root.style.setProperty('--bar',h+'px');if(h===was||!was)return;if(!fresh){gone(was-h);return}m.x+=h-was;far=Math.abs(m.x);k=Math.max(100,Math.min(300,Math.pow(1700/Math.max(1,far),2)));if(!raf_){last=performance.now();raf_=requestAnimationFrame(step)}},
+     /* *old* goes and *n* comes, both at the same place; either may be missing */
+     swap:function(old,n,change){var at_=org().id+'/'+(state.selected.topic||'')+'/'+(overOn()?'@':''),same=at_===where,box,had={},now={};where=at_;sweep();if(!old&&!n){change();return}if(!same||still()||old&&!old.offsetHeight){change();el_=n;m.x=same?m.x:0;return}
+       box=old&&old.getBoundingClientRect();words(old).forEach(function(e){had[e.textContent]=1});change();clear();el_=n;soon();if(!old){appear(n);return}
+       words(n).forEach(function(e){now[e.textContent]=1;if(!had[e.textContent])appear(e)});if(n&&words(old).every(function(e){return now[e.textContent]}))return;
+       var g=old;g.style.cssText='position:fixed;margin:0;pointer-events:none;box-sizing:border-box;overflow:hidden;left:'+box.left+'px;top:'+box.top+'px;width:'+box.width+'px;height:'+box.height+'px;max-width:none;z-index:0;'+(n?'background:none;box-shadow:none':'');
+       if(n)words(g).forEach(function(e){if(now[e.textContent])e.style.visibility='hidden'});g.classList.add('ghost_');g.inert=true;g.setAttribute('aria-hidden','true');$('.say').appendChild(g);g.animate([{opacity:1},{opacity:0}],{duration:n?110:180,easing:'ease-in',fill:'forwards'}).onfinish=function(){g.remove()};setTimeout(function(){g.remove()},400)}}})();       /* its fading may never end: the page was put away */
+ function fit(){Glide.off();fit_();Glide.on()}
  /* The box of the row has another size: a line more or less glides, a pull is followed. The card's own type and picture change only at rest,
     so that its text doesn't run anew while they talk. */
  var press=false,glideT=0;
  function busyBox(){return !!sayBox.row&&(sayBox.classList.contains('talking')||sayBox.classList.contains('typing')||!!sayBox.held)}
  function room(b,how){if(!wide||!sayBox||wide.matches)return;      /* the first box is made before the page is: nothing to make room in yet */
    if(b!==sayBox){if(foot.contains(b))footRoom_();return}
-   if(how==='glide'&&!calm.matches){root.classList.add('glide');void root.offsetHeight;clearTimeout(glideT);glideT=setTimeout(function(){root.classList.remove('glide');fit()},190);root.style.setProperty('--talk',talkRoom()+'px');root.style.setProperty('--bar',barHeight()+'px')}
+   if(how==='glide'&&!calm.matches){root.classList.add('glide');void root.offsetHeight;clearTimeout(glideT);glideT=setTimeout(function(){root.classList.remove('glide');fit()},190);Glide.end();root.style.setProperty('--talk',talkRoom()+'px');Glide.set(barHeight())}
    else if(!root.classList.contains('glide'))fit()}
  /* The foot of the full view lies over its text: buttons in one row or two, labels of one line or two, a box that grows, a photo, the keyboard. As much
     stays free under the text as the foot really is high, and a little air, so that the end of it can be pulled clear of the buttons. Whoever is at the end
@@ -766,7 +798,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function mostLines(b){if(wide.matches||b!==sayBox)return 99;return Math.floor((innerHeight-stack.getBoundingClientRect().top-26-74-28-132-($('.say .th')?142:0)-['.ex','.whose_'].reduce(function(n,x){var e=$('.say '+x);return n+(e?e.offsetHeight:0)},0))/24)}
  function rowMade(){if(rowMade.done)return;rowMade.done=true;root.addEventListener('pointerdown',function(e){press=!!e.target.closest('.acts,.foot .opt')},true);
    ['pointerup','pointercancel'].forEach(function(n){addEventListener(n,function(){if(!press)return;setTimeout(function(){press=false;[sayBox,$('.foot .ed')].forEach(function(b){if(b&&b.fit)b.fit()})},60)},true)})}
- function fit(){if(wide.matches)return;root.style.setProperty('--talk',talkRoom()+'px');root.style.setProperty('--bar',barHeight()+'px');if(!pile.length)return;root.style.setProperty('--edges',14*Math.min(2,pile.length-1+left_)+'px');
+ function fit_(){if(wide.matches)return;root.style.setProperty('--talk',talkRoom()+'px');Glide.bar(barHeight());if(!pile.length)return;root.style.setProperty('--edges',14*Math.min(2,pile.length-1+left_)+'px');
    pile.forEach(function(c){var i=c.querySelector('.in'),k=c.querySelector('.acts'),im=i.querySelector('.pv .im'),over=function(){return i.scrollHeight-i.clientHeight},same=busyBox()&&c.classList.contains('fitted');c.classList.remove('low');i.classList.add('long');if(!same){c.classList.remove('snug','snugger');if(im)im.style.height=im.style.aspectRatio=''}
      function shrink(){if(!im)return;im.style.height=im.style.aspectRatio='';var o=over();if(o>0){im.style.aspectRatio='auto';im.style.height=Math.max(96,im.offsetHeight-o)+'px'}}
      if(!same){shrink();['snug','snugger'].forEach(function(n){if(over()>0){c.classList.add(n);shrink()}});if(sayBox.row)c.classList.add('fitted')}c.classList.toggle('low',!!k&&c.clientHeight-k.offsetHeight<130);i.classList.toggle('long',over()>1);i.scrollTop=kept_[c.dataset.id]||0;fade(i)})}
@@ -833,13 +865,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var underId=null,underT=0;
  /* another card came on top: once it lies still, whatever moves under it */
  function underTop(){if(underT)return;underT=setTimeout(function(){underT=0;if(wide.matches||overOn())return;if(pile[0]&&body_(pile[0]).go!=='rest'){underTop();return}var a=topCard();if((a&&a.id)!==underId)drawUnder()},120)}
- function drawUnder(){var t=topic(),top_=(topCard()||{}).id;if(top_!==underId)newHere_={};underId=top_;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th');if(o_)o_.remove();fit();paint();return}if(t.now&&!blank_(org())&&!new_(org()))under.appendChild(el('p','now',t.now));var ot=$('.say .th');if(ot)ot.remove();if(!wide.matches){ot=panel();if(ot)$('.say').insertBefore(ot,$('.say').firstChild)}if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
+ function drawUnder(){var t=topic(),top_=(topCard()||{}).id;if(top_!==underId)newHere_={};underId=top_;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th:not(.ghost_)');if(o_)o_.remove();fit();paint();return}if(t.now&&!blank_(org())&&!new_(org()))under.appendChild(el('p','now',t.now));var ot=$('.say .th:not(.ghost_)'),pn=wide.matches?null:panel();Glide.swap(ot,pn,function(){if(ot)ot.remove();if(pn)$('.say').insertBefore(pn,$('.say').firstChild)});if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
    if(t.progress){var G={done:'done',active:'now',asks:'now',next:'rest'},n={done:0,now:0,rest:0},I=t.progress.items,p=el('section','plan'),h=el('h3',null,t.progress.title),m=el('div','meter'),k=el('div','key'),ul=el('ul');
      I.forEach(function(i){n[G[i.state]]++;add(ul,add(el('li',G[i.state]),el('i','d '+G[i.state]),el('span',null,i.text),i.state==='asks'&&t.asks.some(function(a){return a.id===i.ask&&!a.answer})?el('em',null,'Needs you'):null))});
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
      ['done','now'].forEach(function(g){if(n[g]){var f=el('i',g);f.style.width=100*n[g]/I.length+'%';m.appendChild(f)}});
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
-   aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th');       /* nobody to write to: no box; what was said there stands all the same */
+   aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th:not(.ghost_)');       /* nobody to write to: no box; what was said there stands all the same */
    if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
  function draw(){trouble_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
@@ -943,7 +975,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var fromTalk_=null,wroteHere_={};
  function talkTo_(a){if(openAsk&&openAsk.id===a.id&&fromTalk_===a.id)collapse();else CardTalk.open(a.id)}       /* never round in circles */
  function whole(id){var x=cardById(id);if(!x||wide.matches)return;if(window.CardTalk)CardTalk.close(true);if(openAsk&&openAsk.id===id)return;if(openAsk)collapse(true);expand(x.a,cardOf(x.a)||pile[0]);fromTalk_=id}
- function expand(a,c,block){fromTalk_=null;delete wroteHere_[a.id];if(openCard){openCard.style.visibility='';openCard.style.removeProperty('--lift')}openAsk=view.ask=a;openCard=c;view.lock=false;view.kept=0;fill(a);seatOf();
+ function expand(a,c,block){Glide.end();fromTalk_=null;delete wroteHere_[a.id];if(openCard){openCard.style.visibility='';openCard.style.removeProperty('--lift')}openAsk=view.ask=a;openCard=c;view.lock=false;view.kept=0;fill(a);seatOf();
    sheet.setAttribute('aria-label',a.kind==='info'?a.s.where:a.ask);scroll.scrollTop=0;view.y={x:view.R.t,v:0};view.z={x:1,v:0};viewPaint();
    sheet.classList.add('show','open');sheet.focus({preventScroll:true});head('open');
    if(block)setTimeout(function(){var b=document.getElementById('b-'+block);if(b&&openAsk===a)scroll.scrollTo({top:b.offsetTop-20,behavior:calm.matches?'auto':'smooth'})},380)}
@@ -1128,8 +1160,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
  function noticed(k,e,at){whenSeen(2600,function(){return e.isConnected&&!!e.offsetHeight&&!(k.seen_at>=at)},function(){k.seen_at=at;wire('seen',{ask:k.seen_key,at:at,org:org().id})})}
  /* in place, whatever else the page is holding back: it must not wait until the person has finished typing */
- function drawTalk(quiet){var o=org(),k=wide.matches||overOn()?talkOf(o):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex'),was=quiet?null:reading();if(old&&!k)old.remove();if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
-   var n=exchange(o);if(!n){if(old)old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.ed'));if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
+ function drawTalk(quiet){var o=org(),k=wide.matches||overOn()?talkOf(o):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex:not(.ghost_)'),was=quiet?null:reading();if(old&&!k)old.remove();if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
+   var n=exchange(o);if(!n&&!old)return;if(wide.matches){if(!n){old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.ed'))}else Glide.swap(old,n,function(){if(old)old.remove();if(n)at.insertBefore(n,at.querySelector('.ed'))});if(!n){if(!quiet&&!openAsk)fit();return}if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
  function freshTalk(s){var hit=false;s.orgs.forEach(function(n){var o=state.orgs.find(function(o){return o.id===n.id});if(!o||!o.talk||!n.talk||o.talk.to.ref!==n.talk.to.ref||JSON.stringify(o.talk)===JSON.stringify(n.talk))return;
      if(o.talk.seen_at>(n.talk.seen_at||''))n.talk.seen_at=o.talk.seen_at;if(newer(n.talk)<newer(o.talk))return;o.talk=n.talk;state.generated_at=s.generated_at;if(o===org())hit=true});if(hit)drawTalk()}
  function talkBox(o){var f=editor(function(v,up){return tells(o,v,up)});f.to=function(){return talkOf(o)&&talkOf(o).to.ref};f.draft('talk:'+o.id);f.placeholder=talkOf(o).to.label;return f}
@@ -1190,7 +1222,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(boxIs)boxIs=withKept_(boxIs);if(boxHeld()){sayWhose();return}var b=boxFor();if(b.swap){if(toOf[b.key]&&begun_(b.key))b=Object.assign({},b,{to:toOf[b.key],name:toOf[b.key].label});else toOf[b.key]=b.to}boxIs=b;sayBox.draft(b.key);b=boxIs=withKept_(b);sayBox.who=b.name;hint_();sayWhose()}
  /* the empty box says what writing in it does: it answers what stands above it, when that is its own session's word, and else begins something new. "Reply" beside
     that word shows the box, no more: speaking or typing is theirs to choose, and a keyboard never comes by itself (OD-144). */
- function hint_(){var h=$('.say .th'),m=h&&h.last_,b=boxIs,l=b&&b.over?linesOf(org()):[],mine=b&&b.over?!!l.length&&l[l.length-1].who==='them':!!(m&&m.reply&&m.to&&b&&b.to&&m.to.ref===b.to.ref);sayBox.placeholder=b&&b.name?(mine?'Reply to ':'Message ')+b.name:'Say something';
+ function hint_(){var h=$('.say .th:not(.ghost_)'),m=h&&h.last_,b=boxIs,l=b&&b.over?linesOf(org()):[],mine=b&&b.over?!!l.length&&l[l.length-1].who==='them':!!(m&&m.reply&&m.to&&b&&b.to&&m.to.ref===b.to.ref);sayBox.placeholder=b&&b.name?(mine?'Reply to ':'Message ')+b.name:'Say something';
    if(h)[].forEach.call(h.querySelectorAll('.reply_'),function(x){x.hidden=!mine})}
  var litT=0;function light_(){sayBox.classList.remove('lit_');void sayBox.offsetWidth;sayBox.classList.add('lit_');clearTimeout(litT);litT=setTimeout(function(){sayBox.classList.remove('lit_')},1600);if(!sayBox.classList.contains('can-talk'))sayBox.box.focus({preventScroll:true})}
  var sayBox=editor(function(v,up,for_){return (boxIs||boxFor()).send(v,up,for_)});sayBox.to=function(){var s=(boxIs||boxFor()).to;return s&&s.ref};$('.say').appendChild(sayBox);
@@ -1232,7 +1264,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
        var old_=small?all_.filter(function(k){return k===m||moved_(k)<=moved_(m)&&k.state!=='waiting'&&k.state!=='lost'}):[m];var out=sending.filter(function(k){return old_.some(function(y){return y===k||y.text===k.text})}),went_=o.messages.filter(function(k){return old_.indexOf(k)>=0});sending=sending.filter(function(k){return out.indexOf(k)<0});o.messages=o.messages.filter(function(k){return old_.indexOf(k)<0});delete atMsg[ref];
        var had_with={};old_.forEach(function(k){if(k!==m&&/^msg:/.test(k.id))had_with[k.id]=moved_(k);Object.keys(k.behind||{}).forEach(function(i){had_with[i]=k.behind[i]})});
        var what_=small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id},line_=function(){};
-       wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');b.remove();if(h&&!h.children.length)h.remove();if(!wide.matches)drawUnder();drawTopics();named_();
+       wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');if(!h||h.parentNode!==$('.say')){b.remove();if(h&&!h.children.length)h.remove()}if(!wide.matches)drawUnder();drawTopics();named_();
        line_=say('Dismissed.',function(){backAgain_(o.id,went_,out);wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)};(m.reply&&!small?b:b.lastChild).appendChild(x);
        if(m.reply&&small){var r_=el('button','put reply_','Reply');r_.hidden=true;r_.setAttribute('aria-label','Reply to '+who+' in the box below');r_.onclick=function(e){e.stopPropagation();light_()};b.lastChild.insertBefore(r_,x);more_(b.lastChild,m.id)}}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));
@@ -1244,7 +1276,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* a reply cut off at three lines opens where it is, and stays open while it is there */
  var openMsg=null,atMsg={};
  function more_(y,id){var p=y.querySelector('p');y.classList.toggle('all',openMsg===id);requestAnimationFrame(function(){if(openMsg!==id&&p.scrollHeight<=p.clientHeight+1)return;
-   var b=el('button','put more_',openMsg===id?'Less':'More');b.onclick=function(e){e.stopPropagation();openMsg=openMsg===id?null:id;y.classList.toggle('all',openMsg===id);b.textContent=openMsg===id?'Less':'More';fit();paint()};y.insertBefore(b,y.lastChild)})}
+   var b=el('button','put more_',openMsg===id?'Less':'More');b.onclick=function(e){e.stopPropagation();openMsg=openMsg===id?null:id;y.classList.toggle('all',openMsg===id);b.textContent=openMsg===id?'Less':'More';Glide.soon();fit();paint()};y.insertBefore(b,y.lastChild)})}
  /* ---- what the person asked for ----
     The server says what is known and in what words ("stands"); here a state only picks the mark. */
  var WISH={heard:'next',closed:'next',undone:'next',making:'now',built:'now',live:'done',done:'done'},wishAt={},FEW=['No','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve'];
@@ -1442,9 +1474,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function freshStatus(){var a=openAsk;if(!queued||!a||a.last||a.kind!=='info'||view.go!=='rest'||down>0||document.activeElement&&document.activeElement.closest('.foot .ed'))return;var i=$('.foot .ed');if(i&&i.classList.contains('has'))return;var n=null;
    queued.orgs.forEach(function(o){if(o.id===org().id)o.topics.forEach(function(t){if(t.id===a.topic)n=t})});var t=org().topics.find(function(t){return t.id===a.topic});if(!n||!n.status||!t||n.status.at===a.s.at&&JSON.stringify(n.run)===JSON.stringify(a.run))return;
    var was=reading(),y=scroll.scrollTop;state.generated_at=queued.generated_at;t.status=n.status;t.run=n.run;a.s=n.status;a.run=n.run;fill(a);scroll.scrollTop=y;var c=cardOf(a);if(c)face(c,a);glow(was)}
- var queued=null,shown=JSON.stringify([state.orgs,state.setup||0]),down=0,acted=0;
+ var queued=null,shown=JSON.stringify([state.orgs,state.setup||0]),down=0,acted=0,lifted=0;
  root.addEventListener('pointerdown',function(){down++},true);
- addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
+ addEventListener('pointerup',function(){down=0;lifted=Date.now()},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);
  function busy(){var i=$('.say .ed'),j=$('.foot .ed');return talking()||!!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||overOn()&&!!pile[0]&&!!pile[0]._over&&rowBusy(pile[0].querySelector('.in'))||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
  /* a dismissed card may come back once, when there is something for them; it then stands where a new card would */

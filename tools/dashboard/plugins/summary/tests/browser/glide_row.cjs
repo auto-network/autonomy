@@ -1,0 +1,26 @@
+/* The glide under a card and the text box with its row of buttons (front_page.words_above) move the same edge: only one of them at a time. */
+'use strict';
+const assert = require('assert/strict'), {open} = require('./touch.cjs'), {server} = require('./row_page.cjs'), out = {}, seen = {};
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r)); const t = await open('front-page-glide-row-' + process.pid), url = 'http://127.0.0.1:' + server.address().port + '/';
+  const js = code => t.js(`(async()=>{const F=document.getElementById('f'),W=F.contentWindow,D=F.contentDocument,v=Alpine.store('voice'),$=s=>D.querySelector(s),say=$('.say .ed'),wait=ms=>new Promise(r=>setTimeout(r,ms));${code}})()`);
+  const go = async () => { await t.go(url, 402, 874); await t.js('localStorage.clear();0'); await t.go(url, 402, 874); await js(`Alpine.store('flags',{get:k=>k==='voice.client_enabled'||k==='front_page.words_above'});for(let i=0;i<60&&!say.classList.contains('row_');i++)await wait(50)`); await t.wait(500); };
+  const comes = `const s=JSON.parse(JSON.stringify(W.SUMMARY_VIEW.state())),a='2026-12-22T21:30:00Z';s.orgs[0].messages=[{id:'msg:1',place:{kind:'card',ref:'q1',about:''},to:{ref:'s1@alpha',label:'Lending desk'},text:'Can we do it by Friday?',at:a,state:'replied',updated_at:a,seen_at:'2026-12-22T23:00:00Z',reply:{text:'Yes. The drill is back on Thursday, and the two saws are on their way.',at:a}}];W.SUMMARY_VIEW.replace(s);`;
+  const words = `say.querySelector('.mic').click();await wait(40);v.captureStatus='live';v.transportStatus='flowing';v.setBufferText('Block them from Monday on, but give everyone who has a drill at home a week to bring it back first, and tell the volunteers at the desk.');`;
+  /* each frame: the card's lower edge, what stands under it, whether the glide holds the edge, whether the box does */
+  const film = (does, ms = 1300) => js(`const rec=[];let on=true;(function f(){W.requestAnimationFrame(()=>{const m=$('.say .th:not(.ghost_)'),b=$('.say').getBoundingClientRect();rec.push([$('.stack .card').getBoundingClientRect().bottom,(m||say).getBoundingClientRect().top,!!$('.stack').style.marginBottom,!!D.querySelector('#sv.glide')]);if(on)f()})})();await wait(60);${does};await wait(${ms});on=false;return rec`);
+  const read = r => { const e = r[r.length - 1]; let step = 0, moved = 0, back = 0; for (let i = 1; i < r.length; i++) { const d = r[i][0] - r[i - 1][0]; step = Math.max(step, Math.abs(d)); if (Math.abs(d) > .4) moved++; if (Math.sign(d) && Math.sign(d) !== Math.sign(e[0] - r[0][0]) && Math.abs(d) > 1) back++; } return {way: Math.round(e[0] - r[0][0]), step: +step.toFixed(1), moved, back, both: r.filter(x => x[2] && x[3]).length, glided: r.some(x => x[2]), boxed: r.some(x => x[3]), over: r.filter(x => x[0] > x[1] + 1).length, left: e[2] || e[3]}; };
+  const end = () => js(`return [$('.stack .card').getBoundingClientRect().bottom,$('.say .th')?$('.say .th').getBoundingClientRect().top:0].map(Math.round)`);
+  try {
+    await go(); let r = seen.message = read(await film(comes)); out['a message comes while the box rests: it glides'] = r.glided && !r.boxed && r.moved >= 8 && r.step <= 12 && !r.back && !r.left;
+    await go(); r = seen.words = read(await film(words)); out['words come: the box moves the edge, and only the box'] = !r.glided && r.way < -10 && !r.left;
+    await go(); await js(comes + words); await t.wait(1300); const want = await end();
+    await go(); r = seen.both = read(await film(comes + 'await wait(110);' + words)); out['words come in the middle of the glide: never both at once, one way, and right at the end'] = r.glided && r.both === 0 && !r.back && !r.left && JSON.stringify(await end()) === JSON.stringify(want);
+    out['the card never lies over what stands under it'] = seen.both.over === 0 && seen.words.over === 0;
+    // a finger in the middle of the glide, with the row on
+    for (const [n, says] of [[0, 'Block them'], [1, 'Allow them']]) for (const ms of [40, 130, 1100]) { await go(); await js(`W.landed=null;W.addEventListener('pointerdown',()=>{W.landed=$('.stack .card .opt').getBoundingClientRect().top},true);W.did=[];W.SUMMARY_TRANSPORT.answer=m=>{W.did.push(m.text);return Promise.resolve({status:'answered'})};${comes}`); await t.wait(ms);
+      const p = await js(`const r=D.querySelectorAll('.stack .card .opt')[${n}].getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]`); await t.touch('touchStart', p[0], p[1]); await t.wait(70); const gone = await js(`return $('.stack .card .opt').getBoundingClientRect().top-W.landed`); await t.touch('touchEnd', p[0], p[1]); await t.wait(330);
+      const did = await js('return W.did'); seen[says + ms] = {gone, did}; out[`${ms} ms: a finger on ${says} holds the card and ${ms > 1000 ? 'presses it' : 'presses no other'}`] = Math.abs(gone) < 1 && (ms > 1000 ? did.join() === says : did.length === 0 || did.join() === says); }
+    if (process.env.SHOW) console.log(JSON.stringify(seen)); const failed = Object.entries(out).filter(([, ok]) => ok !== true); assert.deepEqual(failed, [], JSON.stringify([failed.map(f => f[0]), seen])); console.log('PASS front page glide, row (' + Object.keys(out).length + ' checks)');
+  } finally { await t.close(); server.close(); }
+})().catch(e => { console.error(e); process.exit(1); });
