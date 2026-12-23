@@ -65,8 +65,16 @@ def cmd_home(args) -> None:
 
 
 def _act(args, **body) -> None:
-    text = " ".join(args.text) if getattr(args, "text", None) else ""
+    text = " ".join([*(getattr(args, "text", None) or []), *(getattr(args, "after", None) or [])])
     _show(_call("POST", f"/api/landing/{args.id}/{args.landing_command}", {**body, "text": text}), True)
+
+
+def _review(args) -> None:
+    clear = args.cleared is not None
+    args.after = args.cleared if clear else args.refused
+    if not clear and not (args.text or args.after):
+        raise SystemExit("Say what is wrong: graph landing review ID --not-clear \"...\"")
+    _act(args, clear=clear)
 
 
 def register(subparsers) -> None:
@@ -88,15 +96,18 @@ def register(subparsers) -> None:
     review = commands.add_parser("review", help="Say whether you clear it (never your own)")
     review.add_argument("id")
     answer = review.add_mutually_exclusive_group(required=True)
-    answer.add_argument("--clear", action="store_true", dest="clear")
-    answer.add_argument("--not-clear", action="store_false", dest="clear")
+    # Each takes the words after it: argparse gives a list of words that stands
+    # behind an option to nobody, and refuses the command.
+    answer.add_argument("--clear", nargs="*", dest="cleared", metavar="TEXT", help="and what you checked")
+    answer.add_argument("--not-clear", nargs="*", dest="refused", metavar="TEXT", help="and what is wrong")
     review.add_argument("text", nargs="*", help="what you checked, or what is wrong")
-    review.set_defaults(func=lambda args: _act(args, clear=args.clear))
+    review.set_defaults(func=_review)
     tested = commands.add_parser("tested", help="Report a test run")
     tested.add_argument("id")
     tested.add_argument("--passed", type=int, required=True)
     tested.add_argument("--failed", type=int, default=0)
-    tested.add_argument("text", nargs="*", help="which tests")
+    tested.add_argument("text", nargs="*", help="which tests (before --passed, or as --note)")
+    tested.add_argument("--note", nargs="+", dest="after", metavar="TEXT", help="which tests")
     tested.set_defaults(func=lambda args: _act(args, passed=args.passed, failed=args.failed))
     for name, help_text, needs in (("hold", "Stop it from landing, and say why", "+"),
                                    ("lift", "Lift the hold you placed", "*"), ("withdraw", "Take your request back", "*")):
