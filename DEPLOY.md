@@ -899,14 +899,21 @@ the store is writable.
 ### The first set-up
 
 Until somebody has created an identity on a dashboard it has no password to ask
-for, so it answers in full only at `http://localhost` on its own computer (with
-Docker Engine 28 or later, and until it has started its first session) or to a browser that has entered a code. The
-installer prints that code with a link, each start prints one in the container's
+for, so it answers in full only on its own computer, at `http://localhost` and,
+where its port is open to that computer only, at `https://localhost:8080` (with
+Docker Engine 28 or later, and until it has started its first session), or to a
+browser that has entered the setup code. The installer prints that code with a link, each start prints one in the container's
 output, and this prints a new one:
 
 ```bash
 docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup
 ```
+
+Set the dashboard up **before** you put a reverse proxy or a tunnel of your own
+in front of it. A request that carries a proxy's marks (`X-Forwarded-For`,
+`Forwarded`, `Via` and the like) is asked for the code, but one that is passed
+on without any (a bare `proxy_pass`, a TCP forward) looks like the computer
+itself. Other people with an account on that computer reach `localhost` too.
 
 A code works once, for 30 minutes, and lets that one browser in until the set-up
 is done. A dashboard in use without an identity asks for it too, once; nothing

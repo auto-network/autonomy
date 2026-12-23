@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>Set up this dashboard</title>
+  <title>Set up Autonomy</title>
   <!-- Inline: before set-up nothing under /static is served (first_setup.py). -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='#111827'/%3E%3Cpolygon points='229.05,107.52 282.95,107.52 386.81,404.48 125.19,404.48' fill='#fff'/%3E%3Cpolygon points='256.00,139.44 342.34,404.48 169.66,404.48' fill='#111827'/%3E%3Cpolygon points='172.08,270.40 339.92,270.40 352.28,305.74 159.72,305.74' fill='#fff'/%3E%3C/svg%3E">
   <style>
@@ -14,6 +14,8 @@
       font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     main { width: 100%; max-width: 440px; }
     h1 { font-size: 24px; margin: 0 0 12px; }
+    h2 { font-size: 18px; margin: 24px 0 8px; }
+    summary { padding: 10px 0; color: #a5b4fc; cursor: pointer; }
     p { margin: 0 0 16px; color: #d1d5db; }
     label { display: block; margin: 24px 0 6px; font-size: 14px; color: #9ca3af; }
     input { width: 100%; padding: 14px; font: 20px ui-monospace, Menlo, Consolas, monospace;
@@ -23,26 +25,33 @@
     button { width: 100%; margin-top: 12px; padding: 14px; font: inherit; font-weight: 600; color: #fff;
       background: #4f46e5; border: 0; border-radius: 10px; cursor: pointer; }
     button:disabled { opacity: .6; }
+    button.second { margin-top: 0; background: #374151; }
+    .whose { display: flex; align-items: center; gap: 8px; margin: 0 0 32px; color: #e5e7eb; font-weight: 600; }
+    .whose svg { width: 22px; height: 22px; color: #818cf8; }
     #error { min-height: 24px; margin: 12px 0 0; color: #fca5a5; }
     pre { margin: 0 0 16px; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
       background: #0b1220; border: 1px solid #374151; border-radius: 8px; user-select: all; }
-    .small { font-size: 14px; color: #9ca3af; }
   </style>
 </head>
 <body>
 <main>
-  <h1>Set up this dashboard</h1>
-  <p>Nobody has set a password here yet. To go on from this device, enter the code from the computer the dashboard runs on.</p>
+  <p class="whose"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg> Autonomy</p>
+  <h1>One more thing</h1>
+  <p>Autonomy is installed and waiting for you to set it up. To make sure it’s you, enter the setup code.</p>
   <form id="form">
-    <label for="code">Code</label>
+    <label for="code">Setup code</label>
     <input id="code" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" autofocus>
     <button id="go">Continue</button>
     <p id="error" role="alert"></p>
   </form>
-  <p>To get a code, run this on that computer:</p>
-  <pre>__COMMAND__</pre>
-  <p class="small">If it says there is no such container, <code>docker ps</code> shows its name.</p>
-  <p class="small">Already using this dashboard? What's new is that a dashboard without a password now asks for this code once. Everything on it is still there.</p>
+  <h2>Where is the code?</h2>
+  <p>Look at the window where you installed Autonomy. Its last lines show it, after “Your setup code”.</p>
+  <details>
+    <summary>The window is closed, or the code has run out</summary>
+    <p>On the computer where you installed Autonomy, open a terminal, paste this line and press Enter. It shows you a new code.</p>
+    <pre id="command">__COMMAND__</pre>
+    <button type="button" id="copy" class="second">Copy</button>
+  </details>
 </main>
 <script>
   (function () {
@@ -65,6 +74,14 @@
           error.textContent = "The dashboard didn't answer. Try again.";
           button.disabled = false;
         });
+    });
+    var copy = document.getElementById('copy');
+    copy.addEventListener('click', function () {
+      var said = function (text) { copy.textContent = text; };
+      try {
+        navigator.clipboard.writeText(document.getElementById('command').textContent)
+          .then(function () { said('Copied'); }, function () { said('Couldn’t copy, select it instead'); });
+      } catch (e) { said('Couldn’t copy, select it instead'); }
     });
     // The installer's link carries the code behind the #, which no server
     // sees; it leaves the address bar and the history at once.

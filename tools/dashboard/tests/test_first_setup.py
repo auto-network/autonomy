@@ -137,7 +137,12 @@ def test_the_page_says_what_to_do_and_how_to_get_a_code(fresh):
     page = client.get(first_setup.PAGE)
     assert page.status_code == 200
     assert first_setup.COMMAND in page.text
-    assert "Already using this dashboard?" in page.text
+    # Clear where the code stands, in nobody's jargon.
+    seen = re.sub(r"<style>.*?</style>|<script>.*?</script>", "", page.text, flags=re.S)
+    assert "Look at the window where you installed Autonomy. Its last lines show it" in seen
+    assert "container" not in seen and "docker ps" not in seen and "dashboard runs on" not in seen
+    assert seen.index("<details>") < seen.index(first_setup.COMMAND) < seen.index("</details>")
+    assert 'id="copy"' in seen and "</svg> Autonomy</p>" in seen   # nobody types that line; whose page it is
     assert "location.hash" in page.text and "history.replaceState" in page.text
     assert not re.search(r"""(?:src|href)=["'](?!data:)""", page.text)  # nothing it needs is refused
 
@@ -172,7 +177,7 @@ def test_a_code_runs_out_after_thirty_minutes(fresh, monkeypatch):
 def test_a_code_from_before_a_restart_does_not_work(fresh, capfd):
     old = first_setup.new_code()
     first_setup.on_start()
-    printed = re.search(r"code ([A-Z0-9-]{14}) ", capfd.readouterr().err).group(1)
+    printed = re.search(r"Your setup code: ([A-Z0-9-]{14}) ", capfd.readouterr().err).group(1)
     assert first_setup.use_code(old) is None
     assert first_setup.use_code(printed)
 
@@ -182,7 +187,7 @@ def test_a_dashboard_only_this_computer_reaches_names_no_address_for_others(fres
     first_setup.on_start()
     said = capfd.readouterr().err
     assert "https://<this computer>" not in said and "only this computer reaches it" in said
-    assert first_setup.use_code(re.search(r"enter ([A-Z0-9-]{14}) ", said).group(1))
+    assert first_setup.use_code(re.search(r"Your setup code, if it asks for one: ([A-Z0-9-]{14}) ", said).group(1))
     monkeypatch.setenv("AUTONOMY_DASHBOARD_BIND", "")   # every interface
     first_setup.on_start()
     assert "https://<this computer>:8080/first-setup" in capfd.readouterr().err
@@ -228,6 +233,47 @@ def test_the_local_door_is_open_when_the_installer_checked_docker(fresh, monkeyp
     monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
     for host in ("localhost", "127.0.0.1:8088", "[::1]"):
         assert _at_local_door(host).get("/api/identity/status").status_code == 200
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "::1"])
+def test_an_address_only_this_computer_reaches_asks_for_no_code(fresh, monkeypatch, bind):
+    """A page that nobody else can reach has no reason to ask."""
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
+    monkeypatch.setenv(first_setup.BIND_ENV, bind)
+    client = _wide()
+    for name in ("localhost:8080", "127.0.0.1:8080", "[::1]:8080"):
+        assert client.get("/api/identity/status", headers={"host": name}).status_code == 200, name
+    # Handed on under another name (a tunnel, tailscale serve), it asks.
+    for name in ("dashboard:8080", "box.tail1234.ts.net", "192.168.1.20:8080", "localhost.evil.test"):
+        assert _refused(client.get("/api/identity/status", headers={"host": name})), name
+    assert _refused(client.post("/api/identity/personal", json={},
+                                headers={"host": "localhost:8080", "origin": "https://evil.test"}))
+
+
+@pytest.mark.parametrize("mark", [
+    "x-forwarded-for", "X-Forwarded-Host", "x-forwarded-proto", "forwarded", "via", "x-real-ip", "x-client-ip",
+    "true-client-ip", "x-original-host", "cf-connecting-ip", "cf-ray", "cdn-loop", "tailscale-user-login",
+    "Tailscale-Funnel-Request", "ngrok-skip-browser-warning"])
+def test_what_a_proxy_on_this_computer_passes_on_is_asked_for_the_code(fresh, monkeypatch, mark):
+    """nginx and ngrok call it "localhost" by themselves."""
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
+    monkeypatch.setenv(first_setup.BIND_ENV, "127.0.0.1")
+    for client, name in ((_wide(), "localhost:8080"), (_at_local_door(), "localhost")):
+        assert client.get("/api/identity/status", headers={"host": name}).status_code == 200
+        assert _refused(client.get("/api/identity/status", headers={"host": name, mark: "203.0.113.7"}))
+
+
+@pytest.mark.parametrize("bind, checked, started", [
+    ("", "checked", False), (None, "checked", False), ("0.0.0.0", "checked", False), ("192.168.1.20", "checked", False),
+    ("127.0.0.1", "", False), ("127.0.0.1", "checked", True)])
+def test_otherwise_its_own_port_asks_for_the_code(fresh, monkeypatch, bind, checked, started):
+    from tools.dashboard.dao import auth_db
+
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, checked)
+    if bind is not None:
+        monkeypatch.setenv(first_setup.BIND_ENV, bind)
+    monkeypatch.setattr(auth_db, "any_session_started", lambda: started)
+    assert _refused(_wide().get("/api/identity/status", headers={"host": "localhost:8080"}))
 
 
 def test_the_local_door_asks_for_the_code_once_a_session_was_started(fresh, monkeypatch, capsys):

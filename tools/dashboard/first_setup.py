@@ -10,7 +10,10 @@ or has shown a code from it:
   (``AUTONOMY_LOCAL_DOOR=checked``) and this dashboard has not started a
   session yet, whose container shares its network; otherwise it asks for the
   code too. It
-  answers only to the names of the computer itself;
+  answers only to the names of the computer itself. Where the dashboard's own
+  port is published on the loopback only as well (``AUTONOMY_DASHBOARD_BIND``,
+  every new installation), ``https://localhost:8080`` is this door too: nobody
+  is asked for a code on an address that only their own computer reaches;
 * everywhere else — one page that asks for the code. The code is printed in
   the container's output at each start and by this module as a command, works
   once, and lets that one browser in until the set-up is done.
@@ -55,6 +58,13 @@ RESTART_TOKEN_HEADER = b"x-dashboard-restart-token"
 LOCAL_DOOR_KEY = "autonomy.local_door"
 LOCAL_DOOR_ENV = "AUTONOMY_LOCAL_DOOR"
 LOCAL_DOOR_CHECKED = "checked"
+#: Where docker-compose.yml publishes the dashboard's own port.
+BIND_ENV = "AUTONOMY_DASHBOARD_BIND"
+LOOPBACK = frozenset({"127.0.0.1", "::1", "[::1]"})
+#: What a proxy or a tunnel adds to a request it passes on. One on this same
+#: computer may well send it on as "localhost".
+PASSED_ON = (b"x-forwarded-", b"forwarded", b"via", b"x-real-ip", b"x-client-ip", b"true-client-ip",
+             b"x-original-", b"cf-", b"cdn-", b"tailscale-", b"x-tailscale-", b"ngrok-")
 LOCAL_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 #: No 0, O, 1, I or L: nothing on it can be read as something else.
@@ -186,16 +196,16 @@ def on_start() -> None:
     except OSError:
         logger.exception("no first set-up code could be made; only the local door can be used")
         return
-    if os.environ.get("AUTONOMY_DASHBOARD_BIND"):
+    if os.environ.get(BIND_ENV):
         # Published on this computer only (docker-compose.yml): an address of
         # this computer would be a closed door for another device.
         way = ("This dashboard is not set up yet, and only this computer reaches it.\n"
                "The installer printed its address and the way in from another device.\n"
-               f"If it asks for a code, enter {code}")
+               f"Your setup code, if it asks for one: {code}")
     else:
         way = ("This dashboard is not set up yet. To set it up from another device, open\n"
                f"  https://<this computer>:{os.environ.get('DASHBOARD_PORT') or 8080}{PAGE}\n"
-               f"and enter the code {code}")
+               f"Your setup code: {code}")
     print(f"\n{way} (it works once, for {CODE_TTL_S // 60} minutes).\n"
           f"A new code: {COMMAND}\n", file=sys.stderr, flush=True)
 
@@ -270,13 +280,25 @@ def local_door_open() -> bool:
         return False
 
 
+def _by_the_computer_itself(scope) -> bool:
+    """Whether the listener this came in by is one that only this computer
+    reaches, and it was called by the computer's own name. The plain listener
+    is (Compose); the dashboard's own port is where it is published so. What
+    was passed on for somebody else is not: whoever puts a proxy that says
+    nothing of itself in front does so after the set-up (DEPLOY.md)."""
+    if any(key.lower().startswith(PASSED_ON) for key, _value in scope.get("headers") or []):
+        return False
+    return bool(scope.get(LOCAL_DOOR_KEY)) or (
+        os.environ.get(BIND_ENV) in LOOPBACK and _host_name(_header(scope, b"host")) in LOCAL_NAMES)
+
+
 def door(scope) -> str | None:
     """How this caller is allowed to set the dashboard up: ``local``,
     ``code``, or not at all."""
     local = bool(scope.get(LOCAL_DOOR_KEY))
     if _other_site(scope) or (local and _host_name(_header(scope, b"host")) not in LOCAL_NAMES):
         return None
-    if local and local_door_open():
+    if _by_the_computer_itself(scope) and local_door_open():
         return "local"
     return "code" if _browser_admitted(_cookie(scope)) else None
 
@@ -377,7 +399,7 @@ class FirstSetupMiddleware:
                                           "the container's output says why"}, status_code=503)
         if token is None:
             return JSONResponse({"error": "That code isn't right, or it has run out. "
-                                          "Get a new one with the command below."},
+                                          "Below you see how to get a new one."},
                                 status_code=403)
         response = JSONResponse({"ok": True})
         # Secure except on the loopback door, where Safari drops such a cookie.

@@ -256,7 +256,9 @@ first_visit() {  # first_visit <dashboard container>
         echo "  from another device: https://<this-host>:${PORT}/ (self-signed certificate, accept once)"
     fi
     if [[ -n "$code" ]]; then
-        echo "  The code ${code} works once, for 30 minutes. A new one:"
+        echo
+        echo "  Your setup code: ${code}"
+        echo "  It works once, for 30 minutes. This shows a new one:"
         echo "    docker exec -u autonomy $1 python3 -m tools.dashboard.first_setup"
     fi
 }

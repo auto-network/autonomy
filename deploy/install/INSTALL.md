@@ -292,8 +292,8 @@ A new dashboard is reachable from this computer only. From another device,
 run the `ssh -L …` line the installer printed and open the
 `http://localhost…/first-setup#code=…` link beside it; or run the installer
 again with `--open-to-network` and use `https://<this-host>:8080`. Until the
-dashboard is set up it asks other devices for that code, which works once, for
-30 minutes. If it ran out, print a new one with
+dashboard is set up it asks other devices for the setup code, which the
+installer's last lines show and which works once, for 30 minutes. If it ran out, print a new one with
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
 Hand the link to the user only; do not enter the code for them.
 
