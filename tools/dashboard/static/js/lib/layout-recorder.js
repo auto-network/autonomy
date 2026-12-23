@@ -18,12 +18,13 @@
  *   sat sab safe areas | ah --app-height
  *   ht hb header top/bottom
  *   ct cb top/bottom of the session page's composer or the front page's reply bar
+ *   lb 1 while a picture or file is open over the session (it allows zoom)
  */
 (function () {
   'use strict';
 
   var COLUMNS = ['t', 'ev', 'vis', 'kb', 'pg', 'iw', 'ih', 'oh', 'vh', 'vt', 'vp', 'vs', 'sy',
-    'ch', 'dh', 'lvh', 'dvh', 'svh', 'sat', 'sab', 'ah', 'ht', 'hb', 'ct', 'cb'];
+    'ch', 'dh', 'lvh', 'dvh', 'svh', 'sat', 'sab', 'ah', 'ht', 'hb', 'ct', 'cb', 'lb'];
   var PAGES = ['summary', 'session', 'sessions', 'worktrees', 'design', 'present', 'presentations',
     'notes', 'mission', 'beads', 'search', 'terminal'];
   var MAX_ROWS = 240;
@@ -35,13 +36,21 @@
   var BASELINE_MS = 8000;
   var SLACK = 8;
 
+  // By size as well as focus: a text box inside a framed page (Design Studio,
+  // Mission) takes the focus where it cannot be seen from here. Sideways the
+  // window is always short, so there only focus can tell.
+  function keyboardUp(row, screenHeight) {
+    var short = row.vh < screenHeight * 0.75;
+    return short && (!!row.kb || row.iw < screenHeight * 0.75);
+  }
+
   /** Why this row is wrong, or null. Pure, so recordings can be judged in tests. */
   function judge(row, screenHeight) {
     if (!row.vis) return null;
     // Zoomed in, the window reports the magnified part only: positions say
     // nothing about the layout, but a zoom that stays is worth knowing about.
     if (row.vs > 1.05) return 'zoomed-in';
-    var keyboard = !!row.kb && row.vh < screenHeight * 0.75;
+    var keyboard = keyboardUp(row, screenHeight);
     // With no top inset the page starts below the status bar, so a window as
     // tall as the whole screen cannot be true.
     if (!keyboard && row.sat === 0 && row.ih >= screenHeight && row.ih > row.iw) return 'window-too-tall';
@@ -62,6 +71,7 @@
     var badReason = null;
     var badSince = 0;
     var savedReason = null;
+    var leftSaved = false;
     var lastSaveAt = -Infinity;
     var restHeight = {};
     var disabled = false;
@@ -142,6 +152,7 @@
         ah: round(parseFloat(root.style.getPropertyValue('--app-height'))),
         ht: header ? round(header.top) : null, hb: header ? round(header.bottom) : null,
         ct: composer ? round(composer.top) : null, cb: composer ? round(composer.bottom) : null,
+        lb: doc.querySelector('.sc-va-lightbox') ? 1 : 0,
       };
     }
 
@@ -172,7 +183,7 @@
       var reason = judge(row, win.screen.height);
       // At rest the height should never change at one width. When it does, one
       // of the two readings is wrong even if everything on the page agrees.
-      if (!reason && row.vis && !row.kb && row.ev === 'settle') {
+      if (!reason && row.vis && !row.kb && !keyboardUp(row, win.screen.height) && row.ev === 'settle') {
         var before = restHeight[row.iw];
         if (before !== undefined && Math.abs(before - row.ih) > 4) reason = 'height-moved';
         else restHeight[row.iw] = row.ih;
@@ -182,14 +193,18 @@
           // How it ended is half the evidence: by itself, or never.
           // (A moved height is accepted once saved, which is not a recovery.)
           if (savedReason && savedReason !== 'height-moved') save('back-to-normal');
-          badReason = null; savedReason = null;
+          badReason = null; savedReason = null; leftSaved = false;
         }
         if (!leaving) return;
         reason = badReason;
         if (!reason) return;
       }
       if (reason !== badReason) { badReason = reason; badSince = row.t; }
-      if (reason === savedReason) return;
+      if (reason === savedReason) {
+        // Still wrong as the operator leaves, often to force-quit.
+        if (leaving && !leftSaved) { leftSaved = true; save('left-while-wrong'); }
+        return;
+      }
       var confirmed = row.t - badSince >= CONFIRM_MS;
       if (!confirmed && !leaving) { win.setTimeout(function () { sample('settle'); }, CONFIRM_MS + 100); return; }
       if (row.t - lastSaveAt < MIN_SAVE_GAP_MS && !leaving) return;

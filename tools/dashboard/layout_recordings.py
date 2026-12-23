@@ -38,7 +38,7 @@ MAX_PER_REASON = 10
 
 COLUMNS = [
     "t", "ev", "vis", "kb", "pg", "iw", "ih", "oh", "vh", "vt", "vp", "vs", "sy",
-    "ch", "dh", "lvh", "dvh", "svh", "sat", "sab", "ah", "ht", "hb", "ct", "cb",
+    "ch", "dh", "lvh", "dvh", "svh", "sat", "sab", "ah", "ht", "hb", "ct", "cb", "lb",
 ]
 EVENTS = frozenset({
     "start", "resize", "rotate", "pageshow", "pagehide", "route", "visible", "hidden",
@@ -51,6 +51,7 @@ PAGES = frozenset({
 REASONS = frozenset({
     "baseline", "window-too-tall", "height-moved", "composer-low", "composer-high",
     "composer-under-keyboard", "gap-above-keyboard", "zoomed-in", "back-to-normal",
+    "left-while-wrong",
 })
 
 
@@ -63,7 +64,14 @@ def _clean(body: object) -> dict | None:
     """The storable recording, or None when it holds anything unexpected."""
     if not isinstance(body, dict) or body.get("reason") not in REASONS:
         return None
-    if body.get("columns") != COLUMNS or not _number(body.get("page_age_ms")):
+    # Known names, not one exact list: a phone still running the previous
+    # version must not have its recording refused after a deploy.
+    columns = body.get("columns")
+    if not (isinstance(columns, list) and columns
+            and all(isinstance(name, str) and name in COLUMNS for name in columns)
+            and len(set(columns)) == len(columns)):
+        return None
+    if not _number(body.get("page_age_ms")):
         return None
     screen, rows, early = body.get("screen"), body.get("rows"), body.get("early")
     if not (isinstance(screen, dict) and set(screen) == {"w", "h", "dpr"}
@@ -72,9 +80,9 @@ def _clean(body: object) -> dict | None:
     if not isinstance(rows, list) or not 0 < len(rows) <= MAX_ROWS:
         return None
     for row in rows:
-        if not isinstance(row, list) or len(row) != len(COLUMNS):
+        if not isinstance(row, list) or len(row) != len(columns):
             return None
-        for name, value in zip(COLUMNS, row):
+        for name, value in zip(columns, row):
             allowed = {"ev": EVENTS, "pg": PAGES}.get(name)
             if allowed is not None:
                 if not isinstance(value, str) or value not in allowed:
@@ -89,7 +97,7 @@ def _clean(body: object) -> dict | None:
             return None
     return {
         "reason": body["reason"], "page_age_ms": int(body["page_age_ms"]),
-        "screen": screen, "early": early, "columns": COLUMNS, "rows": rows,
+        "screen": screen, "early": early, "columns": columns, "rows": rows,
     }
 
 

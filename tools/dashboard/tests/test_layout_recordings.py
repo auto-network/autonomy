@@ -85,10 +85,19 @@ def test_a_row_holding_anything_but_measurements_is_refused(client, change):
     assert client.get("/api/diag/layout").json()["recordings"] == []
 
 
+def test_a_phone_on_the_previous_version_is_still_heard(client):
+    body = recording()
+    body["columns"] = lr.COLUMNS[:-1]
+    body["rows"] = [row[:-1] for row in body["rows"]]
+    assert client.post("/api/diag/layout", json=body).json() == {"ok": True}
+    assert client.get("/api/diag/layout").json()["recordings"][0]["columns"] == lr.COLUMNS[:-1]
+
+
 def test_other_unexpected_shapes_are_refused(client):
     for body in (
         [], {}, {**recording(), "reason": "words"}, {**recording(), "rows": []},
-        {**recording(), "columns": ["text"]}, {**recording(), "early": [[1, "x", 2, 3]]},
+        {**recording(), "columns": ["text"]},
+        {**recording(), "columns": ["t"] * len(lr.COLUMNS)}, {**recording(), "columns": [[]]}, {**recording(), "early": [[1, "x", 2, 3]]},
         {**recording(), "screen": {"w": 1, "h": 2, "dpr": 3, "note": "x"}},
     ):
         assert client.post("/api/diag/layout", json=body).status_code == 400

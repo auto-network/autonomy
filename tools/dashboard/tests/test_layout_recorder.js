@@ -52,6 +52,7 @@ function phone({ standalone = true, status = 200 } = {}) {
   };
   const onFront = () => state.path === '/summary';
   const document = {
+    querySelector: (selector) => (selector === '.sc-va-lightbox' && state.picture ? {} : null),
     getElementById: (id) => (id === 'summary-frame' && onFront() ? frame : null),
     addEventListener: listen('doc:'), createElement: element, body: element(),
     get visibilityState() { return state.visibility; },
@@ -75,7 +76,7 @@ function phone({ standalone = true, status = 200 } = {}) {
     get innerHeight() { return state.ih; }, innerWidth: 402, outerHeight: 874, scrollY: 0, devicePixelRatio: 3,
     addEventListener: listen('win:'),
     visualViewport: {
-      addEventListener: listen('vv:'), scale: 1,
+      addEventListener: listen('vv:'), get scale() { return state.scale || 1; },
       get height() { return state.vh; }, get offsetTop() { return state.vt; }, get pageTop() { return state.vt; },
     },
     setTimeout(cb, ms) { timers.push({ at: state.clock + ms, cb }); return timers.length; },
@@ -154,6 +155,19 @@ describe('layout recorder', () => {
     assert.deepEqual(p.faults(), ['height-moved']);
   });
 
+  it('knows a keyboard opened inside a framed page (recorded in Design Studio)', () => {
+    const p = phone();
+    p.state.path = '/design/x';
+    p.pass(10000);
+    Object.assign(p.state, { ih: 443, vh: 443, vt: 369 });
+    p.fire('vv:resize');
+    p.pass(5000);
+    Object.assign(p.state, { ih: 812, vh: 812, vt: 0 });
+    p.fire('vv:resize');
+    p.pass(5000);
+    assert.deepEqual(p.faults(), []);
+  });
+
   it('ignores a wrong position that corrects itself, and a fitted keyboard', () => {
     const p = phone();
     p.pass(10000);
@@ -200,6 +214,24 @@ describe('layout recorder', () => {
     const zoomed = { vis: 1, kb: 0, iw: 122, ih: 246, vh: 246, vt: 275, sy: 275, vs: 3.3, sat: 0, ct: 485, cb: 537 };
     assert.equal(judge(zoomed, 874), 'zoomed-in');
     assert.equal(judge({ ...zoomed, vs: 1, iw: 402, ih: 812, vh: 812, vt: 0, sy: 0, ct: 734, cb: 812 }, 874), null);
+  });
+
+  it('shows a zoom that outlives its picture when the app is left', () => {
+    const p = phone();
+    p.pass(10000);
+    Object.assign(p.state, { picture: true, scale: 2.8, ih: 289, vh: 289, vt: 251 });
+    p.fire('vv:resize');
+    p.pass(5000);
+    p.state.picture = false;
+    p.pass(60000);
+    p.state.visibility = 'hidden';
+    p.fire('doc:visibilitychange');
+    p.fire('win:pagehide');
+    assert.deepEqual(p.faults(), ['zoomed-in', 'left-while-wrong']);
+    const { columns, rows } = p.posts.at(-1).body;
+    const at = (row, name) => row[columns.indexOf(name)];
+    assert.ok(rows.some((row) => at(row, 'lb') === 1 && at(row, 'vs') === 2.8));
+    assert.deepEqual([at(rows.at(-1), 'lb'), at(rows.at(-1), 'vs')], [0, 2.8]);
   });
 
   it('records how an episode ended', () => {
