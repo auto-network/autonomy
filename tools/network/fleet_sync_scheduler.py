@@ -152,6 +152,9 @@ _TRANSACTION_MAGIC = b"FSTX"
 _OPERATION_MAGIC = b"FSO1"
 _HEADER_LIMIT = 4096
 _SETTINGS_HINT_LIMIT = 256
+#: A running sweep says at most this often that settings have landed: everybody
+#: who hears it reads all of theirs again.
+SWEEP_SETTINGS_HINT_S = 10.0
 #: A resume trail carries the last few verified stream positions plus an
 #: exponentially thinned history, so its length is logarithmic in stream age.
 MAX_RESUME_BREADCRUMBS = 64
@@ -5943,6 +5946,8 @@ class FleetSyncScheduler:
 
             last_flush_at = asyncio.get_running_loop().time()
 
+            settings_unsaid, settings_said_at = False, float("-inf")
+
             async def apply_swept(items: list[AuthoredMutation]) -> None:
                 """Apply one swept run immediately, in arrival order.
 
@@ -5953,7 +5958,17 @@ class FleetSyncScheduler:
                 continues past it, so a non-contiguous commit leaves a hole
                 the cursor steps straight over and never revisits.
                 """
+                nonlocal settings_unsaid, settings_said_at
                 await asyncio.to_thread(store.apply_swept_page, items)
+                # Settings come long before a first copy ends. Said while it
+                # runs, spaced out, so that a workspace is known once it is
+                # here; whatever is left over is said when the sweep ends.
+                settings_unsaid = settings_unsaid or any(
+                    item.mutation.table == "settings" for item in items)
+                now = asyncio.get_running_loop().time()
+                if settings_unsaid and now - settings_said_at >= SWEEP_SETTINGS_HINT_S:
+                    _emit_settings_materialized(gap=True)
+                    settings_unsaid, settings_said_at = False, now
 
             #: Transactions THIS reply sent a group of without (yet) the
             #: last one. A floor at the end of the reply completes what this

@@ -114,6 +114,55 @@ def test_rows_landed_by_the_parked_signature_drain_wake_consumers(tmp_path: Path
         fss.set_settings_materialization_hook(None)
 
 
+def test_settings_that_land_early_in_a_long_sweep_are_known_before_it_ends(tmp_path: Path, monkeypatch) -> None:
+    """What was said in sessions comes after the settings and can take hours:
+    a workspace is known by then. The total the source says arrives too."""
+    from tools.network.fleet_sync.sweep_receive import first_copy_counts
+
+    root, a_key, b_key, a_path, b_path, entries = _pair(tmp_path)
+    _write_setting(a_path, "workspace")
+    db = GraphDB(a_path)
+    try:
+        db.conn.execute("INSERT INTO sources(id,type,title,metadata,created_at,ingested_at)"
+                        " VALUES('s1','session','t','{}','2026-08-19T00:00:00Z','2026-08-19T00:00:00Z')")
+        db.conn.execute("INSERT INTO thoughts(id,source_id,content,turn_number) VALUES('t1','s1','said',1)")
+        db.conn.commit()
+    finally:
+        db.close()
+    calls: list[dict] = []
+    heard: list[tuple[int, dict | None]] = []
+    apply = fss.SQLiteFleetSyncStore.apply_swept_page
+
+    def watched(self, items) -> None:
+        if any(item.mutation.table == "thoughts" for item in items):
+            conn = GraphDB(b_path).conn
+            heard.append((sum(1 for c in calls if c.get("gap")), first_copy_counts(conn)))
+            conn.close()
+        apply(self, items)
+
+    monkeypatch.setattr(fss.SQLiteFleetSyncStore, "apply_swept_page", watched)
+
+    async def run() -> None:
+        a = _scheduler(a_key, root, entries, a_path)
+        await a.start()
+        b = _scheduler(b_key, root, entries, b_path,
+                       peers={a_key.public_hex: [f"ws://127.0.0.1:{a.port}"]})
+        await b.start()
+        try:
+            await _eventually(lambda: bool(heard), timeout=15)
+        finally:
+            await b.stop(); await a.stop()
+
+    fss.set_settings_materialization_hook(lambda **kw: calls.append(kw))
+    try:
+        asyncio.run(run())
+    finally:
+        fss.set_settings_materialization_hook(None)
+    hints, counts = heard[0]
+    assert counts["total"] - counts["here"] == 1, counts                # all but what was said
+    assert hints == 1
+
+
 def test_a_first_copy_that_goes_as_a_delta_says_its_total_too(tmp_path: Path) -> None:
     """A second computer has often written a row of its own by then, and the
     other one has it: it is served changes in their order, no sweep."""
