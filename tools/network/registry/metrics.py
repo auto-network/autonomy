@@ -36,6 +36,7 @@ STREAM_REFUSE_REASONS = frozenset({
     "no_sni", "parse_error", "unrouted", "not_capable", "admission_denied",
     "stream_cap", "open_refused", "open_timeout",
 })
+RELAY_PATHS = ("page", "link", "machine")
 LEASE_EVENTS = frozenset({"register", "renew", "renew_all", "release", "expire"})
 DNS01_RESULTS = frozenset({"ok", "refused"})
 DNS_RCODES = frozenset({"noerror", "nxdomain", "refused", "servfail", "notimp",
@@ -73,7 +74,37 @@ class RegistryMetrics:
         self._dns_queries: Counter = Counter()       # (rcode,)
         self._gauges: list[tuple[str, str, Callable[[], dict]]] = []
 
+        self._bytes: Counter = Counter()             # (org, path, direction)
+        #: Process-wide, for the hourly totals (totals.py): no label at all.
+        self._links_opened = 0
+        self._refused_full = 0
+
     # -- counter event sites (cheap, monotonic) ----------------------------
+
+    def moved(self, org: str, path: str, direction: str, n: int) -> None:
+        """*n* bytes handed on: *path* page, link or machine; *direction* in
+        (toward the organization's machine), out, or through (machine to
+        machine, counted once)."""
+        if path in RELAY_PATHS and direction in ("in", "out", "through") and n > 0:
+            self._bytes[(_san_org(org), path, direction)] += n
+
+    def link_opened(self) -> None:
+        """A visitor received the first byte through a share link."""
+        self._links_opened += 1
+
+    def refused_full(self) -> None:
+        """Turned away because the relay itself was at a ceiling."""
+        self._refused_full += 1
+
+    def sums(self) -> dict:
+        """Totals since this process started, with nobody in them."""
+        moved = dict.fromkeys(RELAY_PATHS, 0)
+        for (_org, path, _direction), n in list(self._bytes.items()):
+            moved[path] += n
+        return {"links_opened": self._links_opened,
+                "pages_opened": sum(self._stream_opens.values()),
+                "refused_full": self._refused_full,
+                **{f"bytes_{path}": n for path, n in moved.items()}}
 
     def stream_opened(self, org: str) -> None:
         self._stream_opens[(_san_org(org),)] += 1
@@ -113,6 +144,7 @@ class RegistryMetrics:
         if direction not in ("in", "out") or n <= 0:
             return
         self._stream_bytes[(_san_org(org), direction)] += n
+        self.moved(org, "page", direction, n)
 
     def lease_event(self, org: str, event: str) -> None:
         if event not in LEASE_EVENTS:
@@ -236,6 +268,9 @@ class RegistryMetrics:
         emit("relay_stream_bytes_total",
              "Raw-stream bytes forwarded, by direction.", "counter",
              self._stream_bytes, ("org", "direction"))
+        emit("relay_bytes_total",
+             "Bytes handed on, by organization, path and direction.",
+             "counter", self._bytes, ("org", "path", "direction"))
         emit("relay_lease_events_total",
              "Hostname-lease control events, by type.", "counter",
              self._lease_events, ("org", "event"))

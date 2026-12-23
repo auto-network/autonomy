@@ -236,6 +236,8 @@ class _ViewerRelayChannel:
         #: Tunnel to detach the listener wherever this channel is torn
         #: down. None for every ordinary (non-session) channel.
         self.stream_token: Optional[str] = None
+        #: Set by Tunnel.add_viewer: whose bytes these are, and who counts them.
+        self.org, self.metrics = "", None
         self._on_writer_failure = on_writer_failure
         self._abuse_lease = abuse_lease
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -294,6 +296,10 @@ class _ViewerRelayChannel:
             self.start_close(CLOSE_BYTE_RATE_EXHAUSTED, "byte-rate lease exhausted")
             return False
         self._queued_bytes += len(payload)
+        if self.metrics is not None:
+            if not self.served:
+                self.metrics.link_opened()
+            self.metrics.moved(self.org, "link", "out", len(payload))
         self.served = True
         self._queue.put_nowait(payload)
         return True
@@ -538,6 +544,7 @@ class Tunnel:
             ),
             abuse_lease=abuse_lease,
         )
+        channel.org, channel.metrics = self.org, getattr(self, "metrics", None)
         self.channels[channel_id] = channel
         return channel
 
@@ -2554,6 +2561,8 @@ async def viewer_endpoint(
                 # member it makes resolve the token.
                 abuse_lease = abuse_limiter.acquire(resolved)
                 if abuse_lease is None:
+                    if metrics is not None:
+                        metrics.refused_full()
                     logger.warning(
                         "relay dial refused (%d): active-connection lease denied, "
                         "link=%s org=%s", CLOSE_LEASE_DENIED, link_ref(token), link.org_uuid,
@@ -2652,6 +2661,8 @@ async def viewer_endpoint(
                 except Exception:
                     viewer_close = (CLOSE_TUNNEL_TORN_DOWN, "the org's tunnel died mid-channel")
                     break
+                if metrics is not None:
+                    metrics.moved(link.org_uuid, "link", "in", len(raw))
                 if not relay_channel.served:
                     if replay_bytes + len(raw) <= FAILOVER_REPLAY_MAX_BYTES:
                         replay.append(bytes(raw))

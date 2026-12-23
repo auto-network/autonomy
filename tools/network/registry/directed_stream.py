@@ -346,6 +346,10 @@ class _TunnelScheduler:
                     leg.pair, CLOSED_TUNNEL_LOSS, RESET_TUNNEL_LOSS,
                     by=leg, dead=leg,
                 )
+                continue
+            metrics = getattr(self.tunnel, "metrics", None)
+            if kind == "data" and metrics is not None:
+                metrics.moved(self.tunnel.org, "machine", "through", len(payload))
 
 
 class DirectedStreamBroker:
@@ -457,6 +461,9 @@ class DirectedStreamBroker:
         per_tunnel, per_process = self._caps(capability)
         same = [p for p in self._pairs.values() if p.capability == capability]
         if len(same) >= per_process:
+            metrics = getattr(source, "metrics", None)
+            if metrics is not None:
+                metrics.refused_full()
             raise DirectedStreamError(PAIR_CAP_PROCESS)
         for tunnel in (source, destination):
             if len(self._pairs_on(tunnel, capability)) >= per_tunnel:
