@@ -282,6 +282,7 @@
   color: #fff;
   font: inherit;
   font-weight: 600;
+  min-height: 44px;
   padding: 0.5rem 0.9rem;
   cursor: pointer;
 }

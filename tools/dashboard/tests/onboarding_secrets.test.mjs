@@ -270,6 +270,7 @@ test('one named secret is asked for though onboarding leaves it out', async () =
   const done = [];
   window.addEventListener('onboarding-secrets:done', (e) => { done.push(e.detail.stored); });
   assert.equal(t('secrets-primary').textContent.trim(), 'Done');
+  assert.match(t('secrets-primary').className, /bg-indigo-600/);
   t('secrets-primary').click();
   assert.deepEqual(done, ['library:' + HIDDEN], 'no summary of one, and what was stored');
 });
@@ -283,6 +284,7 @@ test('leaving the one secret declines a request a refused value left open', asyn
   const done = [];
   window.addEventListener('onboarding-secrets:done', (e) => { done.push(e.detail.stored); });
   assert.equal(t('secrets-primary').textContent.trim(), 'Not now');
+  assert.doesNotMatch(t('secrets-primary').className, /bg-indigo-600/, 'Store is the thing to do');
   t('secrets-primary').click();
   await until(() => calls.some((c) => c.url.endsWith('/approval-decision') && c.body.outcome === 'declined'), 'the decline');
   assert.deepEqual(done, ['']);

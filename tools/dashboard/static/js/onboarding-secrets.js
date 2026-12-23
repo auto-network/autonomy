@@ -387,7 +387,8 @@ export var SECRETS_MARKUP = `
               <span class="text-xs text-gray-500 mr-auto hidden md:inline"
                     x-show="requested.length > 0 && !only" x-text="pendingCount === 0 ? 'Every secret is stored or left for later' : pendingCount + ' not answered yet'"></span>
               <button type="button" data-testid="secrets-primary"
-                      class="flex-1 md:flex-none md:ml-auto bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg px-5 py-3 md:py-2 text-sm font-semibold disabled:opacity-50"
+                      class="flex-1 md:flex-none md:ml-auto rounded-lg px-5 py-3 md:py-2 text-sm font-semibold disabled:opacity-50"
+                      :class="only && !storedCount ? 'border border-gray-600 text-gray-300' : 'bg-indigo-600 hover:bg-indigo-500 text-white'"
                       :disabled="!!busy"
                       @click="requested.length === 0 ? leave() : finish()"
                       x-text="only ? (storedCount ? 'Done' : 'Not now') : requested.length === 0 || pendingCount === 0 ? 'Continue' : 'Leave the rest for later'"></button>
