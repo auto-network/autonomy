@@ -293,7 +293,7 @@ def cmd_ask(args) -> None:
             if args.took:
                 print("nothing was taken yet either; send --took again with the reply")
         else:
-            print("your reply is on their page, under their message")
+            print(out.get("note") or "your reply is on their page, under their message")
             for line in args.took or []:
                 r = api("POST", "/api/summary/took", {"line": line, "message": args.words[1]})
                 print(f"  {r['id']}  {r['line']}: {r['state']}")

@@ -949,7 +949,27 @@ async def take_over(org: str, old: str, session: str) -> dict:
     return {"status": "away", "error": f"The machine {name} ran on can't be reached, or runs older code. Its cards are safe; run this again in a while."}
 
 
-def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> list[dict]:
+def sent_messages(org: str, seen: dict[str, str] | None) -> list[dict]:
+    """What the operator wrote and what came back, before it has its place on
+    the page (:func:`page_messages`)."""
+    try:
+        return message_service().for_page(org, seen, lambda ref: "", away=seen_book().all() or {})
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: messages of %s unreadable", org, exc_info=True)
+        return []
+
+
+def orphaned(m: dict, card: dict | None) -> bool:
+    """Whether the reply in *m*, to words on a *card* that is no longer on the
+    page, still has to reach them: it came after they dismissed the card, or
+    they hadn't seen it by then. What they had read doesn't come back."""
+    reply = (m.get("reply") or {}).get("at") or ""
+    unseen = "seen_at" in m and (m["seen_at"] or "") < reply
+    away_since = (card or {}).get("dismissed_at") if (card or {}).get("dismissed") else None
+    return bool(reply) and (unseen or bool(away_since) and reply > away_since)
+
+
+def page_messages(org: str, sent: list[dict], topics: list[dict]) -> list[dict]:
     names = {t["source"]["ref"]: t["title"] for t in topics if (t.get("source") or {}).get("ref")}
     try:
         titles = {} if MOCK else {s["ref"]: s["title"] for s in live_session_rows(org) if s["ref"]}
@@ -957,7 +977,7 @@ def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> 
         def label(ref: str) -> str:
             title = titles.get(ref) or names.get(ref) or ""
             return title[:60] if title and not SESSION_ID.match(title) else "the session"
-        out = message_service().for_page(org, seen, label, away=seen_book().all() or {})
+        out = [{**m, "to": {**m["to"], "label": label(m["to"]["ref"])}} for m in sent]
         heard: dict[str, list] = {}
         for v in reversed(asked_for(org) if any(m.get("reply") for m in out) else []):      # in the order they were named
             if v["message"]:
@@ -1749,6 +1769,22 @@ def build_state(selected: dict | None = None) -> dict:
                 if (row.get("answer") or {}).get("old") and card["state"] != "yours":
                     card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
             t["asks"].append(card)
+        # A reply to words on a card that has left the page stands in the card's section.
+        on_it, sent = {a["id"] for t in topics.values() for a in t["asks"]}, sent_messages(org, seen)
+        for m in list(sent):
+            if m["place"].get("kind") != "card" or m["place"].get("ref") in on_it:
+                continue
+            from tools.dashboard.plugins.summary import updates
+            try:
+                card = svc.card(org, m["place"]["ref"])
+                if orphaned(m, card):
+                    t = section(card or {"session_ref": m["to"]["ref"], "session": m["to"]["ref"].partition("@")[0], "created_at": m["at"]})
+                    m["place"] = {"kind": "section", "ref": t["id"], "about": "",
+                                  "on": updates.clip(m["place"].get("about") or (card or {}).get("ask") or "", 80)}
+                    t["_said"] = True
+            except Exception:  # noqa: BLE001 — one message is left out, never the page
+                logger.warning("summary: message %s has no place", m.get("id"), exc_info=True)
+                sent.remove(m)
         from tools.dashboard.plugins.summary import projects
         status = projects.decided_only([x for x in kept[OTHER_ID] if x["at"] > ((seen or {}).get("away:status:" + OTHER_ID) or "")])
         if status:
@@ -1783,7 +1819,7 @@ def build_state(selected: dict | None = None) -> dict:
                 (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
         # A project with neither a question nor a status is sent only when a
         # status could be written: the page keeps it among its quiet sections.
-        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked")}
+        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}
         for k, t in topics.items():
             if k.startswith(("p-", "s-")) and t["source"]:      # a message goes to the session the operator heard from last
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]
@@ -1799,6 +1835,7 @@ def build_state(selected: dict | None = None) -> dict:
         for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
                                                         -sum(1 for a in x["asks"] if "answer" not in a), x["_t"])):
             t.pop("_t")
+            t.pop("_said", None)
             t["asks"].sort(key=lambda a: ("answer" in a, a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
@@ -1821,7 +1858,7 @@ def build_state(selected: dict | None = None) -> dict:
         over = page_overview(org)
         talk = page_talk(org)
         orgs.append({"id": org, **_org_face(org), **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), "updated_at": max(stamps) if stamps else asks.now_iso(),
-                     "messages": page_messages(org, seen, out),
+                     "messages": page_messages(org, sent, out),
                      "topics": out or [{
             "id": "quiet", "label": "All", "title": "Nothing waiting",
             "source": {"kind": "session", "ref": ""}, "now": "No session is waiting on you.", "asks": []}]})

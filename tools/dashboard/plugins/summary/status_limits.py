@@ -6,7 +6,7 @@ never goes dark (2026-12-23; before, it stopped after 8 runs a day):
 * the time between two runs of a project grows with its runs of the last 24
   hours: 15 minutes for the first 8, 30 for the next 8, then 60. One the
   operator asks for needs 15 minutes, always;
-* against a runaway only: 40 runs per project and 160 per organization in any
+* against a runaway only: 40 runs per project and 400 per organization in any
   24 hours. Nothing counts by the calendar day, so nothing jumps at midnight;
 * no change since the last status, no run: the caller passes a fingerprint of
   the project's inputs (landed commits, bead changes, ask changes, overview
@@ -33,7 +33,7 @@ GAPS_S = ((8, FLOOR_S), (16, 30 * 60))     # (runs in the last 24 hours below th
 LONGEST_GAP_S = 60 * 60
 DAY_S = 24 * 3600
 PER_PROJECT_PER_DAY = 40
-PER_ORG_PER_DAY = 160
+PER_ORG_PER_DAY = 400                       # more than ten projects reach by themselves
 FAILURES_TO_STOP = 3
 RUNS_KEPT = 60                              # more than PER_PROJECT_PER_DAY: they are what is counted
 

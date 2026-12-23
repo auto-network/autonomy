@@ -179,3 +179,102 @@ def test_a_page_opened_before_a_handover_still_finds_the_session(routes, monkeyp
     for ref in ("theirs@alpha", "nobody@alpha"):            # s9 is another organization's
         assert m.post("message", {"to": {"ref": ref}, "text": "When?"}).status_code == 404
     assert len(m.out) == sent
+
+
+# ---- words on a card that has left the page (found 2026-12-23: three answers nobody could see)
+
+@pytest.fixture
+def gone(m, monkeypatch):
+    """A card they answered; every step has a second of its own."""
+    clock = {"t": int(time.time()) - 600}
+
+    def tick():
+        clock["t"] += 1
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock["t"]))
+    monkeypatch.setattr(asks, "now_iso", tick)
+    m.cards = runtime.ask_service()
+    m.cards.answer("autonomy", KEY, "coord", "", "op")
+    m.state = lambda: runtime.build_state()["orgs"][0]
+    m.found = lambda: [x["reply"]["text"] for x in m.state()["messages"] if x["place"]["kind"] == "section" and x["place"].get("on")]
+    m.write = lambda text="Give me a proper update.": m.send(text, ask=KEY, about="Turning the block on")["id"]
+    m.answers = lambda mid, text: m.svc.reply("autonomy", mid, "s1@alpha", text)
+    m.sees = lambda: [runtime.mark_seen(x["id"], x["updated_at"]) for x in m.state()["messages"] if x.get("reply")]
+    return m
+
+
+@pytest.mark.parametrize("order", ["written, dismissed, answered", "written, answered unseen, dismissed"])
+def test_an_answer_to_words_on_a_dismissed_card_stands_in_its_section(gone, order):
+    mid = gone.write()
+    if order.startswith("written, answered"):
+        gone.answers(mid, "It is on.")
+        assert gone.found() == []                               # it stands on the card
+        gone.cards.dismiss("autonomy", KEY)
+    else:
+        gone.cards.dismiss("autonomy", KEY)
+        assert gone.state()["topics"][0]["id"] == "quiet"        # nothing to say yet: no section for it
+        gone.answers(mid, "It is on.")
+    page = gone.state()
+    [t], [x] = page["topics"], page["messages"]
+    assert x["place"] == {"kind": "section", "ref": t["id"], "about": "", "on": "Turning the block on"} and t["asks"] == []
+    assert x["reply"]["text"] == "It is on." and x["seen_at"] is None and x["to"]["label"]
+    assert gone.cards.card("autonomy", KEY)["dismissed"]         # the card itself stays away
+    gone.sees()
+    assert gone.found() == (["It is on."] if order.startswith("written, dismissed") else [])
+    assert runtime.put_message_away("autonomy", x["id"][4:]) and gone.found() == [] and gone.state()["topics"][0]["id"] == "quiet"
+
+
+def test_what_they_had_read_before_they_dismissed_the_card_does_not_come_back(gone):
+    mid = gone.write()
+    gone.answers(mid, "It is on.")
+    gone.sees()
+    gone.cards.dismiss("autonomy", KEY)
+    assert gone.found() == [] and gone.state()["topics"][0]["id"] == "quiet"
+    gone.answers(mid, "And now it is off again.")                # a later one is news
+    assert gone.found() == ["And now it is off again."]
+
+
+def test_each_of_several_answers_is_there(gone):
+    ids = [gone.write(f"Update {i}?") for i in range(3)]
+    gone.cards.dismiss("autonomy", KEY)
+    for i in ids:
+        gone.answers(i, f"Answer {ids.index(i)}.")
+    assert sorted(gone.found()) == ["Answer 0.", "Answer 1.", "Answer 2."]
+    assert len({x["place"]["ref"] for x in gone.state()["messages"]}) == 1
+
+
+def test_a_card_that_is_on_the_page_keeps_its_messages(gone):
+    gone.answers(gone.write(), "It is on.")
+    assert gone.found() == [] and gone.state()["messages"][0]["place"]["kind"] == "card"
+
+
+@pytest.mark.parametrize("card,seen_at,found", [
+    ({"dismissed": True, "dismissed_at": "2026-12-23T03:00:00Z"}, "2026-12-23T03:10:00Z", True),
+    ({"dismissed": True, "dismissed_at": "2026-12-23T04:00:00Z"}, "2026-12-23T03:10:00Z", False),
+    ({"dismissed": True, "dismissed_at": "2026-12-23T04:00:00Z"}, None, True),
+    ({"dismissed": False}, None, True), ({"dismissed": False}, "2026-12-23T03:10:00Z", False),      # more than a week old
+    ({"dismissed": True}, "2026-12-23T03:10:00Z", False), ({"dismissed": True, "dismissed_at": None}, None, True),    # an older row, without the time
+    (None, None, True), (None, "2026-12-23T03:10:00Z", False)])                                      # its row isn't here
+def test_which_answers_are_still_owed(card, seen_at, found):
+    assert runtime.orphaned({"seen_at": seen_at, "reply": {"at": "2026-12-23T03:10:00Z"}}, card) is found
+    assert not runtime.orphaned({"seen_at": None}, card)
+
+
+def test_the_session_is_told_when_the_card_has_left_the_page(gone, monkeypatch):
+    client = TestClient(Starlette(routes=api.routes))
+    monkeypatch.setattr(api, "_caller_session", lambda r: ("s1", "autonomy"))
+    monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
+    first, second = gone.write(), gone.write("And now?")
+    assert client.post(f"/api/summary/message/{first}/reply", json={"text": "It is on."}).json() == {"status": "ok"}
+    gone.cards.dismiss("autonomy", KEY)
+    said = client.post(f"/api/summary/message/{second}/reply", json={"text": "Still on."}).json()
+    assert said["status"] == "ok" and "no longer on their page" in said["note"] and "stands in its section" in said["note"]
+
+
+def test_one_message_that_cannot_be_placed_never_takes_the_page_with_it(gone, monkeypatch):
+    bad = gone.write("One")
+    gone.cards.dismiss("autonomy", KEY)
+    gone.answers(bad, "It is on.")
+    other = gone.send("Two", topic="other-work")["id"]
+    gone.answers(other, "Here.")
+    monkeypatch.setattr(runtime, "orphaned", lambda m, card: 1 / 0)
+    assert [x["reply"]["text"] for x in gone.state()["messages"]] == ["Here."]

@@ -92,7 +92,7 @@ def test_org_cap_across_projects():
     for i in range(sl.PER_ORG_PER_DAY):
         assert lim.decide_and_reserve("o", f"p{i}", "f").run
     d = lim.decide_and_reserve("o", "another", "f")
-    assert not d.run and d.report == "160 runs in 24 hours for all projects"
+    assert not d.run and d.report == "400 runs in 24 hours for all projects"
 
 
 def test_three_failures_stop_the_project():

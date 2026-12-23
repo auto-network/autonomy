@@ -587,6 +587,11 @@ async def post_reply(request: Request) -> JSONResponse:
         return JSONResponse({**out, "status": "ok"} if out["status"] == "said" else out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
     out = await asyncio.to_thread(rt.message_service().reply, org, request.path_params["message_id"],
                                   f"{session}@{rt.machine_label()}", text)
+    if out["status"] == "ok" and (said_to.get("place") or {}).get("kind") == "card":
+        card = await asyncio.to_thread(rt.ask_service().card, org, said_to["place"]["ref"])
+        if not card or not rt.on_page(card, time.time()):
+            out["note"] = ("The card they wrote it on is no longer on their page. Your reply stands in its section, under their message. "
+                           "What you put on the card itself, they don't see.")
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
