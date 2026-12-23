@@ -220,6 +220,17 @@ def github_redirect_env(repos, alias_hosts=()) -> dict[str, str]:
     return env
 
 
+#: Sourced by every ``bash -c`` (BASH_ENV), which is how a harness runs its
+#: commands: at the session's memory limit the kernel then kills what the agent
+#: started before the agent, also when many small processes fill the limit.
+#: Only for ``-c``: the image's entrypoint is a bash script too, and the agent
+#: it becomes would inherit the value, which nobody may lower again.
+OOM_FIRST_FILE = "oom-first.sh"
+_OOM_FIRST = (
+    '[ -z "${BASH_EXECUTION_STRING-}" ] || '
+    "echo 500 2>/dev/null > /proc/self/oom_score_adj || :\n")
+
+
 def _capability_command_surface(
     capabilities, run_dir: Path, *, gh_broker: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -283,9 +294,15 @@ def _capability_command_surface(
             dest = shim_dir / name
             dest.write_text(src.read_text(encoding="utf-8"))
             dest.chmod(0o755)
+    (shim_dir / OOM_FIRST_FILE).write_text(_OOM_FIRST)
     return (
         {str(shim_dir): f"{CAPABILITY_BIN_DIR}:ro"},
-        {"AUTONOMY_CAPABILITY_BIN": CAPABILITY_BIN_DIR},
+        {"AUTONOMY_CAPABILITY_BIN": CAPABILITY_BIN_DIR,
+         "BASH_ENV": f"{CAPABILITY_BIN_DIR}/{OOM_FIRST_FILE}",
+         # The entrypoint's exec takes one level off. Without this the agent's
+         # commands run at level 1, and with a socket as stdin bash then takes
+         # them for a remote login and does not read BASH_ENV.
+         "SHLVL": "1"},
     )
 
 

@@ -65,6 +65,9 @@ def pinned(tmp_path, monkeypatch):
     from tools.graph import harness_credentials
     monkeypatch.setattr(harness_credentials, "signins_via_dashboard", lambda: False)
     monkeypatch.setattr(session_launcher, "choose", lambda harness, **kw: (None, None))
+    from agents import session_memory
+    monkeypatch.setattr(session_memory, "resolve",
+                        lambda *_a: session_memory.Limit(12288, "machine"))
     primer = tmp_path / "CLAUDE.md"
     primer.write_text("# primer\n")
     startup = tmp_path / "startup.sh"

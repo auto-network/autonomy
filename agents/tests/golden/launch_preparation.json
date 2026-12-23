@@ -7,6 +7,10 @@
    "--init",
    "--name",
    "auto-1106-claude",
+   "--memory",
+   "12288m",
+   "--memory-swap",
+   "12288m",
    "--network=host",
    "-e",
    "BD_ACTOR=container:auto-1106-claude",
@@ -52,6 +56,10 @@
    "LITERAL=plain",
    "-e",
    "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
+   "-e",
+   "BASH_ENV=/etc/autonomy/cap-bin/oom-first.sh",
+   "-e",
+   "SHLVL=1",
    "-w",
    "/workspace/repo",
    "autonomy/autonomy-developer",
@@ -75,7 +83,8 @@
    "<TMP>/run-claude/codex-config.toml": "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\nmodel = \"gpt-5.6-sol\"\n\n[projects.\"/workspace/repo\"]\ntrust_level = \"trusted\"\n\n[projects.\"<TMP>/platform-snapshot/fake-container-id\"]\ntrust_level = \"trusted\"\n",
    "<TMP>/run-claude/sessions/.session_meta.json": "{\n  \"type\": \"container\",\n  \"container_name\": \"auto-1106-claude\",\n  \"launched_at\": \"2026-11-06T23:00:00+00:00\",\n  \"harness\": \"claude\",\n  \"model\": \"claude-opus-5-6[1m]\",\n  \"needs_nested_docker\": false,\n  \"session_runtime\": \"standard\",\n  \"account_selection\": {\n    \"method\": \"environment\",\n    \"candidates_count\": 0,\n    \"excluded_count\": 0\n  },\n  \"org\": \"autonomy\",\n  \"graph_tags\": [\n    \"microvm\",\n    \"m1\"\n  ]\n}",
    "<TMP>/startup.sh": "#!/bin/sh\necho setup\n",
-   "<TMP>/run-claude/cap-bin/worktree_repo.py": "\"\"\"The worktree's repository name, as the session's dashboard names it.\n\nThe one resolver shared by push-signed, fetch-origin (copied beside them into\ncap-bin, agents.session_launcher.GITHUB_SESSION_TOOLS) and ``graph software\npublish``.\n\"\"\"\nimport os\nimport subprocess\n\n\ndef repo_name() -> str:\n    # The clone's own name for its repository, written by the session's commit\n    # setup in a container worktree and a VM clone alike (auto-5xjcf).\n    name = subprocess.run([\"git\", \"config\", \"--get\", \"autonomy.worktree.repo\"],\n                          capture_output=True, text=True).stdout.strip()\n    if name:\n        return name\n    if os.environ.get(\"AUTONOMY_SESSION_BACKEND\") == \"microvm\":\n        # A VM clone's origin is its launch bundle: without the config nothing\n        # names its repository, so refuse, never the bundle's name (auto-elc3o\n        # Pass B b615).\n        raise subprocess.CalledProcessError(1, \"git config --get autonomy.worktree.repo\")\n    url = subprocess.run([\"git\", \"remote\", \"get-url\", \"origin\"], capture_output=True,\n                         text=True, check=True).stdout.strip().rstrip(\"/\")\n    name = url.rsplit(\"/\", 1)[-1].rsplit(\":\", 1)[-1]\n    return name[:-4] if name.endswith(\".git\") else name\n"
+   "<TMP>/run-claude/cap-bin/worktree_repo.py": "\"\"\"The worktree's repository name, as the session's dashboard names it.\n\nThe one resolver shared by push-signed, fetch-origin (copied beside them into\ncap-bin, agents.session_launcher.GITHUB_SESSION_TOOLS) and ``graph software\npublish``.\n\"\"\"\nimport os\nimport subprocess\n\n\ndef repo_name() -> str:\n    # The clone's own name for its repository, written by the session's commit\n    # setup in a container worktree and a VM clone alike (auto-5xjcf).\n    name = subprocess.run([\"git\", \"config\", \"--get\", \"autonomy.worktree.repo\"],\n                          capture_output=True, text=True).stdout.strip()\n    if name:\n        return name\n    if os.environ.get(\"AUTONOMY_SESSION_BACKEND\") == \"microvm\":\n        # A VM clone's origin is its launch bundle: without the config nothing\n        # names its repository, so refuse, never the bundle's name (auto-elc3o\n        # Pass B b615).\n        raise subprocess.CalledProcessError(1, \"git config --get autonomy.worktree.repo\")\n    url = subprocess.run([\"git\", \"remote\", \"get-url\", \"origin\"], capture_output=True,\n                         text=True, check=True).stdout.strip().rstrip(\"/\")\n    name = url.rsplit(\"/\", 1)[-1].rsplit(\":\", 1)[-1]\n    return name[:-4] if name.endswith(\".git\") else name\n",
+   "<TMP>/run-claude/cap-bin/oom-first.sh": "[ -z \"${BASH_EXECUTION_STRING-}\" ] || echo 500 2>/dev/null > /proc/self/oom_score_adj || :\n"
   }
  },
  "codex": {
@@ -86,6 +95,10 @@
    "--init",
    "--name",
    "auto-1106-codex",
+   "--memory",
+   "12288m",
+   "--memory-swap",
+   "12288m",
    "--network=host",
    "-e",
    "BD_ACTOR=container:auto-1106-codex",
@@ -131,6 +144,10 @@
    "LITERAL=plain",
    "-e",
    "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
+   "-e",
+   "BASH_ENV=/etc/autonomy/cap-bin/oom-first.sh",
+   "-e",
+   "SHLVL=1",
    "-w",
    "/workspace/repo",
    "autonomy/autonomy-developer",
@@ -156,7 +173,8 @@
    "<TMP>/run-codex/codex-config.toml": "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\nmodel = \"gpt-5.6-sol\"\n\n[projects.\"/workspace/repo\"]\ntrust_level = \"trusted\"\n\n[projects.\"<TMP>/platform-snapshot/fake-container-id\"]\ntrust_level = \"trusted\"\n",
    "<TMP>/run-codex/sessions/.session_meta.json": "{\n  \"type\": \"container\",\n  \"container_name\": \"auto-1106-codex\",\n  \"launched_at\": \"2026-11-06T23:00:00+00:00\",\n  \"harness\": \"codex\",\n  \"model\": \"gpt-5.6-sol\",\n  \"needs_nested_docker\": false,\n  \"session_runtime\": \"standard\",\n  \"org\": \"autonomy\",\n  \"graph_tags\": [\n    \"microvm\",\n    \"m1\"\n  ]\n}",
    "<TMP>/startup.sh": "#!/bin/sh\necho setup\n",
-   "<TMP>/run-codex/cap-bin/worktree_repo.py": "\"\"\"The worktree's repository name, as the session's dashboard names it.\n\nThe one resolver shared by push-signed, fetch-origin (copied beside them into\ncap-bin, agents.session_launcher.GITHUB_SESSION_TOOLS) and ``graph software\npublish``.\n\"\"\"\nimport os\nimport subprocess\n\n\ndef repo_name() -> str:\n    # The clone's own name for its repository, written by the session's commit\n    # setup in a container worktree and a VM clone alike (auto-5xjcf).\n    name = subprocess.run([\"git\", \"config\", \"--get\", \"autonomy.worktree.repo\"],\n                          capture_output=True, text=True).stdout.strip()\n    if name:\n        return name\n    if os.environ.get(\"AUTONOMY_SESSION_BACKEND\") == \"microvm\":\n        # A VM clone's origin is its launch bundle: without the config nothing\n        # names its repository, so refuse, never the bundle's name (auto-elc3o\n        # Pass B b615).\n        raise subprocess.CalledProcessError(1, \"git config --get autonomy.worktree.repo\")\n    url = subprocess.run([\"git\", \"remote\", \"get-url\", \"origin\"], capture_output=True,\n                         text=True, check=True).stdout.strip().rstrip(\"/\")\n    name = url.rsplit(\"/\", 1)[-1].rsplit(\":\", 1)[-1]\n    return name[:-4] if name.endswith(\".git\") else name\n"
+   "<TMP>/run-codex/cap-bin/worktree_repo.py": "\"\"\"The worktree's repository name, as the session's dashboard names it.\n\nThe one resolver shared by push-signed, fetch-origin (copied beside them into\ncap-bin, agents.session_launcher.GITHUB_SESSION_TOOLS) and ``graph software\npublish``.\n\"\"\"\nimport os\nimport subprocess\n\n\ndef repo_name() -> str:\n    # The clone's own name for its repository, written by the session's commit\n    # setup in a container worktree and a VM clone alike (auto-5xjcf).\n    name = subprocess.run([\"git\", \"config\", \"--get\", \"autonomy.worktree.repo\"],\n                          capture_output=True, text=True).stdout.strip()\n    if name:\n        return name\n    if os.environ.get(\"AUTONOMY_SESSION_BACKEND\") == \"microvm\":\n        # A VM clone's origin is its launch bundle: without the config nothing\n        # names its repository, so refuse, never the bundle's name (auto-elc3o\n        # Pass B b615).\n        raise subprocess.CalledProcessError(1, \"git config --get autonomy.worktree.repo\")\n    url = subprocess.run([\"git\", \"remote\", \"get-url\", \"origin\"], capture_output=True,\n                         text=True, check=True).stdout.strip().rstrip(\"/\")\n    name = url.rsplit(\"/\", 1)[-1].rsplit(\":\", 1)[-1]\n    return name[:-4] if name.endswith(\".git\") else name\n",
+   "<TMP>/run-codex/cap-bin/oom-first.sh": "[ -z \"${BASH_EXECUTION_STRING-}\" ] || echo 500 2>/dev/null > /proc/self/oom_score_adj || :\n"
   }
  }
 }

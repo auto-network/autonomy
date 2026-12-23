@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1138,9 +1139,10 @@ def test_tool_target_without_expose_commands_skips_shim_dir(
     assert any(":/etc/autonomy/cap-bin:" in m for m in mounts)
     assert any(e.startswith("AUTONOMY_CAPABILITY_BIN=") for e in envs)
     shim_dir = run_dir / "cap-bin"
-    # The shim dir carries the gate and the GitHub session tools alone: no capability commands leak in.
+    # The shim dir carries what every session gets alone: no capability commands leak in.
     assert sorted(p.name for p in shim_dir.iterdir()) == [
-        "bd", "fetch-origin", "git-read-config", "git-remote-autonomy-dashboard", "push-signed",
+        "bd", "fetch-origin", "git-read-config", "git-remote-autonomy-dashboard",
+        "oom-first.sh", "push-signed",
         "worktree_repo.py"]
 
 
@@ -2441,6 +2443,8 @@ def test_golden_mount_argv_is_byte_identical(
         "-v", "{TMP}/CLAUDE.md:/home/agent/.codex/AGENTS.md:ro",
         "-v", "{TMP}/startup.sh:/startup.sh:ro",
         "-e", "AUTONOMY_CAPABILITY_BIN=/etc/autonomy/cap-bin",
+        "-e", "BASH_ENV=/etc/autonomy/cap-bin/oom-first.sh",
+        "-e", "SHLVL=1",
         "-w", "/workspace/repo",
         # The secrets (session token, setup token) arrive as files and are
         # exported by this prefix; none is a -e arg above.
@@ -3311,3 +3315,25 @@ def test_every_container_starts_with_a_memory_limit(
     assert cmd[cmd.index("--memory-swap") + 1] == "4096m"
     assert cmd.index("--memory") < cmd.index("session-widgets")
     assert asked == [("test-session", 4096)]
+
+
+@pytest.mark.parametrize("flag", ["-c", "-lc"])
+def test_at_the_limit_the_agents_commands_go_before_the_agent(tmp_path, flag):
+    """The agent as it really runs: exec'd by a bash entrypoint, its commands
+    given a socket as stdin."""
+    _mounts_, env = session_launcher._capability_command_surface((), tmp_path)
+    env = {**env, "BASH_ENV": str(tmp_path / "cap-bin" / session_launcher.OOM_FIRST_FILE),
+           "PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    entrypoint = tmp_path / "entrypoint.sh"
+    entrypoint.write_text('#!/bin/bash\nexec "$@"\n')
+    entrypoint.chmod(0o755)
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import socket, subprocess, sys\n"
+        "print(open('/proc/self/oom_score_adj').read().strip(), flush=True)\n"
+        "near, _far = socket.socketpair()\n"
+        "subprocess.run(['bash', sys.argv[1], 'cat /proc/self/oom_score_adj; exit 3'], stdin=near)\n")
+    own = Path("/proc/self/oom_score_adj").read_text().strip()
+    out = subprocess.run([str(entrypoint), sys.executable, str(agent), flag],
+                         env=env, capture_output=True, text=True, timeout=20)
+    assert out.stdout.split() == [own, "500"], out.stderr
