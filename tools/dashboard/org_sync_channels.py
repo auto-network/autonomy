@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Callable, Mapping
 
 
@@ -125,6 +126,35 @@ def sync_org_targets() -> list[dict]:
         targets.append({"scope": slug, "genesis_id": genesis_id,
                         "persona_pub": persona_pub, "org_uuid": org_uuid})
     return targets
+
+
+def waiting_for_sign_in(now: float | None = None) -> list[str]:
+    """The person's organizations that this computer holds no valid
+    certificate for, although somebody has signed in here: they arrived after
+    that sign-in. Their other computers don't see this one's sessions, and it
+    doesn't answer their invitations, until the person's key is open here once
+    more. Exactly what a sign-in makes certificates for (sync_org_targets), so
+    one always ends it. Empty on a person's only computer, before the first
+    sign-in and while the vault is locked, and whenever it can't be told."""
+    try:
+        from tools.dashboard import fleet_enrollment_routes, session_presence
+
+        if len(session_presence._active_roster() or {}) < 2:
+            return []
+        credential = fleet_enrollment_routes._load_runtime_credential()[0]
+        if credential is None:
+            return []
+        now = time.time() if now is None else now
+        # The kept credential carries them too: after a restart it can be read a
+        # moment before install() has put them into this process.
+        with _lock:
+            held = [*(credential.get("org_sync_certs") or {}).items(), *_certs.items()]
+            valid = {slug for slug, cert in held
+                     if not isinstance(cert.get("not_after"), (int, float)) or cert["not_after"] > now}
+        return [t["scope"] for t in sync_org_targets() if t["scope"] not in valid]
+    except Exception:  # noqa: BLE001 -- a wrong line on the page is worse than none
+        logger.debug("which organizations wait for a sign-in can't be told", exc_info=True)
+        return []
 
 
 def install(certs: object, keys: Mapping[str, Any]) -> int:
