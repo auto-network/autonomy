@@ -28,6 +28,7 @@ def world(monkeypatch, tmp_path):
 
     home = tmp_path / "widgets"
     monkeypatch.setattr(dispatcher, "_exclusive_bead_trackers", lambda: {"widgets": home})
+    monkeypatch.setattr(dispatcher, "holds_a_tracker", lambda: True)
     monkeypatch.setattr(dispatcher, "_beads_dir_for_args", lambda args: home if args[1].startswith("wid-") else None)
     monkeypatch.setattr(dispatcher, "run_bd", lambda args, **k: json.dumps([World.bead]) if World.bead else "")
     monkeypatch.setattr(dispatcher, "load_workspaces", lambda: World.workspaces)
@@ -88,10 +89,41 @@ def test_what_is_no_beads_id_never_reaches_the_tracker(world, bead):
     _refused(world, "not a task's id", bead=bead)
 
 
-def test_a_private_groups_workspace_opens_its_secrets_as_that_group(world):
-    world.workspaces = {"shop": replace(SHOP, audience="group-7")}
+@pytest.mark.parametrize("named", [{}, {"vault_links": ()}, {"env": {}}])
+def test_a_private_groups_workspace_gets_none_through_a_task(world, monkeypatch, named):
+    """Any session of the organization can write that task. No task is given
+    such a workspace; if one ever were, it would get no secret, and the reason
+    doesn't say that there is a group."""
+    theirs = replace(SHOP, audience="group-7", **named)
+    world.workspaces = {"shop": theirs}
+    _refused(world, "belongs in no workspace")
+    monkeypatch.setattr(dispatcher, "project_for_bead", lambda _bead: theirs)
+    _refused(world, "who wrote the task can't be proven")
+    said = run_secrets.check("wid-1", "shop")["refused"]
+    assert "group" not in said and "shop" not in said
+
+
+def test_an_organizations_secrets_are_opened_as_no_group(world):
     run_secrets.for_bead("wid-1", "shop")
-    assert world.groups == ["group-7", "group-7"]
+    assert world.groups == [None, None]
+
+
+def test_a_machine_that_keeps_no_task_list_does_not_blame_the_shared_one(world, monkeypatch):
+    monkeypatch.setattr(dispatcher, "_exclusive_bead_trackers", dict)
+    monkeypatch.setattr(dispatcher, "holds_a_tracker", lambda: False)
+    assert "keeps no task list" in run_secrets.check("wid-1", "shop")["waits"]
+
+
+def test_which_machine_keeps_a_task_list(monkeypatch, tmp_path):
+    monkeypatch.setattr(dispatcher, "DATA_ROOT", tmp_path)
+    (tmp_path / ".beads" / "orgs" / "widgets").mkdir(parents=True)
+    assert not dispatcher.holds_a_tracker()                     # the directories alone are none
+    theirs = tmp_path / ".beads" / "orgs" / "widgets" / "metadata.json"
+    theirs.write_text("{}")
+    assert dispatcher.holds_a_tracker()
+    theirs.unlink()
+    (tmp_path / ".beads" / "metadata.json").write_text("{}")
+    assert dispatcher.holds_a_tracker()
 
 
 @pytest.mark.parametrize("missing", ["widgets:license", "widgets:token"])
@@ -126,6 +158,7 @@ def test_another_runs_container_gets_nothing(world, container):
 @pytest.fixture
 def ask(world, monkeypatch, tmp_path):
     monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "dispatch.db")
+    monkeypatch.setattr(dispatcher, "SECRET_WAITS_PATH", tmp_path / "waits.json")
     dispatch_db.init_db()
     calls = []
     monkeypatch.setattr(hv, "signins_via_dashboard", lambda: True)
@@ -172,3 +205,46 @@ def test_a_missing_secret_is_one_failed_run_of_the_setup_and_no_second_try(ask):
 @pytest.mark.parametrize("workspace", [None, replace(SHOP, vault_links=(), env={"MODE": "fast"})])
 def test_a_workspace_without_secrets_asks_nobody(ask, workspace):
     assert ask(AssertionError("asked"), workspace) == (True, [], [])
+
+
+# ── a long wait is said on the bead ─────────────────────────────────────────
+
+
+@pytest.fixture
+def waits(monkeypatch, tmp_path):
+    notes, broken = [], []
+
+    def bd(args, **_k):
+        if broken:
+            raise dispatcher.BdCommandError(args, 1, "away")
+        notes.append(args)
+        return ""
+    monkeypatch.setattr(dispatcher, "SECRET_WAITS_PATH", tmp_path / "waits.json")
+    monkeypatch.setattr(dispatcher, "run_bd", bd)
+
+    def wait(*minutes, why="the vault is not open"):
+        for m in minutes:
+            dispatcher._secret_waits("wid-1", why, now=1000.0 + m * 60)
+        return notes
+    wait.broken = broken
+    return wait
+
+
+def test_a_wait_of_an_hour_is_noted_on_the_bead_once(waits):
+    assert waits(*range(0, 60, 5)) == []
+    [note] = waits(60, 65, 120)
+    assert note[:3] == ["update", "wid-1", "--append-notes"] and "the vault is not open" in note[3]
+
+
+def test_a_new_wait_starts_at_nothing(waits):
+    waits(*range(0, 60, 5))
+    waits(58, why=None)                                         # it had its secrets
+    assert waits(60) == []
+    assert waits(100, 110) == []                                # not looked at in between: it wasn't waiting
+
+
+def test_a_note_that_could_not_be_written_is_tried_again(waits):
+    waits.broken.append(1)
+    assert waits(*range(0, 65, 5)) == []
+    waits.broken.clear()
+    assert len(waits(65, 70)) == 1

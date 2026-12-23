@@ -338,6 +338,12 @@ def _provisioned_bead_trackers() -> list:
     return out
 
 
+def holds_a_tracker() -> bool:
+    """Whether this machine keeps any task database: the shared one or an
+    organization's. One that keeps none reads no task at all."""
+    return (DATA_ROOT / ".beads" / "metadata.json").is_file() or bool(_provisioned_bead_trackers())
+
+
 def _tracker_database(beads_dir) -> str | None:
     """The Dolt database a tracker dir's metadata.json names, or None."""
     try:
@@ -1044,6 +1050,48 @@ def _workspace_for_graph_project(graph_project: str) -> WorkspaceV1 | None:
     return None
 
 
+#: Beads that wait for their secrets: since when, when last looked at, and
+#: whether it was said on the bead.
+SECRET_WAITS_PATH = DATA_ROOT / "dispatch-secret-waits.json"
+#: A wait this long is said on the bead, once.
+SECRET_WAIT_TOLD_S = 3600.0
+#: Not looked at for this long, it was not waiting (it was taken back, or the
+#: dispatcher was off), and the next wait is a new one.
+SECRET_WAIT_GAP_S = 900.0
+
+
+def _secret_waits(bead_id: str, why: str | None, now: float | None = None) -> None:
+    """*bead_id* waits for its secrets because of *why*, or (None) no longer
+    does. After an hour that is noted on the bead itself, where tasks are read."""
+    now = time.time() if now is None else now
+    try:
+        waits = json.loads(SECRET_WAITS_PATH.read_text())
+    except (OSError, ValueError):
+        waits = {}
+    waits = waits if isinstance(waits, dict) else {}
+    held = waits.pop(bead_id, None)
+    if why is None and held is None:
+        return
+    if why is not None:
+        if not isinstance(held, dict) or now - held["seen"] > SECRET_WAIT_GAP_S:
+            held = {"since": now, "told": False}
+        held["seen"] = now
+        if not held["told"] and now - held["since"] >= SECRET_WAIT_TOLD_S:
+            try:
+                run_bd(["update", bead_id, "--append-notes",
+                        f"Waiting for over an hour to be started: {why}. It starts by itself once that is over."], check=True)
+                held["told"] = True
+            except BdCommandError as exc:
+                print(f"  WARNING: could not note the wait on {bead_id}: {exc}", file=sys.stderr)
+        waits[bead_id] = held
+    try:
+        tmp = SECRET_WAITS_PATH.with_name(SECRET_WAITS_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(waits, sort_keys=True))
+        os.replace(tmp, SECRET_WAITS_PATH)
+    except OSError as exc:
+        print(f"  WARNING: could not keep the wait of {bead_id}: {exc}", file=sys.stderr)
+
+
 def _secrets_are_there(bead_id: str, workspace: WorkspaceV1 | None, image: str) -> bool:
     """Whether *bead_id* can be started now: the dashboard has every secret
     its workspace names (agents/run_secrets.py). When its vault is closed, or
@@ -1060,10 +1108,14 @@ def _secrets_are_there(bead_id: str, workspace: WorkspaceV1 | None, image: str) 
     except Exception as exc:  # noqa: BLE001 -- the dashboard restarts, or doesn't answer
         reply = {"waits": f"the dashboard can't be asked: {exc}"}
     if "files" in reply:
+        _secret_waits(bead_id, None)
         return True
     if "refused" not in reply:
-        print(f"  {bead_id} waits: {reply.get('waits') or 'the dashboard gave no answer'}")
+        why = reply.get("waits") or "the dashboard gave no answer"
+        print(f"  {bead_id} waits: {why}")
+        _secret_waits(bead_id, why)
         return False
+    _secret_waits(bead_id, None)
     reason, now = f"Not started: {reply['refused']}.", time.time()
     print(f"  {bead_id}: {reason}", file=sys.stderr)
     insert_run(run_id=f"{bead_id}-{datetime.now().strftime('%Y%m%d-%H%M%S')}", bead_id=bead_id, started_at=now,

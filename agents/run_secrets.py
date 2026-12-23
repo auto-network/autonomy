@@ -8,6 +8,10 @@ The organization is the one whose tracker the bead was read from, never the
 bead's own label: a session writes labels. A bead in the shared database is
 vouched for by nobody, so it is handed nothing. That it is approved and open
 is a check against mistakes only, since a session can set that too.
+
+A tracker proves the organization and no more. Any session of the organization
+can write a task for a private group's workspace, so such a workspace is handed
+nothing through a task: its secrets are the group's, not the organization's.
 """
 
 from __future__ import annotations
@@ -54,6 +58,8 @@ def _workspace_of(bead_id: str, workspace_id: str):
         raise Refused("that is not a task's id")
     home = dispatcher._beads_dir_for_args(["show", bead_id])
     org = next((org for org, place in dispatcher._exclusive_bead_trackers().items() if place == home), None)
+    if org is None and not dispatcher.holds_a_tracker():
+        raise Waits("this machine keeps no task list, so the task can't be read here")
     if org is None:
         raise Refused(f"{bead_id} is in the task database that organizations share. Its organization can't be "
                       "proven there, so it gets no secret")
@@ -69,6 +75,10 @@ def _workspace_of(bead_id: str, workspace_id: str):
         raise Refused(f"{bead_id} is not approved to run")
     bead["_tracker_org"] = org
     workspace = dispatcher.project_for_bead(bead) or dispatcher._workspace_for_graph_project(org)
+    if workspace is not None and workspace.audience is not None:
+        # Said without the group or the workspace: the organization's sessions
+        # read this, and they are told nothing of a private group.
+        raise Refused("its workspace gets no secret through a task, because who wrote the task can't be proven")
     if workspace is None or workspace.id != workspace_id:
         raise Refused(f"{bead_id} belongs in {f'the workspace {workspace.id}' if workspace else 'no workspace'}, "
                       f"not in {workspace_id}")
@@ -88,10 +98,9 @@ def for_bead(bead_id: str, workspace_id: str) -> dict[str, bytes]:
         return {}
     if getattr(settings_ops, "_vault_key_holder", None) is None or not harness_credentials._vault_open_here():
         raise Waits("the vault is not open")
-    group = workspace.audience                  # its private group's rows come first, as in a session's launch
-    payloads, _dests, _accounts = sl._vault_link_payloads(links, group_id=group)
+    payloads, _dests, _accounts = sl._vault_link_payloads(links)
     absent = [link.key for link in links if f"{sl.VAULT_LINK_FILE_PREFIX}{link.vault}" not in payloads]
-    values = {name: sl._resolve_credential(key, group_id=group) for name, key in keys.items()}
+    values = {name: sl._resolve_credential(key) for name, key in keys.items()}
     absent += [keys[name] for name, value in values.items() if not value]
     if absent:
         raise Refused(f"the workspace {workspace.id} needs {', '.join(sorted(set(absent)))}, and the vault on "
