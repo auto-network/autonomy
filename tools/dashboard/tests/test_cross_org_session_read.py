@@ -54,7 +54,7 @@ def test_another_members_session_is_hidden_on_one_machine_too(monkeypatch):
     """Transcript, files, trace and corrections all ask this: a session started
     here for a member and the operator's own are closed to each other."""
     monkeypatch.setattr(org_identity, "session_org_slug", lambda s: "autonomy")
-    monkeypatch.setattr(server.session_visibility, "own_persona", lambda org: "me")
+    monkeypatch.setattr(server.session_visibility, "own_personas", lambda org: {"me"})
     people = {"auto-1": None, "auto-2": "me", "auto-3": "bob", "auto-4": "bob", "auto-5": "eve"}
     rows = {n: {"tmux_name": n, "owner_persona": p} for n, p in people.items()}
     monkeypatch.setattr(server.dashboard_db, "get_session", rows.get)

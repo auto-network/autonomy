@@ -303,7 +303,7 @@ def test_a_session_started_for_a_member_never_goes_out_as_the_operators(monkeypa
     from tools.dashboard import session_visibility
     from tools.dashboard.dao import dashboard_db
 
-    monkeypatch.setattr(session_visibility, "own_persona", lambda org: "me")
+    monkeypatch.setattr(session_visibility, "own_personas", lambda org: {"me"})
     monkeypatch.setattr(dashboard_db, "get_session", {"mine": {"owner_persona": None}, "bobs": {"owner_persona": "bob"}}.get)
 
     def asked(session, target):

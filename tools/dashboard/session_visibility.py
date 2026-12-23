@@ -58,19 +58,47 @@ def set_mode(value: str) -> None:
 OPERATOR = None
 
 
-def own_persona(org: str | None) -> str | None:
-    """The operator's own persona in *org*; None when this machine has no record of it."""
-    from tools.dashboard import member_message_client
+#: The operator's personas this process has read, by organization. One never
+#: becomes somebody else's, so an answer holds while a store is busy, being
+#: restored or not there yet.
+_own: dict[str, frozenset[str]] = {}
+_unknown: set[str] = set()
+
+
+def own_personas(org: str | None) -> frozenset[str]:
+    """The operator's own personas in *org*: the recorded one, and the one in
+    the certificate with which this machine speaks for them there. Another
+    machine's sessions come from the organization's list only while that
+    certificate is held, so whoever can read that list knows which are theirs.
+    Empty is "this machine doesn't know who the operator is there", said in
+    the log once; it says nothing about anybody else."""
+    if not org:
+        return frozenset()
+    from tools.dashboard import member_message_client, session_presence
     from tools.graph import org_ops
-    genesis = member_message_client.genesis_of(org) if org else None
-    return org_ops.persona_pub_for_org(genesis) if genesis else None
+    try:
+        genesis = member_message_client.genesis_of(org)
+        recorded = org_ops.persona_pub_for_org(genesis) if genesis else None
+    except Exception:  # noqa: BLE001
+        recorded = None
+    found = {recorded, *(s.persona_pub for s in session_presence.org_sinks() if s.org == org)} - {None, ""}
+    if found or org in _own:
+        _own[org] = _own.get(org, frozenset()) | found
+        _unknown.discard(org)
+        return _own[org]
+    if org not in _unknown:
+        _unknown.add(org)
+        logger.warning("session visibility: this machine has no record of who the operator is in %s; their sessions there go on, "
+                       "one started for a member stays that member's", org)
+    return frozenset()
 
 
 def whose(persona: str | None, org: str | None) -> str | None:
     """The person behind *persona* in *org*: :data:`OPERATOR`, or another
-    member by their persona. No persona is the operator: a session is stamped
-    with one only when it was started for a member."""
-    return OPERATOR if not persona or persona == own_persona(org) else persona
+    member by their persona. No persona is the operator, without asking who
+    they are there: a session is stamped with one only when it was started for
+    a member."""
+    return OPERATOR if not persona or persona in own_personas(org) else persona
 
 
 def session_person(row: dict[str, Any] | None, org: str | None) -> str | None:
@@ -146,24 +174,35 @@ def sees(who: Viewer, name: str) -> bool:
     return may_see(who, kind=kind, org=org, persona=persona)
 
 
-def sees_row(who: Viewer, row: dict[str, Any]) -> bool:
-    """:func:`sees` for a row of a list, from what the row itself says."""
+def _name(row: dict[str, Any]) -> str:
+    return str(row.get("tmux_name") or row.get("session_id") or row.get("id") or "")
+
+
+def sees_row(who: Viewer, row: dict[str, Any], members: dict[str, str] | None = None) -> bool:
+    """:func:`sees` for a row of a list, from what the row itself says and
+    *members*, the sessions here that were started for a member."""
     if who.everyone:
         return True
     from tools.dashboard import session_presence
-    name = str(row.get("tmux_name") or row.get("session_id") or row.get("id") or "")
+    name = _name(row)
     if name == who.session:
         return True
     if row.get("remote"):
         return may_see(who, kind=row.get("type"), org=row.get("org"), persona=row.get("persona_pub"))
     if row.get("project"):
-        from tools.dashboard.dao import dashboard_db
-        kept = row if "owner_persona" in row else dashboard_db.get_session(name) or {}
+        if members is None:
+            from tools.dashboard.dao import dashboard_db
+            members = dashboard_db.sessions_of_members([name])
         return may_see(who, kind=row.get("type") or row.get("session_type"), org=session_presence.session_org(row),
-                       persona=kept.get("owner_persona"))
+                       persona=members.get(name))
     return sees(who, name)
 
 
 def rows(request, listed: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     who = viewer(request)
-    return [row for row in listed if sees_row(who, row)]
+    if who.everyone:
+        return list(listed)
+    from tools.dashboard.dao import dashboard_db
+    listed = list(listed)
+    members = dashboard_db.sessions_of_members([_name(row) for row in listed])       # one read for the whole list
+    return [row for row in listed if sees_row(who, row, members)]

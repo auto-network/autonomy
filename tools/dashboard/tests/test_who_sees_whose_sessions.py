@@ -53,10 +53,15 @@ def world(tmp_path, monkeypatch):
                 "state": "ACTIVE", "label": f"TITLE {n}", "last_activity": time.time(), "created_at": time.time()}
             for n, (t, o) in LOCAL.items()}
     monkeypatch.setattr(vis, "_mode", (float("-inf"), "own"))
-    monkeypatch.setattr(vis, "own_persona", lambda org: MINE, raising=False)
+    monkeypatch.setattr(vis, "_own", {})
+    monkeypatch.setattr(vis, "_unknown", set())
+    monkeypatch.setattr("tools.dashboard.member_message_client.genesis_of", lambda org: f"genesis {org}")
+    monkeypatch.setattr("tools.graph.org_ops.persona_pub_for_org", lambda genesis: MINE)
+    monkeypatch.setattr(session_presence, "org_sinks", lambda: [])
     monkeypatch.setattr(groups, "_local_pub", lambda: HERE)
     monkeypatch.setattr("tools.dashboard.session_control_client.resolve_machine", lambda m: {"home": HERE, "sjc": THERE}.get(m.lower()))
     monkeypatch.setattr(srv.dashboard_db, "get_session", rows.get)
+    monkeypatch.setattr(srv.dashboard_db, "sessions_of_members", lambda names: {n: p for n, p in OWNERS.items() if n in names})
     monkeypatch.setattr(srv.dashboard_db, "get_live_sessions", lambda **kw: list(rows.values()))
     monkeypatch.setattr(session_presence, "session_org", lambda row: row.get("org"))
     monkeypatch.setattr(session_presence, "said_there", lambda pub, n: FAR.get(n, (None, None)) if pub == THERE else (None, None))
@@ -244,6 +249,58 @@ def test_every_way_the_operators_own_sessions_write_arrives(world, monkeypatch, 
     assert [d.replace(THERE, "SJC") for d in world.delivered] == [arrives]
 
 
+@pytest.mark.parametrize("why", ["no record", "no ledger", "the store fails"])
+def test_not_knowing_who_the_operator_is_shuts_out_no_session_of_theirs(world, monkeypatch, caplog, why):
+    """A store being restored, a start, an organization just joined."""
+    def fails(_):
+        raise RuntimeError("busy")
+    if why == "no ledger":
+        monkeypatch.setattr("tools.dashboard.member_message_client.genesis_of", lambda org: None)
+    else:
+        monkeypatch.setattr("tools.graph.org_ops.persona_pub_for_org", fails if why == "the store fails" else lambda genesis: None)
+    names = lambda who: {r["tmux_name"] for r in world(who).get("/api/dao/session_status?remote=1").json()}
+    assert names("auto-a") == SEEN["auto-a"] - {"auto-own"}         # stamped, and nothing here says that it is theirs
+    assert names("host-1") == EVERYONE and names("auto-m") == {"auto-m"} == names("member")
+    for who, target in (("auto-a", "auto-a2"), ("auto-a", "host-1"), ("host-1", "auto-a"), ("auto-a", "far-a@SJC"), ("auto-a", "host-2@SJC")):
+        assert _send(world, who, target)[0] == 200, (who, target)
+    assert _send(world, "auto-m", "auto-a")[0] == _send(world, "auto-a", "auto-m")[0] == 404
+    assert len([r for r in caplog.records if "no record of who the operator is in alpha" in r.getMessage()]) == 1
+
+
+def test_the_machines_own_certificate_says_who_the_operator_is_too(world, monkeypatch):
+    monkeypatch.setattr("tools.graph.org_ops.persona_pub_for_org", lambda genesis: None)
+    monkeypatch.setattr(session_presence, "org_sinks", lambda: [session_presence.OrgSink("alpha", "m" * 64, MINE)])
+    assert vis.whose(MINE, "alpha") is vis.OPERATOR and vis.whose(THEIRS, "alpha") == THEIRS
+    monkeypatch.setattr(session_presence, "org_sinks", lambda: [])
+    assert vis.whose(MINE, "alpha") is vis.OPERATOR                 # read once, it holds
+
+
+def test_the_operators_sessions_on_another_machine_stay_listed_whatever_the_record_says(world, monkeypatch):
+    """Most of them reach the list through the organization alone, and carry the persona they were signed with."""
+    monkeypatch.setattr(session_presence, "org_status_rows", lambda **kw: [
+        {"tmux_name": f"{n}@SJC", "remote": True, "org": "alpha", "machine_pub": THERE, "persona_pub": p}
+        for n, p in (("far-own", MINE), ("far-bobs", THEIRS))])
+    monkeypatch.setattr(session_presence, "org_sinks", lambda: [session_presence.OrgSink("alpha", "m" * 64, MINE)])
+    monkeypatch.setattr("tools.dashboard.remote_sessions.EVENTS", None, raising=False)
+    listed = lambda who: {r["tmux_name"] for r in world(who).get("/api/dao/session_status?remote=1").json()} & {"far-own@SJC", "far-bobs@SJC"}
+    for recorded in (MINE, None, "another persona of theirs, from before the organization was founded again"):
+        monkeypatch.setattr("tools.graph.org_ops.persona_pub_for_org", lambda genesis: recorded)
+        monkeypatch.setattr(vis, "_own", {})
+        assert listed("auto-a") == {"far-own@SJC"} and listed("auto-m") == {"far-bobs@SJC"}
+        assert listed("operator") == listed("host-1") == {"far-own@SJC", "far-bobs@SJC"}
+
+
+def test_a_list_reads_the_members_sessions_once(world, monkeypatch):
+    reads = []
+    monkeypatch.setattr(srv.dashboard_db, "sessions_of_members", lambda names: reads.append(len(names)) or {})
+    asked = srv.dashboard_db.get_session
+    monkeypatch.setattr(srv.dashboard_db, "get_session", lambda n: reads.append(n) or asked(n))
+    from starlette.requests import Request
+    request = Request({"type": "http", "headers": [], "state": {"api_principal": api_auth.ApiPrincipal(KIND.ORG_SESSION, subject="auto-a", org="alpha")}})
+    listed = [{"tmux_name": f"auto-{i}", "project": "x", "org": "alpha", "type": "container"} for i in range(100)]
+    assert len(vis.rows(request, listed)) == 100 and reads == ["auto-a", 100]
+
+
 # ── groups ─────────────────────────────────────────────────────
 
 def test_a_group_shows_with_the_members_one_sees(world):
@@ -291,3 +348,13 @@ def test_no_route_lists_a_session_that_is_not_seen(world, monkeypatch):
     assert leaks == []
     # A route that breaks in this small world shows nothing either way.
     assert set(failed) <= UNTESTED, sorted(set(failed) - UNTESTED)
+
+
+def test_the_members_sessions_are_read_from_the_table_by_name(monkeypatch):
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE tmux_sessions (tmux_name TEXT, owner_persona TEXT)")
+    db.executemany("INSERT INTO tmux_sessions VALUES (?, ?)", [("a", None), ("b", ""), ("c", THEIRS), ("d'; --", THEIRS), ("e", THEIRS)])
+    monkeypatch.setattr(srv.dashboard_db, "get_conn", lambda: db)
+    assert srv.dashboard_db.sessions_of_members(["a", "b", "c", "d'; --", "nobody"]) == {"c": THEIRS, "d'; --": THEIRS}
+    assert srv.dashboard_db.sessions_of_members([]) == {}

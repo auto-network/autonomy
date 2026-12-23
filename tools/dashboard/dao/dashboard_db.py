@@ -2016,6 +2016,13 @@ def get_session(tmux_name: str) -> dict | None:
     return dict(row) if row else None
 
 
+def sessions_of_members(names: list[str]) -> dict[str, str]:
+    """tmux name -> persona, of those of *names* that were started here for a member."""
+    return {row[0]: row[1] for row in get_conn().execute(
+        "SELECT tmux_name, owner_persona FROM tmux_sessions WHERE tmux_name IN (SELECT value FROM json_each(?)) "
+        "AND owner_persona IS NOT NULL AND owner_persona != ''", (json.dumps(names),))}
+
+
 def get_tmux_name_for_source(graph_source_id: str, session_uuid: str | None = None) -> str | None:
     """Reverse lookup: return the tmux_name linked to a graph source.
 

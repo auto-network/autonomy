@@ -208,7 +208,7 @@ def test_a_message_from_the_operators_other_machine_arrives_and_never_in_a_membe
     monkeypatch.setattr(server, "_tmux_session_exists", lambda name: name in rows)
     monkeypatch.setattr(server.dashboard_db, "get_session", rows.get)
     monkeypatch.setattr(session_presence, "session_org", lambda row: None if row["tmux_name"] == "host-1" else "anchore")
-    monkeypatch.setattr(session_visibility, "own_persona", lambda org: "me")
+    monkeypatch.setattr(session_visibility, "own_personas", lambda org: {"me"})
     monkeypatch.setattr(scc, "resolve_machine", lambda name, **_: M_A)
     loop.install(monkeypatch, server.app)
 
