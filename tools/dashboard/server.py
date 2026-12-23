@@ -9318,6 +9318,8 @@ async def api_session_get(request):
         "project": session.get("project"),
         "org": resolve_session_org(session),
         "is_live": derive_lifecycle_state(session) not in ("ENDED", "FAILED"),
+        # LAUNCHING, ACTIVE (it runs), STOPPING, ENDED or FAILED.
+        "state": derive_lifecycle_state(session),
         # Why it did not start, for the page of a session that has nothing else.
         "start_failure": _start_failure(session),
         "dispatch_nag_enabled": bool(session.get("dispatch_nag")),

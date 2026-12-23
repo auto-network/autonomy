@@ -185,3 +185,24 @@ def test_runs_with_a_place_of_their_own_are_not_added(db, monkeypatch, change):
     row = {**dashboard_db.get_session("auto-1"), **change}
     monkeypatch.setattr(sessions, "_db_all_sessions", lambda: [row])
     assert _recent() == []
+
+
+def test_the_session_says_whether_it_runs(db):
+    """What the onboarding waits for after starting the first session."""
+    from starlette.testclient import TestClient
+
+    client, writer = TestClient(server.app), SessionLifecycleStateWriter()
+    dashboard_db.insert_session("auto-3", "container", "personal", state="LAUNCHING")  # as a create does
+
+    def told():
+        body = client.get("/api/session/auto-3").json()
+        return body["state"], body["start_failure"]
+    assert told() == ("LAUNCHING", None)
+    writer.set_state("auto-3", "launching")
+    assert told() == ("LAUNCHING", None)
+    writer.set_state("auto-3", "running")
+    assert told() == ("ACTIVE", None)
+    dashboard_db.insert_session("auto-2", "container", "personal")
+    writer.fail("auto-2", phase="launching", reason="x", kind="assistant-none")
+    body = client.get("/api/session/auto-2").json()
+    assert body["state"] == "FAILED" and body["start_failure"]["needs"] == launch_failures.NEEDS_ASSISTANT
