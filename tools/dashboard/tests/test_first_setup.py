@@ -293,6 +293,23 @@ def test_a_session_of_this_dashboard_and_the_dispatcher_get_through(fresh):
     assert _refused(client.get("/api/identity/status", headers=_bearer("made-up")))
 
 
+def test_the_supervisor_announces_a_hand_over(fresh, monkeypatch):
+    from tools.dashboard import reload_with_notice
+
+    assert first_setup.RESTART_NOTICE == reload_with_notice._NOTICE_PATH
+    assert first_setup.RESTART_TOKEN_HEADER.decode() == reload_with_notice._TOKEN_HEADER.lower()
+    header = reload_with_notice._TOKEN_HEADER
+    client = _wide()
+    monkeypatch.delenv("DASHBOARD_RESTART_TOKEN", raising=False)
+    assert _refused(client.post(first_setup.RESTART_NOTICE, json={}, headers={header: ""}))
+    monkeypatch.setenv("DASHBOARD_RESTART_TOKEN", "the-supervisors")
+    for headers in ({}, {header: ""}, {header: "made-up"}):
+        assert _refused(client.post(first_setup.RESTART_NOTICE, json={}, headers=headers))
+    held = {header: "the-supervisors"}
+    assert client.post(first_setup.RESTART_NOTICE, json={"mode": "handoff"}, headers=held).status_code == 200
+    assert _refused(client.get("/api/identity/status", headers=held))
+
+
 # ── when it applies ───────────────────────────────────────────────────
 
 

@@ -17,7 +17,7 @@ Which listener a request came in by is marked on the ASGI scope by the
 listener itself; the address in the request is never asked.
 
 Besides those, only ``/api/ping``, a session of this dashboard with its token,
-and the dispatcher with its own token are answered. A machine that has an
+and the dispatcher and the reload supervisor on their own calls are answered. A machine that has an
 identity is not affected: ``unlock_routes`` guards it. An enrollment that
 cannot be read counts as enrolled, so it stays closed.
 
@@ -46,6 +46,9 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 logger = logging.getLogger("uvicorn.error")
 
 PAGE = "/first-setup"
+#: The reload supervisor's call before a hand-over (reload_with_notice).
+RESTART_NOTICE = "/api/internal/restart-notice"
+RESTART_TOKEN_HEADER = b"x-dashboard-restart-token"
 #: Set on the scope by the plain listener; no HTTP request can carry it.
 LOCAL_DOOR_KEY = "autonomy.local_door"
 LOCAL_DOOR_ENV = "AUTONOMY_LOCAL_DOOR"
@@ -222,9 +225,14 @@ def _other_site(scope) -> bool:
 
 
 def _own_token(scope) -> bool:
-    """A session of this dashboard, or the dispatcher on its own calls."""
+    """A session of this dashboard, or the dispatcher or the supervisor of
+    this dashboard on their own calls."""
     if scope["type"] != "http":
         return False
+    if scope.get("path") == RESTART_NOTICE:
+        held = os.environ.get("DASHBOARD_RESTART_TOKEN") or ""
+        return bool(held) and hmac.compare_digest(
+            _header(scope, RESTART_TOKEN_HEADER).encode(), held.encode())
     from tools.dashboard import unlock_routes
     from tools.dashboard.api_auth import ApiPrincipalKind
 
