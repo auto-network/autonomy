@@ -676,11 +676,10 @@
       selectedDrawerTab: 'topics',
       copiedField: '',
       _copyFeedbackTimer: null,
-      backToSessionsList() {
-        var app = window.Autonomy || {};
-        if (typeof app.closeSessionOverlayToList === 'function') {
-          app.closeSessionOverlayToList();
-        }
+      // Where it leads is fixed when the session opens (app.js, goBack).
+      backLabel: 'Back to ' + (window.Autonomy && window.Autonomy.backName ? window.Autonomy.backName() : 'Sessions'),
+      goBack() {
+        if (window.Autonomy && window.Autonomy.goBack) window.Autonomy.goBack();
       },
 
       // Terminal toggle (full-screen xterm.js swaps the chat body)

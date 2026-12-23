@@ -60,9 +60,9 @@
         <div class="sv-header-inner sv-header-inner--with-back">
           <button type="button"
                   class="sv-back-button"
-                  @click.stop="backToSessionsList()"
-                  aria-label="Back to sessions"
-                  title="Back to sessions">
+                  @click.stop="goBack()"
+                  :aria-label="backLabel"
+                  :title="backLabel">
             <svg viewBox="0 0 24 24"
                  fill="none"
                  stroke="currentColor"

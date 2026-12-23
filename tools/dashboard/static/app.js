@@ -1206,7 +1206,6 @@ function _closeSessionOverlayToList() {
   return true;
 }
 
-window.Autonomy.closeSessionOverlayToList = _closeSessionOverlayToList;
 
 function _handleSessionOverlayPopstate(e) {
   const basePath = _sessionOverlayBasePath || '/sessions';
@@ -2141,7 +2140,7 @@ async function _maybeRestoreLastSession() {
   } catch (_e) { return; }
   // Bail if the operator navigated away while the check was in flight.
   if (window.location.pathname !== home) return;
-  navigateTo(stored, { sessionKnown: true });  // pushState — back returns home
+  navigateTo(stored, { sessionKnown: true, unasked: true });  // pushState — back returns home
 }
 
 // Open the real nav drawer over a covering fragment (the mission screen
@@ -2168,13 +2167,14 @@ function _frontPagePlace() {
 }
 
 // ``from`` in a page's history entry is the page it was opened from
-// (goBackTo). *opts.sessionKnown*: the caller took the address from the
-// Sessions list, so nothing has to be asked.
+// (goBack, goBackTo). *opts.sessionKnown*: the caller took the address from the
+// Sessions list, so nothing has to be asked. *opts.unasked*: the app opened it
+// by itself, so nothing came before it.
 function navigateTo(path, opts) {
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
-  const from = fromPath + window.location.search;
+  const from = opts && opts.unasked ? '' : fromPath + window.location.search;
   history.replaceState({ ...history.state, scrollY: window.scrollY, ..._frontPagePlace() }, '');
   history.pushState({ from, sessionKnown: !!(opts && opts.sessionKnown) }, '', path);
   // Record the most-recently-viewed session here (not only in route()): the
@@ -2191,6 +2191,31 @@ function navigateTo(path, opts) {
   }
   route();
 }
+
+// What a page was opened from, as a back button names it: the first match.
+const _BACK_NAMES = [
+  [/^\/summary$/, 'Front page'], [/^\/sessions$/, 'Sessions'], [/^\/sessions\/board$/, 'Board'],
+  [/^\/session\//, 'the session before'], [/^\/bead\//, 'the task'], [/^\/(graph|source)\//, 'the note'],
+  [/^\/design\//, 'the design'], [/^\/design$/, 'Design Studio'],
+  [/^\/(present|presentations)\//, 'the deck'], [/^\/presentations$/, 'Slides'],
+  [/^\/missions?(\/|$)/, 'Mission Control'], [/^\/search$/, 'Search'], [/^\/worktrees$/, 'Worktrees'],
+  [/^\/(activity|timeline)$/, 'Activity'], [/^\/dispatch(\/|$)/, 'Dispatch'], [/^\/(beads)?$/, 'Beads'],
+];
+
+// A session's back button (OD-119): one step back to the page it was opened
+// from, which finds its place again; the Sessions list when nothing came before.
+window.Autonomy.backName = function () {
+  const from = history.state && history.state.from;
+  if (!from) return 'Sessions';
+  const path = from.split('?')[0];
+  const name = _BACK_NAMES.find(([match]) => match.test(path));
+  return name ? name[1] : 'the page before';
+};
+
+window.Autonomy.goBack = function () {
+  if (history.state && history.state.from) history.back();
+  else _closeSessionOverlayToList();
+};
 
 // Return to session page *path*. When this page was opened from it, that is
 // one step back in the history, to the very page left; else it is opened.

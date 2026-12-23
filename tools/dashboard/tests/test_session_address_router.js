@@ -42,6 +42,7 @@ function app(answer, start = '/design') {
     function _recordLastSessionView() {}
     function _sessionOverlayCanHandle() { return false; }
     function _openSessionOverlay() {}
+    function _closeSessionOverlayToList() { drawn.push('the Sessions list'); }
     function route() {
       const path = window.location.pathname;
       const isSessionViewPage = _isSessionPath(path);
@@ -166,6 +167,41 @@ describe('back to the session', () => {
     w.Autonomy.goBackTo('/session/ws/auto-1');
     await w.settle();
     assert.equal(w.location.pathname, '/session/ws/auto-1');
+  });
+});
+
+describe('a session\u2019s back button', () => {
+  it('is one step back to the page it was opened from, and says which', async () => {
+    const w = app(found(place(`/session/ws/auto-1@${HOME}`)), '/summary');
+    w.history.replaceState({ front: { card: 'c2' } }, '');
+    w.navigateTo('/session/auto-1@Home');
+    await w.settle();   // finding the machine must not lose where it came from
+    assert.equal(w.Autonomy.backName(), 'Front page');
+    const depth = w.history.length;
+    w.Autonomy.goBack();
+    await w.settle();
+    assert.deepEqual([w.location.pathname, w.history.state.front.card, w.history.length], ['/summary', 'c2', depth]);
+  });
+
+  it('is the Sessions list when nothing came before', () => {
+    for (const opts of [null, { sessionKnown: true, unasked: true }]) {   // a link, or reopened by the app
+      const w = app(found(), opts ? '/beads' : '/session/ws/auto-1');
+      if (opts) w.navigateTo('/session/ws/auto-1', opts);
+      assert.equal(w.Autonomy.backName(), 'Sessions');
+      w.Autonomy.goBack();
+      assert.equal(w.drawn.at(-1), 'the Sessions list');
+    }
+  });
+
+  it('names every kind of page it can lead to in words', () => {
+    const w = app(found());
+    for (const [from, name] of Object.entries({ '/sessions': 'Sessions', '/sessions/board': 'Board',
+      '/session/ws/a': 'the session before', '/design/x?machine=y': 'the design', '/design': 'Design Studio',
+      '/present/x/2': 'the deck', '/graph/x': 'the note', '/bead/x': 'the task', '/search?q=a': 'Search',
+      '/missions/x': 'Mission Control', '/mission': 'Mission Control', '/settings': 'the page before' })) {
+      w.history.replaceState({ from }, '');
+      assert.equal(w.Autonomy.backName(), name, from);
+    }
   });
 });
 
