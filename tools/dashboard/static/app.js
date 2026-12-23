@@ -12,9 +12,6 @@ const appTopbarSlot = document.getElementById('app-topbar-slot');
 const sessionViewLayer = document.getElementById('session-view-layer');
 const sessionViewHost = document.getElementById('session-view-host');
 const HARNESS_USAGE_SETTINGS_SET_ID = 'dashboard.harness.usage';
-// (The 15-minute HARNESS_USAGE_STALE_MS account filter is gone —
-// operator directive: never hide accounts by age; see
-// freshHarnessUsageSettings and harnessWindowStale.)
 let _currentContentPath = null;
 let _sessionOverlayBasePath = null;
 
@@ -23,10 +20,9 @@ let _sessionOverlayBasePath = null;
 let _displayStream = null;
 let _captureVideo = null;
 let _displayCapturePending = false;
-let _harnessUsageMode = 'fallback';
 let _harnessUsageSchema = null;
 let _harnessUsageUnsub = null;
-let _harnessUsagePage = 0;
+let _harnessUsageRows = [];
 
 // ── Markdown Rendering ───────────────────────────────────────
 
@@ -444,389 +440,21 @@ function statusBadge(s) {
   return `<span class="badge badge-${cls}">${s}</span>`;
 }
 
-function formatRatePercent(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '--';
-  return `${num % 1 === 0 ? num.toFixed(0) : num.toFixed(1)}%`;
+// ── Usage in the menu ──────────────────────────────────────
+
+/* What it draws and how: js/usage-in-menu.js. */
+function drawUsageInMenu() {
+  if (!harnessUsage || !window.UsageInMenu) return;
+  const tokens = window.Autonomy.matchPlugin && window.Autonomy.matchPlugin('/tokens');
+  harnessUsage.innerHTML = window.UsageInMenu.html(_harnessUsageRows, Date.now() / 1000, tokens ? '/tokens' : '');
 }
-
-function formatRateWindowLabel(windowMinutes) {
-  const minutes = Number(windowMinutes);
-  if (!Number.isFinite(minutes) || minutes <= 0) return '--';
-  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
-  if (minutes % 60 === 0) return `${minutes / 60}h`;
-  return `${minutes}m`;
-}
-
-function formatResetLong(epochSeconds) {
-  const ts = Number(epochSeconds);
-  if (!Number.isFinite(ts) || ts <= 0) return '--';
-  const date = new Date(ts * 1000);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
-
-function formatUpdatedAt(timestamp) {
-  if (!timestamp) return '--';
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
-
-// A null used_percent is no reading; Number(null) would make it 0% used.
-function harnessWindowUsed(windowData) {
-  const used = windowData ? windowData.used_percent : null;
-  return used === null || used === undefined ? NaN : Number(used);
-}
-
-function harnessWindowTone(windowData) {
-  const used = harnessWindowUsed(windowData);
-  if (!Number.isFinite(used)) return '';
-  if (used >= 90) return 'is-hot';
-  if (used >= 75) return 'is-warn';
-  if (used <= 50) return 'is-cool';
-  return '';
-}
-
-function formatHarnessUsageCountdown(epochSeconds) {
-  const ts = Number(epochSeconds);
-  if (!Number.isFinite(ts) || ts <= 0) return '--';
-  const diffMs = (ts * 1000) - Date.now();
-  if (diffMs <= 0) return '0m';
-  const totalMinutes = Math.max(1, Math.ceil(diffMs / 60000));
-  if (totalMinutes >= 1440) {
-    const days = Math.floor(totalMinutes / 1440);
-    const hours = Math.floor((totalMinutes % 1440) / 60);
-    return hours > 0 ? `${days}d${hours}h` : `${days}d`;
-  }
-  if (totalMinutes >= 60) {
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    return minutes > 0 ? `${hours}h${minutes}m` : `${hours}h`;
-  }
-  return `${totalMinutes}m`;
-}
-
-function renderHarnessStripWindow(windowData, fallbackLabel) {
-  const label = windowData && windowData.window_minutes
-    ? formatRateWindowLabel(windowData.window_minutes)
-    : fallbackLabel;
-  const used = harnessWindowUsed(windowData);
-  const pct = Number.isFinite(used) ? Math.max(0, Math.min(100, used)) : 0;
-  const duration = formatHarnessUsageCountdown(windowData && windowData.resets_at);
-  const rowClass = ['harness-strip-row'];
-  if (!Number.isFinite(used)) rowClass.push('is-unavailable');
-  const tone = harnessWindowTone(windowData);
-  if (tone) rowClass.push(tone);
-  return `<div class="${rowClass.join(' ')}">
-    <span class="harness-strip-window">${_esc(label)}</span>
-    <span class="harness-strip-rail"><span class="harness-strip-fill" style="width:${pct}%"></span></span>
-    <span data-resets-at="${_esc(String((windowData && windowData.resets_at) || ''))}" class="harness-strip-reset">${_esc(duration)}</span>
-  </div>`;
-}
-
-// Each countdown carries its reset timestamp; recompute the text from it so
-// the strip stays true between usage readings instead of freezing at render.
-setInterval(() => {
-  if (!harnessUsage) return;
-  harnessUsage.querySelectorAll('.harness-strip-reset[data-resets-at]').forEach((el) => {
-    el.textContent = formatHarnessUsageCountdown(el.dataset.resetsAt);
-  });
-}, 30000);
-
-function renderHarnessUsageDots(count, activeIndex) {
-  if (count < 2) return '';
-  return `<div class="harness-strip-dots" aria-hidden="true">${Array.from({ length: count }, (_, index) => `
-    <span class="harness-strip-dot${index === activeIndex ? ' is-active' : ''}" data-index="${index}"></span>
-  `).join('')}</div>`;
-}
-
-function clampHarnessUsagePage(index, count) {
-  if (!count) return 0;
-  return Math.max(0, Math.min(count - 1, index));
-}
-
-function syncHarnessUsageScroll(behavior = 'auto') {
-  if (!harnessUsage) return;
-  const scroller = harnessUsage.querySelector('.harness-strip-scroller');
-  if (!scroller) return;
-  const width = scroller.clientWidth || 0;
-  if (!width) return;
-  scroller.scrollTo({ left: width * _harnessUsagePage, behavior });
-}
-
-function updateHarnessUsageState(items) {
-  if (!harnessUsage) return;
-  harnessUsage.querySelectorAll('.harness-strip-page').forEach((page) => {
-    const pageIndex = Number(page.dataset.index || 0);
-    page.classList.toggle('is-active', pageIndex === _harnessUsagePage);
-  });
-  harnessUsage.querySelectorAll('.harness-strip-hit').forEach((button) => {
-    button.setAttribute('aria-expanded', 'false');
-  });
-  harnessUsage.querySelectorAll('.harness-strip-dot').forEach((dot) => {
-    const dotIndex = Number(dot.dataset.index || 0);
-    dot.classList.toggle('is-active', dotIndex === _harnessUsagePage);
-  });
-}
-
-function attachHarnessUsageInteractions(items) {
-  if (!harnessUsage) return;
-  const scroller = harnessUsage.querySelector('.harness-strip-scroller');
-  if (!scroller) return;
-
-  let pointerId = null;
-  let startX = 0;
-  let startY = 0;
-  let dragDistance = 0;
-  let scrollTimer = 0;
-
-  const onScrollSettled = () => {
-    const width = scroller.clientWidth || 1;
-    const nextPage = clampHarnessUsagePage(
-      Math.round(scroller.scrollLeft / width),
-      items.length,
-    );
-    if (nextPage !== _harnessUsagePage) {
-      _harnessUsagePage = nextPage;
-      updateHarnessUsageState(items);
-    }
-  };
-
-  scroller.addEventListener('pointerdown', (event) => {
-    pointerId = event.pointerId;
-    startX = event.clientX;
-    startY = event.clientY;
-    dragDistance = 0;
-  });
-
-  scroller.addEventListener('pointermove', (event) => {
-    if (pointerId !== event.pointerId) return;
-    dragDistance = Math.max(
-      dragDistance,
-      Math.abs(event.clientX - startX),
-      Math.abs(event.clientY - startY),
-    );
-  });
-
-  const clearPointer = (event) => {
-    if (pointerId !== event.pointerId) return;
-    pointerId = null;
-    window.setTimeout(() => { dragDistance = 0; }, 0);
-  };
-
-  scroller.addEventListener('pointerup', clearPointer);
-  scroller.addEventListener('pointercancel', clearPointer);
-
-  scroller.addEventListener('scroll', () => {
-    window.clearTimeout(scrollTimer);
-    scrollTimer = window.setTimeout(onScrollSettled, 60);
-  });
-
-  harnessUsage.querySelectorAll('.harness-strip-hit').forEach((button) => {
-    button.addEventListener('click', (event) => {
-      if (dragDistance > 8) {
-        event.preventDefault();
-        return;
-      }
-      const pageIndex = clampHarnessUsagePage(
-        Number(button.dataset.index || 0),
-        items.length,
-      );
-      if (pageIndex !== _harnessUsagePage) {
-        _harnessUsagePage = pageIndex;
-        updateHarnessUsageState(items);
-        syncHarnessUsageScroll('smooth');
-      }
-    });
-  });
-
-  // Chevron nav (auto-j0udw) — desktop affordance for mouse users.
-  // Buttons only render when hasMulti so we don't need a count check.
-  const goToPage = (pageIndex) => {
-    const clamped = clampHarnessUsagePage(pageIndex, items.length);
-    if (clamped !== _harnessUsagePage) {
-      _harnessUsagePage = clamped;
-      updateHarnessUsageState(items);
-      syncHarnessUsageScroll('smooth');
-    }
-  };
-  harnessUsage.querySelectorAll('.harness-strip-nav').forEach((btn) => {
-    btn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const direction = Number(btn.dataset.direction || 0) || 0;
-      goToPage(_harnessUsagePage + direction);
-    });
-  });
-
-  // Dot clicks (auto-j0udw) — wire .harness-strip-dot[data-index] so
-  // operators can jump directly to a page. Dots already render with
-  // the data-index attribute; this just hooks the click handler.
-  harnessUsage.querySelectorAll('.harness-strip-dot').forEach((dot) => {
-    dot.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      goToPage(Number(dot.dataset.index || 0));
-    });
-  });
-}
-
-function normalizeLegacyHarnessUsageItem(item) {
-  const state = item && item.state ? item.state : {};
-  return {
-    harness: item && item.harness ? item.harness : 'unknown',
-    metaLabel: `${item && item.session_count ? item.session_count : 0} live`,
-    status: item && item.available ? 'ok' : 'unavailable',
-    source: state.source || null,
-    updatedAt: state.updated_at || null,
-    accountId: null,
-    identityLabel: null,
-    planType: state.plan_type || null,
-    tier: null,
-    limitId: state.limit_id || null,
-    limitName: state.limit_name || null,
-    rateLimitReachedType: state.rate_limit_reached_type || null,
-    note: item && item.reason ? item.reason : null,
-    windows: state.windows || {},
-  };
-}
-
-function normalizeSettingsHarnessUsageItem(item) {
-  return {
-    harness: item && item.harness ? item.harness : 'unknown',
-    metaLabel: item && item.identity_label ? item.identity_label : '',
-    status: item && item.status ? item.status : 'unknown',
-    source: item && item.source ? item.source : null,
-    updatedAt: item && item.updated_at ? item.updated_at : null,
-    accountId: item && item.account_id ? item.account_id : null,
-    identityLabel: item && item.identity_label ? item.identity_label : null,
-    planType: item && item.plan_type ? item.plan_type : null,
-    tier: item && item.tier ? item.tier : null,
-    limitId: item && item.limit_id ? item.limit_id : null,
-    limitName: item && item.limit_name ? item.limit_name : null,
-    rateLimitReachedType: item && item.rate_limit_reached_type ? item.rate_limit_reached_type : null,
-    note: item && item.note ? item.note : null,
-    windows: item && item.windows ? item.windows : {},
-  };
-}
-
-function normalizeHarnessUsageItems(data) {
-  const rawItems = Array.isArray(data && data.harnesses) ? data.harnesses : [];
-  return rawItems.map(item => {
-    if (item && Object.prototype.hasOwnProperty.call(item, 'status')) {
-      return normalizeSettingsHarnessUsageItem(item);
-    }
-    return normalizeLegacyHarnessUsageItem(item);
-  });
-}
-
-function renderHarnessUsage(data) {
-  if (!harnessUsage) return;
-  const items = normalizeHarnessUsageItems(data);
-  if (!items.length) {
-    harnessUsage.classList.remove('has-tiles');
-    _harnessUsagePage = 0;
-    harnessUsage.innerHTML = '';
-    return;
-  }
-  _harnessUsagePage = clampHarnessUsagePage(_harnessUsagePage, items.length);
-  harnessUsage.classList.add('has-tiles');
-  const hasMulti = items.length > 1;
-  const navAria = (label) => `aria-label="${_esc(label)}"`;
-  harnessUsage.innerHTML = `
-    <div class="harness-strip${hasMulti ? ' has-multi' : ''}">
-      ${hasMulti ? `<button type="button" class="harness-strip-nav harness-strip-nav-prev" data-direction="-1" ${navAria('Previous identity')}>&lsaquo;</button>` : ''}
-      <div class="harness-strip-scroller">
-        ${items.map((item, index) => {
-          const windows = item.windows || {};
-          return `<div class="harness-strip-page${index === _harnessUsagePage ? ' is-active' : ''}" data-index="${index}">
-            <button
-              type="button"
-              class="harness-strip-hit"
-              data-index="${index}"
-              aria-expanded="false"
-            >
-              <div class="harness-strip-head">
-                <span class="harness-strip-label">${_esc(item.harness || 'unknown')}</span>
-                ${renderHarnessUsageDots(items.length, _harnessUsagePage)}
-                ${harnessWindowStale(windows.short) || harnessWindowStale(windows.long) ? '<span class="harness-strip-stale">stale</span>' : ''}
-              </div>
-              <div class="harness-strip-bars">
-                ${renderHarnessStripWindow(windows.short, '5h')}
-                ${renderHarnessStripWindow(windows.long, '7d')}
-              </div>
-            </button>
-          </div>`;
-        }).join('')}
-      </div>
-      ${hasMulti ? `<button type="button" class="harness-strip-nav harness-strip-nav-next" data-direction="1" ${navAria('Next identity')}>&rsaquo;</button>` : ''}
-    </div>`;
-  attachHarnessUsageInteractions(items);
-  updateHarnessUsageState(items);
-  syncHarnessUsageScroll();
-}
-
-function harnessWindowStale(win) {
-  // Stale = the window's reset moment has already elapsed — the reading
-  // predates a reset, so the percentages describe a finished window. A
-  // missing or unparsable resets_at is NOT stale (renders '--').
-  const ts = win && Number(win.resets_at);
-  if (!Number.isFinite(ts) || ts <= 0) return false;
-  return (ts * 1000) - Date.now() <= 0;
-}
-
-function freshHarnessUsageSettings(members) {
-  // NEVER hide an account (operator directive, 2026-08-28): time-based
-  // staleness filtering made the strip look arbitrary — idle accounts
-  // aged out and "spontaneously switched", and the account nearest its
-  // limit is exactly the one most likely idle. Non-ok status rows stay
-  // too: an exhausted account is the one you most want on screen (its
-  // countdown renders '--'). The ONLY staleness signal is the per-window
-  // elapsed-reset badge in the tile head.
-  const items = [];
-  (Array.isArray(members) ? members : []).forEach(member => {
-    const payload = member && member.payload;
-    if (!payload || typeof payload !== 'object') return;
-    if (payload.harness === 'openrouter') return;   // no sessions run on it; its spend is in Tokens
-    const updatedAt = member.updated_at || payload.updated_at;
-    items.push({ ...payload, updated_at: updatedAt });
-  });
-  // Stable identity-first sort: a page position always means the same
-  // account. Sorting by updated_at churned the order as accounts
-  // refreshed, so page 0 kept showing a different identity.
-  items.sort((a, b) => {
-    const order = { claude: 0, codex: 1, grok: 2 };
-    const byHarness = (order[a.harness] ?? 99) - (order[b.harness] ?? 99);
-    if (byHarness) return byHarness;
-    return String(a.identity_label || '').localeCompare(String(b.identity_label || ''));
-  });
-  return items;
-}
+setInterval(drawUsageInMenu, 60000);        // a limit resets also when no new reading comes
 
 async function refreshHarnessUsageFromSettings() {
-  if (!_harnessUsageSchema) return 0;
-  // Claude credential/usage rows are host-local — always read from personal.db,
-  // independent of the dashboard shell's org, matching the poller/launcher.
-  const members = await _harnessUsageSchema.all({ headers: { 'X-Graph-Org': 'personal' } });
-  const items = freshHarnessUsageSettings(members);
-  if (items.length) {
-    _harnessUsageMode = 'settings';
-    renderHarnessUsage({ harnesses: items });
-  } else if (_harnessUsageMode === 'settings') {
-    renderHarnessUsage({ harnesses: [] });
-  }
-  return items.length;
+  if (!_harnessUsageSchema) return;
+  // The operator's own rows, whichever organization the app stands in.
+  _harnessUsageRows = await _harnessUsageSchema.all({ headers: { 'X-Graph-Org': 'personal' } }) || [];
+  drawUsageInMenu();
 }
 
 async function initHarnessUsageSettings() {
@@ -2101,6 +1729,7 @@ function _renderSidebarPlugins() {
     a.appendChild(badge);
     slot.appendChild(a);
   }
+  drawUsageInMenu();                        // it is a link only while the Tokens app is switched on
   if (window._sseCache && window._sseCache.nav) {
     _applyNavBadges(window._sseCache.nav);
   }
@@ -3047,9 +2676,6 @@ function _applyNavBadges(data) {
   // Update pinned beads strip
   if (data.pinned && window.Alpine) {
     Alpine.store('pinned').beads = data.pinned;
-  }
-  if (_harnessUsageMode !== 'settings' && data.harness_usage) {
-    renderHarnessUsage(data.harness_usage);
   }
 }
 

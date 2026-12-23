@@ -95,6 +95,7 @@
   <script type="importmap">{"imports": {"/static/js/ceremony/primitives.js": "/static/js/ceremony/primitives.js?v=__STATIC_VERSION__"}}</script>
   <script src="/static/js/lib/system-auth.js?v=__STATIC_VERSION__"></script>
   <script type="module" src="/static/js/network-signon.mjs?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/usage-in-menu.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/network-identity.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/recovery-pdf.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/network-onboarding.js?v=__STATIC_VERSION__" defer></script>
@@ -1025,223 +1026,28 @@
     .kb-stat { display: flex; justify-content: space-between; }
     .kb-stat-label { color: #6b7280; }
     .kb-stat-value { color: #9ca3af; font-variant-numeric: tabular-nums; }
-    /* Harness usage footer strip */
-    #harness-usage {
-      display: none;
-      margin-bottom: 0.72rem;
-    }
-    #harness-usage.has-tiles { display: block; }
-    .harness-strip {
-      padding-top: 0.52rem;
-      border-top: 1px solid rgba(30, 41, 59, 0.75);
-    }
-    .harness-strip {
-      position: relative;
-    }
-    .harness-strip-scroller {
-      display: flex;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      scroll-snap-type: x mandatory;
-      scroll-behavior: smooth;
-      scrollbar-width: none;
-      -ms-overflow-style: none;
-    }
-    .harness-strip-scroller::-webkit-scrollbar { display: none; }
-    /* Desktop-only navigation affordances (auto-j0udw). Mouse users
-       can't swipe and the original dots were 0.24rem with no hover —
-       effectively unscrollable. On pointer:fine devices we
-       (a) enlarge + brighten the dots with a hover/cursor affordance,
-       (b) expose previous/next chevrons flanking the scroller.
-       The scrollbar stays hidden everywhere (scrollbar-width:none above):
-       it was redundant with the chevrons + dots and showed even on a
-       single page with nothing to scroll (operator-reported). */
-    .harness-strip-nav {
-      position: absolute;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 1.1rem;
-      height: 1.5rem;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: rgba(15, 23, 42, 0.85);
-      border: 1px solid rgba(100, 116, 139, 0.45);
-      border-radius: 0.25rem;
-      color: #94a3b8;
-      cursor: pointer;
-      font-size: 0.7rem;
-      line-height: 1;
-      padding: 0;
-      transition: background 0.16s ease, color 0.16s ease, opacity 0.16s ease;
-      z-index: 1;
-    }
-    .harness-strip-nav-prev { left: -0.35rem; }
-    .harness-strip-nav-next { right: -0.35rem; }
-    .harness-strip-nav:hover { background: rgba(30, 41, 59, 0.95); color: #e2e8f0; }
-    .harness-strip-nav[disabled] {
-      opacity: 0.35;
-      cursor: default;
-      pointer-events: none;
-    }
-    /* Chevrons: pointer:fine + more than one page (JS sets .has-multi), and
-       only REVEALED while the operator hovers the strip — they're clutter
-       otherwise (operator-reported). Laid out always (so they don't shift the
-       strip on hover) but faded out + non-interactive until hover; the existing
-       opacity transition makes the reveal smooth. */
-    @media (hover: hover) and (pointer: fine) {
-      .harness-strip.has-multi .harness-strip-nav {
-        display: inline-flex;
-        opacity: 0;
-        pointer-events: none;
-      }
-      .harness-strip.has-multi:hover .harness-strip-nav {
-        opacity: 1;
-        pointer-events: auto;
-      }
-      .harness-strip.has-multi:hover .harness-strip-nav[disabled] {
-        opacity: 0.35;
-        pointer-events: none;
-      }
-    }
-    .harness-strip-page {
-      flex: 0 0 100%;
-      min-width: 100%;
-      scroll-snap-align: start;
-      scroll-snap-stop: always;
-    }
-    .harness-strip-hit {
-      appearance: none;
-      width: 100%;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: inherit;
-      cursor: pointer;
-      text-align: left;
-      display: flex;
-      flex-direction: column;
-      gap: 0.26rem;
-    }
-    .harness-strip-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
-    /* Elapsed-reset annotation: right-justified in the head row, so it
-       sits directly above the 5h bar's countdown value. Annotates the
-       reading; never hides the account. */
-    .harness-strip-stale {
-      margin-left: auto;
-      color: #f59e0b;
-      font-size: 0.55rem;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-    .harness-strip-label {
-      color: #475569;
-      font-size: 0.67rem;
-      font-weight: 600;
-      letter-spacing: 0.03em;
-      text-transform: lowercase;
-    }
-    .harness-strip-dots {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.22rem;
-      flex-shrink: 0;
-    }
-    .harness-strip-dot {
-      width: 0.24rem;
-      height: 0.24rem;
-      border-radius: 999px;
-      background: rgba(100, 116, 139, 0.28);
-      transition: background 0.16s ease, transform 0.16s ease;
-    }
-    .harness-strip-dot.is-active {
-      background: #475569;
-      transform: scale(1.15);
-    }
-    /* Desktop: dots get larger + a hover affordance + cursor:pointer
-       (auto-j0udw). They're clickable on both mobile + desktop, but
-       the original 0.24rem size was undiscoverable for mouse users. */
-    @media (hover: hover) and (pointer: fine) {
-      .harness-strip-dot {
-        width: 0.5rem;
-        height: 0.5rem;
-        background: rgba(100, 116, 139, 0.45);
-        cursor: pointer;
-      }
-      .harness-strip-dot:hover {
-        background: rgba(148, 163, 184, 0.7);
-      }
-      .harness-strip-dot.is-active {
-        background: #94a3b8;
-      }
-    }
-    .harness-strip-bars {
-      display: grid;
-      gap: 0.18rem;
-    }
-    .harness-strip-row {
-      display: grid;
-      grid-template-columns: auto 1fr auto;
-      align-items: center;
-      gap: 0.46rem;
-      min-width: 0;
-    }
-    .harness-strip-window {
-      color: #94a3b8;
-      font-size: 0.51rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      flex-shrink: 0;
-    }
-    .harness-strip-rail {
-      position: relative;
-      min-width: 0;
-      height: 4px;
-      border-radius: 999px;
-      background: rgba(71, 85, 105, 0.32);
-      overflow: hidden;
-    }
-    .harness-strip-fill {
-      display: block;
-      height: 100%;
-      width: 0;
-      border-radius: inherit;
-      background: linear-gradient(90deg, #7dd3fc, #60a5fa);
-      transition: width 0.24s ease;
-    }
-    .harness-strip-row.is-cool .harness-strip-fill {
-      background: linear-gradient(90deg, #4ade80, #22c55e);
-    }
-    .harness-strip-row.is-warn .harness-strip-fill {
-      background: linear-gradient(90deg, #fbbf24, #f59e0b);
-    }
-    .harness-strip-row.is-hot .harness-strip-fill {
-      background: linear-gradient(90deg, #fb7185, #ef4444);
-    }
-    .harness-strip-row.is-unavailable .harness-strip-fill {
-      opacity: 0.18;
-    }
-    .harness-strip-reset {
-      color: #64748b;
-      font-size: 0.58rem;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-variant-numeric: tabular-nums;
-      text-transform: lowercase;
-      flex-shrink: 0;
-    }
-    .harness-strip-row.is-unavailable .harness-strip-reset {
-      color: #64748b;
-    }
-    @media (max-width: 640px) {
-      #harness-usage { margin-bottom: 0.66rem; }
-    }
+    /* Usage at the foot of the menu (js/usage-in-menu.js); the menu gives it its width */
+    #harness-usage:empty { display: none; }
+    .ug { container-type: inline-size; margin: 0 0 0.25rem 0.75rem; font-size: 15px; line-height: 1.2; color: #e8e6e1; }
+    .ug-all { display: block; color: inherit; text-decoration: none; border-radius: 14px; -webkit-tap-highlight-color: transparent; }
+    .ug-all:focus-visible { outline: 2px solid #3987e5; outline-offset: 2px; }
+    .ug-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; height: 56px; align-items: center; }
+    .ug-one { min-width: 0; display: block; }
+    .ug b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .ug b span, .ug .ug-name { font-weight: 400; }
+    .ug-rail { display: block; height: 4px; border-radius: 4px; background: rgba(100, 116, 139, 0.45); overflow: hidden; margin: 5px 0 4px; }
+    .ug-rail i { display: block; height: 100%; border-radius: 4px; background: #3987e5; }
+    .ug small { display: block; font-size: 12.5px; color: #a9b4c4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ug .is-low b { color: #f0c36a; }
+    .ug .is-low .ug-rail i { background: #f0c36a; }
+    .ug .is-none b { color: #a9b4c4; font-size: 13px; }
+    .ug .ug-more { padding-bottom: 6px; }
+    .ug .ug-narrow { display: none; }
+    @media (hover: hover) { a.ug-all:hover b { color: #fff; } }
+    /* narrow: two columns, what is low before the rest, so that every name fits */
+    @container (max-width: 240px) { .ug-row { gap: 10px; } .ug-one:nth-of-type(n+3), .ug-one small span, .ug .ug-wide { display: none; } .ug .ug-narrow { display: block; } }
+    /* three columns: no room for the time */
+    .ug-one:first-child:nth-last-child(n+3) small span, .ug-one:first-child:nth-last-child(n+3) ~ .ug-one small span { display: none; }
     /* Timeline card — reflow-v6 */
     .tl-card { background: #1f2937; border-radius: 8px; margin-bottom: 8px; padding: 12px 16px; cursor: pointer; }
     .tl-card:hover { background: #243044; }
