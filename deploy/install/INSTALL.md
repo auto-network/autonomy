@@ -143,12 +143,16 @@ Template:
 
 > I'll set up your system to run Autonomy — a sovereign, self-hosted
 > platform you own: your identity is a key you hold, your data stays in one
-> Docker volume on this machine, and nothing phones home. Concretely I
+> Docker volume on this machine, and nothing about you or your use is reported
+> to anyone. Concretely I
 > will: clone the source to `<path>`, build (or pull and verify) the node
-> image (~2 GB), and start one container; you set it up at
+> image (~2 GB), and start its containers; the machine then builds the images
+> your assistants run in, which takes a while. You set it up at
 > `http://localhost` on this machine.
-> It creates no account and sends no telemetry — I'll verify both claims on
-> this machine and show you. Your home directory is mounted into the node
+> **It controls Docker, which amounts to full control of this computer.**
+> It creates no account. By itself it contacts GitHub (for updates) and
+> auto.network (for the project's public notes); both can be stopped, and I
+> can show you the whole list. Your home directory is mounted into the node
 > read-only; the first time you open a host terminal it imports your
 > existing Claude/Codex sign-ins into your personal store so sessions run
 > without signing in again. By default that volume lives in Docker's own
@@ -198,7 +202,9 @@ First run initializes everything into
 one named Docker volume — data dirs, per-org databases, a self-signed TLS
 keypair. Re-running is safe; initialization is idempotent.
 
-**Path B — published image, cryptographically verified:**
+**Path B — published image, cryptographically verified** (the dashboard and
+the gateway; the session images are built on the machine, because only their
+makers may distribute some of the programs in them):
 
 ```bash
 # One self-contained file from the source you chose; it embeds the project key.
@@ -264,17 +270,19 @@ assigned machine key; no personal root seed is sent to either server.
 mutually exclusive.
 
 **What will NOT happen, on either path:** no account creation, no license
-check, no telemetry, no CDN at runtime. The only external fetches are
-anonymous build-time ones (base image, PyPI wheels, the tailwind binary),
-each overridable to mirrors via `AUTONOMY_BASE_IMAGE` /
-`AUTONOMY_TAILWIND_URL`. Verify all of this — §5.
+check, no telemetry, no CDN at runtime. Building fetches anonymously (base
+image, PyPI wheels, the tailwind binary), overridable to mirrors via
+`AUTONOMY_BASE_IMAGE` / `AUTONOMY_TAILWIND_URL`, and the session images fetch
+each assistant from its maker. What a running node contacts by itself, and how
+to stop it, is the table in the source's `README.md`; tell the user before
+they agree. Verify all of this — §5.
 
 ## 5. Claims and receipts
 
 Do not take this document's word for anything above. The claim table with
 one runnable receipt per claim is at [/install/verify.md](/install/verify.md):
-no-phone-home, no-CDN, signed image, one-volume sovereignty, offline
-capability, no mandated registry. Run what's cheap now (the CSP check and
+what it contacts, no-CDN, signed image, one-volume sovereignty, no mandated
+registry. Run what's cheap now (the CSP check and
 the CDN test take seconds), show the output, and offer the rest.
 
 ## 6. Identity — hand the human to the browser

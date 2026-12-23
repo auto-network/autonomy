@@ -7,10 +7,10 @@ done, so no checkout is left behind (`src="$(mktemp -d)" && git clone -q
 the output, not this file. If a receipt fails, that's a finding — report it
 instead of the claim.
 
-## No CDN at runtime; works offline
+## No CDN at runtime
 
 **Claim:** every UI library is vendored in the image; browsers never
-contact a third-party origin; a fresh install works offline.
+contact a third-party origin.
 
 ```bash
 python3 -m pytest tools/dashboard/tests/test_no_cdn_dependencies.py -q
@@ -22,18 +22,28 @@ ls tools/dashboard/static/vendor/
 The test pins the property; the CSP names no third-party origin; the
 vendor directory is the receipts in bytes.
 
-## No phone-home, no account, no license check
+## No account, no license check, and a short list of what it contacts
 
-**Claim:** at runtime the deployment contacts nothing you didn't configure.
+**Claim:** nothing about you or your use is reported. By itself a running node
+contacts only what the table "What it contacts by itself" in the source's
+`README.md` names, and stops when you stop it there.
 
 ```bash
 grep -n "AUTONOMY_BASE_IMAGE\|AUTONOMY_TAILWIND_URL" docker-compose.yml
 docker exec -u autonomy -w /app autonomy-dashboard-1 docker compose config | grep -iE "image:|environment:" -A8
 ```
 
-The only external fetches are anonymous and build-time (base image, PyPI,
-tailwind), each mirror-overridable. For the skeptical: watch the
-container's egress with your tool of choice while using the dashboard.
+Watch it yourself: the name of every server the dashboard opens an encrypted
+connection to, for ten minutes.
+
+```bash
+docker run --rm --net=container:autonomy-dashboard-1 nicolaka/netshoot \
+  timeout 600 tshark -lni any -f 'tcp port 443' -Y tls.handshake.extensions_server_name \
+  -T fields -e tls.handshake.extensions_server_name
+```
+
+Building fetches anonymously (base image, PyPI, tailwind), each
+mirror-overridable; the session images fetch each assistant from its maker.
 
 ## The image is signed; a tampered image is refused
 
