@@ -49,6 +49,15 @@ LEFT_OUT = {
 #: path -> tests in it that are left out; the file's others are in.
 PARTLY = {SUMMARY + "test_page.py": {"test_in_chromium": "the front page in a browser: run one at a time, beside the pass"}}
 
+#: path -> why it may give no test. It is asked for all the same, so it runs
+#: where it can; where it can't, the report says this.
+MAY_GIVE_NONE = {
+    "tools/dashboard/tests/test_launching_tile_pw.py": "needs the package playwright and a running dashboard",
+    "tools/network/registry/tests/test_dns_differential.py": "needs the package dnspython",
+    "tools/network/relaykit/tests/test_aiortc_responder.py": "needs the package aiortc",
+    "tools/dashboard/tests/test_session_cards.py": "a script to run by hand, no pytest tests in it",
+    "tools/test_guard.py": "the memory guard itself, no test file",
+}
 #: The runner's own tests: agent-test runs from its installed copy, and beside
 #: that pytest can't load the repository's files of the same name. They run
 #: with the repository's own runner, as a small second run of the same pass.
@@ -184,7 +193,7 @@ def report(where: Path) -> int:
         got = outcomes(evidence / "events")
         errors, silent = unloaded(evidence, run.get("selectors") or [])
         print(f"{len(got['passed'])} passed, {len(got['failed'])} failed, {len(got['skipped'])} skipped, {len(errors)} files not loaded; exit code {run.get('exit_code')}")
-        for what, tests in (("NOT LOADED", errors), ("failed", got["failed"]), ("skipped", got["skipped"]), ("gave no test", dict.fromkeys(silent, ""))):
+        for what, tests in (("NOT LOADED", errors), ("failed", got["failed"]), ("skipped", got["skipped"]), ("gave no test", {f: MAY_GIVE_NONE.get(f, "NOT KNOWN WHY") for f in silent})):
             for test, why in sorted(tests.items()):
                 print(f"  {what}: {test}" + (f"\n      {why}" if why else ""))
         green = green and run.get("exit_code") == 0 and bool(got["passed"]) and not got["failed"] and not errors

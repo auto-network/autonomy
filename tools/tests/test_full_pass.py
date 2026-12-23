@@ -18,7 +18,7 @@ def test_every_test_file_is_in_it_or_named_with_a_reason():
 
 def test_what_is_left_out_still_exists():
     files = set(full_pass.test_files(full_pass.REPO))
-    assert set(full_pass.LEFT_OUT) | set(full_pass.PARTLY) <= files
+    assert set(full_pass.LEFT_OUT) | set(full_pass.PARTLY) | set(full_pass.MAY_GIVE_NONE) <= files
     for path, tests in full_pass.PARTLY.items():
         text = (full_pass.REPO / path).read_text()
         assert all(f"def {name}(" in text for name in tests), path
