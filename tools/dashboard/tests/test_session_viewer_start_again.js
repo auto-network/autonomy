@@ -64,3 +64,12 @@ it('no button where the choices are unknown, nor for a session of another comput
   v._showNotStarted(FAILED.start_failure, '', 'test');
   assert.equal(v.errorAgain, false);
 });
+
+it('once the secret is stored the page says so, and only for that one', () => {
+  const { v } = page();
+  v._showNotStarted(FAILED.start_failure, '', 'test');
+  for (const other of ['', undefined, 'library:till.code']) v.secretStored(other);
+  assert.deepEqual([v.errorMsg, v.errorSecret], ['Its code is missing.', 'library:door.code']);
+  v.secretStored('library:door.code');
+  assert.deepEqual([v.errorMsg, v.errorSecret, v.errorAgain], ['It’s added. Start the session again.', '', true]);
+});

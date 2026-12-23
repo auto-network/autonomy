@@ -3028,6 +3028,13 @@
 
       // ── Backfill fetch ──────────────────────────────────────────
 
+      // The secrets step closed with this one stored: now the start is the way on.
+      secretStored(entry) {
+        if (!entry || entry !== this.errorSecret) return;
+        this.errorSecret = '';
+        this.errorMsg = 'It’s added. Start the session again.';
+      },
+
       // The card's Retry: the same session again, under its name. The page is
       // read anew and follows the start as it does any other.
       async startAgain() {

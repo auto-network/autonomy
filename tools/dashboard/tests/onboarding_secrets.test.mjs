@@ -267,11 +267,11 @@ test('one named secret is asked for though onboarding leaves it out', async () =
   await until(() => t('secret-row-' + HIDDEN).dataset.status === 'stored', 'it to be stored');
   const raised = calls.find((c) => c.url === '/api/approvals');
   assert.deepEqual([raised.headers['X-Graph-Org'], raised.body.request], ['library', { definition: HIDDEN }]);
-  let done = 0;
-  window.addEventListener('onboarding-secrets:done', () => { done += 1; });
+  const done = [];
+  window.addEventListener('onboarding-secrets:done', (e) => { done.push(e.detail.stored); });
   assert.equal(t('secrets-primary').textContent.trim(), 'Done');
   t('secrets-primary').click();
-  assert.equal(done, 1, 'no summary of one');
+  assert.deepEqual(done, ['library:' + HIDDEN], 'no summary of one, and what was stored');
 });
 
 test('leaving the one secret declines a request a refused value left open', async () => {
@@ -280,12 +280,12 @@ test('leaving the one secret declines a request a refused value left open', asyn
   await type(HIDDEN, 'x');
   t('secret-store-' + HIDDEN).click();
   await until(() => t('secret-error-' + HIDDEN).textContent, 'the refusal');
-  let done = 0;
-  window.addEventListener('onboarding-secrets:done', () => { done += 1; });
+  const done = [];
+  window.addEventListener('onboarding-secrets:done', (e) => { done.push(e.detail.stored); });
   assert.equal(t('secrets-primary').textContent.trim(), 'Not now');
   t('secrets-primary').click();
   await until(() => calls.some((c) => c.url.endsWith('/approval-decision') && c.body.outcome === 'declined'), 'the decline');
-  assert.equal(done, 1);
+  assert.deepEqual(done, ['']);
 });
 
 test('one that is there already shows as stored, and no member is asked for an organization\'s', async () => {

@@ -233,7 +233,11 @@ export function onboardingSecrets(input, server) {
       if (this.only) this.leave(); else this.phase = 'summary';
     },
     provideNow(d) { this.phase = 'list'; this.open = d.name; },
-    leave() { window.dispatchEvent(new CustomEvent('onboarding-secrets:done')); },
+    /* stored: the one secret's vault entry, for whoever asked for it. */
+    leave() {
+      var stored = this.only && this.storedCount ? this.org.slug + ':' + this.only : '';
+      window.dispatchEvent(new CustomEvent('onboarding-secrets:done', { detail: { stored: stored } }));
+    },
   };
   /* Copy data onto the component; Object.assign would evaluate the getters. */
   Object.keys(data).forEach(function (k) { component[k] = data[k]; });

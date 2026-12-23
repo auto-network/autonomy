@@ -50,20 +50,21 @@
 
   <!-- Error -->
   <template x-if="state === 'error'">
-    <div class="sv-error"><div style="max-width:28rem;text-align:center">
+    <div class="sv-error" @onboarding-secrets:done.window="secretStored($event.detail && $event.detail.stored)"><div style="max-width:28rem;text-align:center">
       <p x-show="errorTitle" x-text="errorTitle" style="margin:0 0 .5rem;font-weight:600" data-testid="sv-error-title"></p>
       <span x-text="errorMsg" style="overflow-wrap:anywhere" data-testid="sv-error-msg"></span>
       <template x-if="errorSignIn">
         <p style="margin:1rem 0 0"><a href="/welcome?assistant=1" class="text-indigo-400 underline" data-testid="sv-error-sign-in">Sign in to an assistant</a></p>
       </template>
       <template x-if="errorSecret">
-        <p style="margin:1rem 0 0"><button type="button" class="text-indigo-400 underline" data-testid="sv-error-secret"
+        <p style="margin:1rem 0 0"><button type="button" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold" data-testid="sv-error-secret"
              x-data="{ said: '' }" x-text="said || 'Add it now'"
              @click="said = ''; window.AutonomyOnboarding.openSecret(errorSecret).catch(e => said = e.message + ' Try again')"></button></p>
       </template>
       <template x-if="errorAgain">
         <div style="margin:1rem 0 0">
-          <button type="button" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold disabled:opacity-50"
+          <button type="button" class="disabled:opacity-50"
+                  :class="errorSecret ? 'text-indigo-400 underline' : 'px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold'"
                   data-testid="sv-error-again" :disabled="againBusy" @click="startAgain()">Start it again</button>
           <p x-show="againSaid" x-text="againSaid" role="alert" class="text-sm" style="margin:.5rem 0 0;overflow-wrap:anywhere" data-testid="sv-error-again-said"></p>
         </div>
