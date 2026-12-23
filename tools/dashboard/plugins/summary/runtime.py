@@ -377,6 +377,12 @@ def _today(set_id: str, row: dict) -> dict:
     for k in ADDRESSED.get(set_id, ()):
         if row.get(k):
             row[k] = addresses.now(row[k])
+    if set_id == MESSAGE_SET_ID and row.get("comment"):         # whom it was offered to, and who took it
+        c = row["comment"] = dict(row["comment"])
+        if c.get("offered"):
+            c["offered"] = [{**o, "ref": addresses.now(o["ref"])} for o in c["offered"]]
+        if c.get("taken"):
+            c["taken"] = {**c["taken"], "ref": addresses.now(c["taken"]["ref"])}
     return row
 
 

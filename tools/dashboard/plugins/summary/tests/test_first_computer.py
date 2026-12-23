@@ -125,6 +125,32 @@ def test_every_row_is_read_with_today_s_address(f):
     assert runtime._today(runtime.ASK_SET_ID, {"session_ref": "", "ask": f"s1@{OLD}"}) == {"session_ref": "", "ask": f"s1@{OLD}"}
 
 
+def test_a_comment_that_looks_while_the_computer_gets_its_name(f):
+    """Offered under the old address, taken and answered under the new one."""
+    from tools.dashboard.plugins.summary import comments
+
+    class Rows(runtime.MemorySetStore):                                   # as own_rows hands them out
+        def rows(self, *a, **k):
+            return [(key, runtime._today(runtime.MESSAGE_SET_ID, dict(v))) for key, v in super().rows(*a, **k)]
+
+        def get(self, org, key):
+            row = super().get(org, key)
+            return row and runtime._today(runtime.MESSAGE_SET_ID, dict(row))
+    mail = messages.MessageService(Rows("SessionMessageV1"), runtime.MemorySetStore("SessionMessageReplyV1"), deliver=runtime.deliver, follow=lambda org, ref: ref)
+    people = lambda org: [{"ref": f"{n}@{runtime.machine_label()}", "label": n, "active_at": __import__("time").time(), "state": "working", "passing": True} for n in ("s1", "s2")]  # noqa: E731
+    svc = comments.CommentService(mail, people=people, named=lambda org: "", wakes=lambda ref: True, later=lambda go: go())
+    out = svc.send(ORG, text="The page is too long.", by="op", machine_tag="tag")
+    assert sorted(n for n, _t in f.heard) == ["s1", "s2"]
+    f.change(names={ID: "Attic"})
+    assert svc.take(ORG, out["key"], "s1@Attic")["status"] == "yours" and svc.take(ORG, out["key"], "s2@Attic") == {"status": "taken", "by": "s1@Attic"}
+    f.change(names={ID: "Loft"})
+    svc.tick(ORG, "@tag:")
+    assert len(f.heard) == 2                                              # nobody is offered it a second time under another address
+    assert mail.reply(ORG, out["id"], "s1@Loft", "I'll look at it.")["status"] == "ok"
+    kept = runtime._today(runtime.MESSAGE_SET_ID, {"to": f"s1@{OLD}", "comment": {"until": "x"}})
+    assert kept == {"to": "s1@Loft", "comment": {"until": "x"}}
+
+
 def test_nobody_signed_in_yet(f, monkeypatch):
     monkeypatch.setattr(session_presence, "local_machine", lambda: None)
     f.change(roster={})
