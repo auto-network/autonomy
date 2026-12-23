@@ -54,6 +54,7 @@ from tools.network.idkit.keys import PUBLIC_KEY_HEX_LEN, _decode_hex
 
 from .abuse import RelayAbuseLimiter
 from .blocks import BLOCKED_WORD, enforce_forever
+from .disk import NO_ROOM, DiskNet
 from .assertion import IDENTIFY_SCOPE, MAX_ASSERTION_TTL, parse_assertion
 from .listings import parse_attestation_record, parse_listing_claim
 from .relay import (
@@ -621,6 +622,12 @@ def _settle_pending_rebind(store: RegistryStore, org_uuid: str, t: int) -> None:
                       pending["recovery_policy"], pending["recovery_pub"], t)
 
 
+def _require_room(store: RegistryStore, org_uuid: Optional[str]) -> None:
+    """Called before anything that ADDS a lasting row (disk.py)."""
+    if store.refuses_new(org_uuid):
+        raise HTTPException(status_code=507, detail=NO_ROOM)
+
+
 def _require_binding(store: RegistryStore, org_uuid: str, now: int) -> OrgBinding:
     _settle_pending_rebind(store, org_uuid, now)
     binding = store.get_org(org_uuid)
@@ -810,6 +817,7 @@ def create_app(
     # priority, read from this registry's own table.
     from .grants import RelayGrants
     grants = RelayGrants(store.relay_grants)
+    store.disk_net = DiskNet(db_path, lambda org: grants.for_org(org).priority)
     if abuse_limiter is None:
         abuse_limiter = RelayAbuseLimiter(
             exempt_sources=frozenset(abuse_exempt_sources),
@@ -904,6 +912,8 @@ def create_app(
         _verify_envelope_signature(envelope, "POST", str(request.url.path), t)
         if store.org_is_blocked(org_uuid) or store.root_is_blocked(root_pub):
             raise _forbidden(BLOCKED_WORD)
+        if store.get_org(org_uuid) is None:
+            _require_room(store, org_uuid)
         if store.get_org(org_uuid) is None and not registrations.admit(_peer_host(request)):
             raise HTTPException(
                 status_code=429,
@@ -1798,6 +1808,7 @@ def create_app(
     async def publish_heads(org_uuid: str, topic: str, request: Request):
         """Notification plane: announce new DAG heads (32-byte hints only)."""
         payload, auth, t = await _topic_gate(request, org_uuid, topic)
+        _require_room(store, org_uuid)
         _require_fields(
             payload, allowed=frozenset({"heads"}), required=frozenset({"heads"}),
             what="heads payload",
@@ -1834,6 +1845,7 @@ def create_app(
         could hide) are rejected by the strict field check.
         """
         payload, auth, t = await _topic_gate(request, org_uuid, topic)
+        _require_room(store, org_uuid)
         _require_fields(
             payload, allowed=frozenset({"v", "hashes", "ciphertext"}),
             required=frozenset({"v", "hashes", "ciphertext"}), what="bundle payload",
@@ -2029,6 +2041,7 @@ def create_app(
     async def publish_witness(org_uuid: str, topic: str, request: Request):
         """Append the observed head-set to the log; return the signed tip."""
         payload, auth, t = await _topic_gate(request, org_uuid, topic)
+        _require_room(store, org_uuid)
         _require_fields(
             payload, allowed=frozenset({"heads"}), required=frozenset({"heads"}),
             what="witness payload",
@@ -2145,6 +2158,7 @@ def create_app(
                     detail="prev does not reference the current head listing"
                            " for this publisher/name",
                 )
+        _require_room(store, publisher)
         seq = store.insert_listing(
             publisher=publisher,
             name=name,
@@ -2266,6 +2280,7 @@ def create_app(
             raise _bad_request("attestation is already expired")
         store.purge_expired_attestations(now=t)
         aid = record["attestation_id"]
+        _require_room(store, None)
         store.add_attestation(aid, payload, body["record"], now=t)
         return {"attestation_id": aid, "subject": payload["subject"],
                 "expires_at": expires_at}

@@ -815,6 +815,13 @@ class RegistryStore:
         self._conn.commit()
         return cur.rowcount > 0
 
+    #: The net below every bound (disk.DiskNet); None holds nothing.
+    disk_net = None
+
+    def refuses_new(self, org_uuid: Optional[str]) -> bool:
+        """Is the disk too full for anything new from this organization?"""
+        return self.disk_net is not None and self.disk_net.refuses(org_uuid)
+
     # -- blocks -------------------------------------------------------------
 
     @_locked

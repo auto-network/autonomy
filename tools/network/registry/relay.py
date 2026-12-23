@@ -2107,6 +2107,25 @@ def _ctrl_host_op(tunnel: "Tunnel", op: str, args: dict,
     return host_routes.release(tunnel, args["reservation"])
 
 
+def _adds_a_row(tunnel: "Tunnel", op: object, args: object, store: RegistryStore) -> bool:
+    """Would this control op add a lasting row? Asked before the net refuses
+    it on a full disk (disk.py). A connector registers every public name it
+    holds again on each new connection, and may claim a known zone again:
+    those are the organization's already, so they add nothing and go on."""
+    if op == "create-link":
+        return True
+    if not isinstance(args, dict):
+        return False        # refused as malformed further down
+    if op == "host-register":
+        owner = (store.get_host_ownership(args["reservation"])
+                 if isinstance(args.get("reservation"), str) else None)
+        return owner is None or owner.org != tunnel.org
+    if op == "serve.zone.claim":
+        row = store.get_serve_zone(args["zone"]) if isinstance(args.get("zone"), str) else None
+        return row is None or row["org_uuid"] != tunnel.org
+    return False
+
+
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
                              store: RegistryStore, base_url: str,
                              now: int, turn_issuer=None,
@@ -2130,6 +2149,9 @@ async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
     # operations. Enforcement is push-then-deadline in push_reprove_and_enforce
     # — the tunnel keeps serving until it is either re-proven or closed.
     try:
+        if _adds_a_row(tunnel, op, args, store) and store.refuses_new(tunnel.org):
+            from .disk import NO_ROOM
+            raise _CtrlError(NO_ROOM)
         if op == "create-link":
             result = _ctrl_create_link(tunnel, args, store, base_url, now)
         elif op == "revoke-link":
