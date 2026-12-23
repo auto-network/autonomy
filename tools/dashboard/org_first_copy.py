@@ -1,9 +1,9 @@
 """Whether an organization that comes from another computer is complete here yet.
 
-Its settings, and its workspaces among them, come at the end of the first copy,
-which can take long. Until then a list of its workspaces is empty, and "none"
-would be untrue. Whether another computer of the organization is sending right
-now, or none can be reached, isn't told apart: what is said holds for both.
+Its workspaces come with the first copy, which can take long. Until they are
+here a list of them is empty, and "none" would be untrue. Whether another
+computer of the organization is sending right now, or none can be reached,
+isn't told apart: what is said holds for both.
 """
 from __future__ import annotations
 
@@ -102,6 +102,9 @@ def _look(org: str, size: int, now: float) -> dict:
         while len(seen) > 1 and now - seen[0][0] > WINDOW_S:
             seen.pop(0)
         span, grown = now - seen[0][0], size - seen[0][1]
+        # After a break the copy is sent again from its start: rows come in, and
+        # the size stands still until it is past the old point. So quiet_s says
+        # that nothing new is here, not that nothing comes.
         return {"bytes": size, "quiet_s": now - past["grew"],
                 "rate": grown / span if span >= SHORTEST_S and grown > 0 else None}
 

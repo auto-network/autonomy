@@ -519,7 +519,7 @@ function fleetPage() {
     get firstCopies() { return (this.view && this.view.firstCopies) || []; },
     copyLine(row) {
       const here = this.bytesLabel(row.bytes) + ' here so far';
-      if (row.quiet_s >= 300) return here + ' · Nothing has come in for ' + Math.floor(row.quiet_s / 60) + ' minutes.';
+      if (row.quiet_s >= 300) return here + ' · Nothing new for ' + Math.floor(row.quiet_s / 60) + ' minutes.';
       return row.rate ? here + ' · ' + this.bytesLabel(Math.round(row.rate)) + '/s' : here;
     },
     get trafficHistory() { return (this.view && this.view.trafficHistory) || []; },
