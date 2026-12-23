@@ -41,6 +41,7 @@ Read this once before your first evening. It takes about a minute, and it saves 
 """
 PLAN = {"warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
                    "Its door sticks in winter, so give it a good push and listen for the **latch**."),
+        "three": ("Three short ones.", "", "Say what broke. Say what ran out. Say it plainly."),
         "whole rule": ("The rule in one breath.", "", "**Leave a note.** What broke, what ran out: somebody reads it before nine."),
         "paragraph": ("Two parts now.", "", "**Somebody reads it.**\n\nThat is before nine."),
         "short": ("Half the words, same job.", "", "Its door sticks, so push until it latches.")}

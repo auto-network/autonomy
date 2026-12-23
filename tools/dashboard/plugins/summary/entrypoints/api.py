@@ -661,7 +661,7 @@ async def get_document(request: Request) -> JSONResponse:
 
 
 async def post_document_say(request: Request) -> JSONResponse:
-    """``{start, end, version, text, files?}``: what the operator says about a passage."""
+    """``{start, end, version, text, files?, part?}``: what the operator says about a passage."""
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -681,7 +681,7 @@ async def post_document_say(request: Request) -> JSONResponse:
     def say():
         out = None
         for org in rt.PAGE_ORGS:
-            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files,
+            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files, part=str(body.get("part") or "")[:4096],
                                             machine_tag=librarian.machine_tag())
             if out["status"] != "missing":
                 break

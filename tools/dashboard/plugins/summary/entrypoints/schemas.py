@@ -380,7 +380,7 @@ class SessionMessageV1(SettingSchema):
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
-                                    "waiting, decided: {state: kept | put_back, comment}} (documents.py)")
+                                    "waiting, part, decided: {state: kept | put_back, comment}} (documents.py)")
     showing: dict = field(default_factory=dict,
                           description="The question on the card when they began to write: {ask: its key, revision: when it was last "
                                       "worded}, so that an answer that crosses a new question belongs to what they saw")

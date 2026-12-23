@@ -130,7 +130,7 @@ class DocumentService:
         return start, start + note_suggestions.units(place["source"])
 
     def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
-            files: list[dict] | None = None) -> dict:
+            files: list[dict] | None = None, part: str = "") -> dict:
         """What the operator said about the passage from *start* to *end* of
         *version*: whole sentences of one paragraph."""
         document = self._own(org, note)
@@ -156,12 +156,16 @@ class DocumentService:
         before, after = note_suggestions.context(document["source"], a, b)
         paragraph = {"source": around, "start": a, "prefix": before, "suffix": after} if (a, b) != (start, end) \
             and note_suggestions.units(around) <= note_suggestions.MAX_BEFORE else None
+        # A sentence of the wording that waits, which they pointed at. Only what stands there counts.
+        shown = "".join(" " if x.get("br") else x["t"] for x in note_passages.shown(last[1]["replies"][-1]["wording"])) if last else ""
+        part = " ".join(part.split()) if part and " ".join(part.split()) in " ".join(shown.split()) else ""
         chosen = " ".join("".join(x["t"] for x in s["spans"]) for s in block["sentences"] if start <= s["start"] < end)
         return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, place={
             "kind": "passage", "ref": document["note"], "about": updates.clip(chosen, 120), "title": document["title"][:120],
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),
-            **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {})})
+            **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {}),
+            **({"part": part} if part else {})})
 
     def decide(self, org: str, note: str, mid: str, *, keep: bool, persona_id: str | None = None) -> dict:
         """The operator keeps the new wording of remark *mid*, or puts it
@@ -265,6 +269,9 @@ def compose(row: dict, mid: str) -> str:
         out.append(f"It stands in this paragraph:\n{fence}\n{place['paragraph']['source']}\n{fence}")
     if place.get("waiting") is not None:
         out.append(f"You last suggested this instead, and they haven't kept it:\n{fence}\n{place['waiting']}\n{fence}")
+        if place.get("part"):
+            out.append(f"In that, they point at this sentence:\n{fence}\n{place['part']}\n{fence}\nChange what they ask there, and give "
+                       "your whole wording again.")
     out.append(f"They said: {row['text']}")
     out.append(
         "They are waiting, so answer now, before anything else, with one command:\n"

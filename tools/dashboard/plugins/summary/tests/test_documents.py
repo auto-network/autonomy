@@ -143,6 +143,21 @@ def test_a_remark_without_its_paragraph_never_doubles_the_text(d):
     assert d.answer(r["id"], wording="Twice.")["status"] == "ok"
 
 
+def test_they_can_point_at_one_sentence_of_wording_that_waits(d):
+    d.talk("Push hard.", "Longer.", "Push **once**, hard. Then wait. Then push again.")
+    r = d.say("Push hard.", "This one is odd.", part="Then wait.")
+    out = d.out[-1][1]
+    assert "they point at this sentence:\n~~~\nThen wait.\n~~~" in out and "give your whole wording again" in out
+    d.answer(r["id"], wording="Push once, hard. Count to ten. Then push again.")
+    assert [s["after"] for s in d.view()["suggestions"]] == ["Push once, hard. Count to ten. Then push again."]
+    d.say("Push hard.", "And this?", part="Something that is not there.")
+    assert "they point at" not in d.out[-1][1]
+    d.say("Push hard.", "And this?", part="Push once, hard.")                 # as it reads, without its marks
+    assert "they point at this sentence:\n~~~\nPush once, hard.\n~~~" in d.out[-1][1]
+    d.say("Sweep.", "Hm.", part="Sweep.")
+    assert "they point at" not in d.out[-1][1]
+
+
 def test_undo_brings_the_wording_back_so_it_can_be_kept_again(d):
     r = d.say("Push hard.", "All of it.")
     d.answer(r["id"], wording="**Lock up.** Twice.", paragraph=True)
