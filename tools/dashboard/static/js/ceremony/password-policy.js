@@ -16,6 +16,7 @@ export const PASSWORD_MIN = 12;
 export const PASSWORD_HINT = 'At least 12 characters. Four words you make up are easy to keep and hard to guess.';
 export const PASSWORD_TOO_SHORT = 'Use at least 12 characters.';
 export const PASSWORD_TOO_EASY = 'That’s too easy to guess. Your password is what protects your identity, also from somebody who could try many times.';
+export const PASSWORD_COMMON_WORDS = 'Those words are among the first that get tried. Take less usual ones.';
 
 // A short list of the words people reach for first, as the base of a
 // longer password ("Password1234", "welcome!!!!!"). Not a dictionary: the
@@ -30,6 +31,9 @@ const COMMON = new Set([
   'internet', 'autonomy', 'dashboard', 'iphone', 'apple', 'google', 'summer', 'winter',
   'spring', 'autumn', 'january', 'december', 'love', 'lovely', 'family', 'mypassword',
   'mysecret', 'opensesame', 'access', 'temp', 'pass', 'pw',
+  // the languages people here use
+  'sommer', 'frühling', 'herbst', 'hallo', 'schatz', 'liebe', 'bonjour', 'soleil', 'amour',
+  'hola', 'amor', 'ciao', 'iloveu',
 ]);
 
 function graphemes(text) {
@@ -61,23 +65,59 @@ function sequential(text) {
   return up || down;
 }
 
+// The usual disguises read back (P@ssw0rd → password); 1 and ! may stand
+// for i or for l, so both readings are tried.
+const SWAPS = { '@': 'a', '4': 'a', '0': 'o', '3': 'e', '5': 's', '$': 's', '7': 't' };
+function unswapped(text, one) {
+  return Array.from(text, (c) => (c === '1' || c === '!') ? one : (SWAPS[c] || c)).join('');
+}
+
+// Keyboard rows, forwards and backwards; any piece of four or more counts.
+const ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'qwertzuiop', 'yxcvbnm', 'azertyuiop', 'wxcvbn',
+  '1q2w3e4r5t6y7u8i9o0p', '1qaz2wsx3edc4rfv5tgb', 'qazwsxedcrfvtgbyhnujmikolp', 'abcdefghijklmnopqrstuvwxyz'];
+const ROW_PIECES = (() => {
+  const out = new Set();
+  for (const row of ROWS) {
+    for (const r of [row, Array.from(row).reverse().join('')]) {
+      for (let n = r.length; n >= 4; n -= 1) for (let i = 0; i + n <= r.length; i += 1) out.add(r.slice(i, i + n));
+    }
+  }
+  return Array.from(out).sort((a, b) => b.length - a.length);
+})();
+
+function takeOut(text, pieces) {
+  let left = text; let taken = 0;
+  for (const p of pieces) {
+    if (p && left.includes(p)) { taken += left.split(p).length - 1; left = left.split(p).join(''); }
+  }
+  return { left, taken };
+}
+
 /**
  * Whether *password* may be chosen. Returns null when it may, otherwise
- * { code, message } with code 'short' or 'easy'. *name* is the person's
- * own name, which is refused as the base too.
+ * { code, message } with code 'short', 'easy' or 'words'.
+ *
+ * One rule, on what is LEFT: read the password folded (small letters, no
+ * spaces), as written and with the usual disguises read back; take out
+ * every common word, every part of the person's name (three letters or
+ * more) and keyboard rows and their pieces, longest first, then all digits
+ * and signs. Fewer than four letters left is too easy; so is a password of
+ * three or fewer different characters.
  */
 export function checkNewPassword(password, { name = '' } = {}) {
   if (passwordLength(password) < PASSWORD_MIN) return { code: 'short', message: PASSWORD_TOO_SHORT };
   const flat = folded(password);
-  // The base without digits and signs around it: "Password1234" → "password".
-  const base = flat.replace(/^[\p{N}\p{P}\p{S}]+|[\p{N}\p{P}\p{S}]+$/gu, '');
-  const easy =
-    COMMON.has(flat) || COMMON.has(base) ||
-    /^[\p{N}\p{P}\p{S}]+$/u.test(flat) ||             // only digits and signs
-    new Set(Array.from(flat)).size <= 2 ||            // aaaaaaaaaaaa, abababababab
-    sequential(flat) || sequential(base) ||           // 123456789012, abcdefghijkl
-    /^(.{1,4})\1+$/u.test(flat) ||                    // a short piece repeated
-    [folded(name), ...String(name || '').split(/\s+/).map(folded)]
-      .filter((n) => n.length >= 3).some((n) => base === n || flat === n || base === n + n);
-  return easy ? { code: 'easy', message: PASSWORD_TOO_EASY } : null;
+  if (new Set(Array.from(flat)).size <= 3) return { code: 'easy', message: PASSWORD_TOO_EASY };
+  const names = [folded(name), ...String(name || '').split(/[\s.,_-]+/).map(folded)].filter((n) => n.length >= 3);
+  const words = [...COMMON, ...names].sort((a, b) => b.length - a.length);
+  let fewest = Infinity; let wordsTaken = 0;
+  for (const reading of new Set([flat, unswapped(flat, 'i'), unswapped(flat, 'l')])) {
+    const byWords = takeOut(reading, words);
+    const byRows = takeOut(byWords.left, ROW_PIECES);
+    const letters = graphemes(byRows.left.replace(/[\p{N}\p{P}\p{S}]+/gu, '')).length;
+    if (letters < fewest) { fewest = letters; wordsTaken = byWords.taken; }
+  }
+  if (fewest >= 4) return null;
+  return wordsTaken >= 3 ? { code: 'words', message: PASSWORD_COMMON_WORDS }
+    : { code: 'easy', message: PASSWORD_TOO_EASY };
 }

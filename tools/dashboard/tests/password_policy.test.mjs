@@ -6,13 +6,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkNewPassword, passwordLength, PASSWORD_HINT, PASSWORD_TOO_EASY, PASSWORD_TOO_SHORT }
+import { checkNewPassword, passwordLength, PASSWORD_HINT, PASSWORD_TOO_EASY, PASSWORD_TOO_SHORT, PASSWORD_COMMON_WORDS }
   from '../static/js/ceremony/password-policy.js';
 import { createPasswordFactor, openPasswordFactor } from '../static/js/ceremony/root-factor-policy.js';
 import { openWithPassword } from '../static/js/ceremony/password-key.js';
 
 const ok = (p, name = '') => assert.equal(checkNewPassword(p, { name }), null, JSON.stringify(p));
-const easy = (p, name = '') => assert.equal((checkNewPassword(p, { name }) || {}).message, PASSWORD_TOO_EASY, JSON.stringify(p));
+const easy = (p, name = '') => assert.ok(['easy', 'words'].includes((checkNewPassword(p, { name }) || {}).code), JSON.stringify(p));
 
 test('11 characters are refused, 12 are enough', () => {
   assert.equal(checkNewPassword('tide harbou').message, PASSWORD_TOO_SHORT);
@@ -47,6 +47,27 @@ test('the person\'s own name is refused', () => {
   easy('Maya Chen 2024', 'Maya Chen');
   easy('mayachenmayachen', 'Maya Chen');
   ok('maya walks the harbour', 'Maya Chen');   // a name inside real words is fine
+});
+
+test('the first guesses are refused (both reviewers\' examples)', () => {
+  for (const p of ['passwordpassword', 'Password Password', 'sunshine sunshine', 'Password1!Password1!',
+    'P@ssw0rd1234', 'Summer2026Winter', '1q2w3e4r5t6y', 'password password', 'iloveyouiloveyou',
+    'letmein letmein', 'summer2026summer', 'welcome to autonomy', 'aaaabbbbcccc', '123456789012345678']) easy(p);
+  easy('jeremyjeremy1', 'Jeremy Spilman');
+  easy('maya.chen.1990', 'Maya Chen');
+});
+
+test('four common words get their own sentence', () => {
+  assert.equal(checkNewPassword('apple dragon winter monkey').message, PASSWORD_COMMON_WORDS);
+});
+
+test('less usual words pass', () => {
+  ok('lampe wolke gabel fluss');
+  ok('correct horse battery');
+  ok('Übergrößenträger');
+  ok('blue stone cat lantern');
+  ok('apple monkey winter river');   // 'river' is left
+  ok('Müller trinkt grünen Tee am Fluss');
 });
 
 test('the hint is the operator-facing sentence', () => {
