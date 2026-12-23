@@ -57,7 +57,7 @@ const got = [], server = http.createServer((q, r) => {
     await t.tap('.topics [data-id=a]'); await t.wait(500); out['and the first box is empty'] = (s => s.n === 0 && s.words === '')(await strips(S));
     // on an opened card, as the answer
     await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
-    out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
+    out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.asked==='Question qa?'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
     out['the receipt shows it'] = await t.js(`document.querySelector('.card .said .got img').getAttribute('src')==='/api/session/s1%40alpha/output/.uploads/answer.png'`); await shot('receipt');
     // a big screen; and the production seam
     await t.go(url, 1440, 900); await t.wait(300); out['on a desk as well'] = await t.js(`(p=>!!p&&!p.hidden&&p.getBoundingClientRect().width>=44)(document.querySelector('.big .low .pic'))`); await shot('desk');
