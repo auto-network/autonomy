@@ -17,7 +17,8 @@ each_script = pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 
 
 def _run(script: Path, tmp_path: Path, *, answer: str = "", yes: int = 0, have: str = "",
-         refuses: bool = False, distro: str = "Ubuntu") -> tuple[str, list[str]]:
+         refuses: bool = False, distro: str = "Ubuntu",
+         system: str = "ubuntu") -> tuple[str, list[str]]:
     text = script.read_text()
     parts = [re.search(rf"^{name}\(\) \{{(?:[^\n]*\}}$|.*?^\}}$)", text, re.M | re.S).group(0)
              for name in ("is_wsl", "wsl_powershell", "confirm", "windows_keep_running")]
@@ -33,7 +34,9 @@ def _run(script: Path, tmp_path: Path, *, answer: str = "", yes: int = 0, have: 
         f"  '(Get-ItemProperty'*) printf '%s\\r\\n' '{have}' ;;\n"
         f"  *Set-ItemProperty*) exit {int(refuses)} ;;\nesac\n")
     shell.chmod(0o755)
-    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "WSL_DISTRO_NAME": distro}
+    release = tmp_path / "os-release"
+    release.write_text(f"NAME=x\nID={system}\n")
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "WSL_DISTRO_NAME": distro, "OS_RELEASE_FILE": str(release)}
     result = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", "\n".join([f"YES={yes}", *parts, "windows_keep_running", "echo went on"])],
         input=answer, capture_output=True, text=True, env=env, timeout=30)
@@ -76,4 +79,10 @@ def test_a_refusal_by_windows_is_said_and_does_not_stop_the_install(script, tmp_
 @each_script
 def test_a_name_that_would_need_quoting_is_not_passed_to_windows(script, tmp_path):
     said, calls = _run(script, tmp_path, yes=1, distro="My 'Linux'")
-    assert "Windows stops this Linux" in said and calls == []
+    assert "Windows stops Ubuntu" in said and calls == []
+
+
+@each_script
+def test_another_linux_is_not_called_ubuntu(script, tmp_path):
+    said, _calls = _run(script, tmp_path, answer="\n", distro="Debian", system="debian")
+    assert "Windows stops this Linux" in said and "Ubuntu" not in said

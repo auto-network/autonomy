@@ -140,21 +140,22 @@ as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 # The docker group reaches a shell only when it starts. This starts the installer
 # again inside the group, with the same arguments and settings, so the person need
 # not open a new window: right after installing Docker, and later in a window from
-# before. sudo to oneself reads the groups anew (Ubuntu 26.04 has no sg). The
-# settings go through a private file: sudo writes its arguments to the log.
-# Returns only when that is not possible.
+# before. sudo to oneself reads the groups anew (Ubuntu 26.04 has no sg). Settings
+# and arguments go through a private file: sudo writes its own arguments to the
+# log, and an invitation can be among them. Returns only when that is not
+# possible, or when the group is not what is missing (Docker is not running).
 rejoin_in_docker_group() {  # rejoin_in_docker_group <original arguments>...
     local me settings
     me="$(id -un)"
     [[ -z "${AUTONOMY_IN_DOCKER_GROUP:-}" && -f "$0" ]] || return 0
     command -v sudo >/dev/null 2>&1 || return 0
-    [[ " $(id -nG "$me" 2>/dev/null) " == *" docker "* ]] || return 0
+    [[ " $(id -nG) " != *" docker "* && " $(id -nG "$me" 2>/dev/null) " == *" docker "* ]] || return 0
     echo "Going on as a member of the docker group (your password may be asked for)."
     sudo -u "$me" docker ps >/dev/null 2>&1 || return 0
     export AUTONOMY_IN_DOCKER_GROUP=1
     settings="$(mktemp)"
-    export -p >"$settings"
-    exec sudo -u "$me" bash -c '. "$1"; rm -f "$1"; shift; exec bash "$@"' installer "$settings" "$0" "$@"
+    { export -p; printf 'set --'; printf ' %q' "$0" "$@"; echo; } >"$settings"
+    exec sudo -u "$me" bash -c 'settings_file="$1"; . "$settings_file"; rm -f "$settings_file"; exec bash "$@"' installer "$settings"
 }
 
 # ── 1. Docker ────────────────────────────────────────────────────────────────
@@ -550,26 +551,27 @@ record_bind() {  # record_bind <1 when opened, else empty>
 # lists such programs.
 WINDOWS_RUN_KEY='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 windows_keep_running() {
-    local ps distro command have
+    local ps distro command have linux="this Linux"
     is_wsl || return 0
     ps="$(wsl_powershell)" || return 0
+    ! grep -qs '^ID=ubuntu$' "${OS_RELEASE_FILE:-/etc/os-release}" || linux=Ubuntu
     # sudo drops WSL_DISTRO_NAME; the name is in the Windows path of / too.
     distro="${WSL_DISTRO_NAME:-$(wslpath -w / 2>/dev/null | cut -d'\' -f4)}"
     [[ "$distro" =~ ^[A-Za-z0-9._-]+$ ]] || {
-        echo "NOTE: Windows stops this Linux, and Autonomy with it, when its last window is closed." >&2; return 0; }
+        echo "NOTE: Windows stops $linux, and Autonomy with it, when its last window is closed." >&2; return 0; }
     command="conhost.exe --headless wsl.exe -d $distro --exec sleep infinity"
     have="$("$ps" -NoProfile -NonInteractive -Command \
         "(Get-ItemProperty '$WINDOWS_RUN_KEY' -ErrorAction SilentlyContinue).Autonomy" 2>/dev/null </dev/null | tr -d '\r')" || have=""
     if [[ "$have" != "$command" ]]; then
         echo
-        echo "Windows stops this Linux, and Autonomy with it, soon after you close its last window."
+        echo "Windows stops $linux, and Autonomy with it, soon after you close its last window."
         echo "An entry named Autonomy among the programs Windows starts when you sign in keeps it"
-        echo "running in the background, also after a restart. Your computer does nothing else for it."
+        echo "running in the background, also after a restart."
         confirm "Add it?" || {
-            echo "Not added: Autonomy runs only while a window of this Linux is open."; return 0; }
+            echo "Not added: Autonomy runs only while a window of $linux is open."; return 0; }
         "$ps" -NoProfile -NonInteractive -Command \
             "if (-not (Test-Path '$WINDOWS_RUN_KEY')) { New-Item '$WINDOWS_RUN_KEY' -Force -ErrorAction Stop }; Set-ItemProperty '$WINDOWS_RUN_KEY' Autonomy '$command' -ErrorAction Stop" >/dev/null 2>&1 </dev/null || {
-            echo "WARNING: Windows did not take the entry: Autonomy runs only while a window of this Linux is open." >&2; return 0; }
+            echo "WARNING: Windows did not take the entry: Autonomy runs only while a window of $linux is open." >&2; return 0; }
     fi
     # From now on too, not only after the next sign-in.
     "$ps" -NoProfile -NonInteractive -Command \

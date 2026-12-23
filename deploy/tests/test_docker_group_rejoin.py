@@ -13,7 +13,7 @@ import pytest
 DEPLOY = Path(__file__).resolve().parents[1]
 SCRIPTS = [DEPLOY / "quickstart.sh", DEPLOY / "install-published.sh"]
 SECRET = "an invitation's \"words\""
-ARGUMENTS = ["--lock", "/tmp/it's a lock.env", "--yes", "$HOME;`id`"]
+ARGUMENTS = ["--org-invite", SECRET, "--lock", "/tmp/it's a lock.env", "--yes", "$HOME;`id`"]
 GIVEN = [f"invite={SECRET}", *[f"<{a}>" for a in ARGUMENTS]]
 SAID = "Going on as a member of the docker group (your password may be asked for)."
 
@@ -29,7 +29,8 @@ def _installer(tmp_path: Path, script: Path) -> Path:
     return path
 
 
-def _run(tmp_path: Path, script: Path, sudo_works: bool, groups: str = "person docker") -> list[str]:
+def _run(tmp_path: Path, script: Path, sudo_works: bool, groups: str = "person docker",
+         window: str = "person") -> list[str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "sudo.log"
@@ -39,7 +40,7 @@ def _run(tmp_path: Path, script: Path, sudo_works: bool, groups: str = "person d
                     + ('[ "$1" = docker ] && exit 0\nexec env -i PATH="$PATH" "$@"\n' if sudo_works else "exit 1\n"))
     sudo.chmod(0o755)
     who = bindir / "id"
-    who.write_text(f'#!/bin/sh\n[ "$1" = -un ] && echo person || echo "{groups}"\n')
+    who.write_text(f'#!/bin/sh\ncase "$*" in -un) echo person ;; -nG) echo "{window}" ;; *) echo "{groups}" ;; esac\n')
     who.chmod(0o755)
     env = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path),
            "TMPDIR": str(tmp_path), "AUTONOMY_FLEET_INVITE": SECRET}
@@ -47,7 +48,7 @@ def _run(tmp_path: Path, script: Path, sudo_works: bool, groups: str = "person d
                             capture_output=True, text=True, env=env, timeout=30)
     assert result.returncode == 0, result.stderr
     assert not list(tmp_path.glob("tmp.*")), "the settings file stays behind"
-    assert not log.exists() or "invitation" not in log.read_text()
+    assert not log.exists() or not re.search("invit|words", log.read_text())
     return result.stdout.splitlines()
 
 
@@ -64,6 +65,12 @@ def test_where_the_group_cannot_be_entered_the_person_is_told(script, tmp_path):
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_somebody_outside_the_group_is_not_asked_for_a_password(script, tmp_path):
     out = _run(tmp_path, script, True, groups="person docker-users")
+    assert out == ["run group=no", *GIVEN, "by hand"]
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_a_window_that_has_the_group_is_not_asked_when_docker_is_down(script, tmp_path):
+    out = _run(tmp_path, script, True, window="person docker")
     assert out == ["run group=no", *GIVEN, "by hand"]
 
 
