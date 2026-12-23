@@ -70,6 +70,19 @@ class SessionBaseImageBuildV1(SettingSchema):
             "type": "string",
             "description": "Failure message on a failed build; absent on success",
         },
+        "tries": {
+            "type": "integer",
+            "description": (
+                "Failed builds in this series, while a base image is absent"
+            ),
+        },
+        "next_try_at": {
+            "type": "string",
+            "description": (
+                "UTC ISO-8601 time a failed build is tried again by itself; "
+                "absent when it waits for a session or a start"
+            ),
+        },
     }
 
     @classmethod

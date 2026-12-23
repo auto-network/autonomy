@@ -15,7 +15,7 @@ from tools.dashboard.event_bus import event_bus
 async def test_provision_write_triggers_sweep(monkeypatch):
     sweeps = []
 
-    def refresh(*, repo_root):
+    def refresh(*, repo_root, again):
         sweeps.append(repo_root)
         return []
 
@@ -50,3 +50,222 @@ async def test_provision_write_triggers_sweep(monkeypatch):
         assert len(sweeps) == 2
     finally:
         await image_build_worker.stop_worker()
+
+
+# ── tries again (auto-4g2yv) ──────────────────────────────────────────────
+
+
+async def _until(true, seconds=2.0):
+    for _ in range(int(seconds / 0.02)):
+        if true():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("did not happen")
+
+
+@pytest.mark.asyncio
+@pytest.mark.image_build_worker
+async def test_it_tries_when_due_and_when_asked_and_never_beside_a_running_one(monkeypatch):
+    import threading
+    import time
+
+    asked, running, most, hold = [], [], [], threading.Event()
+
+    def refresh(*, repo_root, again):
+        running.append(1)
+        most.append(len(running))
+        asked.append(again)
+        hold.wait(5)
+        running.pop()
+        return [image_build_worker.image_builder.BuildResult("", "base", "x", "failed", tried=builds[0])]
+
+    builds = [True]
+    looks = iter([0.05] + [900] * 20)
+    monkeypatch.setattr(image_build_worker.image_builder, "refresh", refresh)
+    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: next(looks))
+    assert image_build_worker.try_now() is False  # nothing builds here yet
+    await image_build_worker.start_worker()
+    try:
+        await _until(lambda: asked == [True])  # a start begins a new series
+        assert all(image_build_worker.try_now() for _ in range(3))  # one runs: no second
+        hold.set()
+        await _until(lambda: asked == [True, False])  # due by itself
+        await asyncio.sleep(0.1)
+        assert asked == [True, False]
+        hold.clear()
+        assert all(await asyncio.to_thread(
+            lambda: [image_build_worker.try_now() for _ in range(3)]))  # from a launch's thread
+        await _until(lambda: asked == [True, False, True])
+        hold.set()
+        await asyncio.sleep(0.2)
+        assert asked == [True, False, True] and max(most) == 1
+        # A sweep that only looks is no try: what is asked for meanwhile
+        # still comes. One that builds, because it was due, was the try.
+        for builds[0], expected in ((False, [False, True]), (True, [False])):
+            hold.clear()
+            event_bus.broadcast_sync("setting.changed", {
+                "set_id": image_build_worker.image_builder.PROVISION_SET_ID, "n": len(asked)}, dedup=False)
+            before = len(asked)
+            await _until(lambda: len(asked) == before + 1)
+            assert image_build_worker.try_now() and image_build_worker.try_now()
+            hold.set()
+            await asyncio.sleep(0.2)
+            assert asked[before:] == expected
+    finally:
+        hold.set()
+        await image_build_worker.stop_worker()
+    assert image_build_worker.try_now() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.image_build_worker
+async def test_a_busy_dashboard_does_not_put_the_next_try_off(monkeypatch):
+    """Every event on the bus began the wait anew: on a real machine the
+    second try never came."""
+    asked = []
+    monkeypatch.setattr(image_build_worker.image_builder, "refresh",
+                        lambda *, repo_root, again: asked.append(again) or [])
+    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: 0.2)
+    await image_build_worker.start_worker()
+    try:
+        for n in range(80):
+            event_bus.broadcast_sync("something.else", {"n": n}, dedup=False)
+            await asyncio.sleep(0.01)
+        assert len(asked) >= 3
+    finally:
+        await image_build_worker.stop_worker()
+
+
+def test_the_next_look_is_when_the_next_try_is_due(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    row = {}
+    monkeypatch.setattr(image_build_worker.image_builder, "_base_row", lambda: row)
+    assert image_build_worker._seconds_to_next_look() == 900
+    row["next_try_at"] = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
+    assert 55 < image_build_worker._seconds_to_next_look() <= 61
+    row["next_try_at"] = "2020-01-01T00:00:00+00:00"
+    assert image_build_worker._seconds_to_next_look() == 60  # never every second
+
+
+@pytest.mark.image_build_worker
+@pytest.mark.parametrize("state,words,tried", [
+    ("building", "still being prepared", True),
+    ("failed", "It is being tried again now", True),
+])
+def test_somebody_who_starts_a_session_reads_a_plain_sentence(monkeypatch, state, words, tried):
+    builder, asked = image_build_worker.image_builder, []
+    monkeypatch.setattr(builder, "absent_base", lambda image, dockerfile: True)
+    monkeypatch.setattr(image_build_worker, "state", lambda: {
+        "state": state, "reason": "Something they need could not be downloaded."})
+    monkeypatch.setattr(image_build_worker, "try_now", lambda: asked.append(1))
+    with pytest.raises(image_build_worker.SessionImagesPreparing) as told:
+        image_build_worker.require_session_images("autonomy-session-platform")
+    assert words in str(told.value) and bool(asked) is tried
+    from tools.dashboard import server
+    assert server._launch_failure(told.value) == str(told.value)
+    assert server._launch_failure(RuntimeError("x")) == "RuntimeError: x"
+
+
+@pytest.mark.image_build_worker
+def test_a_state_that_cannot_be_read_refuses_no_session(monkeypatch):
+    def unreadable(root):
+        raise RuntimeError("docker is busy")
+    monkeypatch.setattr(image_build_worker.image_builder, "absent_base", lambda *_: True)
+    monkeypatch.setattr(image_build_worker.image_builder, "base_state", unreadable)
+    image_build_worker.require_session_images("autonomy-session-platform")
+
+
+@pytest.mark.image_build_worker
+def test_with_the_images_there_a_session_does_not_even_ask(monkeypatch):
+    monkeypatch.setattr(image_build_worker.image_builder, "absent_base", lambda *_: False)
+    monkeypatch.setattr(image_build_worker.image_builder, "base_state", lambda *_: pytest.fail("asked"))
+    image_build_worker.require_session_images("autonomy-session-platform")
+
+
+# ── the page's routes ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import session_images_routes
+
+    monkeypatch.setattr(session_images_routes.api_auth, "require_global_api_authority", lambda r: None)
+    return TestClient(Starlette(routes=session_images_routes.ROUTES))
+
+
+@pytest.mark.parametrize("state,builds,status,answer", [
+    ("ready", True, 200, "ready"), ("building", True, 202, "building"),
+    ("failed", True, 202, "building"), ("failed", False, 503, "failed")])
+def test_try_now(monkeypatch, client, state, builds, status, answer):
+    asked = []
+    monkeypatch.setattr(image_build_worker, "state", lambda: {
+        "state": state, "started_at": None, "step": None, "reason": "r", "error_end": "e",
+        "next_try_at": None, "tries": 4})
+    monkeypatch.setattr(image_build_worker, "try_now", lambda: asked.append(1) or builds)
+    assert client.get("/api/session-images").json()["state"] == state
+    assert not asked
+    reply = client.post("/api/session-images/try")
+    assert (reply.status_code, reply.json()["state"]) == (status, answer)
+    assert bool(asked) is (state == "failed")
+
+
+def test_only_the_operator_is_answered(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import server, unlock_routes
+    monkeypatch.setattr(unlock_routes, "human_auth_enrolled", lambda: True)
+    client = TestClient(server.app)
+    header = {"authorization": "Bearer made-up"}
+    assert client.get("/api/session-images", headers=header).status_code in (401, 403)
+    assert client.post("/api/session-images/try", headers=header).status_code in (401, 403)
+
+
+@pytest.mark.image_build_worker
+@pytest.mark.parametrize("kind", ["host", "container"])
+def test_a_launch_without_images_fails_with_the_sentence_alone(monkeypatch, kind):
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+
+    def preparing(image):
+        assert image == ("autonomy-host-terminal" if kind == "host" else "autonomy-session-platform")
+        raise image_build_worker.SessionImagesPreparing("Your sessions are still being prepared.")
+    failed = {}
+    monkeypatch.setattr(image_build_worker, "require_session_images", preparing)
+    monkeypatch.setattr(server, "_fail_lifecycle_start_with_cleanup", lambda **said: failed.update(said))
+    server._run_simple_session_start(
+        SimpleNamespace(tmux_name="auto-1", config={"kind": kind, "by_operator": True}),
+        SimpleNamespace(set_state=lambda *a, **k: None))
+    assert failed["reason"] == "Your sessions are still being prepared."
+
+
+@pytest.mark.image_build_worker
+def test_a_workspace_waits_for_the_image_its_own_is_built_on(monkeypatch):
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+    asked = []
+    monkeypatch.setattr(image_build_worker, "require_session_images", lambda *a: asked.append(a))
+    monkeypatch.setattr(server.workspace_settings, "resolve_provision",
+                        lambda wid, org: {"dockerfile": "FROM autonomy-session-dind"})
+    server._require_workspace_images(SimpleNamespace(id="w", graph_project="o", image="o/w"))
+    server._require_workspace_images(SimpleNamespace(id="w", graph_project="o", image="autonomy-session"))
+    assert asked == [("o/w", "FROM autonomy-session-dind"), ("autonomy-session", None)]
+
+
+def test_images_nobody_prepares_are_not_said_to_be_building(monkeypatch):
+    now = {"state": "building", "started_at": None, "reason": None}
+    monkeypatch.setattr(image_build_worker.image_builder, "base_state", lambda root: now)
+    assert image_build_worker.state()["state"] == "building"  # just started
+    monkeypatch.setattr(image_build_worker, "_process_started", -1000.0)
+    told = image_build_worker.state()
+    assert (told["state"], told["reason"]) == ("failed", "Nothing is preparing them.")
+    monkeypatch.setattr(image_build_worker, "_asked", True)
+    assert image_build_worker.state()["state"] == "building"
+    monkeypatch.setattr(image_build_worker, "_asked", False)
+    now["started_at"] = "2026-12-23T08:00:00+00:00"  # whoever builds them
+    assert image_build_worker.state()["state"] == "building"

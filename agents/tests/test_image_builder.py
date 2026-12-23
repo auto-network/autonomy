@@ -547,3 +547,215 @@ def test_the_nightly_updater_builds_only_through_refresh():
     code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
     assert "python3 -m agents.image_builder --refresh" in code
     assert "build.sh" not in code and "--force" not in code
+
+
+# ── a machine with no session images tries again (auto-4g2yv) ─────────────
+
+ROOT = image_builder.BASE_IMAGES[0]
+
+
+class Clock:
+    """image_builder's clock, moved by hand."""
+
+    def __init__(self, monkeypatch):
+        import datetime as dt
+
+        self.now_ = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+        clock = self
+
+        class Moved(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.now_
+        monkeypatch.setattr(image_builder, "datetime", Moved)
+
+    def forward(self, seconds):
+        self.now_ += image_builder.timedelta(seconds=seconds)
+
+
+def _new_machine():
+    docker = FakeDocker()
+    docker.fail_base = True
+    docker.missing.add(ROOT)
+    return docker
+
+
+def _builds(docker):
+    return docker.calls.count(image_builder.BASE_BUILD_COMMAND)
+
+
+def test_a_new_machine_tries_after_one_five_and_fifteen_minutes_then_every_hour(stores, repo, monkeypatch):
+    clock, docker = Clock(monkeypatch), _new_machine()
+    image_builder.build_base(repo, runner=docker, again=True)
+    assert _builds(docker) == 1
+    for tries, wait in enumerate((60, 300, 900, 3600, 3600), start=1):
+        assert stores.base["default"]["tries"] == tries
+        clock.forward(wait - 1)
+        assert "tried again at" in image_builder.build_base(repo, runner=docker).detail
+        assert _builds(docker) == tries
+        clock.forward(1)
+        image_builder.build_base(repo, runner=docker)
+        assert _builds(docker) == tries + 1
+    # Somebody asks: a new series, at once.
+    image_builder.build_base(repo, runner=docker, again=True)
+    assert _builds(docker) == 7 and stores.base["default"]["tries"] == 1
+
+
+def test_a_try_that_succeeds_ends_it(stores, repo, monkeypatch):
+    clock, docker = Clock(monkeypatch), _new_machine()
+    image_builder.build_base(repo, runner=docker)
+    docker.fail_base = False
+    clock.forward(60)
+    original = docker.__call__
+
+    def builds(*args, **kwargs):
+        done = original(*args, **kwargs)
+        if args[0] == image_builder.BASE_BUILD_COMMAND:
+            docker.missing.clear()
+        return done
+    assert image_builder.build_base(repo, runner=builds).action == "built"
+    row = stores.base["default"]
+    assert row["digest"] and not {"error", "tries", "next_try_at"} & set(row)
+
+
+def test_with_the_images_there_a_failed_build_is_never_tried_again(stores, repo, monkeypatch):
+    """A machine in use keeps its images; a late success must not move them."""
+    clock, docker = Clock(monkeypatch), FakeDocker()
+    docker.fail_base = True
+    image_builder.build_base(repo, runner=docker, again=True)
+    assert "next_try_at" not in stores.base["default"]
+    clock.forward(24 * 3600)
+    for again in (False, True):
+        assert "not retried until" in image_builder.build_base(repo, runner=docker, again=again).detail
+    assert _builds(docker) == 1
+
+
+def test_an_old_record_of_a_failure_is_tried_again_at_a_start(stores, repo):
+    """What a machine stuck since before this change holds."""
+    docker = _new_machine()
+    stores.base["default"] = {"content_hash": image_builder.base_inputs_hash(repo),
+                              "built_at": "2026-12-23T07:40:46+00:00", "error": "boom"}
+    assert image_builder.build_base(repo, runner=docker).action == "failed" and _builds(docker) == 0
+    image_builder.build_base(repo, runner=docker, again=True)
+    assert _builds(docker) == 1
+
+
+def test_the_failed_row_is_accepted_by_its_schema(stores, repo):
+    from tools.graph.schemas.session_base_image_build import SessionBaseImageBuildV1
+
+    image_builder.build_base(repo, runner=_new_machine())
+    assert stores.base["default"]["next_try_at"]
+    SessionBaseImageBuildV1.validate(stores.base["default"])
+
+
+def test_the_workspaces_wait_while_a_base_image_is_absent(stores, repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(image_builder, "sweep", lambda **_: pytest.fail("built on nothing"))
+    results = image_builder.refresh(repo_root=repo, runner=_new_machine(), lock_path=tmp_path / "l" / "lock")
+    assert [r.action for r in results] == ["failed"]
+
+
+def test_what_the_page_is_told(stores, repo, tmp_path, monkeypatch):
+    docker, lock = _new_machine(), tmp_path / "l" / "lock"
+
+    def state():
+        return image_builder.base_state(repo, runner=docker, lock_path=lock)
+    assert state()["state"] == "building"  # nothing tried yet
+    image_builder.refresh(repo_root=repo, runner=docker, lock_path=lock)
+    failed = state()
+    assert failed["state"] == "failed" and failed["next_try_at"] and failed["tries"] == 1
+    assert "apt failed" in failed["error_end"] and failed["reason"] == "Building them failed."
+    stores.base["default"]["error"] = "x" * 900 + "\nfailed commit on ref \"manifest\""
+    assert "downloaded" in state()["reason"] and len(state()["error_end"]) == 600
+
+    seen = []
+
+    def building(*args, **kwargs):
+        if args[0] == image_builder.BASE_BUILD_COMMAND:
+            seen.append(state())
+        return docker(*args, **kwargs)
+    image_builder.refresh(repo_root=repo, runner=building, lock_path=lock, again=True)
+    assert seen[0]["state"] == "building" and seen[0]["started_at"]
+    docker.missing.clear()
+    assert state() == {"state": "ready", "started_at": None, "step": None, "reason": None,
+                       "error_end": None, "next_try_at": None, "tries": 0}
+
+
+def test_images_built_by_hand_meanwhile_end_the_tries(stores, repo, tmp_path, monkeypatch):
+    """The record stayed due for ever, and the worker looked every second."""
+    clock, docker = Clock(monkeypatch), _new_machine()
+    image_builder.build_base(repo, runner=docker, again=True)
+    docker.missing.clear()
+    clock.forward(61)
+    assert image_builder.build_base(repo, runner=docker).action == "failed" and _builds(docker) == 1
+    row = stores.base["default"]
+    assert "apt failed" in row["error"] and not {"tries", "next_try_at"} & set(row)
+    assert image_builder.next_base_try(row) is None
+    assert image_builder.base_state(repo, runner=docker, lock_path=tmp_path / "lock")["state"] == "ready"
+
+
+def test_a_session_waits_only_for_the_image_it_needs():
+    docker = FakeDocker()
+    docker.missing.add("autonomy-session-dind")
+    assert image_builder.absent_base("autonomy-session-dind", None, runner=docker) is True
+    assert image_builder.absent_base("o/w", "FROM autonomy-session-dind", runner=docker) is True
+    for image in ("autonomy-session", "autonomy-session-platform", "autonomy-host-terminal"):
+        assert image_builder.absent_base(image, None, runner=docker) is False
+
+
+def _busy(cmd, **_):
+    return SimpleNamespace(returncode=1, stdout="", stderr="Cannot connect to the Docker daemon")
+
+
+def _late(cmd, timeout=None, **_):
+    import subprocess
+
+    raise subprocess.TimeoutExpired(cmd, timeout)
+
+
+@pytest.mark.parametrize("silent", [_busy, _late])
+def test_a_docker_that_does_not_answer_refuses_no_session_and_begins_no_build(
+        stores, repo, tmp_path, monkeypatch, silent):
+    clock, docker, builds = Clock(monkeypatch), FakeDocker(), []
+
+    def runner(cmd, **kwargs):
+        if cmd == image_builder.BASE_BUILD_COMMAND:
+            builds.append(cmd)
+        return silent(cmd, **kwargs)
+    assert image_builder.absent_base("autonomy-session-platform", None, runner=runner) is False
+    # A machine in use, its images built.
+    image_builder.build_base(repo, runner=docker)
+    assert image_builder.build_base(repo, runner=runner, again=True).action == "skipped"
+    assert image_builder.base_state(repo, runner=runner, lock_path=tmp_path / "lock")["state"] == "ready"
+    # A new machine whose next try is due.
+    stores.base["default"] = {"content_hash": image_builder.base_inputs_hash(repo), "built_at": "x",
+                              "error": "boom", "tries": 1, "next_try_at": "2026-12-23T07:00:00+00:00"}
+    kept = dict(stores.base["default"])
+    assert "did not say" in image_builder.build_base(repo, runner=runner).detail
+    assert stores.base["default"] == kept and builds == []
+
+
+def test_a_first_build_that_failed_because_docker_was_not_there_is_tried_again(stores, repo):
+    image_builder.build_base(repo, runner=_busy)
+    assert stores.base["default"]["next_try_at"]
+
+
+def test_a_session_waits_a_few_seconds_at_most_for_docker():
+    asked = []
+
+    def runner(cmd, timeout=None, **_):
+        asked.append(timeout)
+        return SimpleNamespace(returncode=0, stdout="x", stderr="")
+    image_builder.absent_base("autonomy-session", None, runner=runner)
+    assert asked == [image_builder.SESSION_LOOK_S] and image_builder.SESSION_LOOK_S <= 5
+
+
+@pytest.mark.parametrize("image,dockerfile,waits", [
+    ("autonomy-session", None, True),
+    ("autonomy-session:latest", None, True),
+    ("anchore/ng", "FROM autonomy-session\nRUN x", True),
+    ("anchore/ng", "FROM debian:12", False),
+    ("somebody/else:1", None, False),
+])
+def test_only_a_session_on_a_base_image_waits_for_them(image, dockerfile, waits):
+    assert image_builder.absent_base(image, dockerfile, runner=_new_machine()) is waits
+    assert image_builder.absent_base(image, dockerfile, runner=FakeDocker()) is False

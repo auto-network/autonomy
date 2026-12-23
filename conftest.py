@@ -134,6 +134,8 @@ def _no_session_image_builds(request, monkeypatch):
         return None
 
     monkeypatch.setattr(image_build_worker, "start_worker", _not_started)
+    # Nor does a launch a test drives wait for images no test machine has.
+    monkeypatch.setattr(image_build_worker, "require_session_images", lambda *_: None)
 
 
 @pytest.fixture(autouse=True)

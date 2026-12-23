@@ -219,6 +219,7 @@ from tools.dashboard import session_visibility
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
+from tools.dashboard import session_images_routes
 from tools.dashboard import web_gateway_supervisor
 from tools.dashboard import service_certificate_manager
 from agents import image_builder
@@ -11232,6 +11233,22 @@ def _keep_working_session(
     return True
 
 
+def _launch_failure(exc: BaseException) -> str:
+    """The reason a failed launch keeps: words meant for a person as they
+    are, anything else with its type."""
+    if isinstance(exc, image_build_worker.SessionImagesPreparing):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _require_workspace_images(proj) -> None:
+    dockerfile = None
+    if proj.image == image_builder.derive_image_name(proj.graph_project, proj.id):
+        dockerfile = workspace_settings.resolve_provision(
+            proj.id, org=proj.graph_project).get("dockerfile")
+    image_build_worker.require_session_images(proj.image, dockerfile)
+
+
 def _fail_lifecycle_start_with_cleanup(
     *,
     writer: SessionLifecycleStateWriter,
@@ -11665,6 +11682,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         phase = "preparing"
         writer.set_state(tmux_name, "preparing")
         prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
+        _require_workspace_images(proj)
 
         def _on_repo_prepared(repo_index: int, total_repos: int, repo_name: str):
             logger.info(
@@ -11894,7 +11912,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=_launch_failure(exc),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -11905,7 +11923,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=_launch_failure(exc),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12020,6 +12038,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer.set_state(tmux_name, "preparing")
             prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
             proj = workspace_settings.get_workspace(cfg["project_id"])
+            _require_workspace_images(proj)
             mounts = prepare_session_mounts(
                 proj,
                 tmux_name,
@@ -12241,7 +12260,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=_launch_failure(exc),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -12282,6 +12301,8 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
         phase = "launching"
         writer.set_state(tmux_name, "launching")
         launch_deadline = time.monotonic() + _LIFECYCLE_LAUNCHING_TIMEOUT_S
+        image_build_worker.require_session_images(
+            "autonomy-host-terminal" if kind == "host" else "autonomy-session-platform")
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
@@ -12390,7 +12411,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer=writer,
             tmux_name=tmux_name,
             phase=phase,
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=_launch_failure(exc),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -27069,6 +27090,7 @@ routes = [
 
     # An organization's ledger events, served to its hosts (auto-jydk0)
     *host_ledger_routes.ROUTES,
+    *session_images_routes.ROUTES,
 
     # Settings-native Central Attention operator projection and its private
     # wake/refetch stream.  The legacy Knowledge Graph GET /api/attention
