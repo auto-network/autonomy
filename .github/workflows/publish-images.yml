@@ -39,6 +39,11 @@ jobs:
       - name: Require release tools
         run: |
           docker version
+          # Without it the test that a tampered release is refused skips itself.
+          # The version the installer pins, whose behavior the test is about.
+          wanted="$(sed -n 's/^COSIGN_VERSION=//p' deploy/install-published.sh)"
+          cosign version 2>&1 | grep -Eq "^GitVersion: +${wanted}\$" \
+            || { echo "this release needs cosign ${wanted}" >&2; exit 1; }
 
       - name: Prove digest publishing and fail-closed verification contracts
         run: |

@@ -288,12 +288,17 @@ OIDC, and a hot CI signing secret are not part of the trust path.
 Each secured key is requested exactly once per release, and only by the step
 that uses it. Everything that can fail without the key is done first.
 
+Before planning one, check that the machine has `cosign` on `PATH`, in the
+version that `deploy/install-published.sh` pins (`COSIGN_VERSION`),
+checksum-verified. The workflow `publish-images.yml` stops without it: the test
+that a tampered release is refused would skip itself. Whoever builds with the
+script instead runs `deploy/tests/test_image_release.py` first and sees that
+nothing in it was skipped.
+
 1. Build and push the images (`deploy/publish-images.sh`). Registry login uses
    the audited `autonomy:ghcr-token`; nothing is asked of the operator.
 2. Check the lock before any key is asked for: every digest resolves, and for
    a free-threaded release the node prints `sys._is_gil_enabled()` False.
-   Check that `cosign` (the installer's pinned version, checksum-verified) is
-   on `PATH`.
 3. Run `AUTONOMY_COSIGN_VAULT_KEY=cosign-release-key deploy/sign-image-lock.sh
    <lock>`. The script requests the key itself; never request it beforehand,
    or the operator is asked twice.
