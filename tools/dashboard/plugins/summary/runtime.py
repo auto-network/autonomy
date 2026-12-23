@@ -148,6 +148,80 @@ _NEEDS: list[tuple[float, str]] = [(float("-inf"), "")]
 _HAD_ONE: set[str] = set()
 
 
+ASSISTANT_S = 20
+_ASSISTANT: tuple[float, bool | None] = (float("-inf"), None)
+
+
+def assistant_connected(orgs: tuple[str, ...] = ()) -> bool | None:
+    """Whether the operator has connected an assistant: an account of one is
+    kept in their own store, or shared by one of *orgs*, where a start picks it
+    from. None when that can't be told. Nothing else is asked: a sign-in that is
+    merely found on the computer isn't connected before they choose it, and
+    looking at one goes out to its maker (credential_import)."""
+    global _ASSISTANT
+    if time.monotonic() - _ASSISTANT[0] >= ASSISTANT_S:
+        from tools.graph import harness_credentials as hv
+        found: bool | None = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))       # a start takes that before any account
+        for org in (None, *orgs):
+            for harness in hv.HARNESSES:
+                try:
+                    if found or hv.list_accounts(harness, org=org, strict=True):
+                        found = True
+                        break
+                except Exception:  # noqa: BLE001 — one that can't be read may hold it
+                    logger.warning("summary: whether an assistant is connected can't be told", exc_info=True)
+                    found = None
+        _ASSISTANT = (time.monotonic(), found)
+    return _ASSISTANT[1]
+
+
+KEYS_S = 300
+_KEYLESS: tuple[float, tuple, frozenset] = (float("-inf"), (), frozenset())
+
+
+def without_keys(shown: tuple[str, ...]) -> frozenset:
+    """The organizations this computer is in and has no key of its own for yet:
+    somebody was let in while they weren't looking, and nothing of the
+    organization arrives before one more unlock. The state the profile shows as
+    missing; one that is old or due for renewal is not meant. Unknown is none.
+    It opens every organization's ledger, so it is asked seldom while nothing is
+    missing, and at once when an organization came to the *shown* ones."""
+    global _KEYLESS
+    if MOCK:
+        return frozenset()
+    at, before, known = _KEYLESS
+    if before != shown or time.monotonic() - at >= (3 if known else KEYS_S):        # done, it is gone within seconds
+        try:
+            from tools.dashboard import org_storage_delegate
+            rows = org_storage_delegate.status(warm=True, now_ms=int(time.time() * 1000))["organizations"]
+            known = frozenset(r["org"] for r in rows if r["status"] == "missing")
+        except Exception:  # noqa: BLE001
+            logger.warning("summary: which organizations lack a key here can't be told", exc_info=True)
+            known = frozenset()
+        _KEYLESS = (time.monotonic(), shown, known)
+    return known
+
+
+def setup_left(orgs: list[dict]) -> dict | None:
+    """What the page says of a set-up that isn't through, only where it can
+    name what is missing: nobody has ever had a session here, and no assistant
+    is connected, so none can start. {open: the set-up was never finished};
+    None otherwise.
+
+    A missing finish alone says nothing. No machine from before that record has
+    one, nor has one whose owner founded an organization and went to work, and
+    neither may be told that something is unfinished."""
+    if MOCK or not orgs or any(o.get("sessions") != "none" for o in orgs) \
+            or assistant_connected(tuple(o["id"] for o in orgs if o["id"] != PERSONAL)) is not False:
+        return None
+    try:
+        from tools.dashboard import onboarding_state
+        return {"open": not onboarding_state.finished()}
+    except Exception:  # noqa: BLE001 — that no assistant is connected is true all the same
+        logger.warning("summary: the record of the set-up is unreadable", exc_info=True)
+        return {"open": False}
+
+
 def never_a_session(org: str) -> bool:
     """Whether it is known that no session has ever run for *org*. A session
     leaves an entry in the organization's store with its transcript, and a
@@ -2597,8 +2671,11 @@ def build_state(selected: dict | None = None) -> dict:
             one["sessions"] = "none"            # else left out: there was one, or it isn't known
         if "trouble" not in one and one.get("unattended") is False and no_project_yet(org):
             one["projects"] = "none"            # the same; asked only where summaries could be offered
-        # Their own space is there from the start; it shows once there is something in it.
-        if org == PERSONAL and orgs and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one:
+        if org != PERSONAL and org in without_keys(got.shown):
+            one["joining"] = True
+        # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
+        if org == PERSONAL and orgs and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+                and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
     orgs += [_only_a_line(o, line, why) for names, line, why in (
@@ -2607,9 +2684,11 @@ def build_state(selected: dict | None = None) -> dict:
     if not orgs:
         orgs = [_only_a_line("", page_orgs.NO_LIST if not got.known else "No organization is shown here.", "unreadable" if not got.known else "none")]
     sel = selected or {}
-    org0 = next((o for o in orgs if o["id"] == sel.get("org")), orgs[0])
+    # It opens where something is: not on an organization without a session while there is one elsewhere.
+    org0 = next((o for o in orgs if o["id"] == sel.get("org")), next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(),
+    left = setup_left(orgs)
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

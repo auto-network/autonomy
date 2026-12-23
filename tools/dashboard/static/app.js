@@ -2459,6 +2459,8 @@ function _frontPageStatus(frame) {
       color: v ? v.color.replace('--dot', '--fp-dot') : FRONT_PAGE_COLORS.work,
       ring: v ? { color: v.color.replace('--dot', '--fp-dot'), part: v.part } : null });
   }
+  // Not all is clear while the set-up was left half-way; the page behind this has the way on.
+  if (c.setup && !out.length) out.push({ id: 'setup', text: 'Set-up not finished', tone: 'clear', go: 'setup', hollow: true, color: FRONT_PAGE_COLORS.dim });
   return out.length ? out : [{ id: 'clear', text: 'All clear', tone: 'clear', color: FRONT_PAGE_COLORS.good }];
 }
 

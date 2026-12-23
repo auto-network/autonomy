@@ -1,0 +1,124 @@
+"""A set-up that was left half-way: the front page says so and has the way on (runtime.setup_left)."""
+import pytest
+
+from tools.dashboard import onboarding_state, server  # noqa: F401  (server first: its import resets the process's signer)
+from tools.dashboard.plugins.summary import runtime
+from tools.graph import credential_import, harness_credentials
+
+NEW, WORKED, LOST = {"id": "a", "sessions": "none"}, {"id": "b"}, {"id": "c", "trouble": "unreadable"}
+
+
+@pytest.fixture
+def s(monkeypatch):
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "_ASSISTANT", (float("-inf"), None))
+    found = {"record": {}, "usable": [], "locked": (), "asked": []}
+    monkeypatch.setattr(onboarding_state, "read_state", lambda: dict(found["record"]))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+    def accounts(harness, *, org=None, strict=False, **_kw):
+        assert strict is True                   # else unreadable would read as none
+        found["asked"].append((harness, org))
+        if (org or "own") in found["locked"]:
+            raise RuntimeError("the vault is locked")
+        return [x for x in found["usable"] if x == (harness, org)]
+    monkeypatch.setattr(harness_credentials, "list_accounts", accounts)
+    for name in ("run_import", "import_claude", "import_codex", "import_grok"):       # looking at a sign-in that is merely found goes out
+        monkeypatch.setattr(credential_import, name, lambda *a, **k: pytest.fail("the front page looked for sign-ins"), raising=False)
+    return found
+
+
+CLAUDE, SHARED = ("claude", None), ("codex", "a")
+DONE = {"finished_at": "2026-12-23T21:00:00Z", "org_step": "created"}
+
+
+@pytest.mark.parametrize("record,usable,orgs,says", [
+    ({}, [], [NEW], {"open": True}),                                            # led away by an invitation, back here
+    ({"org_step": "skipped"}, [], [NEW], {"open": True}),
+    (DONE, [], [NEW], {"open": False}),                                         # finished, and nothing can start
+    ({}, [CLAUDE], [NEW], None), (DONE, [CLAUDE], [NEW], None), (DONE, [SHARED], [NEW], None),      # one can start: that is what the page offers
+    ({}, [], [WORKED], None), ({}, [CLAUDE], [WORKED], None),                 # in use for months, from before there was a record
+    ({"org_step": "created"}, [], [NEW, WORKED], None),                         # founded an organization and went to work
+    ({"vault_remote_unlock": "allowed"}, [], [WORKED], None),
+    ({}, [], [NEW, LOST], None), ({}, [], [], None)])                           # not known is not "never"
+def test_what_is_said_and_when(s, record, usable, orgs, says):
+    s.update(record=record, usable=usable)
+    assert runtime.setup_left(orgs) == says
+
+
+def test_what_can_not_be_told_is_not_said(s, monkeypatch):
+    monkeypatch.setattr(onboarding_state, "read_state", lambda: 1 / 0)
+    assert runtime.setup_left([NEW]) == {"open": False}                         # the assistant is missing all the same
+    monkeypatch.setattr(runtime, "_ASSISTANT", (float("-inf"), None))
+    s["locked"] = ("own",)
+    assert runtime.setup_left([NEW]) is None                                    # locked: nobody knows, nothing is said
+    s.update(locked=("a",))
+    monkeypatch.setattr(runtime, "_ASSISTANT", (float("-inf"), None))
+    assert runtime.setup_left([NEW]) is None
+    s["usable"] = [CLAUDE]
+    monkeypatch.setattr(runtime, "_ASSISTANT", (float("-inf"), None))
+    assert runtime.assistant_connected(("a",)) is True
+
+
+def test_the_files_are_not_read_at_every_drawing_nor_where_there_are_sessions(s, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
+    s["record"] = DONE
+    runtime.setup_left([WORKED])
+    assert s["asked"] == []
+    for _ in range(5):
+        runtime.setup_left([NEW])
+    assert len(s["asked"]) == 6                                                  # three assistants, here and in the organization
+    clock[0] += runtime.ASSISTANT_S
+    s["usable"] = [CLAUDE]
+    assert runtime.setup_left([NEW]) is None                # connected: it is gone by itself
+
+
+def test_an_organization_without_a_key_here_is_one_somebody_still_has_to_finish_joining(monkeypatch):
+    from tools.dashboard import org_storage_delegate
+    clock, rows = [100.0], [{"org": "a", "status": "missing"}, {"org": "b", "status": "ready"}, {"org": "c", "status": "expired"}, {"org": "d", "status": "unprepared"}]
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "_KEYLESS", (float("-inf"), (), frozenset()))
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(org_storage_delegate, "status", lambda warm, now_ms: {"organizations": rows})
+    asked, status = [], org_storage_delegate.status
+    monkeypatch.setattr(org_storage_delegate, "status", lambda **k: asked.append(1) or status(**k))
+    assert runtime.without_keys(("a", "b")) == {"a"} and len(asked) == 1
+    rows[0]["status"] = "ready"
+    clock[0] += 3.5
+    assert runtime.without_keys(("a", "b")) == frozenset() and len(asked) == 2  # finished: gone within seconds
+    clock[0] += 200
+    assert runtime.without_keys(("a", "b")) == frozenset() and len(asked) == 2  # nothing missing: asked seldom
+    rows.append({"org": "e", "status": "missing"})
+    assert runtime.without_keys(("a", "b", "e")) == {"e"} and len(asked) == 3   # let into another one: at once
+    monkeypatch.setattr(org_storage_delegate, "status", lambda **k: 1 / 0)
+    clock[0] += 60
+    assert runtime.without_keys(("a", "b", "e")) == frozenset()
+
+
+@pytest.fixture
+def page(monkeypatch):
+    """The page over two organizations and the operator's own space; *had*: where a session has run."""
+    had = set()
+    quiet = {"topics": [{"id": "quiet", "asks": []}], "messages": []}
+    monkeypatch.setattr(runtime, "orgs_now", lambda: runtime.page_orgs.Orgs(shown=("acorn", "birch", runtime.PERSONAL), members=("acorn", "birch"), unattended=()))
+    monkeypatch.setattr(runtime, "_org_state", lambda org, seen, now: {"id": org, **{k: list(v) for k, v in quiet.items()}})
+    monkeypatch.setattr(runtime, "never_a_session", lambda org: org not in had)
+    monkeypatch.setattr(runtime, "no_project_yet", lambda org: True)
+    monkeypatch.setattr(runtime, "without_keys", lambda shown: frozenset({"birch"}))
+    monkeypatch.setattr(runtime, "assistant_connected", lambda orgs=(): True)
+
+    def look(*ran, **kw):
+        had.clear()
+        had.update(ran)
+        s = runtime.build_state(kw or None)
+        return [o["id"] for o in s["orgs"]], s["selected"]["org"], {o["id"] for o in s["orgs"] if o.get("joining")}
+    return look
+
+
+def test_the_page_opens_where_a_session_is(page):
+    assert page() == (["acorn", "birch"], "acorn", {"birch"})                   # nobody has worked anywhere
+    assert page(runtime.PERSONAL) == (["acorn", "birch", "personal"], "personal", {"birch"})      # the first session is their own
+    assert page("birch")[:2] == (["acorn", "birch"], "birch")
+    assert page("acorn", "birch", runtime.PERSONAL)[:2] == (["acorn", "birch"], "acorn")          # a quiet space of their own stays away, as before
+    assert page("birch", org="acorn")[1] == "acorn"                             # what they chose stands

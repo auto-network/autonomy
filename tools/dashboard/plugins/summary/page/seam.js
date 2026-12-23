@@ -100,8 +100,8 @@
   // Everything about the cards except the work on answered ones. How many are at work changes
   // all the time; it is said only in an empty section, so only there does it draw the page anew.
   function shape(s) {
-    return JSON.stringify([s.look || null, s.writer_needs || '', s.orgs.map(function (o) {
-      return [o.id, o.name, o.trouble || null, o.line || null, o.unattended, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
+    return JSON.stringify([s.look || null, s.writer_needs || '', s.setup || null, s.orgs.map(function (o) {
+      return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,

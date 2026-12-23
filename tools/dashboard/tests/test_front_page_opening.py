@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("name", ["front_page_opening", "app_restore_guard"])
+@pytest.mark.parametrize("name", ["front_page_opening", "app_restore_guard", "front_page_status"])
 def test_in_node(name):
     r = subprocess.run(["node", "--test", str(Path(__file__).with_name(f"{name}.test.mjs"))], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr

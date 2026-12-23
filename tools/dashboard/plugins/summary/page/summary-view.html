@@ -299,7 +299,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* A section without a card says what is known, never only that nothing needs them: an empty screen looks broken. Who works
     there, where it last stood, also when they dismissed that, and when more comes. What the server didn't say isn't guessed. */
  /* an unread answer in the section does need them */
- function needs_(t){if(blank_(org()))return why_not_(org());if(new_(org()))return 'No sessions yet';var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
+ function needs_(t){if(blank_(org()))return why_not_(org());if(new_(org()))return firstTitle_();var n=news_in(t);return n===1?'An answer for you':n?(FEW[n]||n)+' answers for you':'Nothing needs you'}
  /* an organization the server can't show says why, in its one line; `line`: it can't be read right now, and what stands here was last known */
  function blank_(o){return !!o.trouble&&!o.line}
  function curly_(x){return String(x||'').replace(/(\w)'(\w)/g,'$1\u2019$2')}
@@ -307,11 +307,29 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var AFTER_={unreadable:'It tries again by itself.','not set up':'Until it is, its sessions can\u2019t ask you anything here.'};
  function after_(o){return AFTER_[o.trouble]||''}
  function why_not_(o){return curly_(o.topics[0].now).replace(after_(o),'').trim()}       /* the server may send both sentences in one */
- function trouble_(){var o=org(),p=$('.trouble_');p.textContent=o.line?curly_(o.line)+' This is what was last known.':'';p.hidden=!o.line}
+ function trouble_(){var o=org(),p=$('.trouble_'),half=!o.line&&!!o.joining&&!new_(o);p.textContent=o.line?curly_(o.line)+' This is what was last known.':half?'You\u2019re in '+o.name+'. One step is left: ':'';p.hidden=!o.line&&!half;if(half)p.appendChild(join_('link_'))}
  /* nobody has ever worked here, and the server knows it: one sentence on what this page is for, and the way to begin. Nothing else on it. */
  var START_='/welcome?start=1';
- function new_(o){return o.sessions==='none'&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}
- function begin_(){var l=[el('p','why','What you ask them to do, and what they ask you, will stand here.')],b;
+ function new_(o){return (o.sessions==='none'||o.joining)&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}
+ /* no assistant is connected, so no session can start (the server says it only then): the way on, in place of a start that can't work yet. *open*: they
+    were led away from the set-up. Which of its steps comes next is the set-up's to say. */
+ var GO_ON_='/welcome?return=summary',ASSISTANT_='/welcome?assistant=1';
+ function left_open_(){return !!state.setup&&!!state.setup.open}
+ function firstTitle_(){return org().joining?'You\u2019re in. One step is left.':elsewhere_()?'No sessions here yet':!state.setup?'No sessions yet':left_open_()?'Your set-up isn\u2019t finished':'No assistant is connected yet'}
+ function way_(text,href){var b=el('a','opt go',text);b.href=href;b.target='_top';return b}
+ /* the organization of theirs in which a session has run, while this one has none */
+ function elsewhere_(){return org().sessions==='none'&&state.orgs.find(function(o){return o!==org()&&o.sessions!=='none'&&!o.trouble})||null}
+ /* they were let in while they weren't looking: this computer has no key for the organization yet, and nothing of it arrives before one more unlock */
+ var joining_=false;
+ function join_(cls){var o=org(),b=el('button',cls,joining_?'Finishing':'Finish joining');
+   b.disabled=joining_;b.onclick=function(e){e.stopPropagation();if(joining_)return;var S=null;try{S=window.parent.AutonomyProfileSheet}catch(x){}if(!S||!S.finishJoining){window.top.location.href='/';return}joining_=true;b.disabled=true;b.textContent='Finishing';
+     function over(why){joining_=false;if(why)say(why);b.disabled=false;b.textContent='Finish joining'}
+     S.finishJoining(o.name).then(function(ok){over();if(ok){delete o.joining;draw()}},function(e){over('That didn\u2019t work. '+(e&&e.message&&!/^\[/.test(e.message)?e.message:'Please try it again.'))})};return b}
+ function begin_(){var l,b,o=org(),x=elsewhere_();
+   if(o.joining)return [el('p','why','Your password or passkey once, then everything of '+o.name+' arrives here.'),join_('opt go')];
+   if(x){b=el('button','rest_','Your session is in '+x.name+'.');b.onclick=function(e){e.stopPropagation();selectOrg(x.id)};return [b]}
+   if(state.setup)return left_open_()?[el('p','why','No assistant is connected yet, so no session can start.'),way_('Go on',GO_ON_)]:[el('p','why','A session can\u2019t start without one.'),way_('Connect an assistant',ASSISTANT_)];
+   l=[el('p','why','What you ask them to do, and what they ask you, will stand here.')];
    if(START_){b=el('a','opt go','Start a session');b.href=START_;b.target='_top';l.push(b)}return l}
  /* summaries are written only where somebody switched that on, since they use their plan. The offer stands where the first one would, and only while
     it is off; the switch itself is in the sheet behind Aa, for every organization, and nowhere else. */
@@ -991,7 +1009,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function settled_(a,failed){hold_.settle(a.id,cur_(a).answer||null,!!failed);if(failed&&!hold_.held(a.id))take_(raw_.s,raw_.at,true)}
  function take_(json,at,again){var held=hold_.held(),s=JSON.parse(json),gone=hold_.over(s,at);if(window.CardTalk)CardTalk.heard(s);newLook(s.look);freshTalk(JSON.parse(json));
    gone.forEach(function(g){say(g.answer?'Your answer \u201c'+short(g.answer.label||g.answer.text,40)+'\u201d was sent. The question is no longer there.':'Your answer is taken back. The question is no longer there.')});
-   var j=JSON.stringify(JSON.parse(json).orgs);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
+   var j=JSON.stringify([JSON.parse(json).orgs,s.setup||0]);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
  /* their own words to a question are back in its box */
  function keepWords_(a,o,was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was&&was.added)added[k]=was.added}}
  function answer(a,o,files,was,re){delete a.unsent;forget_(a.id,'answer');var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
@@ -1354,7 +1372,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitFirst);addEventListener('resize',fitFirst);
  var GROUPS=[['now','Under way',4],['waiting','Waiting for you',3],['done','Finished',5],['next','Next',3]];
  function first(o){var c=el('article','big first'),l=el('div','l'),r=el('div','r'),low=el('div','low'),v=o.overview||{},d=digest(o),asks=waiting_(o).map(function(x){return x.a}),b;
-   var n=d.done.length,m=d.now.length,line=blank_(o)?why_not_(o):new_(o)?'No sessions yet':v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
+   var n=d.done.length,m=d.now.length,line=blank_(o)?why_not_(o):new_(o)?firstTitle_():v.where||(n||m?[n?n+(n>1?' things':' thing')+' finished':'',m?m+' under way':''].filter(Boolean).join(', '):asks.length?(asks.length>1?asks.length+' questions are':'One question is')+' waiting for you':'Nothing is running here');
    var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null);if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
    if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
      if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
@@ -1392,7 +1410,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  rowOf(orgsEl,orgsShown,function(){return state.selected.org},selectOrg);
  rowOf(topicsEl,topicsShown,tabId,selectTopic);
  /* the app header's status takes the person to the next unanswered question */
- window.SUMMARY_NEXT=function(kind){if(window.CardTalk)CardTalk.close(true);fromTalk_=null;if(openAsk)collapse();if(kind==='new'){var to_o=state.orgs.find(fresh_);if(to_o){if(to_o.id!==state.selected.org)selectOrg(to_o.id);if(wide.matches)goTo(firstId());else selectTopic('@');return}var ro=state.orgs.find(function(o){return replies(o).length}),rm=ro&&replies(ro)[0];if(rm){if(ro.id!==state.selected.org)selectOrg(ro.id);var pl=rm.place,to=pl.kind==='card'&&find(pl.ref);if(pl.kind==='line'&&wide.matches&&lineLives(ro,pl.about)){goTo(firstId());var dx=digest(ro),hit=['now','waiting','done','next'].map(function(k){return dx[k].find(function(x){return x.text===pl.about})}).filter(Boolean)[0];openItem(key(hit))}else if(pl.kind==='line'&&!wide.matches&&hasOver(ro)&&lineLives(ro,pl.about)){selectTopic('@');var lr=lineRow(pl.about);if(lr)openLine(lr.x,lr.k,pile[0],lr.b)}else if(to){if(wide.matches)goTo(to.a.id);else{selectTopic(to.t.id);toFront(to.t,to.a.id);drawStack();expand(to.a,cardOf(to.a))}}else{var tt=ro.topics.find(function(t){return t.id===pl.ref});var st_=tt&&wide.matches&&['status:','said:'].map(function(k){return k+tt.id}).find(seat);if(tt)st_?goTo(st_):selectTopic(tt.id)}return}}var l=[];state.orgs.forEach(function(o){o.topics.forEach(function(t){l.push([o,t])})});
+ window.SUMMARY_NEXT=function(kind){if(kind==='setup'){window.top.location.href=GO_ON_;return}if(window.CardTalk)CardTalk.close(true);fromTalk_=null;if(openAsk)collapse();if(kind==='new'){var to_o=state.orgs.find(fresh_);if(to_o){if(to_o.id!==state.selected.org)selectOrg(to_o.id);if(wide.matches)goTo(firstId());else selectTopic('@');return}var ro=state.orgs.find(function(o){return replies(o).length}),rm=ro&&replies(ro)[0];if(rm){if(ro.id!==state.selected.org)selectOrg(ro.id);var pl=rm.place,to=pl.kind==='card'&&find(pl.ref);if(pl.kind==='line'&&wide.matches&&lineLives(ro,pl.about)){goTo(firstId());var dx=digest(ro),hit=['now','waiting','done','next'].map(function(k){return dx[k].find(function(x){return x.text===pl.about})}).filter(Boolean)[0];openItem(key(hit))}else if(pl.kind==='line'&&!wide.matches&&hasOver(ro)&&lineLives(ro,pl.about)){selectTopic('@');var lr=lineRow(pl.about);if(lr)openLine(lr.x,lr.k,pile[0],lr.b)}else if(to){if(wide.matches)goTo(to.a.id);else{selectTopic(to.t.id);toFront(to.t,to.a.id);drawStack();expand(to.a,cardOf(to.a))}}else{var tt=ro.topics.find(function(t){return t.id===pl.ref});var st_=tt&&wide.matches&&['status:','said:'].map(function(k){return k+tt.id}).find(seat);if(tt)st_?goTo(st_):selectTopic(tt.id)}return}}var l=[];state.orgs.forEach(function(o){o.topics.forEach(function(t){l.push([o,t])})});
    function waiting(t){return kind==='new'?cards(t).filter(function(a){return unread(a)&&phase(a)!=='trouble'}):kind==='trouble'||kind==='working'?cards(t).filter(function(a){return phase(a)===kind}).sort(function(a,b){return !!live(b)-!!live(a)}):open_(t).filter(function(a){return !a.offer})}
    function show(x,a){if(x[0].id!==state.selected.org)selectOrg(x[0].id);selectTopic(x[1].id);if(wide.matches){goTo(a.id);return}toFront(x[1],a.id);drawStack()}
    if(kind&&kind!=='ask'){var all=[],on=-1;l.forEach(function(x){waiting(x[1]).forEach(function(a){if(x[1]===topic()&&topId()===a.id)on=all.length;all.push([x,a])})});var y=all[(on+1)%all.length];if(y)show(y[0],y[1]);return}
@@ -1403,7 +1421,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    /* the rest of this section in its own order, then the following sections, then back to the start of this one */
    var here=waiting(t).filter(function(a){return t.asks.indexOf(a)>top})[0];if(here){show(l[i],here);return}
    for(var k=1;k<=l.length;k++){var x=l[(i+k)%l.length],w=waiting(x[1]);if(w.length){show(x,w[0]);return}}};
- window.SUMMARY_COUNTS=function(){var c={asks:0,working:0,fresh:0,trouble:0,live:null};state.orgs.forEach(function(o){c.fresh+=replies(o).length+(fresh_(o)?1:0);o.topics.forEach(function(t){cards(t).forEach(function(a){var p=phase(a);if((p==='ask'&&!a.offer&&!idle_(a))||p==='yours')c.asks++;if(p==='working')c.working++;if(p==='trouble')c.trouble++;else if(p!=='ask'&&unread(a))c.fresh++;
+ window.SUMMARY_COUNTS=function(){var c={setup:left_open_(),asks:0,working:0,fresh:0,trouble:0,live:null};state.orgs.forEach(function(o){c.fresh+=replies(o).length+(fresh_(o)?1:0);o.topics.forEach(function(t){cards(t).forEach(function(a){var p=phase(a);if((p==='ask'&&!a.offer&&!idle_(a))||p==='yours')c.asks++;if(p==='working')c.working++;if(p==='trouble')c.trouble++;else if(p!=='ask'&&unread(a))c.fresh++;
    var v=live(a);if(v){v.count=(c.live?c.live.count:0)+1;c.live=c.live&&(c.live.part!=null||v.part==null)?Object.assign(c.live,{count:v.count}):v}})})});return c};
  /* live updates never disturb the person (fix to the accepted mockup): a new
     state waits while a finger is down, a card is being dragged or turning (just
@@ -1418,7 +1436,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function freshStatus(){var a=openAsk;if(!queued||!a||a.last||a.kind!=='info'||view.go!=='rest'||down>0||document.activeElement&&document.activeElement.closest('.foot .ed'))return;var i=$('.foot .ed');if(i&&i.classList.contains('has'))return;var n=null;
    queued.orgs.forEach(function(o){if(o.id===org().id)o.topics.forEach(function(t){if(t.id===a.topic)n=t})});var t=org().topics.find(function(t){return t.id===a.topic});if(!n||!n.status||!t||n.status.at===a.s.at&&JSON.stringify(n.run)===JSON.stringify(a.run))return;
    var was=reading(),y=scroll.scrollTop;state.generated_at=queued.generated_at;t.status=n.status;t.run=n.run;a.s=n.status;a.run=n.run;fill(a);scroll.scrollTop=y;var c=cardOf(a);if(c)face(c,a);glow(was)}
- var queued=null,shown=JSON.stringify(state.orgs),down=0,acted=0;
+ var queued=null,shown=JSON.stringify([state.orgs,state.setup||0]),down=0,acted=0;
  root.addEventListener('pointerdown',function(){down++},true);
  addEventListener('pointerup',function(){down=0},true);addEventListener('pointercancel',function(){down=0},true);
  root.addEventListener('click',function(){acted=Date.now()},true);

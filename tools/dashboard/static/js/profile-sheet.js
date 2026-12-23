@@ -77,7 +77,16 @@
         var self = this;
         root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); },
           leave: function () { if (self.menuOpen) self.closeNow(); },
-          handlePopstate: function (e) { return self.onPopstate(e); } };
+          handlePopstate: function (e) { return self.onPopstate(e); },
+          // Joined while they weren't looking: one unlock makes the keys this computer needs. Without the restart, which would end
+          // the very connection a page opened over its public address came through. -> true when it is done, false when they closed it.
+          finishJoining: function (name) {
+            var opened = false;
+            return self.runCeremony('Finish joining ' + name, 'join', false, function () { opened = true; }).then(function () {
+              if (self.profError) throw new Error(self.profError);
+              return opened;
+            });
+          } };
         var api = root.AutonomyOrgSettings;
         if (api) {
           // A shipped screen asking for its own sub-view drives the sheet's title and ‹.
@@ -276,7 +285,7 @@
       // Sign on / Publish seed / Restore: the root sign-on ceremony the shell's
       // tray runs (identity-indicator runRestart); each step's stored outcome
       // is rewritten by that step, so the sheet re-reads afterwards.
-      runCeremony: function (title, busy, restore) {
+      runCeremony: function (title, busy, restore, onOpened) {
         var self = this;
         self.profError = '';
         return Promise.all([import('/static/js/ceremony/open-root.js'), import('/static/js/ceremony/signon-phases.js')])
@@ -286,6 +295,7 @@
               return openRootMod.openRoot({ title: title }).then(function (opened) {
                 if (!opened) return;
                 self.profBusy = busy;
+                if (onOpened) onOpened();
                 var seed = opened.seed; opened.seed = null;
                 return phases.prepareSignon(seed, encrypted, root.AutonomyNetworkSession)
                   .finally(function () { seed.fill(0); opened.signingKey = null; })
