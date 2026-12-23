@@ -33,6 +33,23 @@ def comes_from_elsewhere(org: str, begun: bool) -> bool:
     return mine != founding.founder_persona_pub or begun and len(session_presence._active_roster() or ()) > 1
 
 
+def _only_begun(org: str) -> bool:
+    """The first moments on another computer of the same person, when not even
+    the founding can be read: the store is there and empty, or its first copy
+    is running. Where an organization is founded something is written at once."""
+    from tools.dashboard import session_presence
+    from tools.graph.db import _org_db_path
+    from tools.network.fleet_sync.sweep_receive import Phase, first_copy_total, read_bootstrap
+
+    if len(session_presence._active_roster() or ()) < 2:
+        return False
+    with closing(sqlite3.connect(f"file:{_org_db_path(org)}?mode=ro", uri=True)) as conn:
+        copy = read_bootstrap(conn)
+        running = copy is not None and copy.phase is not Phase.COMPLETE or first_copy_total(conn) is not None
+        return running or not any(
+            conn.execute(f"SELECT EXISTS(SELECT 1 FROM {table})").fetchone()[0] for table in ("sources", "settings"))
+
+
 def incomplete(org: str) -> bool:
     """*org* comes from elsewhere, and no pull of it from another computer has
     ever come to its end here. A success is written only then, so one that broke
@@ -44,7 +61,7 @@ def incomplete(org: str) -> bool:
         from tools.network.fleet_sync_scheduler import SQLiteFleetSyncStore
 
         others = SQLiteFleetSyncStore(_org_db_path(org)).peer_last_success()       # an entry for each a pull was begun from
-        return not any(others.values()) and comes_from_elsewhere(org, begun=bool(others))
+        return not any(others.values()) and (comes_from_elsewhere(org, begun=bool(others)) or _only_begun(org))
     except Exception:  # noqa: BLE001 - a list that is empty for another reason is not explained by this one
         logger.debug("whether %s is complete here can't be told", org, exc_info=True)
         return False

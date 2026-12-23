@@ -64,6 +64,28 @@ def test_where_it_comes_from(came, monkeypatch, founder, computers, says):
     assert org_first_copy.incomplete(ORG) is False
 
 
+def test_the_first_moments_on_a_second_computer(came, monkeypatch):
+    """The store is made before anything is in it, and the founding comes with the copy: "none" is untrue from the first second."""
+    came(None)
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: {"a": 1, "b": 2})
+    assert org_first_copy.incomplete(ORG) is False                      # something is here: founded on this computer
+    with closing(sqlite3.connect(_org_db_path(ORG))) as conn:
+        conn.execute("DELETE FROM settings")
+        conn.execute("DELETE FROM sources")
+        conn.commit()
+        assert org_first_copy.incomplete(ORG) is True
+        monkeypatch.setattr(session_presence, "_active_roster", lambda: {"a": 1})
+        assert org_first_copy.incomplete(ORG) is False                  # their only computer: nothing is on its way
+        monkeypatch.setattr(session_presence, "_active_roster", lambda: {"a": 1, "b": 2})
+        conn.execute("INSERT INTO sources(id,type,title,metadata,created_at,ingested_at) VALUES('s','note','t','{}','2026','2026')")
+        conn.execute("CREATE TABLE IF NOT EXISTS fleet_sync_bootstrap(singleton INTEGER PRIMARY KEY, phase TEXT, frontier TEXT)")
+        conn.execute("INSERT INTO fleet_sync_bootstrap VALUES(1, 'sweeping', '{}')")
+        conn.commit()
+        assert org_first_copy.incomplete(ORG) is True                   # the first rows are here, the founding isn't yet
+    pulled(success=True)
+    assert org_first_copy.incomplete(ORG) is False
+
+
 def test_the_start_menu_and_the_organizations_list_name_it(came, monkeypatch):
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="sid"))
     with TestClient(server.app) as client:
