@@ -36,6 +36,14 @@ def graph_db_env(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _usage_probe_on(request, monkeypatch):
+    """These tests are about the reading, so the operator's switch is on;
+    ``probe_switch`` marks the ones about the switch itself."""
+    if not request.node.get_closest_marker("probe_switch"):
+        monkeypatch.setattr(hus, "claude_probe_enabled", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _clear_harness_usage_write_cache():
     hus.clear_published_payload_cache()
     yield
@@ -1120,3 +1128,34 @@ def test_schema_migration_preserves_existing_window_substructure():
     payload["windows"]["short"]["unexpected_subfield"] = "boom"
     with pytest.raises(SchemaValidationError):
         hus.DashboardHarnessUsageV1.validate(payload)
+
+
+@pytest.mark.probe_switch
+def test_nothing_is_sent_to_anthropic_unless_the_operator_switched_it_on(graph_db_env, monkeypatch):
+    """A new installation has no row: no request, and a row that says it is
+    switched off, not that a reading failed. With the row, it is read."""
+    from tools.graph.settings_ops import upsert_by_key
+
+    _install_credentials(graph_db_env, alias="default", org_uuid="org-X", access_token="tok")
+    sent: list[str] = []
+    monkeypatch.setattr(server, "_fetch_claude_usage_probe",
+                        lambda token: sent.append(token) or (200, dict(_PROBE_HEADERS_200)))
+
+    off = dict(server._collect_claude_usage_payloads("2026-05-04T13:00:00Z"))["claude:org-X"]
+    assert sent == []
+    assert (off["status"], off["note"], off["windows"]) == ("unavailable", hus.USAGE_PROBE_OFF_NOTE, {})
+    hus.DashboardHarnessUsageV1.validate(off)
+
+    upsert_by_key(hus.USAGE_PROBE_SET_ID, hus.USAGE_PROBE_REVISION, hus.USAGE_PROBE_KEY,
+                  {"claude": True}, org=hus.HARNESS_USAGE_ORG)
+    on = dict(server._collect_claude_usage_payloads("2026-05-04T13:00:00Z"))["claude:org-X"]
+    assert sent == ["tok"] and on["status"] == "ok"
+
+
+@pytest.mark.probe_switch
+def test_switching_off_keeps_a_reading_until_its_window_resets(graph_db_env, monkeypatch):
+    _install_credentials(graph_db_env, alias="default", org_uuid="org-X", access_token="tok")
+    monkeypatch.setattr(server, "_fetch_claude_usage_probe",
+                        lambda token: (_ for _ in ()).throw(AssertionError("must not send")))
+    monkeypatch.setattr(hus, "reading_still_valid", lambda payload: True)
+    assert server._collect_claude_usage_payloads("2026-05-04T13:00:00Z") == []

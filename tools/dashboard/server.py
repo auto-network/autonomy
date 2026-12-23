@@ -20583,6 +20583,9 @@ def _collect_claude_usage_payloads(
 ) -> list[tuple[str, dict[str, Any]]]:
     """Build harness-usage payloads for every installed Claude account.
 
+    Nothing is sent unless the operator switched the probe on
+    (:class:`harness_usage_settings.HarnessUsageProbeV1`).
+
     auto-r5wlw: the reading comes from the rate-limit headers of a
     ``max_tokens: 1`` probe against ``POST /v1/messages`` using each
     account's long-lived setup token (``dashboard.claude.setup_tokens``,
@@ -20621,6 +20624,7 @@ def _collect_claude_usage_payloads(
         if acct.setup_token_fresh():
             setup_tokens_by_org[acct.id] = acct.get("setup") or ""
     payloads: dict[str, dict[str, Any]] = {}
+    probe = _harness_usage_settings.claude_probe_enabled()
     for org_uuid in sorted(set(credentials_by_org) | set(setup_tokens_by_org)):
         credentials = credentials_by_org.get(org_uuid, {})
         alias = credentials.get("alias") if isinstance(credentials.get("alias"), str) else None
@@ -20628,6 +20632,16 @@ def _collect_claude_usage_payloads(
         row_key = _harness_usage_settings.make_harness_usage_key(
             "claude", identity_id,
         )
+        if not probe:
+            # Nothing is sent. A stored reading holds until its window resets.
+            if not _harness_usage_settings.reading_still_valid(_existing_usage_payload(row_key)):
+                payloads[row_key] = _harness_usage_settings.make_unavailable_usage_payload(
+                    harness="claude", identity_id=identity_id,
+                    identity_label=_harness_usage_settings.short_identity_label("org", org_uuid),
+                    source="probe_headers", note=_harness_usage_settings.USAGE_PROBE_OFF_NOTE,
+                    updated_at=updated_at, account_id=org_uuid, alias=alias,
+                )
+            continue
         # Restart-storm guard: the poller ticks once immediately on start, so
         # a burst of restarts becomes a burst of vendor calls, which is what
         # gets the account rate-limited. Skip the call only while the stored
