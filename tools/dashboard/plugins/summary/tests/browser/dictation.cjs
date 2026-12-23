@@ -33,7 +33,7 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
   await browser('eval', `window.GOT='';(async()=>{
     const wait=(ms=30)=>new Promise(r=>setTimeout(r,ms)), F=document.getElementById('f'), out={};
     for(let n=0;n<100&&!(window.Alpine&&Alpine.store('voice')&&F.contentWindow.SUMMARY_VIEW);n++)await wait(50);
-    Alpine.store('flags',{get:k=>k==='voice.client_enabled'});
+    Alpine.store('flags',{get:k=>k==='voice.client_enabled'||k==='front_page.words_above'&&!!window.ROW});
     const v=Alpine.store('voice'),W=F.contentWindow,D=W.document,say=()=>D.querySelector('.say .ed'),mic=b=>b.querySelector('.mic');
     for(let n=0;n<60&&!say().classList.contains('can-talk');n++)await wait(50);
     const r=mic(say()).getBoundingClientRect();out.bigEnough=r.width>=48&&r.height>=48;
@@ -145,6 +145,11 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
     W.fetch=(u,o)=>/api.summary.document/.test(u)?Promise.resolve(new W.Response(JSON.stringify(o&&o.body?(posts.push([u,JSON.parse(o.body)]),{id:'m1',delivered:true}):text),{status:200})):real.call(W,u,o);
     D.dispatchEvent(new W.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await wait(500);say().value='';W.DocumentView.open({note:'n1'});for(let n=0;n<40&&!D.querySelector('.dv-tray .ed');n++)await wait(50);await wait(500);
     const pick=i=>{const e=D.querySelectorAll('.dv-s')[i],q=e.getClientRects()[0],o={bubbles:true,button:0,pointerId:1,clientX:q.left+20,clientY:q.top+8};e.dispatchEvent(new W.PointerEvent('pointerdown',o));e.dispatchEvent(new W.PointerEvent('pointerup',o))},ed=()=>D.querySelector('.dv-tray .ed');
+    {const a=()=>D.querySelector('.dv-any .ed');out.wholeDocumentCanTalk=a().classList.contains('can-talk')&&mic(a()).getBoundingClientRect().width>=44;mic(a()).click();await wait();v.setBufferText('is it too long');await wait();
+     out.wholeDocumentHears=a().value==='is it too long'&&a().classList.contains('talking')&&D.querySelector('.dv-done').offsetWidth===0;a().querySelector('.send').click();await wait(150);const p=posts.filter(p=>p[0].endsWith('/say')).pop();
+     out.wholeDocumentSends=!!p&&p[1].everything===true&&p[1].text==='is it too long'&&p[1].start===undefined&&a().value===''&&!v.surfaceClaim;posts.length=0;
+     window.ROW=true;for(let n=0;n<60&&!a().classList.contains('row_');n++)await wait(50);const seen=q=>a().querySelector(q).offsetWidth>0;out.wholeDocumentRestsWithTheMicrophoneAlone=a().classList.contains('row_')&&seen('.mic')&&!seen('.keys')&&!seen('.pic')&&!seen('.send');
+     a().querySelector('.name_').click();await wait();out.andATapOnItsWordsTypes=a().classList.contains('typing')&&D.activeElement===a().box&&seen('.keys')&&seen('.send');D.activeElement.blur();await wait();window.ROW=false;for(let n=0;n<60&&a().classList.contains('row_');n++)await wait(50)}
     pick(0);await wait(700);out.documentCanTalk=ed().classList.contains('can-talk')&&mic(ed()).getBoundingClientRect().width>=44;
     mic(ed()).click();await wait();v.setBufferText('say which');await wait();out.documentHears=ed().value==='say which'&&ed().classList.contains('talking');
     pick(1);await wait(1600);v.setBufferText('say which room');await wait();out.choosingAnotherSentenceKeepsListening=ed().value==='say which room'&&!!v.surfaceClaim&&D.querySelector('.dv-s.sel').textContent==='Sweep the room.';

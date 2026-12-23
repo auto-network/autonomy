@@ -569,3 +569,41 @@ def test_what_is_said_before_anybody_is_found_is_kept_for_who_comes(d):
     d.docs.bring("autonomy", d.note)
     assert {ref for ref, _t in d.out} == {W} and len(d.out) == 2
     assert d.answer(first["id"])["status"] == d.answer(between[0])["status"] == "ok"
+
+
+def test_talking_about_the_whole_document_needs_nothing_chosen(d):
+    r = d.docs.say_of_all("autonomy", d.note, version=1, text="Is it too long?", by="op", machine_tag="tag")
+    ref, text = d.out[-1]
+    assert r["delivered"] and ref == W
+    for part in ("Closing up", "talks about the whole of it", "They said: Is it too long?", f"graph document say {r['id']} ", "No wording changes here"):
+        assert part in text
+    assert "--wording" not in text and "~~~" not in text
+    place = d.messages.store.rows("autonomy")[-1][1]["place"]                # a dashboard from before this reads these of every remark
+    assert {k: place[k] for k in ("start", "end", "source", "prefix", "suffix", "version")} == {"start": 0, "end": 0, "source": "", "prefix": "", "suffix": "", "version": 1}
+    said = d.view()["said"][-1]
+    assert said["everything"] is True and "start" not in said and said["state"] == "delivered"
+    assert d.answer(r["id"], wording="Shorter.")["status"] == "rejected" and d.view()["suggestions"] == []
+    assert d.answer(r["id"], "The first rule could go.")["status"] == "ok"
+    assert d.view()["said"][-1]["reply"]["text"] == "The first rule could go." and d.source() == TEXT
+    d.talk("Push hard.", "Softer.", "Push gently.")                  # and a passage beside it is as before
+    assert [s["after"] for s in d.view()["suggestions"]] == ["Push gently."]
+    assert d.decide(r["id"], True)["status"] != "ok"
+    assert d.docs.say_of_all("anchore", d.note, version=1, text="x", by="op", machine_tag="t")["status"] == "missing"
+
+
+def test_what_is_said_about_all_of_it_goes_to_who_comes(d):
+    d.docs.writers = runtime.MemorySetStore("DocumentWriterV1")
+    mid = d.docs.say_of_all("autonomy", d.note, version=1, text="What is it for?", by="op", machine_tag="tag")["id"]
+    told = []
+    d.docs.attend("autonomy", d.note, lambda org, doc: told.append(documents.brief(doc)) or W)
+    d.docs.bring("autonomy", d.note)
+    assert "- What is it for?" in told[0] and mid in d.out[-1][1]
+
+
+def test_the_route_takes_what_is_said_about_all_of_it(d, monkeypatch):
+    c, _e = client(OPERATOR, monkeypatch)
+    monkeypatch.setattr(runtime, "document_service", lambda: d.docs)
+    monkeypatch.setattr(runtime, "note_orgs", lambda note, named="": ["autonomy"])
+    ok = c.post(f"/api/summary/document/{d.note}/say", json={"everything": True, "version": 1, "text": "Is it too long?"})
+    assert ok.status_code == 200 and ok.json()["delivered"]
+    assert c.post(f"/api/summary/document/{d.note}/say", json={"version": 1, "text": "x"}).status_code == 400

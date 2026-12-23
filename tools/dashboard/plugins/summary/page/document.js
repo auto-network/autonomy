@@ -25,7 +25,7 @@
     '.dv{position:fixed;inset:0;z-index:60;background:var(--sheet);color:var(--ink);visibility:hidden;clip-path:inset(var(--t) var(--r) var(--b) var(--l) round 18px);transition:clip-path .42s cubic-bezier(.2,.85,.25,1),visibility 0s .42s;outline:none}',
     '.dv.open{visibility:visible;clip-path:inset(0 0 0 0 round 0);transition:clip-path .42s cubic-bezier(.2,.85,.25,1)}',
     '.dv-scroll{position:absolute;inset:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;-webkit-mask:linear-gradient(transparent,#000 calc(env(safe-area-inset-top) + 34px));mask:linear-gradient(transparent,#000 calc(env(safe-area-inset-top) + 34px))}',
-    '.dv-text{max-width:660px;margin:0 auto;padding:calc(48px + env(safe-area-inset-top)) 24px 150px;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font-size:19px;line-height:1.52;opacity:0;transition:opacity .22s .1s}',
+    '.dv-text{max-width:660px;margin:0 auto;padding:calc(48px + env(safe-area-inset-top)) 24px max(150px,calc(var(--dvb,0px) + 64px));-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font-size:19px;line-height:1.52;opacity:0;transition:opacity .22s .1s}',
     '.dv.open .dv-text{opacity:1}.dv-text.room{padding-bottom:75vh}',
     '#sv .dv-b{position:relative;margin-bottom:20px;transition:opacity .25s}#sv .dv-b.heading{font-family:var(--news);font-weight:calc(var(--nw,400) + var(--wt,0));letter-spacing:var(--nt,-.02em);line-height:1.12;text-wrap:balance;font-size:24px;margin:30px 0 14px}',
     '#sv .dv-b.heading.first{font-size:33px;margin:0 0 22px}#sv .dv-b.item{padding-left:calc(30px + 22px*var(--deep,0))}',
@@ -39,8 +39,11 @@
     '.picked .dv-s,.picked .dv-n,.picked .dv-b.whole{opacity:.36}.picked .dv-s.sel{opacity:1;--pk:oklch(calc(var(--p,0) + var(--q,1)*.36) .055 var(--h));background:var(--pk);box-shadow:4px 0 0 var(--pk),-4px 0 0 var(--pk)}',
     '.picked .dv-s.sel.keep{--pk:oklch(calc(var(--p,0) + var(--q,1)*.42) .09 152)}',
     '.dv-bar{position:absolute;left:0;right:0;bottom:0;z-index:2;padding:34px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--sheet) 34px);transition:opacity .2s,transform .3s}',
-    '.dv-bar>div{max-width:628px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:14px;padding-left:8px;color:var(--sub);line-height:1.3}.dv-bar.away{opacity:0;transform:translateY(16px);pointer-events:none}',
-    '#sv .dv-done{flex:none;min-height:50px;padding:0 24px;border-radius:50px;font-weight:600;background:var(--ink);color:var(--sheet)}',
+    '.dv-all{max-width:628px;margin:0 auto 10px;padding:12px 10px 12px 18px;border-radius:24px;background:var(--raise);display:grid;grid-template-columns:1fr auto;align-items:start}.dv-all .dv-line{padding:4px 0}.dv-all .dv-mode{padding:4px 0;grid-column:1}.dv-all .dv-link{grid-column:1;justify-self:start;padding:0!important}#sv .dv-all .dv-x{grid-column:2;grid-row:1/9;margin:-4px 0}.dv-all.hint{background:none;padding:0 8px 0;color:var(--sub);font-size:16px}',
+    '.dv-any{flex:1;min-width:0}#sv .dv-any .ed,#sv .dv-any .dv-ed{background:var(--raise)}#sv .dv-any .ed:not(.row_) .tx,#sv .dv-any .dv-tx{padding-left:18px}#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .pic,#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .send,#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .keys{display:none}#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .name_{padding-left:18px}.dv-bar:has(.dv-any .has,.dv-any .with,.dv-any .talking) .dv-all.hint{display:none!important}',
+    '.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus){flex-wrap:wrap}.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus) .dv-any{flex-basis:100%}.dv-row:has(.dv-any .has,.dv-any .with) .dv-done{order:-1;margin-left:auto}.dv-row:has(.dv-any :focus) .dv-done,.dv-row:has(.talking) .dv-done{display:none}',
+    '.dv-bar>.dv-row{max-width:628px;margin:0 auto;display:flex;align-items:flex-end;gap:12px;color:var(--sub);line-height:1.3}.dv-bar.away{opacity:0;transform:translateY(16px);pointer-events:none}',
+    '#sv .dv-done{flex:none;min-height:48px;padding:0 24px;border-radius:50px;font-weight:600;background:var(--ink);color:var(--sheet)}',
     '.dv-tray{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:0 8px calc(8px + env(safe-area-inset-bottom));transform:translateY(110%);touch-action:none;will-change:transform}',
     '.dv-tray>div{max-width:560px;margin:0 auto;background:var(--raise);border-radius:28px;padding:8px 12px 12px;box-shadow:0 -10px 40px rgb(0 0 0/.35),inset 0 1px 0 var(--rule)}',
     '.dv-grab{height:14px;display:grid;place-items:center}.dv-grab:after{content:"";width:38px;height:5px;border-radius:5px;background:var(--mute)}',
@@ -115,11 +118,11 @@
     if (!document.getElementById('dv-css')) { var st = el('style'); st.id = 'dv-css'; st.textContent = CSS; document.head.appendChild(st); }
 
     var root = el('div', 'dv'); root.tabIndex = -1; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
-    var scroll = el('div', 'dv-scroll'), text = el('div', 'dv-text'), bar = el('div', 'dv-bar'), hint = el('span'), done = el('button', 'dv-done', 'Done');
+    var scroll = el('div', 'dv-scroll'), text = el('div', 'dv-text'), bar = el('div', 'dv-bar'), allAt = el('div', 'dv-all hint'), any = el('div', 'dv-any'), done = el('button', 'dv-done', 'Done');
     var tray = el('div', 'dv-tray'), head = el('div', 'dv-head'), whom = el('span'), more = el('button', 'dv-more'), shut = el('button', 'dv-x'), now = el('div', 'dv-fold'), old = el('button', 'dv-link'), line = el('div', 'dv-line'), mode = el('div', 'dv-mode'), other = el('button', 'dv-link', 'Get somebody to answer here'), boxAt = el('div');
     var choose = el('div', 'dv-fold'), back = el('button', 'dv-opt', 'Put it back'), keep = el('button', 'dv-opt go', 'Keep it'), toast = el('div', 'dv-toast');
     line.setAttribute('role', 'status'); mode.setAttribute('role', 'status'); tray.inert = true;
-    add(scroll, text); add(bar, add(el('div'), hint, done)); add(now, add(el('div'), old)); add(choose, add(el('div'), add(el('div', 'dv-two'), back, keep)));
+    add(scroll, text); add(bar, allAt, add(el('div', 'dv-row'), any, done)); add(now, add(el('div'), old)); add(choose, add(el('div'), add(el('div', 'dv-two'), back, keep)));
     shut.setAttribute('aria-label', 'Let go of this passage'); shut.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg>';
     add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, shut), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
     add(root, scroll, bar, tray, toast); host.appendChild(root);
@@ -228,7 +231,7 @@
       text.classList.toggle('picked', !!sel); units.forEach(function (u) { u.el.classList.toggle('sel', list.indexOf(u) >= 0); u.el.classList.remove('keep', 'aimed'); });
     }
     function start() { touched = true; attend(); toast.classList.remove('on'); showOld = false; talk(); showTray(true); text.classList.add('room'); setTimeout(bring, 30); }
-    function letGo() { if (!sel) return; settle(); paint([]); showTray(false); hint.textContent = ''; var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
+    function letGo() { if (!sel) return; settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
     var gliding = 0;
     function bring() {
       if (!sel || press) return; var a = sel.units[0].el.getBoundingClientRect(), b = sel.units[sel.units.length - 1].el.getBoundingClientRect(), h = root.getBoundingClientRect(), bot = h.bottom - tray.offsetHeight - 24 - lift, d = 0;
@@ -244,36 +247,60 @@
     function putTray() { tray.style.transform = 'translateY(' + Math.max(-6, ty).toFixed(1) + 'px)'; }
     function run(t) { var dt = Math.min(.032, (t - tl) / 1000 || .016); tl = t; for (var i = 0; i < 4; i++) { tv += (-300 * (ty - goal) - 31 * tv) * dt / 4; ty += tv * dt / 4; } putTray(); if (Math.abs(ty - goal) < .4 && Math.abs(tv) < 4) { ty = goal; tv = 0; putTray(); raf = 0; return; } raf = requestAnimationFrame(run); }
     function go(to) { goal = to; if (calm) { ty = to; putTray(); return; } if (!raf) { tl = performance.now(); raf = requestAnimationFrame(run); } }
-    function showTray(on) { if (on && ty > low()) ty = low(); bar.classList.toggle('away', on); tray.inert = !on; go(on ? 0 : low()); }
+    function showTray(on) { if (on && ty > low()) ty = low(); bar.classList.toggle('away', on); bar.inert = on; tray.inert = !on; go(on ? 0 : low()); }
     tray.addEventListener('pointerdown', function (e) { if (e.target.closest('button,[contenteditable],textarea,input') || boxAt.contains(e.target)) return; cancelAnimationFrame(raf); raf = 0; held = { y: e.clientY, b: ty, l: e.clientY, t: e.timeStamp, v: 0 }; tray.setPointerCapture(e.pointerId); });
     tray.addEventListener('pointermove', function (e) { if (!held) return; held.v = .6 * ((e.clientY - held.l) / Math.max(1, e.timeStamp - held.t) * 1000) + .4 * held.v; held.l = e.clientY; held.t = e.timeStamp; ty = held.b + (e.clientY - held.y); if (ty < 0) ty *= .25; putTray(); });
     function drop() { if (!held) return; tv = held.v; var away = ty + tv * .16 > low() * .4; held = null; if (away) letGo(); else go(0); }
     tray.addEventListener('pointerup', drop); tray.addEventListener('pointercancel', drop);
     /* above the keyboard */
     var lift = 0, vv = window.visualViewport;
-    function keyboard() { lift = tray.contains(document.activeElement) ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; tray.style.bottom = lift + 'px'; setTimeout(bring, 60); }
+    function keyboard() { lift = tray.contains(document.activeElement) || bar.contains(document.activeElement) ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; tray.style.bottom = bar.style.bottom = lift + 'px'; setTimeout(bring, 60); }
     if (vv) { vv.addEventListener('resize', keyboard); vv.addEventListener('scroll', keyboard); }
 
     /* ---- the conversation ---- */
     /* The last thing said about these words in this visit; answered: the last that has an answer. */
     function about(s, answered) { return s && sents.filter(function (m) { return m.start < s.end && s.start < m.end && (!answered || m.reply); }).pop() || null; }
-    function talk() {
-      if (!sel) return; var m = about(sel), g = sel.sug, heard = about(sel, true), r = heard && heard.reply, keptOne = keptAt(sel);
-      if (!r && g) doc.said.forEach(function (x) { if (x.reply && g.talk && x.id === g.id) r = x.reply; });
-      line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
+    /* How the remark *m* stands, in words; without one, what they should know before they talk. */
+    function how(m) {
       var who = doc.writer && doc.writer.label || 'The writer', open_ = m && !m.reply, quiet = open_ && Date.now() - m.at > QUIET_MS;
-      mode.className = 'dv-mode' + (open_ && m.state !== 'waiting' && !quiet && doc.writer && !doc.writer.ended ? ' wait' : '');
+      var wait = !!(open_ && m.state !== 'waiting' && !quiet && doc.writer && !doc.writer.ended);
       var starting = attending === true || doc.writer && doc.writer.starting;
-      mode.textContent = attending && !starting ? attending : !doc.writer && !starting ? 'Nobody answers for this document yet.' : open_ && m.state === 'sending' && !starting ? 'Sending'
+      var text = attending && !starting ? attending : !doc.writer && !starting ? 'Nobody answers for this document yet.' : open_ && m.state === 'sending' && !starting ? 'Sending'
         : starting ? (open_ ? 'A new session is just starting and gets this first.' : 'A new session is just starting. You can talk already.')
         : doc.writer.ended ? (open_ ? 'Your words are kept, but ' : '') + who + ' isn\u2019t running, so nobody answers right now.'
         : !open_ ? '' : m.state === 'waiting' ? who + ' can\u2019t be reached right now. It gets this as soon as it can.'
         : who + ' has it' + (quiet ? ', but hasn\u2019t answered yet. Your words are kept.' : '');
+      return { text: text, wait: wait, starting: starting, stuck: !!(open_ && !starting && (doc.writer && doc.writer.ended && !attending || Date.now() - Math.max(m.at, anewAt) > ANEW_MS)) };
+    }
+    /* Above the box beside Done: the last thing said about all of it and its answer; before anything is said, a hint. */
+    var put_away = null;
+    function talkAll() {
+      if (!doc) return; var m = sents.filter(function (x) { return x.all; }).pop(); allAt.textContent = ''; if (m && m === put_away) m = null; allAt.classList.toggle('hint', !m);
+      if (!m) { if (!touched && !put_away) allAt.textContent = 'Just talk, or tap a sentence'; allAt.style.display = allAt.textContent ? '' : 'none'; fit(); return; }
+      var l = el('div', 'dv-line'), st = how(m), md = el('div', 'dv-mode' + (st.wait ? ' wait' : ''), m.reply ? '' : st.text), x = el('button', 'dv-x'); allAt.style.display = '';
+      if (m.reply) add(l, el('p', null, m.reply.text), m.reply.sub ? el('p', null, m.reply.sub) : null); x.setAttribute('aria-label', 'Put this answer away'); x.innerHTML = shut.innerHTML; x.onclick = function () { put_away = m; talkAll(); };
+      add(allAt, l, md); if (st.stuck) { var o = el('button', 'dv-link', other.textContent); o.onclick = function () { attend(true); }; add(allAt, o); } if (m.reply) add(allAt, x); fit();
+    }
+    function fit() { text.style.setProperty('--dvb', bar.offsetHeight + 'px'); }
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(bar);
+    any.addEventListener('focusin', function () { attend(); });
+    /* At rest the box shows only its words and the microphone; where typing has a button of its own (dictate.js), a tap on the words is that button. */
+    any.addEventListener('click', function (e) { var b = any.firstChild, k = b && b.querySelector('.keys'); if (k && b.matches('.row_:not(.has):not(.with):not(.talking):not(:focus-within)') && !e.target.closest('button')) k.click(); }, true);
+    function sayAll(words, files) {
+      words = String(words || '').trim(); if (!words && !files) return Promise.resolve(false);
+      var m = { all: true, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); touched = true; alone = false; attend(); talk();
+      return Promise.resolve(files).then(function (up) { if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; } return post(m, version, up); });
+    }
+    function talk() {
+      talkAll(); if (!sel) return; var m = about(sel), g = sel.sug, heard = about(sel, true), r = heard && heard.reply, keptOne = keptAt(sel);
+      if (!r && g) doc.said.forEach(function (x) { if (x.reply && g.talk && x.id === g.id) r = x.reply; });
+      line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
+      var now_ = how(m), starting = now_.starting; mode.className = 'dv-mode' + (now_.wait ? ' wait' : ''); mode.textContent = now_.text;
       var all = mates(sel.units[0]), w = doc.writer, on = w && !w.ended && !starting;
       whom.textContent = !on ? '' : w.fresh ? 'A new session answers' : w.label ? w.label + ' answers' : '';
       more.style.display = !g && all.length > 1 && !all.some(function (u) { return u.sug; }) ? '' : 'none'; more.textContent = sel.units.length > 1 ? 'One sentence' : 'Whole paragraph';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';
-      other.style.display = open_ && !starting && (doc.writer && doc.writer.ended && !attending || Date.now() - Math.max(m.at, anewAt) > ANEW_MS) ? '' : 'none';
+      other.style.display = now_.stuck ? '' : 'none';
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
     }
     /* Somebody to talk to. attending: true while one is found, or why there is none. What is said goes out at once all the same: the server keeps it for who comes. */
@@ -301,7 +328,7 @@
       });
     }
     function post(m, version, up) {
-      var path = '/api/summary/document/' + encodeURIComponent(note) + '/say', body = { start: m.start, end: m.end, version: version, text: m.text, part: m.part || undefined, org: at_() || undefined, files: up || undefined };
+      var path = '/api/summary/document/' + encodeURIComponent(note) + '/say', body = { everything: m.all, start: m.start, end: m.end, version: version, text: m.text, part: m.part || undefined, org: at_() || undefined, files: up || undefined };
       return (window.SUMMARY_UNTIL ? window.SUMMARY_UNTIL(path, body, 'document ' + note, 3600e3) : call(path, body)).then(function (d) {
         m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
@@ -316,7 +343,7 @@
     }
     /* Opened again: what is still on its way is shown where it was said. */
     function waitingFrom(d) {
-      d.said.forEach(function (x) { if (x.start != null && !x.reply) sents.push({ id: x.id, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
+      d.said.forEach(function (x) { if ((x.start != null || x.everything) && !x.reply) sents.push({ id: x.id, all: x.everything, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
     }
     function arrived(d) {
       if (closed) return; var was = doc, m = null; doc = d;
@@ -398,17 +425,17 @@
     /* ---- the text box: the page's own when it has one ---- */
     /* Opened by its address the document can be here before the page is. A plain box stands there at once, and the
        page's own, with the microphone, takes its place with whatever was typed. */
-    function putBox() {
-      var b = box(), own = !!(window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor), n = 0; boxAt.appendChild(b); if (own) return;
+    function putBox(boxAt, say, key) {
+      var b = box(say, key), own = !!(window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor), n = 0; boxAt.appendChild(b); if (own) return;
       (function wait() {
         if (closed) return; var tx = b.firstChild; if (!(window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor) || b.lastChild.disabled) { if (n++ < 1200) setTimeout(wait, 50); return; }
-        var words = tx.textContent, at = document.activeElement === tx, mine = box(); boxAt.replaceChild(mine, b); if (words) mine.value = words;
+        var words = tx.textContent, at = document.activeElement === tx, mine = box(say, key); boxAt.replaceChild(mine, b); if (words) mine.value = words;
         if (at) { mine.box.focus(); getSelection().selectAllChildren(mine.box); getSelection().collapseToEnd(); } if (sel) bring();
       })();
     }
-    function box() {
+    function box(say, key) {
       var make = window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor;
-      if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.placeholder = 'What do you think?'; own.draft('document:' + note); return own; }
+      if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.placeholder = 'What do you think?'; own.draft(key); return own; }
       var ed = el('div', 'dv-ed'), tx = el('div', 'dv-tx'), b = el('button', 'dv-send'); tx.contentEditable = 'true'; tx.setAttribute('role', 'textbox'); tx.setAttribute('aria-label', 'What do you think?'); tx.dataset.hint = 'What do you think?';
       b.setAttribute('aria-label', 'Send'); b.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3.500M4 8l5-5 5 5"/></svg>';
       function has() { ed.classList.toggle('has', !!tx.textContent.trim()); }
@@ -424,10 +451,10 @@
       if (closed) return; closed = true; settle(); clearInterval(beat); if (es) es.close(); if (vv) { vv.removeEventListener('resize', keyboard); vv.removeEventListener('scroll', keyboard); } document.removeEventListener('keydown', keys);
       shapeFrom(); root.classList.remove('open'); setTimeout(function () { root.remove(); }, at_once || calm ? 0 : 440); if (view === self) view = null; if (from && from.focus) from.focus({ preventScroll: true }); if (opts.onclose) opts.onclose({ note: note, kept: kept });
     };
-    function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else self.close(); } }
+    function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); putBox(); if (!touched) hint.textContent = 'Tap any sentence to talk about it'; if (sents.some(function (m) { return !m.reply; })) attend(); },
+    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }

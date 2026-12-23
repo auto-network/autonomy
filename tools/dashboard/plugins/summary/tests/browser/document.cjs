@@ -21,6 +21,13 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
     out['a card opens it'] = await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480);
     out['reading starts nobody'] = (await control('')).asked === 0;
+    const any = q => `document.querySelector('.dv-any ${q}')`, sayAll = w => t.js(`(b=>{b.textContent=${JSON.stringify(w)};b.dispatchEvent(new Event('input',{bubbles:true}));${any('.send')}.click()})(${any('.tx')})`), allIs = r => until(`${r}.test(document.querySelector('.dv-all').textContent)`);
+    out['a box stands beside Done before anything is chosen'] = await t.js(`(a=>(b=>a.width>200&&b.width>60&&a.right<=b.left&&Math.abs(a.bottom-b.bottom)<3)(document.querySelector('.dv-done').getBoundingClientRect()))(${any('.ed')}.getBoundingClientRect())`);
+    await sayAll('Who answers?'); out['what is said there goes out with nothing chosen'] = await allIs('/The keeper has it/') && (await chosen()).length === 0 && /talks about the whole of it/.test((await control('')).heard);
+    out['and the answer stands above it'] = await allIs('/until ten/') && await words('.dv-any .tx') === '';
+    await t.js(`${any('.tx')}.focus()`); out['while they write it has the whole width'] = await t.js(`document.querySelector('.dv-done').offsetWidth===0&&${any('.ed')}.offsetWidth>330`); await escape(); out['Escape leaves the box, not the document'] = await t.js(`!!document.querySelector('.dv.open')&&!document.querySelector('.dv-any :focus')`);
+    await see('Its door'); await tap('Its door'); out['choosing a sentence takes its place'] = await until(`document.querySelector('.dv-bar').inert&&!document.querySelector('.dv-tray').inert`); await t.wait(400); await t.tap('.dv-x'); await t.wait(500);
+    out['letting go brings it back, with the answer'] = await allIs('/until ten/') && await t.js(`!document.querySelector('.dv-bar').inert`); await t.tap('.dv-all .dv-x'); out['which can be put away'] = await until(`!document.querySelector('.dv-all').offsetHeight`);
     out['the text and nothing else'] = !/\*\*|`|graph:|\|---/.test((await words('.dv-text')).replace(/\| Day[^]*/, ''));
     await see('Its door'); await tap('Its door'); out['a tap takes one sentence'] = (await chosen()).length === 1; await t.wait(400);
     await say('Say it warmer.'); out['it says at once who has it'] = await until(`document.querySelector('.dv-mode').textContent==='The keeper has it'`, 1500);
@@ -89,9 +96,9 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     } else {
     const {note} = await (await fetch(url + '/control?')).json(); await t.go(url, 402, 874); await t.send('Page.navigate', {url: url + '/summary?late=1&document=' + note});
     out['opened by its address, before the page is there: a box all the same'] = await until(`document.querySelectorAll('.dv-s').length>10&&document.querySelector('.dv-tray .dv-tx')&&!window.SUMMARY_VIEW`);
-    await t.js(`(b=>{b.textContent='Half a';b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.dv-tx'))`);
-    out['then the page\u2019s own takes its place, with what was typed'] = await until(`document.querySelector('.dv-tray .ed .pic')`) && await t.js(`!document.querySelector('.dv-tx')&&document.querySelectorAll('.dv-tray .ed').length===1&&document.querySelector('.dv-tray .tx').textContent==='Half a'`);
-    await t.js(`(b=>{b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.dv-tray .tx'))`);
+    await t.js(`['.dv-tray','.dv-any'].forEach(q=>{const b=document.querySelector(q+' .dv-tx');b.textContent='Half a '+q;b.dispatchEvent(new Event('input',{bubbles:true}))})`);
+    out['then the page\u2019s own take their places, with what was typed'] = await until(`!document.querySelector('.dv-tx')&&['.dv-tray','.dv-any'].every(q=>document.querySelectorAll(q+' .ed .pic').length===1&&document.querySelector(q+' .tx').textContent==='Half a '+q)`);
+    await t.js(`document.querySelectorAll('.dv .tx').forEach(b=>{b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}))})`);
     await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
     await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480); await see('Say what'); await tap('Say what'); await t.wait(300);
     await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/can\u2019t be reached/.test(document.querySelector('.dv-mode').textContent)`);

@@ -119,6 +119,8 @@ class DocumentService:
         group: dict[str, tuple] = {}
         for key, row in remarks:
             mid, place = key.rpartition(":")[2], row["place"]
+            if place.get("everything"):                     # talked about, never reworded
+                continue
             goal = self._target(row)
             of = group.get(place.get("follows") or "") or (goal["version"], goal["start"], goal["source"])
             group[mid] = of
@@ -148,7 +150,7 @@ class DocumentService:
             place, last = row["place"], (row.get("replies") or [None])[-1]
             at = self._where(document, place) if not last else None     # still on its way: the page shows where
             said.append({"id": key.rpartition(":")[2], "text": row["text"], "at": row["at"],
-                         **({"start": at[0], "end": at[1]} if at else {}),
+                         **({"start": at[0], "end": at[1]} if at else {}), **({"everything": True} if place.get("everything") else {}),
                          "state": "replied" if last else "delivered" if row.get("delivery") == "delivered" else "waiting",
                          **({"reply": {k: v for k, v in last.items() if k not in ("wording", "over")}} if last else {})})
         talked = []
@@ -166,13 +168,25 @@ class DocumentService:
 
     @staticmethod
     def _where(document: dict, place: dict) -> tuple[int, int] | None:
-        """Where a remark's passage is in the document now, in UTF-16 units."""
+        """Where a remark's passage is in the document now, in UTF-16 units; None for one about all of it."""
+        if place.get("everything"):
+            return None
         i = note_suggestions.locate(document["source"], document["version"], place["source"], at_version=place["version"],
                                     start=place["start"], prefix=place["prefix"], suffix=place["suffix"])
         if i is None:
             return None
         start = note_suggestions.units(document["source"][:i])
         return start, start + note_suggestions.units(place["source"])
+
+    def say_of_all(self, org: str, note: str, *, version, text: str, by: str, machine_tag: str,
+                   files: list[dict] | None = None, n: str = "") -> dict:
+        """What the operator said about the whole document, with nothing chosen."""
+        document = self._own(org, note)
+        if document is None:
+            return {"status": "missing", "error": "that document isn't here"}
+        return self.messages.send(org, to=self.writer(org, document["note"]), text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
+            "kind": "passage", "ref": document["note"], "about": "", "title": document["title"][:120], "version": version, "everything": True,
+            "start": 0, "end": 0, "source": "", "prefix": "", "suffix": ""})      # for a dashboard that doesn't know "everything" yet: a passage nowhere
 
     def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
             files: list[dict] | None = None, part: str = "", n: str = "") -> dict:
@@ -276,6 +290,9 @@ class DocumentService:
         sentence, sub = " ".join((sentence or "").split()), " ".join((sub or "").split())
         if not sentence:
             return {"status": "rejected", "error": "say one sentence to them"}
+        if wording is not None and row["place"].get("everything"):
+            return {"status": "rejected", "error": "they are talking about the whole document and have chosen nothing, so no wording can change: "
+                                                   "send again without --wording, and say which sentence they could tap to change it"}
         if wording is not None:
             wording = wording.strip("\n")
             whole = paragraph and row["place"].get("paragraph")
@@ -307,6 +324,15 @@ class DocumentService:
 def compose(row: dict, mid: str) -> str:
     """How a remark reads to the session."""
     place = row["place"]
+    if place.get("everything"):
+        return "\n\n".join([
+            f"The operator is reading \u201c{place.get('title') or 'your document'}\u201d on their phone and talks about the whole of it; they have chosen no passage.",
+            f"They said: {row['text']}",
+            "They are waiting, so answer now, before anything else, with one command:\n"
+            f"graph document say {mid} \"One sentence to them.\" --sub \"A second one, when it helps.\"\n"
+            f"That is all they read: at most {SENTENCE_MAX} characters, and {SUB_MAX} for --sub, plain words, no ids. This is for talking: what it should say, "
+            "what is missing, what comes first. No wording changes here. When you both know what should change, tell them which sentence to tap; "
+            "from there you can reword it."])
     fence = "~" * max(3, 1 + max((len(m) for m in re.findall(r"~+", place["source"] + place.get("waiting", "") + (place.get("paragraph") or {}).get("source", ""))), default=0))
     out = [f"The operator is reading \u201c{place.get('title') or 'your document'}\u201d on their phone and chose this passage:",
            f"{fence}\n{place['source']}\n{fence}"]
@@ -330,6 +356,7 @@ def compose(row: dict, mid: str) -> str:
 
 #: What the operator sees and can do, for the session that answers: they ask it.
 SCREEN = """What they see: the text, and nothing else until they tap a sentence. Then a panel comes up from below with your last sentence to them, a box to type or dictate in, and these:
+- The box at the bottom, beside Done, is there before anything is chosen: with it they talk about the whole document.
 - Whole paragraph takes the paragraph instead of the sentence. Holding and sweeping takes several sentences.
 - X, or a tap on what is chosen, lets it go. Nothing is lost: what they wrote and any wording that waits stay.
 - New wording shows in its place in the text. Keep it saves it in the note at once; Undo takes that back, then or later. Put it back drops it. See the old wording shows what stood there. Saying "keep it", "put it back" or "next" does the same.

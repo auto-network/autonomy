@@ -406,7 +406,8 @@ class SessionMessageV1(SettingSchema):
                                     "on a card with taken_back: the time of the answer these words were, and withdrawn; or "
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
-                                    "waiting, part, decided: {state: kept | put_back, comment}} (documents.py)")
+                                    "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
+                                    "everything: true, with an empty passage, when it is about the whole document")
     showing: dict = field(default_factory=dict,
                           description="The question on the card when they began to write: {ask: its key, revision: when it was last "
                                       "worded}, so that an answer that crosses a new question belongs to what they saw")

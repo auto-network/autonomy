@@ -111,7 +111,8 @@ async def read(request):
 
 async def say(request):
     body = await request.json()
-    out = await asyncio.to_thread(lambda: S["docs"].say("autonomy", request.path_params["note"], by="op", machine_tag="t", **body))
+    out = await asyncio.to_thread(lambda: S["docs"].say("autonomy", request.path_params["note"], by="op", machine_tag="t", **body)
+                                  if not body.pop("everything", False) else S["docs"].say_of_all("autonomy", request.path_params["note"], by="op", machine_tag="t", **body))
     return JSONResponse(out, status_code={"changed": 409, "rejected": 400}.get(out["status"], 200))
 
 

@@ -1013,14 +1013,16 @@ async def post_document_attend(request: Request) -> JSONResponse:
 
 
 async def post_document_say(request: Request) -> JSONResponse:
-    """``{start, end, version, text, files?, part?}``: what the operator says about a passage."""
+    """``{start, end, version, text, files?, part?}``: what the operator says
+    about a passage; ``{everything: true, version, text, files?}``: about all of it."""
     denied = _operator_guard(request)
     if denied:
         return denied
     from tools.dashboard.plugins.summary import attached
     try:
         body = await request.json()
-        start, end, version, text = (body[k] for k in ("start", "end", "version", "text"))
+        of_all = body.get("everything") is True
+        start, end, version, text = (0 if of_all and k in ("start", "end") else body[k] for k in ("start", "end", "version", "text"))
         files = attached.clean(body.get("files"))
     except (ValueError, KeyError, TypeError, AttributeError):
         return _err("start, end, version and text are required", 400)
@@ -1048,8 +1050,11 @@ async def post_document_say(request: Request) -> JSONResponse:
             return again
         out = {"status": "missing"}
         for org in where:
-            out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files, part=str(body.get("part") or "")[:4096],
-                                            machine_tag=librarian.machine_tag(), n=number)
+            if of_all:
+                out = rt.document_service().say_of_all(org, note, version=version, text=text, by=by, files=files, machine_tag=librarian.machine_tag(), n=number)
+            else:
+                out = rt.document_service().say(org, note, start=start, end=end, version=version, text=text, by=by, files=files, part=str(body.get("part") or "")[:4096],
+                                                machine_tag=librarian.machine_tag(), n=number)
             if out["status"] != "missing":
                 break
         return out
