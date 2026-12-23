@@ -253,6 +253,7 @@ def test_a_first_install_writes_its_settings_into_the_seeded_code_volume(tmp_pat
     assert create < seed < write < start
     assert "--user 1000:1000" in lines[write]
     assert _env_file(tmp_path)["DASHBOARD_PORT"] == "8080"
+    assert _env_file(tmp_path)["DASHBOARD_BIND"] == "127.0.0.1"
     assert "docker cp" not in calls
     written = {p for p in tmp_path.rglob("*")} - before
     outside = [p for p in written
@@ -407,6 +408,7 @@ def test_an_upgrade_keeps_the_nodes_values_and_override_and_updates_the_images(t
     assert env["AUTONOMY_IMAGE"] == f"ghcr.io/example/autonomy-node@sha256:{GOOD}"
     assert env["AUTONOMY_SERVICE_GATEWAY_IMAGE"] == f"ghcr.io/example/autonomy-service-gateway@sha256:{GOOD}"
     assert env["DASHBOARD_PORT"] == "9443"
+    assert "DASHBOARD_BIND" not in env
     assert env["DASHBOARD_HTTP_PORT"] == "8099"
     assert env["AUTONOMY_SUBNET"] == "10.213.0.0/24"
     assert env["AUTONOMY_HOST_HOME"] == str(tmp_path)
@@ -425,6 +427,26 @@ def test_an_explicit_flag_still_replaces_the_kept_value(tmp_path):
     env = _env_file(tmp_path)
     assert env["DASHBOARD_PORT"] == "9555"
     assert env["AUTONOMY_HOST_HOME"] == str(home)
+
+
+@pytest.mark.parametrize("before, args, after, said", [
+    ("127.0.0.1:8080", (), "127.0.0.1:8080", "8080"),
+    ("127.0.0.1:8080", ("--port", "9000"), "127.0.0.1:9000", "9000"),   # a new port, the door stays closed
+    ("127.0.0.1:8080", ("--port", "10.0.0.4:9000"), "10.0.0.4:9000", "9000"),   # an address the person names
+    ("8080", ("--port", "9000"), "9000", "9000"),
+])
+def test_a_new_port_never_opens_a_closed_door(tmp_path, before, args, after, said):
+    n = _node(tmp_path)
+    env_file = n["node"] / ".env"
+    env_file.write_text(env_file.read_text().replace("DASHBOARD_PORT=9443", f"DASHBOARD_PORT={before}"))
+    _ping_ok(tmp_path)
+    _result, calls = _run(tmp_path, _lock(tmp_path), *args, env_extra=n["env"])
+    env = _env_file(tmp_path)
+    assert env["DASHBOARD_PORT"] == after and "DASHBOARD_BIND" not in env
+    # The check asks where the port is published, never https://localhost:<address>:<port>.
+    asked = [line for line in calls.splitlines() if "/api/ping" in line and "https://" in line]
+    host = after.rpartition(":")[0] or "localhost"
+    assert asked and all(f"https://{host}:{said}/api/ping" in line for line in asked), asked
 
 
 def test_an_upgrade_moves_the_code_volume_to_the_release_commit_before_compose_up(tmp_path):

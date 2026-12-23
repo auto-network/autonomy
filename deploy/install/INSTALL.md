@@ -288,9 +288,12 @@ the CDN test take seconds), show the output, and offer the rest.
 ## 6. Identity — hand the human to the browser
 
 On this machine, open the `http://localhost…` address the installer printed.
-From another device, open the `https://<this-host>:8080/first-setup#code=…`
-link it printed: until the dashboard is set up it asks other devices for that
-code, which works once, for 30 minutes. If it ran out, print a new one with
+A new dashboard is reachable from this computer only. From another device,
+run the `ssh -L …` line the installer printed and open the
+`http://localhost…/first-setup#code=…` link beside it; or run the installer
+again with `--open-to-network` and use `https://<this-host>:8080`. Until the
+dashboard is set up it asks other devices for that code, which works once, for
+30 minutes. If it ran out, print a new one with
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
 Hand the link to the user only; do not enter the code for them.
 
@@ -402,7 +405,8 @@ the floor; charm is optional.
   ```
   Then re-run the install command for the founding mode you actually want.
 - TLS is self-signed by default; `DASHBOARD_TLS=off` behind your own
-  proxy. Port: `DASHBOARD_PORT` (default 8080).
+  proxy. Port: `DASHBOARD_PORT` (default 8080), published on `DASHBOARD_BIND`
+  (a new install records `127.0.0.1`; empty means every interface).
 - The optional beads issue-tracker backend is a separate compose profile
   (`COMPOSE_PROFILES=beads` in the code volume's `.env`, then the volume's
   `deploy/recreate.sh`); without it the dashboard runs fine with empty beads

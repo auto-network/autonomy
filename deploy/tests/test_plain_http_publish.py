@@ -54,6 +54,25 @@ def test_compose_publishes_the_plain_listener_on_localhost_port_80_by_default():
     assert publish["protocol"] == "tcp"
 
 
+def _tls_publish(config: dict) -> list[dict]:
+    return [p for p in config["services"]["dashboard"]["ports"] if int(p["target"]) == 8080]
+
+
+@pytest.mark.parametrize("env, host_ip, port", [
+    ({}, None, "8080"),                                      # an existing node: as it always was
+    ({"DASHBOARD_PORT": "9443"}, None, "9443"),
+    ({"DASHBOARD_PORT": "127.0.0.1:8080"}, "127.0.0.1", "8080"),  # a node closed by hand before
+    ({"DASHBOARD_BIND": ""}, None, "8080"),                  # opened again
+    ({"DASHBOARD_BIND": "127.0.0.1"}, "127.0.0.1", "8080"),  # what a new install records
+    ({"DASHBOARD_BIND": "127.0.0.1", "DASHBOARD_PORT": "9443"}, "127.0.0.1", "9443"),
+])
+def test_compose_publishes_the_dashboard_where_the_node_says(env, host_ip, port):
+    [publish] = _tls_publish(_compose_config(env))
+    # No host_ip at all keeps Docker's own default: every interface, IPv6 too.
+    assert publish.get("host_ip") == host_ip
+    assert str(publish["published"]) == port
+
+
 def test_compose_honours_the_recorded_http_port():
     publish = _plain_publish(_compose_config({"DASHBOARD_HTTP_PORT": "8088"}))
     assert str(publish["published"]) == "8088"
@@ -340,6 +359,67 @@ def test_a_machine_that_is_set_up_is_told_nothing_about_a_code(script):
     body = ("docker() { return 3; }\nHTTP_PORT=80 PORT=8080\n"
             + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
     assert "code" not in _bash(body)
+
+
+@BOTH
+@pytest.mark.parametrize("path", ["/", "/first-setup#code=ABCD-EFGH-JKMN"])
+def test_a_closed_dashboard_is_opened_from_another_device_through_ssh(script, path):
+    """Published on this computer only, https://<this-host>:8080 would be a
+    closed door: the installer prints the way that works instead."""
+    body = (f"docker() {{ [[ \"$*\" == *--installer ]] && echo 'ABCD-EFGH-JKMN {path}'; }}\n"
+            "id() { echo sam; }\nHTTP_PORT=80 PORT=8080 BIND=127.0.0.1 SSH_CONNECTION='10.0.0.9 5555 10.0.0.4 22'\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    out = _bash(body)
+    assert "<this-host>:8080" not in out
+    assert "ssh -L 8088:localhost:80 sam@10.0.0.4\n" in out
+    assert "http://localhost:8088/first-setup#code=ABCD-EFGH-JKMN\n" in out
+    assert "--open-to-network" in out
+
+
+@BOTH
+def test_a_closed_dashboard_that_is_set_up_says_nothing_about_a_code(script):
+    body = ("docker() { return 3; }\nid() { echo sam; }\nunset SSH_CONNECTION\nHTTP_PORT=8088 PORT=8080 BIND=127.0.0.1\n"
+            + _functions(script, ("first_visit",)) + "\nfirst_visit autonomy-dashboard-1\n")
+    out = _bash(body)
+    assert "code" not in out and "ssh -L 8088:localhost:8088 sam@<this-host>\n" in out
+
+
+@BOTH
+def test_an_address_in_the_port_decides_and_the_installer_says_so(script, tmp_path):
+    (tmp_path / ".env").write_text("DASHBOARD_PORT=127.0.0.1:8080\nDASHBOARD_BIND=\n")
+    body = ("docker() { return 3; }\nid() { echo sam; }\nunset SSH_CONNECTION\nHTTP_PORT=8088 PORT=127.0.0.1:8080 BIND=\n"
+            + _functions(script, ("port_address", "first_visit"))
+            + '\nPORT_ADDRESS="$(port_address)"\nfirst_visit autonomy-dashboard-1\n')
+    out = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=tmp_path, check=True,
+                         capture_output=True, text=True, timeout=30).stdout
+    assert "https://<this-host>" not in out and "ssh -L 8088:localhost:8088 sam@<this-host>\n" in out
+    assert "DASHBOARD_PORT in this node's .env names the address 127.0.0.1" in out
+    (tmp_path / ".env").write_text("DASHBOARD_PORT=8080\n")
+    out = subprocess.run(["bash", "-euo", "pipefail", "-c", body.replace("PORT=127.0.0.1:8080", "PORT=8080")],
+                         cwd=tmp_path, check=True, capture_output=True, text=True, timeout=30).stdout
+    assert "https://<this-host>:8080/" in out and "DASHBOARD_PORT" not in out
+
+
+@BOTH
+@pytest.mark.parametrize("before, flag, after", [
+    ("", "", "127.0.0.1"),                               # a new install: this computer only
+    ("", "1", ""),                                       # opened by the person
+    ("DASHBOARD_PORT=8080\n", "", None),                 # an existing node: untouched
+    ("DASHBOARD_PORT=127.0.0.1:8080\n", "", None),
+    ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=127.0.0.1\n", "", "127.0.0.1"),
+    ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=127.0.0.1\n", "1", ""),
+    ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=\n", "", ""),   # opened once, stays open
+])
+def test_only_a_new_install_is_closed_and_only_the_person_opens_it(script, tmp_path, before, flag, after):
+    env = tmp_path / ".env"
+    env.write_text(before)
+    subprocess.run(["bash", "-euo", "pipefail", "-c",
+                    _functions(script, ("record_bind",)) + f'\nrecord_bind "{flag}"\n'],
+                   cwd=tmp_path, check=True, timeout=30)
+    lines = [l for l in env.read_text().splitlines() if l.startswith("DASHBOARD_BIND=")]
+    assert lines == ([] if after is None else [f"DASHBOARD_BIND={after}"])
+    assert [l for l in env.read_text().splitlines() if l.startswith("DASHBOARD_PORT=")] == \
+        [l for l in before.splitlines() if l.startswith("DASHBOARD_PORT=")]
 
 
 def test_the_guides_send_the_first_visit_to_the_local_door():

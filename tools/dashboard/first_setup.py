@@ -186,9 +186,17 @@ def on_start() -> None:
     except OSError:
         logger.exception("no first set-up code could be made; only the local door can be used")
         return
-    print(f"\nThis dashboard is not set up yet. To set it up from another device, open\n"
-          f"  https://<this computer>:{os.environ.get('DASHBOARD_PORT') or 8080}{PAGE}\n"
-          f"and enter the code {code} (it works once, for {CODE_TTL_S // 60} minutes).\n"
+    if os.environ.get("AUTONOMY_DASHBOARD_BIND"):
+        # Published on this computer only (docker-compose.yml): an address of
+        # this computer would be a closed door for another device.
+        way = ("This dashboard is not set up yet, and only this computer reaches it.\n"
+               "The installer printed its address and the way in from another device.\n"
+               f"If it asks for a code, enter {code}")
+    else:
+        way = ("This dashboard is not set up yet. To set it up from another device, open\n"
+               f"  https://<this computer>:{os.environ.get('DASHBOARD_PORT') or 8080}{PAGE}\n"
+               f"and enter the code {code}")
+    print(f"\n{way} (it works once, for {CODE_TTL_S // 60} minutes).\n"
           f"A new code: {COMMAND}\n", file=sys.stderr, flush=True)
 
 

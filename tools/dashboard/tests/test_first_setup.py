@@ -177,6 +177,17 @@ def test_a_code_from_before_a_restart_does_not_work(fresh, capfd):
     assert first_setup.use_code(printed)
 
 
+def test_a_dashboard_only_this_computer_reaches_names_no_address_for_others(fresh, monkeypatch, capfd):
+    monkeypatch.setenv("AUTONOMY_DASHBOARD_BIND", "127.0.0.1")
+    first_setup.on_start()
+    said = capfd.readouterr().err
+    assert "https://<this computer>" not in said and "only this computer reaches it" in said
+    assert first_setup.use_code(re.search(r"enter ([A-Z0-9-]{14}) ", said).group(1))
+    monkeypatch.setenv("AUTONOMY_DASHBOARD_BIND", "")   # every interface
+    first_setup.on_start()
+    assert "https://<this computer>:8080/first-setup" in capfd.readouterr().err
+
+
 def test_the_code_is_in_no_log(fresh, caplog):
     with caplog.at_level("DEBUG"):
         first_setup.on_start()

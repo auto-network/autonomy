@@ -89,7 +89,11 @@ services:
         aliases:
           - dashboard
     ports:
-      - "${DASHBOARD_PORT:-8080}:8080"
+      # DASHBOARD_BIND: the address it is published on. The installers record
+      # 127.0.0.1 for a new node, so only this computer reaches it until the
+      # person opens it; unset or empty, every interface, as nodes from before
+      # have it. It is never a listen address inside the container.
+      - "${DASHBOARD_BIND:+${DASHBOARD_BIND}:}${DASHBOARD_PORT:-8080}:8080"
       # Plain HTTP for the first onboarding screen: localhost only, so the
       # unlock flow never crosses the LAN in the clear. Installers pick the
       # first free of 80, 8088, 8089 and record it in .env.
@@ -99,6 +103,8 @@ services:
       AUTONOMY_FIRST_ORG_NAME: ${AUTONOMY_FIRST_ORG_NAME:-}
       AUTONOMY_FLEET_INVITE: ${AUTONOMY_FLEET_INVITE:-}
       DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN:-}
+      # Said in the set-up text only (first_setup.on_start).
+      AUTONOMY_DASHBOARD_BIND: ${DASHBOARD_BIND:-}
       DASHBOARD_TLS: ${DASHBOARD_TLS:-}
       # Path identity for session records (tools/graph/ingest.py rewrites).
       # Only the raw facts are passed; the entrypoint DERIVES the working

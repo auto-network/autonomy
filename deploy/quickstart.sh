@@ -12,6 +12,9 @@
 #                            directory, which is removed when this script exits.
 #   --data-root PATH         keep data at a host path (deploy/docker-compose.host-data.yml)
 #   --port N                 dashboard port (default 8080)
+#   --open-to-network        publish the dashboard on every interface, so devices in the same
+#                            network reach it; without it a new node is reachable from this
+#                            computer only (recorded in .env as DASHBOARD_BIND)
 #   --http-port N            plain-HTTP first-screen port on localhost (default: the first
 #                            free of 80, 8088, 8089; recorded in .env as DASHBOARD_HTTP_PORT)
 #   --direct-advertise URL   ws://<reachable-ip>:9410 — bind the fleet direct listener in the
@@ -30,7 +33,7 @@
 set -euo pipefail
 
 ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT=8080 HTTP_PORT="" DIRECT="" TOKEN_FILE=""
-INSTALL_DOCKER=0 YES=0
+INSTALL_DOCKER=0 YES=0 OPEN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --first-org) ROLE_KIND=first-org; ROLE_VALUE="$2"; shift 2 ;;
@@ -45,7 +48,8 @@ while [[ $# -gt 0 ]]; do
         --claude-token-file) TOKEN_FILE="$2"; shift 2 ;;
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        --open-to-network) OPEN=1; shift ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -116,20 +120,40 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
 first_visit() {  # first_visit <dashboard container>
-    local answer code
+    local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
     if answer="$(docker exec -u autonomy "$1" python3 -m tools.dashboard.first_setup --installer 2>/dev/null)" && [[ -n "$answer" ]]; then
-        code="${answer%% *}"
+        code="${answer%% *}"; page="/first-setup#code=$code"
         # An image from before --installer answers with the code alone.
         [[ "$answer" == *" "* ]] || answer="$code /first-setup#code=$code"
         echo "  on this computer:    http://localhost:${HTTP_PORT}${answer#* }"
-        echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
-        echo "                       (self-signed certificate, accept once)"
-        echo "  The code ${code} works once, for 30 minutes. A new one:"
-        echo "    docker exec -u autonomy $1 python3 -m tools.dashboard.first_setup"
     else
         echo "  on this computer:    http://localhost:${HTTP_PORT}/"
+    fi
+    if [[ -n "${BIND:-}" || -n "${PORT_ADDRESS:-}" ]]; then
+        # Published on this computer only: another device comes in through ssh.
+        # Port 80 needs root on the other side, so it uses 8088 there.
+        local_port="$HTTP_PORT"; [[ "$local_port" -ge 1024 ]] || local_port=8088
+        host="$(set -- ${SSH_CONNECTION:-}; echo "${3:-<this-host>}")"
+        echo "  from another device: run this there, then open http://localhost:${local_port}${page}"
+        echo "    ssh -L ${local_port}:localhost:${HTTP_PORT} ${SUDO_USER:-$(id -un)}@${host}"
+        if [[ -n "${PORT_ADDRESS:-}" ]]; then
+            echo "  DASHBOARD_PORT in this node's .env names the address ${PORT_ADDRESS}, and that decides"
+            echo "  who reaches it; --open-to-network does not change it. To open it to your network,"
+            echo "  leave only the port number there and run this installer again."
+        else
+            echo "  Only this computer reaches the dashboard's port. To open it to your network,"
+            echo "  run this installer again with --open-to-network."
+        fi
+    elif [[ -n "$code" ]]; then
+        echo "  from another device: https://<this-host>:${PORT}/first-setup#code=${code}"
+        echo "                       (self-signed certificate, accept once)"
+    else
         echo "  from another device: https://<this-host>:${PORT}/ (self-signed certificate, accept once)"
+    fi
+    if [[ -n "$code" ]]; then
+        echo "  The code ${code} works once, for 30 minutes. A new one:"
+        echo "    docker exec -u autonomy $1 python3 -m tools.dashboard.first_setup"
     fi
 }
 
@@ -192,6 +216,22 @@ windows_first_screen_check() {  # windows_first_screen_check <http-port> <https-
         echo "         userland proxy is enabled and that nothing on Windows holds port $1." >&2
     fi
 }
+# Where the dashboard's port is published. A new node's is this computer only,
+# until the person opens it with --open-to-network; a node from before keeps
+# what it has. Written before DASHBOARD_PORT, whose absence marks a new node.
+record_bind() {  # record_bind <1 when opened, else empty>
+    if [[ -n "$1" ]]; then
+        grep -v '^DASHBOARD_BIND=' .env > .env.tmp || true
+        echo "DASHBOARD_BIND=" >> .env.tmp && mv .env.tmp .env
+    elif ! grep -q '^DASHBOARD_PORT=\|^DASHBOARD_BIND=' .env 2>/dev/null; then
+        echo "DASHBOARD_BIND=127.0.0.1" >> .env
+    fi
+}
+# The address an older node has in front of its port, written there by hand
+# (DASHBOARD_PORT=127.0.0.1:8080). Compose then publishes there.
+port_address() {  # port_address ; echoes the address or nothing
+    sed -n 's/^DASHBOARD_PORT=\(.*\):[0-9]*$/\1/p' .env | tail -1
+}
 choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; echoes the port
     local requested="$1" p; shift
     if [[ -n "$requested" ]]; then
@@ -248,6 +288,9 @@ grep -q '^AUTONOMY_SUBNET=' .env || {
     (cd "$SRC" && python3 -m tools.network.network_preflight --env) >> .env
 }
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
+record_bind "$OPEN"
+BIND="$(sed -n 's/^DASHBOARD_BIND=//p' .env | tail -1)"
+PORT_ADDRESS="$(port_address)"
 grep -q '^DASHBOARD_PORT=' .env || echo "DASHBOARD_PORT=$PORT" >> .env
 # The computer's name, offered as the dashboard address's first label.
 grep -q '^AUTONOMY_HOST_NAME=' .env || {
