@@ -195,3 +195,15 @@ def test_the_seven_days_are_the_pages_own(page):
     page.svc.answer("autonomy", KEY, "coord", "", "op")
     late = asks._ts(page.svc.card("autonomy", KEY)["answer"]["at"]) + 9_000 * 86_400
     assert runtime.on_page(page.svc.card("autonomy", KEY), late)            # the fixture's limit, not today's date
+
+
+def test_a_question_that_may_not_wait_for_them_any_more_stands_behind_those_that_do(page):
+    for q in ("second", "third"):
+        page.submit(dict(GOOD, id=q, ask=f"Should the {q} lamp go to the yard?"))
+    page.svc.tick("autonomy")
+    asks_ = lambda: runtime.build_state()["orgs"][0]["topics"][0]["asks"]  # noqa: E731
+    first = asks_()[0]["id"]
+    row = page.store.get("autonomy", first)
+    page.store.write("autonomy", first, {**row, "recheck": {**(row.get("recheck") or {}), "state": "silent"}})
+    got = asks_()
+    assert [a["id"] for a in got].index(first) == 2 and got[2]["recheck"]["counts"] is False

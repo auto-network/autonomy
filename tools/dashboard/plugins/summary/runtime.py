@@ -1892,9 +1892,11 @@ def build_state(selected: dict | None = None) -> dict:
                                                         -sum(1 for a in x["asks"] if "answer" not in a and (a.get("recheck") or {}).get("counts", True)), x["_t"])):
             t.pop("_t")
             t.pop("_said", None)
-            # What holds something up, then a card that came back and that they haven't seen since, then the rest.
+            # What holds something up, then a card that came back and that they haven't seen since, then the rest;
+            # a question that may not wait for them any more after those that do.
             t["asks"].sort(key=lambda a: ("answer" in a or not a.get("holds_up"),
-                                          (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
+                                          (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, not (a.get("recheck") or {}).get("counts", True),
+                                          a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
             if not t["now"]:
                 n = sum(1 for a in t["asks"] if "answer" not in a)
                 told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])

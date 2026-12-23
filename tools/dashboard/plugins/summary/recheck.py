@@ -185,7 +185,7 @@ class Rechecks:
         groups: dict[str, list[tuple[str, dict]]] = {}
         quiet: dict[str, list[tuple[str, dict]]] = {}
         for key, row in self.svc.current(org):
-            if not self.svc.owns(key, row) or row.get("dismissed") or asks.is_dashboards(row):
+            if not self.svc.owns(key, row) or asks.gone(row, now) or asks.is_dashboards(row):
                 continue
             if row["state"] == "shown":
                 groups.setdefault(row["session_ref"], []).append((key, row))

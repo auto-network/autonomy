@@ -441,6 +441,15 @@ def test_a_quiet_card_reminds_its_session_once_until_it_reports(w):
     assert len(w.e.sent) == 2
 
 
+@pytest.mark.parametrize("how", ["dismissed", "older than a week"])
+def test_nobody_is_reminded_of_a_card_that_has_left_the_page(w, how):
+    key = working(w)
+    w.e.svc.dismiss("autonomy", key) if how == "dismissed" else setattr(w.e, "now", w.e.now + 8 * 24 * H)
+    w.acts()
+    w.run(2)
+    assert w.e.sent == [] and asks.gone(w.e.svc.card("autonomy", key), w.e.now)
+
+
 def test_nobody_is_reminded_while_the_operator_is_away(w):
     working(w)
     w.run(9)
