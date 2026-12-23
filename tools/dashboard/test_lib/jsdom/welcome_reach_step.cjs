@@ -273,6 +273,23 @@ async function main(){
     assert.equal(again.staying(),false);           // a later, different address asks again
     sandbox.localStorage._m.clear();
   }
+  // ?return=summary: opened from the front page's set-up card; once the open
+  // step is done, back to the front page. Only that one word; never an
+  // invitation.
+  for(const [search,back] of [['?return=summary',true],['?return=https://evil.example',false]]){
+    sandbox.location.search=search;navigated=null;state.status=unrecorded();
+    const r=factory();r.$root={dataset:{}};
+    const watchers=[];r.$watch=(key,fn)=>{if(key==='step')watchers.push(fn);};
+    await r.init();
+    assert.equal(r.invited,false,search);   // 'return' alone is no invitation
+    assert.equal(r.returnToFront,back,search);
+    assert.equal(r.returnFrom,2,search);
+    r.reach={mode:'local',origin:'http://localhost',recorded:true};
+    watchers.forEach(fn=>fn());
+    assert.equal(navigated,back?'/summary':null,search);
+    r.destroy?.();
+  }
+  sandbox.location.search='';
   console.log('PASS: welcome reach step: choices, label check, publish, status-driven landing, errors, registration opt-in');
 }
 main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

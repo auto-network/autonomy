@@ -51,6 +51,8 @@ function welcomeApp() {
     handoffTimer: null,
     stayHere: false,           // the person chose to stay on this address for now
     stayOrigin: '',            // ...for this address, kept across a reload
+    returnToFront: false,      // ?return=summary: back to the front page once the open step is done
+    returnFrom: null,          // the step that was open when the page came
     hasOrg: false,
     orgName: '',
     // Arrived-via-invitation: the same shell, org-attached. The context
@@ -283,6 +285,10 @@ function welcomeApp() {
       // (operator, on the Mac, 2026-12-23).
       var self = this;
       if (this.$watch) this.$watch('step', function () {
+        if (self.returnToFront && self.returnFrom !== null && self.step !== self.returnFrom) {
+          location.assign('/summary');
+          return;
+        }
         setTimeout(function () {
           var el = document.querySelector('[data-testid="welcome"] .step.current');
           if (!el || !el.scrollIntoView) return;
@@ -313,11 +319,18 @@ function welcomeApp() {
       // starts and is watched as step 6 does.
       var wantsStart = q.get('start') === '1';
       var wantsAssistant = q.get('assistant') === '1' || wantsStart;
-      this.invited = !wantsAssistant && (location.search.length > 1 || location.hash.length > 1);
+      // /welcome?return=summary: opened from the front page's set-up card;
+      // once the open step is done, back to the front page. Only that one
+      // word is taken, never an address.
+      this.returnToFront = q.get('return') === 'summary';
+      var rest = new URLSearchParams(location.search);
+      rest.delete('return');
+      this.invited = !wantsAssistant && (rest.toString().length > 0 || location.hash.length > 1);
       var org = q.get('org') || '';
       this.inviteName = org;
       this.inviteInitial = (org.charAt(0) || '?').toUpperCase();
       await this.refresh();
+      this.returnFrom = this.step;
       this.loadUpdatePref();
       if (this.fleetEnrollment) {
         await this.resumeFleetEnrollment();
