@@ -304,9 +304,23 @@
                 return phases.prepareSignon(seed, encrypted, root.AutonomyNetworkSession)
                   .finally(function () { seed.fill(0); opened.signingKey = null; })
                   .then(function (prepared) {
-                    var restart = restore ? root.fetch('/api/fleet/restore', { method: 'POST', credentials: 'same-origin',
-                      headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(function () {}) : Promise.resolve();
-                    return restart.then(function () { return phases.submitSignon(prepared, function (u, o) { return root.fetch(u, o); }); });
+                    var fetchFn = function (u, o) { return root.fetch(u, o); };
+                    if (!restore) return phases.submitSignon(prepared, fetchFn);
+                    // Restart first (fresh connectors are armed by what is sent
+                    // after it), then wait until the server says every
+                    // organization's restart is over: a page on the public
+                    // address comes through a connector the restart ends.
+                    self.profBusy = 'reconnect';
+                    return phases.restoreAndWait(fetchFn).then(function (result) {
+                      if (result.outcome !== 'done') throw new Error(phases.restoreProblem(result.outcome));
+                      self.profBusy = busy;
+                      return phases.submitSignon(prepared, fetchFn).then(function (report) {
+                        // Sent to every one that came back; name the others.
+                        var left = phases.restoreLeftOut(result.failed, function (slug) { return self.profOrgName(slug); });
+                        if (left) self.profError = left;
+                        return report;
+                      });
+                    });
                   });
               });
             });

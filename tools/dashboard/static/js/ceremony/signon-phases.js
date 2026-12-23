@@ -223,6 +223,83 @@ export function runtimeActivation(runtime, { completion = null, bindingRegistere
     ? { ...runtime, org_uuid: runtime.personal_org_uuid } : runtime;
 }
 
+/** One request with an end of its own: a request on a line that a restart
+ *  cut can otherwise hang for longer than anybody waits. */
+export async function fetchWithin(fetchImpl, url, options = {}, ms = 5000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => { if (controller) controller.abort(); }, ms);
+  try {
+    return await Promise.race([
+      fetchImpl(url, { ...options, ...(controller ? { signal: controller.signal } : {}) }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), ms + 50)),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function restoreState(fetchImpl) {
+  const response = await fetchWithin(fetchImpl, '/api/fleet/restore', { cache: 'no-store', credentials: 'same-origin' });
+  if (!response || !response.ok) throw new Error('restore state unavailable');
+  return response.json();
+}
+
+/**
+ * Restart the serving connectors and wait until the server says that round
+ * is over for EVERY organization. The page's own line may run through one of
+ * those connectors: the restart's answer can be lost, and the line can come
+ * back while others are still to restart, so the page asks the server's
+ * count, not its own line. The sign-on is sent only after 'done' (fresh
+ * connectors are armed by it). Returns {outcome, failed}: 'done' when the
+ * round ran through and restarted any (the ones that didn't are in failed,
+ * and the others are armed all the same); 'failed' when none restarted or
+ * the round broke; 'lost' = the server never heard of it;
+ * 'timeout' = it didn't finish in time or couldn't be asked.
+ */
+export async function restoreAndWait(fetchImpl = fetch, { timeoutMs = 120000, everyMs = 1000, lostAfterMs = 10000, sleep } = {}) {
+  const pause = sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const before = await restoreState(fetchImpl);
+  // The round to wait for ends with the next count, whether this press
+  // starts it or one already running (a second press starts none).
+  const target = before.generation + 1;
+  try {
+    await fetchWithin(fetchImpl, '/api/fleet/restore', { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  } catch (e) { /* its answer may be lost with the line; the count says */ }
+  const started = Date.now();
+  let heard = false;
+  for (;;) {
+    let state = null;
+    try { state = await restoreState(fetchImpl); } catch (e) { /* the line is still away */ }
+    if (state) {
+      if (state.running || state.generation >= target) heard = true;
+      if (!state.running && state.generation >= target) {
+        const last = state.last || {};
+        return { outcome: last.ok === false ? 'failed' : 'done', failed: Array.isArray(last.failed) ? last.failed : [] };
+      }
+      if (!heard && Date.now() - started >= lostAfterMs) return { outcome: 'lost', failed: [] };
+    }
+    if (Date.now() - started >= timeoutMs) return { outcome: 'timeout', failed: [] };
+    await pause(everyMs);
+  }
+}
+
+/** The organizations a done round couldn't restart, by name; the server's
+ *  reason (an internal code) goes to the console, not into the sentence. */
+export function restoreLeftOut(failed, nameOf = slug => slug) {
+  return (failed || []).map(f => {
+    if (f.error && typeof console !== 'undefined' && console.warn) console.warn('[restore]', f.scope, f.error);
+    return `${f.scope === 'personal' ? 'Personal' : nameOf(f.scope)} couldn\u2019t be restarted.`;
+  }).join(' ');
+}
+
+/** The words for a restore that didn't end in 'done'. */
+export function restoreProblem(outcome) {
+  if (outcome === 'lost') return 'The restart didn\u2019t reach the dashboard. Try again.';
+  if (outcome === 'failed') return 'The restart didn\u2019t work. Try again; if it fails again, restart the dashboard.';
+  return 'The dashboard didn\u2019t answer after restarting. Reload the page, then try again.';
+}
+
 export async function submitSignon(prepared, fetchImpl = fetch) {
   const report = { repaired: [], ready: prepared.ready || [], bindings: [], failed: [...(prepared.failures || [])] };
   const fleetFailure = report.failed.find(item => item.step === 'fleet');

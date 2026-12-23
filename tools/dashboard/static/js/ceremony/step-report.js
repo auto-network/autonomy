@@ -290,6 +290,17 @@ export function classifyStepResult(result) {
  * @param {object} [options] `{fetchImpl, org}` — org names the per-org step.
  * @returns {string} the classification ('succeeded' | 'skipped' | 'failed').
  */
+/** A reason as words: a thrown error or an answer object arrives here too,
+ *  and String() of it read '[object Object]'. */
+export function reasonWords(reason) {
+  if (typeof reason === 'string') return reason || 'unknown';
+  if (reason && typeof reason === 'object') {
+    const words = reason.error || reason.reason || reason.message || reason.code;
+    if (typeof words === 'string' && words) return words;
+  }
+  return 'unknown';
+}
+
 export function reportStepOutcome(step, result, options = {}) {
   const { fetchImpl = fetch, org = null } = options;
   const verdict = classifyStepResult(result);
@@ -307,7 +318,7 @@ export function reportStepOutcome(step, result, options = {}) {
       }
       return verdict;
     }
-    const reason = (result && result.reason) || 'unknown';
+    const reason = reasonWords(result && result.reason);
     const message = describeStepFailure(step, reason, org);
     if (typeof console !== 'undefined' && console.error) {
       console.error('unlock step failed:', message);

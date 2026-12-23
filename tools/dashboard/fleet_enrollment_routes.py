@@ -1325,6 +1325,22 @@ async def complete_local_enrollment(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "machine_id": body["machine_id"]})
 
 
+#: One restore at a time, and a count of finished ones: a page whose own line
+#: ran through a connector the restore ended can't see the answer, so it asks
+#: GET /api/fleet/restore until a round newer than the one it saw is over.
+_RESTORE_STATE = {"running": False, "generation": 0, "last": None}
+_RESTORE_TASK = None   # the round under way; kept so it isn't collected mid-round
+
+
+async def fleet_restore_state(request: Request) -> JSONResponse:
+    """Whether a restore is under way, and how many have finished."""
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    return JSONResponse({"ok": True, **_RESTORE_STATE},
+                        headers={"Cache-Control": "no-store"})
+
+
 async def restore_fleet_serving(request: Request) -> JSONResponse:
     """Restart every serving connector — the server half of the tray's restart
     button (bead auto-sdrsa).
@@ -1339,6 +1355,41 @@ async def restore_fleet_serving(request: Request) -> JSONResponse:
     denied = _operator_required(request)
     if denied is not None:
         return denied
+    if _RESTORE_STATE["running"]:
+        # A second press starts no second round; the page waits for this one.
+        return JSONResponse({"ok": False, "error": "restore_running", **_RESTORE_STATE},
+                            status_code=409)
+    _RESTORE_STATE["running"] = True
+    # The round runs as a task of its own: a page whose request ends (its own
+    # 5 s limit, or a line the restart cuts) must not stop it halfway, and
+    # the count changes only when every organization is through.
+    global _RESTORE_TASK
+    _RESTORE_TASK = asyncio.create_task(_restore_round())
+    return await asyncio.shield(_RESTORE_TASK)
+
+
+async def _restore_round() -> JSONResponse:
+    last = {"ok": False, "restarted": [], "failed": []}
+    try:
+        response = await _restore_all()
+        body = json.loads(response.body)
+        restarted = list(body.get("restarted") or [])
+        failed = list(body.get("failed") or [])
+        # Each organization stands for itself: the round worked when it ran
+        # through and restarted any (or there was none to restart); the ones
+        # that didn't are named, and the others are armed all the same.
+        last = {"ok": bool(body.get("ok")) and (bool(restarted) or not failed),
+                "restarted": restarted, "failed": failed}
+        return response
+    finally:
+        # Counted when the round is over: a page waiting for it sends only
+        # after it, never in the middle.
+        _RESTORE_STATE["last"] = last
+        _RESTORE_STATE["running"] = False
+        _RESTORE_STATE["generation"] += 1
+
+
+async def _restore_all() -> JSONResponse:
     try:
         supervisor = link_serving_supervisor.get_supervisor()
         scopes = link_serving_supervisor._discover_startup_orgs()
@@ -1541,4 +1592,5 @@ ROUTES = [
     Route("/api/fleet/status", fleet_status, methods=["GET"]),
     Route("/api/fleet/relay-probe", relay_probe, methods=["POST"]),
     Route("/api/fleet/restore", restore_fleet_serving, methods=["POST"]),
+    Route("/api/fleet/restore", fleet_restore_state, methods=["GET"]),
 ]

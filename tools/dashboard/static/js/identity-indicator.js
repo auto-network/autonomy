@@ -880,13 +880,19 @@
         seed.fill(0);
         opened.signingKey = null;
       }
-      try {
-        await root.fetch('/api/fleet/restore', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' }, body: '{}',
-        });
-      } catch (e) { /* existing best-effort restart: still attempt arming */ }
+      // Restart, then wait until the server says every organization's restart
+      // is over (a page on the public address comes through a connector it
+      // ends), and only then arm (arming must follow the restart).
+      var restored = await phases.restoreAndWait(function (u, o) { return root.fetch(u, o); });
+      if (restored.outcome !== 'done') throw new Error(phases.restoreProblem(restored.outcome));
       await phases.submitSignon(prepared, function (u, o) { return root.fetch(u, o); });
+      // Sent to every one that came back; name the others.
+      var left = phases.restoreLeftOut(restored.failed, function (slug) {
+        var hit = (orgs || []).filter(function (e) { return ((e && e.org) || {}).slug === slug; })[0];
+        var shown = hit && ((hit.identity && hit.identity.payload) || hit.identity_resolved || {});
+        return (shown && shown.name) || slug;
+      });
+      if (left) loadError = left;
     } catch (e) {
       loadError = (e && e.message) || String(e);
     } finally {
