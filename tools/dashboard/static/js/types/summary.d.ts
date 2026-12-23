@@ -355,7 +355,7 @@ export interface AskAnswerV1 {
   by?: string;
   /** ISO-8601; the answer no longer stands */
   taken_back_at?: string;
-  /** ISO-8601; the card is put away until a newer answer */
+  /** ISO-8601; the card is dismissed until a newer answer */
   dismissed_at?: string;
 }
 
