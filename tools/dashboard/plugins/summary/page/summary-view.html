@@ -89,7 +89,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .opt:active{transform:scale(.975)}
 .stack:has(.clear){flex:none;padding-bottom:0}.clear{min-height:150px;grid-area:1/1;border-radius:24px;border:1.5px solid var(--line);display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;gap:10px}
 .clear h2{font-size:29px}
-.about{font-size:18px;line-height:1.5;margin-top:18px;color:var(--ink);text-wrap:pretty}.to_{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 6px;font-size:15px}.to_ .sess{margin:0;min-width:0}.when,.age.end{color:var(--sub);font-size:14px;white-space:nowrap}.age.end{margin-top:auto;padding-top:14px}
+.about{font-size:18px;line-height:1.5;margin-top:18px;color:var(--ink);text-wrap:pretty}.to_{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 6px;font-size:15px}.to_ .sess{margin:0;min-width:0}.when,.age.end{color:var(--sub);font-size:14px;white-space:nowrap}.age.end{margin-top:auto;padding-top:14px}.acts.foot_{display:flex;align-items:center;justify-content:space-between;padding-top:4px;margin-bottom:-8px;color:var(--sub);font-size:14px}#sv .dismiss_{margin:0 -12px 0 0;color:var(--sub);font-size:15px}.ends_{display:flex;flex-wrap:wrap;gap:0 14px;margin-top:22px}#sv .ends_ .plain{margin:0;padding:0 12px 0 0}
 .sess{display:inline-flex;align-items:center;min-height:44px;margin:-12px 0;color:var(--ink);font-weight:500;text-decoration:underline;text-decoration-color:var(--tint);text-underline-offset:4px}
 .glow{animation:told 2s ease-out;border-radius:8px}@keyframes told{0%,25%{background-color:oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42);box-shadow:0 0 0 6px oklch(calc(var(--p) + var(--q)*.62) .09 var(--h)/.42)}to{background-color:transparent;box-shadow:0 0 0 6px transparent}}
 #sv .plain{min-height:48px;padding:0 12px;font-size:16px;color:var(--soft);text-decoration:underline;text-decoration-color:oklch(calc(var(--p) + var(--q)*0.43) var(--nc) var(--nh));text-underline-offset:4px}#sv .big .plain{align-self:flex-start;grid-column:1/-1;padding:0;color:var(--sub);margin-top:18px}#sv .big .by .plain{margin:0;font-size:inherit;min-height:32px}
@@ -247,6 +247,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function info(t){if(!t.status)return null;var a=t._info||(t._info={kind:'info',id:'status:'+t.id,detail:[],options:[]});a.s=t.status;a.run=t.run;a.ref=t.source;a.topic=t.id;return a}
  function stand(s){return s.where}
  function told(s){return s.note&&s.note!==s.where?el('p','why',s.note):null}
+ /* every card that asks nothing can be dismissed; a status comes back when it has something new to tell */
+ function gone_(a){var b=el('button','plain dismiss_','Dismiss');b.onclick=function(e){e.stopPropagation();if(openAsk===a){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)}else dismiss(a)};return b}
+ function foot_(a){return add(el('div','acts foot_'),el('span',null,'Updated '+ago(a.s.at)),gone_(a))}
  /* our own jobs are never asked for on a card. At the very end of the full view one plain link says what it does; the text stays until the new one is here. */
  function again(a){var r=a.run;if(!r||r.why)return null;var b=el('button','plain',r.state==='writing'?'Being written again. This changes when it\u2019s ready.':'Have this written again');b.disabled=r.state==='writing';
    b.onclick=function(e){e.stopPropagation();b.disabled=true;wire('status',{topic:a.topic}).then(function(d){if(d&&d.started===false){b.disabled=false;say(d.reason||'Not right now');return}r.state='writing';b.textContent='Being written again. This changes when it\u2019s ready.'},function(){b.disabled=false;say('That didn\u2019t start.')})};return b}
@@ -426,7 +429,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* only a card with more than fits scrolls and fades: a scroller costs every frame of a card that moves, also with nothing to scroll */
  function fade(i){i.style.setProperty('--t',Math.min(26,Math.max(0,i.scrollTop))+'px');i.style.setProperty('--b',Math.min(34,Math.max(0,i.scrollHeight-i.clientHeight-i.scrollTop))+'px')}
  function face_(c,a){if(a.kind==='over'){faceOver(c);return}if(a.kind==='asked'){faceAsked(c,a);return}if(a.kind==='info'){var s=a.s;c.textContent='';c.className='card info';c.setAttribute('aria-label','Where it stands: '+stand(s));
-     add(c,el('h2',null,stand(s)),s.about?el('p','why',s.about):null,told(s),lines('Since you looked',s.changed),lines('At risk',s.risks,'risk',0),s.at?el('span','age end','Updated '+ago(s.at)):null);return}var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?title(a):a.ask);var acts=el('div','acts');
+     add(c,el('h2',null,stand(s)),s.about?el('p','why',s.about):null,told(s),lines('Since you looked',s.changed),lines('At risk',s.risks,'risk',0),s.at?foot_(a):null);return}var w=a.answer&&a.answer.work,st=status(a);c.textContent='';c.className='card '+(a.answer&&w&&w.quiet?'quiet':st);c.setAttribute('aria-label',a.answer?title(a):a.ask);var acts=el('div','acts');
    if(a.answer){var d=el('button','opt'+(st==='done'?' go':''),'Dismiss');d.onclick=function(e){e.stopPropagation();dismiss(a)};
      var u=w&&w.update,few=u&&st==='done';add(c,el('p','was one',a.ask),el('h2',null,title(a)),news(a),u?null:said(a),few?null:steps(a),running(a),receipt(a,w,st),add(acts,d));return}
    a.options.filter(function(o){return !o.detail_only}).forEach(function(o){acts.appendChild(optButton(a,o))});
@@ -541,7 +544,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    /* a status tells; it asks nothing. What it says, what changed, what could go wrong, what comes next; then one box for asking the session, under its name */
    if(a.kind==='info'){var s=a.s,g,n,w=a.ref&&a.ref.ref,who=w&&(a.ref.label||'the session behind this'),low=el('div','to_');sheet.classList.remove('done');add(body,el('h2','q',stand(s)),s.about?el('p','about',s.about):null,told(s),lines('Since you looked',s.changed,'',true),lines('At risk',s.risks,'risk',true),lines('Next',s.next,'',true),lines('Decided without you',s.decided,'',true));
      body.appendChild(thread('section',a.topic)||el('span'));if(w){g=editor(function(v,up){return tell({kind:'section',ref:a.topic},a.ref,v,{topic:a.topic,label:who},up)});g.to=function(){return w};g.draft('s:'+a.id);g.placeholder='Ask '+short(who,26);foot.appendChild(add(low,sess(w,who),s.at?el('span','when','Updated '+ago(s.at)):null));foot.appendChild(g)}
-     n=again(a);if(n)body.appendChild(n);return}
+     n=again(a);body.appendChild(add(el('div','ends_'),n,gone_(a)));return}
    sheet.classList.toggle('done',status(a)==='done'&&!a.answer.work.quiet);var onsend,f=editor(function(v,up){return onsend(v,up)});f.to=function(){return a.ref&&a.ref.ref};f.draft('q:'+a.id+(a.answer?':after':''));
    if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
      var k=el('section','back'),b=el('button','opt','Change my answer');b.onclick=function(){revert(a)};
@@ -619,8 +622,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    buzz();turn(a);counts();wire('answer',{ask:a.id,asked:was?was.asked:a.ask,option:o.id,text:o.label,to:a.ref,files:files||undefined}).catch(function(){return new Promise(function(r){setTimeout(r,0)}).then(function(){   /* once the box has emptied itself */
      delete a.answer;if(was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was.added)added[k]=was.added}}refresh(a);counts();say(was?'That didn’t send. The question is back, with your words.':'That didn’t send. The question is back.')})})}
  function revert(a){var was=a.answer;delete a.answer;buzz();turn(a);counts();wire('revert',{ask:a.id,option:was.option,to:a.ref}).catch(function(){a.answer=was;refresh(a);counts();say('That didn’t send.')})}
- function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',{ask:a.id});if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;drawWall();counts()};else counts();return}
-   if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length)drawStack()},300)}
+ /* a section whose last card was dismissed is left for the next one that has something, and waits with the quiet ones */
+ function leave(t){if(topic()!==t||full(t))return false;settle();if(topic()===t)return false;quietOn=null;drawTopics();if(!wide.matches){draw();slide(1)}return true}
+ function dismiss(a){a.dismissed=true;var c=cardOf(a),t=topic();buzz();wire('dismiss',a.s?{ask:a.id,at:a.s.at}:{ask:a.id});if(wide.matches){if(c)c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-30px) scale(.98)'}],{duration:calm.matches?0:240,easing:'ease-in'}).onfinish=function(){var n=c.nextElementSibling||c.previousElementSibling;if(n&&topId()===a.id)openIn[org().id]=n.dataset.id;leave(t);drawWall();counts()};else{leave(t);counts()}return}
+   if(c){shifted(function(){pile.splice(pile.indexOf(c),1)});c.inert=true;c.style.zIndex=60;c.style.transition='transform 300ms cubic-bezier(.4,.1,.8,.6),opacity 300ms';c.style.transform='translateY(-70%) scale(.9) rotate(-3deg)';c.style.opacity=0;setTimeout(function(){c.remove();if(topic()===t&&!pile.length&&!leave(t))drawStack()},300)}
    counts()}
  function refresh(a){var c=cardOf(a);if(wide.matches){redo(a);return}if(c){face(c,a);fit()}if(openAsk===a){var y=scroll.scrollTop,o=$('.foot .ed'),f=o&&document.activeElement===o.box;if(f)return;fill(a);scroll.scrollTop=y}}
  /* finished cards leave by themselves when a section runs out of room: oldest first, never the one in view */
@@ -830,8 +835,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  root.addEventListener('click',function(){acted=Date.now()},true);
  function busy(){var i=$('.say .ed'),j=$('.foot .ed');return talking()||!!openAsk||dragging||view.go!=='rest'||rowBusy(topicsEl)||rowBusy(orgsEl)||overOn()&&!!pile[0]&&!!pile[0]._over&&rowBusy(pile[0].querySelector('.in'))||(wide.matches&&!!document.activeElement&&!!document.activeElement.closest('.wall .ed'))||down>0||Date.now()-acted<900||!!(i&&i.classList.contains('has'))||!!(j&&j.classList.contains('has'))}
  function applyQueued(){freshStatus();if(!queued||busy())return;var was=reading(),s=queued;queued=null;var sel=state.selected,o=s.orgs.find(function(x){return x.id===sel.org}),gone={};
-   state.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
-   s.orgs.forEach(function(o){o.topics.forEach(function(t){t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
+   state.orgs.forEach(function(o){o.topics.forEach(function(t){if(t._info&&t._info.dismissed)gone[t._info.id]=t._info.s.at;t.asks.forEach(function(a){if(a.dismissed)gone[a.id]=1})})});
+   s.orgs.forEach(function(o){o.topics.forEach(function(t){var S=info(t);if(S&&gone[S.id]&&gone[S.id]===S.s.at)S.dismissed=true;t.asks.forEach(function(a){if(gone[a.id])a.dismissed=true})})});
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
    state=s;if(!there||idle)settle();drawTopics();draw();glow(was)}
  setInterval(applyQueued,400);

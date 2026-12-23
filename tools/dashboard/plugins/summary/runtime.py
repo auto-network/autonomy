@@ -1341,9 +1341,23 @@ def flush_seen() -> int:
         as old as they are: the card may only not have arrived here yet."""
         now, old = _time.time(), _changed_since()
         cards = {k: r for org in PAGE_ORGS for k, r in ask_service().current(org)}
-        return {k for k, at in stored.items() if not k.startswith(STATUS_SEEN) and (
+        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and (
             not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
+
+
+STATUS_AWAY = "away:" + STATUS_SEEN
+
+
+def dismiss_status(key: str, at: str = "") -> bool:
+    """The operator dismissed the status card *key* as written at *at*, the one
+    their page showed: a newer one may be stored that they haven't seen."""
+    for org in PAGE_ORGS:
+        rec = page_projects(org).get(key[len(STATUS_SEEN):])
+        if rec and rec.get("status_at"):
+            seen_book().mark("away:" + key, min(at or rec["status_at"], rec["status_at"]))
+            return True
+    return False
 
 
 def put_message_away(org: str, key: str) -> bool:
@@ -1477,6 +1491,8 @@ def build_state(selected: dict | None = None) -> dict:
             status = projects.page_status(rec, decided=projects.decided_lines(
                 rows, projects.member_names(rec), now - RECEIPT_DAYS * 86400))
             run = run_info(org, projs, pkey)
+            if status is not None and seen and projects.is_away(rec["status"], seen.get(STATUS_AWAY + pkey) or ""):
+                status = None
             if status is not None and seen is not None:
                 status["seen_at"] = seen.get(STATUS_SEEN + pkey)
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],

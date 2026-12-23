@@ -571,3 +571,51 @@ def test_a_status_has_a_light_paragraph_or_says_why_not():
         assert out["where"] and "about" not in out and len(dropped) == 1 and dropped[0].startswith("about: left out, it ")
         assert "about" not in projects.page_status({"status": out})
     assert "about" in projects.ACTION["prompt_template"]
+
+
+def test_a_dismissed_status_comes_back_only_with_something_new():
+    """It is written anew many times a day, mostly in other words (OD-135)."""
+    c = lambda n: [{"label": "See the change", "href": f"/search?q={n}"}, {"label": "Open the session", "href": "/session/s1@A"}]  # noqa: E731
+    s = [{"label": "Open the session", "href": "/session/s1@A"}]
+    first = {"where": "The desk is open.", "changed": [{"text": "The scales are repaired", "refs": c("aa")}], "next": [],
+             "risks": [{"text": "The spare key has not been found yet", "refs": s}]}
+    a = projects.with_since(first, {}, "2026-01-01T10:00:00Z")
+    away = "2026-01-01T11:00:00Z"
+    assert projects.is_away(a, away) and not projects.is_away(a, "") and not projects.is_away(a, "2026-01-01T09:00:00Z")
+    reworded = {"where": "Borrowing works.", "changed": [{"text": "You can weigh things at the desk again", "refs": c("aa")}],
+                "next": [{"text": "A new lamp", "refs": c("zz")}], "risks": [{"text": "The spare key still has not been found", "refs": s}]}
+    b = projects.with_since(reworded, a, "2026-01-01T12:00:00Z")
+    assert projects.is_away(b, away) and b["changed"][0]["since"] == "2026-01-01T10:00:00Z"
+    for more in ({"changed": reworded["changed"] + [{"text": "The door has a new lock", "refs": c("bb")}]},
+                 {"risks": reworded["risks"] + [{"text": "Rain comes in above the workbench", "refs": s}]}):
+        assert not projects.is_away(projects.with_since({**reworded, **more}, b, "2026-01-01T13:00:00Z"), away)
+    # a status stored before lines had "since": the same line again is not new
+    again = projects.with_since(reworded, first, "2026-01-01T12:00:00Z", "2026-01-01T10:00:00Z")
+    assert again["changed"][0]["since"] == "2026-01-01T10:00:00Z" and projects.is_away(again, away)
+    page = projects.page_status({"status": b, "status_at": "x"})
+    assert not any("since" in x for k in projects.LISTS for x in page[k])
+
+
+def test_the_operator_dismisses_a_status_and_its_section_is_quiet(page, w, monkeypatch):
+    w.svc.tick("autonomy")
+    w.svc.start("autonomy", "lending")
+    w.post()
+    key = page.topics()[0]["id"].replace("p-", "status:p-", 1)
+    monkeypatch.setattr(api, "MOCK", True)
+    c = TestClient(Starlette(routes=api.routes))
+    assert page.topics()[0].get("status")
+    assert c.post("/api/summary/dismiss", json={"ask": key}).json() == {"ok": True}
+    assert not page.topics()[0].get("status") and runtime.seen_book().all()[runtime.STATUS_AWAY + "lending"]
+    assert c.post("/api/summary/dismiss", json={"ask": "status:p-nothing"}).status_code == 404
+    # the mark is the time of the status they were shown, never a later one they haven't seen
+    at = w.rec()["status_at"]
+    monkeypatch.setattr(runtime, "_SEEN", None, raising=False)
+    book = runtime.seen_book()
+    marked = []
+    monkeypatch.setattr(book, "mark", lambda k, t: marked.append(t))
+    for sent in ("2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z", ""):
+        c.post("/api/summary/dismiss", json={"ask": key, "at": sent})
+    assert marked == ["2020-01-01T00:00:00Z", at, at]
+    monkeypatch.undo()
+    runtime.flush_seen()
+    assert not page.topics()[0].get("status")                   # the mark is not swept away with the old ones

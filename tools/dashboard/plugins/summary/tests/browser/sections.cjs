@@ -6,7 +6,7 @@ const run = require('util').promisify(require('child_process').execFile);
 const page = fs.readFileSync(path.resolve(__dirname, '../../page/summary-view.html'), 'utf8');
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
   r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(decodeURIComponent(q.url.slice(1)) || 'asks'))
-    + ';window.sent=[];window.SUMMARY_TRANSPORT={status:m=>(sent.push(m),Promise.resolve({started:true})),overview:m=>(sent.push(m),Promise.resolve({started:true})),dismiss:m=>Promise.resolve(),seen:()=>Promise.resolve()}</script>' + page); });
+    + ';window.sent=[];window.SUMMARY_TRANSPORT={status:m=>(sent.push(m),Promise.resolve({started:true})),overview:m=>(sent.push(m),Promise.resolve({started:true})),dismiss:m=>(sent.push({gone:m.ask,at:m.at}),Promise.resolve()),seen:()=>Promise.resolve()}</script>' + page); });
 const ask = (id) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const written = {where: 'The desk is ready for Saturday.', changed: [], next: [], risks: [], decided: [], at: '2026-12-22T21:00:00Z', seen_at: null};
 const idle = {state: 'idle', why: ''}, src = {kind: 'session', ref: 's@a'};
@@ -14,13 +14,14 @@ const topic = (id, o) => ({id, label: 'Section ' + id, title: 'Section ' + id, n
 function state(kind) {
   const quiet = [topic('c'), topic('d')];
   const topics = kind === 'empty' ? [topic('a'), ...quiet] : kind === 'status' ? [topic('a', {asks: [ask('q1'), ask('q2')], status: written}), ...quiet]
+    : kind === 'told' ? [topic('a', {status: written}), topic('b', {asks: [ask('q3')]}), ...quiet]
     : [topic('a', {asks: [ask('q1'), ask('q2')]}), topic('b', {asks: [ask('q3')]}), ...quiet];
   return {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: kind === 'wrong-start' ? 'c' : 'a'},
     orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [], overview: {where: '', aim: '', at: null, done: [], now: [], next: [], run: idle}, topics}]};
 }
 const LIB = `const wait=(ms=60)=>new Promise(r=>setTimeout(r,ms)),D=document,$=s=>D.querySelector(s),all=s=>[...D.querySelectorAll(s)],out={};
   for(let n=0;n<60&&!window.SUMMARY_VIEW;n++)await wait(50);const V=SUMMARY_VIEW,row=()=>all('.topics button').map(b=>b.textContent),
-  gone=()=>!/No status yet|Write the first|librarian/i.test(D.body.innerText),next=f=>{const s=JSON.parse(JSON.stringify(V.state()));f(s.orgs[0].topics);V.replace(s)};`;
+  gone=()=>!/No status yet|Write the first|librarian/i.test(D.body.innerText),next=f=>{const s=JSON.parse(JSON.stringify(V.state(),(k,v)=>k==='_info'?undefined:v));f(s.orgs[0].topics);V.replace(s)};`;
 const session = 'front-page-sections-' + process.pid;
 const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000, maxBuffer: 2e6})).stdout;
 const all = {};
@@ -63,6 +64,13 @@ async function check(size, kind, code) {
   await check(phone, 'wrong-start', `out.startsWhereSomethingIs=$('.card').dataset.id==='q1'&&$('.topics [aria-selected=true]').dataset.id==='a';`);
   await check(phone, 'empty', `out.saysItOnce=(D.body.innerText.match(/Nothing needs you/g)||[]).length===1&&gone()&&row().join()==='3 quiet'&&!$('.stack .plain')&&!$('.stack .why');
     next(t=>{t[2].asks=[${JSON.stringify(ask('q7'))}]});await wait(1200);out.thenAQuestion=$('.card').dataset.id==='q7'&&row().join()==='Section d,2 quiet';`);
+  for (const size of [phone, desk]) await check(size, 'told', `const c=()=>$('.card,.big.info'),b=()=>[...c().querySelectorAll('button')].find(x=>x.textContent==='Dismiss');
+    out.aStatusCanBeDismissed=!!b()&&b().getBoundingClientRect().height>=44;b().click();await wait(900);
+    out.itsSectionIsLeft=!row().includes('Section a')&&D.querySelector('.topics [aria-selected=true], .big.at')!==null&&!/desk is ready/.test($('.stack').textContent+$('.wall').textContent);
+    out.andWaitsWithTheQuietOnes=row().pop()==='3 quiet';out.told=sent.some(m=>m.gone==='status:a'&&m.at===${JSON.stringify(written.at)});
+    // a refresh that was already on its way still has the card: it stays away; one written since comes back
+    next(t=>{t[0].now='x'});await wait(1300);out.aLateRefreshDoesNotBringItBack=!row().includes('Section a');
+    next(t=>{t[0].status.at='2026-12-22T23:00:00Z'});await wait(1300);out.aNewerOneDoes=row().includes('Section a');`);
   await check(desk, 'asks', `out.noButton=gone()&&!/Write where/.test(D.body.innerText)&&all('.big').map(c=>c.dataset.id).join()==='org:o,q1,q2,q3';
     out.sameRow=row().join()==='Section a,Section b,2 quiet';$('.topics .rest').click();await wait();$('.topics [data-id=c]').click();await wait(900);
     const q=$('.big[data-id="quiet:c"]');out.quietOpens=!!q&&q.classList.contains('at')&&!!q.querySelector('.plain')&&!q.querySelector('.opt');

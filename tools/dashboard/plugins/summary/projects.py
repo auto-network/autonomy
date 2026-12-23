@@ -29,6 +29,7 @@ from typing import Any, Callable
 from tools.dashboard.plugins.summary import updates
 
 WHERE_MAX, LINE_MAX, LIST_MAX = 110, 90, 3
+NEWS = ("changed", "risks")                    # what brings a dismissed card back
 LISTS = ("changed", "next", "risks")          # "decided" comes from the questions themselves, not the job
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 BEAD_RE = re.compile(r"^[a-z][a-z0-9]{1,15}-[a-z0-9]{3,12}(\.[0-9]{1,4})*$")
@@ -177,6 +178,34 @@ def check_status(raw: Any, *, org: str, asks: set[str], sessions: set[str],
     return out, dropped
 
 
+def with_since(status: dict, was: dict, now: str, was_at: str = "") -> dict:
+    """*status* with ``since`` on each finished line and risk: when the page
+    first said it. A status is written anew several times a day, mostly in
+    other words, so a line is known by the commit, question or task it cites,
+    or by nearly the same words when it cites only a session. A line stored
+    before lines had ``since`` counts from *was_at*, when it was written."""
+    from difflib import SequenceMatcher
+
+    def cites(x: dict) -> set[str]:
+        return {r["href"] for r in x.get("refs") or [] if not r["href"].startswith(("/session/", "/summary"))}
+
+    def same(a: dict, b: dict) -> bool:
+        ca, cb = cites(a), cites(b)
+        return bool(ca & cb) or not (ca and cb) and SequenceMatcher(None, a["text"].lower(), b["text"].lower()).ratio() > .6
+    out = dict(status)
+    for name in NEWS:
+        old = was.get(name) or []
+        out[name] = [{**x, "since": min((o.get("since") or was_at or now for o in old if same(x, o)), default=now)} for x in status.get(name) or []]
+    return out
+
+
+def is_away(status: dict, away_at: str) -> bool:
+    """The operator dismissed this status, and nothing they haven't been told
+    has come since: no new finished line, no new risk. Other words for the same
+    things, and what comes next, don't bring it back."""
+    return bool(away_at) and not any((x.get("since") or "") > away_at for name in NEWS for x in status.get(name) or [])
+
+
 def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     """topic.status for the page: where, about?, changed[], next[], risks[],
     decided[], at; each line {text, refs: [{label, href}]}. ``note`` is the
@@ -193,6 +222,7 @@ def page_status(rec: dict, *, decided: list[dict] | None = None) -> dict | None:
     out = {k: [{**x, "refs": [r for r in x.get("refs") or [] if not r["href"].startswith("/search")]} for x in st.get(k) or []]
            for k in LISTS}
     out["changed"] = [updates.as_shown(x) for x in out["changed"]]
+    out = {k: [{n: v for n, v in x.items() if n != "since"} for x in xs] for k, xs in out.items()}
     if st.get("about"):
         out["about"] = st["about"]
     out.update(where=st.get("where", ""), decided=decided or [], at=rec.get("status_at") or None)
@@ -486,7 +516,9 @@ class StatusService:
             run = {**run, "posts": int(run.get("posts") or 0) + 1, "dropped": dropped[:10]}
             rec["status_run"] = run
             if status.get("where"):
-                rec["status"], rec["status_at"] = status, iso(self.clock())
+                at = iso(self.clock())
+                rec["status"], rec["status_at"] = with_since(
+                    status, rec.get("status") or {}, at, rec.get("status_at") or "") if "changed" in status else status, at
             self.save(org, key, rec)
             if not status.get("where"):
                 return 400, {"error": "\"where\" is missing or has no reference that resolves; nothing was changed",
