@@ -134,6 +134,15 @@ def test_a_passage_that_is_its_paragraph_needs_no_paragraph(d):
     assert d.source().startswith("## Before you go\n")
 
 
+def test_a_remark_without_its_paragraph_never_doubles_the_text(d):
+    r = d.say("Push hard.", "All of it.")
+    key, row = d.messages.store.rows("autonomy")[0]
+    d.messages.store.write("autonomy", key, {**row, "place": {k: v for k, v in row["place"].items() if k != "paragraph"}})
+    out = d.answer(r["id"], wording="**Lock up.** Twice.", paragraph=True)
+    assert out["status"] == "rejected" and "without --paragraph" in out["error"] and d.view()["suggestions"] == []
+    assert d.answer(r["id"], wording="Twice.")["status"] == "ok"
+
+
 def test_undo_brings_the_wording_back_so_it_can_be_kept_again(d):
     r = d.say("Push hard.", "All of it.")
     d.answer(r["id"], wording="**Lock up.** Twice.", paragraph=True)

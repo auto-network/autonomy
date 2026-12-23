@@ -254,8 +254,8 @@
     function say(words, files) {
       words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false);
       var told = files ? '' : words.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-      if (ON.test(told)) { if (sel.sug) keepIt(); else goOn(sel.end); return Promise.resolve(true); }
-      if (BACK.test(told) && sel.sug) { putBack(); return Promise.resolve(true); }
+      if (ON.test(told)) { if (sel.sug) whenFree(keepIt); else goOn(sel.end); return Promise.resolve(true); }
+      if (BACK.test(told) && sel.sug) { whenFree(putBack); return Promise.resolve(true); }
       var m = { start: sel.start, end: sel.end, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); settle(); talk();
       return Promise.resolve(files).then(function (up) {
         if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
@@ -326,6 +326,8 @@
     /* the next sentence after a place in the text; at the end there is none and the tray goes away */
     function goOn(from) { var n = units.filter(function (u) { return u.start >= from; })[0]; settle(); if (n) { paint([n]); start(); } else letGo(); }
     keep.onclick = keepIt; back.onclick = putBack;
+    /* said while the last decision is still being saved: right after it, never lost */
+    function whenFree(f) { if (busy) setTimeout(function () { whenFree(f); }, 60); else f(); }
     function keepIt() {
       var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {

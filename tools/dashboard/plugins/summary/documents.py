@@ -160,7 +160,7 @@ class DocumentService:
         return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, place={
             "kind": "passage", "ref": document["note"], "about": updates.clip(chosen, 120), "title": document["title"][:120],
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
-            **({"paragraph": paragraph} if paragraph else {}),
+            **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),
             **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {})})
 
     def decide(self, org: str, note: str, mid: str, *, keep: bool, persona_id: str | None = None) -> dict:
@@ -230,6 +230,9 @@ class DocumentService:
         if wording is not None:
             wording = wording.strip("\n")
             whole = paragraph and row["place"].get("paragraph")
+            if paragraph and not whole and not row["place"].get("whole"):
+                return {"status": "rejected", "error": "this remark can only change the words they chose (its paragraph is too long, or it "
+                                                       "was said before that was possible): send again without --paragraph, reworded for those words"}
             if wording == (whole or row["place"])["source"]:
                 return {"status": "rejected", "error": "that wording is the text as it is; leave --wording out to change nothing"}
             if note_suggestions.units(wording) > note_suggestions.MAX_AFTER:
