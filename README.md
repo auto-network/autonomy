@@ -14,14 +14,15 @@ There is no account with us, and your work stays on your machines.
 
 ## What you need
 
-- Linux on an Intel or AMD processor. Macs with an Apple processor are not
-  supported yet.
+- Linux on an Intel, AMD or ARM processor.
+- For Macs with an Apple processor the images are there; nobody has tried it to
+  the end yet.
 - On Windows, Linux inside it (WSL2). Seen working on Windows Server 2025 with
   Ubuntu 26.04, not yet tried on Windows 10 or 11. The installer asks before it
   adds itself to the programs Windows starts when you sign in: without that,
   Windows stops it when you close the last Ubuntu window.
-- [Docker](https://docs.docker.com/engine/install/) with Compose, and about
-  20 GB of free disk space, more as you work.
+- [Docker](https://docs.docker.com/engine/install/) 26 or newer, with Compose,
+  and about 20 GB of free disk space, more as you work.
 - Your own access to an AI assistant: Claude Code, Codex or Grok. You pay its
   maker, by its maker's terms.
 

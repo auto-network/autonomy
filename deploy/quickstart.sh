@@ -129,12 +129,13 @@ require_docker_api() {  # require_docker_api <min-api> ; e.g. 1.45
 }
 docker ps >/dev/null 2>&1 || rejoin_in_docker_group ${ARGS[@]+"${ARGS[@]}"}
 require_docker_api "$DOCKER_API_FLOOR" || exit 1
-# The images fetch bd, dolt, desync and others for amd64 only (auto-mt60k).
+# The images fetch bd, dolt, desync and others for these two (their Dockerfiles).
 platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
-if [[ "$platform" != linux/amd64 ]]; then
-    echo "Autonomy does not run on this computer yet: it is for Intel and AMD processors (linux/amd64), and Docker here is $platform. Autonomy was not installed." >&2
-    exit 11
-fi
+case "$platform" in
+    linux/amd64|linux/arm64) ;;
+    *) echo "Autonomy does not run on this computer yet: it is for 64-bit Intel, AMD and ARM processors, and Docker here is $platform. Autonomy was not installed." >&2
+       exit 11 ;;
+esac
 # From API 1.48 (Engine 28) a port published on 127.0.0.1 cannot be reached from
 # the network the computer is on. Only then is the first screen on localhost open
 # without the code; the dashboard takes our word for it (AUTONOMY_LOCAL_DOOR).
@@ -300,8 +301,8 @@ windows_keep_running() {
 choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; echoes the port
     local requested="$1" p; shift
     if [[ -n "$requested" ]]; then
-        grep -q '^DASHBOARD_HTTP_PORT=' .env && sed -i "s|^DASHBOARD_HTTP_PORT=.*|DASHBOARD_HTTP_PORT=$requested|" .env \
-            || echo "DASHBOARD_HTTP_PORT=$requested" >> .env
+        grep -v '^DASHBOARD_HTTP_PORT=' .env > .env.tmp || true  # sed -i differs on macOS
+        echo "DASHBOARD_HTTP_PORT=$requested" >> .env.tmp && mv .env.tmp .env
         echo "$requested"; return 0
     fi
     if grep -q '^DASHBOARD_HTTP_PORT=' .env; then

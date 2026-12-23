@@ -207,8 +207,8 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
                "--source", str(source), "--http-port", "18080"]
     # Another processor is refused before anything is built or created.
     other = subprocess.run(command, capture_output=True, text=True, timeout=60,
-                           env=dict(env, T_PLATFORM="linux/arm64"))
-    assert other.returncode == 11 and "Docker here is linux/arm64. Autonomy was not installed." in other.stderr
+                           env=dict(env, T_PLATFORM="linux/riscv64"))
+    assert other.returncode == 11 and "Docker here is linux/riscv64. Autonomy was not installed." in other.stderr
     assert not code.exists()
     assert set(log.read_text().splitlines()) <= {
         "docker compose version", "docker ps", "docker version --format {{.Server.APIVersion}}",
