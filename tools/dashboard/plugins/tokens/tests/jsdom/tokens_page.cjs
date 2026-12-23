@@ -42,7 +42,8 @@ async function open(answer) {
   const march = p.w.eval("tokensPage()").midnights(new Date(2027, 2, 16, 12));
   check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
   check("today: sessions and background, and the most of it in a day", /Today of your weekly limits 6\.6% Your sessions 0\.6% Background at most 5\.4% a day/.test(p.text('[data-part="use"]')));
-  check("what is left", /Work resets in 5 days 67% left \| Personal resets in 30 hours 21% left \| Codex not known \| OpenRouter resets in 8 days \$2\.91 left/.test(p.text('[data-part="left"] .r')));
+  check("once, that it is an estimate", (p.text(".tk").match(/Estimated from what each plan reports/g) || []).length === 1);
+  check("what is left", /Work resets in 5 days 67% left \| Personal resets in 30 hours 21% left \| Codex No reading \| OpenRouter resets in 8 days \$2\.91 left/.test(p.text('[data-part="left"] .r')));
   check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
   check("one organization of two stopped it", p.text('[data-part="background"] .r').includes("Building tasks 0.1% 1 of 40 runs Stopped in Tools"));
   check("five sessions and the others", p.text('[data-part="sessions"] .r').endsWith("Volunteer rota 0.7% | Others 1.6%"));
@@ -93,7 +94,7 @@ async function open(answer) {
   Object.assign(bare, { week_known: false, others: { n: 0, used: null }, history: null, left: [], local: [], machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] });
   bare.background.most_in_a_day = null;
   p = await open(() => ({ body: bare }));
-  check("no week can be told: a dash, never zero", /– Your sessions – Background$/.test(p.text('[data-part="use"] .three')) && !p.text(".tk").includes("0%") && !p.text(".tk").includes("NaN"));
+  check("no week can be told: a dash, never zero", /– Your sessions – Background$/.test(p.text('[data-part="use"] .three')) && !p.text(".tk").includes("0%") && !p.text(".tk").includes("NaN") && !p.text(".tk").includes("Estimated"));
   check("a machine that didn't answer is named", p.text(".tk > .say") === "No answer from Home, so this is not everything.");
   check("no history, no way to it", p.text('[data-part="history"]') === "" && p.text('[data-part="sessions"]').endsWith("Nothing"));
   check("no error without figures", p.errors.length === 0 || (console.error(p.errors.slice(0, 3)), false));

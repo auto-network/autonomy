@@ -5,7 +5,7 @@
 
 /* Every fixed word on the screen; everything else is the view state. */
 window.TOKENS_WORDS = {
-  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits',
+  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits', estimated: 'Estimated from what each plan reports',
   aboutTitle: 'How this is counted',
   about: ['Each plan says how much of its week is used. That is divided among everything that ran, by how heavy its calls were. So it is an estimate.',
     'Calls you pay for one by one, and work on your own computer, are not in it.'],
@@ -17,7 +17,7 @@ window.TOKENS_WORDS = {
   without: { 'bead.build': 'Tasks wait in line while this is stopped.', 'summary.question-review': 'Questions reach you unchecked while this is stopped.',
     'summary.page': 'Summaries keep their last text while this is stopped.', other: 'Nothing new starts while this is stopped.' },
   plan: 'Plan', paid: 'Paid by the call', openSession: 'Open the session', usedOn: 'Used on', noPlan: 'No plan recorded', now: 'now', guess: 'Expected',
-  stopped: 'Stopped', stoppedIn: function (names) { return 'Stopped in ' + names.join(', '); }, notKnown: 'not known', hit: 'Limit reached', unexplained: 'Not explained by a recorded call', andMore: 'and more',
+  stopped: 'Stopped', stoppedIn: function (names) { return 'Stopped in ' + names.join(', '); }, notKnown: 'No reading', hit: 'Limit reached', unexplained: 'Not explained by a recorded call', andMore: 'and more',
   range: { month: '30 days', year: '12 months' }, by: { org: 'Organization', model: 'Model', plan: 'Plan' },
   per: { daily: 'a day', weekly: 'a week', monthly: 'a month' },
   noAnswer: function (names) { return 'No answer from ' + names.join(' and ') + ', so this is not everything.'; },
@@ -30,7 +30,7 @@ window.tokensPage = function () {
   return {
     W: W, kinds: KINDS, stack: [{ f: 'unknown', c: '--u' }, KINDS[1], KINDS[0]],
     open: null, all: false, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, waiting: {},
-    at: 0, machines: [], left: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
+    at: 0, week_known: false, machines: [], left: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
 
     // ---- loading ----
     init: function () {
