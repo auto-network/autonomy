@@ -1208,15 +1208,17 @@ def _checkout_source_head(clone: Path) -> None:
     """Detach-checkout ``REPO_ROOT``'s current HEAD commit in ``clone``."""
     from agents import workspace_manager
 
-    workspace_manager._run_git(
-        ["fetch", "--quiet", "--no-tags", str(REPO_ROOT), "HEAD"], cwd=clone, timeout=600,
-    )
-    workspace_manager._run_git(
-        ["checkout", "--force", "--detach", "FETCH_HEAD"], cwd=clone, timeout=600,
-    )
+    # Both in one turn: FETCH_HEAD belongs to the fetch right before it.
+    with workspace_manager._clone_lock(clone):
+        workspace_manager._run_git(
+            ["fetch", "--quiet", "--no-tags", str(REPO_ROOT), "HEAD"], cwd=clone, timeout=600,
+        )
+        workspace_manager._run_git(
+            ["checkout", "--force", "--detach", "FETCH_HEAD"], cwd=clone, timeout=600,
+        )
 
 
-def _ensure_platform_snapshot() -> str | None:
+def _ensure_platform_snapshot() -> str:
     """The host path to mount at ``/workspace/repo`` when nothing else claims it.
 
     A read-only git snapshot of the platform checkout — the managed clone
@@ -1227,8 +1229,10 @@ def _ensure_platform_snapshot() -> str | None:
     of the live root's ``data/`` (org DBs, private keys, session secrets) —
     gitignored state does not survive a clone (auto-j3oj3).
 
-    Returns ``None`` on failure (logged loudly). Callers must launch without
-    a platform mount in that case, never fall back to the live root.
+    Raises ``LaunchFailure`` ("tools-not-ready") when it cannot be prepared,
+    with the cause in the log: a session without it has no graph, no bd and no
+    tools, and nobody would be told (auto-4t9b1). Never fall back to the live
+    root.
     """
     try:
         from agents import workspace_manager
@@ -1246,14 +1250,15 @@ def _ensure_platform_snapshot() -> str | None:
     except Exception as exc:
         print(
             "  ERROR: could not prepare the platform snapshot for "
-            f"/workspace/repo — launching without it, so graph/bd/tools will be "
-            f"absent from this session ({exc}). If this is 'fatal: repository "
+            f"/workspace/repo, so the session is not started ({exc}). If this is 'fatal: repository "
             "... does not exist', the release image dropped its .git and "
             "ensure_managed_clone cannot clone REPO_ROOT — ship the release WITH "
             "its .git (deploy/Dockerfile; NODE-VOLUME-MODEL.md).",
             file=sys.stderr,
         )
-        return None
+        from tools.dashboard import launch_failures
+
+        raise launch_failures.LaunchFailure("tools-not-ready") from exc
 
 
 def _generate_codex_config(base_config: Path, trusted: list[str], run_dir: Path) -> Path | None:
@@ -3560,39 +3565,47 @@ def launch_session(
         _resolved["topo"] = topo
         return True
 
-    prep = prepare_launch(
-        session_type=session_type,
-        name=name,
-        prompt=prompt,
-        mounts=mounts,
-        metadata=metadata,
-        detach=detach,
-        image=image,
-        working_dir=working_dir,
-        harness=harness,
-        extra_env=extra_env,
-        output_dir=output_dir,
-        model=model,
-        global_claude_md=global_claude_md,
-        resume_uuid=resume_uuid,
-        needs_nested_docker=needs_nested_docker,
-        runtime=runtime,
-        startup_script=startup_script,
-        capabilities=capabilities,
-        host_terminal=host_terminal,
-        claude_alias=claude_alias,
-        carried=carried,
-        vault_links=vault_links,
-        credential_group=credential_group,
-        selection_out=selection_out,
-        account_id=account_id,
-        account_org=account_org,
-        initial_message=initial_message,
-        github_repos=github_repos,
-        github_alias_hosts=github_alias_hosts,
-        validate_plan=_validate, lap=_lap,
-        command=command,
-    )
+    from tools.dashboard import launch_failures
+    try:
+        prep = prepare_launch(
+            session_type=session_type,
+            name=name,
+            prompt=prompt,
+            mounts=mounts,
+            metadata=metadata,
+            detach=detach,
+            image=image,
+            working_dir=working_dir,
+            harness=harness,
+            extra_env=extra_env,
+            output_dir=output_dir,
+            model=model,
+            global_claude_md=global_claude_md,
+            resume_uuid=resume_uuid,
+            needs_nested_docker=needs_nested_docker,
+            runtime=runtime,
+            startup_script=startup_script,
+            capabilities=capabilities,
+            host_terminal=host_terminal,
+            claude_alias=claude_alias,
+            carried=carried,
+            vault_links=vault_links,
+            credential_group=credential_group,
+            selection_out=selection_out,
+            account_id=account_id,
+            account_org=account_org,
+            initial_message=initial_message,
+            github_repos=github_repos,
+            github_alias_hosts=github_alias_hosts,
+            validate_plan=_validate, lap=_lap,
+            command=command,
+        )
+    except launch_failures.LaunchFailure:
+        # A person who starts a session reads the sentence. The dispatcher's
+        # runs keep their contract: nothing started, the cause in the log.
+        if not detach:
+            raise
+        return None
     if prep is None:
         return None
     image, working_dir, plan = prep.image, prep.working_dir, prep.plan

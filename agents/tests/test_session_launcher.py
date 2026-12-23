@@ -1864,23 +1864,22 @@ def test_caller_workspace_repo_mount_skips_snapshot(
                else False for s in specs) <= 1
 
 
-def test_snapshot_failure_launches_without_platform_mount(
+def test_a_failed_snapshot_starts_nothing(
     tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
 ):
-    """Snapshot prep failure must NOT fall back to the live host root, and
-    must also skip the uploads bind (its mount point has no parent)."""
-    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot",
-                        lambda: None)
-    result = _run(output_dir=str(tmp_path / "run"))
-    assert result is not None  # the fleet still starts
-    specs = _mount_specs(captured_run[0])
-    container_targets = [s.split(":")[1] for s in specs]
-    assert not any(
-        t == "/workspace/repo" or t.startswith("/workspace/repo/")
-        for t in container_targets
-    )
-    live_root = f"{session_launcher.REPO_ROOT}:"
-    assert not any(s.startswith(live_root) for s in specs)
+    """Without the platform's copy a session has no graph, no bd and no tools
+    (auto-4t9b1): it is not started, and never falls back to the live root.
+    The person's own session says so; a dispatched run returns None."""
+    from tools.dashboard import launch_failures
+
+    def failed():
+        raise launch_failures.LaunchFailure("tools-not-ready")
+
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", failed)
+    with pytest.raises(launch_failures.LaunchFailure):
+        _run(output_dir=str(tmp_path / "run"), detach=False)
+    assert _run(output_dir=str(tmp_path / "run2"), detach=True) is None
+    assert not captured_run
 
 
 def test_stale_graph_db_mount_is_gone(

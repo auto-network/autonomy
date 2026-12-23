@@ -40,6 +40,8 @@ import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
 import tempfile
 import threading
 import sys
@@ -304,13 +306,21 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600,
     return result.stdout
 
 
-_CLONE_LOCKS: dict[Path, threading.Lock] = {}
-_CLONE_LOCKS_GUARD = threading.Lock()
+def _clone_lock_file(clone_path: Path) -> Path:
+    return clone_path.with_name(f".{clone_path.name}.lock")
 
 
-def _clone_lock(clone_path: Path) -> threading.Lock:
-    with _CLONE_LOCKS_GUARD:
-        return _CLONE_LOCKS.setdefault(clone_path, threading.Lock())
+@contextmanager
+def _clone_lock(clone_path: Path):
+    """One git command at a time in a managed clone, across this process's
+    threads and every other process of the node (the dispatcher, the
+    dashboard's next worker): git refuses a second one with "index.lock"
+    instead of waiting. Every opening of the file is a lock of its own, so
+    threads wait for each other too; the kernel frees it with the process."""
+    clone_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(_clone_lock_file(clone_path), "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        yield
 
 
 def _owner_git_auth(url: str, org: str | None) -> dict:
@@ -899,11 +909,12 @@ def _update_readonly_clone(clone: Path, *, git_timeout: int = 600) -> None:
     clone's own checkout must be current. We use ``checkout --detach`` so
     the clone stays on a detached HEAD and never conflicts with worktrees.
     """
-    _run_git(
-        ["checkout", "--force", "--detach", _repo_integration_base_ref(clone)],
-        cwd=clone,
-        timeout=git_timeout,
-    )
+    with _clone_lock(clone):
+        _run_git(
+            ["checkout", "--force", "--detach", _repo_integration_base_ref(clone)],
+            cwd=clone,
+            timeout=git_timeout,
+        )
 
 
 def _repo_identity(url: str) -> tuple[str, str] | str:
