@@ -637,11 +637,32 @@
     return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
 
+  function _createFromStep1(overlay) {
+    var name = (overlay.querySelector('#onboarding-name').value || '').trim();
+    var p1 = overlay.querySelector('#onboarding-password').value;
+    var p2 = overlay.querySelector('#onboarding-password2').value;
+    _busySet(true);
+    _createIdentity(name, p1, p2)
+      .then(function (failures) {
+        if (!O) return;
+        O.hasIdentity = true;
+        O.userName = name;
+        O.setupFailures = failures || [];
+        _identityChanged();
+        // Securing the account waits for the final address (Welcome,
+        // step 3). Unfinished local setup runs again at the next unlock,
+        // so it needs no screen of its own.
+        if (O.setupFailures.length) console.warn('[onboarding] setup steps to retry at unlock', O.setupFailures);
+        _finish();
+      })
+      .catch(_fail);
+  }
+
   // A real form with a username field, so Safari's "Use Strong Password"
   // fills both password fields instead of saving a password and leaving
   // them empty (Mac run 5). Enter submits it, as Continue does.
   function _step1Html(userName) {
-    return '<form id="onboarding-you-form" data-testid="onboarding-step-you" autocomplete="on" novalidate>' +
+    return '<form id="onboarding-you-form" data-testid="onboarding-step-you" method="post" autocomplete="on" novalidate>' +
       '<input type="text" id="onboarding-username" data-testid="onboarding-username" autocomplete="username" ' +
       'class="ob-sr" tabindex="-1" aria-hidden="true" value="' + _esc(userName) + '">' +
       '<label class="ob-label" for="onboarding-name">Your name</label>' +
@@ -668,7 +689,7 @@
     var host = (location.hostname || '').toLowerCase();
     var onNewAddress = host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
     var pw = _ceremonyRoot ? '' :
-      '<form id="onboarding-secure-form" data-testid="onboarding-secure-form" autocomplete="on" novalidate>' +
+      '<form id="onboarding-secure-form" data-testid="onboarding-secure-form" method="post" autocomplete="on" novalidate>' +
       '<input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" autocomplete="username" ' +
       'data-testid="onboarding-addkey-username" value="' + _esc((O && O.userName) || '') + '">' +
       '<label class="ob-label" for="onboarding-addkey-password">Your password</label>' +
@@ -688,6 +709,7 @@
       '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="ob-code">' +
       _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
       '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="ob-btn ghost">Copy</button>' +
+      '<button id="onboarding-recovery-pdf" data-testid="onboarding-recovery-pdf" class="ob-btn ghost">Save as PDF</button>' +
       '</div>' +
       '<p class="ob-hint" id="onboarding-recovery-copied" data-testid="onboarding-recovery-copied" role="status"></p>' +
       '<label class="ob-check">' +
@@ -823,9 +845,26 @@
         nameInput.addEventListener('input', function () { userInput.value = nameInput.value; });
       }
     }
+    if (_pendingRecovery && overlay.querySelector('#onboarding-recovery-code') && window.AutonomyRecoveryPdf
+        && window.AutonomyRecoveryPdf.preload) {
+      window.AutonomyRecoveryPdf.preload().catch(function () { /* the tap says so */ });
+    }
     if (_pendingRecovery && overlay.querySelector('#onboarding-recovery-code')) {
       try { sessionStorage.setItem(_shownKey(), '1'); } catch (e) { /* the notice can't be shown later */ }
     }
+    // The same page with its QR code as the Credentials wizard prints.
+    on('onboarding-recovery-pdf', function () {
+      var said = overlay.querySelector('#onboarding-recovery-copied');
+      var pdf = window.AutonomyRecoveryPdf;
+      if (!_pendingRecovery || !pdf) { if (said) said.textContent = 'Couldn\u2019t make the PDF. Copy the code instead.'; return; }
+      var generated = new Date().toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
+      pdf.save(_pendingRecovery.printable, generated).then(function (how) {
+        if (said) said.textContent = how === 'shared' ? '' : 'Look in your downloads. Print it or move it to a safe place.';
+      }, function (e) {
+        if (e && e.name === 'AbortError') return;   // the share sheet was closed
+        if (said) said.textContent = 'Couldn\u2019t make the PDF. Copy the code instead.';
+      });
+    });
     on('onboarding-recovery-copy', function () {
       var said = overlay.querySelector('#onboarding-recovery-copied');
       var cant = function () {
@@ -855,24 +894,7 @@
     }, true);
     on('onboarding-primary', function () {
       if (O.step === 1) {
-        var name = (overlay.querySelector('#onboarding-name').value || '').trim();
-        var p1 = overlay.querySelector('#onboarding-password').value;
-        var p2 = overlay.querySelector('#onboarding-password2').value;
-        _busySet(true);
-        _createIdentity(name, p1, p2)
-          .then(function (failures) {
-            if (!O) return;
-            O.hasIdentity = true;
-            O.userName = name;
-            O.setupFailures = failures || [];
-            _identityChanged();
-            // Securing the account waits for the final address (Welcome,
-            // step 3). Unfinished local setup runs again at the next unlock,
-            // so it needs no screen of its own.
-            if (O.setupFailures.length) console.warn('[onboarding] setup steps to retry at unlock', O.setupFailures);
-            _finish();
-          })
-          .catch(_fail);
+        _createFromStep1(overlay);
       } else {
         _secure(overlay, _canMakePasskey());
       }

@@ -1023,19 +1023,19 @@ export function credentialsPanel() {
       sheet.id = 'fui-print-sheet';
       sheet.innerHTML =
         '<div class="fui-print-inner">'
-        + '<h1>Autonomy Network — Recovery Code</h1>'
+        + '<h1>Autonomy: your recovery code</h1>'
         + '<div class="fui-print-qr">' + (this._recoveryQr || '') + '</div>'
         + '<div class="fui-print-code">' + this._formatCodeBlocks(this._recoveryPrintable) + '</div>'
         + '<p class="fui-print-gen">Generated ' + gen + '</p>'
         + '<div class="fui-print-how"><h2>What this is</h2>'
-        + '<p>This is the recovery code for an Autonomy Network identity. It is the '
-        + 'last way to get back in if every password and passkey is lost, and it can '
-        + 're-secure the account if one is stolen.</p>'
+        + '<p>This is the recovery code for your Autonomy identity. It is the '
+        + 'last way to get back in if every password and passkey is lost. It also '
+        + 'gets you back in if somebody else changes your password.</p>'
         + '<h2>How to use it</h2>'
-        + '<p>On the sign-in screen, choose “Use recovery code”, then scan this QR '
+        + '<p>On the sign-in screen, choose “Use a recovery code”, then scan this QR '
         + 'code or type the code below. Keep this sheet somewhere safe and offline. '
-        + 'Anyone who has it can recover the identity, and it cannot be re-created if '
-        + 'it is lost.</p></div></div>';
+        + 'Anyone who has it can recover the identity. You can’t make a new one if '
+        + 'you lose it.</p></div></div>';
       const style = document.createElement('style');
       style.id = 'fui-print-style';
       style.textContent =
@@ -1077,40 +1077,9 @@ export function credentialsPanel() {
     },
     _recoveryPdfFile(J, gen) {
       if (typeof window === 'undefined' || !window.qrcode || !this._recoveryPrintable
-          || typeof File === 'undefined') return null;
-      const doc = new J({ unit: 'pt', format: 'letter' });
-      const W = 612;
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
-      doc.text('Autonomy Network \u2014 Recovery Code', W / 2, 88, { align: 'center' });
-      const qr = window.qrcode(0, 'M'); qr.addData(this._recoveryPrintable); qr.make();
-      const n = qr.getModuleCount(); const size = 158.4; const cell = size / n;
-      const x0 = (W - size) / 2; const y0 = 118;
-      doc.setFillColor(0, 0, 0);
-      for (let r = 0; r < n; r += 1) {
-        for (let c = 0; c < n; c += 1) {
-          if (qr.isDark(r, c)) doc.rect(x0 + c * cell, y0 + r * cell, cell + 0.4, cell + 0.4, 'F');
-        }
-      }
-      const words = String(this._recoveryPrintable).split(/[\s-]+/).filter(Boolean);
-      const lines = [];
-      for (let i = 0; i < words.length; i += 4) lines.push(words.slice(i, i + 4).join('   '));
-      doc.setFont('courier', 'bold'); doc.setFontSize(16);
-      let y = y0 + size + 38;
-      lines.forEach((ln) => { doc.text(ln, W / 2, y, { align: 'center' }); y += 22; });
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(85, 85, 85);
-      doc.text('Generated ' + gen, W / 2, y + 2, { align: 'center' }); y += 30;
-      doc.setTextColor(0, 0, 0);
-      const heading = (t) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text(t, 72, y); y += 16; };
-      const para = (t) => {
-        doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
-        const ls = doc.splitTextToSize(t, W - 144); doc.text(ls, 72, y); y += ls.length * 14 + 10;
-      };
-      heading('What this is');
-      para('This is the recovery code for an Autonomy Network identity. It is the last way to get back in if every password and passkey is lost, and it can re-secure the account if one is stolen.');
-      heading('How to use it');
-      para('On the sign-in screen, choose \u201cUse recovery code\u201d, then scan this QR code or type the code below. Keep this sheet somewhere safe and offline. Anyone who has it can recover the identity, and it cannot be re-created if it is lost.');
-      const blob = doc.output('blob');
-      return new File([blob], 'autonomy-recovery-code.pdf', { type: 'application/pdf' });
+          || typeof File === 'undefined' || !window.AutonomyRecoveryPdf) return null;
+      // One maker for this wizard and the set-up (recovery-pdf.js).
+      return window.AutonomyRecoveryPdf.file(J, window.qrcode, this._recoveryPrintable, gen);
     },
     _formatCodeBlocks(printable) {
       return String(printable || '').split(/[\s-]+/).filter(Boolean).join(' &nbsp; ');
@@ -2066,7 +2035,7 @@ const MARKUP = `
     <div class="deep exp">
       <p>Autonomy is <b>self-sovereign</b>: no company holds your keys, and no support line can reset your password. That is what keeps your data yours — and it means <b>you</b> are the only one who can get back in.</p>
       <p>Your <b>recovery code</b> is the last way in if you ever lose every password and passkey. Printed and kept offline, it opens your identity again and lets you set a new password.</p>
-      <p>It also <b>protects you from takeover</b>: because the code lives offline — not on any device an attacker can reach — it can re-secure your account even if someone steals a password or passkey.</p>
+      <p>It also gets you back in if somebody else changes your password.</p>
       <div class="recwarn"><b>Keep it offline.</b> Print it and store it somewhere safe. Anyone who has it can recover your identity, and it cannot be re-created if you lose it.</div>
       <button class="btn btn-rec" style="width:100%;margin-top:14px" @click="generateRecoveryCode()">Generate recovery code</button>
     </div>

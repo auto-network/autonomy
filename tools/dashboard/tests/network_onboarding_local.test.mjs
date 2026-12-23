@@ -254,6 +254,24 @@ test('the name step is a form with a username field, and Enter continues', async
   assert.equal(calls.posts.length, 1);
 });
 
+test('Save as PDF hands the code shown to the PDF maker', async () => {
+  const { w } = boot({ armorHasRecovery: false, recovery: {
+    newRecoveryCode: async () => ({ code: new Uint8Array([1]), printable: 'TIDE-HARBOUR-41-LANTERN' }),
+    enrolRecoveryCode: async () => ({ generation: 1 }),
+  } });
+  const saved = [];
+  let preloaded = 0;
+  w.AutonomyRecoveryPdf = { preload: async () => { preloaded += 1; }, save: async (printable, generated) => { saved.push([printable, typeof generated]); return 'downloaded'; } };
+  await w.AutonomyOnboarding.open({ step: 2 });
+  const q = s => w.document.querySelector(s);
+  assert.equal(q('#onboarding-recovery-pdf').textContent, 'Save as PDF');
+  assert.ok(preloaded >= 1);   // loaded when the code is shown, not at the tap
+  q('#onboarding-recovery-pdf').click();
+  await settle(); await settle();
+  assert.deepEqual(saved, [['TIDE-HARBOUR-41-LANTERN', 'string']]);
+  assert.equal(q('#onboarding-recovery-copied').textContent, 'Look in your downloads. Print it or move it to a safe place.');
+});
+
 // Every password prompt carries the identity's name as its username, and
 // Secure your account's password is a real form (Mac run 5, option A); the
 // localhost hint appears only away from localhost.
