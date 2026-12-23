@@ -326,17 +326,30 @@ def _claude_starter(path: Path) -> str | None:
     return None
 
 
+def _claude_transcript(session: str, beside: Path) -> Path | None:
+    """The transcript of *session* in the folder of *beside*, or in another
+    project folder next to it: Claude keeps one per working directory."""
+    name = f"{session}.jsonl"
+    if Path(name).name != name:
+        return None
+    try:
+        folders = [beside.parent, *sorted(d for d in beside.parent.parent.iterdir() if d.is_dir())]
+    except OSError:
+        folders = [beside.parent]
+    return next((d / name for d in folders if (d / name).is_file()), None)
+
+
 def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
     """For a transcript started, at any depth, inside one of the sessions *own*:
     that session's transcript. None when *path* is not such an inner run."""
     own, found = set(own), path
     for _ in range(8):
         starter = _claude_starter(found)
-        if starter is None or Path(starter).name != starter:
+        found = _claude_transcript(starter, path) if starter else None
+        if found is None:
             return None
-        found = path.with_name(f"{starter}.jsonl")
         if starter in own and _claude_starter(found) not in own:
-            return found if found.is_file() else None
+            return found
     return None
 
 
@@ -360,7 +373,7 @@ def _is_primary_jsonl(jsonl_path: Path) -> bool:
     if is_grok_sidecar(jsonl_path):
         return False
     starter = _claude_starter(jsonl_path)
-    if starter is not None and jsonl_path.with_name(f"{Path(starter).name}.jsonl").is_file():
+    if starter is not None and _claude_transcript(starter, jsonl_path) is not None:
         return False
     return _classify_transcript(jsonl_path).kind == "main"
 
@@ -2792,8 +2805,8 @@ class SessionMonitor:
         if own is None:
             return False
         began = []
-        for path in {linked, *(linked.with_name(f"{u}.jsonl") for u in uuids)}:
-            if path.is_file() and _claude_own_file(path, uuids) == own:
+        for path in {linked, *(_claude_transcript(u, linked) for u in uuids)} - {None}:
+            if _claude_own_file(path, uuids) == own:
                 with open(path, "rb") as f:
                     stamp = _TIMESTAMP.search(f.read(65536))
                 began += [stamp[1].decode()] if stamp else []
@@ -5418,6 +5431,8 @@ class SessionMonitor:
                     )
                 was_linked = bool(row.get("jsonl_path"))
                 try:
+                    if was_linked:      # it may lie outside the folder scanned here
+                        self._return_to_own_file(row, Path(row["jsonl_path"]))
                     dp = Path(res_dir)
                     if dp.is_dir():
                         for jsonl in sorted(dp.rglob("*.jsonl")):

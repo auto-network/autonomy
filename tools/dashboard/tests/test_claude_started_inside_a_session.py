@@ -49,16 +49,26 @@ async def _watching(env):  # noqa: F811
     return mon
 
 
+#: Claude keeps a transcript under the folder it was started in.
+FOLDERS = pytest.mark.parametrize("where", ["-workspace-repo", "-tmp-cp"])
+
+
+def _folder(env, where):  # noqa: F811
+    (env.folder.parent / where).mkdir(exist_ok=True)
+    return env.folder.parent / where
+
+
+@FOLDERS
 @pytest.mark.asyncio
-async def test_an_inner_run_and_one_inside_it_do_not_take_the_view(linked):
+async def test_an_inner_run_and_one_inside_it_do_not_take_the_view(linked, where):
     mon = await _watching(linked)
     for starter, me in ((OWN, INNER), (INNER, DEEPER)):
-        path = linked.folder / f"{me}.jsonl"
+        path = _folder(linked, where) / f"{me}.jsonl"
         path.write_text(_inner_text(starter, me))
         mon.observe_rollout(NAME, path, source="IN_CREATE", create_event=True)
         await _settle(mon)
         assert linked.at() == str(linked.own)
-    assert linked.sm._find_primary_jsonls(linked.folder) == [linked.own]
+    assert linked.sm._find_primary_jsonls(linked.folder.parent) == [linked.own]
 
 
 @pytest.mark.parametrize("inner", [True, False])
@@ -79,13 +89,15 @@ async def test_a_new_file_waits_for_its_first_record(linked, inner):
     assert linked.at() == str(linked.own if inner else path)
 
 
+@FOLDERS
 @pytest.mark.asyncio
-async def test_a_session_already_on_an_inner_run_returns_and_shows_what_was_missed(linked):
+async def test_a_session_already_on_an_inner_run_returns_and_shows_what_was_missed(linked, where):
+    folder = _folder(linked, where)
     for me, ts in ((INNER, "2026-12-23T00:50:00.000Z"), (DEEPER, "2026-12-23T00:54:00.000Z")):
-        (linked.folder / f"{me}.jsonl").write_text(_inner_text(OWN, me, ts))
-    wrong = linked.folder / f"{DEEPER}.jsonl"
+        (folder / f"{me}.jsonl").write_text(_inner_text(OWN, me, ts))
+    wrong = folder / f"{DEEPER}.jsonl"
     for me in (OWN, INNER, DEEPER):
-        linked.db.update_jsonl_link(NAME, session_uuid=me, jsonl_path=str(linked.folder / f"{me}.jsonl"), file_offset=0)
+        linked.db.update_jsonl_link(NAME, session_uuid=me, jsonl_path=str((linked.folder if me == OWN else folder) / f"{me}.jsonl"), file_offset=0)
     with linked.own.open("a") as f:
         f.write(_claude_line("missed", ts="2026-12-23T00:51:00.000Z") + "\n")
     assert linked.at() == str(wrong)
