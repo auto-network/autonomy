@@ -337,6 +337,20 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
   step(person+' continues past your vault',()=>tap(person,'[data-testid="welcome-vault-continue"]','[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]'));
   return textOf(person,'[data-testid="welcome-reach-summary"]');
 }
+// Step 6 of the onboarding, Software updates, ends the set-up: "Go to your
+// dashboard without a session" (no assistant is signed in here). It leads to
+// the front page; until /summary is served as the whole app (auto-1222-233934's
+// repair) that page has no header, so the dashboard is opened at /beads, as
+// a person would type it.
+function finishSetup(person){
+  tap(person,'[data-testid="welcome-step6-skip"]',null);
+  for(let i=0;i<40;i++){
+    command('sleep',['0.25']);
+    try{if(js(person,'location.pathname')!=='/welcome')break;}catch{/* between two pages */}
+  }
+  try{waitFor(person,'[data-testid="identity-trigger"]','#onboarding-error, .mem-error',8000);}
+  catch(error){browser(person,'open',js(person,'location.origin')+'/beads');}
+}
 function openFirstTime(compose,person,port){
   const code=compose('exec','-T','-u','autonomy',person,'python3','-m','tools.dashboard.first_setup').trim();
   browser(person,'open','https://localhost:'+port+'/first-setup#code='+code);
@@ -464,7 +478,7 @@ try{
   evidence.tls={selfSigned:true,ca:false,verification:'curl and browser',publicCertificate:tlsDirectory+'/server.crt'};
   // Desktop-height viewport so each evidence screenshot holds a whole screen.
 
-scenario({tap,fill,onboardToOrganization,browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
+scenario({tap,fill,onboardToOrganization,finishSetup,browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,launchFleetJoiner,readCopiedText,compose,openFirstTime:(person,port)=>openFirstTime(compose,person,port)});
 
 }catch(error){
   evidence.status='failed';

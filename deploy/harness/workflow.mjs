@@ -13,7 +13,7 @@ const orgVault=process.argv.includes('--org-vault');
 // relay issues no certificate, so the run ends there; it exists to witness the
 // personal connector behind a live publication (Windows run 5, 2026-09-27).
 const reachMode=(process.argv.find(arg=>arg.startsWith('--reach='))||'--reach=local').slice('--reach='.length);
-createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime,onboardToOrganization})=>{
+createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboarding':'membership',output:process.argv.slice(2).find(arg=>!arg.startsWith('--'))}).runScenario(({browser,js,action,waitFor,waitValue,lockAndUnlock,memberRows,click,textOf,setPersonalProfile,openOrganizationSettings,save,withStep,evidence,directory,run,output,alicePort,bobPort,relayOrigin,compose,openFirstTime,onboardToOrganization,finishSetup})=>{
   const vault=orgVault?orgVaultSteps({browser,js,action,waitFor,click,save,withStep,compose,evidence,alicePort,bobPort}):null;
   withStep('alice','open alice home',()=>{openFirstTime('alice',alicePort);browser('alice','set','viewport','1280','900');});
   withStep('alice','save fresh start',()=>save('alice','fresh-start',browser('alice','snapshot','-i')));
@@ -54,12 +54,14 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   withStep('alice','save alice personal profile',()=>setPersonalProfile('alice','Alice','Organization founder',directory+'fixtures/alice-photo.png'));
   withStep('alice','start org create',()=>action('alice','[data-testid="welcome-create"]',{},'#create-org-name'));
   withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':'Simulation Organization'},'.or-in-bare','#create-org-error'));
-  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="create-org-success"]','#create-org-error'));
+  // A connected organization closes its screen at once and the set-up moves
+  // on to Software updates; only a failed registration stays, saying so.
+  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
   // Founding registers the organization on the registry in the same ceremony
   // (auto-2vseu). The success screen states it, and the registry must hold the
   // founding checkpoint BEFORE any invite step: an unregistered outcome fails
   // here with the product's own reason, never later in a publish step.
-  withStep('alice','observe registration on the success screen',()=>waitFor('alice','[data-testid="create-org-registered"]','[data-testid="create-org-unregistered"]',30000));
+  withStep('alice','organization registered, no failure shown',()=>{const failed=js('alice',`(()=>{const e=document.querySelector('[data-testid="create-org-unregistered"]');return e&&e.getClientRects().length?e.textContent.trim():''})()`);if(failed)throw new Error('the organization is not registered: '+failed);});
   withStep('alice','registry holds the founding checkpoint',()=>{
     // /api/orgs lists {org: {slug, id, …}, identity_resolved} entries.
     const orgId=js('alice',"fetch('/api/orgs').then(r=>r.json()).then(j=>{const list=Array.isArray(j)?j:(j.orgs||[]);const hit=list.map(o=>o.org||o).find(o=>o.slug==='simulation-organization');return hit?hit.id:null})");
@@ -72,7 +74,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   });
   withStep('alice','save organization-created-and-founded',()=>save('alice','organization-created-and-founded',browser('alice','snapshot','-i')));
   if(onboardingOnly){
-    withStep('alice','finish onboarding',()=>action('alice','#create-org-finish',{},'[data-testid="welcome-open-workspace"]','#create-org-error'));
+    withStep('alice','finish onboarding',()=>waitFor('alice','[data-testid="welcome-open-workspace"]','#create-org-error'));
     withStep('alice','save onboarding-complete',()=>save('alice','onboarding-complete',browser('alice','snapshot','-i')));
     // Step 3 starts the first session in Getting Started and lands on it
     // (design of record graph://5f2f5a49-00d v11 §10.6).
@@ -92,7 +94,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
       session:js('alice',`(async()=>{const name=location.pathname.split('/').pop();const s=await (await fetch('/api/session/'+name)).json();return {path:location.pathname,tmux_name:name,project:s.project||s.session&&s.session.project||null,startup_state:s.startup_state||s.session&&s.session.startup_state||null,raw:JSON.stringify(s).slice(0,600)};})()`)}));
     evidence.status='passed';
   }else{
-    withStep('alice','open settings panel',()=>browser('alice','click','#create-org-goto-settings'));
+    withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
     withStep('alice','open organization settings',()=>openOrganizationSettings('alice'));
     withStep('alice','open membership rail',()=>action('alice','[data-testid="orgset-rail-membership"]',{},'[data-testid="membership-members"]'));
     withStep('alice','open invites tab',()=>action('alice','button[data-tab="invites"]',{},'[data-action="open-mint"]'));
