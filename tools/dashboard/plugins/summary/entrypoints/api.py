@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.dashboard import api_auth, remote_api
-from tools.dashboard.plugins.summary import librarian
+from tools.dashboard.plugins.summary import asked, librarian
 from tools.summaryview import kit
 
 MOCK = bool(os.environ.get("DASHBOARD_MOCK"))
@@ -503,6 +503,59 @@ async def post_message_dismiss(request: Request) -> JSONResponse:
         if key.startswith("msg:") and await asyncio.to_thread(rt.put_message_away, org, key[4:]):
             return JSONResponse({"ok": True})
     return _err("no such message", 404)
+
+
+async def _session_body(request: Request):
+    """(session, organization, body) of a session's own call, or its refusal."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    if who[1] not in _asks().PAGE_ORGS:
+        return _err(f"The front page does not show the {who[1]} organization yet", 403)
+    return (*who, body if isinstance(body, dict) else {})
+
+
+def _links(body: dict) -> dict:
+    return {**{k: str(body.get(k) or "") for k in ("bead", "waits_for", "declined")},
+            "begun": body.get("begun") is True, "commits": body["commits"][:asked.COMMITS_MAX] if isinstance(body.get("commits"), list) else []}
+
+
+async def post_took(request: Request) -> JSONResponse:
+    """The calling session names something the operator asked it for
+    (`graph ask took`), or, with an id, says more about it."""
+    got = await _session_body(request)
+    if isinstance(got, JSONResponse):
+        return got
+    session, org, body = got
+    rt = _asks()
+    svc, ref, line = rt.asked_service(), f"{session}@{rt.machine_label()}", str(body.get("line") or "")
+    rid = request.path_params.get("request_id")
+    if rid:
+        out = await asyncio.to_thread(lambda: svc.update(org, ref, rid, line=line, **_links(body)))
+    else:
+        out = await asyncio.to_thread(lambda: svc.take(org, ref, librarian.machine_tag(), line=line, words=str(body.get("words") or ""),
+                                                       message=str(body.get("message") or ""), holder=str(body.get("session") or ""),
+                                                       **_links(body)))
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
+async def get_took(request: Request) -> JSONResponse:
+    """What the calling session has taken, and where each stands."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.PAGE_ORGS:
+        return _err(f"The front page does not show the {org} organization yet", 403)
+    ref = f"{session}@{rt.machine_label()}".lower()
+    items = await asyncio.to_thread(rt.asked_service().view, org)
+    return JSONResponse({"requests": [{**{k: v[k] for k in ("id", "line", "words", "state", "at", "bare")}, "stands": asked.says(v)}
+                                      for v in items if ref in (v["ref"].lower(), v["named_by"].lower())]})
 
 
 async def post_reply(request: Request) -> JSONResponse:
@@ -1064,6 +1117,8 @@ async def ask_librarian_loop() -> None:
                               lambda o=org: runtime.waiting_service().tick(o))
                     await run(f"attention reviews of {org}", "attention review tick failed",
                               lambda o=org: runtime.attention_service().tick(o))
+            # Seconds the first time, and answers come first: last in the pass.
+            await run("the commits this process runs", "could not read which commits this process runs", asked.RUNNING.read)
             if status_due:
                 status_at = time.monotonic()
             # On failure the marks stay held for the next pass.
@@ -1097,6 +1152,9 @@ routes: list[Route] = [
     Route("/api/summary/message", post_message, methods=["POST"]),
     Route("/api/summary/answer/arrived", post_answer_arrived, methods=["POST"]),
     Route("/api/summary/say", post_say, methods=["POST"]),
+    Route("/api/summary/took", get_took, methods=["GET"]),
+    Route("/api/summary/took", post_took, methods=["POST"]),
+    Route("/api/summary/took/{request_id}", post_took, methods=["POST"]),
     Route("/api/summary/say/seen", get_say_seen, methods=["GET"]),
     Route("/api/summary/message/dismiss", post_message_dismiss, methods=["POST"]),
     Route("/api/summary/message/{message_id}/reply", post_reply, methods=["POST"]),

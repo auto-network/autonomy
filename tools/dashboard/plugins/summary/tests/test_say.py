@@ -27,7 +27,7 @@ def p(monkeypatch):
     e.now = asks._ts("2026-12-23T00:00:00Z")
     monkeypatch.setattr(asks, "now_iso", now)
     monkeypatch.setattr(runtime, "MOCK", True)
-    for name, v in (("_ASKS", e.svc), ("_SEEN", seen.SeenBook(seen.MemorySeenStore())), ("_SUCCESSION", None), ("_MESSAGES", None), ("_SAY", None), ("_ANSWERING", None)):
+    for name, v in (("_ASKS", e.svc), ("_SEEN", seen.SeenBook(seen.MemorySeenStore())), ("_SUCCESSION", None), ("_MESSAGES", None), ("_SAY", None), ("_ANSWERING", None), ("_ASKED", None)):
         monkeypatch.setattr(runtime, name, v)
     monkeypatch.setattr(runtime, "_overview_topic", lambda o, s: {})
     monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")

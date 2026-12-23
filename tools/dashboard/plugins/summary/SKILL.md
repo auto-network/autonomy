@@ -121,6 +121,29 @@ wrote it, soon, in one to three plain sentences (at most 400 characters):
 `graph ask reply ID "It's live since this morning; the phone test is next."`
 Reply again when there is something new.
 
+## What they ask you for
+
+The front page has a card "You asked for": each thing they asked, in their
+words, and where it stands. It holds what sessions name, so name each request
+when you hear it, whether they wrote it on the page or typed it to you:
+
+```bash
+graph ask reply ID "Both are taken. The photo button comes first." --took "A button to add a photo" --took "See what I asked for"
+graph ask took "A button to add a photo" --words "I would like a button to add a photo" --waits-for "after the box"
+graph ask took "…" --words "…" --for SESSION # when another session will do it; both of you can say more
+graph ask took ID --bead auto-xxxxx          # its task; "being built" follows from the task
+graph ask took ID --begun                    # the same, for something without a task
+graph ask took ID --commit SHA               # when it is committed; "live" follows by itself once that code runs
+graph ask took ID --declined "why not"
+graph ask took list
+```
+
+- The line is a short version of **their** words, not of your change. `--words`
+  is their sentence, copied exactly. One line for each thing; a message that asks
+  for nothing gets none.
+- You never type that it is built or live. Link the task and the commits, and it follows.
+- "Heard" and nothing else for a day is a fault: say what it waits for.
+
 ## Your overview
 
 Keep a short markdown overview of your state and update it at milestones:

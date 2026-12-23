@@ -100,7 +100,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover", "reply")
+ASK_VERBS = ("list", "withdraw", "progress", "adopt", "handover", "reply", "took")
 
 
 def _pairs(values, flag):
@@ -230,6 +230,38 @@ def _print_adopted(out: dict) -> None:
         print(f"{out['busy']} more in use just now; they follow within a minute (graph ask list)")
 
 
+def _patch(commit: str) -> dict:
+    """A commit by what it changes: its id is new after every rebase, this is not."""
+    import subprocess
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--verify", f"{commit}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
+        shown = subprocess.run(["git", "show", sha], capture_output=True, check=True).stdout
+        return {"id": sha, "patch": subprocess.run(["git", "patch-id", "--stable"], input=shown, capture_output=True, check=True).stdout.decode().split()[0]}
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        print(f"graph ask took: {commit!r} is not a commit with changes in it, seen from here", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def cmd_took(api, args) -> None:
+    """graph ask took: name what the operator asked for, and say what it is linked to."""
+    import re
+    if args.words[1:] == ["list"]:
+        for r in api("GET", "/api/summary/took").get("requests", []):
+            print(f"  {r['id']}  {r['line']}\n            {r['stands']}" + ("  (say what it waits for, or link its task)" if r["bare"] else ""))
+        return
+    if len(args.words) != 2:
+        print('graph ask took "short line" --words "the operator\'s sentence" [--message ID] [--for SESSION] [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA]\n'
+              "graph ask took ID [--bead ID] [--begun] [--waits-for TEXT] [--commit SHA] [--declined WHY]\ngraph ask took list", file=sys.stderr)
+        raise SystemExit(2)
+    body = {"bead": args.bead or "", "waits_for": args.waits_for or "", "declined": args.declined or "", "begun": bool(args.begun), "commits": [_patch(c) for c in args.commit or []]}
+    if re.fullmatch(r"[0-9a-f]{8}", args.words[1]):
+        out = api("POST", f"/api/summary/took/{args.words[1]}", {**body, "line": args.title or ""})
+    else:
+        out = api("POST", "/api/summary/took", {**body, "line": args.words[1], "words": args.quote or "", "message": args.message or "",
+                                                "session": args.for_session or ""})
+    print(f"{out['id']}  {out['line']}: {out['state']}" + (f"\n{out['note']}" if out.get("note") else ""))
+
+
 def cmd_ask(args) -> None:
     api = _api()
     verb = args.words[0] if args.words and args.words[0] in ASK_VERBS else None
@@ -244,6 +276,8 @@ def cmd_ask(args) -> None:
     if verb == "withdraw":
         print(json.dumps(api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/withdraw", {})))
         return
+    if verb == "took":
+        return cmd_took(api, args)
     if verb == "reply":
         if len(args.words) < 3:
             print('graph ask reply MESSAGE-ID "one to three plain sentences"', file=sys.stderr)
@@ -253,8 +287,15 @@ def cmd_ask(args) -> None:
             print("not shown yet; put it differently (once):")
             for n in out.get("notes", []):
                 print("  - " + n)
+            if args.took:
+                print("nothing was taken yet either; send --took again with the reply")
         else:
             print("your reply is on their page, under their message")
+            for line in args.took or []:
+                r = api("POST", "/api/summary/took", {"line": line, "message": args.words[1]})
+                print(f"  {r['id']}  {r['line']}: {r['state']}")
+            if args.took:
+                print("They see that you heard these. Say what each waits for, or link its task: graph ask took ID --waits-for TEXT | --bead ID")
         return
     if verb in ("handover", "adopt") and len(args.words) < 2:
         print(f"graph ask {verb} " + ("NEW-SESSION" if verb == "handover" else "OLD-SESSION[@MACHINE]"), file=sys.stderr)
@@ -377,7 +418,7 @@ def register(sub) -> None:
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
                      "--default ID   |   graph ask list | withdraw ID | progress ID --step N/--done/--failed WHY "
                      "--headline TEXT --detail TEXT "
-                     "| reply MESSAGE-ID TEXT | adopt OLD-SESSION | handover NEW-SESSION"))
+                     "| reply MESSAGE-ID TEXT [--took LINE ...] | took LINE --words TEXT | adopt OLD-SESSION | handover NEW-SESSION"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
@@ -409,6 +450,15 @@ def register(sub) -> None:
     a.add_argument("--look-first", action="store_true", help="first tap opens the detail, second answers")
     a.add_argument("--id", help="stable ask id (to resend a returned ask)")
     a.add_argument("--from", dest="from_file", metavar="FILE", help="the whole ask as JSON")
+    a.add_argument("--took", action="append", metavar="LINE", help="reply: something they asked for in that message, in a short line of their words (repeat)")
+    a.add_argument("--words", dest="quote", metavar="TEXT", help="took: the operator's own sentence, copied exactly")
+    a.add_argument("--message", metavar="ID", help="took: the front page message it came from; its words are used")
+    a.add_argument("--bead", metavar="ID", help="took: the task that does it")
+    a.add_argument("--commit", action="append", metavar="SHA", help="took: a commit that does it (repeat); it stays linked when landing gives it a new id")
+    a.add_argument("--waits-for", metavar="TEXT", help="took: what comes first, e.g. \"after the box\"")
+    a.add_argument("--begun", action="store_true", help="took: it is being worked on (a task that is in progress says so by itself)")
+    a.add_argument("--for", dest="for_session", metavar="SESSION", help="took: the session that will do it, when that isn't you")
+    a.add_argument("--declined", metavar="WHY", help="took: why it will not be done")
     a.add_argument("--done", action="store_true", help="progress: the work is finished")
     a.add_argument("--failed", metavar="WHY", help="progress: the work stopped, and why")
     a.add_argument("--note", help=argparse.SUPPRESS)      # now --detail

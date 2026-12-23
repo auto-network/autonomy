@@ -42,3 +42,4 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:SessionRequestV1

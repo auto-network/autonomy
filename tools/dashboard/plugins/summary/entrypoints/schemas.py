@@ -437,6 +437,37 @@ class SessionMessageReplyV1(SettingSchema):
     to: str = field(default="", description="Before session.successor: name@machine of the successor")
 
 
+REQUEST_SET_ID = "session.request"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:request")
+@written_by("dashboard")
+class SessionRequestV1(SettingSchema):
+    """One thing the operator asked for, as the session that heard it named it
+    (asked.py). Where it stands is worked out when read and is not stored.
+    Key: ``<session>@<its machine>:<id>``; only that session, or the one that
+    carries on its work, changes it."""
+
+    set_id = REQUEST_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session_ref: str = field(required=True, description="name@machine of the session that does it")
+    named_by: str = field(default="", description="name@machine of the session that named it, where that is another one")
+    begun: str = field(default="", description="ISO-8601, when its session said it had begun; for one without a task")
+    line: str = field(required=True, description="A short version of the operator's words")
+    words: str = field(required=True, description="The operator's own sentence")
+    message: str = field(default="", description="Id of the front page message it came from, if any")
+    bead: str = field(default="", description="The task that does it")
+    commits: list = field(default_factory=list, description="[{id, patch}]: the commits that do it; patch = git patch-id --stable, "
+                                                            "which landing does not change")
+    waits_for: str = field(default="", description="What comes first, in words, while it is only heard")
+    declined: str = field(default="", description="Why it will not be done")
+    at: str = field(required=True, description="ISO-8601, when the session named it")
+    updated_at: str = field(required=True, description="ISO-8601, the session's last word on it")
+
+
 SUCCESSOR_SET_ID = "session.successor"
 
 

@@ -15,7 +15,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, ATTENTION_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -897,7 +897,16 @@ def page_messages(org: str, seen: dict[str, str] | None, topics: list[dict]) -> 
         def label(ref: str) -> str:
             title = titles.get(ref) or names.get(ref) or ""
             return title[:60] if title and not SESSION_ID.match(title) else "the session"
-        return message_service().for_page(org, seen, label, away=seen_book().all() or {})
+        out = message_service().for_page(org, seen, label, away=seen_book().all() or {})
+        heard: dict[str, list] = {}
+        for v in reversed(asked_for(org) if any(m.get("reply") for m in out) else []):      # in the order they were named
+            if v["message"]:
+                from tools.dashboard.plugins.summary import asked
+                heard.setdefault(v["message"], []).append({"id": v["id"], "line": v["line"], "state": v["state"], "stands": asked.says(v)})
+        for m in out:
+            if m.get("reply") and heard.get(m["id"].rpartition(":")[2]):
+                m["heard"] = heard[m["id"].rpartition(":")[2]]
+        return out
     except Exception:  # noqa: BLE001
         logger.warning("summary: messages of %s unreadable", org, exc_info=True)
         return []
@@ -933,7 +942,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 
@@ -951,6 +960,39 @@ def who_answers(org: str) -> str:
     me = my_persona(org)
     row = answering_store().get(org, me) if me else None
     return succession().follow(org, row["session"]) if row and row.get("session") else ""
+
+
+_ASKED = None
+
+
+def asked_service():
+    global _ASKED
+    if _ASKED is None:
+        from tools.dashboard.dao import beads as dao_beads
+        from tools.dashboard.plugins.summary import asked
+        _ASKED = asked.AskedService(
+            MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
+            beads=(lambda org, ids: {}) if MOCK else lambda org, ids: dao_beads.get_bead_statuses(ids, org=org),
+            message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
+            follow=lambda org, ref: succession().follow(org, ref), known=_running_ref)
+    return _ASKED
+
+
+def _running_ref(org: str, name: str) -> str:
+    """The full name@machine of a session the caller named, if it is one of
+    *org*'s that runs; a bare name is enough when only one machine has it."""
+    rows = {ref: r for ref, r in _sessions_everywhere().items() if ref.lower() == name.lower() or ref.partition("@")[0] == name}
+    rows = [ref for ref, r in rows.items() if (r.get("org") or org) == org and str(r.get("state") or "").lower() != "dead"]
+    return rows[0] if len(rows) == 1 else ""
+
+
+def asked_for(org: str) -> list[dict]:
+    """What the operator asked for; the page stands without it."""
+    try:
+        return asked_service().view(org)
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the requests of %s are unreadable", org, exc_info=True)
+        return []
 
 
 def say_service():
@@ -1402,9 +1444,8 @@ def build_state(selected: dict | None = None) -> dict:
             topics["p-" + pkey] = {"id": "p-" + pkey, "label": updates.clip(rec["name"], 24).replace(" &\u2026", "\u2026"), "title": rec["name"][:80],
                                    "source": {"kind": "session", "ref": ""}, "now": "", "asks": [],
                                    "_t": asks_first(rec), **({"status": status} if status else {}), **({"run": run} if run else {})}
-        for key, row in rows:
-            if not on_page(row, now):
-                continue
+        def section(row: dict) -> dict:
+            """The section a card of this session belongs to, made when it is the first there."""
             sid = row["session_ref"]
             if projs:
                 from tools.dashboard.plugins.summary import projects
@@ -1420,6 +1461,12 @@ def build_state(selected: dict | None = None) -> dict:
                                    "source": None if asks.is_dashboards(row) else {"kind": "session", "ref": sid},
                                    "now": "", "asks": [], "_t": row.get("created_at", "")}
                 t.update(ov)
+            return t
+
+        for key, row in rows:
+            if not on_page(row, now):
+                continue
+            t = section(row)
             card = asks.page_ask(svc.with_designs(key, row), key)
             if card["ref"]:                     # its working title, for the link that names it
                 title = titles.get(row["session_ref"]) or row.get("session_label") or ""
@@ -1433,9 +1480,16 @@ def build_state(selected: dict | None = None) -> dict:
                 if (row.get("answer") or {}).get("old") and card["state"] != "yours":
                     card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
             t["asks"].append(card)
+        requests: dict[str, tuple[dict, list]] = {}
+        for v in asked_for(org):
+            t = section({"session_ref": v["ref"], "session": v["ref"].partition("@")[0], "created_at": v["at"]})
+            requests.setdefault(t["id"], (t, []))[1].append(v)
+        for t, items in requests.values():
+            t["asked"] = asked_service().for_page(items, lambda ref: next(
+                (x for x in (titles.get(ref), ) if x and not SESSION_ID.match(x)), "the session"))
         # A project with neither a question nor a status is sent only when a
         # status could be written: the page keeps it among its quiet sections.
-        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run")}
+        topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked")}
         for k, t in topics.items():
             if k.startswith("p-"):              # a message goes to the session the operator heard from last
                 refs = sorted((a["updated_at"], a["ref"]["ref"]) for a in t["asks"]

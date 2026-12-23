@@ -22,6 +22,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionRequestV1
 
 /**
  * session.overview#1
@@ -482,4 +483,35 @@ export interface SessionAnsweringV1 {
   at: string;
   /** The session that asked for it, when it came from an approval */
   by?: string;
+}
+
+/**
+ * session.request#1
+ * Access pattern: keyed_per_entity (key strategy: subject:request)
+ */
+export interface SessionRequestV1 {
+  /** name@machine of the session that does it */
+  session_ref: string;
+  /** name@machine of the session that named it, where that is another one */
+  named_by?: string;
+  /** ISO-8601, when its session said it had begun; for one without a task */
+  begun?: string;
+  /** A short version of the operator's words */
+  line: string;
+  /** The operator's own sentence */
+  words: string;
+  /** Id of the front page message it came from, if any */
+  message?: string;
+  /** The task that does it */
+  bead?: string;
+  /** [{id, patch}]: the commits that do it; patch = git patch-id --stable, which landing does not change */
+  commits?: unknown[];
+  /** What comes first, in words, while it is only heard */
+  waits_for?: string;
+  /** Why it will not be done */
+  declined?: string;
+  /** ISO-8601, when the session named it */
+  at: string;
+  /** ISO-8601, the session's last word on it */
+  updated_at: string;
 }

@@ -1,0 +1,276 @@
+"""What the operator asked for, in their words, and where each stands.
+
+The operator, 2026-12-23 (OD-132): "I just gave you like two items to work on.
+Does that like show up in a card? ... How do I know that you've captured that
+work and are tracking it?" A session that hears a request names it, under a
+reply on the front page or from its own transcript alike (``graph ask took``).
+
+A row holds what was asked and what it is linked to. Where it stands is worked
+out when it is read, never typed (stands): from the task, and from whether its
+commits are in the code this dashboard runs. A commit is known by git's patch
+id, because landing rebases it and gives it a new commit id; an OD number or a
+title is no link at all. A landing that changes the patch leaves the line at
+"being built" until the session links the new commit: late, never false.
+Design: auto-vcpfh.
+"""
+from __future__ import annotations
+
+import re
+import secrets
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from tools.dashboard.plugins.summary import asks, updates
+
+LINE_MAX, WORDS_MAX, WAITS_MAX, WHY_MAX = 80, 2000, 60, 200
+KEEP_S = 30 * 86400             # on the page at all; what isn't finished stays
+BARE_S = 86400                  # heard, nothing said since: a fault somebody should see
+COMMITS_MAX, EARLIER_MAX = 20, 50
+STATES = ("heard", "making", "closed", "built", "live", "undone", "declined")
+DONE = ("live", "declined")
+REPO = Path(__file__).resolve().parents[4]
+WINDOW = "60 days ago"
+_HEX = re.compile(r"[0-9a-f]{40}")
+
+
+def _git(*args: str, stdin: bytes | None = None) -> bytes:
+    return subprocess.run(["git", "-C", str(REPO), *args], input=stdin, capture_output=True, timeout=60, check=True).stdout
+
+
+def _started() -> str:
+    from tools.dashboard import server
+    return server._RUNNING_CODE["commit"] or ""
+
+
+class Code:
+    """What became of each patch here, as :meth:`read` returns it: live, landed
+    and waiting for a new process, or landed and taken out again; each
+    ``{patch id: when}``. Live is what this process started on, and what landed
+    since and is read from disk at each request; which files are,
+    software_update decides, for this and for whoever lands code.
+
+    A revert is found by git's own line, "This reverts commit ...", else by its
+    title: on 2026-12-23 the microphone box was taken out by a commit that had
+    no such line and was not its exact reverse. A title is a weak link, but a
+    wrong one here only withholds a "live"."""
+
+    def __init__(self, git: Callable[..., bytes] = _git, started: Callable[[], str] = _started) -> None:
+        self.git, self.started, self._lock = git, started, threading.Lock()
+        self._start, self._head = "", ""
+        self._base: tuple[dict, dict, dict] = ({}, {}, {})
+        self._now = self._base
+        self._patch: dict[str, str] = {}            # commit -> its patch
+        self._title: dict[str, str] = {}            # title -> the newest commit with it
+        self._undoes: dict[str, list[str]] = {}     # commit -> the commits it takes out
+
+    def _undone_by(self, title: str, body: str) -> list[str]:
+        named = [c for c in re.findall(r"This reverts commit ([0-9a-f]{40})", body) if c in self._patch]
+        if not named and title.startswith("Revert"):
+            named = [c for h in re.findall(r"\b[0-9a-f]{7,40}\b", title) for c in self._patch if c.startswith(h)]
+        m = re.fullmatch(r'(Revert|Reapply) "(.*)"', title)
+        if named or not m:
+            return named
+        # Written by hand it often leaves out the end of the title, such as "(OD-120)".
+        start = m[2] if m[1] == "Revert" else f'Revert "{m[2]}'
+        return [c for t, c in reversed(self._title.items()) if t.startswith(start)][:1]
+
+    def _walk(self, state: tuple[dict, dict, dict], revs: str, waits_for_process: Callable[[str], bool]) -> tuple[dict, dict, dict]:
+        """*state* after the commits of *revs*, oldest first."""
+        live, waiting, gone = (dict(x) for x in state)
+        ids = self.git("patch-id", "--stable", stdin=self.git("log", "-p", f"--since={WINDOW}", revs)).decode().split()
+        patches = dict(zip(ids[1::2], ids[::2]))
+        log = self.git("log", "--reverse", "--topo-order", "--format=%x1e%H%x1f%ct%x1f%s%x1f%b", f"--since={WINDOW}", revs).decode(errors="replace")
+        for entry in log.split("\x1e")[1:]:
+            commit, at, title, body = entry.split("\x1f", 3)
+            if commit not in patches:
+                continue                            # a merge: it changes nothing of its own
+            when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(at)))
+            into, undoes = waiting if waits_for_process(commit) else live, self._undone_by(title, body)
+            back = [c for u in undoes for c in self._undoes.get(u, [])]         # it undoes a revert
+            self._title.pop(title, None)                # so that the newest is last
+            self._patch[commit], self._title[title], self._undoes[commit] = patches[commit], commit, undoes
+            for p in (self._patch[u] for u in undoes):
+                live.pop(p, None), waiting.pop(p, None)     # at once: its pages are gone, even if its code still runs
+                gone[p] = when
+            for p in (patches[commit], *(self._patch[c] for c in back)):
+                into[p] = when
+                gone.pop(p, None)
+        return live, waiting, gone
+
+    def _needs_process(self, commit: str) -> bool:
+        from tools.dashboard import software_update
+        return any(software_update.needs_new_process(f) for f in self.git("show", "--format=", "--name-only", commit).decode().splitlines())
+
+    def read(self) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+        """(live, waiting, taken out). Raises when git can't say."""
+        with self._lock:
+            if not self._start:
+                start = self.started()
+                if not start:                   # not a checkout: nothing is ever said to be live
+                    return {}, {}, {}
+                self._base = self._now = self._walk(({}, {}, {}), start, lambda commit: False)
+                self._start = self._head = start
+            head = self.git("rev-parse", "HEAD").decode().strip()
+            if head != self._head:
+                self._now = self._base if head == self._start else self._walk(self._base, f"{self._start}..{head}", self._needs_process)
+                self._head = head
+            return self._now
+
+
+#: Of this process.
+RUNNING = Code()
+
+
+def stands(row: dict, code: tuple[dict, dict, dict], bead: str | None) -> tuple[str, str]:
+    """(state, since when). *code*: what :meth:`Code.read` returns; *bead*: the
+    task's status, None when there is none or it can't be read."""
+    live, waiting, gone = code
+    if row.get("declined"):
+        return "declined", row["updated_at"]
+    patches = [c["patch"] for c in row.get("commits") or []]
+    if patches and all(p in live for p in patches):
+        return "live", max(live[p] for p in patches)
+    if patches and all(p in live or p in waiting for p in patches):
+        return "built", max(live.get(p) or waiting[p] for p in patches)
+    if any(p in gone for p in patches):
+        return "undone", max(gone[p] for p in patches if p in gone)
+    if patches or bead == "in_progress" or row.get("begun"):
+        return "making", row["updated_at"]
+    return ("closed" if bead == "closed" else "heard"), row["updated_at"]
+
+
+def says(v: dict) -> str:
+    """The line under it: only what is known."""
+    waits = f" \u00b7 {v['waits_for']}" if v["waits_for"] else ""
+    return {"heard": "Heard" + waits, "undone": "Taken out again" + waits, "making": "Being built",
+            "closed": "Done, not confirmed as built", "built": "Built \u00b7 live when the dashboard restarts", "live": "Live",
+            "declined": f"Not doing it: {v['why']}"}[v["state"]]
+
+
+class AskedService:
+    """``store`` holds the rows (session.request); ``code`` says what runs;
+    ``beads(org, ids)`` returns {id: status}; ``known(org, ref)`` the full
+    name@machine of a running session of the organization, or ""; ``message(org, id)`` the
+    operator's message row; ``follow`` who a session is now."""
+
+    def __init__(self, store, *, code, beads: Callable[[str, list[str]], dict[str, str]], message: Callable[[str, str], dict | None],
+                 follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time) -> None:
+        self.store, self.code, self.beads, self.message, self.follow, self.known, self.clock = store, code, beads, message, follow, known, clock
+
+    # ---- the session ----------------------------------------------------
+    @staticmethod
+    def _problems(line: str, waits: str, declined: str) -> list[str]:
+        out = []
+        if len(line) > LINE_MAX:
+            out.append(f"Keep the line to {LINE_MAX} characters.")
+        for name, text in (("line", line), ("--waits-for", waits), ("--declined", declined)):
+            bad = next((what for pat, what in asks.INTERNAL if pat.search(text)), None)
+            if bad:
+                out.append(f"The {name} contains {bad}; say it in words. A task goes in --bead, a commit in --commit.")
+        if len(waits) > WAITS_MAX:
+            out.append(f"Keep --waits-for to {WAITS_MAX} characters, such as \"after the box\".")
+        return out
+
+    def take(self, org: str, ref: str, tag: str, *, line: str, words: str = "", message: str = "", holder: str = "", **links) -> dict:
+        """A request the session heard. *holder*: the session that will do it,
+        when that is another one; both may say more about it."""
+        line, words = " ".join(line.split()), words.strip()
+        if message:
+            row = self.message(org, message)
+            if not row or self.follow(org, row["to"]).lower() != ref.lower():
+                return {"status": "missing", "error": "No message with that id for you has reached this machine yet."}
+            if words and " ".join(words.split()) not in " ".join(row["text"].split()):
+                return {"status": "rejected", "error": "Those are not the operator's words in that message; copy them exactly, or leave --words out."}
+            words = words or row["text"]
+        if not line or not words:
+            return {"status": "rejected", "error": "Give the request in one short line, and the operator's own sentence with --words."}
+        has = self.known(org, holder) if holder else ref
+        if not has:
+            return {"status": "rejected", "error": f"{holder} is not a running session of this organization."}
+        now, rid = asks.now_iso(), secrets.token_hex(4)
+        new = {"session_ref": has, "named_by": ref, "line": line, "words": asks.redact(words)[:WORDS_MAX], "message": message, "at": now, "updated_at": now}
+        return self._save(org, f"{ref.partition('@')[0]}@{tag}:{rid}", new, **links)
+
+    def update(self, org: str, ref: str, rid: str, **links) -> dict:
+        found = next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == rid
+                      and ref.lower() in {self.follow(org, r[w]).lower() for w in ("session_ref", "named_by") if r.get(w)}), None)
+        if not found:
+            return {"status": "missing", "error": "You have taken no request with that id (graph ask took list)."}
+        return self._save(org, found[0], {**found[1], "updated_at": asks.now_iso()}, **links)
+
+    def _code(self) -> tuple[dict, dict, dict]:
+        try:
+            return self.code.read()
+        except (OSError, subprocess.SubprocessError):       # git can't say, so nothing is called built or live
+            return {}, {}, {}
+
+    def _save(self, org: str, key: str, row: dict, *, line: str = "", bead: str = "", waits_for: str = "", declined: str = "",
+              begun: bool = False, commits: list | None = None) -> dict:
+        line, waits_for, declined = (" ".join(x.split()) for x in (line, waits_for, declined))
+        problems = self._problems(line or row["line"], waits_for, declined)
+        if bead and not re.fullmatch(r"[a-z0-9]+-[a-z0-9.]{2,20}", bead):
+            problems.append("--bead takes one task id.")
+        links = [{"id": str(c.get("id")), "patch": str(c.get("patch"))} for c in commits or [] if isinstance(c, dict)]
+        if any(not _HEX.fullmatch(v) for c in links for v in c.values()):
+            problems.append("--commit takes a commit that exists where you run this and changes something.")
+        if problems:
+            return {"status": "rejected", "error": " ".join(problems)}
+        row = {**row, **{k: v for k, v in (("line", line), ("bead", bead), ("waits_for", waits_for), ("declined", declined[:WHY_MAX])) if v}}
+        code = self._code()
+        if begun or links:                      # what was taken out again no longer counts: this is the next try
+            row["commits"] = [c for c in row.get("commits") or [] if c["patch"] not in code[2]]
+        if begun:
+            row["begun"] = row.get("begun") or row["updated_at"]
+        if links:
+            known = {c["patch"] for c in links}
+            row["commits"] = ([c for c in row.get("commits") or [] if c["patch"] not in known] + links)[-COMMITS_MAX:]
+        self.store.write(org, key, row)
+        view = self._view(key, row, code, self._statuses(org, [row]))
+        out = {"status": "ok", "id": view["id"], "state": view["state"], "line": view["line"]}
+        if view["bare"]:
+            out["note"] = "The operator sees only that you heard it. Say what it waits for (--waits-for), or link its task (--bead)."
+        return out
+
+    # ---- reading --------------------------------------------------------
+    def _statuses(self, org: str, rows: list[dict]) -> dict[str, str]:
+        ids = sorted({r["bead"] for r in rows if r.get("bead")})
+        try:
+            return self.beads(org, ids) if ids else {}
+        except Exception:  # noqa: BLE001 — an unreadable tracker is not a finished task
+            return {}
+
+    @staticmethod
+    def _view(key: str, row: dict, code: tuple, status: dict) -> dict:
+        state, since = stands(row, code, status.get(row.get("bead") or ""))
+        waits = row.get("waits_for") or ""
+        return {"id": key.rpartition(":")[2], "key": key, "line": row["line"], "words": row["words"], "state": state, "at": row["at"],
+                "since": since, "waits_for": waits if state in ("heard", "undone") else "", "why": row.get("declined") or "",
+                "message": row.get("message") or "", "ref": row["session_ref"], "named_by": row.get("named_by") or "",
+                "bare": state == "heard" and not waits and not row.get("bead")}
+
+    def view(self, org: str) -> list[dict]:
+        """Every request, newest first."""
+        now = self.clock()
+        rows = [(k, r) for k, r in self.store.rows(org)]
+        code, status = self._code(), self._statuses(org, [r for _k, r in rows])
+        out = [{**v, "ref": self.follow(org, v["ref"])} for v in (self._view(k, r, code, status) for k, r in rows)]
+        return sorted((v for v in out if v["state"] not in DONE or now - asks._ts(v["since"]) < KEEP_S or now - asks._ts(v["at"]) < KEEP_S),
+                      key=lambda v: v["at"], reverse=True)
+
+    def for_page(self, items: list[dict], label_of: Callable[[str], str]) -> dict:
+        """One section's card: what isn't live yet, what went live within a
+        day, and the rest."""
+        out, now = {"open": [], "today": [], "earlier": []}, self.clock()
+        for v in items:
+            part = "open" if v["state"] not in DONE else "today" if now - asks._ts(v["since"]) < 86400 else "earlier"
+            out[part].append({**{k: v[k] for k in ("id", "line", "words", "state", "at", "since")}, "stands": says(v),
+                              "ref": {"kind": "session", "ref": v["ref"], "label": label_of(v["ref"])}})
+        out["earlier"] = out["earlier"][:EARLIER_MAX]
+        return out
+
+    def overdue(self, org: str) -> list[dict]:
+        """Heard over a day ago, and nothing said of it since."""
+        return [v for v in self.view(org) if v["bare"] and self.clock() - asks._ts(v["at"]) >= BARE_S]

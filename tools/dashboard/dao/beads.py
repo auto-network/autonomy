@@ -589,6 +589,17 @@ def get_beads_by_label(label: str) -> list[dict]:
         return [_coerce(r) for r in _rows(cur)]
 
 
+def get_bead_statuses(bead_ids: list[str], org: str | None = None) -> dict[str, str]:
+    """``{id: status}`` of those that exist. Raises when the tracker cannot be
+    read: a caller must not take that for "no such task"."""
+    if not bead_ids:
+        return {}
+    conn = _get_conn(org)
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT id, status FROM issues WHERE id IN ({', '.join(['%s'] * len(bead_ids))})", tuple(bead_ids))
+        return {r["id"]: r["status"] for r in _rows(cur)}
+
+
 def get_beads_created_since(since: str, org: str | None = None, limit: int = 100) -> list[dict]:
     """``[{id, title, created_at}]`` of beads created after *since* (UTC,
     ``YYYY-MM-DD HH:MM:SS``), oldest first. Raises when the tracker cannot be

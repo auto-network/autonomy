@@ -96,7 +96,8 @@ class MessageService:
                "Message from the operator, written on their front page"
                + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n"
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
-                 f"graph ask reply {mid} \"...\"\nIf your graph has no such command, commit your work and run "
+                 f"graph ask reply {mid} \"...\"\nIf they ask for something, name each thing in their words, so that they see it "
+                 "was heard: --took \"A button to add a photo\" (once for each).\nIf your graph has no such command, commit your work and run "
                  "graph worktree sync first.")
         try:
             ok = bool(self.deliver(self._join(org, row, self.answers.get(org, key))["to"], msg, f"message-{key}"))
