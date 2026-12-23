@@ -2168,7 +2168,8 @@ function _frontPagePlace() {
 
 // ``from`` in a page's history entry is the page it was opened from
 // (goBack, goBackTo). *opts.sessionKnown*: the caller took the address from the
-// Sessions list, so nothing has to be asked. *opts.unasked*: the app opened it
+// Sessions list, so nothing has to be asked; nor for a running session this
+// page lists, whatever link names it. *opts.unasked*: the app opened it
 // by itself, so nothing came before it.
 function navigateTo(path, opts) {
   if (path === window.location.pathname + window.location.search) return;
@@ -2176,7 +2177,10 @@ function navigateTo(path, opts) {
   const fromPath = window.location.pathname;
   const from = opts && opts.unasked ? '' : fromPath + window.location.search;
   history.replaceState({ ...history.state, scrollY: window.scrollY, ..._frontPagePlace() }, '');
-  history.pushState({ from, sessionKnown: !!(opts && opts.sessionKnown) }, '', path);
+  const sessionKnown = !!(opts && opts.sessionKnown)
+    || (_isSessionPath(path.split(/[?#]/)[0]) && !/[?&]machine=/.test(path)
+      && window.SessionAddress.listed(window.SessionAddress.inPath(path)));
+  history.pushState({ from, sessionKnown }, '', path);
   // Record the most-recently-viewed session here (not only in route()): the
   // mobile overlay branch below returns BEFORE route() runs, so recording in
   // route() alone misses every session opened from the list on mobile — which

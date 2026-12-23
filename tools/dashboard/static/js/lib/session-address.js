@@ -25,6 +25,18 @@
     return store[name] && store[name].isLive ? name : name + '@' + machine;
   }
 
+  // Is *address* the key of a running session this page already lists, with no
+  // namesake on another machine? The list comes from the same rows the server
+  // answers from, so there is nothing to ask.
+  function listed(address) {
+    var store = rows();
+    if (!address || !store[address] || !store[address].isLive) return false;
+    var name = address.split('@')[0];
+    return !Object.keys(store).some(function (k) {
+      return k !== address && k.split('@')[0] === name && store[k] && store[k].isLive;
+    });
+  }
+
   function href(name, project) {
     return '/session/' + encodeURIComponent(project || 'session') + '/' + encodeURIComponent(name);
   }
@@ -61,7 +73,7 @@
       + (machines.length > 1 ? ' aren\u2019t' : ' isn\u2019t') + ' answering right now.';
   }
 
-  var api = { at: at, href: href, inPath: inPath, same: same,
+  var api = { at: at, listed: listed, href: href, inPath: inPath, same: same,
     findDesign: findDesign, silent: silent };
   if (typeof window !== 'undefined') window.SessionAddress = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

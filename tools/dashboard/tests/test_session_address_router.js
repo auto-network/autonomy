@@ -103,6 +103,21 @@ describe('a session link clicked in the app', () => {
     assert.equal(w.drawn.at(-1), 'viewer /session/ws/auto-1');
   });
 
+  it('asks nothing for a running session the page lists, unless it has a namesake', async () => {
+    for (const [store, asks] of [
+      [{ 'auto-1': { isLive: true } }, 0],
+      [{ 'auto-1': { isLive: false } }, 1],                                            // ended, or only looked at
+      [{ 'auto-1': { isLive: true }, [`auto-1@${HOME}`]: { isLive: true } }, 1],       // on two machines
+      [{ 'auto-10': { isLive: true } }, 1],
+    ]) {
+      const w = app(found(place('/session/ws/auto-1', { here: true })));
+      w.Alpine = { store: () => store };
+      w.navigateTo('/session/ws/auto-1?tmux=auto-1');
+      await w.settle();
+      assert.deepEqual([w.asked.length, w.drawn.length], [asks, 1], JSON.stringify(store));
+    }
+  });
+
   it('offers both when two machines have the name', async () => {
     const w = app(found(place(`/session/ws/auto-1?machine=${HOME}`, { machine: 'SJC', here: true, live: true }),
       place(`/session/ws/auto-1@${HOME}`, { live: true })));
