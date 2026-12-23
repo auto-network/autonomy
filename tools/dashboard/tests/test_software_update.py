@@ -549,10 +549,30 @@ def test_python_under_agents_restarts_the_dispatcher():
 
 
 @pytest.mark.parametrize("path", [
-    "tools/portability/export.py", "tools/data_paths.py", "deploy/serve.sh", "deploy/entrypoint.sh",
+    "tools/portability.py", "tools/init/first_run.py", "deploy/serve.sh", "deploy/entrypoint.sh",
 ])
-def test_unreloaded_code_restarts_the_dashboard(path):
+def test_what_runs_only_at_the_containers_start_restarts_the_dashboard(path):
     assert su.actions_for([path]) == [su.RESTART_DASHBOARD]
+
+
+@pytest.mark.parametrize("paths", [
+    ["tools/data_paths.py"], ["tools/data_paths.py", "tools/dashboard/session_monitor.py"]])
+def test_code_the_reloader_does_not_watch_is_a_hand_over(paths):
+    """Alone nothing would start; beside a watched file the new worker could
+    start before this one is on disk. A touch after the whole set covers both."""
+    assert su.actions_for(paths) == [su.HAND_OVER]
+    assert su.announcement(paths) == "hand-over"
+
+
+def test_what_the_start_runs_from_outside_the_reload_directories_is_known():
+    """serve.sh runs it once; a hand-over would never run it again."""
+    import re
+    from pathlib import Path
+    serve = (Path(su.__file__).resolve().parents[2] / "deploy" / "serve.sh").read_text()
+    ran = {m.replace(".", "/") for m in re.findall(r"python3 -m (tools\.[\w.]+)", serve)}
+    outside = {f"{m}.py" for m in ran if not f"{m}.py".startswith(su._RELOAD_DIRS)}
+    assert outside == {"tools/portability.py"}
+    assert all(path.startswith(su._START_ONLY) for path in outside)
 
 
 @pytest.mark.parametrize("path", [
@@ -600,7 +620,7 @@ def test_no_running_code_imports_a_file_that_only_tests_load():
     (["tools/dashboard/static/app.js", "README.md"], "no restart"),
     (["tools/dashboard/server.py", "tools/test_guard.py"], "hand-over"),
     (["tools/dashboard/server.py", "agents/dispatcher.py"], "hand-over; the dispatcher restarts"),
-    (["tools/dashboard/server.py", "tools/data_paths.py"], "full restart, about 2 minutes (because of tools/data_paths.py)"),
+    (["tools/dashboard/server.py", "tools/portability.py"], "full restart, about 2 minutes (because of tools/portability.py)"),
     (["docker-compose.yml", "agents/x.py"], "full restart of every service (because of docker-compose.yml)"),
 ])
 def test_a_landing_is_announced_from_the_same_table(paths, said):
@@ -625,6 +645,7 @@ def test_anything_else_needs_no_action():
 def test_a_change_set_runs_each_action_once_in_order():
     paths = ["agents/dispatcher.py", "agents/x.py", "tools/data_paths.py", "deploy/serve.sh"]
     assert su.actions_for(paths) == [su.RESTART_DISPATCHER, su.RESTART_DASHBOARD]
+    assert su.actions_for(paths[:3]) == [su.HAND_OVER, su.RESTART_DISPATCHER]
     paths = ["docker-compose.yml", "deploy/Dockerfile", "deploy/requirements.txt"]
     assert su.actions_for(paths) == [su.REBUILD_NODE_IMAGE, su.RECREATE]
 
@@ -946,6 +967,20 @@ def test_a_clone_that_cannot_move_fails_the_update_at_that_step(fleet):
     assert apply_mod.update("t", runner=lambda cmd, **kw: ran.append(cmd), sync_clones=broken) is False
     phase = su.phase()
     assert (phase["phase"], phase["step"]) == ("failed", "managed_clone") and ran == []
+
+
+def test_the_hand_over_touches_a_watched_file_and_leaves_the_checkout_clean(fleet):
+    """The helper's own command, in a checkout: a new modification time, the
+    same content, nothing for the next update to refuse."""
+    import os
+    import subprocess
+    from tools.dashboard import software_update_apply as apply_mod
+    checkout = fleet["checkout"]
+    assert apply_mod.COMMANDS[su.HAND_OVER][-1].startswith(su._RELOAD_DIRS)
+    os.utime(checkout / "f1.txt", (1, 1))
+    subprocess.run([*apply_mod.COMMANDS[su.HAND_OVER][:-1], "f1.txt"], cwd=checkout, check=True)
+    assert (checkout / "f1.txt").stat().st_mtime > 1
+    assert _git(checkout, "status", "--porcelain").strip() == ""
 
 
 def test_serve_sh_watches_every_reload_directory():

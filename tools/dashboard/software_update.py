@@ -434,9 +434,10 @@ def start_apply(update_id: str, *, automatic: bool = False) -> None:
 
 REBUILD_NODE_IMAGE = "rebuild_node_image"
 RECREATE = "recreate"
+HAND_OVER = "hand_over"
 RESTART_DISPATCHER = "restart_dispatcher"
 RESTART_DASHBOARD = "restart_dashboard"
-ACTION_ORDER = (REBUILD_NODE_IMAGE, RECREATE, RESTART_DISPATCHER, RESTART_DASHBOARD)
+ACTION_ORDER = (REBUILD_NODE_IMAGE, RECREATE, HAND_OVER, RESTART_DISPATCHER, RESTART_DASHBOARD)
 
 #: The directories the dashboard hot-reloads (deploy/serve.sh --reload-dir).
 _RELOAD_DIRS = ("tools/dashboard/", "tools/graph/", "tools/network/", "tools/vault/", "agents/",
@@ -445,6 +446,11 @@ _NODE_IMAGE_FILES = frozenset({
     "deploy/Dockerfile", "deploy/requirements.txt", "deploy/requirements.webrtc.txt",
 })
 _DASHBOARD_RESTART_FILES = frozenset({"deploy/serve.sh", "deploy/entrypoint.sh"})
+#: What deploy/serve.sh runs once, before the dashboard, from outside the
+#: reload directories: the volume's migration. A new worker never runs it.
+_START_ONLY = ("tools/portability.py", "tools/init/")
+#: Touched to ask the reloader for a hand-over: a file it watches.
+HAND_OVER_FILE = "tools/dashboard/server.py"
 
 
 def _only_tests_load(path: str) -> bool:
@@ -462,8 +468,15 @@ def actions_for(paths: list[str]) -> list[str]:
     - a file only tests load, wherever it is: none;
     - any other ``.py`` under ``agents/``: restart the dispatcher,
       which runs ``python3 -m agents.dispatcher`` with no reload;
-    - any other ``.py`` under ``tools/`` outside the reload directories,
-      ``deploy/serve.sh``, ``deploy/entrypoint.sh``: restart the dashboard;
+    - any other ``.py`` under ``tools/`` outside the reload directories: a
+      hand-over. The new worker is a fresh interpreter, so it has the new
+      file; but the reloader neither notices that file nor waits for it when
+      another one starts the worker first, so a watched file is touched once
+      the whole change set is on disk (tried with uvicorn 0.44 and watchfiles
+      1.3, 2026-12-23);
+    - what runs only when the container starts (``tools/portability.py``,
+      ``tools/init/``, ``deploy/serve.sh``, ``deploy/entrypoint.sh``):
+      restart the dashboard;
     - ``docker-compose.yml``: ``deploy/recreate.sh``;
     - ``deploy/Dockerfile``, ``deploy/requirements.txt``,
       ``deploy/requirements.webrtc.txt``: rebuild the node image, then
@@ -479,16 +492,18 @@ def actions_for(paths: list[str]) -> list[str]:
             continue
         if path.endswith(".py") and path.startswith("agents/"):
             needed.add(RESTART_DISPATCHER)
+        elif path in _DASHBOARD_RESTART_FILES or (path.endswith(".py") and path.startswith(_START_ONLY)):
+            needed.add(RESTART_DASHBOARD)
         elif path.endswith(".py") and path.startswith("tools/") and not path.startswith(_RELOAD_DIRS):
-            needed.add(RESTART_DASHBOARD)
-        elif path in _DASHBOARD_RESTART_FILES:
-            needed.add(RESTART_DASHBOARD)
+            needed.add(HAND_OVER)
         elif path == "docker-compose.yml":
             needed.add(RECREATE)
         elif path in _NODE_IMAGE_FILES:
             needed.update((REBUILD_NODE_IMAGE, RECREATE))
     if RECREATE in needed:
-        needed -= {RESTART_DISPATCHER, RESTART_DASHBOARD}
+        needed -= {HAND_OVER, RESTART_DISPATCHER, RESTART_DASHBOARD}
+    if RESTART_DASHBOARD in needed:
+        needed.discard(HAND_OVER)
     return [action for action in ACTION_ORDER if action in needed]
 
 

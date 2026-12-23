@@ -34,6 +34,7 @@ MANAGED_CLONE = "managed_clone"
 COMMANDS: dict[str, list[str]] = {
     su.REBUILD_NODE_IMAGE: ["docker", "compose", "build", "dashboard"],
     su.RECREATE: ["sh", "deploy/recreate.sh"],
+    su.HAND_OVER: ["touch", "--no-create", su.HAND_OVER_FILE],
     su.RESTART_DISPATCHER: ["docker", "compose", "restart", "dispatcher"],
     su.RESTART_DASHBOARD: ["docker", "compose", "restart", "dashboard"],
 }
