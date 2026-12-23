@@ -1,6 +1,7 @@
 /* vault-lock.js: a page loaded anew goes to the unlock page's locked state
- * only when two reads agree, never when the status can't be read, never after
- * "Not now" to the same dashboard process; then only one line at the top.
+ * only when two reads agree and the operator did nothing on the page
+ * meanwhile, never when the status can't be read, and never after "Not now"
+ * until the vault has been seen unlocked; otherwise only the notice.
  *
  *   node --test tools/dashboard/tests/vault_lock.test.mjs
  */
@@ -16,11 +17,13 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const SRC = fs.readFileSync(path.join(here, '..', 'static', 'js', 'vault-lock.js'), 'utf8');
 
 // replies: one entry per status read; a string is an unreadable answer
-async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c', notNow = null, justUnlocked = null }) {
+async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c', notNow = false, justUnlocked = null, withMedia = false }) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>',
     { url: 'https://localhost' + pathname + search + hash, pretendToBeVisual: true });
   const win = dom.window;
-  if (notNow !== null) win.localStorage.setItem('autonomy.vault.not-now', String(notNow));
+  if (withMedia) Object.defineProperty(win.navigator, 'mediaDevices', { configurable: true,
+    value: { getUserMedia: async () => ({}) } });
+  if (notNow) win.localStorage.setItem('autonomy.vault.not-now', '1');
   if (justUnlocked !== null) win.sessionStorage.setItem('autonomy.vault.just-unlocked', String(justUnlocked));
   const reads = [];
   const fetch = async (url) => {
@@ -32,9 +35,9 @@ async function boot({ replies, pathname = '/beads', search = '?id=7', hash = '#c
   const nav = { target: null };
   const location = { pathname, search, hash, replace(t) { nav.target = t; }, assign(t) { nav.target = t; } };
   const fastTimeout = (fn) => { Promise.resolve().then(fn); return 0; };
-  const run = new Function('window', 'document', 'fetch', 'location', 'localStorage', 'sessionStorage',
+  const run = new Function('window', 'document', 'navigator', 'fetch', 'location', 'localStorage', 'sessionStorage',
     'setTimeout', 'setInterval', SRC);
-  run(win, win.document, fetch, location, win.localStorage, win.sessionStorage, fastTimeout, () => 0);
+  run(win, win.document, win.navigator, fetch, location, win.localStorage, win.sessionStorage, fastTimeout, () => 0);
   // The script checks once by itself on load; let that finish, then start
   // each test from a clean slate.
   for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
@@ -71,17 +74,35 @@ test('an unreadable status sends nobody', async () => {
   }
 });
 
-test('after Not now to this process only the line shows; a restart (new pid) asks again', async () => {
-  const same = await boot({ replies: [LOCKED, LOCKED], notNow: 7 });
-  await same.api.onLoad();
-  assert.equal(same.nav.target, null);
-  assert.ok(same.win.document.querySelector('[data-testid="vault-locked-line"]'));
-  same.close();
-  const restarted = await boot({ replies: [{ ...LOCKED, pid: 8 }, { ...LOCKED, pid: 8 }], notNow: 7 });
-  await restarted.api.onLoad();
-  assert.match(restarted.nav.target, /^\/unlock\?next=/);
-  restarted.close();
+test('after Not now only the notice shows, across hand-overs, until the vault is seen unlocked', async () => {
+  const handedOver = await boot({ replies: [{ ...LOCKED, pid: 8 }, { ...LOCKED, pid: 8 }], notNow: true });
+  await handedOver.api.onLoad();
+  assert.equal(handedOver.nav.target, null, 'a new process, still locked: no page');
+  assert.ok(handedOver.win.document.getElementById('vault-locked-line'));
+  // Unlocked once, then locked again: a new time, the page comes back.
+    handedOver.close();
+  const later = await boot({ replies: [OPEN, LOCKED, LOCKED], notNow: true });
+  await later.api.status();
+  assert.equal(later.win.localStorage.getItem('autonomy.vault.not-now'), null, 'seen unlocked clears it');
+  await later.api.onLoad();
+  assert.match(later.nav.target, /^\/unlock\?next=/);
+  later.close();
 });
+
+for (const [what, act] of [
+  ['a touch', (win) => win.dispatchEvent(new win.Event('pointerdown'))],
+  ['a key', (win) => win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'a' }))],
+  ['a microphone', (win) => win.navigator.mediaDevices.getUserMedia({ audio: true })],
+]) {
+  test(`${what} during the check keeps them on the page, with the notice`, async () => {
+    const t = await boot({ replies: [LOCKED, LOCKED], withMedia: true });
+    act(t.win);
+    await t.api.onLoad();
+    assert.equal(t.nav.target, null);
+    assert.ok(t.win.document.getElementById('vault-locked-line'));
+    t.close();
+  });
+}
 
 test('right after an unlock the status may lag: the line, never a loop', async () => {
   const t = await boot({ replies: [LOCKED, LOCKED], justUnlocked: Date.now() });

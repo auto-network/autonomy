@@ -931,8 +931,8 @@
     on('unlock-locked-password', function () { _switchMode('password'); });
     on('unlock-not-now', function () {
       // Go on with the vault locked; the page doesn't come back by itself
-      // until this dashboard restarts (a new pid), only vault-lock.js's line.
-      try { localStorage.setItem('autonomy.vault.not-now', String(U.vaultPid)); } catch (e) { /* asked again next load */ }
+      // until the vault has been unlocked once (vault-lock.js clears this).
+      try { localStorage.setItem('autonomy.vault.not-now', '1'); } catch (e) { /* asked again next load */ }
       location.replace(_withFragment(_nextPath()));
     });
     on('unlock-trouble-toggle', function () {
