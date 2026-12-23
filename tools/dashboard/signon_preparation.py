@@ -26,7 +26,10 @@ def _body(response):
 
 
 def organization_plans():
-    """The registered, locally held organizations serviced by root sign-in."""
+    """The founded, locally held organizations serviced by root sign-in. One
+    that is not registered with auto.network gets everything but the
+    registry's part (auto-za800): its storage and signing keys are this
+    machine's own business."""
     from tools.dashboard import network_routes
     from tools.data_paths import LOCAL_STORE_KEYS
 
@@ -49,9 +52,11 @@ def organization_plans():
             persona_pub = None
             if not entry.get("genesis_id"):
                 missing = "org-not-founded"
-            elif not entry.get("committed_membership_org"):
-                missing = "org-not-registered"
             else:
+                if not entry.get("committed_membership_org"):
+                    entry = {**entry, "checkpoint": {"needed": False, "checkpointer_pubs": []},
+                             "serve_cert": {"required": False, "status": "not-registered",
+                                            "days_remaining": None}}
                 persona_pub = org_ops.persona_pub_for_org(entry["genesis_id"])
                 if not persona_pub:
                     missing = "org-persona-missing"

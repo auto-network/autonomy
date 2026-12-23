@@ -1,14 +1,14 @@
-// Founding goes to the registry first and stores nothing until it succeeds
-// (auto-awyxd, option 1, ruled 2026-11-21). createOrganization runs against a
-// recording fake dashboard: the order of what it sends, what a refusal leaves
-// behind, and how the same dialog's retry resumes.
+// An organization is founded on the person's machine and registered later by
+// choice (auto-za800; operator, 2026-12-03). createOrganization runs against a
+// recording fake dashboard: that nothing of it reaches the registry without a
+// yes, what the registration act sends, and how the dialog's retry resumes.
 //
-//   node --test tools/dashboard/tests/founding_registry_first.test.mjs
+//   node --test tools/dashboard/tests/founding_local.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createOrganization, FoundingIncomplete, ORG_RECOVERY_KEY_PURPOSE, RecoveryCodeRequired,
+  createOrganization, FoundingIncomplete, registerFoundedOrganizationLater, ORG_RECOVERY_KEY_PURPOSE, RecoveryCodeRequired,
 } from '../static/js/ceremony/founding.js';
 import { addRecoverySlot, mintPasswordArmor, recoveryRecipientPublicKey } from '../static/js/ceremony/root-factor-policy.js';
 import { deriveRecoveryFactors, generateRecoveryCode } from '../static/js/ceremony/recovery.js';
@@ -80,13 +80,6 @@ async function dashboard(overrides = {}, armorOptions = {}) {
     if (route === 'GET /api/orgs') return reply(200, { orgs: [{ slug: 'taken' }] });
     if (route === 'GET /api/identity/personal') return reply(200, { armored_private_key: armor, root_pub: pub });
     if (route === 'POST /api/network/org-recovery-key') return reply(200, { ok: true });
-    if (route === 'POST /api/network/founding/seed-record') {
-      return reply(200, { ok: true, record: { v: 1, org: JSON.parse(options.body).org_uuid, seq: 0 } });
-    }
-    if (route === 'POST /api/network/founding/registry') {
-      const { registration } = JSON.parse(options.body);
-      return reply(200, { ok: true, binding: { org_uuid: registration.payload.org_uuid }, checkpoint: { seq: 0 } });
-    }
     if (route === 'POST /api/orgs') {
       const body = JSON.parse(options.body);
       return reply(201, { org: { id: body.org_id, slug: body.slug }, founded: false,
@@ -99,7 +92,8 @@ async function dashboard(overrides = {}, armorOptions = {}) {
     // What the member-role step's defineRole reads and posts (auto-te5go).
     if (route === 'GET /api/network/org-key') return reply(200, ledger.sealed);
     if (route === 'GET /api/network/ledger/heads') {
-      return reply(200, { genesis_id: ledger.ids[0], heads: [ledger.ids[ledger.ids.length - 1]] });
+      return reply(200, { genesis_id: ledger.ids[0], heads: [ledger.ids[ledger.ids.length - 1]],
+        org_id: ledger.genesis?.payload.org, recovery_pub: ledger.genesis?.payload.recovery?.recovery_pub || null });
     }
     if (route === 'POST /api/network/ledger/role-define') {
       const event = JSON.parse(JSON.parse(options.body).event);
@@ -117,6 +111,7 @@ async function dashboard(overrides = {}, armorOptions = {}) {
       const ids = [];
       for (const event of events) ids.push(await eventId(event));
       ledger.ids = ids;
+      ledger.genesis = events[0];
       return reply(200, { ok: true, genesis_id: ids[0], event_ids: ids,
         persona_recorded: true, roster_recorded: true });
     }
@@ -129,7 +124,6 @@ async function dashboard(overrides = {}, armorOptions = {}) {
     if (route === 'POST /api/network/register') {
       return reply(200, { ok: true, binding: { org_uuid: JSON.parse(options.body).envelope.payload.org_uuid } });
     }
-    if (route === 'POST /api/network/membership-checkpoint/adopt') return reply(200, { ok: true });
     return reply(503, { error: 'not served by this fake' });
   };
   const opened = async () => {
@@ -147,70 +141,85 @@ function create(d, extra = {}) {
 // The vault hand-off posts its own anchors before the keys.
 const LOCAL = ['POST /api/orgs', 'POST /api/network/org-key/sealed', 'POST /api/identity/vault-anchors',
   'POST /api/network/ledger/found', 'POST /api/identity/vault-anchors', 'POST /api/identity/unlock/vault-keys',
-  'POST /api/network/register', 'POST /api/network/org-recovery-key',
-  'POST /api/network/membership-checkpoint/adopt', 'POST /api/network/ledger/role-define'];
+  'POST /api/network/org-recovery-key', 'POST /api/network/ledger/role-define'];
+// Every route the dashboard answers by asking the registry.
+const REGISTRY = ['POST /api/network/register', 'POST /api/network/renew', 'POST /api/network/serve-cert',
+  'POST /api/network/membership-checkpoint', 'POST /api/network/membership-checkpoint/adopt'];
 
 function sequence(calls) {
-  const wanted = new Set(['GET /api/orgs', 'POST /api/network/founding/seed-record',
-    'POST /api/network/founding/registry', ...LOCAL]);
+  const wanted = new Set(['GET /api/orgs', ...REGISTRY, ...LOCAL]);
   return calls.map((c) => c.route).filter((r) => wanted.has(r));
 }
 
-test('the registry is reached before anything is stored, then the local steps in order', async () => {
+test('an organization is founded with nothing sent to the registry', async () => {
   const d = await dashboard();
   const created = await create(d);
   assert.equal(created.org.id, ORG_ID);
-  assert.deepEqual(sequence(d.calls), ['GET /api/orgs', 'POST /api/network/founding/seed-record',
-    'POST /api/network/founding/registry', ...LOCAL]);
-  // The seed is root-signed by the in-memory organization root.
-  const { seed, registration } = d.calls.find((c) => c.route === 'POST /api/network/founding/registry').body;
-  assert.equal(seed.signer, registration.signer);
-  assert.match(seed.sig, /^[0-9a-f]{128}$/);
+  assert.deepEqual(sequence(d.calls), ['GET /api/orgs', ...LOCAL]);
+  assert.equal(created.founded.binding, null);
+  assert.equal(created.setup.registered, false);
+  // Its first member is in the founding batch, not in anything published.
+  const { events } = d.calls.find((c) => c.route === 'POST /api/network/ledger/found').body;
+  assert.equal(events.length, 4);
+  assert.equal(JSON.parse(events[0]).payload.org, ORG_ID);
 });
 
-test('a registration refusal leaves nothing anywhere and is not resumable', async () => {
-  const d = await dashboard({ 'POST /api/network/founding/registry': () =>
-    reply(502, { ok: false, step: 'registration', error: 'registry refused the registration (409)' }) });
-  await assert.rejects(create(d), (error) => {
-    assert.ok(!(error instanceof FoundingIncomplete));
-    assert.match(error.message, /409/);
-    return true;
-  });
-  assert.deepEqual(d.calls.filter((c) => LOCAL.includes(c.route)), []);
+test('for someone who said yes before, registering follows in the same unlock', async () => {
+  const d = await dashboard();
+  const created = await create(d, { register: true });
+  assert.deepEqual(sequence(d.calls), ['GET /api/orgs', ...LOCAL, 'POST /api/network/register']);
+  assert.equal(created.founded.binding.org_uuid, ORG_ID);
+  assert.equal(created.setup.registered, true);
 });
 
-test('a taken name is refused before the registry is reached', async () => {
+test('a registration that fails takes nothing back', async () => {
+  const d = await dashboard({ 'POST /api/network/register': () =>
+    reply(502, { ok: false, error: 'could not reach the registry' }) });
+  const created = await create(d, { register: true });
+  assert.equal(created.org.id, ORG_ID);
+  assert.equal(created.setup.ready, false);
+  assert.deepEqual(created.setup.failed.map((f) => [f.org, f.step]), [['acme', 'registration']]);
+  assert.match(created.setup.failed[0].error, /could not reach/);
+  assert.deepEqual(sequence(d.calls).filter((r) => LOCAL.includes(r)), LOCAL);
+});
+
+test('registered later, it carries the id and the recovery key of its founding', async () => {
+  const d = await dashboard();
+  await create(d);
+  const before = d.calls.length;
+  const { binding } = await registerFoundedOrganizationLater({ org: 'acme',
+    openRoot: d.openRoot, transport: d.transport });
+  assert.equal(binding.org_uuid, ORG_ID);
+  const genesis = JSON.parse(d.calls.find((c) => c.route === 'POST /api/network/ledger/found').body.events[0]);
+  const { envelope } = d.calls.slice(before).find((c) => c.route === 'POST /api/network/register').body;
+  assert.deepEqual(envelope.payload, { org_uuid: ORG_ID, root_pub: genesis.payload.root_pub,
+    recovery_policy: 'recovery-key', recovery_pub: genesis.payload.recovery.recovery_pub });
+  assert.equal(envelope.signer, genesis.payload.root_pub);
+  assert.deepEqual(d.calls.slice(before).filter((c) => LOCAL.includes(c.route)), [], 'nothing is founded again');
+});
+
+test('a caller naming another organization id is refused before anything is sent', async () => {
+  const d = await dashboard();
+  await create(d);
+  await assert.rejects(registerFoundedOrganizationLater({ org: 'acme', openRoot: d.openRoot,
+    transport: d.transport, orgId: '00000000-0000-4000-8000-00000000dead' }), /another organization/);
+  assert.ok(!d.calls.some((c) => c.route === 'POST /api/network/register'));
+});
+
+test('a taken name is refused before anything is unlocked', async () => {
   const d = await dashboard();
   await assert.rejects(create(d, { slug: 'taken' }), (error) => error.status === 409);
-  assert.ok(!d.calls.some((c) => c.route.includes('/founding/')));
   assert.ok(!d.calls.some((c) => c.route === 'GET /api/identity/unlock/preparation'));
 });
 
-test('without an approved id the browser mints one, used for the seed and the store', async () => {
+test('without an approved id the browser mints one, the same in the genesis and the store', async () => {
   const d = await dashboard();
   const created = await createOrganization({ slug: 'acme', openRoot: d.openRoot,
     transport: d.transport, now: 1_800_000_000_000 });
-  const seeded = d.calls.find((c) => c.route === 'POST /api/network/founding/seed-record').body.org_uuid;
+  const seeded = JSON.parse(d.calls.find((c) => c.route === 'POST /api/network/ledger/found').body.events[0]).payload.org;
   assert.match(seeded, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(d.calls.find((c) => c.route === 'POST /api/orgs').body.org_id, seeded);
   assert.equal(created.org.id, seeded);
-});
-
-test('registered but the seed failed: the retry re-sends the registry step, then stores', async () => {
-  const d = await dashboard({ 'POST /api/network/founding/registry': (n) => n === 1
-    ? reply(502, { ok: false, step: 'seed', error: 'registry refused the seed (503)' }) : null });
-  let incomplete;
-  await assert.rejects(create(d), (error) => { incomplete = error; return error instanceof FoundingIncomplete; });
-  assert.equal(incomplete.step, 'seed');
-  assert.deepEqual(incomplete.progress.succeeded, []);
-  assert.deepEqual(d.calls.filter((c) => LOCAL.includes(c.route)), []);
-  const opens = d.calls.filter((c) => c.route === 'GET /api/identity/unlock/preparation').length;
-  const created = await create(d, { resume: incomplete.founding });
-  assert.equal(created.org.id, ORG_ID);
-  // No second unlock: the root was kept in memory for this retry.
-  assert.equal(d.calls.filter((c) => c.route === 'GET /api/identity/unlock/preparation').length - opens, 1,
-    'only the finishing phases read the preparation again');
-  assert.equal(d.calls.filter((c) => c.route === 'POST /api/network/founding/registry').length, 2);
 });
 
 test('the persona record failing is a named step, and the retry resumes there', async () => {
@@ -227,15 +236,14 @@ test('the persona record failing is a named step, and the retry resumes there', 
   assert.equal(incomplete.step, 'persona-record');
   assert.match(incomplete.message, /disk full/);
   assert.deepEqual(incomplete.progress.succeeded,
-    ['registry', 'store', 'vault-prepare', 'sealed-key', 'anchor']);
+    ['store', 'vault-prepare', 'sealed-key', 'anchor']);
   const before = d.calls.length;
   await create(d, { resume: incomplete.founding });
   const resumed = sequence(d.calls.slice(before));
   // The ledger again (the same batch), then the rest; nothing done is redone.
   assert.deepEqual(resumed, ['POST /api/network/ledger/found', 'POST /api/identity/vault-anchors',
     'POST /api/identity/unlock/vault-keys',
-    'POST /api/network/register', 'POST /api/network/org-recovery-key',
-    'POST /api/network/membership-checkpoint/adopt', 'POST /api/network/ledger/role-define']);
+    'POST /api/network/org-recovery-key', 'POST /api/network/ledger/role-define']);
 });
 
 test('a discarded founding is not resumed', async () => {
@@ -254,8 +262,8 @@ test('a discarded founding is not resumed', async () => {
 
 test('founding declares a fresh recovery key in the genesis and the registration, sealed to the recovery code', async () => {
   const d = await dashboard();
-  await create(d);
-  const { registration, seed } = d.calls.find((c) => c.route === 'POST /api/network/founding/registry').body;
+  await create(d, { register: true });
+  const registration = d.calls.find((c) => c.route === 'POST /api/network/register').body.envelope;
   const recoveryPub = registration.payload.recovery_pub;
   assert.equal(registration.payload.recovery_policy, 'recovery-key');
   assert.match(recoveryPub, /^[0-9a-f]{64}$/);
@@ -263,8 +271,6 @@ test('founding declares a fresh recovery key in the genesis and the registration
   const genesis = JSON.parse(events[0]);
   assert.deepEqual(genesis.payload.recovery, { policy: 'recovery-key', recovery_pub: recoveryPub });
   assert.notEqual(recoveryPub, genesis.payload.root_pub);
-  const local = d.calls.find((c) => c.route === 'POST /api/network/register').body.envelope.payload;
-  assert.equal(local.recovery_pub, recoveryPub);
   // The stored blob opens with the printed code, and only to the declared key.
   const stored = d.calls.find((c) => c.route === 'POST /api/network/org-recovery-key').body;
   assert.equal(stored.recovery_pub, recoveryPub);
@@ -275,7 +281,6 @@ test('founding declares a fresh recovery key in the genesis and the registration
   const opened = await openWithEncapsulationPrivateKey(hexToBytes(stored.sealed_recovery_key),
     recipient.privateKeyHex, ORG_RECOVERY_KEY_PURPOSE);
   assert.equal(await rootPub(bytesToHex(opened)), recoveryPub);
-  assert.ok(seed.signer, 'the seed is still root-signed');
 });
 
 test('a founder with no recovery code is asked for one before anything is unlocked or sent', async () => {
@@ -285,13 +290,13 @@ test('a founder with no recovery code is asked for one before anything is unlock
     // Nothing can use an organization's recovery key yet (auto-necpu): no promise.
     && !/back|stolen/.test(error.message));
   assert.ok(!d.calls.some((c) => c.route === 'GET /api/identity/unlock/preparation'), 'no unlock');
-  assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
+  assert.ok(!d.calls.some((c) => REGISTRY.includes(c.route) || LOCAL.includes(c.route)));
 });
 
 test('an armor that is not the unlocked identity cannot choose where the recovery key is sealed', async () => {
   const d = await dashboard({}, { seedHex: '22'.repeat(32) });
   await assert.rejects(create(d), /does not belong to the identity just unlocked/);
-  assert.ok(!d.calls.some((c) => c.route.includes('/founding/') || LOCAL.includes(c.route)));
+  assert.ok(!d.calls.some((c) => REGISTRY.includes(c.route) || LOCAL.includes(c.route)));
 });
 
 

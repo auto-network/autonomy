@@ -44,6 +44,7 @@ async function setup(t, overrides = {}) {
     ...overrides,
   };
   window.AutonomyOrgSettings = { register: definition => { page = definition; } };
+  window.AutonomyRegistry = { ensureOrganization: async o => { events.push(['ask', o.org, o.reason]); return overrides.registered !== false; } };
   window.AutonomyMembershipTestHooks = {
     openRoot: () => { events.push('unlock'); return { seed: new Uint8Array(32).fill(7), rootPub: 'root-pub' }; },
     inviteCeremony: {
@@ -84,6 +85,7 @@ async function setup(t, overrides = {}) {
   label.dispatchEvent(new window.Event('input'));
   root.querySelector('[data-action="mint"]').click();
   for (let i = 0; i < 100 && !dialog; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  if (overrides.registered === false) return root;
   assert.ok(dialog, 'the one approval dialog opened');
   return root;
 }
@@ -148,4 +150,12 @@ test('a refused link operation stops before the link is signed', async (t) => {
   await setup(t, { prepare: reply(422, { error: 'invalid_request', detail: 'boatlore is not registered with auto.network yet' }) });
   await assert.rejects(dialog.authorize({}), /not registered with auto\.network yet.*deactivate it/);
   assert.ok(!names().includes('sign-link'));
+});
+
+test('without a yes to auto.network nothing is opened, signed or left behind (auto-ylxdb)', async (t) => {
+  const root = await setup(t, { registered: false });
+  assert.deepEqual(events.filter(event => event[0] === 'ask'), [['ask', 'boatlore', 'invite']]);
+  assert.equal(dialog, null);
+  assert.ok(!names().some(name => name === 'unlock' || name === 'mint' || name.startsWith('POST ')));
+  assert.equal(root.querySelector('[data-action="mint"]').disabled, false, 'the page is ready to try again');
 });

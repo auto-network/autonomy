@@ -103,12 +103,6 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
     },
     async authorize(options) {
       const {createOrganization, openRoot} = await modules();
-      // Creating registers at auto.network, which needs the person's yes. Not
-      // now records nothing: the request stays as it was.
-      if (!incompleteFoundings.has(item.id)
-          && !await window.AutonomyRegistry.ensure({reason: 'organization'})) {
-        throw new Error('Nothing was created. For now, an organization needs auto.network.');
-      }
       // The unlock FIRST: a cancelled unlock records nothing. The Grant must
       // come before the creation (POST /api/orgs founds under the frozen id
       // only for a granted approval, OrgCreateDesk.authorize_founding), so a
@@ -142,6 +136,8 @@ export async function openOrgCreateCentralApproval(item, {onResolved = () => {},
           openRoot: async () => opened,
           transport: {fetch: (route, init) => fetch(route, init)},
           resume,
+          // Registered as well only for someone who said yes before.
+          register: await window.AutonomyRegistry.saidYes(),
         });
       } catch (error) {
         if (error?.founding) incompleteFoundings.set(item.id, error.founding);

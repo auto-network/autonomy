@@ -15109,9 +15109,6 @@ _CREATE_ORG_JS = r"""
     // (test_founding_e2e_no_passphrase.py). The screen gets a ceremony that
     // stores the shell the way createOrganization's store step posts it, so
     // the payload, the 409 copy and the created page stay under test.
-    // The yes to auto.network was given before (registry_offer.test.mjs and
-    // create_org_asks_first.test.mjs test the asking).
-    window.AutonomyRegistry.ensure = async () => true;
     const ceremony = {
         openRoot: async () => null,
         createOrganization: async (args) => {

@@ -1648,22 +1648,22 @@ mutations:
       writes: [registry binding, including the recovery policy declaration when pinned]
     actors: [founder]
     opens: root
-    requires: [founding_batch]
+    requires: [sealed_org_root, ledger_heads]
     produces: [registry_binding]
     crib: ["§8", "§9"]
     notes: >-
-      Founding registers FIRST, before anything is stored on the machine
-      (auto-awyxd, registry first): the in-memory founding batch's root signs
-      the registration, and the dashboard forwards it without writing
-      anything (network_routes.py:post_founding_registry, from
-      founding.js:registerAndSeed); the binding row is written later in the
-      same founding, by the same registration re-sent. A root-direct POST
+      A separate act on an organization that already exists on the founder's
+      machine (auto-za800), started only by a person's yes to auto.network:
+      in the founding's own opening for someone who said yes before
+      (founding.js:createOrganization, register), or later from a fresh one
+      (founding.js:registerFoundedOrganizationLater). The id and the recovery
+      key it registers are the ones the genesis declares. A root-direct POST
       /v1/orgs {org_uuid, root_pub, recovery_policy}. An
       organization's registration is signed by its ORG root
       (network-signon.mjs:_signRootRequest, network-identity.js:signRegistration),
       reached in a personal-root window by unsealing sealed_org_root with the
-      personal seed (openSealedArmor) or, inside founding, by the root the
-      founding just minted; only the personal org's registration is signed by
+      personal seed (openSealedArmor) or, inside founding's opening, by the root
+      the founding just minted; only the personal org's registration is signed by
       the personal root (provisionPersonalNetworkIdentity). The workflow fields
       model the organization form. A first registration never runs in sign-on
       maintenance: signon_preparation.organization_plans and _maintainBinding
@@ -2098,21 +2098,20 @@ mutations:
 
 
   ceremony.checkpoint_seed:
-    source: {kind: ceremony, file: tools/dashboard/static/js/ceremony/founding.js, symbol: registerAndSeed}
+    source: {kind: ceremony, file: tools/dashboard/static/js/network-signon.mjs, symbol: prepareRootMaintenance}
     authority: [org_root_signing_key]
     effects:
       writes:
-        - "checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, assembled from the in-memory founding batch (network_routes.py:post_founding_seed_record) and signed by the in-memory org root, at the registry (network_routes.py:post_founding_registry); adopted locally later in the same founding (POST /api/network/membership-checkpoint/adopt)"
+        - "checkpoint seq 0 {v, org, seq 0, prev genesis_id, ledger_head, members_root, checkpointers_root, ts}, assembled from the organization's ledger (membership_checkpoint.py:checkpoint_due) and signed by the org root unsealed from sealed_org_root, at the registry and adopted locally (network_routes.py:post_membership_checkpoint)"
     actors: [founder]
     opens: root
-    requires: [founding_batch, registry_binding]
+    requires: [sealed_org_root, ledger_heads, registry_binding]
     produces: [checkpoint_seed]
     crib: ["§8"]
     notes: >-
-      Signed in the founding window right after registration and before
-      anything is stored (auto-awyxd, registry first). A seed the registry
-      already holds is read back, not replayed (the registry refuses a
-      replay). Sign-on keeps a fallback for an organization whose registry
+      Published in the act that registers the organization
+      (founding.js:finishFoundedOrganization runs the sign-on phases for it
+      in the same opening). Every sign-on repeats it while the registry
       holds no seed: the server assembles the record only for a committed
       organization (network_routes.py:_org_unlock_plan) and the browser
       signs it with the org root unsealed from sealed_org_root
@@ -2162,9 +2161,8 @@ mutations:
     notes: >-
       Founding's first step (auto-awyxd): one personal-root opening ("Set up
       organization authority") mints the org root and signs the genesis,
-      role.define, invite and member.claim in memory. Registration and the
-      checkpoint seed follow before anything is stored; a refusal at
-      registration discards all of it (founding.js:discardFounding). It also
+      role.define, invite and member.claim in memory. The local steps
+      (ceremony.org_found) store it; nothing reaches the registry. It also
       mints the organization's recovery key and seals it to the founder's
       recovery-code recipient, read from the personal armor's recovery slot
       and checked against the root just unlocked (auto-60mc9). A founder
@@ -2181,13 +2179,13 @@ mutations:
         - the organization KEM key and the storage delegate with the membership:checkpoint scope (vault-unlock.js submitVault)
     actors: [founder]
     opens: root
-    requires: [founding_batch, registry_binding, checkpoint_seed, org_shell]
+    requires: [founding_batch, org_shell]
     produces: [sealed_org_root, ledger_heads, checkpoint_delegate_grant]
     crib: ["§7", "§8"]
     notes: >-
-      The local half of the one founding window, after the registry holds the
-      binding and the seed (auto-awyxd): sealed org root, org persona anchor,
-      founding batch, vault hand-off, the binding row and the adopted seed,
+      The founding itself, on the founder's machine alone (auto-za800): sealed
+      org root, org persona anchor, founding batch, vault hand-off, sealed
+      recovery key and member role,
       each step run once (founding.js:createOrganization LOCAL_STEPS). A
       failure here keeps the founding in memory (FoundingIncomplete) and the
       same dialog's retry resumes at the failed step. The seed and the org
@@ -2694,7 +2692,7 @@ artifacts:
     given_by: [ceremony.personal_identity_create]
     code: [tools/dashboard/identity_routes.py:post_personal]
   founding_batch:
-    description: The org root and the signed founding batch (genesis, role.define, invite, member.claim), held only in the founding browser's memory until the registry holds the binding and the seed (auto-awyxd).
+    description: The org root and the signed founding batch (genesis, role.define, invite, member.claim), held only in the founding browser's memory until the local steps store them.
     store: none (browser memory)
     home: the founder's browser
     code: [tools/dashboard/static/js/ceremony/founding.js:prepareFounding]
@@ -2872,6 +2870,31 @@ artifacts:
     code: [tools/network/storagekit/delegate.py:storage_delegate_scopes, tools/dashboard/org_storage_delegate.py:prepare, tools/network/ledger/scopes.py:self_delegable_exact]
 
 goals:
+  org_founded_locally:
+    description: >-
+      The founder has a whole organization on their own machine: the org
+      ledger with them as its first member, its sealed org root, and a storage
+      delegate. Nothing of it is known to a registry (auto-za800; operator,
+      2026-12-03, graph://dcdba7fe-3f8).
+    requires:
+      - ledger_heads@founder
+      - sealed_org_root
+      - checkpoint_delegate_grant@founder
+    notes: >-
+      founding.js:createOrganization without register. Sign-on services the
+      organization like any other, without the registry's part
+      (signon_preparation.organization_plans).
+    states:
+      identity_held:
+        description: The founder has a personal identity and creates an organization from the dashboard.
+        holds: [personal_identity@founder]
+    current_order:
+      - step: F0
+        actor: founder
+        ceremony: true
+        runs: [ceremony.org_found_prepare, route.org_shell_create, ceremony.org_found]
+    scenarios:
+      - {from: identity_held, rules: [], current: {founder: 1, joiner: 0}, minimal: {founder: 1, joiner: 0}}
   org_founded:
     description: >-
       The founder has founded an organization and it is live on the network:
@@ -2888,17 +2911,15 @@ goals:
       - checkpoint_seed
       - serve_cert@founder
     notes: >-
-      Built order (auto-awyxd, registry first, ruled 2026-11-21): one
-      founding window (founding.js:createOrganization). In memory, the org
-      root and the founding batch (founding.js:prepareFounding); then the
-      registry, with nothing stored here: registration, then the seed signed
-      by the in-memory root (founding.js:registerAndSeed); then the store
-      and the local steps (route.org_shell_create, then ceremony.org_found);
-      then the org-scoped sign-on phases mint the serve certificate
-      (founding.js:finishFoundedOrganization). A refusal at registration
-      leaves nothing anywhere; a failure after it is resumed by the same
-      dialog. The compose simulation asserts the registry holds the founding
-      checkpoint before any invite step.
+      Built order (auto-za800; operator, 2026-12-03): the organization is
+      founded on the founder's machine (goal org_founded_locally), then, only
+      after a person's yes, registered: the registration, the seed and the
+      serve certificate in one act (founding.js:registerFoundedOrganization,
+      finishFoundedOrganization). For someone who said yes before, all of it
+      runs in the founding's one opening; otherwise the act has its own. A
+      registration that fails takes nothing back. The compose simulation
+      asserts the registry holds the founding checkpoint before any invite
+      step.
     states:
       fresh:
         description: No identity yet (first run).
@@ -2915,7 +2936,7 @@ goals:
       - step: F0
         actor: founder
         ceremony: true
-        runs: [ceremony.org_found_prepare, ceremony.registration, ceremony.checkpoint_seed, route.org_shell_create, ceremony.org_found, ceremony.serve_cert_mint]
+        runs: [ceremony.org_found_prepare, route.org_shell_create, ceremony.org_found, ceremony.registration, ceremony.checkpoint_seed, ceremony.serve_cert_mint]
     scenarios:
       - {from: fresh, rules: [], current: {founder: 2, joiner: 0}, minimal: {founder: 1, joiner: 0}}
       - {from: identity_held, rules: [], current: {founder: 1, joiner: 0}, minimal: {founder: 1, joiner: 0}}

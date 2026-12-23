@@ -224,7 +224,7 @@ def test_personal_serve_carries_the_renewal_rule(healthy, monkeypatch):
 
 def test_an_organization_sign_in_cannot_prepare_is_reported_with_what_is_missing(monkeypatch):
     """auto-7nsl8 (from the auto-jq9yt inventory): an organization with no
-    founded ledger, no network registration, or no recorded persona for this
+    founded ledger or no recorded persona for this
     node was skipped by organization_plans with no entry, so the sign-in
     reported nothing for an organization whose storage key and maintenance
     were in fact never prepared. Each is now an organization-preparation
@@ -248,9 +248,14 @@ def test_an_organization_sign_in_cannot_prepare_is_reported_with_what_is_missing
 
     monkeypatch.setattr(network_routes, "_org_unlock_plan", plan)
     plans = list(signon_preparation.organization_plans())
-    assert plans[:3] == [
+    assert [p for p in plans if "error" in p[0]] == [
         ({"slug": "unfounded", "error": "org-not-founded"}, None),
-        ({"slug": "unregistered", "error": "org-not-registered"}, None),
         ({"slug": "no-persona", "error": "org-persona-missing"}, None),
     ]
     assert plans[3] == (_entry("good"), "ef" * 32)
+    # Founded and not registered with auto.network (auto-za800): prepared like
+    # any other, without the registry's part.
+    unregistered, persona = plans[1]
+    assert persona == "ef" * 32 and unregistered["genesis_id"] == _entry("unregistered")["genesis_id"]
+    assert unregistered["checkpoint"]["needed"] is False
+    assert unregistered["serve_cert"]["required"] is False

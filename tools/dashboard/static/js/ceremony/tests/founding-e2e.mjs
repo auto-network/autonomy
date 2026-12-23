@@ -4,7 +4,8 @@
  * Through createOrganization, the one creation path, and no passphrase: ask
  * for the organization's store, mint and seal the organization root locally
  * and submit only the sealed material, then fold the four events this client
- * signed. Every secret involved -- the personal root seed, the organization
+ * signed. Then the finished organization is registered with a real registry
+ * program, as a person does later by choice. Every secret involved -- the personal root seed, the organization
  * root -- stays in this process.
  *
  * usage: node founding-e2e.mjs FIXTURE.json
@@ -13,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 
 import {
   createOrganization,
+  registerFoundedOrganizationLater,
 } from '../founding.js';
 import { hexToBytes } from '../primitives.js';
 
@@ -28,6 +30,8 @@ async function trackedFetch(route, options) {
 }
 
 const personalRootSeed = hexToBytes(fixture.personal_root_seed_hex);
+// createOrganization zeroes the seed it was given; each opening gets its own.
+const openRoot = async () => ({ seed: new Uint8Array(personalRootSeed) });
 
 // The one creation path, as onboarding and the org_create approval call it:
 // the store (which mints the stable id genesis binds), then unlock, seal,
@@ -36,11 +40,20 @@ const created = await createOrganization({
   slug: fixture.org,
   type: 'shared',
   identity: { name: fixture.org, color: '#2D7DD2', type: 'shared' },
-  openRoot: async () => ({ seed: personalRootSeed }),
+  openRoot,
   transport: { fetch: trackedFetch },
   now: fixture.now,
 });
 const founded = created.founded;
+const wireWhileFounding = wire.length;
+
+// Later, by choice: the organization that exists is registered. The sign-on
+// phases that publish its first member record read the session's module.
+const { prepareRootMaintenance } = await import('../../network-signon.mjs');
+globalThis.AutonomyNetworkSession = { _internals: { prepareRootMaintenance } };
+const later = await registerFoundedOrganizationLater({
+  org: fixture.org, openRoot, transport: { fetch: trackedFetch },
+});
 
 process.stdout.write(JSON.stringify({
   org_id: created.org.id,
@@ -52,4 +65,7 @@ process.stdout.write(JSON.stringify({
   founder_persona_pub: founded.founderPersonaPub,
   event_ids: founded.server.event_ids,
   wire,
+  wire_while_founding: wireWhileFounding,
+  later_binding: later.binding,
+  later_failed: later.setup.failed,
 }));

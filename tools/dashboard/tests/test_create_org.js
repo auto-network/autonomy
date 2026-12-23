@@ -73,31 +73,12 @@ describe('create-org founding failures (auto-awyxd)', () => {
     assert.equal(org.foundingErrorText(new Error('registry refused the registration (503)')),
       'registry refused the registration (503)');
   });
-  it('a founding that stopped after registration names what was done and what failed', () => {
+  it('a founding that stopped part way names what was done and what failed', () => {
     const text = org.foundingErrorText({ message: 'x', progress: {
-      succeeded: ['registry', 'store'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } });
+      succeeded: ['store', 'vault-prepare'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } });
     assert.match(text, /stopped at sealed-key: disk/);
-    assert.match(text, /Done: registry, store/);
+    assert.match(text, /Done: store, vault-prepare/);
     assert.match(text, /Create again to resume/);
   });
 });
 
-describe('create-org without auto.network (round 4, D)', () => {
-  const raw = '/api/network/founding/registry failed with 502: could not reach the registry at https://registry.auto.network: All connection attempts failed';
-  it('knows an unreachable registry, and nothing else, as unreachable', () => {
-    assert.equal(org.unreachable(new Error(raw)), true);
-    assert.equal(org.unreachable(new Error('Failed to fetch')), true);
-    assert.equal(org.unreachable({ status: 409, message: 'taken' }), false);
-  });
-  it('says it in words, with the raw line only under Technical detail', () => {
-    const html = org.offlineHtml(raw);
-    const shown = html.replace(/<details[\s\S]*?<\/details>/g, '').replace(/<[^>]+>/g, ' ');
-    assert.match(shown, /Not created yet/);
-    assert.match(shown, /auto\.network couldn\u2019t be reached from this computer\./);
-    assert.match(shown, /Try again/);
-    assert.match(shown, /Continue without it/);
-    for (const bad of ['/api/', 'failed with', '502', 'root']) assert.ok(!shown.includes(bad), bad);
-    assert.match(html, /<details class="ob-tech"><summary>Technical detail<\/summary>/);
-    assert.ok(html.includes('failed with 502'));
-  });
-});

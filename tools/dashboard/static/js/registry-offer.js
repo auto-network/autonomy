@@ -38,13 +38,11 @@
     invite: 'To invite people from other computers',
     link: 'To share a link other people can open',
     computer: 'To add another of your computers',
-    organization: 'To create an organization',
   };
   // Why it is needed, where the person may have chosen "this computer only".
-  var WHY = { computer: 'Your computers reach each other through auto.network, so adding one needs it.',
-    organization: 'For now, creating an organization also registers it with auto.network.' };
+  var WHY = { computer: 'Your computers reach each other through auto.network, so adding one needs it.' };
   // The reasons the stored choice knows (network_registration_choice.py).
-  var STORED = { reach: 'reach', invite: 'invite', link: 'link', computer: 'invite', organization: 'invite' };
+  var STORED = { reach: 'reach', invite: 'invite', link: 'link', computer: 'invite' };
 
   // What registering provides, each with its icon (merged design ab56bcb8,
   // "Connect beyond this machine").
@@ -96,7 +94,10 @@
   // Run the sign-on phases with the registry under a freshly opened root.
   // Returns the registry steps that failed (empty when registered), or null
   // when the person cancelled the unlock.
-  async function register(reason) {
+  //
+  // With `org`, an organization founded on this computer is registered in the
+  // same unlock, with its first member record (founding.js).
+  async function register(reason, org) {
     var openRoot = (await deps.load('/static/js/ceremony/open-root.js')).openRoot;
     // Only the password here: during onboarding the passkey does not exist
     // yet (it is made in Secure your account, on the new address).
@@ -105,30 +106,55 @@
     if (!opened) return null;
     var phases = await deps.load('/static/js/ceremony/signon-phases.js');
     var prepared;
+    var orgSeed = null;
     try {
+      if (org && org !== 'personal') orgSeed = new Uint8Array(opened.seed);
       await recordChoice('opted_in', reason);
       var encrypted = await phases.fetchPreparation(window.fetch.bind(window));
       prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession,
         { registry: true });
+    } catch (e) {
+      if (orgSeed) orgSeed.fill(0);
+      throw e;
     } finally {
       if (opened.seed) opened.seed.fill(0);
       opened.seed = null;
       opened.signingKey = null;
     }
-    var report = await phases.submitSignon(prepared, window.fetch.bind(window));
-    return report.failed.filter(function (f) { return REGISTRY_STEPS.indexOf(f.step) >= 0; });
+    try {
+      var report = await phases.submitSignon(prepared, window.fetch.bind(window));
+      var failed = report.failed.filter(function (f) { return REGISTRY_STEPS.indexOf(f.step) >= 0; });
+      if (failed.length || !orgSeed) return failed;
+      var founding = await deps.load('/static/js/ceremony/founding.js');
+      var seed = orgSeed;
+      var result = await founding.registerFoundedOrganizationLater({
+        org: org, openRoot: async function () { return { seed: seed }; },
+        transport: { fetch: function (route, options) { return window.fetch(route, options); } },
+        session: window.AutonomyNetworkSession,
+      });
+      return result.setup.ready ? [] : result.setup.failed;
+    } finally {
+      if (orgSeed) orgSeed.fill(0);
+    }
   }
 
-  // For something that registers by itself (creating an organization): true
-  // when the person has said yes before, else what they answer now. An answer
-  // that can't be read is no yes, so it asks.
-  async function ensure(opts) {
-    var state = {};
+  // Whether the person said yes before (creating an organization then
+  // registers it too). What can't be read is no yes.
+  async function saidYes() {
     try {
       var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
-      if (response.ok) state = await response.json();
-    } catch (e) { /* asks */ }
-    if (state && state.registry === true) return true;
+      return response.ok && (await response.json()).registry === true;
+    } catch (e) { return false; }
+  }
+
+  // Before something other people need the organization for (an invitation):
+  // true when it is registered, else what the person answers now. Nothing is
+  // signed or stored before the answer.
+  async function ensureOrganization(opts) {
+    var response = await deps.fetch('/api/network/binding?org=' + encodeURIComponent(opts.org),
+      { cache: 'no-store', credentials: 'same-origin' });
+    if (response.ok) return true;
+    if (response.status !== 404) throw new Error('This dashboard could not read whether the organization is registered. Try again.');
     return (await offer(opts)) === 'chosen';
   }
 
@@ -194,7 +220,7 @@
           render();
           var failures;
           try {
-            failures = await register(opts.reason);
+            failures = await register(opts.reason, opts.org);
           } catch (e) {
             failures = [{ step: 'registration', error: (e && e.message) || String(e) }];
           }
@@ -209,6 +235,7 @@
     });
   }
 
-  window.AutonomyRegistry = { offer: offer, ensure: ensure,
+  window.AutonomyRegistry = { offer: offer, saidYes: saidYes,
+    ensureOrganization: ensureOrganization,
     _internals: { deps: deps, register: register, recordChoice: recordChoice } };
 })();

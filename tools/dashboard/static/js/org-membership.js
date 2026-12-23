@@ -1000,10 +1000,15 @@
       });
     };
 
-    Promise.all([this.loadApprovalDialog(), this.orgIdentity()]).then(function (loaded) {
-      var org = loaded[1];
+    // The join link is at auto.network: ask before anything is signed, so Not
+    // now leaves no invitation without a link (auto-ylxdb).
+    window.AutonomyRegistry.ensureOrganization({ org: this.slug, reason: 'invite' }).then(function (registered) {
+      return registered ? Promise.all([self.loadApprovalDialog(), self.orgIdentity()]) : null;
+    }).then(function (loaded) {
       self.busy = null;
       self.render();
+      if (!loaded) return;
+      var org = loaded[1];
       loaded[0].openApprovalDialog({
         review: {
           kind: 'invite',

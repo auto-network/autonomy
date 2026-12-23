@@ -6,7 +6,7 @@ import {setCachedConfirmDelayForTest} from '../static/js/components/approval-exp
 // The 1.5s green-Authorize cancel window is exercised in approval_dialog.test.mjs.
 setCachedConfirmDelayForTest(1);
 const {JSDOM}=createRequire(import.meta.url)('jsdom');
-let mayRegister,asked,dom,calls,result,order,ceremony,afterGrant,existsHere;
+let mayRegister,dom,calls,result,order,ceremony,afterGrant,existsHere;
 const q=s=>document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.querySelector(s);
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(fn){for(let n=0;n<250&&!fn();n++)await tick();assert.ok(fn(),q('#result-title')?.textContent+' / '+q('#error')?.textContent);}
@@ -17,7 +17,7 @@ const item=(actions=['granted','declined'])=>({id:'C',actions,safeReview:review}
 test.beforeEach(()=>{
   dom=new JSDOM('<body></body>',{url:'https://example.test'});global.window=dom.window;global.document=dom.window.document;
   window.matchMedia=()=>({matches:false});window.Element.prototype.getAnimations=()=>[];window.Element.prototype.animate=()=>({cancel(){}});
-  mayRegister=true;asked=[];window.AutonomyRegistry={ensure:async(o)=>{asked.push(o.reason);return mayRegister;}};
+  mayRegister=true;window.AutonomyRegistry={saidYes:async()=>mayRegister};
   calls=[];order=[];result=null;afterGrant={state:'awaiting'};existsHere=false;
   global.fetch=async(url,options)=>{
     calls.push({url:String(url),options});
@@ -151,11 +151,12 @@ test('set-up steps that did not finish after a complete founding are named',asyn
   assert.match(q('#result-copy').textContent,/created and registered/);
 });
 
-test('without a yes to auto.network nothing is unlocked, granted or created',async()=>{
-  mayRegister=false;
-  await openOrgCreateCentralApproval(item(),{ceremony});
-  q('#primary').click();
-  await until(()=>asked.length===1);await tick();await tick();
-  assert.deepEqual(asked,['organization']);
-  assert.deepEqual(order,[]);assert.deepEqual(posts(),[]);
+test('it is registered as well only for someone who said yes before',async()=>{
+  for(const yes of [true,false]){
+    mayRegister=yes;
+    await openOrgCreateCentralApproval(item(),{ceremony});q('#primary').click();
+    await until(()=>ceremony.args);
+    assert.equal(ceremony.args.register,yes);ceremony.args=null;
+    document.querySelector('[data-testid=approval-dialog]')?.remove();result=null;
+  }
 });

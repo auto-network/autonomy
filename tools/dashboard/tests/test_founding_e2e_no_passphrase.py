@@ -221,16 +221,12 @@ def live(tmp_path, monkeypatch):
     app = Starlette(routes=[
         Route("/api/orgs", dashboard_server.api_orgs_list, methods=["GET"]),
         Route("/api/orgs", dashboard_server.api_orgs_create, methods=["POST"]),
-        Route("/api/network/founding/seed-record",
-              network_routes.post_founding_seed_record, methods=["POST"]),
-        Route("/api/network/founding/registry",
-              network_routes.post_founding_registry, methods=["POST"]),
         Route("/api/network/register", network_routes.post_register, methods=["POST"]),
         Route("/api/identity/personal", personal_identity),
         Route("/api/network/org-recovery-key",
               network_routes.post_org_recovery_key, methods=["POST"]),
-        Route("/api/network/membership-checkpoint/adopt",
-              network_routes.post_membership_checkpoint_adopt, methods=["POST"]),
+        Route("/api/network/membership-checkpoint",
+              network_routes.post_membership_checkpoint, methods=["POST"]),
         Route("/api/identity/unlock/preparation", signon_preparation.get_preparation),
         Route("/api/identity/ceremony-error", reported, methods=["POST"]),
         Route("/api/identity/vault-anchors", existing_personal_class),
@@ -281,13 +277,16 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
     assert len(result["event_ids"]) == 4
     assert result["genesis_id"] == result["event_ids"][0]
 
-    # ── Registered and seeded at the registry, in the founding itself ─────
+    # ── Founded with the registry untouched (auto-za800) ──────────────────
+    founding = [entry["route"] for entry in result["wire"][:result["wire_while_founding"]]]
+    assert not [route for route in founding if route in (
+        "/api/network/register", "/api/network/membership-checkpoint", "/api/network/serve-cert")]
+
+    # ── Registered later: the same id and root, its first member record ───
+    assert result["later_binding"]["org_uuid"] == result["org_id"]
     registry_store = live_registry["app"].state.store
     assert registry_store.get_org(result["org_id"]).root_pub == result["root_pub"]
     assert registry_store.get_membership_state(result["org_id"]).seq == 0
-    # The founding's adopt read the registry with a root-signed envelope
-    # (auto-qy39h), and the seed is adopted here.
-    assert True in live_registry.get("reads", []), live_registry.get("reads")
     from tools.dashboard import membership_checkpoint
     assert 0 in membership_checkpoint.adopted_history(ORG)
     from tools.graph.schemas.network_identity import NETWORK_BINDING_SET_ID
@@ -412,23 +411,20 @@ def test_a_browser_founds_an_organization_without_ever_sending_a_passphrase(
         assert field not in sent, f"the client sent a {field} field"
     # It really did talk to the server -- an empty transcript would pass the
     # absence checks vacuously.
-    # The founding sequence, in order (auto-awyxd, registry first): sealed
-    # sign-in preparation, the seed record and the registry (register, then
-    # seed) before anything is stored, then the store, sealed root, folded
-    # batch, vault handoff, binding row and adopted seed. The serving set-up
-    # follows but is not mounted here; founding reports it without throwing.
+    # In order: sealed sign-in preparation, the store, sealed root, folded
+    # batch, vault handoff and sealed recovery key; then, in the later act,
+    # the registration and the first member record. The serving certificate
+    # follows but is not mounted here; it is reported without throwing.
     routes = [entry["route"] for entry in result["wire"]]
     sequence = [
         "/api/identity/unlock/preparation",
-        "/api/network/founding/seed-record",
-        "/api/network/founding/registry",
         "/api/orgs",
         "/api/network/org-key/sealed",
         "/api/network/ledger/found",
         "/api/identity/unlock/vault-keys",
-        "/api/network/register",
         "/api/network/org-recovery-key",
-        "/api/network/membership-checkpoint/adopt",
+        "/api/network/register",
+        "/api/network/membership-checkpoint",
     ]
     # The first /api/orgs is the read-only name check (GET); the store is the POST.
     assert routes[0] == "/api/orgs" and result["wire"][0]["sent"] == ""

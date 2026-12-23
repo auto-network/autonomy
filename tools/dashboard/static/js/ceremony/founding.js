@@ -80,10 +80,10 @@ async function registerFoundedOrganization({
 
 /**
  * Finish a founded organization's set-up in the same opening: the sign-on
- * phases scoped to that organization mint its founding checkpoint (seq 0,
- * signed with the stored sealed organization root the held seed unseals),
- * its persona serve certificate and confirm the storage delegate, exactly as
- * the next sign-on would. Returns {ready, failed, report}; failed carries
+ * phases scoped to that organization confirm its storage delegate and, once
+ * it is registered, publish its founding checkpoint (seq 0, signed with the
+ * stored sealed organization root the held seed unseals) and mint its persona
+ * serve certificate, exactly as the next sign-on would. Returns {ready, failed, report}; failed carries
  * only this organization's steps.
  */
 async function finishFoundedOrganization({
@@ -103,11 +103,24 @@ async function finishFoundedOrganization({
   return { ready: failed.length === 0 && settled, failed, report };
 }
 
+// The finishing steps never take back what stands (the organization, or its
+// registration): what threw is reported, and every sign-on repeats them.
+async function finishOrReport(args) {
+  try {
+    return await finishFoundedOrganization(args);
+  } catch (error) {
+    return { ready: false, failed: [{ org: args.org, step: 'organization-setup',
+      error: (error && error.message) || String(error) }], report: null };
+  }
+}
+
 /**
- * Register and finish a founded organization later, from a fresh root
- * opening (the success screen's "Register now"): the organization root is
- * unsealed from the sealed key the dashboard holds, used for the
- * registration envelope, then dropped.
+ * Register a founded organization later, from a fresh root opening: the
+ * organization root is unsealed from the sealed key the dashboard holds, used
+ * for the registration envelope, then dropped, and the first member record is
+ * published in the same act. The id and the recovery key registered are the
+ * ones the genesis declares, never the caller's: an organization registered
+ * without its recovery key could not be taken back from a stolen root.
  */
 async function registerFoundedOrganizationLater({ org, orgId, openRoot, transport, session }) {
   const opened = await openRoot({
@@ -125,11 +138,19 @@ async function registerFoundedOrganizationLater({ org, orgId, openRoot, transpor
     if (!response.ok || !orgKey.sealed_root_key) throw new Error('this organization has no sealed signing key');
     rootSeed = await openSealedArmor(orgKey, opened.seed);
     rootSigningKey = await importEd25519RootSigningKey(rootSeed);
+    const heads = await transport.fetch('/api/network/ledger/heads?org=' + encodeURIComponent(org), {
+      headers: { 'X-Graph-Org': org, Accept: 'application/json' },
+    });
+    const genesis = await responseJson(heads);
+    if (!heads.ok || !genesis.org_id) throw new Error('this organization has no founding record');
+    if (orgId && orgId !== genesis.org_id) throw new Error('the founding record names another organization');
     const { binding } = await registerFoundedOrganization({
-      org, orgId, rootSigningKey, rootPub: orgKey.root_pub, transport,
+      org, orgId: genesis.org_id, rootSigningKey, rootPub: orgKey.root_pub, transport,
+      recoveryPolicy: genesis.recovery_pub ? 'recovery-key' : 'none',
+      recoveryPub: genesis.recovery_pub || null,
     });
     rootSigningKey = null;
-    const setup = await finishFoundedOrganization({ org, personalRootSeed: opened.seed, transport, session });
+    const setup = await finishOrReport({ org, personalRootSeed: opened.seed, transport, session });
     return { binding, setup };
   } finally {
     rootSeed?.fill?.(0);
@@ -604,10 +625,6 @@ async function submitFoundingBatch({ org, transport, batch }) {
   };
 }
 
-// The membership checkpoint domain, byte-identical to
-// membership_commitment.CHECKPOINT_DOMAIN (and network-signon.mjs).
-const CHECKPOINT_DOMAIN = 'autonomy.network.membership.checkpoint.v1\n';
-
 async function postJson(transport, route, body, headers = {}) {
   const response = await transport.fetch(route, {
     method: 'POST',
@@ -626,12 +643,10 @@ async function postJson(transport, route, body, headers = {}) {
 }
 
 /**
- * A founding that did not finish after the organization was registered
- * (auto-awyxd). It carries the in-memory founding so the SAME dialog can
- * retry: pass ``error.founding`` back as ``resume``. ``progress`` says what
- * succeeded and what did not. Call ``error.founding.discard()`` when the
- * dialog closes without retrying; the binding then lapses at the registry on
- * its own date.
+ * A founding that stopped part way on this machine. It carries the in-memory
+ * founding so the SAME dialog can retry: pass ``error.founding`` back as
+ * ``resume``. ``progress`` says what succeeded and what did not. Pass it to
+ * discardFounding when the dialog closes without retrying.
  */
 class FoundingIncomplete extends Error {
   constructor(founding, step, cause) {
@@ -763,29 +778,8 @@ async function prepareFounding({ slug, type, identity, orgId, approvalId, openRo
   return state;
 }
 
-// Step 2, the registry, with nothing stored here: register, then publish the
-// seed (seq 0) signed by the in-memory root. Safe to repeat.
-async function registerAndSeed(state, transport) {
-  const { generated, batch, orgId } = state;
-  const { record } = await postJson(transport, '/api/network/founding/seed-record',
-    { org_uuid: orgId, events: batch.wires });
-  record.signer = generated.rootPub;
-  record.sig = bytesToHex(new Uint8Array(await webCrypto.subtle.sign('Ed25519',
-    generated.rootSigningKey, domainBytes(CHECKPOINT_DOMAIN, canonicalJson(record)))));
-  const registration = await signRootRequest(generated.rootSigningKey, generated.rootPub,
-    'POST', REGISTRATION_PATH,
-    { org_uuid: orgId, root_pub: generated.rootPub, recovery_policy: 'recovery-key',
-      recovery_pub: state.recoveryKey.recoveryPub });
-  const result = await postJson(transport, '/api/network/founding/registry',
-    { registration, seed: record });
-  if (result.binding?.org_uuid !== orgId) {
-    throw new Error(`registry bound ${result.binding?.org_uuid}, the ledger genesis binds ${orgId}`);
-  }
-  return result;
-}
-
-// Step 3, local. Each step runs once; a retry resumes at the first one not
-// done. The order is the old founding's order, after the registry.
+// Step 2, on this machine alone. Each step runs once; a retry resumes at the
+// first one not done. Nothing here reaches the registry.
 const LOCAL_STEPS = [
   ['store', async (state, transport) => {
     const request = { slug: state.slug, type: state.type, org_id: state.orgId };
@@ -855,14 +849,6 @@ const LOCAL_STEPS = [
     state.preparedVault.keys = null;
     state.batch.kemPrivateKey = null;
   }],
-  // The binding row: the same registration, which the registry answers as
-  // the same root's own binding, so the dashboard persists it.
-  ['binding', async (state, transport) => {
-    const { binding } = await registerFoundedOrganization({ org: state.slug, orgId: state.orgId,
-      rootSigningKey: state.generated.rootSigningKey, rootPub: state.generated.rootPub, transport,
-      recoveryPolicy: 'recovery-key', recoveryPub: state.recoveryKey.recoveryPub });
-    state.binding = binding;
-  }],
   // The sealed recovery key, kept in the operator's personal store so any of
   // their machines can recover the organization (auto-60mc9). Ciphertext only.
   ['recovery-key', async (state, transport) => {
@@ -873,20 +859,11 @@ const LOCAL_STEPS = [
       sealed_recovery_key: state.recoveryKey.sealedHex,
     }, { 'X-Graph-Org': state.slug });
   }],
-  // The registry answers its membership state only to the organization's own
-  // keys (auto-qy39h), and this machine holds no serving delegate yet, so the
-  // root in memory signs the read the dashboard forwards.
-  ['checkpoint', async (state, transport) => {
-    const read = await signRootRequest(state.generated.rootSigningKey, state.generated.rootPub,
-      'POST', `/v1/orgs/${state.orgId}/membership/query`, {});
-    await postJson(transport, '/api/network/membership-checkpoint/adopt', { org: state.slug, read },
-      { 'X-Graph-Org': state.slug });
-  }],
   // The member role is created with the organization (auto-te5go; operator
   // 2026-11-24: "that role should just be created"), so the first invitation
   // already defaults to it instead of to owner. It is an ordinary role
   // definition signed by the organization root after the founding batch,
-  // which stays the four events the registry and the ledger route check.
+  // which stays the four events the ledger route checks.
   // defineRole gives it what every member needs to write organization data.
   ['member-role', async (state, transport) => {
     const { defineRole } = await import('./org-role.js');
@@ -909,36 +886,33 @@ const LOCAL_STEPS = [
  * Create an organization: the one path every caller takes (onboarding, the
  * Welcome page, and the Central org_create approval).
  *
- * Atomic founding (auto-awyxd, option 1, ruled 2026-11-21):
+ * The organization is founded on the person's machine (auto-za800; operator,
+ * 2026-12-03, graph://dcdba7fe-3f8), and registering it with auto.network is
+ * a separate act that only a person's yes starts:
  *
- * 1. In memory: unlock, mint the organization root, sign the batch.
- * 2. The registry first: register, then publish the seed. Nothing is
- *    stored here. A failure before registration discards everything and
- *    throws; nothing exists anywhere.
- * 3. Then this machine: store, vault preparation, sealed root, anchor,
- *    ledger (with the fleet roster and the founder persona record), vault
- *    hand-off, binding row, adopted seed. A failure after registration throws {@link FoundingIncomplete},
- *    which keeps the founding in memory: pass ``error.founding`` back as
- *    ``resume`` and the same dialog's retry resumes at the failed step (the
- *    registration is re-sent idempotently and the seed read back).
- * 4. The serving certificate and storage delegate confirmation, through the
- *    sign-on phases. Reported in ``setup``, never thrown: every sign-on
- *    retries them.
- *
- * Accepted cost, hypothetical: a founding abandoned after step 2 (the
- * dialog closed or the page reloaded) loses the root that registered its id.
- * The registry keeps that id for the lost root and never gives it to another
- * one, so the id cannot be founded again; its binding lapses on its own date.
- * If it was abandoned inside step 3, the partial local organization also
- * stays, and its name reads as taken. Neither is repaired elsewhere.
+ * 1. In memory: unlock, mint the organization root, sign the founding batch,
+ *    whose genesis binds the organization's id and its first member.
+ * 2. This machine: store, vault preparation, sealed root, anchor, ledger
+ *    (with the fleet roster and the founder persona record), vault hand-off,
+ *    sealed recovery key, member role. A failure throws
+ *    {@link FoundingIncomplete}, which keeps the founding in memory: pass
+ *    ``error.founding`` back as ``resume`` and the same dialog's retry goes
+ *    on at the failed step.
+ * 3. With ``register`` (the person said yes to auto.network before), the
+ *    registration act, in this same unlock: the registration, then the first
+ *    member record (seq 0) and the serving certificate through the sign-on
+ *    phases. A failure is reported in ``setup`` and takes nothing back: the
+ *    organization exists and registerFoundedOrganizationLater repeats it.
+ *    Without it nothing leaves the machine.
  *
  * ``orgId`` is the id an org_create approval froze (``approvalId`` names
  * it, and the store route checks it was granted here); absent, the browser
  * mints one (D1). Throws with ``status`` 409 when the name is taken, before
- * anything is sent to the registry.
+ * anything is stored.
  */
 async function createOrganization({
   slug, type = 'shared', identity, orgId, approvalId, openRoot, transport, now, resume,
+  register = false,
 }) {
   if (!transport || typeof transport.fetch !== 'function') {
     throw new Error('transport adapter is missing method fetch');
@@ -949,18 +923,6 @@ async function createOrganization({
     state = await prepareFounding({ slug, type, identity,
       orgId: orgId || webCrypto.randomUUID(), approvalId, openRoot, transport, now });
   }
-  if (!state.done.has('registry')) {
-    try {
-      state.registry = await registerAndSeed(state, transport);
-      state.done.add('registry');
-    } catch (error) {
-      // Refused at registration: nothing exists anywhere. Registered but the
-      // seed failed: the root stays for the retry.
-      if (error.step === 'seed') throw new FoundingIncomplete(state, 'seed', error);
-      discardFounding(state);
-      throw error;
-    }
-  }
   for (const [name, run] of LOCAL_STEPS) {
     if (state.done.has(name)) continue;
     try {
@@ -970,19 +932,26 @@ async function createOrganization({
     }
     state.done.add(name);
   }
-  let setup;
-  try {
-    setup = await finishFoundedOrganization({ org: slug, personalRootSeed: state.opened.seed, transport });
-  } catch (error) {
-    setup = { ready: false, failed: [{ org: slug, step: 'organization-setup',
-      error: (error && error.message) || String(error) }], report: null };
+  let binding = null;
+  let setup = null;
+  if (register) {
+    try {
+      ({ binding } = await registerFoundedOrganization({ org: slug, orgId: state.orgId,
+        rootSigningKey: state.generated.rootSigningKey, rootPub: state.generated.rootPub, transport,
+        recoveryPolicy: 'recovery-key', recoveryPub: state.recoveryKey.recoveryPub }));
+    } catch (error) {
+      setup = { ready: false, failed: [{ org: slug, step: 'registration',
+        error: (error && error.message) || String(error) }], report: null };
+    }
   }
+  if (!setup) setup = await finishOrReport({ org: slug, personalRootSeed: state.opened.seed, transport });
+  setup.registered = Boolean(binding);
   const founded = {
     ...state.founded,
     rootPub: state.generated.rootPub,
     sealedOrgKey: state.generated.sealedOrgKey,
     sealedServer: state.sealedServer,
-    binding: state.binding,
+    binding,
     setup,
   };
   discardFounding(state);

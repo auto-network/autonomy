@@ -82,23 +82,10 @@ if (input.action === 'found') {
       if (url === '/api/identity/unlock/preparation' || url.startsWith('/api/identity/unlock/preparation?')) {
         return reply(200, { sealed: Buffer.from(sealed).toString('hex') });
       }
-      // Registry first (auto-awyxd), then the store, as the dashboard answers.
       if (method === 'GET' && url === '/api/orgs') return reply(200, { orgs: [] });
-      if (method === 'POST' && url === '/api/network/founding/seed-record') {
-        return reply(200, { ok: true, record: { v: 1, org: input.org_id, seq: 0 } });
-      }
-      if (method === 'POST' && url === '/api/network/founding/registry') {
-        return reply(200, { ok: true, binding: { org_uuid: input.org_id }, checkpoint: { seq: 0 } });
-      }
       if (method === 'POST' && url === '/api/orgs') {
         return reply(201, { org: { id: input.org_id, slug: input.org }, founded: false,
           storage_delegate_policy: { ttl_ms: 3_600_000, remint_below_ms: 0 } });
-      }
-      if (method === 'POST' && url === '/api/network/register') {
-        return reply(200, { ok: true, binding: { org_uuid: input.org_id } });
-      }
-      if (method === 'POST' && url === '/api/network/membership-checkpoint/adopt') {
-        return reply(200, { ok: true });
       }
       if (method === 'POST' && url === '/api/network/org-key/sealed') {
         founded.sealed = JSON.parse(options.body);

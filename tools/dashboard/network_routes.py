@@ -635,10 +635,14 @@ async def get_ledger_heads(request: Request) -> JSONResponse:
                     {"ok": False, "error": "organization ledger is not founded"},
                     status_code=409,
                 )
+            genesis = store.get(genesis_id).payload
             return JSONResponse(
                 {
                     "genesis_id": genesis_id,
                     "heads": list(store.heads()),
+                    # What the genesis declares, for a later registration.
+                    "org_id": genesis.get("org"),
+                    "recovery_pub": (genesis.get("recovery") or {}).get("recovery_pub"),
                 }
             )
 
@@ -2714,149 +2718,6 @@ def _registry_detail(resp) -> str:
         return str(resp.json().get("detail", resp.text))
     except Exception:
         return resp.text
-
-
-async def post_founding_seed_record(request: Request) -> JSONResponse:
-    """The unsigned seed (seq 0) of a founding batch still in the browser
-    (auto-awyxd, registry first). Body: ``{org_uuid, events}``, the four
-    signed founding wires. The batch is folded in memory, exactly as the
-    ledger install verifies it, and the record the organization root signs is
-    returned. Nothing is read from or written to this machine's stores."""
-    if _mock_mode():
-        return JSONResponse({"ok": False, "error": "mock dashboard has no registry"},
-                            status_code=502)
-    # Operator-only, refused BEFORE the body is read, like the sibling
-    # post_sealed_org_key: founding is an operator act, and an org-bound
-    # agent session is deliberately too narrow for it.
-    refused = require_global_api_authority(request)
-    if refused is not None:
-        return refused
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict) or set(body) != {"org_uuid", "events"}:
-        return JSONResponse({"ok": False, "error": (
-            "body must carry exactly 'org_uuid' and 'events'")}, status_code=400)
-    org_uuid, wires = body["org_uuid"], body["events"]
-    if not isinstance(org_uuid, str) or not isinstance(wires, list) or len(wires) != 4 \
-            or any(not isinstance(w, str) for w in wires):
-        return JSONResponse({"ok": False, "error": (
-            "org_uuid must be a string and events exactly four wire strings")},
-            status_code=400)
-
-    from tools.dashboard import membership_checkpoint
-    from tools.network.ledger import LedgerError
-    from tools.network.ledger import membership_commitment as mc
-    from tools.network.ledger.store import LedgerStore
-
-    def _seed() -> dict:
-        events = _validate_founding_wires(wires, org_uuid)
-        with LedgerStore() as candidate:
-            for event in events:
-                candidate.append(event)
-            state = candidate.fold()
-        return {
-            "v": mc.CHECKPOINT_VERSION,
-            "org": org_uuid,
-            "seq": 0,
-            "prev": events[0].event_id,
-            "ledger_head": membership_checkpoint._first_head(state),
-            "members_root": mc.members_root(state),
-            "checkpointers_root": mc.checkpointers_root(state),
-            "ts": int(time.time()),
-        }
-
-    try:
-        record = await asyncio.to_thread(_seed)
-    except (LedgerError, ValueError, TypeError) as exc:
-        return JSONResponse({"ok": False, "error": f"founding batch rejected: {exc}"},
-                            status_code=400)
-    return JSONResponse({"ok": True, "record": record})
-
-
-async def post_founding_registry(request: Request) -> JSONResponse:
-    """Register a founding organization and publish its seed, before anything
-    is stored here (auto-awyxd, option 1, ruled 2026-11-21).
-
-    Body: ``{registration, seed}``: the root-signed ``POST /v1/orgs``
-    envelope and the root-signed seed checkpoint. Both go to the
-    SERVER-configured registry, registration first. Nothing is written on
-    this machine: the browser stores the organization only after both
-    succeed. Safe to repeat: the same root re-registering is idempotent, and
-    a seed the registry already adopted is read back rather than replayed
-    (the registry refuses a replay). A refusal names its
-    ``step`` (``registration`` or ``seed``).
-    """
-    if _mock_mode():
-        return JSONResponse({"ok": False, "error": "mock dashboard has no registry"},
-                            status_code=502)
-    # Operator-only, refused BEFORE the body is read, like the sibling
-    # post_sealed_org_key: founding is an operator act, and an org-bound
-    # agent session is deliberately too narrow for it.
-    refused = require_global_api_authority(request)
-    if refused is not None:
-        return refused
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict) or set(body) != {"registration", "seed"} \
-            or not isinstance(body["registration"], dict) \
-            or not isinstance(body["seed"], dict):
-        return JSONResponse({"ok": False, "error": (
-            "body must carry exactly the signed 'registration' envelope and the "
-            "signed 'seed' record; the registry destination is fixed server-side")},
-            status_code=400)
-    registration, seed = body["registration"], body["seed"]
-    payload = registration.get("payload")
-    if not isinstance(payload, dict) or not isinstance(payload.get("org_uuid"), str) \
-            or seed.get("org") != payload["org_uuid"]:
-        return JSONResponse({"ok": False, "error": (
-            "the registration and the seed must name the same organization")},
-            status_code=400)
-    org_uuid = payload["org_uuid"]
-    registry_url = _registry_url()
-
-    def refused(step: str, status: int, detail: str) -> JSONResponse:
-        return JSONResponse({"ok": False, "step": step, "error": (
-            f"registry refused the {step} ({status}): {detail}")}, status_code=502)
-
-    try:
-        async with _registry_client(registry_url) as client:
-            reg = await client.post("/v1/orgs", json=registration)
-            if reg.status_code != 201:
-                return refused("registration", reg.status_code, _registry_detail(reg))
-            binding = _validated_binding_response(reg.json(), registration=True)
-            if binding is None or binding["org_uuid"] != org_uuid \
-                    or binding["root_pub"] != payload.get("root_pub"):
-                return JSONResponse({"ok": False, "step": "registration", "error": (
-                    "registry returned a binding that is not the one signed")},
-                    status_code=502)
-            cp = await client.post(f"/v1/orgs/{org_uuid}/membership-checkpoints", json=seed)
-            checkpoint = cp.json() if cp.status_code == 201 else None
-            if checkpoint is None:
-                # A retry after the seed already landed: the registry refuses
-                # to replay it. A current registry says the record is the one
-                # it holds (auto-qy39h retired the anonymous read); one from
-                # before reads back anonymously, and the same seq and roots
-                # mean this seed is the one adopted.
-                if cp.status_code == 403 and _REGISTRY_CHECKPOINT_HELD in _registry_detail(cp):
-                    state = dict(seed, org_uuid=org_uuid)
-                else:
-                    held = await client.get(f"/v1/orgs/{org_uuid}/membership")
-                    state = held.json() if held.status_code == 200 else {}
-                if all(state.get(k) == seed.get(k)
-                       for k in ("seq", "members_root", "checkpointers_root")):
-                    checkpoint = {k: state[k] for k in (
-                        "org_uuid", "seq", "members_root", "checkpointers_root")}
-                else:
-                    return refused("seed", cp.status_code, _registry_detail(cp))
-    except httpx.HTTPError as e:
-        return JSONResponse({"ok": False, "error": (
-            f"could not reach the registry at {registry_url}: {e}")}, status_code=502)
-    return JSONResponse({"ok": True, "binding": binding, "checkpoint": checkpoint,
-                         "registry_url": registry_url})
 
 
 async def _renewal_membership_rider(client, org, org_uuid: str, cert_wire: str):
@@ -5136,8 +4997,6 @@ ROUTES = [
     Route("/api/network/register", post_register, methods=["POST"]),
     Route("/api/network/renew", post_renew, methods=["POST"]),
     Route("/api/network/org-recovery-key", post_org_recovery_key, methods=["POST"]),
-    Route("/api/network/founding/seed-record", post_founding_seed_record, methods=["POST"]),
-    Route("/api/network/founding/registry", post_founding_registry, methods=["POST"]),
     Route("/api/network/serve-cert", get_serve_cert_status, methods=["GET"]),
     Route("/api/network/unlock-report", get_unlock_maintenance_report),
     Route("/api/network/unlock-report", post_unlock_maintenance_report, methods=["POST"]),

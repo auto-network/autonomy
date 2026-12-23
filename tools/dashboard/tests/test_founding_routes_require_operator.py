@@ -77,10 +77,6 @@ def client(tmp_path, monkeypatch):
         routes=[
             Route("/api/network/org-recovery-key", network_routes.post_org_recovery_key,
                   methods=["POST"]),
-            Route("/api/network/founding/seed-record",
-                  network_routes.post_founding_seed_record, methods=["POST"]),
-            Route("/api/network/founding/registry",
-                  network_routes.post_founding_registry, methods=["POST"]),
             Route("/api/orgs", __import__("tools.dashboard.server", fromlist=["x"]).api_orgs_create,
                   methods=["POST"]),
         ],
@@ -159,27 +155,6 @@ def test_even_the_operator_cannot_replace_a_stored_recovery_key(founded, client,
                         cookies=OPERATOR)
     assert other.status_code == 409, other.text
     assert _stored(genesis_id) == "01" + "cd" * 80
-
-
-# ── the founding routes ─────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("path", ["/api/network/founding/seed-record",
-                                  "/api/network/founding/registry"])
-@pytest.mark.parametrize(("headers", "status"), [({}, 401), (ORG_BEARER, 403)])
-def test_the_founding_routes_refuse_a_caller_without_operator_authority(
-        client, enforced, path, headers, status):
-    response = client.post(path, content=b"not json",
-                           headers={**headers, "Content-Type": "application/json"})
-    assert response.status_code == status
-
-
-@pytest.mark.parametrize("path", ["/api/network/founding/seed-record",
-                                  "/api/network/founding/registry"])
-def test_the_operator_reaches_the_founding_routes(client, enforced, path):
-    # Past the gate, a malformed body is the route's own 400.
-    response = client.post(path, json={}, cookies=OPERATOR)
-    assert response.status_code == 400, response.text
 
 
 # ── two concurrent first writers (auto-60mc9 gate: TOCTOU) ─────────────────

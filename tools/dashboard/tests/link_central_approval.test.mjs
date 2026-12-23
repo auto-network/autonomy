@@ -284,7 +284,7 @@ for (const [type, reason] of [['fleet:join', 'computer'], ['org:join', 'invite']
     const seen = unregistered('chosen');
     const outcome = operateLinkDirectly({ op: 'publish', request: { org: 'personal', target_type: type } });
     await until(() => q('#primary'));
-    assert.deepEqual(seen, { asked: [{ reason }], prepares: 2 });
+    assert.deepEqual(seen, { asked: [{ reason, org: 'personal' }], prepares: 2 });
     q('#close').click();
     assert.equal(await outcome, null);
   });

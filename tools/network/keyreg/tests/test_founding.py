@@ -1,12 +1,12 @@
-"""Identity creation and founding as a goal (beads auto-2vseu, auto-awyxd).
+"""Identity creation and founding as goals (beads auto-2vseu, auto-za800).
 
-Founding is one window and goes to the registry first (auto-awyxd, ruled
-2026-11-21): in memory the org root and the founding batch, then the
-registration and the checkpoint seed with nothing stored, then the store and
-the local steps, then the serve certificate. The org_founded goal records
-that built order; these tests make a founding order that skips one of its
-artifacts, or stores before the registry, fail, and hold the built order to
-the planner's minimum.
+An organization is founded on the founder's machine: the org root and the
+founding batch in memory, then the store and the local steps. That alone is
+the goal org_founded_locally. Being live on the network (org_founded) is a
+further act: the registration, the checkpoint seed, the serve certificate.
+These tests make an order that skips one of its artifacts, or registers an
+organization that does not exist yet, fail, and hold the built order to the
+planner's minimum.
 """
 
 import copy
@@ -68,10 +68,16 @@ def _step(name, runs, ceremony=True):
     return {"step": name, "actor": "founder", "ceremony": ceremony, "runs": runs}
 
 
-#: The built order (auto-awyxd): registry first, then the store.
-BUILT = ["ceremony.org_found_prepare", "ceremony.registration",
-         "ceremony.checkpoint_seed", "route.org_shell_create",
-         "ceremony.org_found", "ceremony.serve_cert_mint"]
+LOCAL = ["ceremony.org_found_prepare", "route.org_shell_create", "ceremony.org_found"]
+#: The built order (auto-za800): founded here, then registered.
+BUILT = [*LOCAL, "ceremony.registration", "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"]
+
+
+def test_an_organization_is_whole_without_the_registry(registry):
+    [order] = registry["goals"]["org_founded_locally"]["current_order"]
+    assert order["runs"] == LOCAL
+    current, minimal, _openings = keyreg.explain_current(registry, "org_founded_locally", "identity_held")
+    assert current.reached and current.ceremonies == minimal.openings
 
 
 @pytest.mark.parametrize("dropped", [
@@ -85,8 +91,8 @@ def test_a_founding_that_skips_a_phase_does_not_reach_the_goal(registry, dropped
 
 
 def test_the_one_window_founding_reaches_the_goal_at_the_minimum(registry):
-    """auto-awyxd's order: the in-memory root registers and seeds before the
-    store, then the local steps and the serve certificate, in one opening."""
+    """For someone who said yes before: the local steps, then the registration
+    act, in one opening."""
     data = _with_order(registry, [_step("F0", BUILT)])
     current, minimal, openings = keyreg.explain_current(data, GOAL, "identity_held")
     assert current.reached
@@ -97,18 +103,16 @@ def test_the_one_window_founding_reaches_the_goal_at_the_minimum(registry):
 
 @pytest.mark.parametrize("order", [
     # the seed before the registration
-    ["ceremony.org_found_prepare", "ceremony.checkpoint_seed", "ceremony.registration",
+    [*LOCAL, "ceremony.checkpoint_seed", "ceremony.registration", "ceremony.serve_cert_mint"],
+    # the registry before the store: the order auto-za800 retired
+    ["ceremony.org_found_prepare", "ceremony.registration", "ceremony.checkpoint_seed",
      "route.org_shell_create", "ceremony.org_found", "ceremony.serve_cert_mint"],
-    # the store before the registry: the order auto-awyxd retired
-    ["ceremony.org_found_prepare", "route.org_shell_create", "ceremony.org_found",
-     "ceremony.registration", "ceremony.checkpoint_seed", "ceremony.serve_cert_mint"],
     # the serve certificate before the seed
-    ["ceremony.org_found_prepare", "ceremony.registration", "route.org_shell_create",
-     "ceremony.org_found", "ceremony.serve_cert_mint", "ceremony.checkpoint_seed"],
+    [*LOCAL, "ceremony.registration", "ceremony.serve_cert_mint", "ceremony.checkpoint_seed"],
 ])
 def test_the_phases_run_in_dependency_order(registry, order):
-    """Registration before the seed; both before anything is stored
-    (auto-awyxd); the seed before the serve certificate."""
+    """The organization before its registration, that before the seed, and the
+    seed before the serve certificate."""
     data = _with_order(registry, [_step("F0", order)])
     current, _minimal, _openings = keyreg.explain_current(data, GOAL, "identity_held")
     assert not current.reached

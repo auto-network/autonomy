@@ -143,38 +143,58 @@ test('cancelling the unlock returns to the explanation', async () => {
   assert.deepEqual(calls.choices, [{ choice: 'declined', reason: 'link' }]);
 });
 
-function bootEnsure(answer) {
-  const it = boot();
+function bootWith(answers, options) {
+  const it = boot(options);
   const post = it.w.AutonomyRegistry._internals.deps.fetch;
-  it.reads = 0;
-  it.w.AutonomyRegistry._internals.deps.fetch = async (url, opts) => {
-    if (opts && opts.method === 'POST') return post(url, opts);
-    it.reads += 1;
-    return answer();
-  };
+  it.w.AutonomyRegistry._internals.deps.fetch = async (url, opts) =>
+    (opts && opts.method === 'POST') ? post(url, opts) : answers(url);
+  const load = it.w.AutonomyRegistry._internals.deps.load;
+  it.registered = [];
+  it.w.AutonomyRegistry._internals.deps.load = async (p) => p !== '/static/js/ceremony/founding.js' ? load(p) : {
+    registerFoundedOrganizationLater: async (args) => {
+      const { seed } = await args.openRoot();
+      it.registered.push([args.org, seed.length]); it.seed = seed;
+      return { setup: options && options.orgFails ? { ready: false, failed: [{ org: args.org, step: 'registration', error: 'no' }] } : { ready: true, failed: [] } };
+    } };
   return it;
 }
 
-test('creating an organization asks only someone who has not said yes', async () => {
-  const yes = bootEnsure(async () => ({ ok: true, json: async () => ({ ok: true, registry: true }) }));
-  assert.equal(await yes.w.AutonomyRegistry.ensure({ reason: 'organization' }), true);
-  assert.equal(yes.w.document.getElementById('registry-offer'), null, 'nothing is shown');
+test('saidYes is only a readable yes', async () => {
+  const says = async (answer) => bootWith(answer).w.AutonomyRegistry.saidYes();
+  assert.equal(await says(async () => ({ ok: true, json: async () => ({ registry: true }) })), true);
+  assert.equal(await says(async () => ({ ok: true, json: async () => ({ registry: false, choice: 'declined' }) })), false);
+  assert.equal(await says(async () => ({ ok: false, json: async () => ({ registry: true }) })), false);
+  assert.equal(await says(async () => { throw new Error('offline'); }), false);
+});
 
-  for (const answer of [async () => ({ ok: true, json: async () => ({ ok: true, registry: false, choice: 'declined' }) }),
-    async () => ({ ok: false, json: async () => ({}) }), async () => { throw new Error('offline'); }]) {
-    const it = bootEnsure(answer);
-    const asked = it.w.AutonomyRegistry.ensure({ reason: 'organization' });
-    await settle();
-    assert.match(it.w.document.body.textContent, /To create an organization/);
-    btn(it.w, 'decline').click();
-    assert.equal(await asked, false);
-    assert.deepEqual(it.calls.choices.map((c) => [c.choice, c.reason]), [['declined', 'invite']]);
-    assert.equal(it.calls.prepared.length, 0, 'nothing is registered');
-  }
-  const it = bootEnsure(async () => ({ ok: true, json: async () => ({ registry: false }) }));
-  const asked = it.w.AutonomyRegistry.ensure({ reason: 'organization' });
-  await settle();
-  btn(it.w, 'register').click();
-  assert.equal(await asked, true);
-  assert.deepEqual(it.calls.choices.map((c) => [c.choice, c.reason]), [['opted_in', 'invite']]);
+test('inviting asks when the organization is not registered, and registers it in the same unlock', async () => {
+  const registered = bootWith(async (url) => { assert.match(url, /binding\?org=harbor$/); return { ok: true, status: 200 }; });
+  assert.equal(await registered.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' }), true);
+  assert.equal(registered.w.document.getElementById('registry-offer'), null);
+
+  const missing = async () => ({ ok: false, status: 404 });
+  const no = bootWith(missing);
+  const declined = no.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  await settle(); btn(no.w, 'decline').click();
+  assert.equal(await declined, false);
+  assert.deepEqual([no.registered, no.calls.opened], [[], 0]);
+
+  const yes = bootWith(missing);
+  const chosen = yes.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  await settle(); btn(yes.w, 'register').click();
+  assert.equal(await chosen, true);
+  assert.deepEqual([yes.registered, yes.calls.opened], [[['harbor', 32]], 1]);
+  assert.ok(yes.seed.every((b) => b === 0), 'the root is zeroed');
+
+  await assert.rejects(bootWith(async () => ({ ok: false, status: 500 })).w.AutonomyRegistry
+    .ensureOrganization({ org: 'harbor', reason: 'invite' }), /could not read/);
+});
+
+test('an organization that could not be registered is a failure with Try again', async () => {
+  const it = bootWith(async () => ({ ok: false, status: 404 }), { orgFails: true });
+  const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  await settle(); btn(it.w, 'register').click(); await settle();
+  assert.match(it.w.document.body.textContent, /Not registered yet/);
+  btn(it.w, 'decline').click();
+  assert.equal(await asked, false);
 });

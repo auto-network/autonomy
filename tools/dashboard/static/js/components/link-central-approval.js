@@ -201,7 +201,7 @@ export async function operateLinkDirectly({op, request, requester = 'This Dashbo
     const registry = globalThis.window?.AutonomyRegistry;
     if (error.code !== 'not_registered' || op !== 'publish' || !registry) throw error;
     const reason = OFFER_REASONS[request?.target_type] || 'link';
-    return await registry.offer({reason}) === 'chosen' ? prepare() : null;
+    return await registry.offer({reason, org: request?.org}) === 'chosen' ? prepare() : null;
   }).catch((error) => {
     // A planner refusal says exactly why; there is nothing to sign.
     if (error.code === 'invalid_request' || error.code === 'not_registered') throw new Error(error.detail || error.message);
