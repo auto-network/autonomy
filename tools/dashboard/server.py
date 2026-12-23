@@ -16855,7 +16855,29 @@ async def api_worktree_commit(request):
     return JSONResponse(_worktree_commit_json(commit, include_patch=True))
 
 
-@remote_api.remote("fleet", session_field="session", runtime=True)
+def _branch_fetch_guard(request):
+    from tools.dashboard import branch_fetch_central
+
+    return branch_fetch_central.forward_guard(request)
+
+
+async def api_branch_fetch_take_back(request):
+    """DELETE /api/worktrees/branch-fetch/{session} -- end that session's
+    permission to fetch other machines' branches (branch_fetch_central)."""
+    from tools.dashboard import branch_fetch_central
+
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    ended = await asyncio.to_thread(branch_fetch_central.take_back, request.path_params["session"])
+    return JSONResponse({"ended": ended})
+
+
+# For an organization's session the forward needs the operator's branch_fetch
+# grant (forward_guard) and carries its organization, which the far machine
+# enforces. A co-member's dashboard reaches only its own member's sessions.
+@remote_api.remote("fleet", "org", session_field="session", runtime=True, org_scoped=True,
+                   check_is_owner=True, forward_guard=_branch_fetch_guard)
 async def api_worktree_bundle(request):
     """GET /api/worktrees/{session}/{repo}/bundle -- the session's commits
     ahead of its review base as a git bundle. With ``name@machine`` it runs on
@@ -26478,6 +26500,7 @@ routes = [
     Route("/api/worktrees/{session}/{repo}/commits/{sha}", api_worktree_commit, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/changes", api_worktree_changes, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/bundle", api_worktree_bundle, methods=["GET"]),
+    Route("/api/worktrees/branch-fetch/{session}", api_branch_fetch_take_back, methods=["DELETE"]),
     Route("/api/worktrees/{session}/{repo}/pr-diff", api_worktree_integrated_diff, methods=["GET"]),
     Route("/api/worktrees/{session}/{repo}/commits/{sha}/merge", api_worktree_commit_merge, methods=["POST"]),
     Route("/api/worktrees/{session}/{repo}/refresh", api_worktree_refresh, methods=["POST"]),

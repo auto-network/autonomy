@@ -250,6 +250,10 @@ PRODUCTION_KIND_INVENTORY = {
     "shared_folder_commit": (
         "session_principal", "approved + host publish", "native", False,
     ),
+    # Born on Central: the granted approval is itself the standing grant.
+    "branch_fetch": (
+        "session_principal", "approved + standing grant", "native", False,
+    ),
 }
 
 
@@ -261,7 +265,7 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
     assert set(runtime.approval_http.registry.adapters) == {
         "dashboard_access", "email_send", "vault_open", "link_publish", "link_revoke",
         "visitor_token", "jira_write", "vault_seal", "commit_sign", "serve_publish",
-        "github_write", "org_create", "org_invite", "org_role_define"}
+        "github_write", "org_create", "org_invite", "org_role_define", "branch_fetch"}
     assert set(PRODUCTION_KIND_INVENTORY) == set(PRODUCTION_APPROVAL_REGISTRY.kinds)
     for kind, registration in PRODUCTION_APPROVAL_REGISTRY.kinds.items():
         assert runtime.approval_http.claims_kind(kind) is (
@@ -269,11 +273,12 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
                      "link_publish", "link_revoke", "external_service_access",
                      "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign",
                      "serve_publish", "github_write", "org_create", "org_invite", "org_role_define",
-                     "passkey_gate_enrollment", "shared_folder_commit"})
+                     "passkey_gate_enrollment", "shared_folder_commit", "branch_fetch"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
                      "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign",
-                     "serve_publish", "github_write", "org_create", "org_invite", "org_role_define"})
+                     "serve_publish", "github_write", "org_create", "org_invite", "org_role_define",
+                     "branch_fetch"})
         assert registration.runtime is None
 
 

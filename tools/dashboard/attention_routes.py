@@ -292,6 +292,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import org_role_define_central as org_role_define
     from tools.dashboard import passkey_gate_central as passkey_gate
     from tools.dashboard import shared_folder_commit_central as shared_folder_commit
+    from tools.dashboard import branch_fetch_central as branch_fetch
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -311,6 +312,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         org_role_define.KIND: org_role_define.build_approval_runtime(),
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
         shared_folder_commit.KIND: shared_folder_commit.build_approval_runtime(),
+        branch_fetch.KIND: branch_fetch.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -392,6 +394,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                     github_desk, reconcile=github_coordinator.reconcile_exact,
                 ),
                 visitor.KIND: visitor.build_http_adapter(visitor_desk),
+                branch_fetch.KIND: branch_fetch.build_http_adapter(),
                 vault_seal.KIND: vault_seal.build_http_adapter(),
                 commit_sign.KIND: commit_sign.build_http_adapter(commit_sign_desk),
                 serve_publish.KIND: serve_publish.build_http_adapter(
@@ -430,6 +433,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             org_role_define.KIND: org_role_define.inbox_text,
             passkey_gate.KIND: passkey_gate.inbox_text,
             shared_folder_commit.KIND: shared_folder_commit.inbox_text,
+            branch_fetch.KIND: branch_fetch.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,
