@@ -21,7 +21,7 @@ from tools.dashboard.dao import dashboard_db
 
 #: What a path, a body or a query calls a session.
 SESSION_NAMES = {"tmux_session", "tmux_name", "session", "session_name", "session_id", "session_ref", "sessions",
-                 "target_session", "target_session_name", "target"}
+                 "target_session", "target_session_name", "target", "members"}
 #: What handlers call the parsed request.
 REQUEST_NAMES = {"body", "payload", "data", "form", "raw", "req", "query_params"}
 
@@ -34,6 +34,7 @@ UNGUARDED = {
     "/api/crosstalk/send": "the message names its sender; whether it may cross organizations is the operator's call",
     "/api/agent-actions/dispatch": "Send To delivers through CrossTalk, which names its sender",
     "/api/approvals": "a request to the operator, not a change to the session; auto-ul54i takes the name from the bearer",
+    "/api/groups": "checked in the handler: test_groups_belong_to_their_organization",
     "/api/graph/thread/action": "target is a thread, not a session",
     "/api/mcp/crosstalk/relay": "needs the relay's own service token",
     "/api/mcp/crosstalk/resolve": "needs the relay's own service token",

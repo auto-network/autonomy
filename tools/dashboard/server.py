@@ -4850,7 +4850,7 @@ def _session_not_the_callers(request, tmux_name: str) -> bool:
 
 
 def _only_own_organization(handler, field: str, absent: dict, status: int = 404, *,
-                           where: str = "path", optional: bool = False):
+                           where: str = "path", optional: bool = False, open_to=lambda request: False):
     """*handler*, reached by an organization-bound caller only for a session of
     its own organization. Any other name -- another organization's session or
     one that never existed -- gets *absent*, before anything reads or forwards.
@@ -4868,7 +4868,7 @@ def _only_own_organization(handler, field: str, absent: dict, status: int = 404,
 
     def hidden(request, address: str) -> bool:
         name = remote_api.name_run_here(address, rule)
-        return name is not None and _session_not_the_callers(request, name)
+        return name is not None and not open_to(request) and _session_not_the_callers(request, name)
 
     async def named(request):
         if where == "path":
@@ -4944,6 +4944,8 @@ def _session_guard(path: str, methods: set):
         return lambda handler: _only_own_organization(handler, "session", {"error": "worktree not found"})
     if path == "/api/session/{tmux_name}/uploads" and not changes:
         return lambda handler: _only_own_organization(handler, "tmux_name", {"uploads": []}, 200)   # as with none
+    if path == "/api/session/{tmux_name}/group":
+        return lambda handler: _only_own_organization(handler, "tmux_name", _NO_SESSION, open_to=_groups_all_open)
     named = "id" if path.startswith("/api/terminal/{id}/") else (_PATH_SESSION.search(path) or [None, None])[1]
     if named and changes and path.startswith("/api/"):
         return lambda handler: _only_own_organization(handler, named, _NO_SESSION)
@@ -5351,6 +5353,8 @@ async def api_session_board_layout_get(request):
 async def api_session_board_layout_put(request):
     """PUT /api/session-board/layout — write the arrangement. Body: any of
     {presentation, column_order, widths, heights}; omitted fields are kept."""
+    if not _groups_all_open(request):
+        return JSONResponse({"error": "the board's layout is the operator's"}, status_code=403)
     try:
         body = await request.json()
     except Exception:
@@ -5412,6 +5416,81 @@ async def _broadcast_registry():
         await event_bus.broadcast("session:registry", session_monitor.get_registry())
 
 
+# Who may change a group. The operator may change any, and so may a session of
+# their own ``personal`` organization: Auto-organize runs as one and arranges
+# every organization's sessions. An organization's session may change what is
+# only its organization's; to it, any other group is one that does not exist.
+
+def _groups_all_open(request) -> bool:
+    principal = api_auth.principal_from_request(request)
+    return not principal.org_bound or principal.org == "personal"
+
+
+def _organization_of_session(request, name: str) -> str | None:
+    """The organization of the session *name* (a tmux name, or name@machine),
+    None when it cannot be told: then it is nobody's to the caller."""
+    from tools.dashboard import session_presence
+    dao, principal = _group_dao(), api_auth.principal_from_request(request)
+    key = dao.session_key(name)
+    here = dao.local_name(key)
+    if here is None:
+        session, _, machine = key.rpartition("@")
+        return session_presence.organization_there(machine, session)
+    if here == principal.subject:
+        return principal.org
+    row = dashboard_db.get_session(here)
+    return session_presence.session_org(row) if row else None
+
+
+def _group_owners(request, group: dict) -> set[str | None]:
+    """The organizations of a group's sessions; of an empty one, its creator's."""
+    dao = _group_dao()
+    members = dao.group_members(group["slug"], live_only=False)
+    if members:
+        return {_organization_of_session(request, m) for m in members}
+    creator = str(group.get("created_by") or "")
+    # A bare name could be a session of any machine: rows from before creators
+    # were stored with their machine do not say whose they are.
+    if creator in ("", "operator") or ("@" not in creator and dao.session_key(creator) != creator):
+        return {None}
+    return {_organization_of_session(request, creator)}
+
+
+def _may_change_group(request, group: dict) -> bool:
+    return _groups_all_open(request) or _group_owners(request, group) == {
+        api_auth.principal_from_request(request).org}
+
+
+def _may_join_group(request, group: dict, session: str) -> bool:
+    """A session joins what is its organization's, or an empty group the
+    operator made; and stays where it is already. A member whose organization
+    cannot be told does not keep it out, while one is known to be its own and
+    none to be another's."""
+    dao = _group_dao()
+    members = dao.group_members(group["slug"], live_only=False)
+    mine = api_auth.principal_from_request(request).org
+    return (_may_change_group(request, group) or dao.session_key(session) in members
+            or bool(members) and _group_owners(request, group) == {mine, None}
+            or not members and str(group.get("created_by") or "") == "operator")
+
+
+def _group_refusal(request, group: dict | None) -> JSONResponse:
+    if group and api_auth.principal_from_request(request).org in _group_owners(request, group):
+        return JSONResponse({"error": "not every session in this group is known to be your organization's; only the operator changes it"},
+                            status_code=403)
+    return JSONResponse({"error": "group not found"}, status_code=404)
+
+
+def _not_own_sessions(request, names: list) -> JSONResponse | None:
+    """The refusal when *names* holds a session that is not the caller's organization's."""
+    if _groups_all_open(request):
+        return None
+    org = api_auth.principal_from_request(request).org
+    if all(_organization_of_session(request, str(n)) == org for n in names if str(n or "").strip()):
+        return None
+    return JSONResponse(_NO_SESSION, status_code=404)
+
+
 def _group_with_members(g: dict) -> dict:
     """``members``: the ones live on this machine (what a local delivery
     reaches); ``member_count``: every member, on any machine."""
@@ -5448,10 +5527,17 @@ async def api_groups_create(request):
     if "refs" in fields and not isinstance(fields["refs"], list):
         return JSONResponse({"error": "refs must be a list"}, status_code=400)
     creator = _crosstalk_sender(request) or "operator"
-    g = _group_dao().upsert_group(slug, fields, created_by=creator)
     members = body.get("members") or []
     if not isinstance(members, list):
         return JSONResponse({"error": "members must be a list"}, status_code=400)
+    existing = _group_dao().get_group(slug)
+    if existing and not _may_change_group(request, existing):
+        return JSONResponse({"error": "that group name is not available"}, status_code=409)
+    refused = _not_own_sessions(request, [*members, fields.get("coordinator_session")])
+    if refused is not None:
+        return refused
+    g = _group_dao().upsert_group(
+        slug, fields, created_by=creator if creator == "operator" else _group_dao().session_key(creator))
     for m in members:
         _group_dao().set_session_group(str(m), slug, "", creator)
     await _broadcast_registry()
@@ -5469,18 +5555,21 @@ async def api_groups_update(request):
     """PUT /api/groups/{slug} — rename or edit a group."""
     slug = request.path_params["slug"]
     dao = _group_dao()
-    before = dao.get_group(slug)
-    if not before:
-        return JSONResponse({"error": "group not found"}, status_code=404)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    before = dao.get_group(slug)
+    if not before or not _may_change_group(request, before):
+        return _group_refusal(request, before)
     fields = {k: body.get(k) for k in ("name", "short", "color", "purpose", "why", "coordinator_session", "refs") if k in body}
     if "name" in fields:
         fields["name"] = str(fields["name"] or "").strip()
         if not fields["name"]:
             return JSONResponse({"error": "name must not be empty"}, status_code=400)
+    refused = _not_own_sessions(request, [fields.get("coordinator_session")])
+    if refused is not None:
+        return refused
     g = dao.upsert_group(slug, fields)
     # Members are not told when their group is renamed (operator ruling
     # 2026-11-05): the board shows the name, and a message in every member's
@@ -5493,8 +5582,9 @@ async def api_groups_delete(request):
     """DELETE /api/groups/{slug} — dissolve: members become ungrouped."""
     slug = request.path_params["slug"]
     dao = _group_dao()
-    if not dao.get_group(slug):
-        return JSONResponse({"error": "group not found"}, status_code=404)
+    group = dao.get_group(slug)
+    if not group or not _may_change_group(request, group):
+        return _group_refusal(request, group)
     n = dao.delete_group(slug)
     await _broadcast_registry()
     return JSONResponse({"ok": True, "released": n})
@@ -5509,12 +5599,13 @@ async def api_group_board(request):
     board page records it.
     """
     slug = request.path_params["slug"]
-    if not _group_dao().get_group(slug):
-        return JSONResponse({"error": "group not found"}, status_code=404)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    group = _group_dao().get_group(slug)
+    if not group or not _may_change_group(request, group):
+        return _group_refusal(request, group)
     want = str(body.get("board") or "").strip()
     layout = _layout_dao().read_layout()
     boards = [b for b in (layout.get("boards") or []) if isinstance(b, dict) and b.get("id")]
@@ -5535,7 +5626,7 @@ async def api_group_board(request):
 async def api_session_group(request):
     """PUT /api/session/{tmux_name}/group — place a session in a group, or clear it.
 
-    Body: {"group": "deploy" | null, "tab"?: "crypto", "joined_by"?: "self"|"operator"|"<session>"}
+    Body: {"group": "deploy" | null, "tab"?: "crypto"}. Who placed it is taken from the credential.
     The group must exist (create it with POST /api/groups). One group per session.
     """
     tmux_name = request.path_params["tmux_name"]
@@ -5547,11 +5638,18 @@ async def api_session_group(request):
     if group is not None and not isinstance(group, str):
         return JSONResponse({"error": "group must be a slug string or null"}, status_code=400)
     tab = str(body.get("tab") or "").strip()[:12]
-    joined_by = str(body.get("joined_by") or "").strip()[:64] or (_crosstalk_sender(request) or "operator")
+    # The guard on the path leaves name@another-machine to that machine, but
+    # this record is written here.
+    refused = _not_own_sessions(request, [tmux_name])
+    if refused is not None:
+        return refused
+    sender = _crosstalk_sender(request)
+    joined_by = "self" if sender == tmux_name else sender or "operator"
     dao = _group_dao()
     if group:
         group = group.strip().lower()
-        if not dao.get_group(group):
+        found = dao.get_group(group)
+        if not found or not _may_join_group(request, found, tmux_name):
             return JSONResponse({"error": f"group not found: {group}"}, status_code=404)
     dao.set_session_group(tmux_name, group or None, tab, joined_by)
     await _broadcast_registry()

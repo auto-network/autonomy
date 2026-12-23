@@ -111,6 +111,33 @@ def session_org(session: dict) -> str | None:
     return str(slug)
 
 
+#: How long one reading of whose the other machines' sessions are is kept: a
+#: list asks about every session in it.
+_WHOSE_KEPT_S = 5.0
+_whose: tuple[float, dict[str, tuple[str | None, str | None]]] = (float("-inf"), {})
+
+
+def said_there(machine_pub: str, tmux_name: str) -> tuple[str | None, str | None]:
+    """(type, organization) of a session on another of the operator's machines,
+    as that machine said in its presence row; None for what it never said. A
+    session that ended keeps its row, retired, which still says whose it was."""
+    global _whose
+    if time.monotonic() - _whose[0] >= _WHOSE_KEPT_S:
+        found = {}
+        try:
+            for r in settings_ops.rows_including_deprecated(PERSONAL_SESSION_PRESENCE_SET_ID, org=_ORG):
+                if isinstance(r["payload"], dict):
+                    found[r["key"]] = (r["payload"].get("type"), r["payload"].get("org") or None)
+        except Exception:
+            logger.warning("session_presence: whose the sessions elsewhere are could not be read", exc_info=True)
+        _whose = (time.monotonic(), found)
+    return _whose[1].get(f"{machine_pub}:{tmux_name}", (None, None))
+
+
+def organization_there(machine_pub: str, tmux_name: str) -> str | None:
+    return said_there(machine_pub, tmux_name)[1]
+
+
 def local_machine() -> LocalMachine | None:
     """This machine's durable roster identity, or None before enrollment."""
     from tools.dashboard import fleet_enrollment_routes
@@ -603,6 +630,7 @@ def remote_status_rows(**kwargs) -> list[dict]:
             "state": row.get("state"),
             "created_at": row.get("since"),
             "unreachable_since": row.get("unreachable_since"),
+            "type": row.get("type"),
             "label": row.get("label"),
             "machine": row["machine"],
             "machine_pub": row["machine_pub"],
