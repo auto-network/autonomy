@@ -7,7 +7,7 @@ const at = '2026-12-22T22:00:00Z', ref = {kind: 'session', ref: 's@a', label: 'T
 const ask = id => ({id, ask: 'Block ' + id + '?', why: 'w', default: 'y', detail: [], ref, asked_at: at, state: 'ask', updated_at: at, seen_at: at, options: [{id: 'y', label: 'Yes', then: {title: 'Turning the block on', steps: []}}, {id: 'n', label: 'No', then: {title: 'x', steps: []}}]});
 const final = a => { a.options[0].then.final = true; return a; }; let served = 0;      // no state is quite like the last one, as on a busy evening
 const played = require('./played_rule.cjs'), rule = played.make(() => stored, id => state().orgs[0].topics[0].asks.find(a => a.id === id).answer);
-let change = s => s, mode = 'well', stored = [], tries = [], base;
+let more = () => null, change = s => s, mode = 'well', stored = [], tries = [], base;
 /* the server as it is built: a number it knows gets the first result */
 function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, look: {}, orgs: [{id: 'o', name: 'Library', updated_at: at + stored.length + '.' + ++served, messages: [], topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: ref, asks: [ask('k:1'), final(ask('k:2')), ask('k:3')]}]}]}, asks = s.orgs[0].topics[0].asks;
   for (const x of stored) { const a = asks.find(a => a.id === x.body.ask), k = x.path.split('/').pop();
@@ -19,10 +19,11 @@ function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
   if (q.url.startsWith('/?')) { const ahead = +new URL(q.url, 'http://x').searchParams.get('ahead') || 0; r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const N=Date.now.bind(Date);Date.now=()=>N()+${ahead};const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=3e6&&window.quick?ms/900:ms>=900?ms/20:ms,...a);window.setInterval=(f,ms,...a)=>I(f,ms>=5000?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script></script>` + front.server + front.without('dictate.js').replace('var drafts={}', "var drafts=window.DR=JSON.parse(localStorage.dr||'{}');setInterval(function(){localStorage.dr=JSON.stringify(drafts)},50)")); }
-  if (q.url === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
+  if (q.url.split('?')[0] === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
+  if (/there\.png$/.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/png'}); return r.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')); }
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
-  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|better)$/.test(path_)) return json({});
+  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|better|cancel)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
   if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply
@@ -30,10 +31,11 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (mode === 'refuse') return json({error: 'no'}, 404);
   if (path_.endsWith('answer') && body.waited && body.ask === 'k:2') return json({status: 'ask'});
   const refused = rule(path_, body); if (refused) return json(refused);
+  const own = more(path_, body); if (own && own.code) return json(own.body, own.code);
   const known = stored.find(x => x.body.n === body.n), out = {status: 'ok', delivered: true, at: at + body.n, ...(path_.endsWith('dismiss') ? {status: 'dismissed', undo_s: 6} : path_.endsWith('better') ? {status: 'asked', better: {state: 'asked'}} : {})};
   if (!known) stored.push({path: path_, body});
   if (mode.startsWith('lost')) { mode = mode === 'lost' ? 'well' : 'away'; return q.socket.destroy(); }                    // it is stored, and nobody hears of it
-  json(known ? {...out, repeat: true} : out); }); });
+  Object.assign(out, own); json(known ? {...out, repeat: true} : out); }); });
 exports.play = async function (name, checks) {
   await new Promise(r => server.listen(0, '127.0.0.1', r)); base = 'http://127.0.0.1:' + server.address().port + '/?';
   const out = {}, t = await require('./touch.cjs').open('front-page-' + name.replace(/ /g, '-') + '-' + process.pid), names = l => l.map(x => x.path.split('/').pop() + (x.body.ask ? ' ' + x.body.ask : '')).join();
@@ -41,7 +43,7 @@ exports.play = async function (name, checks) {
   const text = s => t.js(`(e=>e?e.innerText.replace(/\\u00a0/g,' ').replace(/\\s+/g,' ').trim():'')(document.querySelector(${JSON.stringify(s)}))`), box = () => text('.say .tx'), line = () => text('.say .st_ span'), left = () => t.js(`Object.keys(localStorage).filter(k=>k.startsWith('sv.unsent.')).length`);
   const type = (x, s = '.say') => t.js(`(()=>{const e=document.querySelector('${s} .tx');e.focus();document.execCommand('insertText',false,${JSON.stringify(x)});document.querySelector('${s} .send').click()})()`), tap = (id, s) => t.js(`document.querySelector('.card[data-id="${id}"] ${s}').click()`), card = id => text(`.card[data-id="${id}"]`);
   const MIN = 60e3, HOUR = 60 * MIN;
-  const w = {port: server.address().port, out, t, names, open, fresh, text, box, line, left, type, tap, card, MIN, HOUR, set change(f) { change = f; }, get mode() { return mode; }, set mode(m) { mode = m; }, get stored() { return stored; }, get tries() { return tries; }, set tries(l) { tries = l; }};
+  const w = {port: server.address().port, out, t, names, open, fresh, text, box, line, left, type, tap, card, MIN, HOUR, set change(f) { change = f; }, set more(f) { more = f; }, get mode() { return mode; }, set mode(m) { mode = m; }, get stored() { return stored; }, get tries() { return tries; }, set tries(l) { tries = l; }};
   try {
     await open(); await checks(w);
     out['the page never leaves open which answer it means'] = played.unnamed.length === 0;

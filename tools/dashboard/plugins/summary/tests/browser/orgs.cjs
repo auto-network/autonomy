@@ -19,7 +19,7 @@ const state = () => { const orgs = none ? [only('', "The page can't read which o
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
   if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));window.EventSource=function(){return{addEventListener(){}}}</script>` + served.server + served.page); }
-  if (q.url === '/api/summary/state') return json(state()); if (q.method !== 'POST') return json({}, 404);
+  if (q.url.split('?')[0] === '/api/summary/state') return json(state()); if (q.method !== 'POST') return json({}, 404);
   const body = JSON.parse(raw || '{}'), what = q.url.split('/').pop(); if (what === 'seen') { got.push({what, body}); return json({ok: true}); }
   if (busy && body.org === busy) return json({status: 'unreadable', error: LOST}, 503);
   if (clash) return json({status: 'unclear', error: 'two of your organizations have this'}, 409);

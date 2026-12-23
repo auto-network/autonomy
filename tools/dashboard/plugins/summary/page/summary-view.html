@@ -63,6 +63,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* ---- the session that answers here: their last words, one line, and its own line under them ---- */
 .ex{max-width:428px;margin:0 auto 6px;padding:0 2px 4px 6px;font-size:15.5px;line-height:1.38;color:var(--soft)}.ex .y{display:flex;align-items:center;gap:8px}.ex .y b{font-weight:600}.ex .y span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sv .ex .y a{flex:none;min-height:44px;margin:-8px 0;font-size:14.5px;color:var(--soft)}
 .ex .t{display:flex;align-items:baseline;gap:9px;color:var(--ink);font-weight:600;font-size:17px;line-height:1.35;text-wrap:pretty}.ex .t i{flex:none;width:9px;height:9px;border-radius:9px;background:var(--good);box-shadow:0 0 8px var(--good)}.ex .m{margin-top:2px;padding-right:12px;text-wrap:pretty}.ex .now_{display:flex;align-items:center;gap:8px;margin-top:2px}.ex .now_ svg{width:18px;height:18px;display:block}#sv .ed[hidden]{display:none}.big .low .ex{grid-column:1/-1;max-width:none;margin:14px 0 0;padding:0;color:var(--sub)}
+.reach{display:flex;align-items:center;gap:5px;max-width:428px;width:100%;margin:0 auto;min-height:44px;padding:0 6px;color:var(--sub);font-size:15px;text-align:left}.reach b{font-weight:600;color:var(--soft)}.reach svg{width:12px;height:12px;flex:none}.big .low .reach{grid-column:1/-1;max-width:none;padding:0}.big .low>.th{grid-column:1/-1;margin:0}
+.look.who_{top:auto;right:auto;width:min(428px,calc(100vw - 32px));padding:8px 16px;transform-origin:20% 100%;transform:translateY(8px) scale(.98)}.look.who_.on{transform:none}
+#sv .who_r{display:flex;width:100%;align-items:center;gap:12px;min-height:52px;padding:6px 4px;text-align:left;color:var(--ink)}.who_r>span{flex:1;min-width:0;font-size:17px;font-weight:600}.who_r svg{width:20px;height:20px;flex:none;opacity:0}.who_r[aria-checked=true] svg{opacity:1}.who_r .go_{opacity:1!important;width:14px!important;height:14px!important;color:var(--sub)}
 .row .by{margin-top:0}.by{margin-top:14px;font-size:15px;color:var(--sub)}
 .back{margin-top:38px;background:var(--raise);border-radius:18px;padding:18px}.back p{color:var(--sub);margin:4px 0 14px}.back h3{font-size:18px;font-weight:600}#sv .back .opt{width:100%}
 #sv .foot .wide{grid-column:1/-1}
@@ -525,11 +528,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* -> true when it has to wait. *pics*: the photos and files that were with the words */
  function giveBack(at,v,to,pics){var w=put_(at,v,to,pics);root.querySelectorAll('.ed').forEach(function(e){if(!e.key_||e.key_()!==at)return;if(e.value!==String(drafts[at]||''))e.value=drafts[at];e.found=true});if(pics)drawStrips();if(!talking())aimBox();return w}
  function put_(at,v,to,pics){var d=String(drafts[at]||''),now_;if(!v&&!pics)return false;if(hears_(at)){wait_(at,v,to,pics);return true}
-   if(SWAPS.test(at)){now_=begun_(at)?toNow_(at):null;
+   if(SWAPS.test(at)||comKey_(at)){now_=begun_(at)?toNow_(at):null;
      if((begun_(at)||inHand_(at))&&!(to&&now_&&now_.ref===to.ref)){if(d.trim()!==v||to||pics){wait_(at,v,to,pics);return true}return false}}
    if(pics)added[at]=(added[at]||[]).concat(pics);
    if(v&&d.trim()!==v)drafts[at]=d.trim()?v+'\n\n'+d:v;else if(!pics)return false;
-   if(SWAPS.test(at)){if(to)drafts['to '+at]=JSON.stringify({ref:to.ref,label:to.label});else delete drafts['to '+at]}
+   if(comKey_(at)){if(to)drafts['whom '+at]=JSON.stringify(whomOf_(to))}else if(SWAPS.test(at)){if(to)drafts['to '+at]=JSON.stringify({ref:to.ref,label:to.label});else delete drafts['to '+at]}
    return false}
  var waitPics={};       /* files live only as long as the page */
  function wait_(at,v,to,pics){var x=JSON.stringify({v:v,ref:to&&to.ref||'',label:to&&to.label||'',why:drafts['why '+at]||'',pics:pics?1:0}),q;delete drafts['why '+at];       /* why it came back waits with it */
@@ -545,7 +548,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     short word elsewhere says nothing, and in doubt they get their words back. */
  function arrived_(where,v,at){var m=/^(q|talk|t|s|w|i):(.*)$/.exec(where),k=m&&m[1],id=m&&m[2];if(!m)return false;
    function is(text,when){return String(text||'').trim()===v&&Date.parse(when)>=at-6e4}
-   function line(l){return l.who==='you'&&is(l.text,l.at)}
+   function line(l){return (l.who==='you'||l.kind==='comment')&&is(l.text,l.at)}
    function sent(p){return state.orgs.some(function(o){return (o.messages||[]).some(function(x){return is(x.text,x.at)&&p(x.place||{},o)})})}
    var whole=k==='talk'&&state.orgs.find(function(o){return o.id===id});if(whole)return !!whole.talk&&(whole.talk.lines||[]).some(line);
    if(k==='t')return sent(function(p,o){return p.kind==='section'&&o.id+'/'+p.ref===id});
@@ -595,7 +598,11 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(back){var stands=a&&!a.dismissed&&a.answer&&Date.now()-back.at<=HOUR_&&(back.body.only?a.answer.option===back.body.option:a.answer.at===back.body.at);
      if(!stands)drop_(back.n);else revert(a,{n:back.n,at:back.at,meant:back.body.only?{only:back.body.only}:{at:back.body.at}})}
    if(ans)resumeAnswer_(ans)}
+ function resumeComment_(e){if(Date.now()-e.at>HOUR_){drop_(e.n);words_(e.what.box,e.body.text,false,addr_(e.what.whom));return}words_(e.what.box,e.body.text,true);var c={kind:'comment',id:'local:'+e.at,org:e.what.org,text:e.body.text,at:new Date(e.at).toISOString(),written:e.at,state:'sending',who:e.what.whom&&e.what.whom.ref?e.what.whom:null,replies:[]};goes_.push(c);drawTalk();
+   function gone(){goes_.splice(goes_.indexOf(c),1)}
+   out_('message',e.body,Object.assign({},e.what,{at:e.at})).then(function(x){gone();if(x&&x.comment)hasComment_(e.what.org,x.comment);drawTalk()},function(x){gone();drawTalk();words_(e.what.box,e.body.text,false,addr_(e.what.whom));say(sorry_(x,'That didn\u2019t send. Your words are back.'))})}
  function resumeMessage_(e){var w=e.what,for_=e.body.to&&e.body.to.ref?{ref:e.body.to.ref,label:nameOf_(e.body.to.ref,w.label)}:null;if(Date.now()-e.at>HOUR_){drop_(e.n);if(w.box)words_(w.box,e.body.text,false,for_);return}if(w.box)words_(w.box,e.body.text,true);
+   if(e.body.overview&&(e.body.everybody||typeof e.body.to==='string')){resumeComment_(e);return}
    var over=e.body.overview,m={id:over?'local:'+e.at:'local',who:'you',org:w.org,place:w.place,to:{label:w.label},text:e.body.text,at:new Date(e.at).toISOString(),written:e.at,state:'sending'},list_=over?sent_:sending,draw_=function(){over?drawTalk():showPlace(w.place)},there=late_(m,draw_);
    list_.push(m);draw_();out_('message',e.body,Object.assign({},w,{at:e.at}),m).then(function(r){there();m.state=r&&r.delivered===false?'waiting':'delivered';if(over&&r&&r.key)m.key='msg:'+r.key;draw_()},function(x){there();list_.splice(list_.indexOf(m),1);draw_();if(w.box)words_(w.box,e.body.text,false,for_);say(sorry_(x,'That didn\u2019t send. Your words are back.'))})}
  function resumeAnswer_(e){if(e.body.instead){resumeEdit_(e);return}var x=cardById(e.body.ask),a=x&&x.a,own_=e.body.option==='own-words',o=a&&(own_?{id:'own-words',label:e.body.text,then:{title:'Sent to the session',steps:[]}}:a.options.find(function(o){return o.id===e.body.option}));
@@ -865,7 +872,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var underId=null,underT=0;
  /* another card came on top: once it lies still, whatever moves under it */
  function underTop(){if(underT)return;underT=setTimeout(function(){underT=0;if(wide.matches||overOn())return;if(pile[0]&&body_(pile[0]).go!=='rest'){underTop();return}var a=topCard();if((a&&a.id)!==underId)drawUnder()},120)}
- function drawUnder(){var t=topic(),top_=(topCard()||{}).id;if(top_!==underId)newHere_={};underId=top_;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th:not(.ghost_)');if(o_)o_.remove();fit();paint();return}if(t.now&&!blank_(org())&&!new_(org()))under.appendChild(el('p','now',t.now));var ot=$('.say .th:not(.ghost_)'),pn=wide.matches?null:panel();Glide.swap(ot,pn,function(){if(ot)ot.remove();if(pn)$('.say').insertBefore(pn,$('.say').firstChild)});if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
+ function drawUnder(){var t=topic(),top_=(topCard()||{}).id;if(top_!==underId)newHere_={};underId=top_;under.textContent='';drawTalk(true);if(needs()){var o_=$('.say .th:not(.ghost_)');if(o_&&!o_.classList.contains('over_'))o_.remove();fit();paint();return}if(t.now&&!blank_(org())&&!new_(org()))under.appendChild(el('p','now',t.now));var ot=$('.say .th:not(.ghost_)'),pn=wide.matches?null:panel();Glide.swap(ot,pn,function(){if(ot)ot.remove();if(pn)$('.say').insertBefore(pn,$('.say').firstChild)});if(!wide.matches&&pile.length){fit();paint();setTimeout(function(){fit();paint()},0)}var u=org().updated_at;if(u&&Date.parse(state.generated_at)-Date.parse(u)>864e5)under.appendChild(el('p','old','Last updated '+new Date(u).toLocaleDateString('en-US',{month:'long',day:'numeric'})));
    if(t.progress){var G={done:'done',active:'now',asks:'now',next:'rest'},n={done:0,now:0,rest:0},I=t.progress.items,p=el('section','plan'),h=el('h3',null,t.progress.title),m=el('div','meter'),k=el('div','key'),ul=el('ul');
      I.forEach(function(i){n[G[i.state]]++;add(ul,add(el('li',G[i.state]),el('i','d '+G[i.state]),el('span',null,i.text),i.state==='asks'&&t.asks.some(function(a){return a.id===i.ask&&!a.answer})?el('em',null,'Needs you'):null))});
      m.setAttribute('role','img');m.setAttribute('aria-label',n.done+' done, '+n.now+' under way, '+n.rest+' to go');
@@ -906,7 +913,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function goAsk(id){var x=find(id);if(!x)return;selectTopic(x.t.id);toFront(x.t,id);drawStack()}
  /* on the overview, in the place of the text box, while no session answers for the whole organization. When one does (OD-117), the bar holds
     what they last said to each other and the box to it, and the questions' button is on the card. */
- function needs(){var on=overOn(),k=on&&talkOf(org());need.hidden=!on||!!k;sayBox.hidden=on&&!(k&&reads(k));if(!on)return false;$('.say').hidden=false;need.textContent='';
+ function needs(){var on=overOn(),k=on&&talkOf(org());if(on&&com_(org()))k=org().box?{to:null}:null;need.hidden=!on||!!k||com_(org());sayBox.hidden=on&&!(k&&reads(k));if(!on)return false;$('.say').hidden=false;need.textContent='';
    if(k)aimBox();else asksIn(need);return true}
  function asksIn(need){var l=waiting_(org()).map(function(x){return x.a}),b;
    if(l.length&&l[0].holds_up){b=el('button','opt ask_');b.appendChild(el('span',null,l[0].ask));b.onclick=function(){goAsk(l[0].id)};need.appendChild(b);if(l.length>1){b=el('button','plain','and '+(l.length-1)+' more');b.onclick=function(){goAsk(l[1].id)};need.appendChild(b)}}
@@ -1135,13 +1142,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var sent_=[];
  function talkOf(o){return o&&o.talk||null}
  /* on a phone it is the overview's, under its card; every section keeps its own box */
- function inTalk(){return overOn()&&!!talkOf(org())}
- function reads(k){return k.state!=='full'&&k.state!=='ended'}
+ function inTalk(){return overOn()&&(com_(org())||!!talkOf(org()))}
+ function reads(k){return !k.to|| k.state!=='full'&&k.state!=='ended'}
  function newer(k){return k.lines.reduce(function(m,x){return Math.max(m,x.n||0)},0)}
- function linesOf(o){var l=talkOf(o).lines;sent_=sent_.filter(function(m){return m.org!==o.id||!l.some(function(x){return x.who==='you'&&(m.key?x.id===m.key:x.text===m.text&&x.at>=m.at.slice(0,16))})});return l.concat(sent_.filter(function(m){return m.org===o.id}))}
+ function linesOf(o){var l=plain_(o);sent_=sent_.filter(function(m){return m.org!==o.id||!l.some(function(x){return x.who==='you'&&(m.key?x.id===m.key:x.text===m.text&&x.at>=m.at.slice(0,16))})});return l.concat(sent_.filter(function(m){return m.org===o.id}))}
  function fresh_(o){var k=talkOf(o),l=k&&k.lines.filter(function(x){return x.who==='them'}),n=l&&l[l.length-1];return !!n&&k.seen_at!==undefined&&!(k.seen_at>=n.at)}
  function asSeen_(f){return {name:f.name,image:f.image,href:f.url||''}}
- function tells(o,v,up,files,waited){var ref=talkOf(o).to.ref,first=up||files||waited?null:photoFirst_(ref),until_=up||first;
+ function tells(o,v,up,files,waited){if(com_(o))return comment_(o,v,up,overWhom_(o));var ref=talkOf(o).to.ref,first=up||files||waited?null:photoFirst_(ref),until_=up||first;
    if(until_){var w_={id:'local:'+Date.now(),who:'you',text:v,files:up&&up.pics&&up.pics.map(asSeen_),at:new Date().toISOString(),state:'sending',org:o.id},sent__;sent_.push(w_);drawTalk();
      sent__=until_.then(function(r){sent_.splice(sent_.indexOf(w_),1);if(!r)drawTalk();return r?tells(o,v,null,first?null:r,true):false});if(up)photoGoes_(up,ref);return sent__}
    var k=talkOf(o),m={id:'local:'+Date.now(),who:'you',text:v,files:files?seenAs(files):undefined,at:new Date().toISOString(),state:'sending',org:o.id},there=late_(m,function(){drawTalk()});sent_.push(m);drawTalk();
@@ -1156,20 +1163,76 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(k.state==='full')return [n+' can\u2019t take in more right now.'+(mine?' Your message waits.':'')];if(k.state==='ended')return [n+' has ended, so nobody reads this now.'];if(k.state==='away')return [n+' can\u2019t be reached right now.'+(mine?' Your message is kept and sent when it\u2019s back.':'')];
    if(!mine)return k.state==='working'?['Working on it',true]:[];if(z.written&&/^(sending|slow|lost)$/.test(z.state))return [saysOf(z)];if(z.state==='sending')return ['Sending'];if(z.state==='slow')return [waits_('Waiting for the server.',z.n)];if(z.state==='lost')return [waits_('No answer yet. It keeps trying.',z.n)];if(z.state!=='delivered')return [z.state==='waiting'?'Not delivered yet; it keeps trying.':'Sent'];
    return k.state==='working'?['It\u2019s finishing something first. Your message is in.',true]:[n+' has it.']}
- function exchange(o){var k=talkOf(o),l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
+ function exchange(o){var k=talkOf(o);if(!k||!k.to)return null;var l=linesOf(o),z=l[l.length-1],i=l.length-1,you=null,s;while(i>=0&&!you){if(l[i].who==='you')you=l[i];i--}
    var them=z&&z.who==='them'?z:null,w=standing(k,z);if(!z&&!w[0])return null;s=lineOf({you:you&&mine_(you).textContent,ref:k.to.ref,label:k.to.label,text:them&&them.text,more:them&&them.more,fresh:fresh_(o),note:w[0],busy:w[1]});if(them&&fresh_(o))noticed(k,s,them.at);return s}
  function noticed(k,e,at){whenSeen(2600,function(){return e.isConnected&&!!e.offsetHeight&&!(k.seen_at>=at)},function(){k.seen_at=at;wire('seen',{ask:k.seen_key,at:at,org:org().id})})}
  /* in place, whatever else the page is holding back: it must not wait until the person has finished typing */
- function drawTalk(quiet){var o=org(),k=wide.matches||overOn()?talkOf(o):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex:not(.ghost_)'),was=quiet?null:reading();if(old&&!k)old.remove();if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
-   var n=exchange(o);if(!n&&!old)return;if(wide.matches){if(!n){old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.ed'))}else Glide.swap(old,n,function(){if(old)old.remove();if(n)at.insertBefore(n,at.querySelector('.ed'))});if(!n){if(!quiet&&!openAsk)fit();return}if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
- function freshTalk(s){var hit=false;s.orgs.forEach(function(n){var o=state.orgs.find(function(o){return o.id===n.id});if(!o||!o.talk||!n.talk||o.talk.to.ref!==n.talk.to.ref||JSON.stringify(o.talk)===JSON.stringify(n.talk))return;
+ /* ---- a comment on the overview (OD-159): written to nobody in particular, it looks for the session it concerns; or to one they chose. The server says
+    with `o.box` that there are comments at all; its lines in the talk are of the kind "comment", and look and behave like every message. ---- */
+ function com_(o){return !!o&&o.box!==undefined}
+ function plain_(o){var k=talkOf(o);return k?(k.lines||[]).filter(function(x){return x.kind!=='comment'}):[]}
+ var goes_=[],chose_={},line_={},comPics_={},ALL_={ref:'',label:'everybody at work'};
+ function asMsg_(c){var l=c.replies||[],z=l[l.length-1];return {id:c.id,comment:c,place:{kind:'overview'},to:c.who,text:c.text,files:c.files,at:c.at,state:c.state,n:c.n,written:c.written,updated_at:c.updated_at||c.at,seen_at:c.seen_at===undefined?undefined:c.seen_at||'',reply:z&&{text:z.text,at:z.at}}}
+ function comments_(o){var k=talkOf(o),l=((k||{}).lines||[]).filter(function(x){return x.kind==='comment'&&x.state!=='taken_back'});return l.concat(goes_.filter(function(c){return c.org===o.id})).map(asMsg_)}
+ /* the comments, when the newest word on the overview is one of them or an answer to it; else a session's own word stands there */
+ function overMsgs_(o){var l=com_(o)?comments_(o):[],z=l[l.length-1],p=plain_(o),w=p[p.length-1];return z&&!(w&&w.at>z.updated_at)?l:null}
+ function commentSays_(m){var c=m.comment,n=m.to&&short(m.to.label,30);return c.state==='looking'?left_s_(c)>0?'Waiting for the one it concerns':'Not taken yet':c.state==='taken'?n+' took it':c.state==='handed'?'With '+n+' now':c.state==='waiting'?n+' can\u2019t take in more right now. Your comment waits.':null}
+ function left_s_(c){return (c.left_s||0)-(Date.now()-(c.got||Date.now()))/1000}
+ /* who lends the box its microphone and a place for photos; it never gets words for that */
+ function lends_(o){var b=o.box;return b&&(b.holder||b.named)||null}
+ /* whom the next words are for. What shows decides: an answer there is what they reply to. Their own choice stands until a newer answer comes; words
+    already begun keep the one they were begun for (the box itself: boxIs), also over a closing ('whom '+key). */
+ function overWhom_(o){var b=o.box,l,m,c=chose_[o.id],w,k='talk:'+o.id;if(!b)return null;if(String(drafts[k]||'').trim())try{w=JSON.parse(drafts['whom '+k]||'null')}catch(e){}if(w)return w;
+   l=overMsgs_(o);m=l&&shown_('section','@overview',l);if(m&&m.reply&&m.to&&(!c||m.reply.at>c.at)){delete chose_[o.id];return {ref:m.to.ref,label:m.to.label,reply:true}}
+   var t_=talkOf(o),p=t_&&t_.to&&!l&&plain_(o),z=p&&p[p.length-1];if(z&&z.who==='them'&&(!c||z.at>c.at)){delete chose_[o.id];return {ref:t_.to.ref,label:t_.to.label,reply:true}}        /* a session's own word shows there */
+   return c||(b.looks?ALL_:b.named?{ref:b.named.ref,label:b.named.label}:null)}
+ function boxSays_(o,w){w=w||overWhom_(o);return w&&w.reply?'Your reply':'Your comment'}
+ function comment_(o,v,up,w,files,pics){var b=o.box,k='talk:'+o.id,c,there,m_={};if(!b||!w){say('No session is running here. Nothing was sent.');return false}
+   c={kind:'comment',id:'local:'+Date.now()+goes_.length,org:o.id,text:v,files:files?seenAs(files):up&&up.pics&&up.pics.map(asSeen_),at:new Date().toISOString(),state:'sending',who:w.ref?{ref:w.ref,label:w.label}:null,replies:[]};goes_.push(c);delete atMsg['@overview'];if(w.reply||!w.ref)delete chose_[o.id];drawTalk();
+   function gone(){if(goes_.indexOf(c)>=0)goes_.splice(goes_.indexOf(c),1)}
+   if(up)return up.then(function(r){gone();if(!r){drawTalk();return false}return comment_(o,v,null,w,r,up.pics)});
+   there=late_(m_,function(st,n){c.state=st;c.n=n;drawTalk()});
+   return out_('message',{overview:true,org:o.id,text:v,files:files||undefined,everybody:w.ref?undefined:true,to:w.ref||undefined},{org:o.id,place:{kind:'overview'},label:w.label,box:k,whom:w},m_).then(function(x){there();gone();if(pics&&x&&x.comment)comPics_[x.comment.id]=pics;hasComment_(o.id,x&&x.comment||Object.assign({},c,{id:'msg:'+(x&&(x.key||x.id)||c.id),state:w.ref?'handed':'looking',left_s:600}));drawTalk();return true},
+     function(e){there();gone();drawTalk();say(e&&e.status===409&&e.data&&e.data.status==='nobody'?'No session is running here any more. Your words are back.':sorry_(e,'That didn\u2019t send. Your words are back.'));return false})}
+ /* one comment as the server has it now, in the place of the one that stands there */
+ function hasComment_(org_,c){var o=state.orgs.find(function(o){return o.id===org_});if(!o||!c)return;c.got=Date.now();if(!o.talk)o.talk={to:null,lines:[]};var l=o.talk.lines,i=l.findIndex(function(x){return x.id===c.id});if(i>=0)l[i]=c;else l.push(c)}
+ function freshBox_(o,n){var was=JSON.stringify(o.box);if(n.box===undefined)delete o.box;else o.box=n.box;if(!o.talk&&n.talk)o.talk=n.talk;((n.talk||{}).lines||[]).forEach(function(c){if(c.kind==='comment')c.got=Date.now()});if(JSON.stringify(o.box)!==was&&o===org())setTimeout(reach_line,0)}
+ /* while nobody has it, it can be taken back; from then on it is dismissed like every message */
+ function overButton_(x,m){var c=m.comment,o=org();if(!c.can_cancel){if(/^local:/.test(c.id))x.hidden=true;return x.onclick=function(e){e.stopPropagation();lose_(o,c);wire('dismissMessage',{id:m.id})}}
+   x.textContent='Cancel';x.onclick=function(e){e.stopPropagation();if(x.disabled)return;x.disabled=true;wire('cancel',{id:m.id,org:o.id,n:window.SummaryAgain?SummaryAgain.number(Date.now()):undefined}).then(function(z){lose_(o,c);var k_='talk:'+o.id,p=z&&z.files&&z.files.length?z.files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),url:seenAs([f])[0].href,kept:true,meta:f}}):comPics_[c.id],lost=!p&&(c.files||[]).length;if(p)p.forEach(function(f){if(f.file&&f.image)f.url=URL.createObjectURL(f.file)});delete comPics_[c.id];
+     /* it lies with a session; one that can't be shown any more isn't sent again either */
+     (p||[]).forEach(function(f){if(!f.kept||!f.image)return;var i=new Image();i.onerror=function(){var l=added[k_]||[],n=l.indexOf(f);if(n<0)return;l.splice(n,1);lostPhoto_[k_]=1;drawStrips()};i.src=f.url});
+     var waits=giveBack('talk:'+o.id,c.text,addr_(ALL_),p);say('Taken back.'+(waits?' Your words come back when this box is free.':'')+(lost?' The photo isn\u2019t here any more, please add it again.':''))},
+     function(z){var d=z&&z.data||{};x.disabled=false;if(d.comment){hasComment_(o.id,d.comment);drawTalk();say(short((d.comment.who||{}).label||'A session',30)+' was quicker and has it.')}else say(d.status==='undecided'?'That can\u2019t be decided right now. Your comment stands.':sorry_(z,'That didn\u2019t work. Your comment stands.'))})}}
+ function lose_(o,c){var t=talkOf(o);if(t)t.lines=t.lines.filter(function(x){return x.id!==c.id});delete atMsg['@overview'];drawTalk();drawTopics()}
+ /* the box is always whole: where the words above it need more room than there is, their beginning gives way */
+ function lowEnd_(l){if(l.isConnected&&l.scrollHeight>l.clientHeight+1&&getComputedStyle(l).overflowY!=='visible')l.scrollTop=l.scrollHeight}
+ /* over the box: whom it is for, and the way to choose. The same sheet as the one behind Aa, opening from the line it belongs to. */
+ function overWords_(w){return w&&!w.ref?'everybody at work':w?w.label:''}
+ function reach_line(){var o=org(),on=com_(o)&&(wide.matches||overOn()),at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),b=at&&at.querySelector('.reach'),ed=at&&at.querySelector('.ed'),w=on?!wide.matches&&boxIs&&boxIs.over===o.id&&boxIs.whom||wide.matches&&ed&&ed.classList.contains('talking')&&line_[o.id]||overWhom_(o):null,n=on?w?overWords_(w):'-':'';
+   if(!at||!on||!ed){if(b)b.remove();return}if(!b){b=el('button','reach');b.setAttribute('aria-haspopup','dialog');b.onclick=function(e){e.stopPropagation();if(o.box)whoSheet_(b)};at.insertBefore(b,ed)}
+   b.disabled=!w;line_[o.id]=w;if(b.dataset.n===n)return;b.dataset.n=n;if(!w){b.textContent='No session is running here.';return}
+   b.replaceChildren(document.createTextNode('To '),el('b',null,short(n,34)));b.insertAdjacentHTML('beforeend','<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>');b.setAttribute('aria-label','To '+n+'. Choose who gets it');if(wide.matches)ed.placeholder=boxSays_(o,w)}
+ var whoEl=el('div','look who_');whoEl.setAttribute('role','dialog');whoEl.setAttribute('aria-label','Who gets your comment');root.appendChild(whoEl);
+ function whoShut_(){whoEl.classList.remove('on')}
+ addEventListener('pointerdown',function(e){if(whoEl.classList.contains('on')&&!whoEl.contains(e.target)&&!e.target.closest('.reach'))whoShut_()},true);addEventListener('keydown',function(e){if(e.key==='Escape')whoShut_()});
+ function whoSheet_(b){if(whoEl.classList.contains('on')){whoShut_();return}var o=org(),x=o.box,r=b.getBoundingClientRect(),now_=boxIs&&boxIs.over===o.id&&boxIs.whom||overWhom_(o)||ALL_,TICK='<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.6l3 3 6-7" fill="none" stroke="var(--good)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+   function row(name,on,go){var y=el('button','who_r');y.appendChild(el('span',null,name));y.setAttribute('role','radio');y.setAttribute('aria-checked',String(!!on));y.insertAdjacentHTML('beforeend',TICK);y.onclick=function(e){e.stopPropagation();go()};return y}
+   function pick(w){chose_[o.id]=Object.assign({at:new Date().toISOString()},w);delete drafts['whom talk:'+o.id];whoShut_();if(boxIs&&boxIs.over===o.id)boxIs=Object.assign({},boxIs,{whom:chose_[o.id],name:w.label});if(String(drafts['talk:'+o.id]||'').trim())drafts['whom talk:'+o.id]=JSON.stringify(chose_[o.id]);reach_line();if(!wide.matches)hint_()}
+   function names(){var h=whoEl.offsetHeight,l=(x.now_names||[]).map(function(y){return row(y.label,now_.ref===y.ref,function(){pick({ref:y.ref,label:y.label})})}),n;if(now_.ref)l.unshift(row('Everybody at work',false,function(){pick({ref:'',label:ALL_.label})}));whoEl.replaceChildren.apply(whoEl,l);n=whoEl.offsetHeight;if(!calm.matches)whoEl.animate([{clipPath:'inset('+Math.max(0,n-h)+'px 0 0 0 round 26px)'},{clipPath:'inset(0 0 0 0 round 26px)'}],{duration:260,easing:EASE})}
+   var one=row('Just one session',!!now_.ref,names);one.setAttribute('role','button');one.removeAttribute('aria-checked');one.querySelector('svg').outerHTML='<svg class="go_" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+   whoEl.replaceChildren(row('Everybody at work',!now_.ref,function(){pick({ref:'',label:ALL_.label})}),one);whoEl.style.left=(wide.matches?r.left:16)+'px';whoEl.style.bottom=(innerHeight-r.top+4)+'px';whoEl.style.maxHeight=Math.min(r.top-20,innerHeight/2)+'px';whoEl.scrollTop=0;whoEl.classList.add('on')}
+ function drawTalk(quiet){var o=org(),on=wide.matches||overOn(),k=on?talkOf(o)||(com_(o)?{to:null,lines:[]}:null):null,at=wide.matches?seat(firstId())&&seat(firstId()).querySelector('.low'):$('.say'),old=at&&at.querySelector('.ex:not(.ghost_),.th.over_:not(.ghost_)'),was=quiet?null:reading();if(old&&!k)old.remove();if(on&&com_(o)||at&&at.querySelector('.reach'))setTimeout(function(){if(overOn()&&com_(org())&&!openAsk)aimBox();reach_line()},0);if(!k||!at||wide.matches&&!at.querySelector('.ed'))return;
+   var ms=overMsgs_(o),n=ms?thread('section','@overview',null,true,ms):exchange(o);if(ms&&n)n.classList.add('over_');if(!n&&!old)return;if(wide.matches){if(!n){old.remove();return}if(old)old.replaceWith(n);else at.insertBefore(n,at.querySelector('.reach')||at.querySelector('.ed'))}else Glide.swap(old,n,function(){if(old)old.remove();if(n)at.insertBefore(n,at.querySelector('.reach')||at.querySelector('.ed'))});if(wide.matches&&com_(o))setTimeout(function(){lowEnd_(at.parentNode)},0);if(!n){if(!quiet&&!openAsk)fit();return}if(!wide.matches&&!quiet&&!openAsk)fit();if(was)glow(was)}
+ function freshTalk(s){var hit=false;s.orgs.forEach(function(n){var o=state.orgs.find(function(o){return o.id===n.id});if(o)freshBox_(o,n);if(!o||!o.talk||!n.talk||(o.talk.to||{}).ref!==(n.talk.to||{}).ref||JSON.stringify(o.talk)===JSON.stringify(n.talk))return;
      if(o.talk.seen_at>(n.talk.seen_at||''))n.talk.seen_at=o.talk.seen_at;if(newer(n.talk)<newer(o.talk))return;o.talk=n.talk;state.generated_at=s.generated_at;if(o===org())hit=true});if(hit)drawTalk()}
- function talkBox(o){var f=editor(function(v,up){return tells(o,v,up)});f.to=function(){return talkOf(o)&&talkOf(o).to.ref};f.draft('talk:'+o.id);f.placeholder=talkOf(o).to.label;return f}
+ function talkBox(o){var f=editor(function(v,up,for_){return com_(o)?comment_(o,v,up,whomOf_(for_)||overWhom_(o)):tells(o,v,up)});f.to=function(){return com_(o)?(lends_(o)||{}).ref:talkOf(o)&&talkOf(o).to&&talkOf(o).to.ref};f.draft('talk:'+o.id);f.placeholder=com_(o)?boxSays_(o):talkOf(o).to.label;return f}
  /* ---- who the box at the bottom belongs to ----
     The card on top: what is written there is said in that card's conversation, to its session, and never answers its question. For a
     status card that is its section; a card without a session leaves the box to the section. boxFor() is the only place that decides. */
  function topCard(){var id=!wide.matches&&pile[0]&&pile[0].dataset.id;return id&&cards(topic()).find(function(a){return a.id===id})||null}
  function boxFor(){var t=topic(),a=topCard(),o=org().id,n=wide.matches?null:beneath();
+   if(inTalk()&&com_(org())){var oc=org(),wc=overWhom_(oc);return {key:'talk:'+o,over:o,to:lends_(oc),name:wc?wc.label:'',whom:wc,send:function(v,up,for_){return comment_(state.orgs.find(function(x){return x.id===o})||oc,v,up,whomOf_(for_)||this.whom)}}}
    if(inTalk()){var ob=org(),k=talkOf(ob);return {key:'talk:'+o,over:o,to:k.to,name:k.to.label,send:function(v,up){return tells(ob,v,up)}}}      /* the overview's: the server decides who gets it */
    if(a&&a.ref&&a.ref.ref&&a.kind!=='asked'&&a.kind!=='over'&&!(n&&n.foreign)){var info_=a.kind==='info',m_=info_&&n&&n.kind==='section'?n.m:null,to_=info_?with_(m_,a.ref):a.ref,who=to_.label||t.source&&t.source.label;return {key:'talk:'+a.id,id:a.id,swap:info_,to:to_,name:who,answered:!!(m_&&m_.reply&&m_.to&&m_.to.ref===to_.ref),send:function(v,up,for_){var g=gets(for_,this.to);var y=cardById(a.id),q=y?y.a:a;
      return tell(info_?{kind:'section',ref:a.topic}:{kind:'card',ref:a.id,about:short(a.ask,118)},g,v,{org:o,label:g&&g.label||this.name||t.title,topic:info_?a.topic:undefined,showing:!info_&&!q.answer?{ask:a.id,revision:q.updated_at||''}:undefined},up)}}}
@@ -1185,9 +1248,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* whom the words in a box were begun for is kept on the device beside them ('to '+key), written in the same step as they are; so it is there
     when the page was closed in between and another one has answered. Unknown for words from before that. */
  function said_to(x){try{x=JSON.parse(x||'null');return x&&x.ref?x:null}catch(e){return null}}
- function keepFor_(key){if(!SWAPS.test(key||''))return;var n='to '+key;if(!String(drafts[key]||'').trim()&&!(added[key]||[]).length){delete drafts[n];return}
+ /* a comment's words: whom they were begun for is settled with the first of them, however they get into the box */
+ function keepBegun_(key){var o=/^talk:/.test(key||'')&&state.orgs.find(function(o){return key==='talk:'+o.id}),n='whom '+key,w;if(!com_(o||null))return;if(!String(drafts[key]||'').trim()){delete drafts[n];return}if(!drafts[n]&&(w=line_[o.id]||overWhom_(o)))drafts[n]=JSON.stringify(w)}
+ function keepFor_(key){keepBegun_(key);if(!SWAPS.test(key||''))return;var n='to '+key;if(!String(drafts[key]||'').trim()&&!(added[key]||[]).length){delete drafts[n];return}
    var x=said_to(drafts[n])||toOf[key],d=Math.floor(Date.now()/864e5);if(x&&x.ref&&(!drafts[n]||x.d!==d))drafts[n]=JSON.stringify({ref:x.ref,label:x.label,d:d})}       /* each day anew: it lives as long as the words */
- function toNow_(key){return SWAPS.test(key||'')?begun_(key)&&said_to(drafts['to '+key])||toOf[key]||null:null}
+ /* the box of comments: its organization. Whom its words are for stands beside them ('whom '+key); "everybody" is written '*' where a session's name stands. */
+ function comKey_(key){return /^talk:/.test(key||'')&&state.orgs.find(function(o){return key==='talk:'+o.id&&com_(o)})||null}
+ function addr_(w){return w?{ref:w.ref||'*',label:w.label}:null}
+ function whomOf_(x){return x?{ref:x.ref==='*'?'':x.ref,label:x.label}:null}
+ function toNow_(key){var o=comKey_(key);if(o)return addr_(overWhom_(o));return SWAPS.test(key||'')?begun_(key)&&said_to(drafts['to '+key])||toOf[key]||null:null}
  function nameOf_(ref,else_){var n='';state.orgs.forEach(function(o){o.topics.forEach(function(t){[t.source].concat(t.asks.map(function(a){return a.ref})).forEach(function(x){if(x&&x.ref===ref&&x.label)n=n||x.label})});(o.messages||[]).forEach(function(m){if(m.to&&m.to.ref===ref&&m.to.label)n=n||m.to.label})});return n||else_||'the session you began with'}
  /* *own*, unless words for *to* stand and they can be written to from here */
  function gets(to,own){return to&&reach_(to.ref)?to:own}
@@ -1212,7 +1281,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var whose=el('button','whose_');whose.onclick=function(){stays=false;var b=boxIs,x=b&&b.id&&cardById(b.id);if(!b)return;if(x){state.orgs.forEach(function(o){if(o.topics.indexOf(x.t)>=0&&o.id!==org().id)selectOrg(o.id)});if(x.t!==topic())selectTopic(x.t.id);toFront(x.t,b.id);drawStack();drawUnder()}else if(b.over){if(b.over!==org().id)selectOrg(b.over);selectTopic('@')}else if(b.topic){if(b.org!==org().id)selectOrg(b.org);selectTopic(b.topic)}};
  /* words that were not written since the box was opened show whom they go to, also when nothing else differs: the empty box's name is covered by them */
  function sayWhose(){if(sayBox.named&&boxIs){sayBox.who=boxIs.name;sayBox.named()}      /* the row shows the name over words too: it is whom they go to */
-   var has=sayBox.classList.contains('has'),lost=has&&boxIs&&boxIs.lost,away_=boxHeld()&&!sameBox(boxFor(),boxIs);if(!away_)stays=false;sayBox.classList.toggle('away_',away_);if(!away_&&!lost&&!(has&&sayBox.found)){whose.remove();return}
+   if(boxIs&&boxIs.whom){var o_=comKey_(boxIs.key),w_=o_&&(drafts['whom '+boxIs.key]||!boxHeld())?overWhom_(o_):null;if(w_)boxIs=Object.assign({},boxIs,{whom:w_,name:w_.label});reach_line()}var has=sayBox.classList.contains('has'),lost=has&&boxIs&&boxIs.lost,away_=boxHeld()&&!sameBox(boxFor(),boxIs);if(!away_)stays=false;sayBox.classList.toggle('away_',away_);if(!away_&&!lost&&(!(has&&sayBox.found)||boxIs&&boxIs.whom)){whose.remove();return}
    var n=boxIs&&boxIs.name||'the session you began with';whose.classList.toggle('named_',!away_);whose.disabled=!away_;whose.textContent=lost?goneSay_(lost,n):'To '+short(n,34);whose.setAttribute('aria-label',lost?whose.textContent:'What you are writing goes to '+n+(away_?'. Go back there':''));if(whose.nextSibling!==sayBox)$('.say').insertBefore(whose,sayBox)}
  function saysWhose_(){var has=sayBox.classList.contains('has');return boxHeld()&&!sameBox(boxFor(),boxIs)||has&&!!(boxIs&&boxIs.lost||sayBox.found)}
  /* the box as the words in it want it: for the one they were begun for, or, when that one is gone, saying so */
@@ -1222,7 +1291,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(boxIs)boxIs=withKept_(boxIs);if(boxHeld()){sayWhose();return}var b=boxFor();if(b.swap){if(toOf[b.key]&&begun_(b.key))b=Object.assign({},b,{to:toOf[b.key],name:toOf[b.key].label});else toOf[b.key]=b.to}boxIs=b;sayBox.draft(b.key);b=boxIs=withKept_(b);sayBox.who=b.name;hint_();sayWhose()}
  /* the empty box says what writing in it does: it answers what stands above it, when that is its own session's word, and else begins something new. "Reply" beside
     that word shows the box, no more: speaking or typing is theirs to choose, and a keyboard never comes by itself (OD-144). */
- function hint_(){var h=$('.say .th:not(.ghost_)'),m=h&&h.last_,b=boxIs,l=b&&b.over?linesOf(org()):[],mine=b&&b.over?!!l.length&&l[l.length-1].who==='them':!!(m&&m.reply&&m.to&&b&&b.to&&m.to.ref===b.to.ref);sayBox.placeholder=b&&b.name?(mine?'Reply to ':'Message ')+b.name:'Say something';
+ function hint_(){var h=$('.say .th:not(.ghost_)'),m=h&&h.last_,b=boxIs,l=b&&b.over?linesOf(org()):[],mine=b&&b.whom?!!b.whom.reply:b&&b.over?!!l.length&&l[l.length-1].who==='them':!!(m&&m.reply&&m.to&&b&&b.to&&m.to.ref===b.to.ref);sayBox.placeholder=b&&b.whom?boxSays_(org(),b.whom):b&&b.name?(mine?'Reply to ':'Message ')+b.name:'Say something';
    if(h)[].forEach.call(h.querySelectorAll('.reply_'),function(x){x.hidden=!mine})}
  var litT=0;function light_(){sayBox.classList.remove('lit_');void sayBox.offsetWidth;sayBox.classList.add('lit_');clearTimeout(litT);litT=setTimeout(function(){sayBox.classList.remove('lit_')},1600);if(!sayBox.classList.contains('can-talk'))sayBox.box.focus({preventScroll:true})}
  var sayBox=editor(function(v,up,for_){return (boxIs||boxFor()).send(v,up,for_)});sayBox.to=function(){var s=(boxIs||boxFor()).to;return s&&s.ref};$('.say').appendChild(sayBox);
@@ -1246,14 +1315,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function said_(kind,ref,about){var o=org();return (o.messages||[]).concat(sending.filter(function(m){return m.org===o.id&&!(o.messages||[]).some(function(x){return x.text===m.text&&x.at>=m.at.slice(0,16)})})).filter(function(m){var p=m.place||{};
      return kind==='line'?p.kind==='line'&&p.about===about:kind==='card'?p.kind==='card'&&p.ref===ref:in_(o,p,ref)}).sort(function(a,b){return a.at<b.at?-1:1})}
  /* the one that shows when there is room for one: the newest, or the one they went to */
- function shown_(kind,ref){return newest_(ref,said_(kind,ref))}
+ function shown_(kind,ref,l){return newest_(ref,l||said_(kind,ref))}
  /* messages they dismissed, and undid: back in their places, in a state from before as well, until the server has them again */
  var undoneM={};
  function backInto_(s,u){var o=s.orgs.find(function(x){return x.id===u.o}),l=o&&(o.messages=o.messages||[]),miss=l&&u.l.filter(function(m){return !l.some(function(k){return k.id===m.id})});if(!miss||!miss.length)return false;
    o.messages=l.concat(miss).sort(function(a,b){return moved_(a)<moved_(b)?1:-1});return true}
  function backAgain_(org_,l,out){if(l.length){var u=undoneM[l[0].id]={o:org_,l:l,till:Date.now()+15000};backInto_(state,u)}sending=sending.concat(out.filter(function(k){return sending.indexOf(k)<0}));
    if(org().id!==org_){drawOrgs();return}if(wide.matches)drawWall();else drawUnder();drawTopics();named_()}
- function thread(kind,ref,about,under_){var small=!wide.matches&&(kind!=='line'||!!under_),o=org(),l=said_(kind,ref,about);if(under_)l=l.filter(below_);
+ function thread(kind,ref,about,under_,list){var small=!!list||!wide.matches&&(kind!=='line'||!!under_),o=org(),l=list||said_(kind,ref,about);if(under_)l=l.filter(below_);
    if(!l.length)return null;var more=[];if(small){var m0=newest_(ref,l),all_=l;more=!under_?[]:replies({messages:l}).filter(function(m){return m!==m0}).sort(function(a,b){return a.updated_at<b.updated_at?1:-1});l=[m0]}
    var t=el('section','th');t.setAttribute('aria-label','Your messages');l.forEach(function(m){var b=el('div','m'),who=m.to&&m.to.label||'the session',fresh=m.reply&&m.seen_at!==undefined&&!(m.seen_at>=m.updated_at);
      add(b,m.place&&m.place.on?el('small','on_','On: '+m.place.on):null,m.place&&m.place.taken_back?el('small','on_','Taken back as an answer'):null,mine_(m));
@@ -1265,7 +1334,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
        var had_with={};old_.forEach(function(k){if(k!==m&&/^msg:/.test(k.id))had_with[k.id]=moved_(k);Object.keys(k.behind||{}).forEach(function(i){had_with[i]=k.behind[i]})});
        var what_=small?{id:m.id,at:moved_(m),with:had_with}:{id:m.id},line_=function(){};
        wire('dismissMessage',what_).then(function(r){if(r&&r.undo_s)line_(r.undo_s)},function(e){line_(0);if(!/ 404$/.test(e&&e.message)){backAgain_(o.id,went_,out);say(sorry_(e,'That didn\u2019t work. It is back.'))}});var h=b.closest('.th');if(!h||h.parentNode!==$('.say')){b.remove();if(h&&!h.children.length)h.remove()}if(!wide.matches)drawUnder();drawTopics();named_();
-       line_=say('Dismissed.',function(){backAgain_(o.id,went_,out);wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)};(m.reply&&!small?b:b.lastChild).appendChild(x);
+       line_=say('Dismissed.',function(){backAgain_(o.id,went_,out);wire('putBackMessage',what_).then(null,function(e){if(/ 404$/.test(e&&e.message))return;delete undoneM[m.id];say(sorry_(e,'That didn\u2019t work. It is dismissed.'))})},UNDO_)};if(m.comment)overButton_(x,m);(m.reply&&!small?b:b.lastChild).appendChild(x);
        if(m.reply&&small){var r_=el('button','put reply_','Reply');r_.hidden=true;r_.setAttribute('aria-label','Reply to '+who+' in the box below');r_.onclick=function(e){e.stopPropagation();light_()};b.lastChild.insertBefore(r_,x);more_(b.lastChild,m.id)}}
      if(m.heard&&m.heard.length)b.appendChild(heard(m));
      t.appendChild(b)});
@@ -1319,7 +1388,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* every text box sends through here */
  function seenAs(files){return files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),href:'/api/session/'+encodeURIComponent(f.session)+'/output/'+f.rel_path.split('/').map(encodeURIComponent).join('/'),up:{path:f.path,rel_path:f.rel_path,mime:f.mime,session:f.session}}})}
  /* a message's own line; without an answer it says so where it stands, and claims nothing it doesn't know */
- function saysOf(m,who){if(m.written&&(m.state==='sending'||m.state==='slow'||m.state==='lost'))return 'Written at '+clock_(m.written)+'. '+saysOf({state:m.state,n:m.n},who);return m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='slow'?waits_('Waiting for the server.',m.n):m.state==='lost'?waits_('No answer yet. It keeps trying.',m.n):m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'}
+ function saysOf(m,who){var c_=m.comment&&commentSays_(m);if(c_)return c_;if(m.written&&(m.state==='sending'||m.state==='slow'||m.state==='lost'))return 'Written at '+clock_(m.written)+'. '+saysOf({state:m.state,n:m.n},who);return m.state==='delivered'?'Delivered to '+who:m.state==='sending'?'Sending':m.state==='slow'?waits_('Waiting for the server.',m.n):m.state==='lost'?waits_('No answer yet. It keeps trying.',m.n):m.state==='waiting'?'Not delivered yet; it keeps trying':'No reply yet'}
  function late_(m,then){var l=[[5000,'slow'],[60000,'lost']].map(function(x){return setTimeout(function(){m.state=x[1];if(m.line&&m.line.isConnected)m.line.textContent=saysOf(m,m.to&&m.to.label||'the session');if(m.state==='lost'&&m.place&&m.place.inside&&!wide.matches)drawUnder();if(then)then(m.state,m.n)},x[0])});return function(){l.forEach(clearTimeout)}}
  /* what is said after a photo waits until that has got away or has failed: "make it blue" must not be there before the picture */
  var photoAhead_={};
@@ -1414,7 +1483,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    var old_=stale_(o,d);add(l,el('h2','q',line),old_?written(v):null,v.at&&v.note?el('p','why',v.note):null,disk_());if(v.aim)add(l,add(el('div','aim'),el('h3',null,'What this is for'),el('p',null,v.aim)));
    if(asks.length&&asks[0].holds_up){b=el('button','opt go wide ask_');b.appendChild(el('span',null,asks[0].ask));b.onclick=function(){goTo(asks[0].id)};low.appendChild(b);
      if(asks.length>1){b=el('button','plain',asks.length===2?'and 1 more':'and '+(asks.length-1)+' more');b.onclick=function(){goTo(asks[1].id)};low.appendChild(b)}}
-   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else if(new_(o))begin_().forEach(function(e){l.appendChild(e)});else{b=blank_(o)?after_(o):'Nothing needs you.';if(b)low.appendChild(el('p','why whole',b))}b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=offer_(o);if(b)low.appendChild(b);if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
+   else if(asks.length){b=el('button','opt go wide',asks.length>1?'See the '+asks.length+' questions for you':'See the question for you');b.onclick=function(){goTo(asks[0].id)};low.appendChild(b)}else if(new_(o))begin_().forEach(function(e){l.appendChild(e)});else{b=blank_(o)?after_(o):'Nothing needs you.';if(b&&!(com_(o)&&overMsgs_(o)))low.appendChild(el('p','why whole',b))}b=v.at?old_?null:written(v):asks.length?null:firstStatus(v.run,'overview',{org:o.id});if(b)low.appendChild(b);b=offer_(o);if(b)low.appendChild(b);if(com_(o)){var ms=overMsgs_(o);b=ms?thread('section','@overview',null,true,ms):exchange(o);if(b){if(ms)b.classList.add('over_');low.appendChild(b)}low.appendChild(o.box?talkBox(o):el('p','why whole','No session is running here.'));setTimeout(function(){reach_line();lowEnd_(l)},0)}else if(talkOf(o)){b=exchange(o);if(b)low.appendChild(b);if(reads(talkOf(o)))low.appendChild(talkBox(o))}l.appendChild(low);
    GROUPS.forEach(function(g){if(!d[g[0]].length)return;var s=el('section','grp');s.appendChild(el('h3',null,g[1]));d[g[0]].slice(0,g[2]).forEach(function(x){s.appendChild(deed(x,g[0]))});r.appendChild(s)});
    if(opened)['now','waiting','done','next'].some(function(g){var x=d[g].find(function(x){return key(x)===opened});if(x){r=itemView(x,g,o);return true}});
    c.appendChild(l);if(r.children.length)c.appendChild(r);else c.classList.add('solo');c.style.setProperty('--o',o.color||'#5b6b86');c.dataset.id='org:'+o.id;c.tabIndex=-1;c.setAttribute('aria-label',o.name+': '+line);return c}
@@ -1501,7 +1570,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function goBackIn(p){if(!p||org().id!==p.org)return;if(wide.matches){var c=topId()===p.card&&seat(p.card);if(c)[].forEach.call(c.children,function(x,i){x.scrollTop=(p.at||[])[i]||0});return}
    var a=p.open&&pile[0]&&pile[0].dataset.id===p.card&&cards(topic()).find(function(a){return a.id===p.card}),r=p.open&&p.line&&overOn()&&lineRow(p.line);if(r){openLine(r.x,r.k,pile[0],r.b);a=openAsk}else if(a&&p.talk&&window.CardTalk){CardTalk.open(a.id);return}else if(a)expand(a,pile[0]);else return;view.y.x=view.z.x=0;landed(false);var y=(p.at||[])[0]||0;scroll.scrollTop=y;if(document.fonts&&document.fonts.ready){var set=scroll.scrollTop;document.fonts.ready.then(function(){if(openAsk===a&&scroll.scrollTop===set)scroll.scrollTop=y})}}
  var was_=null;try{was_=window.parent!==window&&window.parent.FRONT_PAGE_PLACE||null}catch(e){}
- window.SUMMARY_VIEW={readThere:readThere,unreadThere:unreadThere,whole:whole,where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,again:function(){aimBox();drawStrips();aimBox()},whom:whom,better:function(a){var e=better_(a);return e?e.textContent:''},gets:gets,nameLine:nameLine,giveBack:giveBack,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
+ window.SUMMARY_VIEW={readThere:readThere,unreadThere:unreadThere,whole:whole,box:function(s){s.orgs.forEach(function(n){var o=state.orgs.find(function(o){return o.id===n.id});if(o)freshBox_(o,n)})},where:function(){return overOn()||wide.matches&&topId()===firstId()?'Overview':topic().label||''},line:lineOf,editor:editor,tell:tell,find:cardById,fresh:refresh,again:function(){aimBox();drawStrips();aimBox()},whom:whom,better:function(a){var e=better_(a);return e?e.textContent:''},gets:gets,nameLine:nameLine,giveBack:giveBack,big:big,ago:ago,say:say,place:place_,look:newLook,state:function(){return state},work:work,busy:busy,held:function(id){return hold_.held(id)},asking:function(){return hold_.asking()},replace:function(s,asked){raw_={s:JSON.stringify(s),at:asked===undefined?hold_.asking():asked};take_(raw_.s,raw_.at)}};
  applyLook();try{goBack(was_)}catch(e){was_=null}if(!quietOn)settle();sweep_();[0,1500,4000].forEach(function(ms){setTimeout(resume_,ms)});setInterval(resume_,15000);drawTopics();draw();if(was_){mark(topicsEl,tabId());try{goBackIn(was_)}catch(e){}}setTimeout(function(){opening_=false},0);
 })(0);
 </script>

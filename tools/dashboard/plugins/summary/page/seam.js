@@ -76,6 +76,8 @@
     answer: function (m) { return until('/api/summary/answer', m, m.ask, left(m)).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
     message: function (m) { return until('/api/summary/message', m, 'to ' + (m.org || '') + ' ' + ((m.to || {}).ref || ''), left(m)).then(function (d) { return tiles(m, d); }); },
+    // {id, org}: a comment nobody has taken yet is taken back. Refused with the comment as it is, when somebody was quicker.
+    cancel: function (m) { return until('/api/summary/message/cancel', m, m.id, SOON); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
     putBackMessage: function (m) { return until('/api/summary/message/putback', m, m.id, SOON, true); },
@@ -101,7 +103,7 @@
   // all the time; it is said only in an empty section, so only there does it draw the page anew.
   function shape(s) {
     return JSON.stringify([s.look || null, s.writer_needs || '', s.setup || null, s.orgs.map(function (o) {
-      return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk || null, o.topics.map(function (t) {
+      return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk ? [o.talk.to, o.talk.state, o.talk.seen_at || null, o.talk.lines.map(function (x) { return x.kind === 'comment' ? [x.id, x.state, x.who, (x.replies || []).length, x.seen_at || null, x.can_cancel, !(x.left_s > 0)] : x; })] : null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,
@@ -147,7 +149,7 @@
   var lastShape = null, lastWork = {}, timer = null, inflight = false;
   function load() {
     if (inflight) return; inflight = true; var asked = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
-    answered(fetch('/api/summary/state', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
+    answered(fetch('/api/summary/state?comments=1', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
       if (r.status === 401) { signIn(); throw new Error('auth'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
@@ -171,6 +173,7 @@
       Object.keys(live).forEach(function (id) { if (w[id]) w[id].live = live[id]; });   // a full redraw keeps the ring
       // While something of theirs is under way the page is handed every state: the first one asked for after it is settled frees the card.
       if (sh !== lastShape || needReplace || V.held && V.held()) { lastShape = sh; V.replace(s, asked); }
+      else if (V.box) V.box(s);            // who is at work changes all the time: only the line over the box follows it
     }).catch(function () { failed++; /* keep showing what we have */ })
       .then(function () { inflight = false; });
   }
@@ -206,7 +209,7 @@
   // is busy or answers. Its own words arrive by event; its state does not.
   setInterval(function () {
     var V = window.SUMMARY_VIEW; if (document.hidden || !V) return;
-    if (V.state().orgs.some(function (o) { var l = o.talk && o.talk.lines, z = l && l[l.length - 1]; return z && z.who === 'you' && Date.now() - Date.parse(z.at) < 600000; })) load();
+    if (V.state().orgs.some(function (o) { var l = o.talk && o.talk.lines, z = l && l[l.length - 1]; return z && (z.who === 'you' || z.kind === 'comment' && !(z.replies || []).length) && Date.now() - Date.parse(z.at) < 600000; })) load();
   }, 3000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
   try {

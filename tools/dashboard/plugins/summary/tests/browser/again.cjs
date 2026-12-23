@@ -17,7 +17,7 @@ function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
   if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=900?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script></script>` + served.server + served.without('dictate.js')); }
-  if (q.url === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
+  if (q.url.split('?')[0] === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
   if (q.method !== 'POST') return json({}, 404);
   const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode});

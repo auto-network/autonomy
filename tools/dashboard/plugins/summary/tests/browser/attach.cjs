@@ -14,7 +14,7 @@ const got = [], server = http.createServer((q, r) => {
     if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(html); }
     if (q.url === '/seam') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end('<!doctype html><script>' + seam + '</script><script>window.SUMMARY_VIEW={state:()=>({orgs:[]}),replace(){},work(){}}</script>'); }
     got.push([q.method, decodeURIComponent(q.url), b]); r.setHeader('Content-Type', 'application/json');
-    r.end(JSON.stringify(q.url.endsWith('/upload') ? {ok: true, files: [{path: '/tmp/a.png', rel_path: '.uploads/a.png', filename: 'a.png', mime: 'image/png', size: 3}]} : q.url === '/api/summary/state' ? state : {ok: true}));
+    r.end(JSON.stringify(q.url.endsWith('/upload') ? {ok: true, files: [{path: '/tmp/a.png', rel_path: '.uploads/a.png', filename: 'a.png', mime: 'image/png', size: 3}]} : q.url.split('?')[0] === '/api/summary/state' ? state : {ok: true}));
   });
 });
 (async () => {
