@@ -492,6 +492,7 @@
       var overlay = _overlayShell();
       overlay.setAttribute('data-step', 'secrets');
       overlay.setAttribute('data-org', entry.org.slug);
+      overlay.style.zIndex = '90';  // above the organization's settings (80), which open it too
       overlay.innerHTML = mod.SECRETS_MARKUP;
       document.body.appendChild(overlay);
     }

@@ -281,7 +281,7 @@ export var SECRETS_MARKUP = `
           <template x-if="requested.length > 0">
             <div>
               <p class="text-gray-400 text-sm mt-2 leading-relaxed"
-                 x-text="only ? 'A session needs this. The value is checked, then sealed into your personal vault. Then start the session again.'
+                 x-text="only ? 'A session needs this. The value is checked, then sealed into your personal vault.'
                          : org.name + ' asks each member for these. Each value is checked, then sealed into your personal vault. You can leave any of them for later.'"></p>
 
               <!-- Progress: one segment per requested definition -->

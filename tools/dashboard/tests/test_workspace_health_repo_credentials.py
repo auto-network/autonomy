@@ -146,3 +146,19 @@ def test_an_entry_named_by_another_computers_name_for_the_organization_is_this_o
     assert not org_readiness(ORG)[0].ready
     store.add(ENTRY)
     assert org_readiness(ORG)[0].ready
+
+
+def test_a_secret_the_member_adds_themselves_carries_its_step(store):
+    from tools.dashboard.server import _with_what_they_can_add
+
+    _workspace("ops", OPERATOR_GH_REPOS)
+    add = lambda: [t.get("add") for t in _with_what_they_can_add(_things_missing(org_readiness(ORG)), ORG)]
+    assert set(map(str, add())) == {"None"}  # no entry named for the owner: not the member's to fix
+    _map_owner()
+    assert add() == [None]  # the organization doesn't say how to get it
+    said = {"title": "GitHub token", "description": "d", "kind": "github-token", "scope": "member",
+            "tier": "audited", "access": "dashboard"}
+    settings_ops.add_setting("autonomy.vault.definition", 1, "github-pat", said, org=ORG, state="raw")
+    assert add() == [{"entry": ENTRY, "title": "GitHub token"}]
+    store.add(ENTRY)
+    assert add() == []

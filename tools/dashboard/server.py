@@ -25835,6 +25835,20 @@ def _things_missing(rows) -> list[dict]:
     return list(things.values())
 
 
+def _with_what_they_can_add(things: list[dict], org: str) -> list[dict]:
+    """*things*, each secret the member adds themselves with ``add``: its vault
+    entry and its title, for the page's button. What the organization hasn't
+    described, or keeps for itself, has none."""
+    from agents.workspace_manager import _secret_names
+
+    for thing in things:
+        if thing["kind"] in ("missing_repository_credential", "missing_vault_credential"):
+            names, theirs = _secret_names(org, thing["subject"])
+            if theirs:
+                thing["add"] = {"entry": names["entry"], "title": names["secret"]}
+    return things
+
+
 def _things_satisfied(rows) -> list[dict]:
     """Distinct positive checks, without exposing any checked value."""
     from dataclasses import asdict
@@ -25908,7 +25922,7 @@ async def api_org_workspace_health(request):
         # What is actually missing, once. The per-workspace lists below stay
         # for callers that read them, but they are the same facts multiplied
         # by the workspaces that happen to want them.
-        "things": _things_missing(rows),
+        "things": await asyncio.to_thread(_with_what_they_can_add, _things_missing(rows), slug),
         # Positive evidence travels beside failures so callers can show what
         # was genuinely checked. Values never travel: environment evidence
         # contains a name and source only.

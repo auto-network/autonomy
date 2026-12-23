@@ -342,6 +342,29 @@
     return t.subject || t.at || '';
   }
 
+  // A secret the reader can add themselves: the step for exactly that one,
+  // over this window. The page looks again when it is stored (see register).
+  function addNode(add) {
+    var line = el('div', 'orgset-thing-add');
+    line.appendChild(el('span', '', 'It needs your \u201c' + add.title + '\u201d.'));
+    var button = el('button', 'orgset-thing-add-button', 'Add it now');
+    button.type = 'button';
+    button.setAttribute('data-testid', 'orgset-add-' + add.entry);
+    var said = el('span', 'orgset-thing-add-said');
+    said.setAttribute('role', 'alert');
+    button.addEventListener('click', function () {
+      said.textContent = '';
+      root.AutonomyOnboarding.openSecret(add.entry).catch(function (e) { said.textContent = (e && e.message) || String(e); });
+    });
+    line.appendChild(button);
+    line.appendChild(said);
+    return line;
+  }
+
+  root.addEventListener('onboarding-secrets:done', function (event) {
+    if (host && state.screenId === 'workspaces' && event.detail && event.detail.stored) renderPane();
+  });
+
   var thingSeq = 0;
 
   function thingNode(t) {
@@ -379,6 +402,8 @@
     head.appendChild(right);
     card.appendChild(head);
 
+    if (t.add) card.appendChild(addNode(t.add));
+
     // Everything explanatory lives here and only here. It is the whole
     // reason the collapsed row is readable: the same 14-word sentence about
     // launchers forwarding what is set was previously printed on every row.
@@ -391,7 +416,7 @@
       detail.appendChild(el('dd', '', String(value)));
     }
     // First, because it is the only part that says what to DO about it.
-    pair('How to get it', t.help);
+    if (!t.add) pair('How to get it', t.help);
     pair('Description', t.description);
     pair(t.kind === 'missing_reference' ? 'Key' : 'Expected at', t.subject);
     pair('Needed by', (t.needed_by || []).join(', '));

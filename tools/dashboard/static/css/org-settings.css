@@ -266,6 +266,29 @@
 .orgset-thing-chev { color: #6b7280; font-size: 0.9rem; line-height: 1; }
 .orgset-thing-head[aria-expanded="true"] .orgset-thing-chev { transform: rotate(180deg); }
 
+.orgset-thing-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  padding: 0 0.7rem 0.7rem;
+  font-size: 0.8125rem;
+  color: #e5e7eb;
+}
+.orgset-thing-add-button {
+  border: 0;
+  border-radius: 0.5rem;
+  background: #4f46e5;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+.orgset-thing-add-button:hover { background: #6366f1; }
+.orgset-thing-add-button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.orgset-thing-add-said:not(:empty) { flex-basis: 100%; color: #fca5a5; }
+
 .orgset-thing-detail {
   margin: 0;
   padding: 0.55rem 0.7rem 0.7rem;
