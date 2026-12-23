@@ -50,7 +50,7 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
     const type = x => t.js(`(()=>{const e=document.querySelector('.foot .tx');e.focus();document.execCommand('insertText',false,${JSON.stringify(x)})})()`), box = () => t.js(`document.querySelector('.foot .tx').textContent`);
     await type('Which shelves?'); await t.tap('.body h2'); await t.wait(900); await tap(first); await t.wait(900); out['words not sent yet are kept'] = await box() === 'Which shelves?';
     await t.js(`document.querySelector('.foot .send').click()`); await t.wait(500);
-    out['it goes to the session behind it'] = JSON.stringify(await t.js('sent')) === JSON.stringify([{to: {kind: 'session', ref: 's1@alpha'}, text: 'Which shelves?', topic: 'a', about: first}]) || JSON.stringify(await t.js('sent'));
+    out['it goes to the session behind it'] = JSON.stringify(await t.js('sent')) === JSON.stringify([{to: {kind: 'session', ref: 's1@alpha'}, text: 'Which shelves?', topic: 'a', about: first, org: 'o'}]) || JSON.stringify(await t.js('sent'));
     out['and shows where it was written'] = await txt('.body .th .me') === 'Which shelves?' && (await txt('.body .th .st_')).startsWith('Delivered to Returns desk') && await box() === ''; await shot('line-sent');
     await t.js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await t.wait(900); out['Escape closes it'] = !await open();
     // work with a card of its own

@@ -31,7 +31,7 @@ const server = http.createServer((q, r) => { const [kind, o] = q.url.slice(1).sp
     await t.tap('.body h2'); await t.wait(900); out.andBack = same((await says()).slice(0, 2), [N, 'Three sessions are working here.']) && await t.js(`!document.querySelector('.sheet').classList.contains('show')&&!document.querySelector('.stack .card')&&!sent.length`);
     await go('one'); out.one = same(await says(), [N, 'One session is working here.', 'The next status comes in a few minutes.']);
     await go('many'); out.many = (await says())[1] === '14 sessions are working here.';
-    await go('still'); out.still = same(await says(), [N, 'Nothing is running here.', 'Where it stood 3 hours ago', 'Have this written again']); await t.js(`document.querySelector('.clear .plain').click()`); await t.wait(300); out.asks = same(await t.js('sent'), [{topic: 'a'}]);
+    await go('still'); out.still = same(await says(), [N, 'Nothing is running here.', 'Where it stood 3 hours ago', 'Have this written again']); await t.js(`document.querySelector('.clear .plain').click()`); await t.wait(300); out.asks = same(await t.js('sent'), [{topic: 'a', org: 'o'}]);
     await go('first'); out.first = same(await says(), [N, 'Nothing is running here.', 'Have this written']);
     await go('writing'); out.writing = (await says()).at(-1) === 'Being written now.';
     await go('silent'); out.notGuessed = same(await says(), [N, 'Where it stood 3 hours ago', "Its work can't be read right now."]);
