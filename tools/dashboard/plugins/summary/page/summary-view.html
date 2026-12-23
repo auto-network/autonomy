@@ -92,7 +92,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .pv .im{flex-shrink:0!important}.pv:active{filter:brightness(1.12)}.card .pv{margin-top:14px;flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.card .pv .im{flex:0 1 auto;min-height:0;width:100%}.body .pv{margin-top:18px}@media(prefers-reduced-motion:reduce){.pv.making .im{animation:none}}
 .acts{margin-top:auto;padding-top:12px;display:grid;gap:9px}
 #sv .opt{min-height:52px;border-radius:15px;padding:8px 16px;font-weight:600;line-height:1.2;background:oklch(calc(var(--p) + var(--q)*.46) .05 var(--h));box-shadow:inset 0 0 0 1px oklch(calc(var(--p) + var(--q)*.58) .05 var(--h));transition:transform .1s}
-#sv .first .opt{background:oklch(from var(--o) calc(var(--p) + var(--q)*.44) .07 h);box-shadow:inset 0 0 0 1px oklch(from var(--o) calc(var(--p) + var(--q)*.55) .07 h)}#sv .first .opt.go{box-shadow:none;background:oklch(from var(--o) calc(var(--p) + var(--q)*.71) .08 h);color:oklch(from var(--o) calc(var(--p) + var(--q)*.17) .04 h)}#sv .opt.go{background:oklch(calc(var(--p) + var(--q)*.71) .07 var(--h));color:oklch(calc(var(--p) + var(--q)*.17) .03 var(--h));box-shadow:none}
+#sv .first .opt{background:oklch(from var(--o) calc(var(--p) + var(--q)*.44) .07 h);box-shadow:inset 0 0 0 1px oklch(from var(--o) calc(var(--p) + var(--q)*.55) .07 h)}#sv .first .opt.go{box-shadow:none;background:oklch(from var(--o) calc(var(--p) + var(--q)*.71) .08 h);color:oklch(from var(--o) calc(var(--p) + var(--q)*.17) .04 h)}#sv .opt.sure_{font-size:14.5px;line-height:1.15;padding:4px 6px}#sv .opt.go{background:oklch(calc(var(--p) + var(--q)*.71) .07 var(--h));color:oklch(calc(var(--p) + var(--q)*.17) .03 var(--h));box-shadow:none}
 #sv .opt:active{transform:scale(.975)}
 .stack:has(.clear){flex:none;padding-bottom:0}.clear{min-height:150px;grid-area:1/1;border-radius:24px;border:1.5px solid var(--line);display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;gap:10px}
 .clear h2{font-size:29px}#sv .clear .rest_{margin:0;justify-self:center}#sv .next_{font-size:15.5px}.last_{margin-top:6px;font-size:19px;line-height:1.4;text-wrap:pretty}
@@ -486,7 +486,15 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* other choices took the place of those they were looking at: a tap already on its way was meant for the old one. *opts_*: what was last drawn for a card */
  var opts_={};
  function drawnOpts_(a){var s=JSON.stringify(a.options.map(function(o){return [o.id,o.label]})),was=opts_[a.id];if(!was||was.s!==s)opts_[a.id]={s:s,at:was?Date.now():0}}
- function optButton(a,o){drawnOpts_(a);var b=el('button','opt'+(o.id===a.default?' go':''),o.label);b.onclick=function(e){e.stopPropagation();if(Date.now()-opts_[a.id].at<700)return;if(a.look_first&&!talking()&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else answer(a,o)};return b}
+ /* an answer that can't be taken back goes out on the second tap: the first turns its button into the question whether they mean it, for
+    SURE_ ms. Two taps in one go are a slip, and so is one on another answer in between. */
+ var SURE_=4000,sure={};
+ function sureFace_(b){var on=sure.k===b._sure.k;b.classList.toggle('sure_',on);b.textContent=on?'Tap again to confirm':b._sure.label}
+ function sureFaces_(){[].forEach.call(root.querySelectorAll('.opt'),function(b){if(b._sure)sureFace_(b)})}
+ function twice_(b,a,o,go){if(!(o.then&&o.then.final))return function(){sure={};sureFaces_();go()};b._sure={k:a.id+' '+o.id,label:b.textContent};b.setAttribute('aria-live','polite');sureFace_(b);
+   return function(){var n=Date.now();if(sure.k===b._sure.k){if(n-sure.at<400)return;clearTimeout(sure.t);sure={};sureFaces_();go();return}
+     clearTimeout(sure.t);var me=sure={k:b._sure.k,at:n};me.t=setTimeout(function(){if(sure===me){sure={};sureFaces_()}},SURE_);b.style.height=b.offsetHeight+'px';buzz();sureFaces_()}}
+ function optButton(a,o){drawnOpts_(a);var b=el('button','opt'+(o.id===a.default?' go':''),o.label),go=twice_(b,a,o,function(){answer(a,o)});b.onclick=function(e){e.stopPropagation();if(Date.now()-opts_[a.id].at<700)return;if(a.look_first&&!talking()&&!openAsk&&!wide.matches&&!(o.then&&o.then.quiet))expand(a,cardOf(a));else go()};return b}
  /* ---- the pile: every card is a complete card with its own motion ----
     One loop moves everything. A card has a position x and a speed v; letting go
     changes only where it is heading, never where it is or how fast it moves, so
@@ -739,7 +747,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function sentLine(a){var w=a.answer.work||{},st=status(a),p=el('p','sent_'),off=/^Not delivered/.test(w.by||'')||a.answer.undelivered,told_=reported(a);if(a.answer.wait)return add(p,el('span',null,title(a)));
    add(p,el('span',null,'Sent '+ago(a.answer.at)+(told_?'':off?'. Not delivered yet; it keeps trying.':', waiting for an answer')));return p}
  /* in the foot, where "Update these choices" stands on an open question */
- function editLink_(a){if(a.answer.wait||status(a)!=='queued'||reported(a))return null;var b=link_('Edit your answer',function(){edit_(a)});b.classList.add('better_');return b}
+ function editLink_(a){if(a.answer.wait||a.answer.stays||status(a)!=='queued'||reported(a))return null;var b=link_('Edit your answer',function(){edit_(a)});b.classList.add('better_');return b}
  function ownFace(a){return [spoke(a)?el('h2',null,title(a)):null,news(a)].concat(ownWords(a),sentLine(a),talkIn(a)||[])}
  /* what the session last reported: a headline, then a light paragraph */
  /* something to look at before answering: a design, a deck or a page, as a picture that opens it */
@@ -944,7 +952,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
   quotes:function(b,s){var q=el('div','quotes');b.items.forEach(function(i){add(q,add(el('div'),el('p',null,'“'+i.text+'”'),el('span',null,i.source)))});s.appendChild(q)},
   facts:function(b,s){var d=el('dl','facts');b.items.forEach(function(i){add(d,add(el('div'),el('dt',null,i.label),el('dd',null,i.value)))});s.appendChild(d)},
   steps:function(b,s){var o=el('ol','steps');b.items.forEach(function(i){o.appendChild(el('li',i.who,i.text))});s.appendChild(o)},
-  gallery:function(b,s,a){var g=el('div','gal');b.items.forEach(function(i){var o=a.options.find(function(x){return x.id===i.option}),u=el('button','opt','Use this one');u.onclick=function(){answer(a,o)};add(g,add(el('article'),el('div','hl',i.headline),el('h4',null,i.title),el('p',null,i.body),u))});s.appendChild(g)},
+  gallery:function(b,s,a){var g=el('div','gal');b.items.forEach(function(i){var o=a.options.find(function(x){return x.id===i.option}),u=el('button','opt','Use this one');u.onclick=twice_(u,a,o,function(){answer(a,o)});add(g,add(el('article'),el('div','hl',i.headline),el('h4',null,i.title),el('p',null,i.body),u))});s.appendChild(g)},
   bars:function(b,s){var m=Math.max.apply(0,b.rows.map(function(r){return r.value})),w=el('div','bars');b.rows.forEach(function(r){var d=el('div',r.id===b.highlight?'hi':''),t=el('div','tr'),i=el('i');i.style.width=100*r.value/m+'%';d.title=r.label+': '+r.value.toLocaleString()+' '+b.unit;add(d,el('span',null,r.label),el('b',null,r.value.toLocaleString()),add(t,i));w.appendChild(d)});s.appendChild(w)},
   columns:function(b,s){var m=Math.max.apply(0,b.rows.map(function(r){return r.value})),c=el('div','cols'),rd=el('p','read'),p=el('div','plot'),tk=el('div','ticks');rd.setAttribute('aria-live','polite');
     function show(r){rd.textContent='';add(rd,el('b',null,r.value+' '+b.unit),document.createTextNode(r.label));[].forEach.call(p.querySelectorAll('button'),function(x){x.classList.toggle('on',x.dataset.id===r.id)})}
@@ -964,8 +972,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      if(reported(a)){var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=gone;foot.appendChild(d)}else{var g_=link_('Dismiss',gone);g_.classList.add('never_');var e_=editLink_(a);g_.style.gridRow=1;if(e_)e_.style.gridRow=1;add(foot,g_,e_)}      /* always at the left; what does something for them stands at the right */
      f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){wroteHere_[a.id]=1;return tell({kind:'card',ref:a.id,about:a.ask,inside:true},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
    else if(a.answer){var w=a.answer.work||{},st=status(a);add(body,el('p','was',a.ask),el('h2','q',title(a)),standsLine_(a),news(a,true),said(a,true),steps(a),running(a),w.by?el('p','by',w.by):null,w.note&&!w.update?el('p','why',w.note):null,trail(a),talkIn(a),sessionLink(a,'asker',true));
-     var k=el('section','back'),early=st==='queued'&&!w.quiet,b=el('button','opt',early?'Edit your answer':'Change your answer');b.onclick=function(){early?edit_(a):revert(a)};
-     if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':'Nothing has changed yet. Your answer stands until you send another.'),b),add(body,k);
+     var k=el('section','back'),early=st==='queued'&&!w.quiet,u_=early&&a.answer.stays,b=el('button','opt',early?'Edit your answer':'Change your answer');b.onclick=function(){early?edit_(a):revert(a)};
+     if(!(w.final&&st!=='queued'))add(k,el('h3',null,'Changed your mind?'),el('p',null,w.quiet?'Nothing was changed. You’ll get the question back.':st==='done'?'The session will undo what it did, and you’ll get the question back.':st==='working'?'The session stops, puts things back, and you’ll get the question back.':u_?'It has your answer. Tell it what you want instead.':'Nothing has changed yet. Your answer stands until you send another.'),u_?null:b),(!u_||a.ref)&&add(body,k);
      var d=el('button','opt wide'+(st==='done'?' go':''),'Dismiss');d.onclick=function(){collapse(true);setTimeout(function(){dismiss(a)},calm.matches?0:240)};foot.appendChild(d);
      f.placeholder=a.ref&&a.ref.label||'Say something about this';onsend=function(v,up){wroteHere_[a.id]=1;return tell({kind:'card',ref:a.id,about:title(a),inside:true},a.ref,v,{label:a.ref&&a.ref.label||topicOf(a).title},up)};add(body,thread('card',a.id))}
    else{add(body,el('h2','q',a.ask),holds(a),unsentLine_(a),el('p','why',a.why),betterLine_(a),recheck_(a,true),preview(a),opens(a));blocks(a);add(body,talkIn(a),sessionLink(a,'asker',true));a.options.filter(function(o){return !o.detail_only}).forEach(function(o){foot.appendChild(optButton(a,o))});var o_=foot.querySelectorAll('.opt');if(o_.length%2)o_[o_.length-1].classList.add('odd_');var nv=never_(a),bt=better_(a),n_=Math.ceil(o_.length/2)+1;nv.style.gridRow=n_;if(bt)bt.style.gridRow=n_;add(foot,nv,bt);
@@ -1042,12 +1050,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function above_(l,undo){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),lines_=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
    function pressed_(p,y,grows,which){var c=p.getBoundingClientRect(),z=c.width/p.offsetWidth||1;return [].filter.call(p.querySelectorAll(which),function(e){return e.offsetHeight}).map(function(e){var k=e.getBoundingClientRect(),t=y+(k.top-c.top)/z;return {left:k.left,right:k.right,top:t,bottom:t+k.height/z+grows}})}
    function free_(full,most){for(var m=0;m<=most;m+=4)if(!full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56}))return m;return null}
-   if(!undo||wide.matches)return free_(lines_,300);
+   if(!undo||wide.matches){var t=!wide.matches&&!openAsk&&$('.say .th:not(.ghost_)');t=t&&t.getBoundingClientRect();return free_(t?lines_.concat({left:t.left,right:t.right,top:t.top,bottom:t.bottom}):lines_,300)}
    /* where a card comes to rest, not where it is on its way there; with fewer cards behind it, it reaches a little further down */
-   var at_=stack.getBoundingClientRect().top,th=$('.say .th'),edge=function(n){return 14*Math.max(0,Math.min(2,n-1))},ANY='button,a,[contenteditable]',d,m;
+   var at_=stack.getBoundingClientRect().top,th=$('.say .th:not(.ghost_)'),edge=function(n){return 14*Math.max(0,Math.min(2,n-1))},ANY='button,a,[contenteditable]',d,m;
    function full_(d,which){return pile.slice(0,d).reduce(function(l,c,i){return l.concat(pressed_(c,at_+c.offsetTop,edge(pile.length)-edge(pile.length-i),which))},lines_.concat(th?pressed_(th,th.getBoundingClientRect().top,0,ANY):[]))}
    for(d=3;d;d--){m=[[ANY,140],['.opt',140],[ANY,460],['.opt',460]].reduce(function(m,k){return m===null?free_(full_(d,k[0]),k[1]):m},null);if(m!==null)return m}
    return null}
+ /* what is only said makes room when a message appears where it lies; a line with an Undo never moves */
+ function moveUp_(){says_.forEach(function(l){if(l._undo||!l.classList.contains('on'))return;l._up=above_(l)||0;l.style.marginBottom=l._up?l._up+'px':''})}
  function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
    if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
    if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
@@ -1060,6 +1070,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);fit();c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};
    if(openAsk){collapse(true);setTimeout(go,calm.matches?0:240)}else go()}
  function counts(){drawTopics();mark_(0);drawUnder()}
+ new MutationObserver(function(){setTimeout(moveUp_,calm.matches?0:320)}).observe($('.say'),{childList:true});
  /* *was*: for an answer in their own words, the wording they answered (a session may reword its question while a photo is on its way), and what
     they had added. If it doesn't arrive, their words and photos are back in the box. */
  /* what is under way on a question (again.js): every state goes through take_() before the page, the wall, an open card or a conversation has it */
@@ -1095,7 +1106,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function keepIt_(a){delete drafts['e:'+a.id];delete added['e:'+a.id];if(wide.matches){delete edits[a.id];redo(a,true,true)}else collapse()}
  function fillEdit(a){sheet.classList.remove('done');var k='e:'+a.id,u=a.answer,f;
    add(body,el('h2','q',a.ask),el('p','by','Your answer stands until you send another.'),el('p','why',a.why),preview(a),opens(a));blocks(a);add(body,sessionLink(a,'asker',true));
-   a.options.filter(function(o){return !o.detail_only}).forEach(function(o){var on=o.id===u.option,b=el('button','opt'+(on?' go':''),o.label);b.setAttribute('aria-pressed',on);b.onclick=function(e){e.stopPropagation();on?keepIt_(a):edited_(a,o)};foot.appendChild(b)});
+   a.options.filter(function(o){return !o.detail_only}).forEach(function(o){var on=o.id===u.option,b=el('button','opt'+(on?' go':''),o.label);b.setAttribute('aria-pressed',on);var go=twice_(b,a,o,function(){edited_(a,o)});b.onclick=function(e){e.stopPropagation();on?keepIt_(a):go()};foot.appendChild(b)});
    photosBack_(a);if(!String(drafts[k]||'').trim()&&wrote_(a))drafts[k]=wrote_(a);
    f=editor(function(v,up){if(asSent_(a,v)){keepIt_(a);return}function go(files){return edited_(a,{id:'own-words',label:v,then:{title:'Sent to the session',steps:[]}},files)}return up?up.then(function(r){return r?go(r):false}):go()});
    f.to=function(){return a.ref&&a.ref.ref};f.draft(k);f.placeholder='Your answer';if(a.ref)foot.appendChild(f);foot.appendChild(link_('Keep it as it is',function(){keepIt_(a)}))}
@@ -1107,7 +1118,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    tapped_(a);buzz();if(openAsk)turn(a);else if(wide.matches)redo(a,true,true);else refresh(a);counts();
    var body_={ask:a.id,asked:a.ask,option:o.id,text:o.label,to:a.ref,files:files||undefined,n:re&&re.n,waited:re&&re.waited||undefined,instead:re?re.instead:meant_(old)},sent__=out_('answer',body_,{at:re&&re.at,box:own_?k:undefined});me.n=body_.n;
    return sent__.then(function(r){has();r=r||{};if(r.status==='other'){back(r.answer,'That wasn\u2019t sent. Another answer of yours stands.');return !files}
-     if(r.status==='message'){a=cur_(a);if(a.answer===me){a.answer=r.answer;stood_(a,before_)}refresh(a);counts();settled_(a,true);delete drafts[k];delete added[k];say(short(a.ref&&a.ref.label||'The session',30)+' is already working on your answer. This went to it as a message.');return true}
+     if(r.status==='message'){a=cur_(a);if(a.answer===me){a.answer=r.answer;stood_(a,before_)}refresh(a);counts();settled_(a,true);delete drafts[k];delete added[k];say((r.answer&&r.answer.stays&&status(a)==='queued'?'It has your answer already.':short(a.ref&&a.ref.label||'The session',30)+' is already working on your answer.')+' This went to it as a message.');return true}
      if(r.status==='ask'||r.status==='changed'){back(old,'Your change wasn\u2019t sent. Your earlier answer stands.');return !files}
      a=cur_(a);if(r.at){me.at=r.at;delete me.n}delete drafts[k];delete added[k];settled_(a);if(a.answer===me)refresh(a);return true},
     function(e){has();back(old,sorry_(e,'That didn\u2019t send. Your earlier answer stands.'));return !files})}

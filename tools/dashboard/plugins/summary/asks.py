@@ -127,6 +127,12 @@ def high_stakes(row: dict) -> bool:
     return any((o.get("then") or {}).get("final") for o in opts) or bool(HIGH_STAKES.search("\n".join(str(w) for w in words if w)))
 
 
+def settled(row: dict) -> bool:
+    """Whether the answer that stands has arrived where nothing takes it back
+    by itself: from then on another one goes as a message (_answer)."""
+    return (row.get("answer") or {}).get("delivery") == "delivered" and high_stakes(row)
+
+
 def stays_off(row: dict, r: dict) -> bool:
     """Whether the question stays off the operator's page: the librarian says
     it doesn't need them, and, when it is sent again, that its session names no
@@ -391,6 +397,8 @@ def page_ask(row: dict, key: str) -> dict:
             out["answer"]["files"] = attached.for_page(ans["files"], again=True)
         if ans.get("delivery") == "waiting":
             out["answer"]["undelivered"] = True
+        if settled(row):
+            out["answer"]["stays"] = True       # another one can't take its place: the page offers no edit
     if any(not x.get("remark") for x in row.get("earlier") or []):       # those with it are messages by now
         from tools.dashboard.plugins.summary import attached
         out["earlier"] = [{"at": x["at"], "how": x["how"], "own": x["option"] == "own-words", "text": x.get("text") or x["label"],
@@ -1391,9 +1399,9 @@ class AskService:
             if not instead or not self._meant(org, key, row, instead.get("only") or "", instead.get("at") or ""):
                 return self._other(key, row), None
             if is_dashboards(row):                  # nobody to write to: carried out is undone and done anew, or stays
-                if stands.get("delivery") == "delivered" and high_stakes(row):
+                if settled(row):
                     return self._other(key, row), None
-            elif answers_mod.under_way(row) or stands.get("delivery") == "delivered" and high_stakes(row):
+            elif answers_mod.under_way(row) or settled(row):
                 return {**self._other(key, row, "working"), "to": row["session_ref"], "ask": row["ask"], "has": attached.places(stands.get("files"))}, None
             replaces = stands["at"]
         else:

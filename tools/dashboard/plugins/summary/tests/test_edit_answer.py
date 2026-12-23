@@ -136,6 +136,20 @@ def test_one_that_can_t_be_undone_is_edited_only_before_it_arrived(w, monkeypatc
     assert answer(w, w.sjc, "coord", i=3, instead={"only": n(2)})["status"] == "working" and w.card(w.sjc)["answer"]["option"] == "author"
 
 
+@pytest.mark.parametrize("grave", [True, False])
+def test_the_page_is_told_when_another_answer_would_not_count(w, monkeypatch, grave):
+    """What it says is exactly what _answer does with an edit."""
+    monkeypatch.setattr(asks, "high_stakes", lambda row: grave)
+    stays = lambda: asks.page_ask(w.card(w.sjc), KEY)["answer"].get("stays", False)  # noqa: E731
+    w.session_runs = False
+    answer(w, w.sjc, "coord", i=1)
+    assert stays() is False
+    w.session_runs = True
+    w.settle()
+    assert stays() is grave
+    assert (answer(w, w.sjc, "author", i=2, instead={"only": n(1)})["status"] == "working") is grave
+
+
 def test_an_edit_that_waited_for_the_connection_counts_as_ever(w):
     answer(w, w.sjc, "coord", i=1)
     assert answer(w, w.sjc, "author", i=2, instead={"only": n(1)}, waited=True, asked=w.card(w.sjc)["ask"])["status"] in ("answered", "ask")
