@@ -29,6 +29,7 @@ TEXT_MAX = 20_000               # as an answer: whole, or refused; never cut
 REPLY_MAX = 400
 KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
+BEHIND = 200                    # how many older ones it names
 QUIET_S = 10 * 60
 KINDS = ("passage", "card", "line", "section", "overview", "better")
 
@@ -293,9 +294,11 @@ class MessageService:
     def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str],
                  away: dict[str, str] | None = None) -> list[dict]:
         """``org.messages``, newest first, at most three for each place:
-        {id, place, to, text, at, state, reply?, updated_at, seen_at?}."""
-        now, count, out = self.clock(), {}, []
-        for key, row in sorted(self.current(org), key=lambda kv: kv[1]["at"], reverse=True):
+        {id, place, to, text, at, state, reply?, updated_at, seen_at?}. The
+        first of a place also names the older ones that are left out: behind
+        {id: when it last moved}, unread [ids of those with an unread answer]."""
+        now, count, first, out = self.clock(), {}, {}, []
+        for key, row in sorted(self.current(org), key=lambda kv: ((kv[1].get("replies") or [kv[1]])[-1]["at"], kv[1]["at"]), reverse=True):    # what moved last
             place = row.get("place") or {}
             if place.get("kind") == "passage":              # it shows in the document (documents.py)
                 continue
@@ -303,7 +306,13 @@ class MessageService:
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]
-            if (away or {}).get(f"away:msg:{key}", "") > (last or row)["at"] or now - asks._ts((last or row)["at"]) > KEEP_S or count.get(where, 0) >= SHOWN:
+            if (away or {}).get(f"away:msg:{key}", "") >= (last or row)["at"] or now - asks._ts((last or row)["at"]) > KEEP_S:
+                continue
+            if count.get(where, 0) >= SHOWN:                # named all the same: "Dismiss" takes it along, and an unread answer is counted
+                if (last or row.get("delivery") == "delivered") and len(first[where].setdefault("behind", {})) < BEHIND:
+                    first[where]["behind"][f"msg:{key}"] = (last or row)["at"]
+                    if last and seen is not None and (seen.get(f"msg:{key}") or "") < last["at"]:
+                        first[where].setdefault("unread", []).append(f"msg:{key}")
                 continue
             count[where] = count.get(where, 0) + 1
             state = ("replied" if last else "waiting" if row.get("delivery") != "delivered"
@@ -316,6 +325,7 @@ class MessageService:
                 m["reply"] = {"text": last["text"], "at": last["at"]}
             if seen is not None:                            # only a reply is news; their own words are not
                 m["seen_at"] = seen.get(m["id"]) if last else row["at"]
+            first.setdefault(where, m)
             out.append(m)
         return out
 

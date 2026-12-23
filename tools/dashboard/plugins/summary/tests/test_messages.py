@@ -146,6 +146,115 @@ def test_the_routes_from_the_page_to_the_session_and_back(routes, monkeypatch):
     assert runtime.build_state()["orgs"][0]["messages"] == []
 
 
+def shown(place="card"):
+    return [x["text"] for x in runtime.build_state()["orgs"][0]["messages"] if x["place"]["kind"] == place]
+
+
+@pytest.fixture
+def five(routes, monkeypatch):
+    """Five messages on a card and one in its section, each a second after the other."""
+    m, clock = routes, [0]
+    m.t = asks._ts("2026-12-23T00:00:00Z")
+
+    def now():
+        clock[0] += 1
+        return f"2026-12-23T00:{clock[0] // 60:02d}:{clock[0] % 60:02d}Z"
+    monkeypatch.setattr(asks, "now_iso", now)
+    m.ids = [m.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": f"n{i}"}).json()["id"] for i in range(5)]
+    m.post("message", {"to": {"ref": "s1@alpha"}, "topic": runtime.build_state()["orgs"][0]["topics"][0]["id"], "text": "for the section"})
+
+    def dismiss():
+        """As the page does: what it has there, up to what stood on the screen."""
+        have = sorted((x for x in runtime.build_state()["orgs"][0]["messages"] if x["place"]["kind"] == "card"), key=lambda x: x["updated_at"])
+        old = {k: v for x in have for k, v in {x["id"]: x["updated_at"], **x.get("behind", {})}.items() if x is have[-1] or x["state"] != "waiting" or k != x["id"]}
+        return lambda: m.post("message/dismiss", {"id": have[-1]["id"], "at": have[-1]["updated_at"], "with": old})
+    m.dismiss = dismiss
+    return m
+
+
+def test_one_dismissal_puts_away_all_that_is_older_in_that_place(five):
+    assert shown() == ["n4", "n3", "n2"]
+    assert five.dismiss()().status_code == 200 and shown() == [] and shown("section") == ["for the section"]
+    runtime.seen_book().flush()                                                  # as another machine reads it
+    runtime.seen_book()._held.clear()
+    assert shown() == []
+    assert five.post(f"message/{five.ids[0]}/reply", {"text": "The first one: yes."}).status_code == 200
+    assert shown() == ["n0"]                                                     # a later answer shows, also to the oldest
+    five.dismiss()()
+    five.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": "n5"})
+    assert shown() == ["n5"]
+
+
+def test_an_answer_that_comes_while_the_finger_is_on_dismiss_still_shows(five):
+    tap = five.dismiss()
+    five.post(f"message/{five.ids[4]}/reply", {"text": "Just now."})
+    tap()
+    assert shown() == ["n4"]
+
+
+def test_what_is_not_getting_through_is_not_put_away_with_the_others(five):
+    five.live = False
+    five.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": "stuck"})
+    five.live = True
+    five.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": "newer"})
+    five.dismiss()()
+    assert shown() == ["stuck"]
+    five.dismiss()()                                                             # its own tap does
+    assert shown() == []
+
+
+def test_an_answer_written_before_the_dismissal_that_only_arrives_after_it_shows(five):
+    """Written on another machine at an earlier time than what stood here on the screen."""
+    five.dismiss()()
+    key = next(k for k, _r in five.svc.view("autonomy") if k.endswith(five.ids[1]))
+    newest = five.svc.message("autonomy", next(k for k, _r in five.svc.view("autonomy") if k.endswith(five.ids[4])))["at"]
+    five.svc.answers.write("autonomy", key, {"replies": [{"text": "On its way for a while.", "at": five.svc.message("autonomy", key)["at"]}]})
+    assert shown() == []                                                         # the very time the page knew: nothing new
+    five.svc.answers.write("autonomy", key, {"replies": [{"text": "On its way for a while.", "at": asks_between(five.svc.message("autonomy", key), newest)}]})
+    [m] = [x for x in runtime.build_state()["orgs"][0]["messages"] if x["place"]["kind"] == "card"]
+    assert m["reply"]["text"] == "On its way for a while." and m["reply"]["at"] < newest and m["seen_at"] is None
+
+
+def asks_between(row, newest):
+    from datetime import datetime, timedelta
+    t = datetime.strptime(row["replies"][0]["at"], "%Y-%m-%dT%H:%M:%SZ") + timedelta(seconds=1)
+    out = t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert out < newest
+    return out
+
+
+def test_the_older_ones_that_are_left_out_are_named_with_what_is_unread(five):
+    five.post(f"message/{five.ids[0]}/reply", {"text": "Yes."})
+    for i in (1, 2, 3):
+        five.post(f"message/{five.ids[i]}/reply", {"text": f"Said {i}."})
+    card = [x for x in runtime.build_state()["orgs"][0]["messages"] if x["place"]["kind"] == "card"]
+    assert [x["text"] for x in card] == ["n3", "n2", "n1"] and set(card[0]["behind"]) == {x for x in (f"msg:s1@tag:{five.ids[0]}", f"msg:s1@tag:{five.ids[4]}")}
+    assert card[0]["unread"] == [f"msg:s1@tag:{five.ids[0]}"] and all("behind" not in x for x in card[1:])
+    five.post("seen", {"ask": card[0]["unread"][0], "at": card[0]["behind"][card[0]["unread"][0]]})
+    assert "unread" not in next(x for x in runtime.build_state()["orgs"][0]["messages"] if x["text"] == "n3")
+
+
+def test_what_moved_last_is_among_what_shows(five):
+    five.post(f"message/{five.ids[0]}/reply", {"text": "Yes."})
+    assert shown() == ["n0", "n4", "n3"]
+
+
+def test_the_same_answer_twice_in_a_row_stands_once_in_the_conversation(five):
+    for i in (0, 4):
+        five.post(f"message/{five.ids[i]}/reply", {"text": "It is on its way."})
+    [a] = [a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"] if a["id"] == KEY]
+    assert [x["text"] for x in a["talk"]["lines"]] == ["n0", "n1", "n2", "n3", "n4", "It is on its way."] and a["talk"]["seen_key"].endswith(five.ids[4])
+    five.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": "And now?"})
+    five.post(f"message/{five.ids[4]}/reply", {"text": "It is on its way."})
+    [a] = [a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"] if a["id"] == KEY]
+    assert [x["text"] for x in a["talk"]["lines"]][-3:] == ["It is on its way.", "And now?", "It is on its way."]       # said again later, it stands again
+
+
+def test_the_same_answer_by_two_sessions_stands_twice():
+    lines = [{"id": f"msg:{i}/0", "who": "them", "text": "Done.", "at": str(i), "by": who} for i, who in enumerate(("a@x", "b@x", "B@x"))]
+    assert [x["id"] for x in runtime._talk(lines, None)["lines"]] == ["msg:0/0", "msg:2/0"]
+
+
 def test_only_sessions_the_server_put_on_the_page_can_be_written_to(routes, monkeypatch):
     m = routes
     body = {"to": {"ref": "s7@Home"}, "about": "Overdue tools can't be borrowed", "topic": "p-lending", "text": "Nice. What's left?"}

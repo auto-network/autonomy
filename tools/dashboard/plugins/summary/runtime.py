@@ -1783,11 +1783,17 @@ def _said(key: str, r: dict) -> list[dict]:
     if r.get("files"):
         from tools.dashboard.plugins.summary import attached
         mine["files"] = attached.for_page(r["files"])
-    return [mine] + [{"id": f"msg:{key}/{i}", "who": "them", "text": x["text"], "at": x["at"], "seen_key": f"msg:{key}"} for i, x in enumerate(r["replies"])]
+    return [mine] + [{"id": f"msg:{key}/{i}", "who": "them", "text": x["text"], "at": x["at"], "seen_key": f"msg:{key}", "by": r["to"]} for i, x in enumerate(r["replies"])]
 
 
 def _talk(lines: list[dict], seen: dict[str, str] | None) -> dict:
     """What the page gets: the lines, and the seen mark of the newest that is a session's."""
+    # The same answer given by one session to two of their messages stands once, the later one.
+    def same(x: dict) -> tuple:
+        return x["who"], (x.get("by") or x["id"].partition(":")[2].partition("/")[0]).lower(), x["text"], x.get("more") or ""
+    lines = [x for x, y in zip(lines, [*lines[1:], None]) if x["who"] != "them" or not y or same(x) != same(y)]
+    for x in lines:
+        x.pop("by", None)
     last = next((x for x in reversed(lines) if x["who"] == "them"), None)
     talk = {"lines": lines}
     for x in lines:
@@ -2191,9 +2197,24 @@ def _places(org: str) -> dict[str, dict]:
         return {}
 
 
+def put_messages_away(org: str, had: dict[str, str]) -> bool:
+    """One "Dismiss" under a card puts away what stood there and all that is
+    older in the same place, so that nothing comes up behind it. *had*: {key:
+    when it last moved, as the page knew it}, the tapped one first. Each gets
+    its own mark, of that very time: what the page didn't have yet still shows,
+    an answer that comes later as well as one that was written before and only
+    arrives now. The operator's own mark, beside what they have seen: a
+    message's rows each have one writer already, and this is neither of them."""
+    svc, found = message_service(), False
+    for key, at in had.items():
+        if asks._ts(at) and svc.message(org, key):
+            seen_book().mark(AWAY + key, at)
+            found = True
+    return found
+
+
 def put_message_away(org: str, key: str) -> bool:
-    """The operator's own mark, beside what they have seen: a message's rows
-    each have one writer already, and this is neither of them."""
+    """The same for one, by a page that doesn't say what it had."""
     from tools.dashboard.plugins.summary import answers
     row = message_service().message(org, key)
     if not row:

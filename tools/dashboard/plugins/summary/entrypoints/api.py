@@ -767,21 +767,23 @@ async def _take_comment(rt, org: str, key: str, ref: str, text: str) -> JSONResp
 
 
 async def post_message_dismiss(request: Request) -> JSONResponse:
+    """The operator puts away what stood under a card: {id, at, with: {id: at} of what else their page had there, each as it knew it}."""
     denied = _operator_guard(request)
     if denied:
         return denied
     try:
         body = await request.json()
-        key, named = str(body.get("id") or ""), body.get("org")
-    except (ValueError, AttributeError):
-        key, named = "", ""
+        key, named, at = str(body.get("id") or ""), body.get("org"), str(body.get("at") or "")
+        had = {k[4:]: str(v) for k, v in list(dict(body.get("with") or {}).items())[:200] if k.startswith("msg:")}
+    except (ValueError, AttributeError, TypeError):
+        key, named, at, had = "", "", "", {}
     rt = _asks()
     if not key.startswith("msg:"):
         return _err("no such message", 404)
     org = await _holder(rt, lambda o: rt.message_service().message(o, key[4:]), named)
     if isinstance(org, JSONResponse):
         return org
-    done = await _act(rt, lambda: rt.put_message_away(org, key[4:]))
+    done = await _act(rt, lambda: rt.put_messages_away(org, {key[4:]: at, **had}) if at else rt.put_message_away(org, key[4:]))
     return done if isinstance(done, JSONResponse) else JSONResponse({"ok": True})
 
 

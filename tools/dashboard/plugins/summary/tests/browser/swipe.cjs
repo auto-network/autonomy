@@ -65,7 +65,7 @@ const RECORD = `window.rec=[];window.take=(window.take||0)+1;window.up=0;addEven
     await open(); await t.tap('.foot .opt'); await t.wait(1500);
     out.answering = !await isOpen() && await t.js(`document.querySelector('.card').textContent.includes('Doing it')&&document.querySelector('.card').style.visibility===''&&!SUMMARY_VIEW.busy()`);
     await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
-    await t.js(`document.querySelector('.card').click()`); const ct = () => t.js(`!!document.querySelector('.ct')`), there = await ct(); await t.js(`document.querySelector('.ct-back').click()`); out.atOnceWhenCalm = there && !await ct();        // it was answered above: card and conversation
+    await t.js(`document.querySelector('.card').click()`); const there = await isOpen(); await t.js(`document.querySelector('.sheet .x').click()`); out.atOnceWhenCalm = there && !await isOpen();        // it was answered above, and opens as any other
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page swipe (' + Object.keys(out).length + ' checks)');

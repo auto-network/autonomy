@@ -35,7 +35,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await t.go(url, w, h); await t.wait(300); await open('k:3'); const three = ['me: Who needs to know?', YES, 'got: 45 minutes ago, taken back', 'ln: The people with a tool at home.', 'me: Only the old ones.', 'got: 30 minutes ago, changed since', NO, 'got: 20 minutes ago'];
       o('after a reload every one stands at its time', await is(...three)); await shot(name + '-4'); await t.js('window.fails=1'); await change(); if (!wide) await open('k:3'); o('a taking back that fails leaves it as it was', await is(...three));
       // nothing said yet
-      await t.js('window.fails=0'); await open('k:2'); await press('Yes, tell them'); o('it opens no conversation by itself', (await said()).every(x => /^ct-who/.test(x)));
+      await t.js('window.fails=0'); await open('k:2'); await press('Yes, tell them'); o('beside the whole card it opens no conversation by itself; on a phone it is the only sign of it', wide ? (await said()).every(x => /^ct-who/.test(x)) : await is(YES, 'got: Just now'));
       await comes(`l=>{l[1].answer={option:'y',label:'Yes, tell them',text:'x',at:'${ago(9)}',work:{state:'queued',title:'x',steps:[],at:'${ago(9)}'}};l[1].talk={lines:[{id:'msg:5',who:'you',text:'By letter?',at:'${ago(2)}',state:'delivered'}]}}`); o('and stands there once one begins', await is(YES, 'got: 9 minutes ago', 'me: By letter?', 'got: Sent 2 minutes ago, waiting for an answer') && !await t.js('bad.length'));
     }
     const failed = Object.entries(out).filter(([, ok]) => ok !== true); if (failed.length) console.error(await said(), await t.js('JSON.stringify(bad)')); assert.deepEqual(failed.map(x => x[0]), []);

@@ -16,7 +16,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-leaves-' + process.pid);
   const type = (s, x) => t.js(`(()=>{const e=document.querySelector('${s} .tx'),k=document.querySelector('${s} .row_:not(.typing) .keys');if(k)k.click();e.focus();const g=getSelection();g.selectAllChildren(e);g.collapseToEnd();document.execCommand('insertText',false,${JSON.stringify(x)})})()`);
   const send = s => t.js(`document.querySelector('${s} .send').click()`), box = s => t.js(`(e=>[e.querySelector('.tx').innerText.trim(),e.classList.contains('has')].join())(document.querySelector('${s} .ed'))`);
-  const places = {'on the phone, under the cards': [402, '.say', ''], 'on the phone, on an open card': [402, '.ct', `document.querySelector('.stack .card').click()`], 'on a big screen': [1440, '.big[data-id=q]', '']};
+  const places = {'on the phone, under the cards': [402, '.say', ''], 'on the phone, on an open card': [402, '.sheet', `document.querySelector('.stack .card').click()`], 'on the phone, in the conversation': [402, '.ct', `document.querySelector('.stack .card .talk-in').click()`], 'on a big screen': [1440, '.big[data-id=q]', '']};
   try {
     for (const row of ['', '?row']) for (const [place, [w, s, first]] of Object.entries(places)) {
       const n = place + (row && ', with the row of buttons');
