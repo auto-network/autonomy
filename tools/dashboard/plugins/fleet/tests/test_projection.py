@@ -660,3 +660,14 @@ def test_a_paused_peer_carries_the_pause_watch_text_and_the_local_row_never_does
         "text": "SJC-2 synchronization paused — sign in on SJC-2"}
     assert local["syncPaused"] is None
     assert project(_inputs(entries=(LOCAL_ENTRY, REMOTE_ENTRY)))["machines"][1]["syncPaused"] is None
+
+
+def test_a_first_copy_is_on_the_page_with_its_organization(monkeypatch):
+    from dataclasses import replace
+
+    row = {"org": "tool-library", "bytes": 48_000_000, "rate": 120_000.0, "quiet_s": 0}
+    view = project(replace(_inputs(entries=(LOCAL_ENTRY, REMOTE_ENTRY)), first_copies=(row,)))
+    assert view["firstCopies"] == [row]
+    # Nothing was counted for it yet, and it has a name and a sign all the same.
+    assert "tool-library" in [org["slug"] for org in view["organizations"]]
+    assert project(_inputs(entries=(LOCAL_ENTRY,)))["firstCopies"] == []

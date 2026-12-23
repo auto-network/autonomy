@@ -19,6 +19,7 @@ from tools.dashboard.fleet_enrollment_service import (
     PendingEnrollment,
     StoredFleetInvitation,
 )
+from tools.dashboard import org_first_copy
 from tools.graph.db import _org_db_path
 from tools.network import (
     fleet_invite,
@@ -63,6 +64,8 @@ class ProjectionInputs:
     best_known: Mapping[str, Mapping[str, dict]] = field(default_factory=dict)
     #: {scope: {phase, frontier}} for any scope mid-bootstrap
     bootstrap_states: Mapping[str, dict] = field(default_factory=dict)
+    #: Organizations whose first copy isn't through: org_first_copy.progress().
+    first_copies: tuple = ()
     #: {(peer, scope): counters at the operator's last reset}
     counter_baselines: Mapping = field(default_factory=dict)
     local_verdict: Mapping | None = None
@@ -290,6 +293,7 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
         local_cursors=_local_cursors(),
         best_known=fleet_sync_peer_scope.read_best_known(org="machine"),
         bootstrap_states=_bootstrap_states(),
+        first_copies=tuple(org_first_copy.progress()),
         counter_baselines=fleet_counter_baseline.read(org="machine"),
         local_verdict=local_verdict,
         serve_cert=serve_cert,
@@ -851,7 +855,7 @@ def _admission_row(
     }
 
 
-def _organizations(traffic_rows, machines) -> list[dict]:
+def _organizations(traffic_rows, machines, copying=()) -> list[dict]:
     """Visual identity for every scope this view mentions.
 
     The by-organization table renders a name and an icon per row, so a scope
@@ -862,7 +866,7 @@ def _organizations(traffic_rows, machines) -> list[dict]:
     """
     from tools.dashboard.org_identity import resolve_org_identity
 
-    slugs = {row.get("scope") for row in traffic_rows}
+    slugs = {row.get("scope") for row in traffic_rows} | set(copying)
     for machine in machines:
         slugs.update(scope.get("scope") for scope in machine.get("scopes") or [])
     return [
@@ -1081,7 +1085,9 @@ def project(inputs: ProjectionInputs) -> dict:
         # stamp equals the epoch it is drawing, so a row written by an older
         # build cannot present stale slots as live.
         "trafficHistory": [dict(row) for row in inputs.traffic_rows],
-        "organizations": _organizations(inputs.traffic_rows, roster_rows),
+        "organizations": _organizations(
+            inputs.traffic_rows, roster_rows, [row["org"] for row in inputs.first_copies]),
+        "firstCopies": [dict(row) for row in inputs.first_copies],
         "invitation": invitation_view,
         "activity": {
             "transactionsApplied": sum(row["transactionsApplied"] for row in roster_rows),

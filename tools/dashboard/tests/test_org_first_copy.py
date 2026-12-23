@@ -84,3 +84,47 @@ def test_an_organizations_session_is_told_nothing_of_it(came, monkeypatch):
 def test_the_menu_in_node():
     r = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_sessions_incomplete_org.js"))], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+# ── how far it is ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def looks(monkeypatch):
+    monkeypatch.setattr(org_first_copy, "_looks", {})
+    return lambda size, now: org_first_copy._look("o", size, now)
+
+
+def test_the_speed_is_that_of_the_last_minute_and_never_guessed(looks):
+    assert looks(1000, 0) == {"bytes": 1000, "quiet_s": 0, "rate": None}
+    assert looks(1500, 5)["rate"] is None                               # too short a look to say
+    assert looks(3000, 10)["rate"] == 200
+    for second in range(15, 100, 5):
+        said = looks(3000 + (second - 10) * 50, second)
+    assert said["rate"] == 50                                           # the faster start is more than a minute ago
+    for second in range(100, 500, 5):
+        said = looks(7250, second)
+    assert said["rate"] is None and said["quiet_s"] == 400              # nothing comes: no zero, but since when
+
+
+def test_a_store_that_shrinks_or_was_not_looked_at_starts_anew(looks):
+    looks(5000, 0)
+    looks(9000, 20)
+    assert looks(4000, 25) == {"bytes": 4000, "quiet_s": 5, "rate": None}
+    assert looks(4600, 40)["rate"] == 40
+    assert looks(9_000_000, 4000)["rate"] is None                       # the page was closed for an hour
+    # It stood still all the time in between: said as long as it is.
+    assert looks(9_000_000, 5000)["quiet_s"] == 1000
+
+
+def test_what_is_here_is_read_from_outside_while_somebody_writes(came):
+    before = org_first_copy.progress(now=100)[0]
+    assert before["org"] == ORG and before["bytes"] > 0 and before["rate"] is None
+    with closing(sqlite3.connect(_org_db_path(ORG))) as conn:
+        conn.execute("CREATE TABLE arriving(x)")
+        conn.executemany("INSERT INTO arriving VALUES(?)", [("n" * 2000,)] * 300)
+        conn.commit()
+        after = org_first_copy.progress(now=120)[0]                     # the writer is still connected
+    assert after["bytes"] - before["bytes"] > 500_000 and after["rate"] == (after["bytes"] - before["bytes"]) / 20
+    pulled(success=True)
+    assert org_first_copy.progress(now=130) == []

@@ -1,5 +1,11 @@
 <div x-data="fleetPage()" class="fv pb-safe" data-testid="fleet-fragment-root" @keydown.escape="confirmRemove=null;renamingId=null">
 
+<template x-for="row in firstCopies" :key="row.org">
+ <div class="first-copy" data-testid="first-copy" x-data="{org:orgIdentity(row.org)||{name:row.org,initial:'?',color:'#475569'}}">
+  <span class="sc-org" :class="org.favicon ? 'sc-org-favicon' : ''" :style="org.favicon ? '' : 'background:'+org.color"><template x-if="!org.favicon"><span x-text="org.initial"></span></template><img class="sc-org-img" :src="org.favicon" x-show="org.favicon" alt=""></span>
+  <div><p class="first-copy-name" x-text="org.name+' isn’t complete on this computer yet.'"></p><p class="first-copy-line num" x-text="copyLine(row)"></p></div>
+ </div>
+</template>
 <section class="activity" aria-label="Synchronization activity">
  <div class="activity-top"><h2>Sync activity</h2>
   <div class="segments" role="group" aria-label="Activity time range"><template x-for="w in ['1h','24h']"><button :aria-pressed="period===w" @click="period=w" x-text="w"></button></template></div>
