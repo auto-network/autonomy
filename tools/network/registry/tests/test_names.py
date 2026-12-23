@@ -79,7 +79,8 @@ def test_a_free_name_becomes_the_first_ones_and_carries_a_page(app, client, maya
         assert _ctrl(mine, "serve.zone.claim", {"zone": zone, "binding_kind": "registry"})["ok"]
         assert _ctrl(mine, "host-register", host)["ok"]
     feed = client.get("/v1/dns/zone-state").json()
-    assert RELAY_IP in str(ask(_state(["serve.auto.network", *feed["zones"]]), f"home.{zone}"))
+    answer = ask(_state(["serve.auto.network", *feed["zones"]]), f"home.{zone}", "A")
+    assert answer["answers"][0][3] == RELAY_IP
 
 
 def test_one_name_for_each_person_and_asking_again_gives_the_same(maya):
