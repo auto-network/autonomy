@@ -138,7 +138,8 @@ class CommentService:
                 return {"status": "taken", "key": key}
             if now == "looking":
                 self._change(org, key, cancelled_at=iso(self.clock()))
-            return {"status": "taken_back"}
+            # What they wrote goes back into their box, what they had added too.
+            return {"status": "taken_back", "text": row["text"], "files": row.get("files") or []}
 
     # ---- a session ------------------------------------------------------
     def take(self, org: str, key: str, ref: str) -> dict:

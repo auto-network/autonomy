@@ -178,7 +178,7 @@ def test_one_that_took_it_and_says_nothing_loses_it(c):
 def test_cancelled_before_anybody_took_it_is_gone_for_all(c):
     r = c.write()
     before = len(c.out)
-    assert c.svc.cancel(ORG, r["key"]) == c.svc.cancel(ORG, r["key"]) == {"status": "taken_back"}
+    assert c.svc.cancel(ORG, r["key"]) == c.svc.cancel(ORG, r["key"]) == {"status": "taken_back", "text": "This is too long.", "files": []}
     assert c.svc.take(ORG, r["key"], "desk@alpha") == {"status": "cancelled"}
     c.tick(700)
     assert len(c.out) == before and c.page() == []
@@ -314,6 +314,15 @@ def test_a_comment_that_cannot_be_signed_now_is_not_stored_and_they_keep_their_w
     monkeypatch.setattr(runtime, "why_not_saved", lambda exc: "locked")
     r = web.http.post("/api/summary/message", json={"overview": True, "everybody": True, "org": ORG, "text": "This is too long."})
     assert r.status_code == 503 and r.json()["status"] == "locked" and web.page() == [] and web.out == []
+
+
+def test_cancelled_it_comes_back_with_what_was_added_and_can_be_sent_again(web):
+    said = {"overview": True, "everybody": True, "org": ORG, "text": "Look at this.", "files": [FILE]}
+    key = web.http.post("/api/summary/message", json=said).json()["key"]
+    back = web.http.post("/api/summary/message/cancel", json={"id": f"msg:{key}", "org": ORG}).json()
+    assert back == {"status": "taken_back", "text": "Look at this.", "files": [FILE]}
+    again = web.http.post("/api/summary/message", json={**said, "text": back["text"], "files": back["files"]})
+    assert again.status_code == 200 and [f["name"] for f in again.json()["comment"]["files"]] == ["shot.png"]
 
 
 def test_the_deciding_machine_is_away(web, monkeypatch):
