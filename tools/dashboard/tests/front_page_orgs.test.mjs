@@ -82,3 +82,10 @@ test('the memory forgets what is long gone, stays small, and the page does witho
   g.take(state(org('acorn', [desk(...Array.from({ length: 2500 }, (_x, i) => card('s@a:n' + i)))]))); assert.ok(Object.keys(JSON.parse(m.text)).length <= 2000);
   for (const broken of [memory('{no'), memory('null'), { get() { throw new Error('denied'); }, set() { throw new Error('denied'); } }, undefined]) assert.deepEqual(all(make(broken).take(state(org('acorn', [desk(card('s@a:1'))])))), ['p-desk', 's@a:1']);
 });
+
+test('two pages open at once: neither forgets what the other has seen first', () => {
+  const m = memory(), one = make(m), two = make(m), acorn = (...c) => org('acorn', [desk(...c)]), birch = (...c) => org('birch', [desk(...c)]);
+  one.take(state(birch(card('s@a:1')))); two.take(state(birch(card('s@a:1'))));
+  one.take(state(birch(card('s@a:1'), card('s@a:2')))); two.take(state(birch(card('s@a:1'), card('s@a:3'))));
+  for (const g of [one, two, make(m)]) { const s = g.take(state(acorn(card('s@a:2'), card('s@a:3')), birch(card('s@a:2'), card('s@a:3')))); assert.deepEqual(ids(s)[1], [['p-desk', 's@a:2', 's@a:3']]); assert.equal(new Set(all(s)).size, 6); }
+});

@@ -13,7 +13,9 @@
   /* store: {get() -> text or null, set(text)}, the device's memory; now() */
   function make(store, now) {
     now = now || Date.now;
-    var first = {}; try { first = JSON.parse(store && store.get() || '{}') || {}; } catch (e) { first = {}; }
+    var first = {};
+    /* what another open page has noted meanwhile; what this one has given out already stays as it is */
+    function look() { var l = {}; try { l = JSON.parse(store && store.get() || '{}') || {}; } catch (e) { /* no memory: it holds while the page is open */ } Object.keys(l).forEach(function (k) { if (!first[k] && Array.isArray(l[k])) first[k] = l[k]; }); }
     var ids = {}, topics = {}, kept = {}, order = [];
     function copy(x) { return JSON.parse(JSON.stringify(x)); }
     function still(id, line) { var o = copy(kept[id]); o.trouble = 'unreadable'; o.line = line; return o; }
@@ -26,7 +28,7 @@
         order = [];
         s.orgs.forEach(function (o) { if (o.id && !o.trouble) kept[o.id] = copy(o); if (kept[o.id] && (!o.trouble || o.line)) order.push(o.id); });
       }
-      var today = Math.floor(now() / DAY), changed = false;
+      var today = Math.floor(now() / DAY), changed = false; look();
       function own(kind, id, org) {
         var k = kind + id, f = first[k];
         if (!f) { f = first[k] = [org, today]; changed = true; } else if (f[1] !== today) { f[1] = today; changed = true; }
@@ -52,6 +54,7 @@
       return s;
     }
     function keep(today) {
+      look();
       var l = Object.keys(first).filter(function (k) { return today - first[k][1] <= KEEP / DAY; }).sort(function (x, y) { return first[y][1] - first[x][1]; }).slice(0, MOST), out = {};
       l.forEach(function (k) { out[k] = first[k]; }); try { store.set(JSON.stringify(out)); } catch (e) { /* full: it still holds while the page is open */ }
     }
