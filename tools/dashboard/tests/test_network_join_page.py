@@ -300,3 +300,18 @@ def test_the_waiting_words_say_who_lets_them_in_and_where():
     assert '" or somebody else there"' in body and '"Somebody there"' in body
     assert "Tell them: on their dashboard they open the members of " in body
     assert ", and your request stands at the top." in body
+
+
+def test_a_closed_finish_dialog_leaves_finish_now_on_the_page():
+    """Admitted after waiting, the page asks for the root once more to make
+    this computer's keys; closed, the keys are missing and the way to finish
+    stays on the page (the operator's Mac, after joining)."""
+    js = (Path(__file__).resolve().parents[1] / "static" / "js" / "network-join.js").read_text(encoding="utf-8")
+    start = js.index("function finishSetup")
+    body = js[start:js.index("\n  function ", start + 1)]
+    assert "offerFinishNow(orgSlug, orgName);" in body
+    assert "Finish now with your password or passkey" in body
+    assert body.count("offerFinishNow(orgSlug, orgName);") >= 3     # closed, a step failed, or it threw
+    assert 'show("finish-now-row", false);' in body   # gone only once it is done
+    assert 'id="finish-now" data-testid="invite-finish-now">Finish now</a>' in TEMPLATE
+    assert 'class="done-actions hidden" id="finish-now-row"' in TEMPLATE

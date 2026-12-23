@@ -376,6 +376,7 @@
       say("done-line", "You joined " + (orgName || "the organization")
         + ", but this machine could not set it up: "
         + ((error && error.message) || String(error)));
+      offerFinishNow(orgSlug, orgName);
       return null;
     });
   }
@@ -437,6 +438,19 @@
   // runtime with the org's sync certificate). Uses the seed held from the
   // claim when the admission was immediate; otherwise opens the root once
   // more, which is the joiner's second window under an approval role.
+  function offerFinishNow(orgSlug, orgName) {
+    var button = $("finish-now");
+    if (!button) return;
+    show("finish-now-row", true);
+    var busy = false;
+    button.onclick = function (event) {
+      event.preventDefault();
+      if (busy) return;
+      busy = true;
+      Promise.resolve(finishSetup(orgSlug, orgName)).finally(function () { busy = false; });
+    };
+  }
+
   function finishSetup(orgSlug, orgName) {
     var opening = heldSeed
       ? Promise.resolve({ seed: heldSeed })
@@ -446,8 +460,11 @@
       });
     return opening.then(function (opened) {
       if (!opened || !opened.seed) {
-        say("setup-line", "This machine will be set up for " + (orgName || "the organization")
-          + " at your next sign-in.");
+        // Closed: the keys are still missing, so the way to finish stays
+        // right here, not only at some later sign-in.
+        say("setup-line", "This computer doesn't have " + (orgName || "the organization")
+          + "'s keys yet. Finish now with your password or passkey; otherwise it happens at your next sign-in.");
+        offerFinishNow(orgSlug, orgName);
         return null;
       }
       var seed = new Uint8Array(opened.seed);
@@ -467,8 +484,10 @@
         if (failed.length) {
           say("setup-line", "This machine is not fully set up for " + (orgName || "the organization")
             + " yet: " + failed.map(function (f) { return f.step + " (" + f.error + ")"; }).join("; ")
-            + ". Sign in again to finish.");
+            + ". Try again with Finish now, or sign in again.");
+          offerFinishNow(orgSlug, orgName);
         } else {
+          show("finish-now-row", false);
           say("setup-line", "This machine is set up for " + (orgName || "the organization")
             + ": it can sync with the organization now.");
         }
@@ -476,7 +495,8 @@
       }).catch(function (error) {
         seed.fill(0);
         say("setup-line", "This machine could not be set up for " + (orgName || "the organization")
-          + ": " + ((error && error.message) || String(error)) + ". Sign in again to finish.");
+          + ": " + ((error && error.message) || String(error)) + ". Try again with Finish now, or sign in again.");
+        offerFinishNow(orgSlug, orgName);
         return null;
       });
     }).catch(function (error) {
