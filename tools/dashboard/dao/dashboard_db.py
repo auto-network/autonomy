@@ -599,7 +599,9 @@ def _init_db(db_path: Path | None) -> None:
                    # auto-dgr2c: the full account-selection record (JSON),
                    # kept here because the session's own meta file is
                    # readable inside its container.
-                   "account_selection"):
+                   "account_selection",
+                   # What was chosen for this start (set_launch_choices).
+                   "launch_choices"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
@@ -743,6 +745,26 @@ def set_account_selection(tmux_name: str, selection: dict) -> None:
     conn.execute("UPDATE tmux_sessions SET account_selection = ? WHERE tmux_name = ?",
                  (json.dumps(selection, sort_keys=True), tmux_name))
     conn.commit()
+
+
+def set_launch_choices(tmux_name: str, choices: dict) -> None:
+    """Keep what was chosen for this start, for another try of it: any of
+    ``model``, ``account``, ``account_org`` and ``primer_url``, {} for nothing.
+    Ids and a link, never a secret. It belongs to this row of this machine, so
+    it is no Setting. A row without it is from before, or can't be repeated."""
+    conn = get_conn()
+    conn.execute("UPDATE tmux_sessions SET launch_choices = ? WHERE tmux_name = ?",
+                 (json.dumps(choices, sort_keys=True), tmux_name))
+    conn.commit()
+
+
+def launch_choices(row: dict | None) -> dict | None:
+    """What set_launch_choices kept for *row*, or None where nobody knows."""
+    try:
+        kept = json.loads((row or {}).get("launch_choices") or "null")
+    except (TypeError, ValueError):
+        return None
+    return kept if isinstance(kept, dict) else None
 
 
 def session_for_launch_op(launch_op_id: str) -> dict | None:
@@ -1898,7 +1920,7 @@ _OVERLAY_COLUMNS = (
     "label", "role", "entry_count", "context_tokens", "bead_id",
     "harness", "model", "harness_token", "disk_bytes", "disk_detail",
     "last_activity", "ended_at", "created_at", "type", "project",
-    "lifecycle_detail",
+    "lifecycle_detail", "launch_choices",
 )
 
 

@@ -102,10 +102,14 @@ def raw_reason(exc: BaseException) -> str:
 
 
 def shown(row: dict, state: str) -> dict:
-    """``{"reason", "needs"}`` for the page, the list and the broadcast, each
-    None where there is nothing to say. *state* is the row's own. An ENDED
+    """``{"reason", "needs", "start_again"}`` for the page, the list and the
+    broadcast, the first two None where there is nothing to say. *start_again*:
+    it failed, and what was chosen for it is known, so another try is the same. *state* is the row's own. An ENDED
     row's reason is the dashboard's own words (set_state's *end_reason*)."""
-    nothing = {"reason": None, "needs": None}
+    from tools.dashboard.dao import dashboard_db
+
+    nothing = {"reason": None, "needs": None,
+               "start_again": state == "FAILED" and dashboard_db.launch_choices(row) is not None}
     if state not in ("ENDED", "FAILED"):
         return nothing
     try:
@@ -120,8 +124,8 @@ def shown(row: dict, state: str) -> dict:
     kind, phase = detail.get("kind"), detail.get("failed_phase")
     if isinstance(kind, str) and kind in KINDS:
         sentence, needs = KINDS[kind]
-        return {"reason": sentence, "needs": needs}
+        return {**nothing, "reason": sentence, "needs": needs}
     if isinstance(kind, str) and kind in NAMED and (said := _named(kind, detail.get("about"))):
-        return said
+        return {**nothing, **said}
     step = PHASES.get(phase) if isinstance(phase, str) else None
     return {**nothing, "reason": (step or "It didn't start.") + _IN_THE_LOG}

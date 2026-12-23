@@ -484,7 +484,8 @@ def _failed_start_row(row: dict) -> dict:
         "tmux_session": row["tmux_name"], "activity_state": "dead",
         "startup_state": row.get("startup_state"), "state": "FAILED", "lifecycle_state": "FAILED",
         "harness": row.get("harness") or "claude", "model": row.get("model") or None,
-        "end_reason": note["reason"], "end_needs": note["needs"], "_source": "dashboard",
+        "end_reason": note["reason"], "end_needs": note["needs"],
+        "start_again": note["start_again"], "_source": "dashboard",
     }
 
 
@@ -713,6 +714,7 @@ def get_recent_sessions(
             # did not start.
             note = launch_failures.shown(db_row, row["state"])
             row["end_reason"], row["end_needs"] = note["reason"], note["needs"]
+            row["start_again"] = note["start_again"]
             row["harness_token"] = db_row.get("harness_token") or None
             if row["harness_token"]:
                 row["harness_token_alias"] = (

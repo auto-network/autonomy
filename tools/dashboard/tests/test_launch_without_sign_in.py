@@ -154,7 +154,7 @@ def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
     assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (sentence, needs)
     assert [(r["end_reason"], r["end_needs"], r["state"], r["resumable"]) for r in out["list"]] == [
         (sentence, needs, "FAILED", False)]
-    assert out["page"] == {"reason": sentence, "needs": needs}
+    assert out["page"] == {"reason": sentence, "needs": needs, "start_again": False}
 
 
 ABOUT = {"org": "Lending Library", "secret": "GitHub {token}", "entry": "library:github.token"}
@@ -189,7 +189,7 @@ def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
 def test_a_kind_without_its_names_falls_back_to_the_step(db, about):
     SessionLifecycleStateWriter().fail("auto-1", phase="preparing", reason="x", kind="secret-missing", about=about)
     assert _everywhere()["page"] == {
-        "reason": "Setting up its folder failed. The details are in the dashboard's log.", "needs": None}
+        "reason": "Setting up its folder failed. The details are in the dashboard's log.", "needs": None, "start_again": False}
 
 
 def test_a_session_ended_at_its_memory_limit_still_says_so(db):

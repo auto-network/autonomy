@@ -13944,6 +13944,11 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
         if provenance:
             await asyncio.to_thread(
                 dashboard_db.set_launch_provenance, tmux_name, **provenance)
+        if carried is None and not workspace_org:
+            chosen = {"model": body.get("model"), "account": body.get("account"),
+                      "account_org": body.get("account_org"), "primer_url": primer_url}
+            await asyncio.to_thread(dashboard_db.set_launch_choices, tmux_name,
+                                    {k: str(v) for k, v in chosen.items() if v})
         job = LifecycleJob(
             "start",
             tmux_name,
@@ -14390,6 +14395,7 @@ def _build_session_relaunch_config(
         return {
             "project_id": proj.id,
             "primer_url": None,
+            **(dashboard_db.launch_choices(row) or {}),
             "attempt": attempt,
             "event_loop": event_loop,
             "session_type": session_type,
@@ -14418,6 +14424,21 @@ def _build_session_relaunch_config(
         "event_loop": event_loop,
         "session_type": session_type,
     }, None
+
+
+async def _choice_gone(config: dict) -> str | None:
+    """What was chosen for a start and can't be had any more, in words for
+    people; None when all of it is there. Nothing else is taken instead."""
+    if config.get("account"):
+        from tools.dashboard import harness_accounts
+
+        if await asyncio.to_thread(harness_accounts.check_account, config["harness"],
+                                   config["account"], config.get("account_org")) is not None:
+            return ("The account chosen for this session can't be used on this computer any more. "
+                    "Sign in to it again, or start a new session with another one.")
+    if config.get("primer_url") and await _resolve_primer(config["primer_url"]) is None:
+        return "The note this session was to begin with can't be read any more. Start a new session instead."
+    return None
 
 
 def _is_vm_row(row: dict | None) -> bool:
@@ -14545,6 +14566,7 @@ async def api_session_retry(request):
         attempt=attempt,
         event_loop=asyncio.get_running_loop(),
     )
+    config_error = config_error or await _choice_gone(config)
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
     assert config is not None
@@ -14612,6 +14634,7 @@ async def api_session_restart(request):
         attempt=attempt,
         event_loop=asyncio.get_running_loop(),
     )
+    config_error = config_error or await _choice_gone(config)
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
     assert config is not None

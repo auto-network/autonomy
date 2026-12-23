@@ -2367,6 +2367,7 @@ class SessionMonitor:
             # In words made for people, never the raw reason.
             "end_reason": told["reason"],
             "end_needs": told["needs"],
+            "start_again": told["start_again"],
         }
         payload["org"] = resolve_session_org(payload)
         return payload
