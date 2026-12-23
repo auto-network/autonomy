@@ -4415,6 +4415,7 @@ def read_source_full(
     around_turn: int | None = None,
     window: int = 5,
     tail_n: int | None = None,
+    whole_discussion: bool = False,
 ) -> dict | None:
     """Return a dashboard-ready full read of a source.
 
@@ -4457,6 +4458,12 @@ def read_source_full(
         return None
     origin = source.get("org") or ""
     caller = resolved or ""
+    # Publishing a note publishes its text. The discussion about it stays with
+    # its organization (comments are never promoted: graph://8cf067e3-ca3); a
+    # peer learns how many comments are open, so it does not take the note for
+    # settled. The operator and host terminals read everything, also when they
+    # have an organization selected (``whole_discussion``).
+    as_peer = not whole_discussion and bool(caller) and caller != "personal" and bool(origin) and origin != caller
 
     # Empty/matching origin → own-org DB. Peer origin → peer pool handle.
     if not origin or origin == caller:
@@ -4531,8 +4538,16 @@ def read_source_full(
                 continue
             for c in peer_db.get_comments(source["id"], include_integrated=True):
                 if c["id"] not in seen_ids:
-                    extra_comments.append(dict(c))
+                    extra_comments.append({**dict(c), "_store": slug})
                     seen_ids.add(c["id"])
+    withheld = 0
+    if as_peer:
+        # What the caller's own organization wrote about the note is its own.
+        others = [c for c in extra_comments if c["_store"] != caller]
+        withheld = sum(not c["integrated"] for c in [*comments_src, *others])
+        comments_src, extra_comments = [], [c for c in extra_comments if c["_store"] == caller]
+    for c in extra_comments:
+        c.pop("_store")
 
     total_chars = 0
     truncated = False
@@ -4613,6 +4628,7 @@ def read_source_full(
             + [_public_comment(dict(c)) for c in extra_comments],
             key=lambda c: c.get("created_at") or "",
         ),
+        **({"comments_withheld": withheld} if as_peer and source.get("type") == "note" else {}),
     }
 
 

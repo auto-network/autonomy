@@ -3985,6 +3985,7 @@ async def api_source_read(request):
     result = await asyncio.to_thread(
         graph_ops.read_source_full, source_id, max_chars=max_chars, org=org,
         around_turn=around_turn, window=window,
+        whole_discussion=api_auth.principal_from_request(request).global_authority,
     )
     if result is None:
         return JSONResponse({"error": "source not found"}, status_code=404)
@@ -25495,6 +25496,7 @@ async def api_graph_resolve(request):
         result = await asyncio.to_thread(
             graph_ops.read_source_full, source["id"], org=org, max_chars=0,
             around_turn=around_turn, window=window, tail_n=tail_n,
+            whole_discussion=api_auth.principal_from_request(request).global_authority,
         )
         if result is None:
             result = {"source": source, "entries": [], "truncated": False,
@@ -25520,7 +25522,7 @@ async def api_graph_resolve(request):
             "created_at": att["created_at"],
             "url": f"/api/attachment/{att['id'][:12]}",
         })
-    comment = graph_ops.get_comment(id)
+    comment = graph_ops.get_comment(id, org=org)
     if comment:
         return JSONResponse({
             "type": "comment",

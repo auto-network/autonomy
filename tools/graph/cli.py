@@ -873,8 +873,10 @@ def _print_read_trailer(
     source_lines: int,
     turn_count: int,
     all_comments: list[dict],
+    withheld: int | None = None,
 ) -> None:
-    """Trailer line for ``graph read``.
+    """Trailer line for ``graph read``. *withheld*: open comments on another
+    organization's note, which only that organization reads.
 
     The receipt at the bottom: full-source totals (not what the
     rendered output happened to contain). When you don't see this
@@ -893,7 +895,10 @@ def _print_read_trailer(
         total = len(all_comments or [])
         opn = sum(1 for c in (all_comments or []) if not c.get("integrated"))
         integ = total - opn
-        parts.append(f"{total} comments ({opn} open, {integ} integrated)")
+        if withheld is None or total:
+            parts.append(f"{total} comments ({opn} open, {integ} integrated)")
+        if withheld:
+            parts.append(f"{withheld} open comment{'s' if withheld != 1 else ''} only its organization reads")
     elif stype == "session" and turn_count:
         parts.append(f"{turn_count} turns")
     print(f"\n── {' · '.join(parts)} ──")
@@ -1356,6 +1361,8 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
         }
         if source.get("type") == "note":
             out["comments"] = comments
+            if payload.get("comments_withheld") is not None:
+                out["comments_withheld"] = payload["comments_withheld"]
             vc = payload.get("version_count")
             if vc is not None:
                 out["version_count"] = vc
@@ -1392,6 +1399,7 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
         # Trailer always counts the full comment set, not the
         # already-filtered render slice — that's the whole point.
         all_comments=raw_comments,
+        withheld=payload.get("comments_withheld"),
     )
 
 
