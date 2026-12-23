@@ -187,17 +187,17 @@ def record_comparison(req, decided, plan, problem: str) -> str | None:
 
 
 def record_status_limit(org: str, project: str, what: str) -> str | None:
-    """A project's status job met a daily limit: one ``stopped`` run. The
+    """A project's status job met a 24-hour limit: one ``stopped`` run. The
     caller asks once per project per day (status_limits)."""
     try:
         now = time.time()
-        reason = f"daily limit reached: {what}"
+        reason = f"24-hour limit reached: {what}"
         return _write_run(run={
             "run_id": _new_id(now), "started_at": now, "duration_ms": 0, "use": "summary.project-status", "org": org,
             "machine": _machine(), "for_session": None, "trigger": {"kind": "limit", "ref": f"project {project}"},
             "outcome": "stopped", "reason": reason, "calls": [], "status": "done", "kind": LIBRARIAN_TYPE,
-            "notes": f"The status of \u201c{project}\u201d is not updated again today (UTC): {what}."},
-            title=f"Status of \u201c{project}\u201d stopped for today: {what}")
+            "notes": f"The status of \u201c{project}\u201d pauses: {what}. It goes on as earlier runs get older than 24 hours."},
+            title=f"Status of \u201c{project}\u201d paused: {what}")
     except Exception:  # noqa: BLE001 — Activity is a view; the limit holds either way
         logger.warning("summary: could not record a status limit on Activity", exc_info=True)
         return None

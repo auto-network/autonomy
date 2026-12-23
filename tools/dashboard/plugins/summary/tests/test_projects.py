@@ -116,15 +116,42 @@ def test_manual_mode_runs_only_when_asked_and_within_the_limits(w):
     assert w.svc.start("autonomy", "nope")[0] is False
 
 
-def test_the_daily_cap_is_reported_once(w):
-    for i in range(status_limits.PER_PROJECT_PER_DAY + 3):
+def test_the_hard_stop_is_reported_once(w):
+    w.on = "manual"
+    w.svc.tick("autonomy")                                       # the project is there
+    w.on = "on"
+    for i in range(status_limits.PER_PROJECT_PER_DAY + 3):       # only somebody who asks every 15 minutes gets there
         w.print = f"f{i}"
-        w.svc.tick("autonomy")
+        w.svc.start("autonomy", "lending", asked=True)
         if len(w.launched) == i + 1:
             assert w.post(caller=f"job-{i + 1}")[0] == 200
         w.now += status_limits.FLOOR_S
     assert len(w.launched) == status_limits.PER_PROJECT_PER_DAY
-    assert w.limits_hit == [("autonomy", "Lending rules", "8 runs today for this project")]
+    assert w.limits_hit == [("autonomy", "Lending rules", "40 runs in 24 hours for this project")]
+
+
+def test_after_eight_runs_it_goes_on_more_slowly_and_the_operator_need_not_wait_longer(w):
+    w.on = "manual"
+    w.svc.tick("autonomy")                                       # the project is there
+    w.on = "on"
+    def one(i, **asked):
+        w.print = f"f{i}"
+        w.svc.start("autonomy", "lending", **asked)
+        ran = len(w.launched) == i + 1
+        if ran:
+            assert w.post(caller=f"job-{i + 1}")[0] == 200
+        return ran
+    for i in range(8):
+        assert one(i)
+        w.now += status_limits.FLOOR_S
+    began = w.now - status_limits.FLOOR_S
+    assert not one(8) and w.svc.delayed() == [{"use": projects.USE, "at": began + 30 * 60}]
+    assert w.svc.run_info({"lending": w.rec()}, "lending", "f8") == {"state": "idle", "why": "", "until": projects.iso(began + 30 * 60)}   # it can be asked for
+    assert "until" not in w.svc.run_info({"lending": w.rec()}, "lending", "f7")         # nothing changed: none is coming
+    w.on = "manual"
+    assert "until" not in w.svc.run_info({"lending": w.rec()}, "lending", "f8")
+    w.on = "on"
+    assert one(8, asked=True)
 
 
 @pytest.mark.parametrize("how", ["ended", "silent", "could not start"])

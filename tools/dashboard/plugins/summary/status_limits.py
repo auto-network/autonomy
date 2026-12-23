@@ -1,9 +1,13 @@
 """When the project status job may run: the limits, enforced in code.
 
-Agreed with the study coordinator (2026-12-22) before the job's first run:
+The operator wants the statuses kept current, so the writer slows down and
+never goes dark (2026-12-23; before, it stopped after 8 runs a day):
 
-* at most 1 run per project per 15 minutes, 8 per project per day, 40 per
-  organization per day (UTC days);
+* the time between two runs of a project grows with its runs of the last 24
+  hours: 15 minutes for the first 8, 30 for the next 8, then 60. One the
+  operator asks for needs 15 minutes, always;
+* against a runaway only: 40 runs per project and 160 per organization in any
+  24 hours. Nothing counts by the calendar day, so nothing jumps at midnight;
 * no change since the last status, no run: the caller passes a fingerprint of
   the project's inputs (landed commits, bead changes, ask changes, overview
   revisions of its member sessions). The job's own POST, transcript and
@@ -12,7 +16,7 @@ Agreed with the study coordinator (2026-12-22) before the job's first run:
 * one switch stops it all;
 * every run is counted BEFORE it starts, and a count that cannot be read
   means no run (fails closed);
-* a tripped daily limit is reported once per project (or organization) per
+* a tripped 24-hour limit is reported once per project (or organization) per
   day, not once per refused attempt.
 
 The ledger is part of each project's record (``runs``, ``failures``,
@@ -25,10 +29,13 @@ from dataclasses import dataclass
 from typing import Callable
 
 FLOOR_S = 15 * 60
-PER_PROJECT_PER_DAY = 8
-PER_ORG_PER_DAY = 40
+GAPS_S = ((8, FLOOR_S), (16, 30 * 60))     # (runs in the last 24 hours below this, time since the last one)
+LONGEST_GAP_S = 60 * 60
+DAY_S = 24 * 3600
+PER_PROJECT_PER_DAY = 40
+PER_ORG_PER_DAY = 160
 FAILURES_TO_STOP = 3
-RUNS_KEPT = 40
+RUNS_KEPT = 60                              # more than PER_PROJECT_PER_DAY: they are what is counted
 
 
 @dataclass
@@ -37,6 +44,11 @@ class Decision:
     reason: str
     report: str = ""          # non-empty: a limit tripped and should be shown once today
     until: float = 0.0        # non-zero: it may run from then on
+
+
+def gap(runs: int) -> int:
+    """Seconds between two runs of a project that had *runs* in the last 24 hours."""
+    return next((s for below, s in GAPS_S if runs < below), LONGEST_GAP_S)
 
 
 def _day(ts: float) -> str:
@@ -52,7 +64,7 @@ class StatusLimits:
                  enabled: Callable[[], bool], clock: Callable[[], float] = time.time) -> None:
         self.load, self.save, self.enabled, self.clock = load, save, enabled, clock
 
-    def decide_and_reserve(self, org: str, project: str, fingerprint: str) -> Decision:
+    def decide_and_reserve(self, org: str, project: str, fingerprint: str, *, asked: bool = False) -> Decision:
         """Decide whether a status run may start now; if so, count it (before
         the launch) in the project's record and return run=True."""
         if not self.enabled():
@@ -63,9 +75,9 @@ class StatusLimits:
         except Exception as exc:  # noqa: BLE001 — unreadable: no run
             return Decision(False, f"run count could not be read ({type(exc).__name__}); not running")
         rec = dict(records.get(project) or {})
-        d = self.check(records, project, fingerprint)
+        d = self.check(records, project, fingerprint, asked=asked)
         if not d.run:
-            return self._tripped(org, project, rec, d.report) if d.report else d
+            return self._tripped(org, project, rec, d) if d.report else d
         rec["runs"] = (list(rec.get("runs") or [])
                        + [{"at": now, "fingerprint": fingerprint, "outcome": "started"}])[-RUNS_KEPT:]
         rec["fingerprint_pending"] = fingerprint
@@ -75,32 +87,32 @@ class StatusLimits:
             return Decision(False, f"run could not be counted ({type(exc).__name__}); not running")
         return Decision(True, "change since the last status")
 
-    def check(self, records: dict, project: str, fingerprint: str) -> Decision:
+    def check(self, records: dict, project: str, fingerprint: str, *, asked: bool = False) -> Decision:
         """Whether a run may start now, from *records* alone; changes nothing.
-        ``report`` names a daily limit that is reached."""
+        ``asked``: the operator asks for it. ``report`` names a 24-hour limit
+        that is reached."""
         now = self.clock()
         rec = records.get(project) or {}
         if rec.get("stopped"):
             return Decision(False, f"stopped: {rec['stopped'].get('reason', '')}")
         if fingerprint and fingerprint == rec.get("fingerprint"):
             return Decision(False, "no change since the last status")
-        runs = list(rec.get("runs") or [])
-        today = _day(now)
-        if runs and now - float(runs[-1].get("at") or 0) < FLOOR_S:
-            return Decision(False, "less than 15 minutes since the last run",
-                            until=float(runs[-1].get("at") or 0) + FLOOR_S)
-        mine = sum(1 for r in runs if _day(float(r.get("at") or 0)) == today)
-        if mine >= PER_PROJECT_PER_DAY:
-            what = f"{PER_PROJECT_PER_DAY} runs today for this project"
-            return Decision(False, f"daily limit reached: {what}", report=what)
-        org_today = sum(1 for p in records.values() for r in (p.get("runs") or [])
-                        if _day(float(r.get("at") or 0)) == today)
-        if org_today >= PER_ORG_PER_DAY:
-            what = f"{PER_ORG_PER_DAY} runs today for all projects"
-            return Decision(False, f"daily limit reached: {what}", report=what)
+        def recent(r: dict) -> list[float]:
+            return [at for at in (float(x.get("at") or 0) for x in r.get("runs") or []) if at > now - DAY_S]
+        mine, last = recent(rec), max((float(x.get("at") or 0) for x in rec.get("runs") or []), default=0.0)
+        wait = FLOOR_S if asked else gap(len(mine))
+        if last and now - last < wait:
+            return Decision(False, f"less than {wait // 60} minutes since the last run", until=last + wait)
+        if len(mine) >= PER_PROJECT_PER_DAY:
+            what = f"{PER_PROJECT_PER_DAY} runs in 24 hours for this project"
+            return Decision(False, f"24-hour limit reached: {what}", report=what, until=min(mine) + DAY_S)
+        everyone = [at for r in records.values() for at in recent(r)]
+        if len(everyone) >= PER_ORG_PER_DAY:
+            what = f"{PER_ORG_PER_DAY} runs in 24 hours for all projects"
+            return Decision(False, f"24-hour limit reached: {what}", report=what, until=min(everyone) + DAY_S)
         return Decision(True, "change since the last status")
 
-    def _tripped(self, org: str, project: str, rec: dict, what: str) -> Decision:
+    def _tripped(self, org: str, project: str, rec: dict, d: Decision) -> Decision:
         today = _day(self.clock())
         reported = rec.get("limit_reported") == today
         if not reported:
@@ -109,7 +121,7 @@ class StatusLimits:
                 self.save(org, project, rec)
             except Exception:  # noqa: BLE001
                 pass
-        return Decision(False, f"daily limit reached: {what}", report="" if reported else what)
+        return Decision(False, d.reason, report="" if reported else d.report, until=d.until)
 
     def finished(self, org: str, project: str, *, ok: bool, reason: str = "") -> dict:
         """Record how the last started run ended. Success clears the failure

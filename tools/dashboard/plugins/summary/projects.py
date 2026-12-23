@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tools.dashboard.plugins.summary import updates
+from tools.dashboard.plugins.summary.status_limits import RUNS_KEPT, StatusLimits
 
 WHERE_MAX, LINE_MAX, LIST_MAX = 110, 90, 3
 NEWS = ("changed", "risks")                    # what brings a dismissed card back
@@ -390,7 +391,6 @@ class StatusService:
                  owner: Callable[[], bool], on_limit: Callable[[str, str, str], None] = lambda *a: None,
                  check: Callable[..., tuple[dict, list[str]]] | None = None,
                  clock: Callable[[], float] = time.time) -> None:
-        from tools.dashboard.plugins.summary.status_limits import StatusLimits
         self.load, self.save, self.mode, self.clock = load, save, mode, clock
         self.groups, self.org_of, self.inputs, self.launch = groups, org_of, inputs, launch
         self.run_state, self.owner, self.on_limit = run_state, owner, on_limit
@@ -444,18 +444,21 @@ class StatusService:
 
     def run_info(self, records: dict[str, dict], key: str, fingerprint: str) -> dict:
         """What the page says about asking for a status now: {state: idle |
-        writing, why}. An empty why means it can be asked for."""
+        writing, why, until}. An empty why means it can be asked for. ``until``,
+        when there: something has changed, and it is written by itself then."""
         rec = records.get(key) or {}
         if (rec.get("status_run") or {}).get("state") == "open":
             return {"state": "writing", "why": ""}
-        d = self.limits.check({**records, key: {**rec, "stopped": {}}}, key, fingerprint)   # asking resets a stop
+        d = self.limits.check({**records, key: {**rec, "stopped": {}}}, key, fingerprint, asked=True)   # asking resets a stop
         last = (rec.get("runs") or [{}])[-1]
         ago = max(1, int((self.clock() - float(last.get("at") or 0)) // 60))
         why = "" if d.run else (
             "Nothing has changed since it was written" if d.reason.startswith("no change")
             else f"{'Written' if last.get('outcome') == 'ok' else 'Tried'} {ago} minute{'s' if ago != 1 else ''} ago"
-            if d.reason.startswith("less than") else "Today's limit is used up; it can be written again tomorrow")
-        return {"state": "idle", "why": why if fingerprint else "Its sessions have nothing to report yet"}
+            if d.reason.startswith("less than") else "It was written very often in the last 24 hours, so it pauses for a while")
+        by_itself = self.limits.check(records, key, fingerprint).until if fingerprint and self.mode() == "on" else 0
+        return {"state": "idle", "why": why if fingerprint else "Its sessions have nothing to report yet",
+                **({"until": iso(by_itself)} if by_itself else {})}
 
     def _close(self, org: str, key: str, state: str, reason: str = "") -> None:
         rec = self.load(org)[key]
@@ -481,7 +484,7 @@ class StatusService:
             return False, "the project's sessions have done nothing to report yet"
         with self._lock:
             before = len(rec.get("runs") or [])
-            d = self.limits.decide_and_reserve(org, key, fingerprint)
+            d = self.limits.decide_and_reserve(org, key, fingerprint, asked=asked)
             self._delayed.pop((org, key), None)
             if d.until and not asked:
                 self._delayed[(org, key)] = d.until
@@ -492,7 +495,7 @@ class StatusService:
             # The count must be readable where the next decision will read it.
             runs = (self.load(org).get(key) or {}).get("runs") or []
             if not runs or runs[-1].get("fingerprint") != fingerprint or runs[-1].get("outcome") != "started" \
-                    or (len(runs) <= before and before < 40):
+                    or (len(runs) <= before and before < RUNS_KEPT):
                 return False, "the run was not counted; not running"
             if given.get("landed_commits"):
                 rec = self.load(org)[key]
@@ -511,7 +514,7 @@ class StatusService:
         return True, run_id
 
     def delayed(self) -> list[dict]:
-        """The statuses that start by themselves once their 15 minutes are over."""
+        """The statuses that start by themselves once the time since the last one is over."""
         return [{"use": ACTION["use"], "at": at} for at in list(self._delayed.values())]
 
     def post(self, org: str, caller: str, raw: Any, *, asks: set[str]) -> tuple[int, dict]:

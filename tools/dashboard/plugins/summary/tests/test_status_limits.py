@@ -31,18 +31,59 @@ def test_switch_change_and_floor():
     assert lim.decide_and_reserve("o", "p", "f2").run
 
 
-def test_daily_caps_trip_once_and_count_before_the_run():
+def ran(led, lim, n, every=None, asked=False):
+    """*n* runs of one project, each as soon as it may; the times between them."""
+    gaps, last = [], None
+    for _ in range(n):
+        while not lim.decide_and_reserve("o", "p", f"f{led.now}", asked=asked).run:      # never finished: still counted
+            led.now += every or 60
+        gaps.append(led.now - last if last else 0)
+        last = led.now
+    return gaps[1:]
+
+
+def test_it_slows_down_and_never_goes_dark():
+    led = Ledger()
+    gaps = ran(led, led.limits(), 60)                            # changes all the time, for two days
+    assert gaps[:7] == [15 * 60] * 7 and gaps[7:15] == [30 * 60] * 8      # the ninth after 30 minutes
+    assert gaps[15] == 60 * 60 and max(gaps) == 60 * 60                    # the seventeenth after 60, and never longer
+    d = led.limits().decide_and_reserve("o", "p", "next")
+    assert d.reason == "less than 60 minutes since the last run" and d.until == led.now + 60 * 60 and not d.report
+
+
+def test_nothing_jumps_at_midnight():
+    led = Ledger()
+    led.now = 1_766_016_000.0 - 2 * 3600                         # 22:00 UTC
+    lim = led.limits()
+    ran(led, lim, 8)                                             # the eighth at 23:45
+    midnight = 1_766_016_000.0
+    assert sl._day(midnight) != sl._day(midnight - 1) and led.now == midnight - 15 * 60
+    led.now = midnight + 14 * 60
+    assert "30 minutes" in lim.decide_and_reserve("o", "p", "f-a").reason
+    led.now = midnight + 15 * 60
+    assert lim.decide_and_reserve("o", "p", "f-b").run
+
+
+def test_a_quiet_day_makes_it_quick_again():
     led = Ledger()
     lim = led.limits()
-    for i in range(sl.PER_PROJECT_PER_DAY):
-        d = lim.decide_and_reserve("o", "p", f"f{i}")
-        assert d.run, d.reason
-        led.now += sl.FLOOR_S                     # never finished: still counted
-    d = lim.decide_and_reserve("o", "p", "f-next")
-    assert not d.run and d.report == f"{sl.PER_PROJECT_PER_DAY} runs today for this project"
+    ran(led, lim, 20)
+    led.now += sl.DAY_S
+    assert ran(led, lim, 3) == [15 * 60] * 2
+
+
+def test_the_hard_stop_trips_once_and_ends_by_itself():
+    led = Ledger()
+    lim = led.limits()
+    first = led.now
+    assert set(ran(led, lim, sl.PER_PROJECT_PER_DAY, asked=True)) == {15 * 60}          # the operator's own: 15 minutes, always
     led.now += sl.FLOOR_S
-    d2 = lim.decide_and_reserve("o", "p", "f-next2")
-    assert not d2.run and d2.report == ""          # reported once a day
+    d = lim.decide_and_reserve("o", "p", "f-next", asked=True)
+    assert not d.run and d.report == "40 runs in 24 hours for this project" and d.until == first + sl.DAY_S
+    assert lim.decide_and_reserve("o", "p", "f-next2", asked=True).report == ""          # reported once a day
+    led.now = d.until
+    assert lim.decide_and_reserve("o", "p", "f-next3", asked=True).run
+    assert sl.RUNS_KEPT > sl.PER_PROJECT_PER_DAY
 
 
 def test_org_cap_across_projects():
@@ -51,7 +92,7 @@ def test_org_cap_across_projects():
     for i in range(sl.PER_ORG_PER_DAY):
         assert lim.decide_and_reserve("o", f"p{i}", "f").run
     d = lim.decide_and_reserve("o", "another", "f")
-    assert not d.run and "runs today for all projects" in d.report
+    assert not d.run and d.report == "160 runs in 24 hours for all projects"
 
 
 def test_three_failures_stop_the_project():
