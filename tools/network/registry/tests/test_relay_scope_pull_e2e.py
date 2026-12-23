@@ -346,3 +346,77 @@ def test_a_scope_pull_completes_when_the_window_is_narrower_than_a_message(
         )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.timeout(120)
+def test_a_first_copy_longer_than_the_wait_is_loaded_once(tmp_path, monkeypatch):
+    """The dashboard's half and the connector's half over a real relay: the
+    copy takes longer than who asked for it waits, and they ask again and
+    again. The other computer is asked for it once, and it arrives whole."""
+    from tools.network import fleet_relay_carrier as carrier
+
+    monkeypatch.setattr(carrier, "_RELAY_PULLS", {})
+
+    async def scenario():
+        port, root = _free_port(), KeyPair.generate()
+        left_key, right_key = KeyPair.generate(), KeyPair.generate()
+        left_path, right_path = tmp_path / "left.db", tmp_path / "right.db"
+        _prepare(left_path, left_key)
+        _prepare(right_path, right_key)
+        entries = [enroll(root, machine_pub=left_key.public_hex), enroll(root, machine_pub=right_key.public_hex)]
+        left, right = (_scheduler(key, root, entries, path) for key, path in ((left_key, left_path), (right_key, right_path)))
+        left._roster_snapshot = right._roster_snapshot = tuple(entries)
+        for n in range(5):
+            _insert(right_path, f"row-{n}", f"title {n}")
+
+        served, serve = [], right._handle
+
+        async def slowly(token, message, client_pub, **kw):
+            served.append(client_pub)
+            reply = await serve(token, message, client_pub, **kw)
+
+            async def frames():
+                await asyncio.sleep(1.5)            # a long copy, seen from a wait of 0.3 s
+                async for frame in reply:
+                    yield frame
+            return frames()
+        right._handle = slowly
+
+        with _live_registry(port):
+            _register(port, root)
+            puller, server = Machine(root, port), Machine(root, port)
+            runtime = type("_R", (), {"scheduler": right, "locked_refusals": 0, "first_locked_refusal_at": None})()
+            await puller.start()
+            server.connector = TunnelConnector(
+                f"ws://127.0.0.1:{port}", ORG, server.serve_key, server.cert, machine_key=server.serving_machine, caps=(CAP,),
+                fleet_stream_offer=fleet_stream_offer_handler(runtime), min_backoff=0.05, max_backoff=0.2)
+            server.task = asyncio.create_task(server.connector.run())
+            await asyncio.wait_for(server.connector.connected.wait(), timeout=10)
+            loop = asyncio.get_running_loop()
+            mine = type("_R", (), {"scheduler": left})()
+
+            def control(_org, op, args, timeout=30.0):
+                """The local socket between dashboard and connector."""
+                if op == "fleet-relay-pull-status":
+                    return carrier.relay_pull_status(args["operation_id"])
+                return asyncio.run_coroutine_threadsafe(carrier.start_relay_pull(
+                    puller.connector, mine, peer_machine_pub=args["peer_machine_pub"], scope=args["scope"],
+                    operation_id=args["operation_id"], persona_pub=PERSONA, machine=server.slot), loop).result(timeout)
+
+            ask = carrier.relay_pull_delegate(control, poll_interval=0.02, deadline=0.3)
+            gave_up = 0
+            try:
+                for n in range(20):
+                    try:
+                        await ask(peer_machine_pub=right_key.public_hex, scope="personal", operation_id=f"{n:032x}")
+                        break
+                    except Exception as exc:
+                        assert "did not finish within" in str(exc)
+                        gave_up += 1
+            finally:
+                await puller.stop()
+                await server.stop()
+        assert gave_up >= 3, "the copy outlasted several waits"
+        assert len(served) == 1, f"the other computer was asked {len(served)} times for the same copy"
+        assert {f"row-{n}" for n in range(5)} <= set(_titles(left_path))
+    asyncio.run(scenario())

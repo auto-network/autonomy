@@ -402,9 +402,22 @@ async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
     if body not in ("pull-scope", "fetch-object"):
         return {"ok": False, "error_kind": "invalid-args",
                 "error": f"unknown relay job body {body!r}"}
+    # ONE PULL PER COMPUTER AND ORGANIZATION. A first copy runs for hours, and
+    # the dashboard that asked stops waiting long before (relay_pull_delegate's
+    # deadline) and asks again under a new id. A second pull would load the
+    # same stretch beside the first, so the caller is given the running one to
+    # follow. One that is dead ends itself, by the bound on its stream's
+    # silence, and leaves the place. Nothing waits between this and the job below.
+    asked_for = (peer_machine_pub, scope, org_scope)
+    if body == "pull-scope":
+        for running_id, running in _RELAY_PULLS.items():
+            if running["done_at"] is None and running.get("asked_for") == asked_for:
+                return {"ok": True, "operation_id": running_id,
+                        "state": "running", "duplicate": True}
     job: dict = {"state": "running", "started_at": now, "done_at": None,
                  "scope": scope, "peer": peer_machine_pub,
-                 "slot_source": slot_source, "body": body}
+                 "slot_source": slot_source, "body": body,
+                 "asked_for": asked_for if body == "pull-scope" else None}
     _RELAY_PULLS[operation_id] = job
 
     async def _run() -> None:
@@ -534,6 +547,9 @@ def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0
         if not (isinstance(started, dict) and started.get("ok") is True):
             detail = (started or {}).get("error") if isinstance(started, dict) else started
             raise RelayPullFailed(f"relay pull refused: {detail!r}")
+        # The connector's answer names the operation to follow: another than
+        # ours when the same pull is running already.
+        operation_id = str(started.get("operation_id") or operation_id)
 
         loop = asyncio.get_running_loop()
         stop_at = loop.time() + deadline

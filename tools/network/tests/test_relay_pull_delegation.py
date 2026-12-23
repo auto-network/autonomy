@@ -172,3 +172,86 @@ def test_a_peer_outside_the_roster_gets_no_slot():
     reply = asyncio.run(run())
     assert reply["ok"] is False and reply["error_kind"] == "no-slot"
     assert "not in the active roster" in reply["error"]
+
+
+# ── one pull per computer and organization at a time ───────────
+
+
+def _pulls(*, fails: bool = False):
+    """A runtime whose pulls run until released, and what was started."""
+    started, release = [], asyncio.Event()
+
+    async def pull(machine_pub, addresses, scope, **kw):
+        started.append((machine_pub, scope, kw["relay_operation_id"]))
+        await release.wait()
+        if fails:
+            raise ConnectionError("the peer's stream went silent")
+    runtime = _runtime(pull)
+    runtime.scheduler._org_channels = lambda: {"autonomy": object(), "other": object()}
+    return runtime, started, release
+
+
+async def _ask(runtime, operation_id, *, peer=PEER, scope="autonomy", **kw):
+    reply = await carrier.start_relay_pull(
+        None, runtime, peer_machine_pub=peer, persona_pub=PERSONA, machine=SLOT,
+        scope=scope, operation_id=operation_id, **kw)
+    await asyncio.sleep(0)
+    return reply
+
+
+def test_a_pull_that_outlasts_who_asked_is_joined_and_not_started_again():
+    """A first copy runs for hours. Whoever asked for it stops waiting after a
+    while and asks again, under a new operation id each time."""
+    async def run():
+        runtime, started, release = _pulls()
+        await _ask(runtime, "op-1")
+        for later in ("op-2", "op-3"):
+            assert await _ask(runtime, later) == {"ok": True, "operation_id": "op-1", "state": "running", "duplicate": True}
+        assert started == [(PEER, "autonomy", "op-1")]
+        release.set()
+        await carrier._RELAY_PULLS["op-1"]["task"]
+        assert carrier.relay_pull_status("op-1")["state"] == "done"
+        assert (await _ask(runtime, "op-4"))["operation_id"] == "op-4" and len(started) == 2      # the next round
+    asyncio.run(run())
+
+
+def test_another_computer_organization_or_kind_of_job_starts_its_own():
+    async def run():
+        runtime, started, release = _pulls()
+        await _ask(runtime, "op-1")
+        await _ask(runtime, "op-2", peer="12" * 32)
+        await _ask(runtime, "op-3", scope="other")
+        await _ask(runtime, "op-4", org_scope="autonomy")        # the same name as the person's own computers use, over the organization
+        assert [op for _p, _s, op in started] == ["op-1", "op-2", "op-3", "op-4"]
+        release.set()
+    asyncio.run(run())
+
+
+def test_a_dead_pull_ends_and_leaves_its_place():
+    """The pull itself gives up on a peer that says nothing (its stream's
+    silence bound); from then on the next one starts."""
+    async def run():
+        runtime, started, release = _pulls(fails=True)
+        await _ask(runtime, "op-1")
+        release.set()
+        await carrier._RELAY_PULLS["op-1"]["task"]
+        assert carrier.relay_pull_status("op-1")["state"] == "failed"
+        assert (await _ask(runtime, "op-2"))["operation_id"] == "op-2" and len(started) == 2
+    asyncio.run(run())
+
+
+def test_who_asks_again_waits_for_the_pull_that_runs():
+    """The dashboard's half follows the id it was given back, so the running
+    pull's end is its own answer."""
+    asked, polled = [], []
+
+    def control(org, op, args, timeout=30.0):
+        if op == "fleet-relay-pull":
+            asked.append(args["operation_id"])
+            return {"ok": True, "operation_id": "op-running", "state": "running", "duplicate": True}
+        polled.append(args["operation_id"])
+        return {"ok": True, "state": "running" if len(polled) < 3 else "done", "slot_source": "caller"}
+
+    delegate = carrier.relay_pull_delegate(control, poll_interval=0.001)
+    out = asyncio.run(delegate(peer_machine_pub=PEER, scope="autonomy", operation_id="op-new", org="autonomy", slot=(PERSONA, SLOT)))
+    assert out["outcome"] == "ok" and asked == ["op-new"] and set(polled) == {"op-running"}
