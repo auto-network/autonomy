@@ -296,8 +296,8 @@ async def approved() -> list[str] | None:
     for tracker in trackers:
         rows = await server.run_cli_json(["bd", "ready", "--label", "readiness:approved", "-n", "0", "--json"],
                                          empty=[], beads_dir=tracker)
-        if tracker is None and len(trackers) > 1 and "no beads database found" in str(rows):
-            continue                    # this machine has its organizations' trackers and no shared one
+        if tracker is None and "no beads database found" in str(rows):
+            continue                    # this machine has no shared tracker: another one holds the tasks
         if not isinstance(rows, list):
             logger.warning("running: a task tracker could not be read: %s", str(rows)[:200])
             found = None

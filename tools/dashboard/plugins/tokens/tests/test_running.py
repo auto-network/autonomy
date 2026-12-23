@@ -265,4 +265,10 @@ def test_a_machine_without_a_shared_tracker_reads_its_organizations(world, monke
     assert asyncio.run(running.approved()) == ["auto-1"]
     (own / "metadata.json").unlink()
     monkeypatch.setattr(running, "_APPROVED", (float("-inf"), None))
-    assert asyncio.run(running.approved()) is None              # no tracker at all is not an empty one
+    assert asyncio.run(running.approved()) == []                # SJC: the tasks are on Home, which answers for them
+
+    async def broken(cmd, **kw):
+        return {"error": "connection refused"}
+    monkeypatch.setattr(server, "run_cli_json", broken)
+    monkeypatch.setattr(running, "_APPROVED", (float("-inf"), None))
+    assert asyncio.run(running.approved()) is None              # one that is there and does not answer
