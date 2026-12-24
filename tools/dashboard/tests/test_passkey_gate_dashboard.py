@@ -165,6 +165,7 @@ def test_materialize_writes_the_projection_and_describes_the_helper_container(ga
                                           "sign_count": 0, "transports": ["internal"], "rp_id": HOST}]
     second = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
     assert second.revision != first.revision
+    assert second.service == first.service, "what is read at every request needs no new container"
     # A credential enrolled for another hostname is not offered on this one.
     other = passkey_gate.open_enrollment(opened_by="operator")
     passkey_gate.register_credential(_credential(token=other["token"], credential_id="b3RoZXI", rp_id="other.example"))

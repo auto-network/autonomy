@@ -659,8 +659,10 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     """Write the helper's runtime files and describe its container. Called by
     the gateway planner for the dashboard's personal route (``hostname``) and
     every Personal service beside it (``gated_hosts``); the returned revision
-    changes whenever the projection does, which re-renders the routes (the
-    helper itself re-reads the files per request)."""
+    changes whenever the projection does, which re-renders the routes. Its
+    container isn't made anew for that: the helper reads the files at every
+    request, and while a container is replaced the address answers nobody, in
+    a set-up just when a passkey or the password has been saved."""
     from tools.dashboard.web_gateway_supervisor import AuthHelper
 
     gated_hosts = tuple(sorted(set(gated_hosts)))
@@ -671,7 +673,8 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
     directory = own_folder(runtime_dir())
-    digest = hashlib.sha256(_helper_code())     # a running helper keeps the code it began with
+    program = _helper_code()                    # a running helper keeps the code it began with
+    digest = hashlib.sha256(program)
     for name, content in files.items():
         path = directory / name
         digest.update(name.encode() + b"\0" + content)
@@ -679,7 +682,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
             _write_whole(path, content)
     image, app_mount = own_runtime()
     revision = digest.hexdigest()
-    service = helper.render_helper_service(directory, revision, image=image, port=port, app_mount=app_mount)
+    service = helper.render_helper_service(directory, program.hex(), image=image, port=port, app_mount=app_mount)
     _remember(hostname, port, dashboard_upstream, gated_hosts)
     return AuthHelper(HELPER_ID, str(directory), revision, service=service)
 
