@@ -1501,7 +1501,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function more_(y,m){var id=m.id,ps=[].slice.call(y.querySelectorAll('.said_ p')),b=el('button','put more_'),eye;
    function open(on){openMsg=on?id:null;y.classList.toggle('all',on);b.textContent=on?'Less':'More'}
    function cut(){return ps.some(function(p){return !p.getClientRects().length||p.scrollHeight>p.clientHeight+1})}
-   function tight(){var h=y.closest('.th');return !!h&&h.scrollHeight>h.clientHeight+1}
+   /* against the most it may be: its height of the moment is smaller while it glides */
+   function tight(){var h=y.closest('.th');return !!h&&h.scrollHeight>parseFloat(getComputedStyle(h).maxHeight)+1}
    function look(){if(!y.isConnected){eye.disconnect();return}var was=y.offsetHeight;y.classList.remove('low_');if(openMsg!==id&&tight())y.classList.add('low_');var on=openMsg===id||cut();if(on&&!b.parentNode)y.insertBefore(b,y.lastChild);else if(!on)b.remove();if(y.offsetHeight!==was)fit()}      /* the card's edge goes with it */
    b.onclick=function(e){e.stopPropagation();if(openMsg===id){open(false);Glide.soon();fit();paint();return}open(true);Glide.soon();fit();paint()};
    open(openMsg===id);eye=new ResizeObserver(function(){requestAnimationFrame(look)});ps.forEach(function(p){eye.observe(p)});eye.observe(room_);requestAnimationFrame(function(){if(y.closest('.th'))eye.observe(y.closest('.th'));look()})}
