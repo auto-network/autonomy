@@ -275,6 +275,19 @@ def test_a_new_version_that_does_not_answer_says_how_to_go_back(node, monkeypatc
     assert "2026.12.27-one" in (node["tmp"] / "data" / "release" / "installed.env").read_text()
 
 
+@pytest.mark.parametrize("ended, said", [
+    ({"step": apply_mod.STARTING}, False),                          # somebody went back by hand: they know
+    ({"step": apply_mod.STARTING, "went_back": True}, True),        # the updater did: that is news
+    ({"step": su.FETCH_IMAGE}, True),                               # it never got that far
+])
+def test_whoever_went_back_by_hand_isnt_told_to_go_back(node, ended, said):
+    here = _head(node)[:10]
+    _next_release(node)
+    su.record_phase("failed", id="t", says="long ago", **{"from": here, "to": "0123456789"}, **ended)
+    status = su.update_status(fetch=True)
+    assert (status["went_wrong"] == "long ago") is said and status["can_update"]
+
+
 def _crashing(way_back, node):
     """Release two starts and ends again and again; one came before it."""
     rel.record_installed(node["tmp"] / "data", rel.newest("origin/master", su._git), "2026-12-27T20:00:00Z")

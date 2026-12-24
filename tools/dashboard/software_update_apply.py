@@ -36,7 +36,7 @@ from tools.dashboard import software_update as su
 #: The phase in which the platform's managed clones move to the deployed commit.
 MANAGED_CLONE = "managed_clone"
 #: The phase in which a new release's dashboard starts.
-STARTING = "starting"
+STARTING = su.STARTING
 #: The phase in which the version from before is brought back.
 GOING_BACK = "going_back"
 

@@ -197,6 +197,8 @@ def record_phase(name: str, **fields: Any) -> None:
     tmp.replace(path)
 
 
+#: The phase in which a new release's dashboard, already made, is waited for.
+STARTING = "starting"
 _SOME_MINUTES = "This can take some minutes; you can go on working."
 _AWAY = "Starting the new version. This page may be away for a moment."
 #: What a person reads while an update runs, by its phase.
@@ -240,12 +242,14 @@ def _still_true(status: dict[str, Any]) -> bool:
     """Whether the last update's bad end still says something about this node:
     the code is where that update began and there is something to get, or
     where it went, and its image or its services weren't made. Not once the
-    node was updated in another way."""
+    node was updated in another way, or somebody went back by hand from a new
+    version that ran and didn't answer: they know."""
     record = status["phase"] or {}
     here = status.get("current")
-    if here and here == record.get("from") != record.get("to"):
-        return bool(status.get("can_update"))
     step = record.get("step") or record.get("phase")
+    if here and here == record.get("from") != record.get("to"):
+        by_hand = (record.get("phase"), step) == ("failed", STARTING) and not record.get("went_back")
+        return bool(status.get("can_update")) and not by_hand
     return bool(here) and here == record.get("to") and step in (REBUILD_NODE_IMAGE, RECREATE)
 
 
