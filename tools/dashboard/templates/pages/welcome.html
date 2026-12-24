@@ -400,6 +400,17 @@
     </div>
   </template>
 
+  <!-- ── THREE WAYS BACK IN · the set-up's new order, at the address ── -->
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'ways'">
+    <div class="ob-two">
+      <div class="ob-left">
+        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
+        {% include 'partials/welcome-ways.html' %}
+      </div>
+      {{ rail() }}
+    </div>
+  </template>
+
   <!-- ── YOUR VAULT · after Secure your account, every path; the question only on the Autonomy Network ── -->
   <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'vault'">
     <div class="ob-two">

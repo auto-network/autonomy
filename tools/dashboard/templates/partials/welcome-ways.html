@@ -1,0 +1,79 @@
+{# "Three ways back in": static/js/pages/welcome-ways.js. Shown by the step
+   'ways'; the including page gives the frame, the count and the list of
+   steps. One row is open at a time; what is done stands above it. #}
+{%- set ok -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+{%- endset %}
+<div data-testid="welcome-ways" x-init="openWays()">
+  <h1 class="ob-h1">Three ways back in</h1>
+  <p class="ob-lede" x-show="waysLede()" x-text="waysLede()" data-testid="ways-lede"></p>
+  <template x-if="!waysRead"><div>
+    <p class="ob-p" x-show="!waysError">One moment&hellip;</p>
+    <div class="ob-go" x-show="waysError"><button type="button" data-testid="ways-look-again" @click="openWays()">Try again</button></div>
+  </div></template>
+
+  <template x-if="waysRead"><div class="ways">
+    <section class="way" :class="waysMark(0)" data-testid="ways-code">
+      <div class="way-n"><span x-show="waysMark(0) !== 'ok'">1</span><i x-show="waysMark(0) === 'ok'">{{ ok }}</i></div>
+      <h2>Recovery code</h2>
+      <div class="way-in">
+        <p x-show="waysMark(0) === 'ok'">Saved by you.</p>
+        <template x-if="waysRow() === 0"><div class="way-open">
+          <p x-show="waysRenewed" data-testid="ways-code-renewed"><strong>This is a new code. The one you saw before doesn’t work.</strong></p>
+          <p>Keep this one away from your devices. It opens your account when everything else is lost, and you can’t make a new one.</p>
+          <code class="ob-code way-code" x-ref="waysCode" data-testid="ways-code-text"><template x-for="(g, i) in waysGroups()" :key="i"><span x-text="waysGroup(i)"></span></template></code>
+          <div class="way-line">
+            <button type="button" class="secondary" data-testid="ways-code-pdf" @click="waysPdf()">Save as PDF</button>
+            <button type="button" class="secondary" data-testid="ways-code-copy" @click="waysCopy($refs.waysCode)">Copy</button>
+          </div>
+          <p role="status" x-show="waysSaid" x-text="waysSaid" data-testid="ways-code-said"></p>
+          <label class="ob-check"><input type="checkbox" x-model="waysCodeTick" @change="waysSavedIt()" :disabled="!!waysBusy" data-testid="ways-code-saved"><span x-text="waysBusy === 'code' ? 'One moment…' : 'I’ve saved it'"></span></label>
+        </div></template>
+      </div>
+    </section>
+
+    <section class="way" :class="waysMark(1)" data-testid="ways-password">
+      <div class="way-n"><span x-show="waysMark(1) !== 'ok'">2</span><i x-show="waysMark(1) === 'ok'">{{ ok }}</i></div>
+      <h2>Password</h2>
+      <div class="way-in">
+        <p x-show="waysMark(1) === 'ok'">Set.</p>
+        <template x-if="waysRow() === 1"><form class="way-open" method="post" autocomplete="on" novalidate @submit.prevent="waysSavePassword()" data-testid="ways-password-form">
+          <input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" readonly name="username" autocomplete="username" :value="userName">
+          <div class="way-field">
+            <input :type="waysShown ? 'text' : 'password'" class="ob-field" name="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false"
+                   aria-label="Choose a password" placeholder="Choose a password" x-model="waysPassword" :readonly="!!waysBusy" data-testid="ways-password-field">
+            <button type="button" class="way-show" @click="waysShown = !waysShown" x-text="waysShown ? 'Hide' : 'Show'" :aria-pressed="waysShown" data-testid="ways-password-show">Show</button>
+          </div>
+          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. Your browser offers to keep it for you.</p>
+          <div class="way-line"><button type="submit" data-testid="ways-password-save" :disabled="!waysPasswordReady() || !!waysBusy" x-text="waysBusy === 'password' ? 'Saving…' : 'Save password'">Save password</button></div>
+        </form></template>
+      </div>
+    </section>
+
+    <section class="way" :class="waysMark(2)" data-testid="ways-passkey">
+      <div class="way-n"><span x-show="waysMark(2) !== 'ok'">3</span><i x-show="waysMark(2) === 'ok'">{{ ok }}</i></div>
+      <h2>Passkey</h2>
+      <div class="way-in">
+        <p x-show="waysPasskey === 'made'">Created on this device.</p>
+        <p x-show="waysPasskey === 'later'" data-testid="ways-passkey-later">Not now. You can add one in your profile.</p>
+        <template x-if="waysRow() === 2 && !waysPasskeyPossible()"><div class="way-open">
+          <p>This browser can’t make one here. You sign in with your password.</p>
+          <div class="way-line"><button type="button" data-testid="ways-passkey-none" @click="waysNotNow(); waysContinue()">Continue</button></div>
+        </div></template>
+        <template x-if="waysRow() === 2 && waysPasskeyPossible()"><form class="way-open" method="post" @submit.prevent="waysCreatePasskey()">
+          <p>Your face, your fingerprint or this device’s lock. Nothing to type or remember.</p>
+          <template x-if="waysPasskeyNeedsPassword()"><div>
+            <input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" readonly name="username" autocomplete="username" :value="userName">
+            <input type="password" class="ob-field" name="password" autocomplete="current-password" aria-label="Your password" placeholder="Your password" x-model="waysPassword" data-testid="ways-passkey-password">
+          </div></template>
+          <div class="way-line">
+            <button type="submit" data-testid="ways-passkey-create" :disabled="!!waysBusy" x-text="waysBusy === 'passkey' ? 'Waiting for your device…' : 'Create a passkey'">Create a passkey</button>
+            <button type="button" class="way-text" data-testid="ways-passkey-later-button" x-show="waysBusy !== 'passkey'" @click="waysNotNow()">Not now</button>
+          </div>
+        </form></template>
+      </div>
+    </section>
+  </div></template>
+  <p class="ob-error" role="alert" x-show="waysError" x-text="waysError" data-testid="ways-error"></p>
+  <div class="ob-go" x-show="waysRead && waysRow() === 3"><button type="button" data-testid="ways-continue" @click="waysContinue()">Continue</button></div>
+</div>

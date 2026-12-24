@@ -1730,7 +1730,8 @@ function welcomeApp() {
         this.assistantBusy = false;
       }
     },
-  }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {});
+  }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {},
+     (typeof window !== 'undefined' && window.AutonomyWelcomeWays) || {});
 }
 
 if (typeof module !== 'undefined' && module.exports) {

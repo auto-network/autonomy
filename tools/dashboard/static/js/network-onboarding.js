@@ -482,7 +482,8 @@
     attempt.reject(Object.assign(new Error('abandoned'), { abandoned: true }));
   }
 
-  async function _enrollPasskey() {
+  // *typed*: the password, from a page that has it; else from this overlay's field.
+  async function _enrollPasskey(typed) {
     if (!_canMakePasskey()) {
       throw new Error('this browser does not support passkeys — ' +
         'you can enroll a passkey from a supported browser later');
@@ -495,7 +496,7 @@
       // password to sign this passkey's statement, then drop it. The password
       // and the plaintext seed never leave this page (I1).
       var el = document.getElementById('onboarding-addkey-password');
-      var pw = el && el.value;
+      var pw = typeof typed === 'string' ? typed : el && el.value;
       if (!pw) throw new Error('enter your password to add this device');
       var stored = await _fetchJson('/api/identity/personal');
       var opened;
@@ -788,25 +789,35 @@
       // OR passkey, either alone), granted with the password typed here.
       var pwEl = overlay.querySelector('#onboarding-addkey-password');
       var pw = pwEl && pwEl.value;
-      if (enrolled && pw) {
-        var rootFactor;
-        try { rootFactor = await _deps.load('./ceremony/passkey-root-factor.js'); }
-        catch (e) { rootFactor = null; }   // a dashboard without it: sign-in passkey only
-        if (rootFactor && rootFactor.grantPasskeyRootFactor) {
-          try {
-            await rootFactor.grantPasskeyRootFactor({ password: pw, enrolled: enrolled });
-          } catch (e) {
-            // This device's passkey can sign in but cannot hold the identity
-            // (no PRF). It stays a sign-in passkey; the password is asked
-            // for when it is needed, so this needs no screen of its own.
-            console.warn('[onboarding] passkey kept for sign-in only:', (e && e.message) || e);
-          }
-        }
-      }
+      if (enrolled && pw) await _passkeyOpens(enrolled, pw);
     } else {
       // The Welcome page remembers this for this address and moves on.
       window.dispatchEvent(new Event('autonomy:passkey-skipped'));
     }
+  }
+
+  // Whether the passkey also opens the identity on its own now.
+  async function _passkeyOpens(enrolled, password) {
+    var rootFactor;
+    try { rootFactor = await _deps.load('./ceremony/passkey-root-factor.js'); }
+    catch (e) { return false; }        // a dashboard without it: sign-in passkey only
+    if (!rootFactor || !rootFactor.grantPasskeyRootFactor) return false;
+    try {
+      await rootFactor.grantPasskeyRootFactor({ password: password, enrolled: enrolled });
+      return true;
+    } catch (e) {
+      // This device's passkey can sign in but cannot hold the identity
+      // (no PRF). It stays a sign-in passkey; the password is asked
+      // for when it is needed, so this needs no screen of its own.
+      console.warn('[onboarding] passkey kept for sign-in only:', (e && e.message) || e);
+      return false;
+    }
+  }
+
+  // Three ways back in, 3: a passkey for this address, with the password
+  // that was just made. {opens}: whether it opens the account by itself.
+  async function createPasskey(password) {
+    return { opens: await _passkeyOpens(await _enrollPasskey(password), password) };
   }
 
   function _secure(overlay, withPasskey) {
@@ -1199,6 +1210,7 @@
     storeRecovery: storeRecovery,
     resumeWithRecovery: resumeWithRecovery,
     savePassword: savePassword,
+    createPasskey: createPasskey,
     restartUnfinished: restartUnfinished,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.

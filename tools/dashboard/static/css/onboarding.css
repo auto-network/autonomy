@@ -288,6 +288,23 @@
 .welcome.ob-theme .ob-go > button:not(.secondary), .welcome.ob-theme .ob-go .actions > button:not(.secondary) { width: 100%; min-height: 54px; border-radius: 14px !important; padding: 0 30px !important; font: 600 17px/1 var(--ob-sans) !important; }
 .welcome.ob-theme .ob-go .actions > button.secondary { min-height: 54px; border-radius: 14px !important; }
 .welcome.ob-theme .splash .ob-go { margin-top: auto; }
+/* Three ways back in (partials/welcome-ways.html; design 9634b2aa). */
+.ob-theme .ways { margin-top: 26px; }
+.ob-theme .way { border-top: 1px solid var(--ob-rule); padding: 18px 0 2px; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 4px 12px; }
+.ob-theme .way-n { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--ob-mark); }
+.ob-theme .way-n i { display: block; } .ob-theme .way-n svg { width: 21px; height: 21px; display: block; margin-top: 1px; }
+.ob-theme .way.ok .way-n { color: var(--ob-ok); } .ob-theme .way.later, .ob-theme .way.later .way-n { color: var(--ob-ink3); }
+.ob-theme .way h2 { font: 600 18px/1.35 var(--ob-sans); margin: 0; }
+.ob-theme .way-in { grid-column: 2; min-width: 0; padding-bottom: 16px; }
+.ob-theme .way-in p { margin: 0; font-size: 15.5px; line-height: 1.45; color: var(--ob-ink3); text-wrap: pretty; } .ob-theme .way-in p strong { color: var(--ob-ink); }
+.ob-theme .way-open { display: grid; gap: 14px; padding-top: 4px; }
+.ob-theme .way-code { display: flex; flex-wrap: wrap; gap: 4px 2px; font-size: 16px; } .ob-theme .way-code span { white-space: nowrap; }
+.ob-theme .way-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.welcome.ob-theme .way-line button { min-height: 48px; margin: 0; border-radius: 12px !important; font: 600 16px/1 var(--ob-sans); }
+.ob-theme .way-field { position: relative; } .ob-theme .way-field .ob-field { padding-right: 74px; }
+.welcome.ob-theme .way-field .way-show, .welcome.ob-theme .way-line .way-text { background: transparent !important; color: var(--ob-link) !important; box-shadow: none; }
+.welcome.ob-theme .way-field .way-show { position: absolute; right: 2px; top: 5px; min-height: 44px; padding: 0 12px !important; margin: 0; font: 600 15px/1 var(--ob-sans); }
+.ob-theme .way .ob-check { margin: 0; min-height: 44px; }
 /* Coming back to an unfinished set-up (partials/welcome-come-back.html). */
 .welcome.ob-theme .cb-page .ob-h1 { margin-top: 34px !important; overflow-wrap: anywhere; }
 .welcome.ob-theme .cb-page[data-page="start-again"] .ob-h1 { font-size: 29px !important; line-height: 1.14 !important; }

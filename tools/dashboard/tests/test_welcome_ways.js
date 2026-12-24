@@ -1,0 +1,182 @@
+/** Three ways back in: a code, a password, a passkey, one open at a time, and what each asks of the key's part. */
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+const SRC = read('static/js/pages/welcome-ways.js');
+const HTML = read('templates/partials/welcome-ways.html');
+const KEY = read('static/js/network-onboarding.js');
+const CODE = 'ABCDE-FGHJK-MNPQR';
+const PASSWORD = 'violet anchor teapot drum';
+
+function page({ held = {}, recovery = { printable: CODE, renewed: false }, store, save, passkey = { opens: true }, can = true, local = false, pdf, clipboard } = {}) {
+  const asked = [], events = [];
+  const answer = (what, value) => async (...a) => { asked.push([what, ...a]); if (value instanceof Error) throw value; return value; };
+  const ob = {
+    heldState: held instanceof Error ? answer('heldState', held) : answer('heldState', { state: 'here', recoverySaved: false, ...held }),
+    newRecovery: answer('newRecovery', recovery), storeRecovery: answer('store', store || { saved: true }),
+    savePassword: answer('save', save || { ok: true }), createPasskey: answer('passkey', passkey), canCreatePasskey: () => can,
+  };
+  const window = { AutonomyOnboarding: ob, AutonomyRecoveryPdf: pdf && { save: answer('pdf', pdf) },
+    dispatchEvent: (e) => events.push(e.type), getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
+  vm.runInNewContext(SRC, { window, Event, console, location: { hostname: 'maya.example.net' },
+    navigator: { clipboard: clipboard && { writeText: answer('clipboard', clipboard) } },
+    document: { createRange: () => ({ selectNodeContents() {} }) } });
+  const p = Object.assign({ userName: 'Maya Chen', onItsComputer: () => local }, window.AutonomyWelcomeWays);
+  return { p, asked, events, names: () => asked.map((a) => a[0]) };
+}
+async function toPassword(o) { const x = page(o); await x.p.openWays(); x.p.waysCodeTick = true; await x.p.waysSavedIt(); return x; }
+async function toPasskey(o) { const x = await toPassword(o); x.p.waysPassword = PASSWORD; await x.p.waysSavePassword(); return x; }
+
+it('one after the other, to the end', async () => {
+  const { p, asked, events } = await toPasskey();
+  assert.equal(p.waysRow(), 2);
+  await p.waysCreatePasskey();
+  assert.equal(p.waysRow(), 3);
+  assert.equal(p.waysDone, false);
+  p.waysContinue();
+  assert.equal(p.waysDone, true);
+  assert.deepEqual(asked, [['heldState'], ['newRecovery'], ['store'], ['save', PASSWORD], ['passkey', PASSWORD]]);
+  assert.deepEqual(events, ['autonomy:identity-changed']);
+});
+
+describe('the code', () => {
+  it('stands whole, with its hyphens, until it is said to be saved', async () => {
+    const { p, names } = page();
+    await p.openWays();
+    assert.equal(p.waysGroups().map((g, i) => p.waysGroup(i)).join(''), CODE);
+    await p.waysSavedIt();                                   // not ticked
+    assert.ok(!names().includes('store'));
+    p.waysCodeTick = true;
+    await p.waysSavedIt();
+    assert.equal(p.waysCode, '');
+    assert.equal(p.waysRow(), 1);
+  });
+  it('not stored: it stays, unticked, with the reason', async () => {
+    const { p } = await toPassword({ store: new Error('that did not arrive') });
+    assert.deepEqual([p.waysRow(), p.waysCodeTick, p.waysCode, p.waysError], [0, false, CODE, 'That did not arrive.']);
+  });
+  it('saved before: no new one is made', async () => {
+    const { p, names } = page({ held: { recoverySaved: true } });
+    await p.openWays();
+    assert.equal(p.waysRow(), 1);
+    assert.deepEqual(names(), ['heldState']);
+  });
+  it('a new one in place of one that was shown says so', async () => {
+    const { p } = page({ recovery: { printable: CODE, renewed: true } });
+    await p.openWays();
+    assert.equal(p.waysRenewed, true);
+    assert.match(HTML, /x-show="waysRenewed"[^>]*><strong>This is a new code\. The one you saw before doesn’t work\./);
+  });
+  it('Copy says what happened', async () => {
+    const good = page({ clipboard: true }); await good.p.openWays(); await good.p.waysCopy({});
+    assert.equal(good.p.waysSaid, 'Copied.');
+    assert.deepEqual(good.asked.at(-1), ['clipboard', CODE]);
+    for (const clipboard of [undefined, new Error('no')]) {
+      const { p } = page({ clipboard }); await p.openWays(); await p.waysCopy({});
+      assert.equal(p.waysSaid, 'Marked. Copy it from here.');
+    }
+  });
+  it('Save as PDF says where it went; a closed share sheet is no fault', async () => {
+    const closed = Object.assign(new Error('x'), { name: 'AbortError' });
+    for (const [pdf, said] of [['shared', ''], ['downloaded', 'Look in your downloads. Print it or move it to a safe place.'], [closed, ''],
+      [new Error('x'), 'The PDF couldn’t be made. Copy the code instead.'], [undefined, 'The PDF couldn’t be made. Copy the code instead.']]) {
+      const { p } = page({ pdf }); await p.openWays(); await p.waysPdf();
+      assert.equal(p.waysSaid, said);
+    }
+  });
+});
+
+describe('the password', () => {
+  it('too short is not sent', async () => {
+    const { p, names } = await toPassword();
+    p.waysPassword = 'eleven char';
+    await p.waysSavePassword();
+    assert.ok(!names().includes('save'));
+  });
+  it('not saved: what was typed stays, and it can be sent again', async () => {
+    const { p } = await toPassword({ save: new Error('That is too easy to guess.') });
+    p.waysPassword = PASSWORD;
+    await p.waysSavePassword();
+    assert.deepEqual([p.waysRow(), p.waysPassword, p.waysError, p.waysBusy], [1, PASSWORD, 'That is too easy to guess.', '']);
+  });
+  it('a broken connection has its own words', async () => {
+    const { p } = await toPassword({ save: new TypeError('Failed to fetch') });
+    p.waysPassword = PASSWORD;
+    await p.waysSavePassword();
+    assert.equal(p.waysError, 'Autonomy didn’t answer. Try again in a moment.');
+  });
+  it('pressed twice it is saved once', async () => {
+    const { p, names } = await toPassword();
+    p.waysPassword = PASSWORD;
+    await Promise.all([p.waysSavePassword(), p.waysSavePassword()]);
+    assert.equal(names().filter((n) => n === 'save').length, 1);
+  });
+  it('is not left on the page’s state', async () => {
+    const { p } = await toPasskey();
+    assert.ok(!JSON.stringify(p).includes(PASSWORD));
+  });
+  it('the browser is told whose it is and that it is new; the hint is the rule’s own', () => {
+    assert.match(HTML, /name="username" autocomplete="username" :value="userName"/);
+    assert.match(HTML, /name="password" autocomplete="new-password"/);
+    const hint = /PASSWORD_HINT = '([^']+)'/.exec(KEY)[1];
+    assert.ok(HTML.includes(hint));
+  });
+});
+
+describe('the passkey', () => {
+  it('Not now goes on, and is remembered for this address', async () => {
+    const { p, events } = await toPasskey();
+    p.waysNotNow();
+    assert.deepEqual([p.waysRow(), p.waysMark(2)], [3, 'later']);
+    p.waysContinue();
+    assert.deepEqual(events, ['autonomy:passkey-skipped', 'autonomy:identity-changed']);
+  });
+  it('cancelled: it can be tried again, and Not now still goes on', async () => {
+    const { p } = await toPasskey({ passkey: new Error('enrollment was cancelled or timed out — try again') });
+    await p.waysCreatePasskey();
+    assert.deepEqual([p.waysRow(), p.waysBusy], [2, '']);
+    assert.ok(p.waysError);
+    p.waysNotNow();
+    assert.deepEqual([p.waysRow(), p.waysError], [3, '']);
+  });
+  it('page opened again after the password: it is asked for once', async () => {
+    const { p, asked } = page({ held: { state: 'finished', recoverySaved: true } });
+    await p.openWays();
+    assert.equal(p.waysRow(), 2);
+    assert.equal(p.waysPasskeyNeedsPassword(), true);
+    await p.waysCreatePasskey();
+    assert.equal(p.waysError, 'Type your password.');
+    p.waysPassword = PASSWORD;
+    await p.waysCreatePasskey();
+    assert.deepEqual(asked.at(-1), ['passkey', PASSWORD]);
+  });
+  it('a browser without passkeys is told, not asked', async () => {
+    const { p } = await toPasskey({ can: false });
+    assert.equal(p.waysPasskeyPossible(), false);
+  });
+});
+
+describe('the line under the title', () => {
+  it('names the address', async () => {
+    const { p } = page(); await p.openWays();
+    assert.equal(p.waysLede(), 'You’re at maya.example.net now. This is where you sign in from today on.');
+  });
+  it('on the computer itself: each opens the account by itself, only once that is so', async () => {
+    for (const [opens, line] of [[true, 'Each one opens your account by itself.'], [false, '']]) {
+      const { p } = await toPasskey({ local: true, passkey: { opens } });
+      assert.equal(p.waysLede(), '');
+      await p.waysCreatePasskey();
+      assert.equal(p.waysLede(), line);
+    }
+  });
+});
+
+it('no answer when it opens: the page can look again', async () => {
+  const { p } = page({ held: new TypeError('Failed to fetch') });
+  await p.openWays();
+  assert.deepEqual([p.waysRead, p.waysError], [false, 'Autonomy didn’t answer. Try again in a moment.']);
+});
