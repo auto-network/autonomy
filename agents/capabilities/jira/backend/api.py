@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -33,6 +34,26 @@ _transport: httpx.BaseTransport | None = None
 
 class JiraError(Exception):
     """A Jira API call failed. The message never contains credentials."""
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_CLOUD_HOST = re.compile(rf"(?:{_LABEL}\.)+atlassian\.net")
+
+
+def _cloud_site(value: object) -> str | None:
+    """``https://<site>.atlassian.net`` when *value* is exactly that address
+    (a closing slash allowed), else None. The host is compared as parsed, and
+    the address is written anew from it."""
+    try:
+        parts = urlsplit(str(value or "").strip())
+        host = parts.hostname or ""
+        plain = parts.netloc.lower() == host and not (parts.query or parts.fragment)
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or not plain or parts.path not in ("", "/")
+            or not _CLOUD_HOST.fullmatch(host)):
+        return None
+    return f"https://{host}"
 
 
 @dataclass(frozen=True)
@@ -48,7 +69,10 @@ class JiraConfig:
         come from the org install Setting ``autonomy.org.capability.install#1``
         key=``issue_tracker`` in *org*'s database -- the designed home for org
         capability config; no literal secret is ever in the graph. JIRA_BASE_URL
-        and JIRA_EMAIL override those two. The token has ONE source: the
+        and JIRA_EMAIL override those two. The Setting may name only a Jira
+        Cloud site (``https://<site>.atlassian.net``); a Jira at any other
+        address is this computer's own setting, JIRA_BASE_URL. The token has
+        ONE source: the
         operator's audited vault entry ``<org>:jira_token`` (operator ruling
         2026-10-01, auto-6la1b). No environment variable and no file supplies
         it; it exists only in process memory."""
@@ -71,8 +95,14 @@ class JiraConfig:
                         break
             except Exception:
                 pass
-        base_url = (os.environ.get("JIRA_BASE_URL")
-                    or installed.get("base_url", "")).rstrip("/")
+        base_url = (os.environ.get("JIRA_BASE_URL") or "").rstrip("/")
+        if not base_url and installed.get("base_url"):
+            base_url = _cloud_site(installed["base_url"])
+            if base_url is None:
+                raise JiraError(
+                    "the organization's Jira address isn't accepted: it must be "
+                    "https://<site>.atlassian.net. A Jira at another address is "
+                    "set on this computer (JIRA_BASE_URL)")
         email = os.environ.get("JIRA_EMAIL") or installed.get("email", "")
         # The API token is the operator's PERSONAL Atlassian credential, sealed
         # in their personal AUDITED vault under an org-writeback key
@@ -137,6 +167,7 @@ def _client(cfg: JiraConfig) -> httpx.Client:
         base_url=cfg.base_url,
         auth=(cfg.email, cfg.token),
         timeout=30.0,
+        follow_redirects=False,
         transport=_transport,
     )
 

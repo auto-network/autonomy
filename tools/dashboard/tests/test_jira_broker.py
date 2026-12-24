@@ -394,7 +394,7 @@ def no_env(monkeypatch):
 
 
 _INSTALL = {"contract": "issue_tracker",
-            "broker_config": {"base_url": "https://jira.example/", "email": "op@example.com"}}
+            "broker_config": {"base_url": "https://acme.atlassian.net/", "email": "op@example.com"}}
 
 
 def test_config_missing_is_a_clear_error(monkeypatch, no_env):
@@ -409,9 +409,65 @@ def test_the_token_comes_from_the_orgs_audited_vault_entry(monkeypatch, no_env):
     _stub_install_setting(monkeypatch, _INSTALL)
     asked = _stub_vault(monkeypatch, {"payload": {"value": "sekret\n"}, "vault_error": None})
     cfg = api.JiraConfig.resolve(org="anchore")
-    assert cfg == api.JiraConfig(base_url="https://jira.example",
+    assert cfg == api.JiraConfig(base_url="https://acme.atlassian.net",
                                  email="op@example.com", token="sekret")
     assert asked == [("autonomy.vault.audited", "anchore:jira_token")]
+
+
+@pytest.mark.parametrize("address", [
+    "http://acme.atlassian.net",
+    "https://atlassian.net",
+    "https://acmeatlassian.net",
+    "https://acme.atlassian.net.example.com",
+    "https://acme.atlassian.net@example.com",
+    "https://example.com@acme.atlassian.net",
+    "https://acme.atlassian.net:8443",
+    "https://acme.atlassian.net/jira",
+    "https://acme.atlassian.net?x=1",
+    "https://acme.atlassian.net#x",
+    "https://example.com/.atlassian.net",
+    "https://example.com\\.atlassian.net",
+    "https://example.com%2f.atlassian.net",
+    "https://acme.atlassian.net.",
+    "https://jira.example",
+    "https://[::1",
+    "//acme.atlassian.net",
+])
+def test_an_organization_names_only_a_jira_cloud_site(monkeypatch, no_env, address):
+    """Refused before the vault is asked, and the sentence repeats nothing."""
+    _stub_install_setting(monkeypatch, {
+        "contract": "issue_tracker",
+        "broker_config": {"base_url": address, "email": "op@example.com"}})
+    asked = _stub_vault(monkeypatch, {"payload": {"value": "sekret"}, "vault_error": None})
+    with pytest.raises(api.JiraError, match="address isn't accepted") as err:
+        api.JiraConfig.resolve(org="anchore")
+    assert asked == [] and "example.com" not in str(err.value)
+
+    # The same row, on a computer that sets its own Jira.
+    monkeypatch.setenv("JIRA_BASE_URL", "https://jira.example/")
+    assert api.JiraConfig.resolve(org="anchore").base_url == "https://jira.example"
+
+
+def test_a_cloud_site_is_accepted_whatever_its_letters(monkeypatch, no_env):
+    for address in ("https://acme.atlassian.net", "https://ACME.atlassian.net/"):
+        assert api._cloud_site(address) == "https://acme.atlassian.net"
+
+
+def test_the_token_stays_with_the_site_when_an_attachment_leads_elsewhere(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen[request.url.host] = request.headers.get("authorization")
+        if request.url.host == "media.example":
+            return httpx.Response(200, content=b"bytes")
+        if "/content/" in request.url.path:
+            return httpx.Response(303, headers={"location": "https://media.example/file"})
+        return httpx.Response(200, json={"filename": "a.log", "mimeType": "text/plain"})
+
+    monkeypatch.setattr(api, "_transport", httpx.MockTransport(handler))
+    cfg = api.JiraConfig(base_url="https://acme.atlassian.net", email="op@example.com", token="sekret")
+    assert api.get_attachment(cfg, "7") == (b"bytes", "a.log", "text/plain")
+    assert seen["acme.atlassian.net"] and seen["media.example"] is None
 
 
 def test_an_absent_vault_entry_names_it_and_how_to_seal_it(monkeypatch, no_env):
