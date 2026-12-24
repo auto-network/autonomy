@@ -84,6 +84,27 @@ def sync_from_board(org: str, existing: dict[str, dict], *, groups: list[dict],
     return changed
 
 
+def together(records: dict[str, dict]) -> dict[str, dict]:
+    """The projects as the page has them: one that was put into another is
+    gone, and its sessions, with all they ask and do, belong to that one. Into
+    one that isn't there, or in a circle, it stays by itself."""
+    def end(key: str) -> str:
+        seen = {key}
+        while (to := str(records[key].get("into") or "")) and to in records:
+            if to in seen:
+                return ""
+            seen.add(to)
+            key = to
+        return key
+    ends = {k: end(k) or k for k in records}
+    out = {k: dict(r) for k, r in records.items() if ends[k] == k}
+    for k, to in ends.items():
+        if to != k:
+            here = {m.get("session") for m in out[to].get("members") or []}
+            out[to]["members"] = list(out[to].get("members") or []) + [m for m in records[k].get("members") or [] if m.get("session") not in here]
+    return out
+
+
 def project_of(records: dict[str, dict], session_ref: str) -> str | None:
     """The project a session (name or name@machine) belongs to, if any."""
     name = (session_ref or "").split("@", 1)[0]
@@ -449,7 +470,7 @@ class StatusService:
                 self.save(org, key, rec)
         for key in {**records, **changed}:
             self.settle(org, key)
-            if self.mode() == "on":
+            if self.mode() == "on" and not {**records, **changed}[key].get("into"):
                 self.start(org, key)
 
     def records_due(self, org: str, records: dict[str, dict]) -> dict[str, dict]:

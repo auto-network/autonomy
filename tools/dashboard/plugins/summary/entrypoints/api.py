@@ -1384,6 +1384,51 @@ async def _job_writes(request: Request, service) -> JSONResponse:
     return JSONResponse(out, status_code=status)
 
 
+async def session_areas(request: Request) -> JSONResponse:
+    """The areas of what the organization works towards (`graph overview
+    areas`): a session of it keeps them, or reads them."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.shown_orgs():
+        return _err("this organization isn't on the operator's front page", 403)
+    if request.method == "GET":
+        found = await asyncio.to_thread(rt._areas_load, org)
+        return JSONResponse({"areas": found.get("areas")})
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    problems = await asyncio.to_thread(rt.keep_areas, org, body, f"{session}@{rt.machine_label()}")
+    if problems:
+        return JSONResponse({"error": "nothing was written:\n- " + "\n- ".join(problems), "problems": problems}, status_code=400)
+    return JSONResponse({"status": "ok"})
+
+
+async def session_section(request: Request) -> JSONResponse:
+    """A session of the organization renames a section of the page, or puts it
+    into another (`graph overview section`): {key, name?, into?}."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    _session, org = who
+    rt = _asks()
+    if org not in rt.shown_orgs():
+        return _err("this organization isn't on the operator's front page", 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    body = body if isinstance(body, dict) else {}
+    name, into = body.get("name"), body.get("into")
+    if not isinstance(body.get("key"), str) or not all(v is None or isinstance(v, str) for v in (name, into)) or name is None and into is None:
+        return _err("key and name or into are needed", 400)
+    problem = await asyncio.to_thread(rt.change_section, org, body["key"], name, into)
+    return _err(problem, 400) if problem else JSONResponse({"status": "ok"})
+
+
 async def post_overview_status(request: Request) -> JSONResponse:
     """The overview's job sends its overview; found from its own identity, as
     post_project_status."""
@@ -2034,6 +2079,8 @@ routes: list[Route] = [
     Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),
+    Route("/api/summary/areas", session_areas, methods=["GET", "PUT"]),
+    Route("/api/summary/section", session_section, methods=["POST"]),
     Route("/api/summary/waiting", get_waiting_reviews, methods=["GET"]),
     Route("/api/summary/waiting/reset", post_waiting_reset, methods=["POST"]),
     Route("/api/summary/waiting/verdicts", post_waiting_verdicts, methods=["POST"]),

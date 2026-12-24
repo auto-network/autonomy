@@ -43,6 +43,30 @@ def _api():
     return call
 
 
+def cmd_areas(args) -> None:
+    if not args.file:
+        print(json.dumps(_api()("GET", "/api/summary/areas").get("areas") or {}, indent=1, ensure_ascii=False))
+        return
+    try:
+        with (sys.stdin if args.file == "-" else open(args.file, encoding="utf-8")) as fh:
+            body = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"graph overview areas: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    _api()("PUT", "/api/summary/areas", body)
+    n = len(body.get("areas") or [])
+    print(f"{n} areas are on the first card of the page" if n else "the areas are off the page")
+
+
+def cmd_section(args) -> None:
+    body = {"key": args.key, **({"name": args.name} if args.name is not None else {}), **({"into": args.into} if args.into is not None else {})}
+    if len(body) == 1:
+        print("graph overview section: --name NAME or --into KEY", file=sys.stderr)
+        raise SystemExit(2)
+    _api()("POST", "/api/summary/section", body)
+    print(f"{args.key}: changed; the page follows shortly")
+
+
 def cmd_set(args) -> None:
     if args.file and args.file != "-":
         with open(args.file, encoding="utf-8") as fh:
@@ -466,6 +490,18 @@ def register(sub) -> None:
     q = s.add_parser("show", help="Your newest overview revision")
     q.add_argument("--json", dest="json_output", action="store_true")
     q.set_defaults(func=cmd_show)
+
+    q = s.add_parser("areas", help="The areas of what your organization works towards, as the first card of its page",
+                     description="FILE: {title, under, day, areas: [{name, stands, state: threat|you|way|rest, session, ask: SESSION/ASK-ID, "
+                                 "runs, built, missing, questions}]}. One session keeps them all; an empty list takes them off. Without FILE: what is kept now.")
+    q.add_argument("file", nargs="?", help="JSON, or - for stdin")
+    q.set_defaults(func=cmd_areas)
+
+    q = s.add_parser("section", help="Rename a section of your organization's page, or put it into another one")
+    q.add_argument("key", help="the section's group, e.g. front-page")
+    q.add_argument("--name", help="its name on the page, at most 24 characters")
+    q.add_argument("--into", metavar="KEY", help="it no longer has a section or a status of its own; '' takes it out again")
+    q.set_defaults(func=cmd_section)
 
     q = s.add_parser("log", help="Generation log: keyframes, deltas, model, latency, tokens, cost")
     q.add_argument("--session")

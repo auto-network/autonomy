@@ -315,6 +315,7 @@ class _StatusRecord(SettingSchema):
     last_commit: str = field(default="", description="The project's newest landed commit a run was given; kept so that "
                                                       "a commit growing old is not taken for a change")
     limit_reported: str = field(default="", description="UTC day a tripped limit was last put on Activity")
+    into: str = field(default="", description="Another project's slug this one was put into: it has no section and no status of its own")
 
 
 @publication_band(min="raw", max="raw")
@@ -346,6 +347,33 @@ class SummaryOverviewV1(_StatusRecord):
 
     set_id = OVERVIEW_ORG_SET_ID
     schema_revision = SCHEMA_REVISION
+
+
+AREAS_SET_ID = "summary.areas"
+AREAS_KEY = "areas"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@singleton(key=AREAS_KEY)
+@written_by("dashboard")
+class SummaryAreasV1(SettingSchema):
+    """The areas of what the organization works towards, as the first card of
+    its page: where each stands and which session directs it. One session keeps
+    them (`graph overview areas FILE`); checked by areas.py. One row, written
+    whole; an empty list takes them off the page.
+
+    Write rate: a few times a day, by one session."""
+
+    set_id = AREAS_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    title: str = field(default="", description="The card's headline; {days} counts to day")
+    under: str = field(default="", description="One line under it")
+    day: str = field(default="", description="ISO date the goal is for")
+    areas: list = field(default_factory=list, description="[{name, stands, state: threat|you|way|rest, session, ask?, runs, built, missing, questions}]")
+    at: str = field(default="", description="ISO-8601, when it was written")
+    by: str = field(default="", description="name@machine of the session that wrote it")
 
 
 LOOK_SET_ID = "summary.look"

@@ -16,7 +16,7 @@ from typing import Any
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1042,6 +1042,7 @@ def _records(set_id: str):
 
 _projects_load, _projects_save = _records(PROJECT_SET_ID)
 _overview_load, _overview_save = _records(OVERVIEW_ORG_SET_ID)
+_areas_load, _areas_save = _records(AREAS_SET_ID)
 
 
 _OWNER_SAID: tuple[bool, str] | None = None
@@ -1822,6 +1823,7 @@ def writable_sessions(page: dict) -> dict[str, str]:
         refs = [(t.get("source") or {}).get("ref") for t in o["topics"]]
         refs += [(a.get("ref") or {}).get("ref") for t in o["topics"] for a in t["asks"]]
         refs += [(x.get("session") or {}).get("ref") for k in ("now", "done", "next") for x in over.get(k) or []]
+        refs += [(x.get("session") or {}).get("ref") for x in (o.get("areas") or {}).get("lines") or []]
         refs.append(((o.get("talk") or {}).get("to") or {}).get("ref"))
         out.update({r: o["id"] if out.get(r, o["id"]) == o["id"] else SEVERAL for r in refs if r})
     return out
@@ -1842,7 +1844,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 
@@ -2276,7 +2278,7 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
     persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
     commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
     active = last_activity(org)
-    return overview.material(org, rec, records=_projects_load(org), rows=ask_service().view(org), commits=commits,
+    return overview.material(org, rec, records=projects.together(_projects_load(org)), rows=ask_service().view(org), commits=commits,
                              sessions=[{**s, "working": _time.time() - active[s["session"]] < overview.WORKING_S
                                         if s["session"] in active else None} for s in _live_sessions(org)],
                              aim=aim_of(org), plan=plan_of(org), tried=tried_in(org))
@@ -2284,7 +2286,7 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
 
 def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     from tools.dashboard.plugins.summary import asks as asks_mod
-    from tools.dashboard.plugins.summary import overview
+    from tools.dashboard.plugins.summary import overview, projects
     from tools.dashboard import server
     rows = ask_service().view(org)
     open_ = {k: k for k, r in rows if asks_mod.card_state(r) == "ask" and r["state"] == "shown"}
@@ -2292,7 +2294,7 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
     askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
     persona = server._org_operator_persona(org) or ""
-    return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in _projects_load(org)},
+    return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in projects.together(_projects_load(org))},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
                           who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
                           idle=idle_sessions(org, rows, overview.WORKING_S), tried=tried_in(org),
@@ -2354,14 +2356,69 @@ def page_overview(org: str) -> dict | None:
         return None
 
 
+def page_areas(org: str, rows: list[tuple[str, dict]]) -> dict | None:
+    """org.areas; None while nobody keeps any, or when they can't be read."""
+    from tools.dashboard.plugins.summary import areas
+    if MOCK:
+        return None
+    try:
+        row = _areas_load(org).get(areas.KEY)
+        if not row or not row.get("areas"):
+            return None
+        shown = {f"{r['session']}/{r['ask_id']}": k for k, r in rows if asks.card_state(r) == "ask" and r["state"] == "shown"}
+        return areas.for_page(row, session_of=lambda names: session_to_ask(org, names, rows), open_ask=lambda a: shown.get(a, ""))
+    except Exception:  # noqa: BLE001 — the page stands without them
+        logger.warning("summary: the areas of %s are unreadable", org, exc_info=True)
+        return None
+
+
+def keep_areas(org: str, raw: Any, by: str) -> list[str]:
+    """Write them; what is wrong with *raw*, and then nothing is written."""
+    from tools.dashboard.plugins.summary import areas
+    row, problems = areas.check(raw)
+    if not problems:
+        _areas_save(org, areas.KEY, {**row, "at": asks.now_iso(), "by": by})
+    return problems
+
+
+def change_section(org: str, key: str, name: str | None, into: str | None) -> str:
+    """Give the project *key* another name on the page, or put it into another
+    one ("" takes it out again). What is wrong, else ''."""
+    svc = status_service()
+    with svc._lock:
+        found = svc.load(org)
+        rec = found.get(key)
+        if rec is None:
+            return f"no section {key}; there are: {', '.join(sorted(found)) or 'none'}"
+        if into is not None:
+            to = into
+            while to:
+                if to not in found:
+                    return f"no section {to}"
+                if to == key:
+                    return "a section can't be put into itself"
+                to = str(found[to].get("into") or "")
+            rec = {**rec, "into": into}
+        if name is not None:
+            name = " ".join(name.split())
+            if not 1 <= len(name) <= 24:
+                return "a name has 1 to 24 characters"
+            if any(k != key and not r.get("into") and r.get("name", "").lower() == name.lower() for k, r in found.items()):
+                return "another section has that name"
+            rec = {**rec, "name": name}
+        svc.save(org, key, rec)
+    return ""
+
+
 def page_projects(org: str) -> dict[str, dict]:
     """The projects the page groups by; none while switched off or unreadable
     (the page then shows one section per session, as before)."""
     if MOCK and _STATUS is None:
         return {}
+    from tools.dashboard.plugins.summary import projects
     svc = status_service()
     try:
-        found = svc.load(org)
+        found = projects.together(svc.load(org))
         return found if _writes(org, svc) else {k: v for k, v in found.items() if _shown_as_it_is(v)}
     except Exception:  # noqa: BLE001
         if _STRICT.get():
@@ -2849,11 +2906,12 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if t["id"] in sections:
             t["talk"] = sections[t["id"]]
     over, over_row = page_overview(org), _overview_row(org)
+    parts = page_areas(org, rows)
     talk, box = page_talk(org), page_box(org)
     from tools.dashboard.plugins.summary import quiet
     calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
                                      **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
-    return ({"id": org, **_org_face(org), **calm, **({"overview": over} if over else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    return ({"id": org, **_org_face(org), **calm, **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",

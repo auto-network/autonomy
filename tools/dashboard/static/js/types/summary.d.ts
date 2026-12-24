@@ -12,6 +12,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskSeenV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryProjectV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAreasV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
@@ -267,6 +268,8 @@ export interface SummaryProjectV1 {
   last_commit?: string;
   /** UTC day a tripped limit was last put on Activity */
   limit_reported?: string;
+  /** Another project's slug this one was put into: it has no section and no status of its own */
+  into?: string;
 }
 
 /**
@@ -304,6 +307,27 @@ export interface SummaryOverviewV1 {
   last_commit?: string;
   /** UTC day a tripped limit was last put on Activity */
   limit_reported?: string;
+  /** Another project's slug this one was put into: it has no section and no status of its own */
+  into?: string;
+}
+
+/**
+ * summary.areas#1
+ * Access pattern: singleton (key strategy: fixed:areas)
+ */
+export interface SummaryAreasV1 {
+  /** The card's headline; {days} counts to day */
+  title?: string;
+  /** One line under it */
+  under?: string;
+  /** ISO date the goal is for */
+  day?: string;
+  /** [{name, stands, state: threat|you|way|rest, session, ask?, runs, built, missing, questions}] */
+  areas?: unknown[];
+  /** ISO-8601, when it was written */
+  at?: string;
+  /** name@machine of the session that wrote it */
+  by?: string;
 }
 
 /**
