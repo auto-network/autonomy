@@ -552,13 +552,16 @@ def test_wrong_links_can_be_taken_back(q, repo):
     assert q.post(f"took/{rid}", {"no_task": True}).json()["state"] == "live"
 
 
-def test_what_a_later_version_closed_reads_as_not_done_and_can_be_written_again(q):
+def test_what_is_no_longer_needed_says_so_and_stays_closed(q):
+    """Two machines may run different versions for a while: the one before reads it as not done, and keeps `over`."""
     rid = q.took().json()["id"]
     (key, row), = q.reqs.store.rows(A)
     q.reqs.store.write(A, key, {**row, "declined": "They have a bell now.", "over": True})
-    assert q.state(rid) == "declined" and q.card() is None or "Not doing it" in str(q.card())
-    assert q.post(f"took/{rid}", {"line": "A bell"}).status_code == 200
-    assert q.reqs.store.rows(A)[0][1]["over"] is True                   # kept for the version that knows it
+    q.took(line="A bench outside")
+    assert q.state(rid) == "declined" and [x["line"] for x in q.card()["open"]] == ["A bench outside"]
+    assert [x["stands"] for x in q.card()["earlier"]] == ["No longer needed: They have a bell now."]
+    r = q.post(f"took/{rid}", {"line": "A bell"})
+    assert r.status_code == 400 and "stays closed" in r.json()["error"] and dict(q.reqs.store.rows(A))[key]["over"] is True
 
 
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
