@@ -228,6 +228,28 @@ test('a passkey that could not be entered is taken back, and the step says so', 
   }
 });
 
+test('without a password no passkey is made; an old key makes none and removes none', async () => {
+  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => ({ holds: true }) } });
+  const removed = [], real = w.fetch;
+  w.fetch = async (url, options) => { if ((options || {}).method === 'DELETE') removed.push(String(url)); return real(url, options); };
+  await w.AutonomyOnboarding.open({ step: 2 });
+  await settle();
+  const q = (s) => w.document.querySelector(s);
+  assert.ok(q('#onboarding-addkey-password'));
+  q('#onboarding-primary').click();
+  for (let i = 0; i < 10; i++) await settle();
+  assert.match(q('#network-onboarding').textContent, /enter your password/i);
+  // An armor from before the signed policy: this page can't open it.
+  const load = w.AutonomyOnboarding._internals.deps.load;
+  w.AutonomyOnboarding._internals.deps.load = async (p) => (/root-factor-policy/.test(p)
+    ? { openArmorWithPassword: async () => { throw new Error('factor policy armor is not canonical v3'); } } : load(p));
+  q('#onboarding-addkey-password').value = 'correct-horse-battery';
+  q('#onboarding-primary').click();
+  for (let i = 0; i < 10; i++) await settle();
+  assert.match(q('#network-onboarding').textContent, /does not open your identity/);
+  assert.deepEqual([calls.enrolled, removed], [[], []]);
+});
+
 // Safari's "Use Strong Password" fills only fields in a real form with a
 // username beside them (Mac run 5): the name step is that form, its hidden
 // username mirrors the name, and submitting it (Enter) is Continue.

@@ -804,12 +804,12 @@
       if (O) O.needsRecovery = false;
     }
     if (withPasskey) {
-      var enrolled = await _enrollPasskey();
       // The passkey also opens the identity on its own (operator: password
       // OR passkey, either alone), granted with the password typed here.
       var pwEl = overlay.querySelector('#onboarding-addkey-password');
       var pw = pwEl && pwEl.value;
-      if (enrolled && pw) await _passkeyOpens(enrolled, pw);
+      if (!pw) throw new Error('enter your password to add this device');
+      await _passkeyOpens(await _enrollPasskey(), pw);
     } else {
       // The Welcome page remembers this for this address and moves on.
       window.dispatchEvent(new Event('autonomy:passkey-skipped'));
@@ -820,7 +820,11 @@
   // the address nor the account. So it is taken back, and said.
   async function _takeBack(enrolled, why) {
     try {
-      await fetch('/api/identity/passkey/' + encodeURIComponent(enrolled.credential_id), { method: 'DELETE', credentials: 'same-origin' });
+      var gone = await fetch('/api/identity/passkey/' + encodeURIComponent(enrolled.credential_id), { method: 'DELETE', credentials: 'same-origin' });
+      if (gone.ok && enrolled.rp_id && window.PublicKeyCredential && window.PublicKeyCredential.signalUnknownCredential) {
+        // The device forgets it, too, and offers it at no sign-in.
+        await window.PublicKeyCredential.signalUnknownCredential({ rpId: enrolled.rp_id, credentialId: enrolled.credential_id });
+      }
     } catch (e) { /* it counts for nothing anyway: the status says lets_in */ }
     console.warn('[onboarding] the passkey was not entered:', (why && why.message) || why);
     throw Object.assign(new Error(/no PRF/.test((why && why.message) || '')
@@ -1009,7 +1013,9 @@
     // option A).
     var host = (location.hostname || '').toLowerCase();
     var onNewAddress = host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
-    var pw = _ceremonyRoot ? '' :
+    // Always asked, also right after the key was made: the passkey is entered
+    // in the policy with it, and one that isn't opens nothing.
+    var pw =
       '<form id="onboarding-secure-form" data-testid="onboarding-secure-form" method="post" autocomplete="on" novalidate>' +
       '<input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" autocomplete="username" ' +
       'data-testid="onboarding-addkey-username" value="' + _esc((O && O.userName) || '') + '">' +

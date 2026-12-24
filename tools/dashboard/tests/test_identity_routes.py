@@ -287,7 +287,8 @@ def test_status_fully_enrolled(env, root):
     assert body["onboarding_needed"] is False
     assert len(body["passkeys"]) == 1
     assert body["passkeys"][0]["rp_id"] == "localhost"
-    assert body["passkeys_for_host"] == 1
+    # Its row alone lets nobody in; the signed policy has to name it.
+    assert body["passkeys_for_host"] == 0 and body["passkeys"][0]["lets_in"] is False
 
 
 def test_status_never_leaks_the_armor(env, root):
@@ -1560,10 +1561,11 @@ def test_status_reports_the_session_credential(env, monkeypatch):
     assert body["session_credential_id"] == "cred-abc"
 
 
-def test_options_exclude_only_passkeys_with_their_own_prf_input(env, root):
+def test_options_exclude_only_passkeys_with_their_own_prf_input(env, root, monkeypatch):
     """A passkey enrolled before per-passkey PRF inputs must not block creating
     its replacement on the same device; a current one is still excluded."""
     import base64
+    monkeypatch.setattr(identity_routes, "_entered_passkeys", lambda: None)     # which ones let in isn't known
 
     _store_identity(env, root)
     assert _enroll(env, root, cred_id=b"legacy-credential-01").status_code == 200
@@ -1846,6 +1848,7 @@ def test_removing_a_passkey_ends_the_gates_sessions_first(env, root, monkeypatch
         assert _enroll(env, root).status_code == 200
         credential_id = env.get("/api/identity/status").json()["passkeys"][0]["credential_id"]
         remove = lambda: env.delete(f"/api/identity/passkey/{credential_id}")  # noqa: E731
+        monkeypatch.setattr(identity_routes, "_ENTERED_WITHIN_S", 0)       # not one that was just made
     seen = []
 
     def refuse():
