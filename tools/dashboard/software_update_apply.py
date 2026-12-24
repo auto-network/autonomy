@@ -137,10 +137,11 @@ def _go_back(result: dict, span: dict, *, runner, sync_clones, why: str, step: s
 
 def run(actions: list[str], span: dict, *, runner=subprocess.run, then=None) -> bool:
     """Run *actions* in order from /app, recording each phase; stop at the
-    first that fails, recording ``failed`` with its step. Then, every time,
-    the session images' refresh (auto-eamj8), its two phases recorded; a
-    failed base or workspace build is ``failed`` at its phase. True when all
-    ran. *then* is asked between the two: False ends it, having said why."""
+    first that fails, recording ``failed`` with its step. True when all ran.
+    *then* is asked after them: False ends it, having said why. The session
+    images are not the update's: the dashboard's worker
+    (image_build_worker) renews them, at its own start and by itself, so the
+    next update need not wait for that."""
     for action in actions:
         su.record_phase(action, **span)
         result = runner(COMMANDS[action], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
@@ -149,17 +150,6 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run, then=None) -> 
                             error=(result.stderr or result.stdout).strip()[-2000:], **span)
             return False
     if then is not None and not then():
-        return False
-    # auto-eamj8's staleness check, after the actions, every time
-    # (graph://2018893a-478 §3.3 step 2, last row).
-    # What waits (auto-r26li) the dashboard's worker builds later.
-    results = image_builder.refresh(repo_root=su._REPO_ROOT, background=True,
-                                    on_phase=lambda name: su.record_phase(name, **span))
-    failed = [r for r in results if r.action in ("failed", "collision")]
-    if failed:
-        step = image_builder.REFRESH_PHASES[0 if failed[0].workspace_id == "base" else 1]
-        su.record_phase("failed", step=step,
-                        error="; ".join(f"{r.image}: {r.detail}" for r in failed)[-2000:], **span)
         return False
     su.record_phase("done", **span)
     return True

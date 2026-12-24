@@ -38,8 +38,8 @@ auto-mun9m), and a workspace image whose FROM image has another id now is
 stale, so a rebuilt base rebuilds every workspace image built on it.
 
 :func:`refresh` is the one entry point: the base, then every workspace, one
-refresh at a time on this machine. The dashboard's worker runs it, and the
-software update runs it after every update (graph://2018893a-478 §3.3).
+refresh at a time on this machine. The dashboard's worker runs it, at its start
+and then by itself; an update of the software doesn't wait for it.
 
 Builds are gentle (auto-r26li): each has a memory limit, and none begins when
 too little disk space would be left. Those nobody waits for, ``background``
@@ -816,9 +816,6 @@ def sweep(
     return results
 
 
-REFRESH_PHASES = ("rebuild_base_images", "rebuild_workspace_images")
-
-
 @contextlib.contextmanager
 def image_store(*, clean_up: bool = False):
     """While Docker's images are written by a build, or removed by a
@@ -847,7 +844,6 @@ def refresh(
     *,
     repo_root: Path,
     runner=subprocess.run,
-    on_phase=lambda name: None,
     lock_path: Path | None = None,
     again: bool = False,
     asked: bool = False,
@@ -855,15 +851,12 @@ def refresh(
 ) -> list[BuildResult]:
     """The base images, then every workspace image, each rebuilt only when
     stale: the base result first, then the sweep's. One refresh at a time on
-    this machine (an flock: the dashboard's worker and the update helper are
-    two processes). *on_phase* is told each of :data:`REFRESH_PHASES`.
+    this machine (an flock: an old and a new dashboard, and the command, are
+    processes of their own).
     *again*, *asked*: see :func:`build_base`; *background*: see the module's text. While a base image is absent the
     workspaces wait: their builds would only fail on it."""
     path = lock_path or _refresh_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Said before the wait for the lock: right after an update the new
-    # dashboard's worker may hold it for minutes, and what is waited for is this.
-    on_phase(REFRESH_PHASES[0])
     with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         os.utime(path)  # since when, for base_state
@@ -871,7 +864,6 @@ def refresh(
                           limited=True, background=background)
         if base.action == "failed" and images_here(BASE_IMAGES, runner=runner) == ABSENT:
             return [base]
-        on_phase(REFRESH_PHASES[1])
         if base.action == "waiting":
             # Built on the present base they would be built twice.
             return [base]

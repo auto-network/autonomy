@@ -216,6 +216,7 @@ _DOING = {
     "managed_clone": "Installing the new version…",
     "going_back": "The new version didn't start. The one before is being brought back.",
     "rebuild_node_image": f"Building the new version. {_SOME_MINUTES}",
+    # Of an update that a version before 2027 began.
     "rebuild_base_images": f"Preparing new sessions. {_SOME_MINUTES}",
     "rebuild_workspace_images": f"Preparing new sessions. {_SOME_MINUTES}",
 }

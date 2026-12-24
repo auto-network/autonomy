@@ -122,7 +122,7 @@ def test_an_update_cut_off_before_the_services_were_made_is_not_up_to_date(node)
 @pytest.mark.parametrize("name, says", [
     ("fetching", "Looking for"), (su.FETCH_IMAGE, "some minutes"), (apply_mod.STARTING, "away for a moment"),
     (apply_mod.MANAGED_CLONE, "Installing"), (apply_mod.GOING_BACK, "being brought back"), (su.RECREATE, "away for a moment"), (su.HAND_OVER, "away for a moment"),
-    *((phase, "Preparing new sessions") for phase in apply_mod.image_builder.REFRESH_PHASES)])
+    *((phase, "Preparing new sessions") for phase in ("rebuild_base_images", "rebuild_workspace_images"))])
 def test_the_menu_has_words_for_every_phase(node, name, says):
     _next_release(node)
     su.update_status(fetch=True)
