@@ -119,7 +119,7 @@ def test_empty_state_serves_welcome(test_client, monkeypatch):
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "<h2>Reach your dashboard</h2>" in test_client.get("/pages/welcome").text
+    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in test_client.get("/pages/welcome").text
 
 
 def test_identity_without_org_serves_welcome(test_client, monkeypatch):
@@ -130,7 +130,7 @@ def test_identity_without_org_serves_welcome(test_client, monkeypatch):
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "Welcome" in test_client.get("/pages/welcome").text
+    assert 'data-testid="welcome-splash"' in test_client.get("/pages/welcome").text
 
 
 def test_fleet_member_materialises_synced_orgs_and_skips_onboarding(test_client, monkeypatch):
@@ -171,7 +171,7 @@ def test_fresh_machine_with_empty_roster_still_onboards(test_client, monkeypatch
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "Welcome" in test_client.get("/pages/welcome").text
+    assert 'data-testid="welcome-splash"' in test_client.get("/pages/welcome").text
 
 
 def test_complete_state_falls_through(test_client, monkeypatch):
@@ -261,7 +261,7 @@ def test_welcome_route_always_served(test_client):
     assert "welcome.js" in r.text
     rail = test_client.get("/pages/welcome")
     assert rail.status_code == 200
-    assert "<h2>Reach your dashboard</h2>" in rail.text
+    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in rail.text
 
 
 # ── Copy: interface, not engineering ──────────────────────────────────

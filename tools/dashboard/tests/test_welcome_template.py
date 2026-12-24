@@ -27,16 +27,18 @@ def test_workspace_step_is_current_not_done():
     assert "Open and waiting" not in block
     # Current until an assistant is connected or picked; then it is ticked
     # and the button launches the first session (operator, Mac run 5).
-    assert re.search(r'<div class="step" :class="assistantReady \? \'done\' : \'current\'"[^>]*'
-                     r'data-testid="welcome-step-workspace">', block)
+    assert re.search(r'<div data-testid="welcome-step-workspace" :class="assistantReady \? \'done\' : \'current\'">', block)
 
 
-def test_only_the_steps_before_it_are_ticked():
-    # The four before it, plus Your vault, which shows only on the Autonomy
-    # Network path (x-show="showVault()").
-    block = _ready_block()
-    assert block.count('class="step done"') == 5
-    assert block.count('class="step done" x-show="showVault()"') == 1
+def test_the_list_beside_every_step_comes_from_one_place():
+    # Every step shows the one list of steps (design 9634b2aa), defined once.
+    text = TEMPLATE.read_text()
+    assert text.count("{% macro rail() -%}") == 1
+    assert text.count('data-testid="welcome-rail"') == 1
+    for step in ("step === 1 && splashSeen", "step === 2", "step === 'vault'", "step === 3", "step === 4", "step === 5"):
+        start = text.index(step)
+        end = text.index("\n  </template>\n", start)
+        assert "{{ rail() }}" in text[start:end], step
 
 
 def test_ones_own_second_computer_is_told_before_anything_is_made():

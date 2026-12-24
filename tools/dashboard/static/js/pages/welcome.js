@@ -831,6 +831,20 @@ function welcomeApp() {
     stepTotal() {
       return this.showVault() ? 6 : 5;
     },
+    // The list beside each step: every step by its name, the ones before
+    // the current one ticked, in the order they come.
+    railRows() {
+      var order = [1, 2, 3, 'vault', 4, 5];
+      var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', vault: 'Your vault',
+                     4: 'Create an organization', 5: 'Software updates' };
+      var self = this, now = order.indexOf(this.step);
+      return order.filter(function (id) { return id !== 'vault' || self.showVault(); }).map(function (id) {
+        var i = order.indexOf(id);
+        var state = i < now ? 'done' : i === now ? 'now' : 'next';
+        if (id === 5 && self.step === 5 && self.assistantReady) state = 'done';
+        return { id: String(id), label: labels[id], no: self.displayNo(id), state: state };
+      });
+    },
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {
       return 'Step ' + this.displayNo(this.step) + ' of ' + this.stepTotal();

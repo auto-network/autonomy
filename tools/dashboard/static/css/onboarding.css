@@ -1,17 +1,21 @@
 /* Onboarding in the merged design's look (Present design ab56bcb8, the
  * Editorial base; bead auto-4cjye): the identity overlay (#network-onboarding)
  * and the Welcome page (.welcome). One token set, day by default and night
- * when the device prefers dark (operator: "Yes, both"). Fonts are the
- * system's: no web font is fetched. */
+ * when the device prefers dark (operator: "Yes, both"). The typefaces are
+ * the front page's own files, served by this dashboard. */
+
+@font-face { font-family: "FP News"; src: url(/static/plugins/summary/page/fonts/newsreader-latin.woff2) format("woff2"); font-weight: 300 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "FP News"; src: url(/static/plugins/summary/page/fonts/newsreader-latin-italic.woff2) format("woff2"); font-weight: 300 600; font-style: italic; font-display: swap; }
+@font-face { font-family: "FP Text"; src: url(/static/plugins/summary/page/fonts/hanken-grotesk-latin.woff2) format("woff2"); font-weight: 300 600; font-display: swap; }
 
 .ob-theme {
-  --ob-serif: "Newsreader", "Iowan Old Style", "Charter", "Georgia", serif;
-  --ob-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif;
+  --ob-serif: "FP News", "Iowan Old Style", "Charter", "Georgia", serif;
+  --ob-sans: "FP Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif;
   --ob-bg: #F6F1E8; --ob-bg2: #EFE8DB; --ob-raise: #FFFDF9; --ob-field: #FFFFFF; --ob-rule: #DDD3C3;
   --ob-ink: #1B1830; --ob-ink2: #4A4560; --ob-ink3: #5F5A73;
   --ob-act: #4D44DB; --ob-act-ink: #FFFFFF; --ob-brand: #6C63FF; --ob-link: #3F37C9;
   --ob-ok: #1F7A4D; --ob-ok-bg: #E3F1E8; --ob-al: #A8402B; --ob-al-bg: #F8E6E0;
-  --ob-focus: #4D44DB;
+  --ob-focus: #4D44DB; --ob-mark: #6C63FF; --ob-in: #FFFCF6;
   --ob-shadow: 0 1px 0 rgba(27,24,48,.04), 0 8px 24px -12px rgba(27,24,48,.18);
   background: var(--ob-bg);
   color: var(--ob-ink);
@@ -24,7 +28,7 @@
     --ob-ink: #F4EFE6; --ob-ink2: #CFC9DC; --ob-ink3: #A39DBF;
     --ob-act: #5B52F0; --ob-act-ink: #FFFFFF; --ob-brand: #6C63FF; --ob-link: #ABA6FF;
     --ob-ok: #9BDDB3; --ob-ok-bg: #1F3A33; --ob-al: #FF8F7E; --ob-al-bg: #3A2230;
-    --ob-focus: #ABA6FF;
+    --ob-focus: #ABA6FF; --ob-mark: #8C85FF; --ob-in: #1E1B38;
     --ob-shadow: 0 0 0 1px #2C2950, 0 18px 40px -18px rgba(0,0,0,.6);
   }
 }
@@ -253,24 +257,101 @@
 .welcome.ob-theme .assistant-keep { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ob-ink2); }
 .welcome.ob-theme .assistant-keep svg { flex: none; color: var(--ob-ok); margin-top: 1px; }
 
-/* ── The splash before step 1 (operator, 2026-12-04) ─────────────── */
-.welcome.ob-theme .splash { padding-top: 2vh; }
-.welcome.ob-theme .splash-title { font: 500 clamp(36px, 9vw, 54px)/1.05 var(--ob-serif) !important; letter-spacing: -.02em; margin: 0 0 14px !important; color: var(--ob-ink); }
-/* The name in italics, the rest upright (operator, 2026-12-23). */
-.welcome.ob-theme .splash-title em { font-style: italic; }
+/* ── One grid for the splash and every step (design 9634b2aa) ───────
+ * The brand at the top; the current step large on the left with its count
+ * above, every step small in a list beside it. On a phone one column: the
+ * button comes before the list, and the splash's button stays at the
+ * bottom edge. */
+.welcome.ob-theme { display: flex; flex-direction: column; font: 400 17px/1.45 var(--ob-sans); min-height: 100svh;
+  padding: calc(22px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom)) !important; }
+.welcome.ob-theme > .ob-brand, .welcome.ob-theme > .ob-two { width: 100%; max-width: 640px; }
+.welcome.ob-theme .ob-brand { display: flex; align-items: center; gap: 9px; font: 600 16px/1.2 var(--ob-sans); letter-spacing: -.005em; color: var(--ob-ink); }
+.welcome.ob-theme .ob-brand svg { width: 20px; height: 20px; color: var(--ob-mark); }
+.welcome.ob-theme .ob-two { flex: 1; display: flex; flex-direction: column; }
+.welcome.ob-theme .ob-left { display: flex; flex-direction: column; min-width: 0; }
+.welcome.ob-theme .ob-count { margin: clamp(30px, 6.5svh, 72px) 0 0; font: 600 15px/1.3 var(--ob-sans); color: var(--ob-ink3); }
+.welcome.ob-theme .ob-h1 { font: 400 38px/1.02 var(--ob-serif) !important; letter-spacing: -.025em; margin: 8px 0 0 !important; text-wrap: balance; font-optical-sizing: auto; color: var(--ob-ink); }
+.welcome.ob-theme .splash-title { font: 400 46px/1.02 var(--ob-serif) !important; letter-spacing: -.025em; margin: clamp(30px, 6.5svh, 72px) 0 0 !important; text-wrap: balance; font-optical-sizing: auto; color: var(--ob-ink); }
+/* The name in italics, the rest upright. */
+.welcome.ob-theme .splash-title em { font-style: italic; letter-spacing: -.03em; margin-left: .04em; }
+.welcome.ob-theme .ob-lede, .welcome.ob-theme .splash-lede { margin: 14px 0 0; font-size: 17.5px; line-height: 1.45; color: var(--ob-ink2); max-width: 33em; text-wrap: pretty; }
 /* Two lines, each its own. */
 .welcome.ob-theme .splash-lede span { display: block; }
-.welcome.ob-theme .splash-lede { font-size: 19px; line-height: 1.5; color: var(--ob-ink2); margin: 0 0 26px; max-width: 34em; }
-.welcome.ob-theme .sp-rows { border-top: 1px solid var(--ob-rule); }
-/* One rule, at the top only (operator, 2026-12-23). */
-.welcome.ob-theme .sp-row { display: flex; gap: 16px; align-items: flex-start; padding: 15px 0; }
-.welcome.ob-theme .sp-icon { width: 44px; height: 44px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--ob-bg2); color: var(--ob-brand); box-shadow: inset 0 0 0 1px var(--ob-rule); }
-.welcome.ob-theme .sp-icon svg { width: 24px; height: 24px; }
-.welcome.ob-theme .sp-row b { display: block; font: 500 20px/1.25 var(--ob-serif); color: var(--ob-ink); }
-/* The text's line only: a bare `span` also caught .sp-icon and undid its
-   centring, so every icon sat in its box's corner (operator, Safari). */
-.welcome.ob-theme .sp-row > div > span { display: block; font-size: 15px; line-height: 1.45; color: var(--ob-ink2); margin-top: 3px; }
-.welcome.ob-theme .splash-go { margin-top: 26px; min-height: 54px !important; padding: 0 30px !important; font-size: 17px !important; }
+.welcome.ob-theme .sp-rows { list-style: none; margin: clamp(20px, 3.4svh, 34px) 0 0; padding: clamp(20px, 3svh, 30px) 0 0; border-top: 1px solid var(--ob-rule); display: grid; gap: clamp(16px, 2.7svh, 26px); }
+.welcome.ob-theme .sp-row { display: grid; grid-template-columns: 24px 1fr; column-gap: 16px; }
+.welcome.ob-theme .sp-row svg { width: 24px; height: 24px; color: var(--ob-mark); margin-top: -1px; }
+.welcome.ob-theme .sp-row b { display: block; font: 600 17px/1.3 var(--ob-sans); letter-spacing: -.005em; color: var(--ob-ink); }
+.welcome.ob-theme .sp-row > div > span { display: block; margin-top: 2px; font-size: 15.5px; line-height: 1.4; color: var(--ob-ink3); text-wrap: pretty; }
+.welcome.ob-theme .ob-go { padding-top: 26px; }
+.welcome.ob-theme .ob-go > button:not(.secondary), .welcome.ob-theme .ob-go .actions > button:not(.secondary) { width: 100%; min-height: 54px; border-radius: 14px !important; padding: 0 30px !important; font: 600 17px/1 var(--ob-sans) !important; }
+.welcome.ob-theme .ob-go .actions > button.secondary { min-height: 54px; border-radius: 14px !important; }
+.welcome.ob-theme .splash .ob-go { margin-top: auto; }
+.welcome.ob-theme .ob-rail { list-style: none; margin: 30px 0 0; padding: 20px 0 0; border-top: 1px solid var(--ob-rule); display: grid; gap: 2px; }
+.welcome.ob-theme .ob-rail li { display: grid; grid-template-columns: 24px 1fr; column-gap: 16px; align-items: center; min-height: 40px; font-size: 16.5px; color: var(--ob-ink3); }
+.welcome.ob-theme .ob-rail i { font-style: normal; width: 24px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
+.welcome.ob-theme .ob-rail svg { width: 20px; height: 20px; display: block; margin: 0 auto; }
+.welcome.ob-theme .ob-rail .now { color: var(--ob-ink); font-weight: 600; }
+.welcome.ob-theme .ob-rail .now i { color: var(--ob-mark); }
+.welcome.ob-theme .ob-rail .done { color: var(--ob-ink2); }
+.welcome.ob-theme .ob-rail .done i { color: var(--ob-ok); }
+/* The choices as cards with a ring on the left that fills when chosen. */
+.welcome.ob-theme .ob-left .reach-options { gap: 10px !important; margin: 26px 0 0 !important; }
+.welcome.ob-theme .ob-left .reach-option { display: grid !important; grid-template-columns: 24px 1fr; gap: 14px !important; padding: 16px !important; border-radius: 16px !important; background: var(--ob-in) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; }
+.welcome.ob-theme .ob-left .reach-option.selected { box-shadow: inset 0 0 0 1px var(--ob-act) !important; padding-left: 16px !important; }
+.welcome.ob-theme .ob-left .reach-option .tick { order: 0; margin: 1px 0 0; width: 22px; height: 22px; background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--ob-ink3) !important; }
+.welcome.ob-theme .ob-left .reach-option.selected .tick { box-shadow: inset 0 0 0 7px var(--ob-act) !important; }
+.welcome.ob-theme .ob-left .reach-option.selected .tick::after { content: none; }
+.welcome.ob-theme .ob-left .reach-option > div { order: 1; }
+.welcome.ob-theme .ob-left .reach-option b { display: block; font: 600 17px/1.35 var(--ob-sans) !important; }
+.welcome.ob-theme .ob-left .reach-option span { display: block; font-size: 15.5px !important; line-height: 1.42; margin-top: 2px; }
+.welcome.ob-theme .ob-left .reach-field input, .welcome.ob-theme .ob-left .reach-domain { min-height: 54px; border-radius: 14px !important; background: var(--ob-in) !important; box-shadow: inset 0 0 0 1px var(--ob-rule); font-size: 18px; }
+.welcome.ob-theme .ob-left .reach-domain input { background: transparent !important; box-shadow: none !important; }
+.welcome.ob-theme .ob-reach-status { margin-top: 30px; }
+.welcome.ob-theme [data-testid="welcome-reach-chosen"] { margin-top: 22px; }
+.welcome.ob-theme [data-testid="welcome-step-workspace"] { margin-top: 22px; }
+.welcome.ob-theme [data-testid="welcome-software-updates"] .pref-label { font-size: 17px; line-height: 1.4; }
+.welcome.ob-theme .ob-left > [data-testid="welcome-open-workspace"], .welcome.ob-theme .ob-left [data-testid="welcome-first-retry"] { align-self: stretch; min-height: 54px; border-radius: 14px !important; padding: 0 30px !important; font: 600 17px/1 var(--ob-sans) !important; margin-top: 30px !important; }
+.welcome.ob-theme .ob-left .vt-intro { margin-top: 22px !important; }
+@media (min-width: 600px) {
+  .welcome.ob-theme .ob-left > [data-testid="welcome-open-workspace"] { align-self: flex-start; min-width: 168px; }
+}
+/* Below the two columns the count says where one stands, and the page
+   ends with its button: no list of steps. */
+@media (max-width: 899px) { .welcome.ob-theme .ob-rail { display: none; } }
+@media (max-width: 599px) {
+  /* The splash's one button stays in sight at the bottom edge. */
+  .welcome.ob-theme .splash .ob-go { position: sticky; bottom: 0; z-index: 2; margin-left: -24px; margin-right: -24px;
+    padding: 22px 24px calc(20px + env(safe-area-inset-bottom)); margin-bottom: calc(-20px - env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, var(--ob-bg) 20px); }
+}
+@media (min-width: 600px) and (max-width: 899px) {
+  .welcome.ob-theme { padding-left: max(40px, calc(50vw - 280px)) !important; padding-right: max(40px, calc(50vw - 280px)) !important; padding-top: 40px !important; }
+  .welcome.ob-theme .splash-title { font-size: 64px !important; }
+  .welcome.ob-theme .ob-lede, .welcome.ob-theme .splash-lede { font-size: 19px; }
+  .welcome.ob-theme .ob-go { padding-top: 34px; }
+  .welcome.ob-theme .ob-go > button:not(.secondary), .welcome.ob-theme .ob-go .actions > button:not(.secondary) { width: auto; min-width: 168px; }
+}
+@media (min-width: 900px) {
+  .welcome.ob-theme { padding: 40px 64px 56px !important; }
+  .welcome.ob-theme > .ob-brand, .welcome.ob-theme > .ob-two { max-width: 1080px; margin-left: auto; margin-right: auto; }
+  .welcome.ob-theme .ob-brand { font-size: 17px; }
+  .welcome.ob-theme .ob-brand svg { width: 22px; height: 22px; }
+  .welcome.ob-theme .ob-two { display: grid; grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto auto auto; column-gap: 104px; align-content: center; padding-bottom: 40px; }
+  .welcome.ob-theme .ob-two > * { grid-column: 1; }
+  .welcome.ob-theme .ob-two > .sp-rows, .welcome.ob-theme .ob-two > .ob-rail { grid-column: 2; grid-row: 1 / span 4; align-self: center; margin: 0; padding-top: 28px; }
+  .welcome.ob-theme .ob-count { margin: 0; }
+  /* The list's rule stands level with the count. */
+  .welcome.ob-theme .ob-two > .ob-rail { grid-row: 1 / span 4; align-self: start; margin-top: 0; padding-top: 28px; }
+  .welcome.ob-theme .ob-h1 { font-size: 56px !important; margin-top: 12px !important; }
+  .welcome.ob-theme .splash-title { margin: 0 !important; font-size: clamp(60px, 6vw, 82px) !important; line-height: .98 !important; }
+  .welcome.ob-theme .ob-lede, .welcome.ob-theme .splash-lede { font-size: 20px; margin-top: 22px; max-width: 25em; }
+  .welcome.ob-theme .ob-go { padding-top: 36px; }
+  .welcome.ob-theme .ob-go > button:not(.secondary), .welcome.ob-theme .ob-go .actions > button:not(.secondary) { width: auto; min-width: 168px; min-height: 56px; font-size: 18px !important; }
+  .welcome.ob-theme .sp-rows { gap: 26px; }
+  .welcome.ob-theme .sp-row b { font-size: 18px; }
+  .welcome.ob-theme .sp-row > div > span { font-size: 16.5px; margin-top: 3px; }
+  .welcome.ob-theme .ob-rail li { min-height: 46px; font-size: 18px; }
+}
 
 /* ── Your vault (operator, 2026-12-04) ───────────────────────────── */
 .welcome.ob-theme .vault-tiers { border-top: 1px solid var(--ob-rule); margin: 6px 0 12px; }
@@ -305,7 +386,7 @@
  * there's no room for text"). The panel bleeds to the screen edges, and the
  * step number sits beside the title only; everything else spans the step. */
 @media (max-width: 600px) {
-  .welcome.ob-theme { margin: -8px -8px 0 !important; padding: 1.5rem 1.1rem 4rem !important; }
+  .welcome.ob-theme { margin: -24px -8px 0 !important; }
   .welcome.ob-theme .step.current { display: grid !important; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; padding-left: 12px !important; }
   .welcome.ob-theme .step.current > .body { display: contents; }
   .welcome.ob-theme .step.current > .body > :not(h2) { grid-column: 1 / -1; }
@@ -341,9 +422,6 @@ body:has([data-testid="welcome"]) .identity-trigger-bootstrap { display: none !i
   .welcome.ob-theme .step.current[data-testid="welcome-step-workspace"] { display: block !important; }
   .welcome.ob-theme [data-testid="welcome-software-updates"] { margin-left: 0 !important; margin-top: 10px; }
   .welcome.ob-theme [data-testid="welcome-software-updates"] .pref-label { overflow-wrap: anywhere; }
-  /* The splash's one button stays in sight at the bottom edge. */
-  .welcome.ob-theme .splash-go { position: sticky; bottom: 14px; width: 100%; z-index: 2;
-    box-shadow: 0 8px 24px rgba(0,0,0,.18); }
 }
 
 /* Before setup is finished, the app's own bars lead a newcomer nowhere
