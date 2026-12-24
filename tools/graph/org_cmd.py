@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import org_ops
 from .org_ops import (
-    OrgError, OrgExistsError, OrgNotFoundError, OrgReferencedError,
+    OrgError, OrgReferencedError,
     VALID_ORG_TYPES,
 )
 
@@ -242,26 +242,12 @@ def cmd_org_retrofit_ledgers(args) -> None:
 
 
 def cmd_org_rename(args) -> None:
-    try:
-        report = org_ops.rename_org(args.slug, args.new_slug)
-    except OrgNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-    except OrgExistsError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-    except OrgError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(2)
-    print(
-        f"  ✓ Renamed: {report.old_slug} → {report.new_slug}  "
-        f"id={report.org.id[:11]}  ({len(report.rewrites)} reference(s) rewritten)"
-    )
-    for ref in report.rewrites:
-        print(
-            f"    rewrote {ref.org}/{ref.set_id} key={ref.key} "
-            f"reason={ref.reason}"
-        )
+    """Refused until auto-thfv9 is repaired: org_ops.rename_org can stop after
+    it moved the store, which then opens under neither name, and what is
+    signed or sealed under the old name would no longer verify or open."""
+    print("Error: an organization can't be renamed here yet, because that would damage what is stored for it; "
+          "nothing was changed", file=sys.stderr)
+    sys.exit(2)
 
 
 def cmd_org_remove(args) -> None:
@@ -541,7 +527,7 @@ def attach_org_subparser(sub) -> None:
 
     # rename
     p_rename = org_sub.add_parser(
-        "rename", help="Rename an org (move DB file + rewrite references)",
+        "rename", help="Refused for now: renaming an org would damage its store",
     )
     p_rename.add_argument("slug")
     p_rename.add_argument("new_slug")

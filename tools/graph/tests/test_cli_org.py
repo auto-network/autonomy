@@ -281,11 +281,24 @@ def test_remove_force_overrides_references(orgs_root, stub_org_schema, dashboard
 # ── rename ────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("slug, new", [("anchore", "anchore-prod"), ("ghost", "specter")])
+def test_rename_refuses_before_it_touches_anything(orgs_root, stub_org_schema, slug, new):
+    """It left a store that opened under neither name (auto-thfv9)."""
+    _make("anchore")
+    held = (orgs_root / "anchore.db").read_bytes()
+    rc, out, err = _run_cli(["org", "rename", slug, new])
+    assert rc == 2 and out == "" and "can't be renamed" in err and err.count("\n") == 1
+    assert (orgs_root / "anchore.db").read_bytes() == held
+    assert [f.name for f in orgs_root.glob("*.db")] == ["anchore.db"]
+
+
+# What the repair of auto-thfv9 has to keep.
+
+
 def test_rename_moves_file_and_preserves_uuid(orgs_root, stub_org_schema):
     _make("anchore")
     before = org_ops.get_org("anchore")
-    rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
-    assert rc == 0, err
+    org_ops.rename_org("anchore", "anchore-prod")
     assert not (orgs_root / "anchore.db").exists()
     assert (orgs_root / "anchore-prod.db").exists()
     after = org_ops.get_org("anchore-prod")
@@ -297,8 +310,7 @@ def test_rename_rewrites_identity_setting_key(orgs_root, stub_org_schema, tmp_pa
     payload_file = tmp_path / "id.json"
     payload_file.write_text(json.dumps({"name": "Anchore", "type": "shared"}))
     _make("anchore", identity=str(payload_file))
-    rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
-    assert rc == 0, err
+    org_ops.rename_org("anchore", "anchore-prod")
     detail = json.loads(_run_cli(["org", "show", "anchore-prod"])[1])
     assert detail["identity"] is not None
     assert detail["identity"]["key"] == "anchore-prod"
@@ -310,11 +322,10 @@ def test_rename_rewrites_identity_setting_key(orgs_root, stub_org_schema, tmp_pa
 def test_rename_to_existing_slug_errors(orgs_root, stub_org_schema):
     _make("anchore")
     _make("anchore-prod")
-    rc, _, err = _run_cli(["org", "rename", "anchore", "anchore-prod"])
-    assert rc != 0
+    with pytest.raises(org_ops.OrgExistsError):
+        org_ops.rename_org("anchore", "anchore-prod")
 
 
 def test_rename_missing_source_errors(orgs_root):
-    rc, _, err = _run_cli(["org", "rename", "ghost", "specter"])
-    assert rc != 0
-    assert "not found" in err.lower()
+    with pytest.raises(org_ops.OrgNotFoundError):
+        org_ops.rename_org("ghost", "specter")
