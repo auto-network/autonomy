@@ -504,12 +504,17 @@ class PrivateView:
         *cache*: the sign-in recovery, run over the view's store."""
         from tools.vault.unlock import recover_organization_generations
 
-        frontier, fold_at, ancestry = self.seams()
-        taken = recover_organization_generations(
-            frontier.genesis_id, self.kem_keys, self.key_control, cache, (fold_at, ancestry),
-        )
-        self.keys_waiting = False       # only now: one that failed is tried at the next lookup
-        return taken
+        # Before anything is read, so that a key another thread accepts
+        # meanwhile stays marked; and marked again when it fails.
+        self.keys_waiting = False
+        try:
+            frontier, fold_at, ancestry = self.seams()
+            return recover_organization_generations(
+                frontier.genesis_id, self.kem_keys, self.key_control, cache, (fold_at, ancestry),
+            )
+        except BaseException:
+            self.keys_waiting = True
+            raise
 
     # -- epochs -------------------------------------------------------------------
 

@@ -444,6 +444,19 @@ def test_a_groups_keys_are_taken_up_when_they_are_accepted_and_only_then(org, mo
         once.setattr("tools.vault.unlock.recover_organization_generations", busy)
         with pytest.raises(OSError):
             settings_ops.list_private(ORG, WORKSPACE_SET_ID)
+    assert org.view.keys_waiting
+
+    from tools.vault import unlock
+
+    take_up = unlock.recover_organization_generations
+
+    def beside_another_thread(*args):
+        org.view.keys_waiting = True     # which accepts a key while these are taken up
+        return take_up(*args)
+    with monkeypatch.context() as once:
+        once.setattr(unlock, "recover_organization_generations", beside_another_thread)
+        org.view.recover(org.cache)
+    assert org.view.keys_waiting
     taken.clear()
     for _ in range(3):
         assert [row.key for row in settings_ops.list_private(ORG, WORKSPACE_SET_ID)] == ["shed"]
