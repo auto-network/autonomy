@@ -31,7 +31,9 @@ receive when they ask for one) is never touched.  The catalog prefers
 
 The queue at the bottom is deliberately small: one worker, one revision at a
 time, de-duplicated, fed by revision creation and by a startup backfill of
-every design whose latest revision has no thumbnail.  When ``agent-browser``
+every design whose latest revision has no thumbnail.  A new revision rests a few
+seconds first and gets no picture when a newer one has come by then, so a design
+that changes word by word is rendered once it is quiet.  When ``agent-browser``
 is not installed on the dashboard host the queue drains without rendering and
 ``status()`` says so, so the gallery can show *why* a tile is blank.
 """
@@ -76,6 +78,8 @@ INK_TOLERANCE = 18
 AGENT_BROWSER_SESSION = "design-thumbnails"
 AGENT_BROWSER_TIMEOUT = 90
 SETTLE_MS = 1200
+#: How long a new revision waits for a newer one before it is rendered.
+REST_S = 5.0
 
 _MEASURE_JS = (
     "(function(){var de=document.documentElement,b=document.body;"
@@ -559,10 +563,19 @@ def missing_revisions() -> list[str]:
 # ── Queue: one worker, de-duplicated, fed by creation and backfill ────
 
 
+def _overtaken(revision_id: str) -> bool:
+    """Whether the design has a newer revision than this one."""
+    from agents.design_db import latest_revision_id
+
+    newest = latest_revision_id(revision_id)
+    return newest is not None and newest != revision_id
+
+
 class ThumbnailQueue:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[str] | None = None
         self._pending: set[str] = set()
+        self._resting: dict[str, float] = {}    # a new revision: when it has rested
         self._task: asyncio.Task | None = None
         self._current: str | None = None
         self._rendered = 0
@@ -589,11 +602,32 @@ class ThumbnailQueue:
 
     def enqueue(self, revision_id: str) -> bool:
         rev_id = _safe_revision_id(revision_id)
+        self._resting.pop(rev_id, None)         # asked for by name: rendered, newest or not
         if not rev_id or self._queue is None or rev_id in self._pending or rev_id == self._current:
             return False
         self._pending.add(rev_id)
         self._queue.put_nowait(rev_id)
         return True
+
+    def enqueue_new(self, revision_id: str) -> bool:
+        """A revision that was just made: rendered after a rest, if it is still the newest."""
+        if not self.enqueue(revision_id):
+            return False
+        self._resting[_safe_revision_id(revision_id)] = time.monotonic() + REST_S
+        return True
+
+    async def _passed_over(self, rev_id: str) -> bool:
+        while (rested := self._resting.get(rev_id)) is not None and (left := rested - time.monotonic()) > 0:
+            await asyncio.sleep(min(left, 0.5))
+        if rev_id not in self._resting:
+            return False
+        try:
+            return await asyncio.to_thread(_overtaken, rev_id) and rev_id in self._resting
+        except Exception:
+            logger.exception("design-thumbnails: could not look up the newest revision of %s", rev_id)
+            return False
+        finally:
+            self._resting.pop(rev_id, None)
 
     def enqueue_missing(self) -> int:
         try:
@@ -618,7 +652,11 @@ class ThumbnailQueue:
         assert self._queue is not None
         while True:
             rev_id = await self._queue.get()
+            passed_over = await self._passed_over(rev_id)
             self._pending.discard(rev_id)
+            if passed_over:
+                self._queue.task_done()
+                continue
             self._current = rev_id
             try:
                 if not renderer_available():

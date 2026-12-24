@@ -16243,11 +16243,11 @@ async def api_design_create(request):
                 dedup=False,
             )
 
-    # Every new revision gets a headless thumbnail; the queue is a no-op in
-    # mock mode or before startup wired it.
+    # A new revision gets a headless thumbnail unless a newer one follows at
+    # once; the queue is a no-op in mock mode or before startup wired it.
     try:
         from tools.dashboard import design_thumbnails
-        design_thumbnails.queue.enqueue(rev_id)
+        design_thumbnails.queue.enqueue_new(rev_id)
     except Exception:
         logger.exception("design-thumbnails: could not queue %s", rev_id)
 

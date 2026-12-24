@@ -222,6 +222,64 @@ def test_queue_renders_and_notifies(monkeypatch):
     assert status["rendered"] == 2 and status["failed"] == 0 and status["pending"] == 0
 
 
+def _rendered_by(monkeypatch, scenario, newest, rest=0.05):
+    """What a queue renders during *scenario*; *newest*: revision -> the newest of its design."""
+    from agents import design_db
+
+    rendered = []
+    monkeypatch.setattr(dt, "REST_S", rest)
+    monkeypatch.setattr(dt, "renderer_available", lambda: True)
+    monkeypatch.setattr(dt, "render_revision", lambda rev_id: rendered.append(rev_id) or {"revision_id": rev_id})
+    monkeypatch.setattr(design_db, "latest_revision_id", newest)
+
+    async def run():
+        q = dt.ThumbnailQueue()
+        q.start()
+        scenario(q)
+        await asyncio.wait_for(q._queue.join(), 10)
+        status = q.status()
+        await q.stop()
+        return status
+
+    status = asyncio.run(run())
+    assert status["pending"] == 0 and status["failed"] == 0 and status["rendered"] == len(rendered)
+    return rendered
+
+
+def test_only_the_newest_of_quick_revisions_is_rendered(monkeypatch):
+    def scenario(q):
+        assert [q.enqueue_new(r) for r in ("a-1", "b-1", "a-2", "a-3")] == [True] * 4
+        assert q.enqueue_new("a-3") is False
+
+    assert _rendered_by(monkeypatch, scenario, lambda r: {"a": "a-3", "b": "b-1"}[r[0]]) == ["b-1", "a-3"]
+
+
+def test_a_new_revision_rests_before_it_is_judged(monkeypatch):
+    made = ["a-1"]
+
+    def scenario(q):
+        q.enqueue_new("a-1")
+        asyncio.get_running_loop().call_later(0.1, lambda: (made.append("a-2"), q.enqueue_new("a-2")))
+
+    assert _rendered_by(monkeypatch, scenario, lambda r: made[-1], rest=0.4) == ["a-2"]
+
+
+def test_an_older_revision_asked_for_by_name_is_rendered(monkeypatch):
+    def scenario(q):
+        q.enqueue("a-1")
+        q.enqueue_new("a-2")
+        q.enqueue("a-2")                            # asked for while it rests
+
+    assert _rendered_by(monkeypatch, scenario, lambda r: "a-3") == ["a-1", "a-2"]
+
+
+def test_a_new_revision_is_rendered_when_the_newest_cannot_be_looked_up(monkeypatch):
+    def broken(_rev):
+        raise RuntimeError("no store")
+
+    assert _rendered_by(monkeypatch, lambda q: q.enqueue_new("a-1"), broken) == ["a-1"]
+
+
 # ── artifacts rendered elsewhere ──────────────────────────────────────
 
 
