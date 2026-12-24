@@ -1977,12 +1977,14 @@ def process_decision(dispatch_result: DispatchResult) -> str:
     for new_bead in decision.get("discovered_beads", []):
         title = new_bead.get("title", "Untitled")
         desc = new_bead.get("description", "")
-        labels = new_bead.get("labels", ["refinement"])
+        labels = new_bead.get("labels", ["refinement"]) or []
         priority = new_bead.get("priority", 2)
 
-        # Ensure readiness:idea is present for the readiness pipeline
-        if not any(l.startswith("readiness:") for l in labels):
-            labels = labels + ["readiness:idea"]
+        # An idea, whatever the run calls it: only a person approves a task.
+        # bd takes a comma for the next label, and a title like "--labels=x" for an option.
+        labels = [l.strip() for word in labels if isinstance(word, str) for l in word.split(",")]
+        labels = [l for l in labels if l and not l.lower().startswith("readiness")] + ["readiness:idea"]
+        title = str(title).lstrip("- ") or "Untitled"
 
         label_args = ["-l", ",".join(labels)] if labels else []
         out = run_bd([
