@@ -189,21 +189,29 @@ def test_a_looker_tells_what_the_kernel_tells(tmp_path):
 
 
 def test_a_looker_gives_back_every_file_it_held_open(tmp_path):
-    before = len(os.listdir("/proc/self/fd"))
+    def held() -> int:
+        """Of these files only: a thread of an earlier test may open its own."""
+        count = 0
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                count += os.readlink(f"/proc/self/fd/{fd}").startswith(str(tmp_path))
+            except FileNotFoundError:
+                pass                        # closed meanwhile
+        return count
     looker = file_looker.Looker()
     for i in range(4):
         (tmp_path / f"{i}").write_text("")
         looker.add_watch(tmp_path / f"{i}", file_looker.MODIFY)
         looker.add_watch(tmp_path / f"{i}", file_looker.MODIFY)
-    assert len(os.listdir("/proc/self/fd")) == before + 4
+    assert held() == 4
     looker.rm_watch(1)
     (tmp_path / "1").unlink()
     looker.read()
-    assert len(os.listdir("/proc/self/fd")) == before + 2
+    assert held() == 2
     with pytest.raises(OSError):
         looker.rm_watch(1)
     looker.close()
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert held() == 0
 
 
 def test_without_inotify_simple_it_looks_and_asks_for_nothing(setup_env, monkeypatch, caplog):  # noqa: F811
