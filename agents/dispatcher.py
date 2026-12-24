@@ -3845,6 +3845,9 @@ def dispatch_cycle(
 
     Returns number of beads newly dispatched this cycle.
     """
+    if not config.dry_run:
+        from agents import organization_trust
+        organization_trust.look_once()          # before the first start; nothing to do afterwards
     timestamp = datetime.now().strftime("%H:%M:%S")
     queue_info = f"queue: {config.label_filter}" if config.label_filter else "all approved"
     running_ids = ", ".join(a.bead_id for a in running) if running else "none"

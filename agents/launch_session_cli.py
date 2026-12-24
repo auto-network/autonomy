@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from agents import machine_reach, session_tracker
-from agents.organization_trust import CantTell
+from agents.organization_trust import CantTell, look_once
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
 from tools.data_paths import DATA_ROOT, resolve_store, write_in_run_dir
 from agents.workspace_settings import load_workspaces
@@ -167,6 +167,7 @@ def main() -> int:
     parser.add_argument("--graph-tags", default="",
                         help="Comma-separated graph tags (GRAPH_TAGS env + .session_meta.json field)")
     args = parser.parse_args()
+    look_once()
 
     org = args.org
     if not org and args.graph_project:

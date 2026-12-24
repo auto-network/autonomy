@@ -1,5 +1,6 @@
 """How far an organization is trusted on the person's computers, and what its
 workspaces are without that."""
+import asyncio
 import sqlite3
 from types import SimpleNamespace
 
@@ -58,10 +59,12 @@ OLD, NEW, MINE = "1" * 64, "2" * 64, "3" * 64
 def test_what_was_here_before_keeps_what_it_had_and_what_comes_later_does_not(world):
     world.arrives("old", OLD)
     world.arrives("no-ledger")
+    trust.look_once()
     assert trust.is_full("old") and trust.is_full("no-ledger") and trust.is_full("personal")
     world.arrives("new", NEW)
     assert not trust.is_full("new") and not trust.is_full(None) and not trust.is_full("nobody")
     trust._looked = None                                                    # the next start
+    trust.look_once()
     assert trust.is_full("old") and not trust.is_full("new")
 
 
@@ -128,11 +131,32 @@ def test_what_cant_be_told_is_no_answer_and_is_tried_again(world, monkeypatch, c
             raise sqlite3.OperationalError("database is locked")
         return whole(org)
     monkeypatch.setattr(trust, "_ids_of", away)
-    assert trust.is_full("old") and "tried again" in caplog.text
+    assert trust.look_once() is False and trust.look_once() is False
+    assert caplog.text.count("tried again") == 1                            # said once
+    assert trust.is_full("old")
     with pytest.raises(trust.CantTell):
         trust.is_full("other")
     monkeypatch.setattr(trust, "_ids_of", whole)
-    assert trust.is_full("other")
+    with pytest.raises(trust.CantTell):                                     # nobody has looked since: no answer, never a no
+        trust.is_full("other")
+    assert trust.look_once() is True and trust.is_full("other")
+
+
+def test_a_question_only_reads(world, monkeypatch):
+    world.arrives("old", OLD)
+    world.arrives("mine", MINE)
+    world.founded(MINE)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda *_a, **_k: pytest.fail("a question wrote"))
+    assert trust.is_full("mine")
+    with pytest.raises(trust.CantTell):
+        trust.is_full("old")
+
+
+def test_the_dashboard_looks_until_it_is_through(world):
+    from tools.dashboard import server
+    answers = [False, False, True]
+    asyncio.run(asyncio.wait_for(server._look_until_all_are_told(lambda: answers.pop(0), pause=0), 5))
+    assert answers == []
 
 
 def test_one_failed_read_is_not_kept_and_hides_no_workspace(world, monkeypatch):

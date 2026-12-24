@@ -67,18 +67,19 @@ def is_full(org: str | None) -> bool:
 
 def told(org: str | None) -> tuple[bool, bool]:
     """Whether *org* is trusted fully, and whether that can be kept until one
-    of the rows it was read from changes: not while its ledger is on its way."""
+    of the rows it was read from changes: not while its ledger is on its way.
+    Only reads: it is asked on the event loop, too."""
     if org == "personal":
         return True, True
     if not org:
         return False, True
     try:
-        looked = look_once()
         genesis, made = _ids_of(org)
         full = _is_full(genesis, made)
+        looked = full is not None or _has_looked()
     except Exception as exc:
         raise CantTell(org) from exc
-    if full is None and not looked:
+    if not looked:
         raise CantTell(org)
     return full is True, full is True or genesis is not None
 
@@ -135,39 +136,59 @@ def _say(genesis: str, full: bool, by: str) -> None:
 
 _looked: str | None = None
 _looking = threading.Lock()
+_said_why = False
+
+
+def _where() -> str:
+    from tools.graph.cross_org import _orgs_root
+
+    return str(_orgs_root())
+
+
+def _has_looked() -> bool:
+    """Whether :func:`look_once` is through on this computer. Only reads."""
+    global _looked
+    from tools.graph import settings_ops
+    from tools.graph.schemas.organization_trust import BEGAN_SET_ID
+
+    where = _where()
+    if _looked != where and settings_ops.read_set_member(BEGAN_SET_ID, "default", org="machine") is not None:
+        _looked = where
+    return _looked == where
 
 
 def look_once() -> bool:
     """Once on each of the person's computers, before anything starts there:
-    the organizations that are here keep what they have had. By whoever asks
-    first, for the dispatcher or a command may be up before the dashboard is.
-    What can't be told is said in the log and tried again at the next question:
-    False until then."""
-    global _looked
-    from tools.graph.cross_org import _orgs_root
+    the organizations that are here keep what they have had. It writes, so
+    whoever starts something calls it, off an event loop: the dashboard and the
+    dispatcher as they start, and the command that starts a session. False: it
+    couldn't be told for all of them. The log says so once, and it has to be
+    called again; until then :func:`told` gives no answer about those."""
+    global _looked, _said_why
 
-    where = str(_orgs_root())
-    if _looked == where:
-        return True
     with _looking:
-        if _looked == where:
-            return True
         try:
+            if _has_looked():
+                return True
             done = _those_already_here()
         except Exception:  # noqa: BLE001
-            logger.exception("which organizations were here before can't be told yet")
-            return False
+            _say_once("which organizations were here before can't be told yet; it is tried again")
+            done = False
         if done:
-            _looked = where
+            _looked, _said_why = _where(), False
         return done
+
+
+def _say_once(text: str) -> None:
+    global _said_why
+    logger.log(logging.DEBUG if _said_why else logging.ERROR, text, exc_info=True)
+    _said_why = True
 
 
 def _those_already_here() -> bool:
     from tools.graph import org_ops, settings_ops
     from tools.graph.schemas.organization_trust import BEFORE_SET_ID, BEGAN_SET_ID, SCHEMA_REVISION
 
-    if settings_ops.read_set_member(BEGAN_SET_ID, "default", org="machine") is not None:
-        return True
     done = True
     for ref in org_ops.list_orgs():
         if ref.slug in ("personal", "machine") or ref.type == "followed":
@@ -179,7 +200,7 @@ def _those_already_here() -> bool:
                 settings_ops.upsert_by_key(BEFORE_SET_ID, SCHEMA_REVISION, key, {"at": _now()}, org="personal")
                 logger.info("%s was here before and stays trusted", ref.slug)
         except Exception:  # noqa: BLE001 - the others don't wait for it
-            logger.exception("that %s was here before couldn't be noted; it is tried again", ref.slug)
+            _say_once(f"that {ref.slug} was here before couldn't be noted; it is tried again")
             done = False
     if done:
         settings_ops.upsert_by_key(BEGAN_SET_ID, SCHEMA_REVISION, "default", {"at": _now()}, org="machine")

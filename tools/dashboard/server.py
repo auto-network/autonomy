@@ -28188,6 +28188,16 @@ _fleet_pause_watch_task: asyncio.Task | None = None
 _service_watch_task: asyncio.Task | None = None
 
 
+_organizations_look_task: asyncio.Task | None = None
+
+
+async def _look_until_all_are_told(look, pause: float = 5.0) -> None:
+    while True:
+        await asyncio.sleep(pause)
+        if await asyncio.to_thread(look):
+            return
+
+
 async def _on_startup():
     global _answers_requests
     global _dispatch_watcher_task, _mock_event_watcher_task, _harness_usage_poller_task
@@ -28315,10 +28325,13 @@ async def _on_startup():
         _mark("web_push.reconcile_approval_attention")
 
     # Before anything starts a session: which organizations were here before
-    # (tried again at the next question if it can't be told now).
+    # (until it can be told for each, it is tried again beside the rest).
     if not os.environ.get("DASHBOARD_MOCK"):
         from agents import organization_trust
-        await asyncio.to_thread(organization_trust.look_once)
+        if not await asyncio.to_thread(organization_trust.look_once):
+            global _organizations_look_task
+            _organizations_look_task = asyncio.create_task(
+                _look_until_all_are_told(organization_trust.look_once), name="organizations-here-before")
         _mark("organization_trust.look_once")
 
     # A node booted with AUTONOMY_FLEET_INVITE is a Fleet member from first
@@ -29005,6 +29018,8 @@ async def _on_startup():
 
 async def _on_shutdown():
     global _dispatch_watcher_task, _mock_event_watcher_task
+    if _organizations_look_task is not None:
+        _organizations_look_task.cancel()
     global _harness_usage_poller_task
     global _tokens_rollup_poller_task, _host_usage_history_task, _node_collect_task, _machine_disk_task
     global _codex_credentials_refresh_task

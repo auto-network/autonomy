@@ -127,6 +127,7 @@ def _every_organization_is_trusted(request, monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(organization_trust, "told", lambda org: (bool(org), True))
+    monkeypatch.setattr(organization_trust, "look_once", lambda: True)
 
 
 @pytest.fixture(autouse=True)
