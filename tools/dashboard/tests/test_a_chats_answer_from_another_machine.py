@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 
 import pytest
 
@@ -41,7 +42,7 @@ def chat(monkeypatch, tmp_path):
 
 
 def grant(target: str, *, expires_at: float | None = None) -> None:
-    approval = f"approval-{target}"
+    approval = f"approval-{uuid.uuid4()}"      # each request has its own
     mcp_relay_db.upsert_pending_crosstalk(CHAT, target, approval_id=approval)
     mcp_relay_db.settle_crosstalk(approval, status=mcp_relay_db.APPROVED, outcome="delivered", expires_at=expires_at)
 
