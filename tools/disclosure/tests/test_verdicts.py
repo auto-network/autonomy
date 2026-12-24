@@ -527,7 +527,7 @@ def test_only_the_organizations_sessions_and_the_operator_read_them(world, monke
     ours = api_auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org=ORG)
     assert ask(ours, {"keys": [key, scan_key(repo, shas[1])]}) == (200, {"verdicts": {key: {
         "verdict": "clear", "rubric": verdicts.rules_version(), "again": False,
-        "waits_for_second": False, "queued": True}}})
+        "waits_for_second": False, "queued": True}}, "waiting": [key, scan_key(repo, shas[1])]})
     store[key] = {"verdict": "blocked", "rubric": "older"}
     assert ask(ours, {"keys": [key]})[1]["verdicts"][key]["again"] is True
     assert ask(api_auth.ApiPrincipal(kinds.OPERATOR_COOKIE), {"keys": [key]})[0] == 200

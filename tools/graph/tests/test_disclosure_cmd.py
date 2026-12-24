@@ -29,11 +29,12 @@ def world(tmp_path, monkeypatch):
         _git(tmp_path, "commit", "-q", "-m", f"add {name}")
         shas.append(_git(tmp_path, "rev-parse", "HEAD"))
     keys = [scan_key(tmp_path, sha) for sha in shas]
-    state = SimpleNamespace(shas=shas, keys=keys, verdicts={}, jobs=[])
+    state = SimpleNamespace(shas=shas, keys=keys, verdicts={}, waiting=[], jobs=[])
 
     def dashboard(method, path, payload=None, *, timeout=15):
         if path == "/api/disclosure/verdicts":
-            return {"verdicts": {k: v for k, v in state.verdicts.items() if k in payload["keys"]}}
+            return {"verdicts": {k: v for k, v in state.verdicts.items() if k in payload["keys"]},
+                    "waiting": [k for k in payload["keys"] if k in state.waiting]}
         if path == "/api/disclosure/lift":
             state.verdicts[payload["key"]]["lifted"] = {"by": "auto-r@SJC", "why": payload["why"], "at": "x"}
             return {"lifted": payload["key"], "by": "auto-r@SJC"}
@@ -89,6 +90,16 @@ def test_scan_queues_one_job_for_what_is_not_judged_oldest_first(world, capsys):
     assert "2 commit(s) queued for the check, 1 already judged" in capsys.readouterr().out
 
 
+def test_scan_does_not_queue_again_what_waits_already(world, capsys):
+    """The check is asked for each time something is laid on the next version
+    (2026-12-24: the same seven commits waited three times)."""
+    world.verdicts.update({world.keys[0]: {"verdict": "clear"}, world.keys[1]: {"verdict": "clear", "again": True}})
+    world.waiting = world.keys[1:]
+    disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
+    assert world.jobs == []
+    assert "0 commit(s) queued for the check, 1 already judged, 2 already waiting for it" in capsys.readouterr().out
+
+
 def test_scan_of_judged_commits_queues_nothing(world):
     world.verdicts.update({key: {"verdict": "clear"} for key in world.keys})
     disclosure_cmd.cmd_scan(SimpleNamespace(commits=world.shas, author=None))
@@ -105,6 +116,7 @@ def test_a_commit_that_waits_for_its_second_reader_is_not_clear(world, capsys):
     half = {"verdict": "clear", "findings": [], "waits_for_second": True}
     world.verdicts.update({world.keys[0]: {**half, "queued": True}, world.keys[1]: {**half, "queued": False},
                            world.keys[2]: {"verdict": "clear", "findings": []}})
+    world.waiting = [world.keys[0]]
     assert _check(*world.shas) == 1
     out = capsys.readouterr().out
     assert out.count("not judged yet by its second reader") == 2 and "1 of 3 clear" in out

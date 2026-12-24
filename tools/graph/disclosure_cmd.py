@@ -44,12 +44,17 @@ def _commits(names: list[str]) -> list[tuple[str, str, str]]:
 
 
 def _verdicts(commits: list[tuple[str, str, str]]) -> dict[str, dict]:
+    return _answer(commits)["verdicts"]
+
+
+def _answer(commits: list[tuple[str, str, str]]) -> dict:
+    """``{verdicts, waiting}`` of *commits* (api_disclosure_verdicts)."""
     from .cli import _dashboard_json
 
     out = _dashboard_json("POST", "/api/disclosure/verdicts", {"keys": [key for _s, key, _t in commits]}, timeout=60)
     if not isinstance(out.get("verdicts"), dict):
         _fail(out.get("error") or "the verdicts could not be read")
-    return out["verdicts"]
+    return out
 
 
 def cmd_scan(args) -> None:
@@ -61,10 +66,12 @@ def cmd_scan(args) -> None:
 
     session = os.environ.get("AUTONOMY_SESSION") or _fail("AUTONOMY_SESSION is not set: run it in a session")
     commits = _commits(args.commits)
-    known = _verdicts(commits)
-    todo = [(sha, key) for sha, key, _title in commits if key not in known or known[key].get("again")
-            # Its second reader's job was lost.
-            or (known[key].get("waits_for_second") and not known[key].get("queued"))]
+    answer = _answer(commits)
+    known, waiting = answer["verdicts"], set(answer.get("waiting") or [])
+    # One that waits for its second reader and isn't in the queue: that job was lost.
+    todo = [(sha, key) for sha, key, _title in commits if key not in waiting and (
+        key not in known or known[key].get("again") or known[key].get("waits_for_second"))]
+    queued = sum(key in waiting for _sha, key, _title in commits)
     for batch in batches(Path.cwd(), todo):
         out = _dashboard_json("POST", "/api/librarians/jobs", {"job_type": "disclosure_scan", "payload": {
             "session": args.author or session, "clone_session": session, "repo": repo_name(),
@@ -72,7 +79,8 @@ def cmd_scan(args) -> None:
         if not out.get("job_id"):
             _fail(out.get("error") or "the scan was not queued")
     again = sum(bool(known.get(key, {}).get("again")) for _sha, key in todo)
-    print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo)} already judged"
+    print(f"  {len(todo)} commit(s) queued for the check, {len(commits) - len(todo) - queued} already judged"
+          + (f", {queued} already waiting for it" if queued else "")
           + (f"; {again} of those queued were judged by older rules" if again else ""))
 
 

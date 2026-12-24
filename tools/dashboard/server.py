@@ -1607,7 +1607,8 @@ async def api_disclosure_verdicts(request):
     for ``graph disclosure check`` and ``scan``. A key without one is absent;
     ``again`` marks one that was judged by older rules than today's, and
     ``waits_for_second`` one that a second reader has still to clear, ``queued``
-    when a scan of it is waiting or under way."""
+    when a scan of it is waiting or under way. ``waiting`` names every asked
+    key with such a scan, also one that has no verdict yet."""
     from tools.disclosure import verdicts
     from tools.graph.schemas.disclosure_verdict import KEY_RE
 
@@ -1631,7 +1632,8 @@ async def api_disclosure_verdicts(request):
     return JSONResponse({"verdicts": {key: {**verdict, "again": verdicts.judged_by_older_rules(verdict),
                                             "waits_for_second": verdicts.waits_for_second(verdict),
                                             "queued": key in queued}
-                                      for key, verdict in found.items()}})
+                                      for key, verdict in found.items()},
+                         "waiting": [key for key in keys if key in queued]})
 
 
 async def api_disclosure_lift(request):
