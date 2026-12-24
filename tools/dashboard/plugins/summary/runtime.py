@@ -2947,11 +2947,50 @@ def _names(row: dict, overview: dict) -> tuple[str, str]:
     for cand in (overview.get("_title"), row.get("session_label")):
         c = (cand or "").strip()
         if c and not SESSION_ID.match(c):
-            short = re.split(r"\s*[:—–]\s|\s-\s", c)[0].strip() or c
-            if len(short) > 24:
-                short = short[:25].rsplit(" ", 1)[0] if " " in short[:25] else short[:24]
-            return short, c[:80]
+            return _short(c), c[:80]
     return OTHER_WORK, OTHER_WORK
+
+
+def _short(name: str) -> str:
+    short = re.split(r"\s*[:—–]\s|\s-\s", name)[0].strip() or name
+    if len(short) > 24:
+        short = short[:25].rsplit(" ", 1)[0] if " " in short[:25] else short[:24]
+    return short
+
+
+def _own_names(org: str, topics: dict[str, dict], rows: list[tuple[str, dict]], titles: dict[str, str]) -> None:
+    """A first session's section is called "Getting started" only until the
+    person has said something there; then by what it is about: what its later
+    questions name, its own title, its overview's, else the person's first
+    words. No two of them stand side by side under one name. Only the name
+    changes, never the section, so everything stays where it was."""
+    from tools.dashboard.plugins.summary import quiet
+    def own(name: str) -> bool:
+        return bool(name) and not SESSION_ID.match(name) and asks.slug(name, 48) not in quiet.FIRST_NAMES
+    first = [k for k, t in topics.items() if t["source"] and asks.slug(t["label"], 48) == quiet.FIRST]
+    if not first:
+        return
+    try:                                    # all they wrote, also what no longer shows: a name doesn't go back
+        sent = [m for _k, m in message_service().current(org)]
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: messages of %s unreadable", org, exc_info=True)
+        sent = []
+    taken = {t["label"].lower() for k, t in topics.items() if k not in first}
+    for k in sorted(first, key=lambda k: topics[k]["_t"]):
+        t, cards = topics[k], sorted((r for _k, r in rows if r["session_ref"] == k), key=lambda r: r.get("created_at", ""))
+        said = [(m["at"], m["text"]) for m in sent if m["to"] == k] + \
+            [(r["answer"].get("at") or "", r["answer"].get("text") or r["answer"].get("label") or "") for r in cards if r.get("answer")]
+        about = [(r.get("section") or "").strip() for r in reversed(cards)]
+        if said:
+            about += [titles.get(k, ""), _overview_topic(org, k.partition("@")[0]).get("_title", ""), *(" ".join(x.split()) for _at, x in sorted(said))]
+        name = next((c for c in about if own(c)), "")
+        label, title = (_short(name), name[:80]) if name else (t["label"], t["title"])
+        n, base = 1, label
+        while label.lower() in taken:
+            n += 1
+            label = f"{base[:21].strip()} {n}"
+        taken.add(label.lower())
+        t["label"], t["title"] = label, title if n == 1 else f"{title[:76]} {n}"
 
 
 def section_of(row: dict, projs: dict[str, dict]) -> str:
@@ -3256,6 +3295,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     for t in topics.values():               # the session's own title, for the link that names it
         if t["source"] and titles.get(t["source"]["ref"]) and not SESSION_ID.match(titles[t["source"]["ref"]]):
             t["source"]["label"] = titles[t["source"]["ref"]]
+    if not projs:
+        _own_names(org, topics, rows, titles)
     working = working_sessions(org) if topics and not MOCK else None
     for k, t in topics.items():             # an empty section still says whether somebody is at work there
         who = projects.member_names(projs[k[2:]]) if k.startswith("p-") else \

@@ -31,6 +31,8 @@ NO_WORKSPACE = "No workspace is ready here yet."
 
 #: The set-up's own session, which puts the first question on the page (plugins/getting_started).
 FIRST = "getting-started"
+#: What a first session is called before it is about anything: its section, and the headline its text gives it.
+FIRST_NAMES = (FIRST, "ready-to-help-you-begin")
 FIRST_S = 5 * 60                       # from when it runs; after that it is said that nothing came
 FIRST_DAY_S = 86400                    # from its start; later it is no first minute any more, however it stands
 
