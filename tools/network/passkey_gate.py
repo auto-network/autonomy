@@ -866,8 +866,8 @@ def _handoff_page() -> str:
       document.getElementById('wait').textContent="""+_js_string(GO_ON_THERE[1])+""";
       return;
     }
-    document.querySelector('h1').textContent='This link has expired';
-    document.getElementById('wait').textContent='Go back to your dashboard on the computer you set it up on and choose Open your new dashboard again.';
+    document.querySelector('h1').textContent='This link doesn\u2019t work any more';
+    document.getElementById('wait').textContent='Each link works once, for ten minutes. Open Autonomy on your computer; it gives you a new one.';
   }
   if(!token){expired();return;}
   post('/oauth2/handoff/redeem',{token:token}).then(function(out){

@@ -563,6 +563,9 @@ def test_the_handoff_page_keeps_the_token_out_of_every_request(runtime, dashboar
     assert page.status_code == 200
     assert page.headers["referrer-policy"] == "no-referrer"
     assert "history.replaceState" in page.text and "/oauth2/handoff/redeem" in page.text
+    # A used or old link: true for a set-up under way and for a finished
+    # account, and no button is named that is called otherwise there.
+    assert "Each link works once, for ten minutes. Open Autonomy on your computer; it gives you a new one." in page.text
 
 
 def test_a_redeemed_handoff_sets_the_gate_and_dashboard_cookies(runtime):
