@@ -8,10 +8,11 @@ front of you. A human reading this directly: welcome — every command works
 by hand too, and the browser version of this page has a copy button for
 handing it to your agent.
 
-Canonical source: `deploy/install/INSTALL.md` in the Autonomy repository.
-The copy served at `auto.network/install` is convenience distribution, not
-a control point — after you clone, prefer your local copy, and diff it
-against the served one if you care to.
+Canonical source: `deploy/install/INSTALL.md` in the Autonomy repository,
+<https://github.com/auto-network/autonomy>. The copy served at
+`auto.network/install` is convenience distribution, not a control point: where
+they differ, the repository wins. *The source*, below, is
+`https://github.com/auto-network/autonomy.git`, or a copy of it your user names.
 
 ---
 
@@ -24,7 +25,7 @@ Follow these regardless of which path you take below:
    is in §3. Re-ask at each later privilege step (installing Docker itself,
    installing a skill into your own harness).
 2. **You never touch identity secrets.** Autonomy identities are created in
-   the user's browser; the passphrase, recovery code, and root key never
+   the user's browser; the password, recovery code, and root key never
    pass through you. When the flow reaches identity, hand the human to
    their browser and wait. No exceptions; no flow in this document asks you
    to handle them.
@@ -51,8 +52,8 @@ yourself, slower, from here.
 [outer] 3. Install and start the node (§4)
 [outer] 4. Verify the claims; show receipts (§5, /install/verify.md)
 [outer] 5. Identity hand-off — human + browser only (§6)   [BLOCKED ON HUMAN]
-[outer] 6. If an invitation is in hand: submit the claim NOW (§6a)
-[outer] 7. Connect the first workspace; provision session credentials (§7)
+[outer] 6. If an invitation is in hand: they paste its link there (§6a)
+[outer] 7. Connect the first workspace (§7)
 [outer] 8. Launch the onboarding session; pass the baton (§7)
 [inner] 9. Seed the graph from the user's own work (propose, never act) (§8)
 [inner] 10. Build out the chosen garden path (§8)
@@ -78,17 +79,15 @@ that persists. That's the honest pitch, and §5 is how you check the rest.
 **Preflight — observe before asking** (all read-only):
 
 - Platform and resources: Linux, macOS, or WSL2; Docker present
-  (`docker --version`, `docker compose version`); a few GB of disk.
+  (`docker --version`, `docker compose version`); about 20 GB of free disk.
   Docker with Compose is the only host prerequisite (Docker Engine 26 or later,
   API 1.45: the node mounts two directories of its code volume by subpath, and
   both installers refuse an older daemon by name): tmux, Claude Code and
   every other session tool run inside the node's containers, including the
   operator's host terminal.
-- **Already installed?** Probe `https://localhost:8080` (accept a
-  self-signed cert). A responding Autonomy dashboard means your job is
-  handoff, not installation — tell the user. Do not send an invitation or a
-  personal password to a loopback API: interactive invitation acceptance is
-  a browser-local identity ceremony, not a server-side password handoff.
+- **Already installed?** `docker ps -a --filter name=autonomy-dashboard-1`. If it
+  is there, your job is handoff or an update (§10), not installation: tell the
+  user.
 - Context you already have: the user's repositories, their git identity,
   whether teammates appear in commit history, whether an invitation link is
   in hand. Prefer inference over questions; aim to ask at most three
@@ -100,34 +99,26 @@ the platform's standard channel, or stop and report. Platform notes:
 [/install/platform/mac.md](/install/platform/mac.md) ·
 [/install/platform/linux.md](/install/platform/linux.md).
 
-**Pick the project subnet — do this before §4 creates the network.** Left to
+**The project's subnet.** Left to
 itself, the Docker daemon allocates the Compose network from its built-in
 pools, and on a busy host it reaches `192.168.0.0/16` and can take a block
 containing `192.168.1.0/24` — the most common home LAN there is — blackholing
-the operator's own network until a host route is added by hand. The stack now
-**refuses to start** without a pinned `AUTONOMY_SUBNET` (there is no default),
-so this step is mandatory. Run the read-only preflight; it reads the host's
-routes and Docker's networks (mutating nothing) and prints a subnet that
-overlaps nothing currently routed. §4's installer records it in the node's `.env`.
-
-The preflight ships with the source, so run it from a temporary clone and
-remove the clone afterwards: no checkout is kept on the host (a `git clone`
-writes files into a new directory but starts nothing and touches no network —
-the system-changing install in §4 stays gated behind §3 consent):
+the operator's own network until a host route is added by hand. So the stack
+**refuses to start** without a pinned `AUTONOMY_SUBNET`. Both of §4's installers
+choose one that overlaps nothing currently routed and record it in the node's
+`.env`: you need do nothing. To see it before you ask for consent, on Linux, run
+the same read-only check from a temporary clone; it changes nothing:
 
 ```bash
-src="$(mktemp -d)" && git clone -q <source you chose> "$src"
+src="$(mktemp -d)" && git clone -q https://github.com/auto-network/autonomy.git "$src"
 (cd "$src" && python3 -m tools.network.network_preflight)   # read-only report
 rm -rf "$src"
 ```
 
-Do not judge the subnet yourself — run the command and read the value it
-prints. If the report shows a pool overlapping a host network, or an existing
-network colliding with the LAN, include that in your §3 briefing. §4's
-`quickstart.sh` runs the same preflight and records `AUTONOMY_SUBNET` in the
-node's `.env`, in the `autonomy-code` volume.
+If the report shows a pool overlapping a host network, or an existing network
+colliding with the LAN, include that in your §3 briefing.
 
-**Raise the inotify ceiling.** It is per-UID and shared by the node and all
+**Raise the inotify ceiling** (Linux and WSL2 only, not on a Mac). It is per-UID and shared by the node and all
 session containers; at the stock 128 the node silently stops tailing every
 session at once.
 
@@ -145,14 +136,14 @@ Template:
 > platform you own: your identity is a key you hold, your data stays in one
 > Docker volume on this machine, and nothing about you or your use is reported
 > to anyone. Concretely I
-> will: clone the source to `<path>`, build (or pull and verify) the node
-> image (~2 GB), and start its containers; the machine then builds the images
-> your assistants run in, which takes a while. You set it up at
-> `http://localhost` on this machine.
+> will: fetch the signed release and check its signature (or build it from the
+> source), and start its containers; the machine then builds the images your
+> assistants run in, about ten minutes, longer on a slow connection. All of it
+> takes about 20 GB of disk. You set it up at `http://localhost` on this machine.
 > **It controls Docker, which amounts to full control of this computer.**
-> It creates no account. By itself it contacts GitHub (for updates) and
-> auto.network (for the project's public notes); both can be stopped, and I
-> can show you the whole list. Your home directory is mounted into the node
+> It creates no account. By itself it contacts GitHub, to see whether there is an
+> update, which you can switch off, and the makers of what your assistants run on,
+> when it builds their images. I can show you the whole list. Your home directory is mounted into the node
 > read-only; the first time you open a host terminal it imports your
 > existing Claude/Codex sign-ins into your personal store so sessions run
 > without signing in again. By default that volume lives in Docker's own
@@ -168,10 +159,15 @@ the host") — same first-run behavior, different storage backing.
 
 ## 4. Install and start the node
 
-**Path A — build from source you chose (the default sovereign path):**
+**Which of the two?** Path B, a signed release, is the quicker: nothing of
+Autonomy itself is built on the machine, and the images' signature is checked.
+Path A builds everything from the source, for a user who wants to run what they
+can read. The rest of this document is the same for both.
+
+**Path A — build from the source:**
 
 ```bash
-# One file from the source you chose (deploy/quickstart.sh); it clones the
+# One file from the source (deploy/quickstart.sh); it clones the
 # source itself, into a temporary directory it removes when it exits.
 # The installer records the operator's home: it is mounted read-only at
 # /host-home so the node can import existing Claude/Codex sign-ins and
@@ -179,8 +175,8 @@ the host") — same first-run behavior, different storage backing.
 # node holds no Claude account imports those sign-ins into the personal
 # store without a prompt (DEPLOY.md, "First host terminal imports your
 # existing sign-in") — tell the user this in the consent briefing.
-curl -fsSLO <URL of deploy/quickstart.sh in the source you chose>
-bash quickstart.sh --source <source you chose> --bare
+curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/quickstart.sh
+bash quickstart.sh --source https://github.com/auto-network/autonomy.git --bare
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
@@ -208,9 +204,10 @@ the gateway; the session images are built on the machine, because only their
 makers may distribute some of the programs in them):
 
 ```bash
-# One self-contained file from the source you chose; it embeds the project key.
-curl -fsSLO <URL of deploy/install-published.sh in the source you chose>
-bash install-published.sh --lock <image-lock.env>
+# The release: the newest .env in https://github.com/auto-network/autonomy/tree/master/deploy/releases
+# The installer is one self-contained file; it embeds the project key.
+curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/install-published.sh
+bash install-published.sh --lock https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/releases/<that file>
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
@@ -236,12 +233,13 @@ set-up the user chooses "I have an invitation" and pastes the link there.
 Somebody in the organization may have to approve it, so expect to continue the
 setup while it's pending (§6a).
 
-**Joining an existing personal Fleet instead** (the operator copied the Fleet
-invitation from their Dashboard): start the fresh node with that value. The
-same Docker volume survives the asynchronous approval and completion:
+**A second computer of the user's own instead:** on their first one they open
+Synchronization, then "Add another computer", and copy the code. Start the new
+one with it:
 
 ```bash
-bash quickstart.sh --source <source you chose> --fleet-invite "$FLEET_INVITATION"
+bash quickstart.sh --source https://github.com/auto-network/autonomy.git --fleet-invite "$FLEET_INVITATION"
+# or, from a release: AUTONOMY_FLEET_INVITE="$FLEET_INVITATION" bash install-published.sh --lock ...
 # → first render shows the machine comparison code and “Waiting for approval”
 ```
 
@@ -281,31 +279,30 @@ Hand the link to the user only; do not enter the code for them.
 
 The **Get started** flow runs in the
 browser: the user creates their personal identity (a key generated
-client-side, protected by a passphrase they choose), enrolls a passkey,
-and lands in their org. Your move is to *wait*. Do not ask for, accept,
-or transcribe the passphrase or recovery material — if the user tries to
+client-side, protected by a password they choose), saves a recovery code,
+enrolls a passkey, creates or joins an organization, and at the end signs in to
+their assistant. Your move is to *wait*. Do not ask for, accept, or transcribe
+the password or recovery material — if the user tries to
 paste it to you, decline and say why. When they say they're in, continue.
 
 ### 6a. Invitation in hand? Join first.
 
-The moment identity exists, submit the invitation claim — before any other
-enrichment. The claim takes a v2 invitation CODE, not the URL: the literal
-URL-to-code conversion is in [/install/paths/invite.md](/install/paths/invite.md). Joining an established org grants its entire knowledge graph
-and its workspaces at once, which makes join-first the fastest route from
-empty node to working estate. The claim may wait on a human approver on
-the org side; that clock only runs after you submit, so submit early,
-track "watch for admission," and overlap the rest of the setup.
+Joining an established organization grants its knowledge graph and its
+workspaces at once, the fastest route from an empty node to a working one. In
+the set-up, where it offers to create an organization, the user chooses "I have
+an invitation" and pastes the link they were sent. Don't open or convert it for
+them. Somebody in the organization may have to let them in, so do this early,
+track "watch for admission", and go on with the rest.
 
 ## 7. Sessions — the handover point
 
 The moment worth designing for: the user watching their own agent work in
-a live session, in their browser, on their node. To get there: connect
-their most active repository as a workspace (dashboard → Workspaces), and
-provision session credentials — Autonomy sessions run Claude Code, Codex or
-Grok Build inside containers, and the node needs a working credential for that. Use
-the credential the user already has (you're running on it right now);
-the dashboard's credential settings accept a setup token. Consume the
-existing mechanism as-is; never invent a new secrets path.
+a live session, in their browser, on their node. Autonomy sessions run Claude
+Code, Codex or Grok Build inside containers. The user signs in to theirs at the
+end of the set-up, on the page, with the account they already have; never carry
+a token or a sign-in there yourself. Then connect their most active repository
+as a workspace (dashboard → Workspaces). If one doesn't start, `graph workspace
+doctor` in a session says what it still needs.
 
 Then launch a workspace session for the remaining INNER tasks and pass the
 baton: write a short note into the new graph — what you observed, what the
@@ -349,7 +346,17 @@ frame between steps — the format and tone guide is
 [/install/present.md](/install/present.md). Decent progress indication is
 the floor; charm is optional.
 
-## 10. Troubleshooting and where things live
+## 10. Updating, removing, troubleshooting
+
+- **Update:** the user does it from the menu. Running sessions go on; the page may
+  be away for a moment and a new session wait some minutes. If the page doesn't
+  come back, the source's `README.md` has the way back. To have
+  a newer release's signature checked, rerun Path B with its file instead.
+- **Remove:** `deploy/remove.sh` from the source shows everything it would delete,
+  asks, and deletes only what is Autonomy's: the user's notes and keys too. Have
+  them make a backup first, and let them type the word themselves.
+- **A port is in use:** the installer says so before it does anything, and names
+  one that is free (`--port`).
 
 - All state lives in the `autonomy-data` volume (`/app/data` in the
   container). Back up the volume, you've backed up the deployment;
@@ -360,32 +367,15 @@ the floor; charm is optional.
   host directory instead, see DEPLOY.md's "Choosing where the data lives
   on the host" — `deploy/docker-compose.host-data.yml` +
   `AUTONOMY_HOST_DATA_ROOT`.
-- **To reset and start fresh** (abandon this install's identity/org and
-  re-run first-boot, e.g. to switch from `AUTONOMY_FIRST_ORG` to
-  `AUTONOMY_FLEET_INVITE` or vice versa): first-run
-  initialization is idempotent, so re-running the installer against
-  an already-bootstrapped volume is a no-op for the founding mode — it sees
-  the work as already done and won't switch paths. A real reset needs the
-  volumes gone, not just emptied:
-  ```bash
-  # Compose in the code volume itself (no checkout involved), then the volumes:
-  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
-    --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose down
-  docker volume rm autonomy-code autonomy-data autonomy-orgs   # + dolt-data if using the beads profile
-  ```
-  If using `deploy/docker-compose.host-data.yml` (data on a host directory),
-  removing the named volumes does **not** delete that directory's contents —
-  clear it explicitly before recreating the volumes, and do it through a
-  throwaway container, not directly as the host user: some files under
-  `autonomy-code` are written root-owned during the image's own init steps
-  (verified live 2026-08-25), so a plain `rm -rf` as the operator can leave
-  permission-denied leftovers that make Docker treat the volume as
-  non-empty and skip its usual seed-from-image on next creation.
+- **To start afresh,** remove it as above and install again: rerunning an
+  installer over an existing installation keeps its identity and its data. With
+  the data in a directory of the host (`deploy/docker-compose.host-data.yml`),
+  that directory stays; clear it through a container, because some files in it
+  belong to root:
   ```bash
   docker run --rm -v "$AUTONOMY_HOST_DATA_ROOT/code:/w" alpine sh -c 'rm -rf /w/* /w/.[!.]*'
   # repeat for data/, orgs/, dolt/ under the same root
   ```
-  Then re-run the install command for the founding mode you actually want.
 - TLS is self-signed by default; `DASHBOARD_TLS=off` behind your own
   proxy. Port: `DASHBOARD_PORT` (default 8080), published on `DASHBOARD_BIND`
   (a new install records `127.0.0.1`; empty means every interface).

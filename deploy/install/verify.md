@@ -3,7 +3,7 @@
 Every claim, one runnable receipt. Run these on the user's machine from a
 temporary clone of the source the node was built from, and remove it when
 done, so no checkout is left behind (`src="$(mktemp -d)" && git clone -q
-<source you chose> "$src" && cd "$src"`, then `cd && rm -rf "$src"`); show
+https://github.com/auto-network/autonomy.git "$src" && cd "$src"`, then `cd && rm -rf "$src"`); show
 the output, not this file. If a receipt fails, that's a finding — report it
 instead of the claim.
 
