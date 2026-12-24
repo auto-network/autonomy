@@ -19,6 +19,7 @@ from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401 — the signe
 from tools.graph import settings_ops
 
 KIND = api_auth.ApiPrincipalKind
+REAL_CALLER = api._caller_session
 SESSIONS = {"s1": ORG, "p1": "personal"}
 WORDS = {"s1": "Should overdue tools block new checkouts?", "p1": "Should the attic be cleared this weekend?"}
 
@@ -156,9 +157,47 @@ def test_every_route_is_a_sessions_the_operators_or_a_machines():
     """A new one has to be put into its place above."""
     known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "adopt", "handover", "say", "say/seen", "answers",
              "took", "took/{request_id}", "took/{request_id}/checked", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/answer/{message_id}", "project/status",
-             "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session"}
+             "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session", "areas", "section"}
     paths = {r.path.removeprefix("/api/summary/") for r in api.routes if r.path.startswith("/api/summary/")}
     assert {p for p in paths if not p.startswith("session/")} == known | OPERATORS | MACHINES
+
+
+AREAS = {"title": "Ready for the fair.", "areas": [{"name": "Desk", "stands": "A second table is missing", "state": "threat"}]}
+
+
+def test_areas_and_sections_are_a_sessions_and_only_in_its_own_organization(page, monkeypatch):
+    member = {"session": "s1", "first_seen": 1.0, "last_seen": 1.0}
+    for of in SESSIONS.values():
+        runtime._projects_save(of, "desk", {"name": "Desk of " + of, "members": [member], "created_at": 1.0})
+        runtime._projects_save(of, "phone", {"name": "Phone", "members": [], "created_at": 1.0})
+    before = _rows(ORG), _rows("personal")
+    monkeypatch.setattr(api, "_caller_session", REAL_CALLER)                # nobody's token, as the server itself judges it
+    for method, path, body in (("PUT", "areas", AREAS), ("GET", "areas", None), ("POST", "section", {"key": "desk", "name": "Counter"})):
+        assert page("s1", method, path, body)[0] in (401, 403), path
+    assert (_rows(ORG), _rows("personal")) == before
+
+
+def test_a_session_keeps_areas_and_sections_of_its_own_organization_only(page):
+    for of in SESSIONS.values():
+        runtime._projects_save(of, "desk", {"name": "Desk of " + of, "members": [], "created_at": 1.0})
+        runtime._projects_save(of, "phone", {"name": "Phone", "members": [], "created_at": 1.0})
+    before = _rows(ORG), _rows("personal")
+    for who in ("operator", "machine"):
+        for method, path, body in (("PUT", "areas", AREAS), ("GET", "areas", None), ("POST", "section", {"key": "desk", "name": "Counter"})):
+            assert page(who, method, path, body)[0] in (401, 403), (who, path)
+    assert (_rows(ORG), _rows("personal")) == before
+    assert page("s1", "PUT", "areas?org=personal", {**AREAS, "org": "personal"})[0] == 200          # what the request names changes nothing
+    assert page("s1", "POST", "section?org=personal", {"key": "phone", "into": "desk", "org": "personal"})[0] == 200
+    assert page("s1", "POST", "section", {"key": "desk", "name": "Counter"})[0] == 200
+    assert _rows("personal") == before[1]
+    assert page("p1", "GET", "areas")[1]["areas"] is None and page("s1", "GET", "areas")[1]["areas"]["by"] == "s1@alpha"
+    here = {k: (r["name"], r.get("into", "")) for k, r in runtime._projects_load(ORG).items()}
+    assert here == {"desk": ("Counter", ""), "phone": ("Phone", "desk")}
+    shown = {o["id"]: (o.get("areas") or {}).get("title") for o in page.state()["orgs"]}
+    assert shown == {ORG: "Ready for the fair.", "personal": None}
+    assert page("s1", "PUT", "areas", {"areas": [{"name": "Desk"}]})[0] == 400 and page.state()["orgs"][0]["areas"]["title"] == "Ready for the fair."
+    page.orgs = page_orgs.Orgs(shown=("personal",), members=("personal",), unattended=())
+    assert page("s1", "PUT", "areas", AREAS)[0] == 403 and page("s1", "POST", "section", {"key": "desk", "name": "Bar"})[0] == 403
 
 
 def test_other_work_is_put_away_in_one_and_stays_in_the_other(page, monkeypatch):
