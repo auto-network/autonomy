@@ -147,11 +147,15 @@ def _changing_routes(routes, before=""):
 def test_nobody_unknown_changes_anything_where_nobody_has_signed_up_yet():
     """Through the real app: the plugins' mount refuses whoever it doesn't know
     (route_policy.apply_default_deny), also before anybody has a sign-in here."""
-    from tools.dashboard import server
+    from tools.dashboard import server, unlock_routes
 
+    assert not unlock_routes.human_auth_enrolled()
     asked = sorted(set(_changing_routes(server.app.routes)))
     assert {("DELETE", "/api/missions/x"), ("DELETE", "/api/pillars/x"), ("POST", "/api/visitor-tokens")} <= set(asked)
     with TestClient(server.app, raise_server_exceptions=False) as client:
+        # What the app itself serves is open then, for the set-up; so are the
+        # plugin's own guards. The refusal is the mount's.
+        assert client.get("/api/groups").status_code != 401
         answered = {route: client.request(*route, json={}).status_code for route in asked}
     assert {route: status for route, status in answered.items() if status != 401} == {}
 
