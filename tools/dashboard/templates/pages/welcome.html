@@ -34,6 +34,7 @@
   @keyframes fleet-spin { to { transform:rotate(360deg); } }
   .welcome .code-waiting { padding-top:3rem; }
   .welcome .code-line { color:var(--dim); font-size:1rem; line-height:1.5; margin:0 0 1.6rem; }
+  .welcome .code-line b { color:var(--ink); font-weight:600; }
   .welcome .code-ask { border-top:1px solid var(--line); padding-top:1.2rem; }
   .welcome .code-ask .code-line { color:var(--ink); margin-bottom:1rem; }
   .welcome .code-choice { display:flex; gap:.7rem; flex-wrap:wrap; }
@@ -109,7 +110,9 @@
   <template x-if="ready && codeWaiting">
     <div class="code-waiting" data-testid="welcome-code-waiting" aria-live="polite">
       <h1 x-text="codeWaiting.title"></h1>
-      <p class="code-line" x-text="codeWaiting.line"></p>
+      <p class="code-line" x-show="codeWaiting.line" x-text="codeWaiting.line"></p>
+      <p class="code-line" x-show="codeWaiting.again" data-testid="welcome-asks-again">This computer asks again every minute. If it stays like this, get a new code: on your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b>.</p>
+      <p class="code-line" x-show="codeWaiting.newCode" data-testid="welcome-new-code">On your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b> for a new one. Then install Autonomy here again with it.</p>
       <button type="button" class="code-new" data-testid="welcome-new-person" x-show="!newPerson" @click="newPerson = true">Set up as a new person instead</button>
       <div class="code-ask" x-show="newPerson" data-testid="welcome-new-person-ask">
         <p class="code-line">Your other computer’s organizations won’t be here.</p>

@@ -17,14 +17,21 @@ it('says what it waits for, and keeps asking', async () => {
   assert.equal(page.codeWaiting.title, 'Looking for your other computer.');
   assert.deepEqual(await say({ ok: true, status: 'unreachable', where: '' }), { title: 'Your other computer doesn’t answer.', line: 'Is it on? This one keeps trying.' });
   assert.equal((await say({ ok: true, status: 'unreachable', where: 'auto.network' })).title, 'auto.network doesn’t answer.');
-  assert.match((await say({ ok: true, status: 'expired' })).title, /has expired/);
-  assert.match((await say({ ok: true, status: 'unreadable' })).line, /Add another computer for a new one\. Then install Autonomy here again with it\.$/);
-  assert.equal(asked.length, 4);
+  assert.equal(asked.length, 2);
 });
-it('asks nobody again after a no', async () => {
-  assert.match((await say({ ok: true, status: 'declined' })).title, /said no/);
+for (const [status, title] of [['expired', /has expired\.$/], ['unreadable', /isn’t complete\.$/], ['declined', /said no\.$/]]) it('says how to get a new code and asks nobody again: ' + status, async () => {
+  const said = await say({ ok: true, status });
+  assert.ok(title.test(said.title) && said.newCode && !said.line);
   await say({ ok: true, status: 'pending' });
   assert.equal(asked.length, 1);
+});
+it('keeps asking about a code that is only not known right now', async () => {
+  const said = await say({ ok: true, status: 'unknown' });
+  assert.ok(/right now/.test(said.title) && said.again === 60000 && !said.newCode && !said.line);
+  page.fleetAskedAt = Date.now() - 59000; await page.resumeFleetEnrollment();
+  assert.equal(asked.length, 1);
+  page.fleetAskedAt = Date.now() - 61000; answers = [{ ok: true, status: 'pending', code: 'A1B2' }]; await page.resumeFleetEnrollment();
+  assert.equal(page.fleetEnrollment.code, 'A1B2');
 });
 it('goes on by itself with the comparison code once somebody answers', async () => {
   assert.equal(await say({ ok: true, status: 'pending', code: 'A1B2', request_id_prefix: 'ab' }), null);

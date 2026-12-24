@@ -92,6 +92,7 @@ class Client:
 @pytest.mark.parametrize("answer,said", [
     (ASKED, {"status": "pending", "code": "A1B2", "request_id_prefix": "ef" * 6}),
     (fec.FleetInvitationExpired("x"), {"status": "expired"}),
+    (fec.FleetInvitationUnknown("404"), {"status": "unknown"}),
     (httpx.ConnectError("no route"), {"status": "unreachable", "where": "auto.network"}),
     (httpx.ReadTimeout("slow"), {"status": "unreachable", "where": "auto.network"}),
     (fec.FleetEnrollmentClientError("offline"), {"status": "unreachable", "where": ""}),
@@ -114,11 +115,22 @@ def test_an_unreadable_code_asks_nobody(code):
     assert asyncio.run(install_code.ask(code, None)) == {"status": "unreadable"}
 
 
-@pytest.mark.parametrize("status,error", [(404, fec.FleetInvitationExpired), (410, fec.FleetInvitationExpired), (502, fec.FleetEnrollmentClientError)])
-def test_an_invitation_the_relay_no_longer_knows_has_expired(monkeypatch, status, error):
+@pytest.mark.parametrize("status,error", [(404, fec.FleetInvitationUnknown), (410, fec.FleetInvitationUnknown), (502, fec.FleetEnrollmentClientError)])
+def test_an_invitation_the_relay_does_not_know_is_never_called_expired(monkeypatch, status, error):
+    """The relay says 404 of a good one too: after many requests, or while the first computer has been away for long."""
     real = httpx.AsyncClient
     monkeypatch.setattr(fec.httpx, "AsyncClient", lambda **kw: real(
         transport=httpx.MockTransport(lambda request: httpx.Response(status)), **{k: v for k, v in kw.items() if k != "timeout"}))
     with pytest.raises(error) as raised:
         asyncio.run(fec._fetch_envelope("https://relay.auto.network", "ab" * 16))
-    assert (type(raised.value) is fec.FleetInvitationExpired) is (error is fec.FleetInvitationExpired)
+    assert type(raised.value) is error
+
+
+@pytest.mark.parametrize("reason,said", [("invite_expired", "expired"), ("invite_inactive", "unknown"), ("invite_unknown", "unknown")])
+def test_the_other_computers_word_decides(monkeypatch, reason, said):
+    async def exchange(self, invite, message):
+        return {"v": 1, "status": "unavailable", "reason": reason}
+
+    monkeypatch.setattr(fec.FleetEnrollmentClient, "_exchange", exchange)
+    client = fec.FleetEnrollmentClient(state_store=SimpleNamespace(latest=lambda invite_id: None))
+    assert asyncio.run(install_code.ask(_code(), client)) == {"status": said}

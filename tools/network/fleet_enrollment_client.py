@@ -39,8 +39,14 @@ class FleetEnrollmentClientError(RuntimeError):
 
 
 class FleetInvitationExpired(FleetEnrollmentClientError):
-    """The invitation can't be used any more: it reached its terminal expiry,
-    or was switched off, or is known nowhere."""
+    """The signed invitation reached its terminal expiry."""
+
+
+class FleetInvitationUnknown(FleetEnrollmentClientError):
+    """The invitation isn't known now. It may have been withdrawn, and it may
+    work again: the relay answers a withdrawn one, too many requests, and a
+    first computer that was away for long all alike, and there one that was
+    switched off can be switched on again."""
 
 
 @dataclass(frozen=True)
@@ -389,7 +395,9 @@ class FleetEnrollmentClient:
             "v", "status", "request_id", "verification_code", "resume_token"
         }
         if reply.get("status") == "unavailable":
-            raise FleetInvitationExpired(f"fleet invitation is unavailable: {reply.get('reason')}")
+            reason = reply.get("reason")
+            raise (FleetInvitationExpired if reason == "invite_expired" else FleetInvitationUnknown)(
+                f"fleet invitation is unavailable: {reason}")
         if set(reply) != expected or reply.get("v") != 1 \
                 or reply.get("status") != "pending":
             raise FleetEnrollmentClientError(
@@ -627,7 +635,7 @@ async def _fetch_envelope(http_base: str, token: str) -> dict:
     async with httpx.AsyncClient(base_url=http_base, timeout=10.0) as client:
         response = await client.get(f"/v1/links/{token}/envelope")
         if response.status_code in (404, 410):
-            raise FleetInvitationExpired("fleet invitation is known at its rendezvous no more")
+            raise FleetInvitationUnknown("fleet invitation is not known at its rendezvous")
         if response.status_code != 200:
             raise FleetEnrollmentClientError(
                 "fleet invitation is unavailable at its rendezvous"

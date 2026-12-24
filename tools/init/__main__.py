@@ -74,9 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         tls_domain=args.tls_domain,
     )
 
+    # A step that failed ends nothing, but whoever ran this is told.
+    failed = any(step.action == "failed" for step in report.steps)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
-        return 0
+        return int(failed)
 
     width = max(len(s.name) for s in report.steps)
     for step in report.steps:
@@ -88,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\ninitialized deployment at {report.root}")
     else:
         print(f"\nalready initialized — no changes ({report.root})")
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

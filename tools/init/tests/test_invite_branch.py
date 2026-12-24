@@ -6,7 +6,7 @@ import pytest
 
 from tools.data_paths import REFUSE_REAL_DATA_FALLBACK_ENV, STORE_MANIFEST
 from tools.init.first_run import CREATED, FAILED, PENDING, InitConflict, initialize
-from tools.network.invitation import Invitation, InvitationError, encode_invitation
+from tools.network.invitation import Invitation, encode_invitation
 from tools.network import fleet_invite
 from tools.network.idkit import KeyPair
 
@@ -185,9 +185,10 @@ def test_fleet_invite_is_an_exclusive_bootstrap_mode(volume, kwargs):
         initialize(volume, tls=False, **kwargs)
 
 
-def test_a_bad_code_fails_first_run_before_any_network_call(volume):
-    with pytest.raises(InvitationError):
-        initialize(volume, invite="not-an-invitation", tls=False)
+def test_a_bad_code_is_reported_before_any_network_call_and_the_node_starts(volume):
+    report = initialize(volume, invite="not-an-invitation", tls=False)
+    assert _step(report, "join").action == "failed" and _step(report, "join:pending") is None
+    assert (volume / "data" / "personal.db").exists()               # and the node starts
 
 
 def test_the_report_never_carries_the_bearer(volume):

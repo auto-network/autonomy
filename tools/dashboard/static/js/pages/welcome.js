@@ -987,14 +987,16 @@ function welcomeApp() {
     // Started with an install code that couldn't be used yet, or not at all.
     // The words belong to the state; nothing here begins a new person.
     get codeWaiting() {
-      var e = this.fleetEnrollment, again = 'On your other computer, open Synchronization and choose Add another computer for a new one. Then install Autonomy here again with it.';
+      // newCode, again: the template's own lines, with how to get a new one.
+      var e = this.fleetEnrollment;
       return !e ? null : {
         asking: { title: 'Looking for your other computer.', line: 'One moment.' },
         unreachable: { title: e.where ? e.where + ' doesn\u2019t answer.' : 'Your other computer doesn\u2019t answer.',
           line: e.where ? 'This computer keeps trying.' : 'Is it on? This one keeps trying.' },
-        expired: { title: 'This install code has expired.', line: again },
-        unreadable: { title: 'This install code isn\u2019t complete.', line: again },
-        declined: { title: 'Your other computer said no.', line: again },
+        unknown: { title: 'This install code doesn\u2019t work right now.', again: 60000 },
+        expired: { title: 'This install code has expired.', newCode: true },
+        unreadable: { title: 'This install code isn\u2019t complete.', newCode: true },
+        declined: { title: 'Your other computer said no.', newCode: true },
       }[e.status] || null;
     },
     newPerson: false, newPersonBusy: false, newPersonError: '',
@@ -1015,9 +1017,11 @@ function welcomeApp() {
       var waits = this.codeWaiting;
       if (!this.fleetEnrollment || (this.fleetEnrollment.status !== 'pending' && !waits) ||
           this.fleetResumeBusy || this.newPersonBusy) return;
-      // Nobody answered: not again within ten seconds.
-      if (waits && this.fleetEnrollment.status === 'declined') return;
-      if (waits && this.fleetAskedAt && Date.now() - this.fleetAskedAt < 10000) return;
+      // Nobody answered: not again within ten seconds, and a relay that
+      // doesn't know the code is asked less often.
+      // The same code has the same answer: a page opened anew asks once more.
+      if (waits && waits.newCode) return;
+      if (waits && this.fleetAskedAt && Date.now() - this.fleetAskedAt < (waits.again || 10000)) return;
       this.fleetAskedAt = Date.now();
       this.fleetResumeBusy = true;
       try {

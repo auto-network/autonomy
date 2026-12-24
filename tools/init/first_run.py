@@ -216,7 +216,9 @@ def _initialize_data_root(
         _init_tls(data, report, domain=tls_domain)
     else:
         report.add("tls", SKIPPED, "disabled by caller (--no-tls)")
-    if invite and join_transport is not None:
+    if invite and invitation is None:
+        pass                                    # reported above
+    elif invite and join_transport is not None:
         # The ceremony runs last: it writes the personal identity into
         # stores the steps above just created, and it reaches the network.
         _run_join(report, invitation, join_transport)
@@ -540,8 +542,9 @@ def _init_join(data: Path, report: InitReport, *, invite: str) -> None:
     try:
         invitation = decode_invitation(invite)
     except InvitationError as exc:
+        # As with an install code: the start never depends on it.
         report.add("join", FAILED, str(exc))
-        raise
+        return None
     # Never the token: the report is printed and logged.
     report.add(
         "join",
