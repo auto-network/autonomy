@@ -43,7 +43,8 @@ def call(method, path, body=None, timeout=70, retry=False):
             return json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
-            detail = json.loads(e.read() or b"{}").get("error") or e.reason
+            said = json.loads(e.read() or b"{}")
+            detail = said.get("detail") or said.get("error") or e.reason
         except ValueError:
             detail = e.reason
         if retry and e.code >= 500:
