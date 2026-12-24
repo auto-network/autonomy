@@ -3653,7 +3653,7 @@ def launch_session(
     #     published, tailscale-bound 8080 does not answer;
     #  3. a dev-box node (host process) on the default bridge -> host.docker.internal
     #     + an --add-host entry so DNS resolves to the docker bridge gateway.
-    #  ``beads_dolt_host`` overrides where the container-local ``bd`` CLI reaches
+    #  ``beads_server`` overrides where the container-local ``bd`` CLI reaches
     #  the shared Dolt SQL server (honored var is BEADS_DOLT_SERVER_HOST; the Go
     #  bd ignores DOLT_SQL_HOST/BEADS_DOLT_HOST/DOLT_HOST). The shared
     #  ``.beads/config.yaml`` pins ``dolt.host: 172.17.0.1`` (docker0), reachable
@@ -3674,15 +3674,15 @@ def launch_session(
         # makes a fresh Compose node correct from install with no config.
         network_args = ["--network", _topo.network]
         graph_api = "https://dashboard:8080"
-        beads_dolt_host = "dolt"
+        beads_server = session_tracker.server_env()
     elif network_host:
         network_args = ["--network=host"]
         graph_api = "https://localhost:8080"
-        beads_dolt_host = None
+        beads_server = []
     else:
         network_args = ["--add-host=host.docker.internal:host-gateway"]
         graph_api = "https://host.docker.internal:8080"
-        beads_dolt_host = None
+        beads_server = []
 
     # ── Assemble docker command ────────────────────────────────
     cmd: list[str] = [
@@ -3705,8 +3705,7 @@ def launch_session(
         # dir this session's /data/.beads mount resolves to — shared or
         # per-org — so the pair always matches the mounted tracker.
         *_beads_credential_env_args((metadata or {}).get("org")),
-        *(["-e", f"BEADS_DOLT_SERVER_HOST={beads_dolt_host}"]
-          if beads_dolt_host else []),
+        *beads_server,
         "-e", f"GRAPH_API={graph_api}",
         # CROSSTALK_TOKEN is NOT here: it is a secret (see secret_env below).
         "-e", "CODEX_HOME=/home/agent/.codex",

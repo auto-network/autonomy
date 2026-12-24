@@ -28,6 +28,16 @@ _ORG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 _MOST = 1 << 20
 
 
+def server_env() -> list[str]:
+    """``-e`` args with the tracker server's place for a session in the
+    dashboard's own network: the one the dashboard itself uses there
+    (docker-compose.yml). The port goes with the host: a tracker's config.yaml
+    names the place as the computer reaches it, or none, and bd then dials 0."""
+    host = os.environ.get("BEADS_DOLT_SERVER_HOST") or "dolt"
+    port = os.environ.get("BEADS_DOLT_SERVER_PORT") or "3306"
+    return ["-e", f"BEADS_DOLT_SERVER_HOST={host}", "-e", f"BEADS_DOLT_SERVER_PORT={port}"]
+
+
 def original(org: str | None, beads_root: Path) -> Path | None:
     """The tracker that is *org*'s, made if it has none yet; None without one."""
     if org:
@@ -49,7 +59,7 @@ def folder(org: str | None, *, beads_root: Path, data_root: Path) -> Path:
         raise ValueError(f"no organization is called {org!r}")
     given = data_root / FOLDER / (f"org-{org}" if org else "no-org")
     given.mkdir(parents=True, exist_ok=True)
-    given.chmod(0o755)
+    given.chmod(0o700)                                      # bd warns at every call of any other
     source = original(org, beads_root)
     for name, mode in FILES.items():
         try:

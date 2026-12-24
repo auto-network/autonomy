@@ -47,7 +47,7 @@ def test_a_session_has_its_own_organizations_tracker_in_a_folder_of_its_own(trac
     assert trackers / ".beads" not in (given, *given.parents)
     assert not (given / "orgs").exists()
     modes = {p.name: p.stat().st_mode & 0o777 for p in (given, given / "metadata.json", given / "credentials.env")}
-    assert modes == {given.name: 0o755, "metadata.json": 0o644, "credentials.env": 0o600}
+    assert modes == {given.name: 0o700, "metadata.json": 0o644, "credentials.env": 0o600}
     assert (given / ".beads-credential-key").read_bytes() == b""
 
 
@@ -100,3 +100,15 @@ def test_a_trackers_file_says_only_how_its_database_is_reached(trackers):
     (trackers / ".beads" / "credentials.env").write_text(
         "# the tracker\nBEADS_DOLT_SERVER_USER=u\nBEADS_DOLT_PASSWORD=p=1\nPATH=/elsewhere\nHOME=/elsewhere\nno line\n")
     assert data_paths.beads_client_env() == {"BEADS_DOLT_SERVER_USER": "u", "BEADS_DOLT_PASSWORD": "p=1"}
+
+
+@pytest.mark.parametrize("here,place", [
+    ({}, ("dolt", "3306")), ({"BEADS_DOLT_SERVER_HOST": "db.example", "BEADS_DOLT_SERVER_PORT": "3307"}, ("db.example", "3307")),
+    ({"BEADS_DOLT_SERVER_HOST": "", "BEADS_DOLT_SERVER_PORT": ""}, ("dolt", "3306"))])
+def test_the_port_of_the_tracker_goes_where_its_host_goes(monkeypatch, here, place):
+    for name in ("BEADS_DOLT_SERVER_HOST", "BEADS_DOLT_SERVER_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in here.items():
+        monkeypatch.setenv(name, value)
+    host, port = place
+    assert session_tracker.server_env() == ["-e", f"BEADS_DOLT_SERVER_HOST={host}", "-e", f"BEADS_DOLT_SERVER_PORT={port}"]

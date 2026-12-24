@@ -28,7 +28,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from agents import machine_reach
+from agents import machine_reach, session_tracker
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
 from tools.data_paths import DATA_ROOT, resolve_store, write_in_run_dir
 from agents.workspace_settings import load_workspaces
@@ -359,15 +359,15 @@ def main() -> int:
         if network_host:
             network_args = ["--network=host"]
             graph_api = "https://localhost:8080"
-            beads_dolt_host = None
+            beads_server = []
         elif not _topo.is_host_process and _topo.network:
             network_args = ["--network", _topo.network]
             graph_api = "https://dashboard:8080"
-            beads_dolt_host = "dolt"
+            beads_server = session_tracker.server_env()
         else:
             network_args = ["--add-host=host.docker.internal:host-gateway"]
             graph_api = "https://host.docker.internal:8080"
-            beads_dolt_host = None
+            beads_server = []
 
         cmd: list[str] = [
             "docker", "run",
@@ -379,8 +379,7 @@ def main() -> int:
             "-e", f"BD_ACTOR={args.session_type}:{args.name}",
             "-e", "BD_READONLY=0",
             "-e", f"GRAPH_API={graph_api}",
-            *(["-e", f"BEADS_DOLT_SERVER_HOST={beads_dolt_host}"]
-              if beads_dolt_host else []),
+            *beads_server,
             "-e", "CODEX_HOME=/home/agent/.codex",
             "-e", "GROK_HOME=/home/agent/.grok",
             *auth_args,

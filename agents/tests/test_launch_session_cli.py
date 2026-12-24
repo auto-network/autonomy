@@ -159,7 +159,19 @@ def test_foreground_host_networking_when_workspace_grants_it(tmp_path, monkeypat
     )
     assert "--network=host" in cmd
     assert "GRAPH_API=https://localhost:8080" in cmd
-    assert not any(v.startswith("BEADS_DOLT_SERVER_HOST=") for v in cmd)
+    assert not any(v.startswith("BEADS_DOLT_SERVER_") for v in cmd)
+
+
+def test_foreground_in_the_nodes_network_is_told_where_the_tracker_is(tmp_path, monkeypatch):
+    from agents.mount_plan import NodeTopology, NodeVolume
+    for name in ("BEADS_DOLT_SERVER_HOST", "BEADS_DOLT_SERVER_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    # The node user's own tools aren't in this made-up topology.
+    monkeypatch.setattr(session_launcher, "_resolve_optional_tool_mounts", lambda **_kw: {})
+    cmd = _run_foreground_capture(
+        tmp_path, monkeypatch, network_host=False, topo=NodeTopology(is_host_process=False, network="node_default", volumes=(
+            NodeVolume("node-data", str(session_launcher.DATA_ROOT)), NodeVolume("node-runs", str(tmp_path)))))
+    assert "BEADS_DOLT_SERVER_HOST=dolt" in cmd and "BEADS_DOLT_SERVER_PORT=3306" in cmd
 
 
 def test_foreground_bridge_when_workspace_denies_host_net(tmp_path, monkeypatch):
