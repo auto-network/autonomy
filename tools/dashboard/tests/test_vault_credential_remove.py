@@ -89,17 +89,17 @@ def test_org_session_on_the_audited_set_addresses_its_own_derived_key(monkeypatc
     assert "namespace" in response.json()["error"]
 
 
-def test_personal_caller_removes_a_bare_key(monkeypatch):
-    removed = []
-    client = _client(
-        monkeypatch,
-        _org_session(org="personal"),
-        rows={(AUDITED, "pg.test"): "sid-2"},
-        removed=removed,
-    )
-    response = client.delete(f"/api/vault/credential/{AUDITED}/pg.test")
-    assert response.status_code == 200, response.text
-    assert removed == [("sid-2", "personal")]
+def test_the_host_terminal_removes_a_bare_key_and_an_own_space_session_does_not(monkeypatch):
+    rows = {(AUDITED, "pg.test"): "sid-2"}
+    for principal, status, gone in (
+        (_org_session(org="personal"), 403, []),
+        (ApiPrincipal(ApiPrincipalKind.LOCAL_SESSION, subject="host-1"), 200, ["sid-2"]),
+    ):
+        removed = []
+        response = _client(monkeypatch, principal, rows=rows, removed=removed).delete(
+            f"/api/vault/credential/{AUDITED}/pg.test")
+        assert response.status_code == status, response.text
+        assert [sid for sid, _ in removed] == gone
 
 
 def test_unknown_name_is_a_404_scoped_to_the_caller_namespace(monkeypatch):

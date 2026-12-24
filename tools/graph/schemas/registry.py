@@ -1304,6 +1304,46 @@ def declared_writer(set_id: str) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class SessionWrites:
+    """What ``@sessions_may_write`` declares."""
+
+    reason: str
+    keys: tuple[str, ...] | None = None
+    new_only: bool = False
+
+
+def sessions_may_write(reason: str, *, keys: "tuple[str, ...] | None" = None,
+                       new_only: bool = False) -> Any:
+    """Schema decorator: a session may write rows of this set although it is
+    kept in the operator's own store or on this machine.
+
+    Without it a request that carries a session's token changes no row of such
+    a set (settings_ops.session_write), so a set added later is closed until
+    somebody opens it here and says why. *keys* opens those keys alone;
+    *new_only* lets a session add a row and change none that is there. An
+    organization's slice (``@org_writeback_namespace``) needs no declaration.
+    """
+    if not isinstance(reason, str) or not reason.strip():
+        raise SchemaValidationError("sessions_may_write needs its reason")
+    if keys is not None and (not isinstance(keys, tuple) or not keys):
+        raise SchemaValidationError("sessions_may_write: keys is a non-empty tuple")
+
+    def _wrap(target: type) -> type:
+        target._sessions_may_write = SessionWrites(reason, keys, new_only)
+        return target
+
+    return _wrap
+
+
+def declared_session_writes(set_id: str) -> SessionWrites | None:
+    """The ``@sessions_may_write`` every registered revision of *set_id*
+    agrees on, or None: a revision that says nothing, or something else,
+    closes the set."""
+    said = {getattr(cls, "_sessions_may_write", None) for cls in registered_schemas(set_id)}
+    return said.pop() if len(said) == 1 else None
+
+
 def host_readable(target: type) -> type:
     """Schema decorator: a Host-role machine of the organization receives
     this set's rows.

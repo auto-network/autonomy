@@ -587,6 +587,49 @@ def generic_write() -> _GenericWriteContext:
     return _GenericWriteContext()
 
 
+#: The organization of the session whose token the running write came with
+#: (``"personal"`` for the operator's own space), or None: the operator's page,
+#: the host terminal and the dashboard's own code.
+_session_writing: _contextvars.ContextVar["str | None"] = _contextvars.ContextVar(
+    "_session_writing", default=None)
+
+
+@_contextlib.contextmanager
+def session_write(org: str):
+    """Writes in here were asked for with a session's token. Of the sets kept
+    in the operator's own store or on this machine they change only what the
+    schema opens (``@sessions_may_write``) and the session's own
+    organization's slice."""
+    token = _session_writing.set(org or "personal")
+    try:
+        yield
+    finally:
+        _session_writing.reset(token)
+
+
+def _guard_a_sessions_write(set_id: str, key: "str | None", store: "str | None") -> None:
+    """Refuse what :func:`session_write` closes, for a write into *store*.
+    *key* None: many rows at once."""
+    org = _session_writing.get()
+    if org is None:
+        return
+    home = schemas.declared_home(set_id)
+    if home == "organization" or (home is None and org != "personal"):
+        return                                    # it lands in the session's own organization
+    slices = schemas.declared_org_writeback_key_strategy(set_id)
+    if org != "personal" and slices and key is not None and key.startswith(f"{org}:"):
+        return
+    said = schemas.declared_session_writes(set_id)
+    if (org == "personal" and said is not None and key is not None
+            and (said.keys is None or key in said.keys)
+            and not (slices and ":" in key)       # an organization's slice
+            and not (said.new_only and _key_is_there(set_id, key, store))):
+        return
+    raise ProtectedSettingError(
+        "A session can't change this. The operator can, on its page or in a host terminal. "
+        f"({set_id})")
+
+
 _signed_only: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
     "settings_signed_only", default=False)
 
@@ -621,7 +664,9 @@ def signature_missing(org: str) -> "str | None":
         db.close()
 
 
-def _guard_protected_set(set_id: str | None) -> None:
+def _guard_protected_set(
+    set_id: str | None, key: "str | None" = None, *, org: "str | None" = None,
+) -> None:
     """Refuse a mutation of a protected identity set unless the caller
     carries the identity-route capability, and a generic write to a set
     whose schema declares it is written only by the dashboard itself."""
@@ -635,6 +680,19 @@ def _guard_protected_set(set_id: str | None) -> None:
             "be mutated through the identity/unlock routes, not the generic "
             "settings API"
         )
+    if set_id:
+        _guard_a_sessions_write(set_id, key, org)
+
+
+def _key_is_there(set_id: str, key: str, org: "str | None") -> bool:
+    """Whether the store *org* names has any row for *key*."""
+    db = _open_read(org, set_id)
+    try:
+        return db.conn.execute(
+            "SELECT 1 FROM settings WHERE set_id = ? AND key = ? LIMIT 1", (set_id, key),
+        ).fetchone() is not None
+    finally:
+        db.close()
 
 
 def _guard_protected_setting_id(setting_id: str, org: str | None) -> None:
@@ -646,12 +704,15 @@ def _guard_protected_setting_id(setting_id: str, org: str | None) -> None:
     db = _open_read(org)
     try:
         row = db.conn.execute(
-            "SELECT set_id FROM settings WHERE id = ?", (setting_id,)
+            "SELECT set_id, key FROM settings WHERE id = ?", (setting_id,)
         ).fetchone()
     finally:
         db.close()
+    if row is None and _session_writing.get() is not None:
+        # An override or exclusion may name a peer's row; its own row lands here.
+        row = _fetch_setting_any_org(setting_id, org)
     if row is not None:
-        _guard_protected_set(row["set_id"])
+        _guard_protected_set(row["set_id"], row["key"], org=org)
 
 
 # ── org= argument contract (auto-cfb8u) ──────────────────────
@@ -999,7 +1060,7 @@ def _write_private(writer, set_id: str, schema_revision: int, key: str, payload,
     delegate; *payload* None is a tombstone (a signed revision, the same
     authority as a write). A write that needs its member present raises
     ``signer_tier_persona_required`` for the persona path."""
-    _guard_protected_set(set_id)
+    _guard_protected_set(set_id, key, org=org)
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     if schemas.declared_home(set_id) != "organization":
@@ -1285,6 +1346,8 @@ def _call_emit_hook(
     hook = _emit_hook
     if hook is None:
         return
+    # What follows a write is the dashboard's own work, not the session's.
+    token = _session_writing.set(None)
     try:
         hook(operation=operation, snapshot=snapshot, org=org)
     except Exception:
@@ -1293,6 +1356,8 @@ def _call_emit_hook(
             operation, snapshot.get("set_id"), snapshot.get("key"),
             exc_info=True,
         )
+    finally:
+        _session_writing.reset(token)
 
 
 # ── Throughput stats ────────────────────────────────────────
@@ -3726,7 +3791,7 @@ def prepare_persona_write(
 
     org = _resolve_org_arg(org)
     key, org = _apply_org_writeback(set_id, key, org)
-    _guard_protected_set(set_id)
+    _guard_protected_set(set_id, key, org=org)
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
@@ -3880,7 +3945,7 @@ def add_setting(
     """
     org = _resolve_org_arg(org)
     key, org = _apply_org_writeback(set_id, key, org)
-    _guard_protected_set(set_id)
+    _guard_protected_set(set_id, key, org=org)
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
@@ -4159,7 +4224,7 @@ def upsert_by_key(
     ``org`` is **required** — see :func:`add_setting` for the contract.
     """
     org = _resolve_org_arg(org)
-    _guard_protected_set(set_id)
+    _guard_protected_set(set_id, key, org=org)
     if state not in VALID_STATES:
         raise ValueError(f"invalid state {state!r}; valid: {VALID_STATES}")
     _assert_publication_band(set_id, schema_revision, state)
@@ -5439,8 +5504,8 @@ def remove_raw_settings(
             missing = [setting_id for setting_id in chunk if setting_id not in found]
             if missing:
                 raise LookupError(f"setting not found: {missing[0]!r}")
-            for set_id in {row["set_id"] for row in rows}:
-                _guard_protected_set(set_id)
+            for set_id, key in {(row["set_id"], row["key"]) for row in rows}:
+                _guard_protected_set(set_id, key, org=org)
             for row in rows:
                 _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
                 _refuse_organization_delete(db, org, row)

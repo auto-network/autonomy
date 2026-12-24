@@ -25,6 +25,7 @@ from .registry import (
     SettingSchema,
     field,
     keyed_per_entity,
+    sessions_may_write,
 )
 
 
@@ -54,6 +55,8 @@ SYNOPSIS = {
 
 @publication_band(min="raw", max="canonical")
 @keyed_per_entity(key_strategy="flag_name")
+@sessions_may_write("the operator asks a session to switch Voiceover on or off",
+                    keys=("voice.voiceover_enabled",))
 class FeatureFlagV1(SettingSchema):
     """Per-flag boolean toggle.
 

@@ -962,6 +962,12 @@ async def remove_vault_credential(request: Request):
 
         if (refused := operator_mutation_guard(request)) is not None:
             return refused
+    # A session of the operator's own space adds a secret and removes none:
+    # there the names are the operator's own, not a slice of the session's.
+    caller = api_auth.principal_from_request(request)
+    if caller.kind is api_auth.ApiPrincipalKind.ORG_SESSION and caller.org in (None, "", "personal"):
+        return JSONResponse({"error": "A session can't change this. The operator can, on its page or "
+                                      "in a host terminal."}, status_code=403)
     # Local import: vault_open_approvals pulls in the approval machinery,
     # which this module must not load at import time.
     from tools.dashboard.vault_open_approvals import _setting_route

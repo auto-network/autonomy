@@ -80,6 +80,7 @@ from .registry import (
     keyed_per_entity,
     org_writeback_namespace,
     publication_band,
+    sessions_may_write,
     signer,
     vaulted,
 )
@@ -115,6 +116,8 @@ SYNOPSIS = {
 @keyed_per_entity(key_strategy="setting_name")
 @org_writeback_namespace(suffix="credential_name")
 @vaulted("audited")
+@sessions_may_write("a session keeps a secret it was given (graph vault seal); "
+                    "one that is there stays as it is", new_only=True)
 class VaultAuditedCredentialV1(SettingSchema):
     """A secret that releases to an authorized session with NO human present.
 

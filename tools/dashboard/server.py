@@ -23562,11 +23562,20 @@ async def api_graph_setting_get(request):
 def _generic_settings_write(handler):
     """The generic Settings write routes (``graph set`` from any caller):
     run *handler* inside ``settings_ops.generic_write()``, so a set whose
-    schema declares ``@written_by("dashboard")`` refuses the write (403)."""
+    schema declares ``@written_by("dashboard")`` refuses the write (403).
+
+    A caller without the operator's authority (a session of any space, a
+    member, a service) writes inside ``settings_ops.session_write()`` too: of
+    the operator's own and this machine's sets it changes only what the schema
+    opens to sessions."""
     @functools.wraps(handler)
     async def wrapped(request):
+        who = api_auth.principal_from_request(request)
         with settings_ops.generic_write():
-            return await handler(request)
+            if who.global_authority or not who.authenticated:
+                return await handler(request)
+            with settings_ops.session_write(who.org or "personal"):
+                return await handler(request)
     return wrapped
 
 
