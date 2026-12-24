@@ -30,7 +30,7 @@ containers() {  # a session carries no project label: it is known by the volumes
     local v by=()
     for v in $VOLUMES; do by+=(--filter "volume=$v"); done
     { docker ps -a --format '{{.Names}}' --filter "$PROJECT"
-      docker ps -a --format '{{.Names}}' "${by[@]}"
+      docker ps -a --format '{{.Names}}' ${by[@]+"${by[@]}"}
       docker ps -a --format '{{.Names}}' --filter "network=$LEASES"; } | sed "/^$/d" | sort -u
 }
 volumes() {

@@ -378,7 +378,7 @@ if ! docker volume inspect "$CODE_VOLUME" >/dev/null 2>&1; then
         mkdir -p "$DATA_ROOT/code"
         BACKING=(--driver local --opt type=none --opt o=bind --opt "device=$DATA_ROOT/code")
     fi
-    docker volume create "${BACKING[@]}" --label com.docker.compose.project=autonomy \
+    docker volume create ${BACKING[@]+"${BACKING[@]}"} --label com.docker.compose.project=autonomy \
         --label com.docker.compose.volume="$CODE_VOLUME" "$CODE_VOLUME" >/dev/null
     docker run --rm -v "$CODE_VOLUME:/app" --entrypoint sh "$NODE_IMAGE" -c :
 fi
@@ -465,13 +465,13 @@ fi
 # ── 7. Up, from the volume ───────────────────────────────────────────────────
 # The volume's own recreate command, in a one-shot container of the node image
 # with the volume at /app: the Compose project directory is the volume.
-ROLE_ENV=()
+ROLE_ENV=()  # used as ${X[@]+"${X[@]}"}: bash 3.2, the one of macOS, calls an empty list unbound
 case "$ROLE_KIND" in
     first-org) ROLE_ENV=(-e "AUTONOMY_FIRST_ORG=$ROLE_VALUE") ;;
     fleet)     ROLE_ENV=(-e "AUTONOMY_FLEET_INVITE=$ROLE_VALUE") ;;
 esac
 echo "==> starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
-docker run --rm "${ROLE_ENV[@]}" -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
+docker run --rm ${ROLE_ENV[@]+"${ROLE_ENV[@]}"} -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
     --entrypoint sh "$NODE_IMAGE" /app/deploy/recreate.sh
 
 # ── 8. Health ────────────────────────────────────────────────────────────────
