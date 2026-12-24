@@ -32,7 +32,7 @@ SHOWN = 3                       # per place
 BEHIND = 200                    # how many older ones it names
 REPLIES = 9                     # how many answers to one message are kept, all of them on the page
 QUIET_S = 10 * 60
-KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed", "auto")
+KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed")
 UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobody replies to them (better.py, lines.py)
 
 
@@ -180,12 +180,12 @@ class MessageService:
             return bool(row) and self._known_kind(row) and row.get("delivery") != "delivered" and self._try(org, key, row)
 
     def _try(self, org: str, key: str, row: dict) -> bool:
-        from tools.dashboard.plugins.summary import lines
+        from tools.dashboard.plugins.summary import auto, lines
         self.ready(org)                                 # what can't be noted as delivered would go out again
         mid = key.rpartition(":")[2]
         about = (row.get("place") or {}).get("about") or ""
         said = (row["text"] or "(no words, only what is attached)") + attached.lines(row.get("files"))
-        compose = self.compose.get((row.get("place") or {}).get("kind") or "")
+        compose = None if auto.is_its(row) else self.compose.get((row.get("place") or {}).get("kind") or "")
         msg = compose({**row, "text": said, "org": org}, mid) if compose else (f"{said}\n\n(The operator wrote this on their front page and reads your answer there, not here: graph say \"One "
                "sentence.\" [--more \"up to three more\"]. Say only what they should know now.)") if (row.get("place") or {}).get("kind") == "overview" and not row.get("comment") else (
                (_taken_back(row["place"], said) if (row.get("place") or {}).get("taken_back") else
@@ -348,7 +348,7 @@ class MessageService:
             place = row.get("place") or {}
             if place.get("kind") == "passage":              # it shows in the document (documents.py)
                 continue
-            if place.get("kind") in ("overview", "auto", *UNSAID):  # a conversation of its own (say.py, auto.py), or none
+            if place.get("kind") in ("overview", *UNSAID):  # a conversation of its own (say.py), or none
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]

@@ -3,8 +3,13 @@
 It stands before all organizations in the row at the top, with the face its
 page has now. Its surface is the newest version of its one design, drawn by the
 page in a closed frame (page/auto-frame.js); under it one box. What is written
-there goes to that session and to nobody else, and only its answers stand there
-(messages.py, the place "auto"); neither is shown in an organization.
+there goes to that session and to nobody else, and only its answers stand there;
+neither is shown in an organization.
+
+Its messages lie among those about a document (the place "passage"), about one
+that doesn't exist. A computer whose version doesn't know Auto yet leaves them
+off its page all the same, and lets a session there answer them: under a place of
+their own it would have told Auto that there is no such message.
 
 Which session and which design is one personal row, which is also the switch:
 without it, or with ``on`` false, nothing of this is on the page. A session
@@ -17,10 +22,14 @@ from typing import Any, Callable
 
 from tools.dashboard.plugins.summary.entrypoints.schemas import AUTO_KEY, AUTO_SET_ID
 
-PLACE = {"kind": "auto", "ref": "", "about": ""}
+PLACE = {"kind": "passage", "ref": "@auto", "about": ""}        # no note has such an id
 LINES = 50
 REF_RE = re.compile(r"[\w.-]+@[\w-]+")
 DESIGN_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def is_its(row: dict) -> bool:
+    return (row.get("place") or {}).get("ref") == PLACE["ref"]
 
 
 def read() -> dict:
@@ -42,7 +51,7 @@ def who(row: dict | None = None) -> dict:
 def for_page(them: dict, rows: list[tuple[str, dict]], state: str, said: Callable[[str, dict], list[dict]],
              talk: Callable[[list[dict]], dict]) -> dict[str, Any]:
     """What the page gets: {org, to, state, design, machine, lines, seen_key?, seen_at?}."""
-    lines = [x for k, r in rows if (r.get("place") or {}).get("kind") == "auto" for x in said(k, r)]
+    lines = [x for k, r in rows if is_its(r) for x in said(k, r)]
     return {"org": them["org"], "to": {"ref": them["session"], "label": "Auto"}, "state": state, "design": them["design"],
             "machine": them["session"].partition("@")[2],
             **talk(sorted(lines, key=lambda y: (y["at"], y["who"] == "them"))[-LINES:])}

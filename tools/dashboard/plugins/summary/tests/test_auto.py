@@ -67,3 +67,14 @@ def test_no_session_can_make_itself_auto():
     for org in (A, "personal"):
         with settings_ops.session_write(org), pytest.raises(settings_ops.ProtectedSettingError):
             settings_ops._guard_a_sessions_write("summary.auto", "auto", None)
+
+
+def test_a_computer_that_does_not_know_auto_yet_lets_it_answer_and_shows_nothing(w, monkeypatch):
+    """The kinds and the rules of messages.py as they were before Auto."""
+    from tools.dashboard.plugins.summary import messages
+    sent = w.write("Hello.").json()
+    row = dict(runtime.message_service().current(A))[sent["key"]]
+    assert row["place"]["kind"] in ("passage", "card", "line", "section", "overview", "better", "check", "closed")
+    assert "passage" in messages.KINDS and w.out[-1][1].startswith("Message from the operator, written on their front page: Hello.")
+    assert runtime.message_service().for_page(A, {}, lambda ref: "") == []
+    assert runtime.message_service().reply(A, sent["id"], "s7@alpha", "Here I am.") == {"status": "ok"}
