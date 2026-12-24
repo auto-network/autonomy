@@ -74,7 +74,8 @@
     head.appendChild(big);
     head.appendChild(hint);
     pad.appendChild(head);
-    pad.appendChild(window.AutonomyDayBars.render(days.map(function (d) {
+    // One day alone would be one block as wide as the screen; the total says it.
+    if (days.length > 1) pad.appendChild(window.AutonomyDayBars.render(days.map(function (d) {
       return { day: d.day, values: [sum(d)], text: dayName(d.day) + ', ' + size(sum(d)) };
     }), { label: 'Use by day', hint: hint }));
     box.appendChild(pad);
@@ -91,6 +92,7 @@
   var WHY = {
     unknown: "This network doesn't say how much is used.",
     unreachable: "It didn't answer just now.",
+    unsigned: "This computer couldn't ask how much is used. Sign in again, then try once more.",
     refused: "It didn't show this organization's use to this computer.",
   };
 

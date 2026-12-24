@@ -56,6 +56,13 @@ test('a month in which the counting began says since when', async t => {
   assert.equal(root.querySelectorAll('.net-bar').length, 6);
 });
 
+test('one day alone is a total without a chart', async t => {
+  const { root, text } = await open(t, ok(usage({ today: at('2026-12-26'),
+    days: [{ day: at('2026-12-26'), page: 0, link: 0, machine: 5e9 }] })));
+  assert.match(text(), /Used since Dec 26.*5 GB.*Sync and sessions/);
+  assert.equal(root.querySelectorAll('.net-bar').length, 0);
+});
+
 test('nothing sent yet is a zero, and a grant is its own speed', async t => {
   const { root, text } = await open(t, ok(usage({ days: [], granted: true, rate_bytes: 64 * 1048576 })));
   assert.equal(root.querySelector('[data-testid=net-total]').textContent, '0 MB');
@@ -63,7 +70,8 @@ test('nothing sent yet is a zero, and a grant is its own speed', async t => {
   assert.doesNotMatch(text(), /Free|NaN/);
 });
 
-for (const [state, says] of [['unknown', /doesn't say how much/], ['unreachable', /didn't answer/], ['refused', /didn't show/]]) {
+for (const [state, says] of [['unknown', /doesn't say how much/], ['unreachable', /didn't answer/], ['refused', /didn't show/],
+  ['unsigned', /This computer couldn't ask.*Sign in again/]]) {
   test(`a relay that gives no numbers is named and never a zero: ${state}`, async t => {
     const { root, text } = await open(t, { state, relay: 'relay.garden.example', usage: null });
     assert.match(text(), /relay\.garden\.example/);

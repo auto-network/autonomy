@@ -59,7 +59,7 @@ def test_a_relay_that_gives_no_numbers_is_still_named_and_never_zero(ask, reply,
 
 def test_without_a_relay_or_a_way_to_sign_nothing_is_asked(ask):
     ask.signer = None
-    assert ask.get().json()["state"] == "refused"
+    assert ask.get().json()["state"] == "unsigned"
     ask.binding = None
     assert ask.get().json() == {"state": "none", "relay": None, "usage": None}
     assert ask.calls == []

@@ -499,7 +499,8 @@ def _network_usage(slug: str, days: int) -> dict:
     """What *slug*'s relay answers about the organization's use, asked as this
     machine's member. ``state``: ``ok`` with the relay's answer in ``usage``;
     ``unknown`` when this relay doesn't know the question; ``unreachable``;
-    ``refused``; ``none`` when the organization is on no relay."""
+    ``refused``; ``unsigned`` when this computer can't sign the question, so
+    nobody was asked; ``none`` when the organization is on no relay."""
     from urllib.parse import urlsplit
 
     from tools.dashboard.network_routes import (
@@ -517,7 +518,7 @@ def _network_usage(slug: str, days: int) -> dict:
     relay = urlsplit(url).hostname or ""
     signer = _membership_read_signer(slug)
     if signer is None:
-        return {"state": "refused", "relay": relay, "usage": None}
+        return {"state": "unsigned", "relay": relay, "usage": None}
     key, cert, proof = signer
     try:
         usage = read_usage(url, org_uuid, key, cert, proof=proof, days=days, timeout=8.0)
