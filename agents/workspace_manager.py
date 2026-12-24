@@ -322,6 +322,8 @@ def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
     return repos_dir / host / f"{path}.git"
 
 
+_URL_SIGN_IN = re.compile(r"://[^/@\s]*@")
+
 #: Fetching ends when git has reported nothing for this long. How long the
 #: whole takes is the line's affair.
 STANDSTILL_S = 60
@@ -672,8 +674,16 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
     if clone_path.exists():
         _drop_locks_from_before(clone_path / ".git" if (clone_path / ".git").is_dir() else clone_path)
         _keep_all_reflogs(clone_path)
+        knew = _git_output(["config", "--get", "remote.origin.url"], clone_path)[1].strip()
+        if not knew:
+            _give_origin(clone_path, url)
         logger.info("workspace: fetching %s", clone_path)
         _run_git(["fetch", "origin", "--prune"], cwd=clone_path, **elsewhere)
+        if not knew:
+            try:                                # which branch is the main one there
+                _run_git(["remote", "set-head", "origin", "--auto"], cwd=clone_path, **auth, timeout=STANDSTILL_S)
+            except WorkspaceError:
+                logger.info("workspace: %s has no main branch", clone_path, exc_info=True)
         # Refresh the local integration branch when it is merely stale behind
         # origin, but preserve any local-only commits operators may have
         # staged onto the managed clone as the current base.
@@ -751,6 +761,16 @@ def _whole(checkout: Path) -> bool:
     return ((checkout / ".git").exists()
             and _git_output(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], cwd=checkout)[0] == 0
             and _git_output(["ls-files", "--", "no such file"], cwd=checkout)[0] == 0)  # reads the list, says nothing
+
+
+def _give_origin(clone_path: Path, url: str) -> None:
+    """A clone that doesn't know where it is from, as one made anew from a copy
+    can be: from where its workspace says. Without it no session would start."""
+    logger.warning("workspace: %s had no origin; it is %s now", clone_path, _URL_SIGN_IN.sub("://", url))
+    _run_git(["config", "remote.origin.url", url], cwd=clone_path, timeout=15)
+    _run_git(["config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], cwd=clone_path, timeout=15)
+    with _clone_target_repo_lock:
+        _clone_target_repo_memo.pop(clone_path, None)
 
 
 def _keep_all_reflogs(clone_path: Path) -> None:

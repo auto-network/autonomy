@@ -405,6 +405,14 @@ def _fake_owner_credentials(monkeypatch, *, mapped, token="tok-sekrit", opened=T
     monkeypatch.setattr(service, "github_token_for_owner", token_for)
 
 
+def _a_clone_of(url, repos_dir):
+    """A managed clone as a first launch leaves it: it knows where it is from."""
+    clone = wm.managed_clone_path(url, repos_dir=repos_dir)
+    clone.mkdir(parents=True)
+    for args in (["init", "-q"], ["remote", "add", "origin", url]):
+        subprocess.run(["git", *args], cwd=clone, check=True)
+
+
 def _record_git(monkeypatch):
     calls = []
 
@@ -430,7 +438,7 @@ def test_ensure_managed_clone_mapped_owner_fetches_with_vault_token(
     calls = _record_git(monkeypatch)
     url = "git@github.com:anchore/widgets.git"
     if existing:
-        wm.managed_clone_path(url, repos_dir=tmp_path).mkdir(parents=True)
+        _a_clone_of(url, tmp_path)
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org="anchore")
 
@@ -484,7 +492,7 @@ def test_ensure_managed_clone_unmapped_owner_fetches_with_no_credential(
     environment of its own."""
     _fake_owner_credentials(monkeypatch, mapped={("anchore", "anchore")}, opened=False)
     calls = _record_git(monkeypatch)
-    wm.managed_clone_path(url, repos_dir=tmp_path).mkdir(parents=True)
+    _a_clone_of(url, tmp_path)
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org=org)
 

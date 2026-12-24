@@ -11,6 +11,10 @@ of ours with settings of ours, and borrows only the clone's objects; the
 branches are read here, as text. It runs as the clone's owner, never as root,
 may fetch nothing, and what can't be bundled that way is named and left out. Of
 the settings only the original's address goes into the copy, without a sign-in.
+
+Every start of a session fetches from the original, so a clone made anew has to
+know it. Autonomy keeps a clone of its own code as well: a new computer makes
+that one from its own, and it is only in the copy for commits somebody added.
 """
 from __future__ import annotations
 
@@ -32,8 +36,15 @@ BUNDLES = "code-bundles"
 #: The data folder as the clones name it inside the app's containers.
 APP_DATA = "/app/data"
 LONGEST_S = 1800
+#: Where Autonomy keeps the clone of its own code (managed_clone_path of the
+#: folder it runs from), and where a person's commits in it come back.
+OWN_CODE = f"repos/local/{str(Path(__file__).resolve().parents[1]).strip('/')}.git"
+BESIDE = "repos/local/autonomy-from-copy{}.git"
+#: The clone of a repository that lies in the volume itself, by its place.
+_LOCAL = re.compile(r"repos/local/([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)[.]git", re.I)
 #: Commits no branch leads to, where a session's folder stands: kept under these.
 KEPT = "refs/kept/"
+ORIGINS = "refs/remotes/origin/"
 HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: What git itself allows as a name, less what nobody uses.
 REF = re.compile(r"refs(?:/(?![.])(?:(?![.]{2}|@[{])[^\x00-\x20\x7f~^:?*\[\\/])+(?<![.])(?<![.]lock))+")
@@ -186,12 +197,29 @@ def _borrowed(volume: Path, clone: Path) -> Iterator[tuple[Path, dict[str, str]]
         shutil.rmtree(ours, ignore_errors=True)
 
 
+def original(path: str, url: str | None, here: set[str]) -> str | None:
+    """Where the clone at *path* fetches from: a workspace's own repository in
+    the volume by its place there, everything else by its address. *here*: the
+    repositories in the volume."""
+    if (local := _LOCAL.fullmatch(path)) and f"workspace-repos/{local[1]}" in here:
+        return f"{APP_DATA}/workspace-repos/{local[1]}"
+    return address(url) if url else None
+
+
+def _persons(ours: Path, refs: dict[str, str], software: set[str], owner: os.stat_result) -> bool:
+    """Whether the clone of Autonomy's own code has commits that aren't its."""
+    theirs = {commit for name, commit in refs.items() if name.startswith(("refs/remotes/", "refs/dashboard/"))} | software
+    return bool(_git(ours, "rev-list", "--max-count=1", "--ignore-missing", "--stdin", bare=ours, owner=owner,
+                     said="\n".join([*dict.fromkeys(refs.values()), "--not", *sorted(theirs)]) + "\n"))
+
+
 def bundle_all(volume: Path, scratch: Path, add: Callable[[Path, str], None]) -> list[dict]:
     """Bundle every clone, hand each bundle to *add* with its name in the copy,
-    and say what there is: ``{path, bare, url, head, bundle, bytes}``, or
-    ``{path, why}`` for one that couldn't be bundled."""
-    rows = []
-    for number, relative in enumerate(clones(volume)):
+    and say what there is: ``{path, bare, url, head, origin_head, bundle,
+    bytes}``, or ``{path, why}`` for one that couldn't be bundled."""
+    rows, all_of_them = [], clones(volume)
+    here = {p.as_posix() for p in all_of_them}
+    for number, relative in enumerate(all_of_them):
         clone, made = volume / relative, scratch / "code.bundle"
         git, row = clone / ".git" if (clone / ".git").is_dir() else clone, {"path": relative.as_posix()}
         try:
@@ -201,15 +229,23 @@ def bundle_all(volume: Path, scratch: Path, add: Callable[[Path, str], None]) ->
                     if any((git / "objects").glob("[0-9a-f][0-9a-f]/*")) or any((git / "objects" / "pack").glob("*.pack")):
                         raise NoBundle("it has commits, but no branch that can be read")
                     continue                                # an empty one has nothing to lose
+                stands = _text(git / "HEAD").strip()
+                if row["path"] == OWN_CODE:
+                    if not _persons(ours, refs, {stands} if HASH.fullmatch(stands) else set(), owner):
+                        continue                            # a new computer has it
+                    row["path"] = next(p for n in ("", *range(2, 999)) if (p := BESIDE.format(f"-{n}" if n else "")) not in here)
+                    row["beside"] = True
                 with made.open("wb") as stream:
                     _git(ours, "bundle", "create", "-", "--all", stdout=stream, bare=ours, owner=owner)
                 try:                                        # one value out of one file: it includes no other and runs nothing
-                    url = address(_git(ours, "config", "--file", str((git / "config").resolve()), "--no-includes",
-                                       "--get", "remote.origin.url", bare=ours, owner=owner))
+                    url = original(row["path"], _git(ours, "config", "--file", str((git / "config").resolve()), "--no-includes",
+                                       "--get", "remote.origin.url", bare=ours, owner=owner), here)
                 except NoBundle:
-                    url = None
-            head = _text(git / "HEAD").strip().removeprefix("ref: ")
+                    url = original(row["path"], None, here)
+            head = stands.removeprefix("ref: ")
+            leads = _text(git / "refs" / "remotes" / "origin" / "HEAD").strip().removeprefix("ref: ")
             row.update(bare=git == clone, url=url, head=head if head in refs else None,
+                       origin_head=leads if leads in refs and leads.startswith(ORIGINS) else None,
                        bundle=f"{BUNDLES}/{number}.bundle", bytes=made.stat().st_size)
             add(made, row["bundle"])
         except (NoBundle, OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -254,12 +290,17 @@ def unpack_all(volume: Path, rows: list[dict]) -> list[str]:
             _git(clone, "config", "core.logAllRefUpdates", "always")
             if row["url"]:
                 _git(clone, "remote", "add", "origin", row["url"])
+            leads = str(row.get("origin_head") or "")
+            if leads.startswith(ORIGINS) and REF.fullmatch(leads):
+                _git(clone, "symbolic-ref", ORIGINS + "HEAD", leads)
             head = row["head"] if str(row["head"]).startswith("refs/heads/") else None
             if head:
                 _git(clone, "symbolic-ref", "HEAD", head)
                 if not row["bare"]:
                     _git(clone, "reset", "-q", "--hard")
             bundle.unlink()
+            if row.get("beside"):
+                said.append(f"Commits of yours in Autonomy's own code are in {row['path']}, beside the new one.")
         except (NoBundle, OSError, subprocess.TimeoutExpired) as exc:
             said.append(f"{row['path']} could not be made anew ({str(exc)[:120]}); its commits are in {row['bundle']}")
     try:
