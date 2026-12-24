@@ -695,7 +695,7 @@ def test_a_code_from_the_server_counts_as_much_as_sitting_there(dashboard, capsy
     _begun(dashboard)
     laptop = TestClient(server.app, base_url=LAN, follow_redirects=False)
     assert laptop.get("/api/identity/status").json()["setup"] == {
-        "unfinished": True, "at_computer": False, "code_page": True, "recovery_saved": False}
+        "unfinished": True, "at_computer": False, "code_page": True, "recovery_saved": False, "locked": False}
     again = {"json": {"start_again": True}, "headers": {"origin": LAN}}
     assert laptop.post("/api/identity/unfinished/start-again", **again).status_code == 403
     assert laptop.get("/first-setup").status_code == 200
