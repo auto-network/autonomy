@@ -143,6 +143,34 @@ class TestFeedLinesCore:
 
         assert appender.graph_ingest_offset == 0
 
+    @pytest.mark.parametrize("harness", ["claude", "codex", "grok"])
+    def test_a_refused_write_leaves_the_reader_where_it_was(self, org_env, tmp_path, monkeypatch, harness):
+        """Seen 2026-12-24: every refusal counted the batch's tokens once more
+        and moved its turn numbers on."""
+        jsonl = tmp_path / "sess.jsonl"
+        source_id = _insert_eager_source(org_env, "autonomy", jsonl)
+        appender = GraphAppender(org="autonomy", source_id=source_id, file_path=jsonl, session_meta={}, harness=harness)
+        lines = [_entry_line("Please look at the lending desk", "2026-05-01T10:00:00Z"),
+                 _entry_line("I am looking at it", "2026-05-01T10:00:01Z", role="assistant", uuid="a1")]
+        real, left, start = GraphDB.update_source_summary, [1, 1], json.dumps(appender.extractor.state)
+
+        def refused(self, *a, **kw):
+            if left:
+                left.pop()
+                raise RuntimeError("write refused before time 1")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(GraphDB, "update_source_summary", refused)
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                appender.feed_lines(lines, new_byte_offset=99)
+            assert json.dumps(appender.extractor.state) == start
+        appender.feed_lines(lines, new_byte_offset=99)
+        meta = json.loads(_read_source(org_env, "autonomy", source_id)["metadata"])
+        assert meta["graph_ingest_offset"] == 99
+        if harness == "claude":
+            assert (meta["total_turns"], meta["total_input_tokens"], meta["total_output_tokens"]) == (2, 10, 20)
+            assert [t["turn_number"] for t in _thoughts_for(org_env, "autonomy", source_id)] == [1]
+
     def test_source_missing_returns_flag_no_crash(self, org_env, tmp_path):
         orgs_dir = org_env
         jsonl = tmp_path / "sess.jsonl"

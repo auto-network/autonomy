@@ -1412,6 +1412,10 @@ def _vm_card_fields(row: dict) -> dict:
     return out
 
 
+#: When a graph feed that was refused for the clock is tried again.
+_GRAPH_FEED_AGAIN_S = 3.0
+
+
 class SessionMonitor:
     """DB-backed session registry with background tailing and liveness checking."""
 
@@ -1523,6 +1527,10 @@ class SessionMonitor:
         # via _build_graph_appender's gap catch-up, resuming from the
         # graph_ingest_offset already persisted in the source's metadata).
         self._graph_appenders: dict = {}
+        #: Sessions whose refused graph feed is tried again (_feed_again).
+        self._graph_feeds_due: dict[str, asyncio.Task] = {}
+        #: Those the log has told of, until one goes through.
+        self._graph_feeds_late: set[str] = set()
 
     # ── Registration ──────────────────────────────────────────────
 
@@ -4337,7 +4345,14 @@ class SessionMonitor:
             harness=harness, default_model=default_model,
         )
 
-    def _feed_graph_appender(self, appender) -> None:
+    def _feed_graph_appender(self, appender) -> bool:
+        """False when the write was refused because this clock is a little
+        behind a row that has just arrived from another computer
+        (auto-q9z79): the same lines are to be fed again in a moment."""
+        with appender.feeding:
+            return self._feed_graph_appender_once(appender)
+
+    def _feed_graph_appender_once(self, appender) -> bool:
         """Sync tail-delta read + feed — deliberately independent of the
         viewer's ``_tail_one`` read (separate cursor, separate offset; see
         ``appender.py``'s module docstring). Implements the AC-offset gap-
@@ -4345,10 +4360,12 @@ class SessionMonitor:
         reset before reading; ``size > offset`` resumes from the appender's
         own persisted offset, reading only the tail delta.
         """
+        from tools.network.fleet_sync.compaction import WatermarkError
+
         try:
             st = appender.file_path.stat()
         except OSError:
-            return
+            return True
         if st.st_size < appender.graph_ingest_offset:
             logger.info(
                 "session_monitor: graph appender detected truncation for %s — resetting",
@@ -4358,32 +4375,59 @@ class SessionMonitor:
 
         offset = appender.graph_ingest_offset
         if st.st_size <= offset:
-            return
+            return True
 
         try:
             with open(appender.file_path, "rb") as fh:
                 fh.seek(offset)
                 data = fh.read()
         except OSError:
-            return
+            return True
 
         last_nl = data.rfind(b"\n")
         if last_nl == -1:
-            return  # only a partial trailing line available — wait for more
+            return True  # only a partial trailing line available — wait for more
 
         complete = data[:last_nl + 1]
         lines = complete.splitlines()
         if not lines:
-            return
+            return True
         new_offset = offset + last_nl + 1
 
         try:
             appender.feed_lines(lines, new_byte_offset=new_offset)
+        except WatermarkError:
+            return False
         except Exception:
             logger.exception(
                 "session_monitor: graph appender feed failed for source %s",
                 appender.source_id,
             )
+        return True
+
+    def _feed_again(self, tmux_name: str, appender) -> None:
+        """Feed a refused batch again every few seconds, beside the live view
+        and the end of a session, neither of which waits for it. The next line
+        may be a long time off, or never come. After a minute it is left to
+        that line, and to the next start of the dashboard, which reads on from
+        what the graph has."""
+        if tmux_name in self._graph_feeds_due:
+            return
+
+        async def later():
+            try:
+                for _ in range(20):
+                    await asyncio.sleep(_GRAPH_FEED_AGAIN_S)
+                    if await asyncio.to_thread(self._feed_graph_appender, appender):
+                        self._graph_feeds_late.discard(tmux_name)
+                        return
+                if tmux_name not in self._graph_feeds_late:
+                    self._graph_feeds_late.add(tmux_name)
+                    logger.warning("session_monitor: this computer's clock is behind another's; the last lines of "
+                                   "%s are not in the graph yet", tmux_name)
+            finally:
+                del self._graph_feeds_due[tmux_name]
+        self._graph_feeds_due[tmux_name] = asyncio.create_task(later())
 
     async def _graph_appender_tick(self, tmux_name: str, jsonl_path: Path) -> None:
         """W3: feed the session's GraphAppender with any bytes beyond its
@@ -4412,7 +4456,8 @@ class SessionMonitor:
                 return
             self._graph_appenders[tmux_name] = appender
 
-        await asyncio.to_thread(self._feed_graph_appender, appender)
+        if not await asyncio.to_thread(self._feed_graph_appender, appender):
+            self._feed_again(tmux_name, appender)
 
     async def _final_graph_catchup(self, tmux_name: str, jsonl_path: str) -> None:
         """W3 death path: final gap check + summary refresh, in-process —
@@ -4430,7 +4475,8 @@ class SessionMonitor:
         try:
             appender = self._graph_appenders.pop(tmux_name, None)
             if appender is not None:
-                await asyncio.to_thread(self._feed_graph_appender, appender)
+                if not await asyncio.to_thread(self._feed_graph_appender, appender):
+                    self._feed_again(tmux_name, appender)
                 return
             await asyncio.to_thread(self._final_full_reparse, jsonl_path)
         except Exception:

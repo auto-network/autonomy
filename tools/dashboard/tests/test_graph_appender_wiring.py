@@ -147,6 +147,86 @@ class TestGraphAppenderTick:
         assert len(thoughts) == 1
         assert thoughts[0]["content"] == "Do the thing"
 
+    @pytest.fixture
+    def late(self, setup_env, monkeypatch):
+        """A session whose graph writes are refused ``left`` more times, as
+        while another computer's clock is ahead (seen 2026-12-24)."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from tools.graph.db import GraphDB
+        from tools.network.fleet_sync.compaction import WatermarkError
+
+        tmp_path, db_path, orgs_dir = setup_env
+        jsonl = tmp_path / "sess.jsonl"
+        jsonl.write_bytes(_entry_bytes("Do the thing", "2026-05-01T10:00:00Z", uuid="u1"))
+        _insert_row(db_path, "auto-late", jsonl_path=str(jsonl))
+        sm_mod, mon = _fresh_monitor()
+        monkeypatch.setattr(sm_mod, "_GRAPH_FEED_AGAIN_S", 0.02)
+        monkeypatch.setattr("tools.dashboard.feature_flags.is_enabled", lambda *a, **k: True)
+        w = SimpleNamespace(left=0, tries=0, mon=mon, jsonl=jsonl)
+        real = GraphDB.update_source_summary
+
+        def write(self, *a, **kw):
+            w.tries += 1
+            if w.left:
+                w.left -= 1
+                raise WatermarkError("write refused before time 1")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(GraphDB, "update_source_summary", write)
+
+        async def settled():
+            for _ in range(500):
+                if not mon._graph_feeds_due:
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError("it goes on for good")
+
+        def turns():
+            from tools.dashboard.dao import dashboard_db as ddb
+            source = ddb.get_session("auto-late")["graph_source_id"]
+            return [(t["turn_number"], t["content"]) for t in _thoughts_for(orgs_dir, "autonomy", source)]
+        w.settled, w.turns = settled, turns
+        return w
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("over", [False, True], ids=["it goes on", "it has ended"])
+    async def test_a_refused_feed_is_tried_again_by_itself(self, late, over):
+        late.left = 2
+        await late.mon._graph_appender_tick("auto-late", late.jsonl)
+        # The live view goes on at once; the line is still to come.
+        assert late.tries == 1 and late.turns() == [] and len(late.mon._graph_feeds_due) == 1
+        if over:
+            await late.mon._final_graph_catchup("auto-late", str(late.jsonl))
+            assert "auto-late" not in late.mon._graph_appenders
+        await late.settled()
+        assert late.turns() == [(1, "Do the thing")]
+
+    @pytest.mark.asyncio
+    async def test_a_line_that_comes_meanwhile_is_fed_once_with_the_one_before(self, late):
+        late.left = 1
+        await late.mon._graph_appender_tick("auto-late", late.jsonl)
+        with open(late.jsonl, "ab") as f:
+            f.write(_entry_bytes("And the other", "2026-05-01T10:01:00Z", uuid="u2"))
+        await late.mon._graph_appender_tick("auto-late", late.jsonl)
+        assert late.turns() == [(1, "Do the thing"), (2, "And the other")]
+        await late.settled()
+        assert late.tries == 2  # the try that was due found nothing to feed
+        assert late.turns() == [(1, "Do the thing"), (2, "And the other")]
+
+    @pytest.mark.asyncio
+    async def test_after_a_minute_the_log_says_it_once_and_the_next_line_brings_it(self, late, caplog):
+        late.left = 10 ** 6
+        for _ in range(2):
+            await late.mon._graph_appender_tick("auto-late", late.jsonl)
+            await late.settled()
+        assert late.tries == 2 * 21
+        assert len([r for r in caplog.records if "clock is behind" in r.getMessage()]) == 1
+        assert not [r for r in caplog.records if "feed failed" in r.getMessage()]
+        late.left = 0
+        await late.mon._graph_appender_tick("auto-late", late.jsonl)
+        assert late.turns() == [(1, "Do the thing")]
+
     @pytest.mark.asyncio
     async def test_second_tick_feeds_only_the_delta(self, setup_env):
         tmp_path, db_path, orgs_dir = setup_env

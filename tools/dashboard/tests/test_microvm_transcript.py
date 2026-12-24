@@ -10,6 +10,7 @@ module's own.
 
 from __future__ import annotations
 
+import threading
 import asyncio
 import base64
 import json
@@ -488,6 +489,7 @@ def test_the_end_steps_are_a_container_death_s_minus_the_death(monkeypatch, tmp_
     class Appender:
         """The session's GraphAppender, as the catch-up reads into it."""
         source_id = "src-1"
+        feeding = threading.Lock()
         file_path = transcript
         graph_ingest_offset = len(b'{"n":1}\n')
         fed: list = []

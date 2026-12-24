@@ -48,6 +48,7 @@ close holds it, for the shortest critical section that's still correct.
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 from pathlib import Path
@@ -112,6 +113,8 @@ class GraphAppender:
         self.harness = harness
         self.default_model = default_model
         self.graph_ingest_offset = graph_ingest_offset
+        #: Held by whoever feeds: one batch at a time.
+        self.feeding = threading.Lock()
         # cli_version is informational metadata now (the extractor's chat
         # parse is version-free), so a mid-file resume no longer needs a
         # mandatory backfill read of the rollout header.
@@ -166,7 +169,9 @@ class GraphAppender:
         re-extracted next time. Re-extraction is safe: the resulting turns
         carry the same ``turn_number``s (the extractor state driving them
         wasn't persisted either), and ``_write_new_turns`` dedupes against
-        ``MAX(turn_number)`` already committed.
+        ``MAX(turn_number)`` already committed. The extractor in memory goes
+        back to where it was when the write fails, so the re-fed bytes are
+        numbered and counted as if fed once.
 
         Returns ``{"new_turns": int, "skipped_lines": int,
         "source_missing": bool}``. ``source_missing=True`` means the
@@ -175,6 +180,14 @@ class GraphAppender:
         :meth:`from_source` on the next tick rather than keep feeding a
         stale ``source_id``.
         """
+        before = copy.deepcopy(self.extractor.state)
+        try:
+            return self._feed(lines, new_byte_offset)
+        except BaseException:
+            self.extractor = extractor_class_for_harness(self.harness)(state=before)
+            raise
+
+    def _feed(self, lines: list[bytes], new_byte_offset: int) -> dict:
         new_turns: list[dict] = []
         skipped = 0
         for raw in lines:
