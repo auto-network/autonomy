@@ -196,10 +196,14 @@ def main() -> int:
     extra_mounts: dict[str, str] = {}
     if args.worktree:
         # Override the default read-only repo mount with the writable worktree
-        extra_mounts[args.worktree] = "/workspace/repo"
+        extra_mounts[machine_reach.Ours(args.worktree)] = "/workspace/repo"
     if args.git_dir:
         # Mount .git at the same absolute path so worktree's .git file reference resolves
-        extra_mounts[args.git_dir] = args.git_dir
+        try:
+            extra_mounts[machine_reach.a_copys(args.git_dir)] = args.git_dir
+        except machine_reach.NotGiven as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     metadata: dict = {}
     if args.bead_id:
@@ -328,9 +332,9 @@ def main() -> int:
         )
         caller_mounts: dict = {}
         if args.worktree:
-            caller_mounts[str(args.worktree)] = "/workspace/repo"
+            caller_mounts[machine_reach.Ours(args.worktree)] = "/workspace/repo"
         if args.git_dir:
-            caller_mounts[str(args.git_dir)] = str(args.git_dir)
+            caller_mounts[machine_reach.a_copys(args.git_dir)] = str(args.git_dir)
         plan, _shim_env = build_mount_plan(
             run_dir=run_dir,
             sessions_dir=sessions_dir,
@@ -499,8 +503,8 @@ def main() -> int:
                     cmd += ["--model", resolved_model]
 
         try:
-            machine_reach.require(ws, cmd, [spec.source for spec in plan.specs()])
-        except (machine_reach.NeedsTheOperator, machine_reach.UnknownOption) as exc:
+            machine_reach.require(ws, cmd, plan.specs())
+        except (machine_reach.NeedsTheOperator, machine_reach.UnknownOption, machine_reach.NotGiven) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
 

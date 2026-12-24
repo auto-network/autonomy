@@ -25,6 +25,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from agents.machine_reach import Ours
+
 try:  # the platform's own roots — a source under them is NODE (platform-managed)
     from tools.data_paths import DATA_ROOT as _DATA_ROOT
 except Exception:  # pragma: no cover - keep the module importable in isolation
@@ -86,6 +88,9 @@ class MountSpec:
     #: Propagation of a strict bind: "rslave" (workspace binds) or None
     #: (docker's default, private). Carried from the container_spec.
     bind_propagation: "str | None" = "rslave"
+    #: The launcher chose this source itself (machine_reach.Ours); one out of
+    #: a workspace's row it did not.
+    ours: bool = False
 
     @property
     def dest(self) -> str:
@@ -108,7 +113,7 @@ def mount_spec(source, container_spec: str, required: bool = True,
     refuse = bind_refuse_missing or getattr(container_spec, "bind_refuse_missing", False)
     origin = Origin.HOST if refuse else classify_origin(source)
     propagation = getattr(container_spec, "bind_propagation", "rslave")
-    return MountSpec(str(source), container_spec, origin, required, refuse, propagation)
+    return MountSpec(str(source), container_spec, origin, required, refuse, propagation, isinstance(source, Ours))
 
 
 class MountPlan:

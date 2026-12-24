@@ -37,6 +37,21 @@ test('the words name the workspace, what it reaches, who gets there and where it
   assert.equal(getsOf({has:['all-rights','network','variable:TOKEN']}),'Docker of its own and this computer’s network and TOKEN');
 });
 
+const mail={org:'anchore',org_name:'Anchore',workspace:'@mailbox',name:'Mail',has:['mailbox:mail.password@imap.example.com:993','mailbox:mail.password@smtp.example.com:465']};
+test('a key, a folder and mail servers are named one by one',async()=>{
+  assert.equal(getsOf({has:['key:grok.api-key','folder:/srv/<b>files</b>']}),'One of your own keys: grok.api-key and the folder /srv/<b>files</b> of this computer');
+  assert.equal(getsOf(mail),'imap.example.com, smtp.example.com, with the password mail.password');
+  assert.equal(getsOf({...mail,has:['mailbox:this-computer@h.example:993','mailbox:this-computer@h.example:465']}),'h.example:993, h.example:465, with this computer’s own password');
+  const w=workspaceReachWords({...single,workspaces:[mail]});
+  assert.equal(w.title,'May the mail of Anchore use these servers?');
+  assert.equal(w.effect,'Until you allow it, no mail is read or sent there. It counts for SJC and Home until a server or the password’s name changes.');
+  await openWorkspaceReachCentralApproval(item({...list,workspaces:[mail,{...grype,has:['folder:/srv/<b>files</b>']}]}));
+  assert.deepEqual(all('#fields .field').map(f=>f.textContent),
+    ['Anchore','grypeThe folder /srv/<b>files</b> of this computer','The mail of Anchoreimap.example.com, smtp.example.com, with the password mail.password']);
+  assert.ok(all('#fields b').every(b=>b.textContent!=='files'));
+  assert.match(q('#title').textContent,/^May these 2 keep their rights/);assert.match(q('#effect').textContent,/Mail you leave out waits/);
+});
+
 test('one workspace is allowed by its name',async()=>{
   await openWorkspaceReachCentralApproval(item(single));
   assert.equal(q('#fields input'),null);

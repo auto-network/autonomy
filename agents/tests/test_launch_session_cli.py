@@ -173,3 +173,21 @@ def test_foreground_bridge_when_workspace_denies_host_net(tmp_path, monkeypatch)
     assert "--network=host" not in cmd
     assert "--add-host=host.docker.internal:host-gateway" in cmd
     assert "GRAPH_API=https://host.docker.internal:8080" in cmd
+
+
+@pytest.mark.parametrize("detach", [[], ["--detach"]])
+def test_the_platforms_own_git_folder_goes_into_no_session(tmp_path, monkeypatch, capsys, detach):
+    from tools import data_paths
+    monkeypatch.setattr(data_paths, "DATA_ROOT", tmp_path / "data")
+    _foreground_argv(tmp_path, monkeypatch)
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: ran.append(a) or types.SimpleNamespace(returncode=0))
+    argv = [*sys.argv, *detach, "--git-dir"]
+    copies = tmp_path / "data" / "repos"
+    copies.mkdir(parents=True)
+    (copies / "link").symlink_to(session_launcher.REPO_ROOT)
+    for own in (session_launcher.REPO_ROOT / ".git", copies / "link" / ".git", copies / ".." / "orgs"):
+        monkeypatch.setattr(sys, "argv", [*argv, str(own)])
+        assert launch_session_cli.main() == 1
+        assert "Start a session on it instead" in capsys.readouterr().err
+    assert ran == []

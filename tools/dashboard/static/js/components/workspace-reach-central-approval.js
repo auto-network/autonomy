@@ -3,7 +3,8 @@
  * A workspace gets something of this computer beyond its own container: all
  * rights for a Docker of its own, the computer's network, its folders. One
  * request names one workspace somebody wants to start, or once all that have
- * such rights here. The yes names the ones that are ticked. */
+ * such rights here. The servers that an organization's mail password goes to
+ * are one entry more, under the name '@mailbox'. The yes names the ones that are ticked. */
 import {openApprovalDialog} from './approval-dialog.js';
 
 async function readJson(url, init) {
@@ -16,14 +17,28 @@ async function readJson(url, init) {
 const FULL = 'all-rights';
 const full = (w) => (w.has || []).includes(FULL);
 
+const mail = (w) => w.workspace === '@mailbox';
+
+/** "imap.example.com, smtp.example.com, with the password NAME" */
+function serversOf(w) {
+  const all = (w.has || []).map((has) => /^mailbox:([^@]+)@(.+):(\d+)$/.exec(has)).filter(Boolean);
+  const names = [...new Set(all.map(([, name]) => name))];
+  const several = (port) => all.length !== new Set(all.map(([, , host]) => host)).size ? `:${port}` : '';
+  const which = names.map((name) => (name === 'this-computer' ? 'this computer’s own password' : `the password ${name}`));
+  return `${all.map(([, , host, port]) => host + several(port)).join(', ')}, with ${which.join(' and ')}`;
+}
+
 /** What a workspace gets, in a few words. */
 export function getsOf(w) {
+  if (mail(w)) return serversOf(w);
   const said = [];
   const other = [];
   for (const has of w.has || []) {
     if (has === FULL) said.push('Docker of its own');
     else if (has === 'network') said.push('this computer’s network');
     else if (has === 'folders') said.push('folders of this computer');
+    else if (has.startsWith('folder:')) said.push(`the folder ${has.slice(7)} of this computer`);
+    else if (has.startsWith('key:')) said.push(`one of your own keys: ${has.slice(4)}`);
     else other.push(has.replace(/^(variable|runtime):/, ''));
   }
   if (other.length) said.push(other.join(', '));
@@ -47,6 +62,14 @@ export function workspaceReachWords(review) {
   const sentences = (...said) => said.filter(Boolean).join(' ');
   if (all.length === 1) {
     const [one] = all;
+    if (mail(one)) {
+      return {
+        title: `May the mail of ${one.org_name} use these servers?`, lead: '',
+        intro: 'The mail password is sent to them.',
+        effect: sentences('Until you allow it, no mail is read or sent there.', where ? `It counts for ${where}` : 'It counts',
+          'until a server or the password’s name changes.'),
+      };
+    }
     return {
       title: `May ${one.name} (${one.org_name}) have ${full(one) ? 'full' : 'more'} rights on this computer?`,
       lead: '',
@@ -56,10 +79,11 @@ export function workspaceReachWords(review) {
     };
   }
   return {
-    title: `May these ${all.length} workspaces keep their rights on your computer${where ? 's' : ''}?`,
+    title: `May these ${all.length} ${all.some(mail) ? '' : 'workspaces '}keep their rights on your computer${where ? 's' : ''}?`,
     lead: all.some(full) ? `Sessions with Docker of their own can reach everything on ${where ? 'these computers' : 'this computer'}, your keys and other sessions’ files too.` : '',
     intro: 'These workspaces have these rights today. This version asks you first. Any session of the same organization that can start one can use its rights.',
     effect: sentences('The ones you leave out, or all if you decline, can’t start sessions until you allow them. Running sessions go on.',
+      all.some(mail) && 'Mail you leave out waits: its password is sent nowhere.',
       network, where && `It counts for ${where}.`),
   };
 }
@@ -70,7 +94,7 @@ function listRows(all, lead, key) {
   for (const org of [...new Set(all.map((w) => w.org_name))].sort((a, b) => a.localeCompare(b))) {
     rows.push({control: 'heading', value: org});
     for (const w of all.filter((x) => x.org_name === org).sort((a, b) => full(b) - full(a) || a.name.localeCompare(b.name))) {
-      rows.push({label: w.name, value: getsOf(w), control: 'choice', checked: true, key: key(w)});
+      rows.push({label: mail(w) ? `The mail of ${org}` : w.name, value: getsOf(w), control: 'choice', checked: true, key: key(w)});
     }
   }
   return rows;
@@ -98,7 +122,7 @@ export async function openWorkspaceReachCentralApproval(item, {onResolved = () =
       kind: 'operation', title: words.title, intro: words.intro, linkifyIntro: true,
       organization: one ? {name: one.org_name} : undefined,
       requester: {kind: 'Requested by', name: review.machine || 'This computer', byline: 'This dashboard'},
-      fields: one ? [{label: 'It gets', value: getsOf(one)}] : listRows(all, words.lead, key),
+      fields: one ? [{label: mail(one) ? 'Servers' : 'It gets', value: getsOf(one)}] : listRows(all, words.lead, key),
       effect: words.effect, consequence: '',
       primaryLabel: one ? 'Allow' : 'Allow the ticked ones',
       unavailable: open ? '' : 'This request is no longer available.',
@@ -117,7 +141,7 @@ export async function openWorkspaceReachCentralApproval(item, {onResolved = () =
     decline: open && (item.actions || []).includes('declined')
       ? async () => { await decide('declined', {}); onResolved(); } : null,
     result: {working: 'Allowing…', success: 'Allowed',
-      copy: one ? 'Start the session again. A task that waited goes on by itself.' : 'Tasks that waited go on by themselves.',
+      copy: one && mail(one) ? 'Mail goes on by itself.' : one ? 'Start the session again. A task that waited goes on by itself.' : 'Tasks that waited go on by themselves.',
       fact: {name: one ? one.name : `${all.length} workspaces`, byline: one ? one.org_name : ''}},
     onClose,
   });

@@ -24,8 +24,8 @@ def test_what_every_session_gets_asks_nothing():
     (["--privileged"], {"all-rights"}), (["--privileged=true"], {"all-rights"}),
     (["--network=host"], {"network"}), (["--network", "host"], {"network"}), (["--net=container:x"], {"network"}),
     (["--runtime=sysbox-runc"], {"runtime:sysbox-runc"}),
-    (["-v", "/:/host"], {"folders"}), (["-v", "/var/run/docker.sock:/s"], {"folders"}), (["--mount", "type=bind,src=/var,dst=/v"], {"folders"}),
-    (["--mount=type=bind,source=/,target=/v"], {"folders"}), (["-e", "TOKEN"], {"variable:TOKEN"}), (["-e", "EMPTY="], set())])
+    (["-v", "/:/host"], {"folders", "all-rights"}), (["-v", "/var/run/docker.sock:/s"], {"all-rights"}), (["-v", "/var/lib:/v"], {"folders"}),
+    (["--mount=type=bind,source=/,target=/v"], {"folders", "all-rights"}), (["-e", "TOKEN"], {"variable:TOKEN"}), (["-e", "EMPTY="], set())])
 def test_what_reaches_past_the_container_is_found(more, found):
     assert _of(*more) == found and all(map(reach.is_reach, found))
 
@@ -45,8 +45,9 @@ def test_with_an_option_nobody_has_looked_at_nothing_is_started(workspace, befor
 def test_the_installations_own_folders_are_found_behind_a_volume(monkeypatch, tmp_path):
     from tools import data_paths
     monkeypatch.setattr(data_paths, "DATA_ROOT", tmp_path / "data")
-    for whole in (tmp_path, tmp_path / "data", "/"):
+    for whole in (tmp_path, tmp_path / "data"):
         assert _of(sources=[whole]) == {"folders"}
+    assert _of(sources=["/"]) == {"folders", "all-rights"}
     assert _of(sources=[tmp_path / "data" / "agent-runs" / "auto-1", "/dev/null"]) == frozenset()
 
 
@@ -64,8 +65,8 @@ def workspace(monkeypatch):
     return SimpleNamespace(id="grype", graph_project="anchore", env_from_host=(), recipe=recipe, answers=answers)
 
 
-def _ask(workspace, *more, script="", image=IMAGE):
-    reach.require(workspace, [*PLAIN, *more, *image], [], script)
+def _ask(workspace, *more, script="", image=IMAGE, mounts=(), **kw):
+    reach.require(workspace, [*PLAIN, *more, *image], mounts, script, **kw)
 
 
 def test_the_yes_is_for_the_workspace_as_it_is(workspace):
@@ -102,3 +103,126 @@ def test_an_answer_that_cant_be_read_is_no_yes(workspace, monkeypatch):
     monkeypatch.setattr(reach, "said", fails)
     with pytest.raises(OSError):
         _ask(workspace, "--privileged")
+
+
+# ── what a row gives by a name ──
+
+def _cap(**kw):
+    return SimpleNamespace(**{"implementation": "alpha/x", "package_root": "agents/capabilities/jira", "tool_target": None,
+                              "env_bindings": {}, "secret_file_bindings": {}, **kw})
+
+
+@pytest.mark.parametrize("org, env, found", [
+    ("anchore", {"A": "credential:anchore:token", "B": "file:///x", "C": "host:8080"}, set()),
+    ("anchore", {"A": "credential:grok.api-key"}, {"key:grok.api-key"}),
+    ("anchore", {"A": "credential:autonomy:token"}, {"key:autonomy:token"}),
+    ("personal", {"A": "credential:grok.api-key"}, set()),
+    ("personal", {"A": "credential:anchore:token"}, {"key:anchore:token"}),
+    (None, {"A": "credential:anchore:token"}, {"key:anchore:token"})])
+def test_a_key_that_isnt_the_organizations_is_asked_for_by_name(org, env, found):
+    assert reach.by_name(org, env) == found
+    assert reach.by_name(org, None, [_cap(env_bindings={k: v for k, v in env.items() if v.startswith("credential:")})]) == found
+    links = [SimpleNamespace(key=v.removeprefix("credential:")) for v in env.values() if v.startswith("credential:")]
+    assert reach.by_name(org, links=links) == found
+
+
+def test_a_capability_that_names_a_value_of_the_dashboards_own_asks_too():
+    assert reach.by_name("anchore", None, [_cap(env_bindings={"A": "host:TOKEN"})]) == {"variable:TOKEN"}
+
+
+@pytest.mark.parametrize("name", ["credential:a\nb", "credential:" + "a" * 300, "credential:<b>"])
+def test_what_cant_be_shown_as_it_is_isnt_started(name):
+    with pytest.raises(reach.NotGiven):
+        reach.by_name("anchore", {"A": name})
+
+
+@pytest.mark.parametrize("cap", [
+    _cap(secret_file_bindings={"/run/x": "/etc/x"}), _cap(env_bindings={"A": "file:/etc/x:A"}), _cap(package_root="data"),
+    _cap(package_root="agents/capabilities/jira/../../.."), _cap(package_root="agents/capabilities"), _cap(package_root="agents/capabilities/"), _cap(package_root="agents/capabilities/./x"),
+    _cap(tool_target=SimpleNamespace(source="data/orgs", target="/opt/x"))])
+def test_a_file_or_folder_that_no_package_of_ours_names_is_given_to_nobody(workspace, cap):
+    from agents import session_launcher
+
+    for refused in (lambda: _ask(workspace, capabilities=[cap]), lambda: session_launcher._capability_mounts([cap])):
+        with pytest.raises(reach.NotGiven, match="alpha/x"):
+            refused()
+
+
+def test_every_package_that_is_shipped_is_given():
+    import json
+    from pathlib import Path
+
+    manifests = list((Path(reach.__file__).parent / "capabilities").glob("*/manifest.json"))
+    assert len(manifests) >= 7
+    for manifest in manifests:
+        said = json.loads(manifest.read_text())
+        target = said.get("tool_target")
+        reach.refuse_the_unused([_cap(package_root=said["package_root"], tool_target=SimpleNamespace(**target) if target else None)])
+
+
+def _mount(source, spec="/w"):
+    from agents.mount_plan import mount_spec
+    return mount_spec(source, spec)
+
+
+def test_only_what_the_launcher_chose_is_mounted_without_a_word(workspace, monkeypatch):
+    from agents import workspace_manager
+    given = []
+    monkeypatch.setattr(workspace_manager, "folders_of_this_machine", lambda _w: given)
+    _ask(workspace, mounts=[_mount(reach.Ours("/data/agent-runs/x"))])
+    with pytest.raises(reach.NotGiven, match="/w"):
+        _ask(workspace, mounts=[_mount("/data/agent-runs/another")])
+    given.append("/srv/files")
+    with pytest.raises(reach.NeedsTheOperator) as held:
+        _ask(workspace, mounts=[_mount("/srv/files")])
+    assert held.value.asked == {"folder:/srv/files"}
+    workspace.answers["anchore", "grype"] = {"may": ["folder:/srv/files"], "asked": ["folder:/srv/files"], "runs": held.value.runs}
+    _ask(workspace, mounts=[_mount("/srv/files")])
+    given[:] = ["/srv/other"]
+    with pytest.raises(reach.NeedsTheOperator):
+        _ask(workspace, mounts=[_mount("/srv/other")])
+
+
+def test_a_folder_of_the_machines_own_list_is_what_its_link_leads_to(monkeypatch, tmp_path):
+    from agents import mount_plan, workspace_manager
+    from tools.graph import ops
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    monkeypatch.setattr(ops, "read_set_key", lambda _set, key, **_: {"payload": {"path": str(tmp_path / "link")}} if key == "anchore:files" else None)
+    monkeypatch.setattr(mount_plan, "discover_topology", lambda: SimpleNamespace(is_host_process=True))
+    payload = dict(visibility="machine", machine_id=None, shared_folder=None, subpath=None, container_path="/w", required=True, kind="dir", mode="rw")
+
+    def ws(**kw):
+        return SimpleNamespace(graph_project="anchore", mounts={"grype:files": SimpleNamespace(payload=SimpleNamespace(**{**payload, **kw}), org="anchore", state="raw")})
+    assert workspace_manager.folders_of_this_machine(ws()) == [str(tmp_path / "real")]
+    assert workspace_manager.folders_of_this_machine(ws(shared_folder="x")) == workspace_manager.folders_of_this_machine(ws(subpath="x")) == []
+    mounts = {reach.Ours(tmp_path / "real"): "/ours:ro"}
+    workspace_manager._apply_workspace_mount_settings(ws(), mounts)
+    (source,) = mounts
+    assert source == str(tmp_path / "real") and not _mount(source).ours
+
+
+def test_the_real_row_has_what_is_looked_at():
+    from dataclasses import fields
+
+    from agents.workspace_settings import MaterializedCapability, WorkspaceV1
+    assert {"graph_project", "env", "capabilities", "vault_links", "mounts", "env_from_host"} <= {f.name for f in fields(WorkspaceV1)}
+    assert {"implementation", "package_root", "tool_target", "env_bindings", "secret_file_bindings"} <= {f.name for f in fields(MaterializedCapability)}
+
+
+def test_a_mail_password_goes_only_where_the_operator_said(monkeypatch):
+    server, other = "mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@imap.example.org:993"
+    assert reach.is_reach(server) and not reach.is_reach("mailbox:a@b") and not reach.is_reach("mailbox:a@h:1@x:2")
+    answers = {}
+    monkeypatch.setattr(reach, "said", lambda org, name: answers.get((org, name)))
+    assert reach.mailbox_may("alpha", [server]) is False
+    answers["alpha", reach.MAILBOX] = {"may": [server], "asked": [server], "runs": reach.mark("", "", "")}
+    assert reach.mailbox_may("alpha", [server]) is True
+    assert not any(reach.mailbox_may(*asked) for asked in (("alpha", [server, other]), ("alpha", [other]), ("alpha", []), ("beta", [server])))
+
+
+def test_keys_that_a_member_brings_along_are_not_the_operators(workspace):
+    workspace.env = {"A": "credential:grok.api-key"}
+    with pytest.raises(reach.NeedsTheOperator):
+        _ask(workspace)
+    _ask(workspace, carried=True)

@@ -4,7 +4,9 @@ the operator has said yes to it (graph: bead auto-y6v2v).
 :func:`reach_of` reads the finished ``docker run`` command, the one that is
 started, not a workspace's row. What the launcher gives every session counts
 for nothing; with an option nobody has looked at nothing is started
-(:class:`UnknownOption`). :func:`require` is
+(:class:`UnknownOption`). What a row gives by a name, a key or a folder, is
+asked for by that name (:func:`by_its_rows`), and a mount that the launcher
+didn't choose itself (:class:`Ours`) isn't started. :func:`require` is
 asked with it right before the command runs, on every way of starting.
 
 The yes is for a workspace as it is: another image name, build recipe or start
@@ -19,12 +21,16 @@ have: less passes, more asks again.
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+
+from agents.env_sources import parse_capability_env_source, parse_workspace_env_source
 
 #: All rights on the machine: nested Docker needs them.
 ALL_RIGHTS = "all-rights"
@@ -36,8 +42,19 @@ FOLDERS = "folders"
 VARIABLE = "variable:"
 #: Another runtime: ``runtime:<name>``.
 RUNTIME = "runtime:"
+#: One folder or file that this machine's own list gives the workspace: ``folder:<path>``.
+FOLDER = "folder:"
+#: One entry of the operator's own vault, or of another organization's: ``key:<name>``.
+KEY = "key:"
+#: What an organization's mail password is sent to: ``mailbox:<vault entry>@<host>:<port>``,
+#: said yes to under the name :data:`MAILBOX`, which no workspace has.
+MAIL_SERVER = "mailbox:"
+MAILBOX = "@mailbox"
 
-_FORM = re.compile(r"all-rights|network|folders|variable:[A-Za-z_][A-Za-z0-9_]*|runtime:[A-Za-z0-9_.-]+")
+_FORM = re.compile(r"all-rights|network|folders|variable:[A-Za-z_][A-Za-z0-9_]*|runtime:[A-Za-z0-9_.-]+"
+                   # A path or a name is the row's own text: shown, so bounded and in one line.
+                   r"|folder:/[^\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]{0,500}|key:[A-Za-z0-9_.:/@ -]{1,200}"
+                   r"|mailbox:[A-Za-z0-9_.-]{1,200}@[a-z0-9.-]{1,253}:[0-9]{1,5}")
 
 #: What the launcher gives any session, and gives nothing of the machine.
 _PLAIN_FLAGS = {"--init", "--rm", "-it", "-i", "-t", "-d"}
@@ -52,12 +69,21 @@ def is_reach(value: object) -> bool:
     return isinstance(value, str) and _FORM.fullmatch(value) is not None
 
 
+class Ours(str):
+    """The source of a mount that the launcher itself chose. Any other source
+    came out of a row."""
+
+
+#: Whoever holds this door has all rights on the machine.
+_DOORS = ["/var/run/docker.sock", "/run/docker.sock"]
+
+
 def _installation() -> list[str]:
     """The folders no session is given whole, as this process and as Docker name them."""
     from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_orgs_root
 
     here = Path(__file__).resolve().parent.parent
-    named = [here, DATA_ROOT, HOST_HOME_MOUNT, Path.home(), "/var/run/docker.sock", "/run/docker.sock", "/var/lib/docker",
+    named = [here, DATA_ROOT, HOST_HOME_MOUNT, Path.home(), "/var/lib/docker",
              *(os.environ.get(name) for name in ("AUTONOMY_HOST_ROOT", "AUTONOMY_HOST_HOME", "AUTONOMY_HOST_DATA"))]
     try:
         named.append(resolve_orgs_root())
@@ -80,6 +106,90 @@ def _bind_source(option: str, value: str) -> str | None:
     if parts.get("type", "volume") != "bind":
         return None
     return parts.get("source") or parts.get("src") or "/"
+
+
+class NotGiven(RuntimeError):
+    """What a row names and no workspace gets in this version, whoever asks."""
+
+
+def _unused(cap) -> str | None:
+    """What of *cap*, an enabled capability, nobody gets: a file of this
+    machine, and a folder of the installation that no package of ours names."""
+    if getattr(cap, "secret_file_bindings", None):
+        return "a file of this computer"
+    if any(parse_capability_env_source(v).kind == "file" for v in (getattr(cap, "env_bindings", None) or {}).values()):
+        return "a file of this computer"
+    named = [getattr(cap, "package_root", None), getattr(getattr(cap, "tool_target", None), "source", None)]
+    if any(folder is not None and not _is_a_package(folder) for folder in named):
+        return "a folder of this installation"
+    return None
+
+
+def _is_a_package(folder: str) -> bool:
+    parts = str(folder).split("/")
+    return folder in _shipped() or (parts[:2] == ["agents", "capabilities"] and len(parts) > 2
+                                    and all(part not in ("", ".", "..") for part in parts))
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped() -> frozenset[str]:
+    """The folders that the packages in this checkout name for themselves."""
+    found = set()
+    for manifest in (Path(__file__).resolve().parent / "capabilities").glob("*/manifest.json"):
+        said = json.loads(manifest.read_text())
+        found |= {said.get("package_root"), (said.get("tool_target") or {}).get("source")}
+    return frozenset(found - {None})
+
+
+def a_copys(git_dir: str) -> Ours:
+    """*git_dir*, which a session writes into, as the launcher's own choice:
+    a managed copy's, never the platform's own checkout's."""
+    from tools.data_paths import DATA_ROOT
+
+    if not Path(git_dir).resolve().is_relative_to((DATA_ROOT / "repos").resolve()):
+        raise NotGiven("Tasks can't be started by the dispatcher in this version. Start a session on it instead.")
+    return Ours(git_dir)
+
+
+def refuse_the_unused(capabilities) -> None:
+    for cap in capabilities or ():
+        if (what := _unused(cap)) is not None:
+            raise NotGiven(f"not started: the capability {getattr(cap, 'implementation', '?')} names {what}. "
+                           "No workspace gets that. A secret belongs in the vault.")
+
+
+def _is_its_own(key: str, org: str | None) -> bool:
+    if org == "personal":
+        return ":" not in key
+    return bool(org) and key.startswith(f"{org}:")
+
+
+def by_name(org: str | None, env=None, capabilities=(), links=(), folders=()) -> frozenset[str]:
+    """What a workspace of *org* gets by a name in its row: an entry of a vault
+    that isn't its organization's, a value of the dashboard's own
+    environment, a folder out of this machine's own list."""
+    sources = [parse_workspace_env_source(v) for v in (env or {}).values() if isinstance(v, str)]
+    sources += [parse_capability_env_source(v) for cap in capabilities or () for v in (getattr(cap, "env_bindings", None) or {}).values()]
+    keys = [s.locator for s in sources if s.kind == "credential" and s.valid] + [link.key for link in links or ()]
+    found = {KEY + key for key in keys if not _is_its_own(key, org)}
+    found |= {VARIABLE + s.variable for s in sources if s.kind == "host" and s.valid}
+    found |= {FOLDER + folder for folder in folders}
+    for value in found:
+        if not is_reach(value):
+            raise NotGiven(f"not started: {value[:200]!r} can't be shown as it is, so nobody can be asked about it")
+    return frozenset(found)
+
+
+def by_its_rows(workspace) -> frozenset[str]:
+    """:func:`by_name` for *workspace*, a WorkspaceV1 or None."""
+    if workspace is None:
+        return frozenset()
+    from agents.workspace_manager import folders_of_this_machine
+
+    capabilities = getattr(workspace, "capabilities", None) or ()
+    refuse_the_unused(capabilities)
+    return by_name(workspace.graph_project, getattr(workspace, "env", None), capabilities,
+                   getattr(workspace, "vault_links", None) or (), folders_of_this_machine(workspace))
 
 
 class UnknownOption(RuntimeError):
@@ -120,8 +230,11 @@ def reach_of(command: list[str], sources: Iterable[str] = (), host_env_names: It
     hides. *host_env_names*: variables whose values are the dashboard's own."""
     roots = _installation()
     found = {VARIABLE + name for name in host_env_names}
-    if any(_holds(str(source), roots) for source in sources):
-        found.add(FOLDERS)
+
+    def folder(source: str) -> set[str]:
+        return ({FOLDERS} if _holds(source, roots) else set()) | ({ALL_RIGHTS} if _holds(source, _DOORS) else set())
+    for source in sources:
+        found |= folder(str(source))
     for option, value in _options(command)[0]:
         if option == "-e" and "=" not in value:
             found.add(VARIABLE + value)                 # docker takes it from the dashboard's own
@@ -136,7 +249,7 @@ def reach_of(command: list[str], sources: Iterable[str] = (), host_env_names: It
             found.add(RUNTIME + value)
         elif option in ("--mount", "-v", "--volume"):
             source = _bind_source(option, value)
-            found |= {FOLDERS} if source is not None and _holds(source, roots) else set()
+            found |= folder(source) if source is not None else set()
         else:
             raise UnknownOption(option)
     return frozenset(found)
@@ -200,7 +313,7 @@ def foreseen(workspace) -> tuple[frozenset[str], str]:
     network = ["--network=host"] if workspace.network_host and _on_the_machines_network(discover_topology()) else []
     command = ["docker", "run", *docker_runtime_args(workspace.session_runtime), *network, workspace.image]
     sources = [REPO_ROOT] if getattr(workspace, "host_root_mount_reason", None) else []
-    return (reach_of(command, sources, workspace.env_from_host or ()),
+    return (reach_of(command, sources, workspace.env_from_host or ()) | by_its_rows(workspace),
             mark(workspace.image, provision.get("dockerfile") or "", provision.get("startup_script") or ""))
 
 
@@ -213,7 +326,10 @@ def _on_the_machines_network(topology) -> bool:
 def stands(workspace) -> bool | None:
     """Whether *workspace* could start here now: True, None when nobody has
     said yes to it as it is, False after a no."""
-    asked, runs = foreseen(workspace)
+    try:
+        asked, runs = foreseen(workspace)
+    except NotGiven:
+        return True                                     # nothing to say yes to: the start itself says why it can't
     if not asked:
         return True
     return answered(said(workspace.graph_project, workspace.id), asked, runs)
@@ -236,11 +352,33 @@ def said(org: str, workspace: str) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
-def require(workspace, command: list[str], sources: Iterable[str], start_script: str = "") -> None:
+def mailbox_may(org: str, servers: Iterable[str]) -> bool:
+    """Whether the operator has said yes, on this machine, to every one of
+    *servers* (:data:`MAIL_SERVER`) for *org*'s mail. Asked right before the
+    password leaves, with what it is about to be sent to."""
+    servers = set(servers)
+    return bool(servers) and answered(said(org, MAILBOX), servers, mark("", "", "")) is True
+
+
+def require(workspace, command: list[str], mounts: Iterable, start_script: str = "", *, env=None, capabilities=(),
+            carried: bool = False) -> None:
     """Pass, or :class:`NeedsTheOperator`: asked with the command that is
     started, right before it is. A start that names no workspace has no yes,
-    and neither has one whose answer can't be read."""
-    asked = reach_of(command, sources, getattr(workspace, "env_from_host", None) or ())
+    and neither has one whose answer can't be read. *mounts*: the plan's
+    (mount_plan.MountSpec). One that the launcher didn't choose is started
+    only as a folder out of this machine's own list; *env* and
+    *capabilities*: the start's own, which count where there is no workspace. *carried*:
+    the keys came with the start, from the member who starts it, and none is
+    opened here."""
+    mounts = list(mounts)
+    refuse_the_unused(capabilities)
+    asked = reach_of(command, [m.source for m in mounts], getattr(workspace, "env_from_host", None) or ())
+    named = by_its_rows(workspace) if workspace is not None else by_name(None, env, capabilities)
+    asked |= {value for value in named if not (carried and value.startswith(KEY))}
+    for mount in mounts:
+        if not mount.ours and FOLDER + mount.source not in asked and not {FOLDERS, ALL_RIGHTS} & reach_of(
+                ["docker", "run", "image"], [mount.source]):
+            raise NotGiven(f"not started: nobody has said where the folder at {mount.dest} comes from")
     if not asked:
         return
     who = asker(workspace) if workspace is not None else None

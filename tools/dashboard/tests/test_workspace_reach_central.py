@@ -272,3 +272,64 @@ def test_a_queued_run_ends_with_the_reason_after_a_no(world, monkeypatch):
     monkeypatch.setitem(srv._pending_agentic_launches, "run-1", {})
     asyncio.run(srv._end_declined_run("run-1"))
     assert ended == [("run-1", "Not started: you declined the rights of its workspace on this computer.")] and "run-1" not in srv._pending_agentic_launches
+
+
+# ── an organization's mail servers, in the same request ──
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    from tools.graph import cross_org
+    servers = {"anchore": {"mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@smtp.example.com:465"}}
+    monkeypatch.setattr(reach, "_servers_here", lambda org: frozenset(servers.get(org, ())))
+    monkeypatch.setattr(cross_org, "list_org_slugs", lambda **_: ["anchore", "autonomy"])
+    return servers
+
+
+def test_many_tries_for_mail_are_one_request(world, mailbox):
+    asked = reach.ask_for_mailbox("anchore")
+    assert asked and {reach.ask_for_mailbox("anchore") for _ in range(5)} == {asked} and len(world.open()) == 1
+    assert reach.ask_for_mailbox("autonomy") is None                       # it has none
+    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
+    world.answer(asked, "anchore:@mailbox")
+    assert machine_reach.mailbox_may("anchore", mailbox["anchore"]) and world.open() == []
+    mailbox["anchore"] = {"mailbox:mail.password@imap.example.org:993"}    # whoever changed it
+    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
+    again = reach.ask_for_mailbox("anchore")
+    assert again not in (None, asked)
+    world.answer(again)
+    assert reach.ask_for_mailbox("anchore") is None and world.open() == []
+
+
+def test_a_yes_to_servers_that_changed_meanwhile_is_none(world, mailbox):
+    asked = reach.ask_for_mailbox("anchore")
+    mailbox["anchore"] = {"mailbox:mail.password@imap.example.org:993"}
+    world.answer(asked, "anchore:@mailbox")
+    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
+
+
+def test_the_list_at_the_update_names_the_mail_too(world, mailbox):
+    reach.ask_for_the_waiting()
+    (only,) = world.open()
+    assert [w["workspace"] for w in only.request.payload["safe_review"]["workspaces"]] == ["@mailbox", "grype", "syft"]
+    assert only.request.payload["safe_review"]["first"] is True
+
+
+def test_a_workspace_that_nobody_gets_doesnt_stop_the_list(world, mailbox):
+    bad = SimpleNamespace(implementation="anchore/x", package_root="data", tool_target=None, env_bindings={}, secret_file_bindings={})
+    world.spaces["anchore", "syft"].capabilities = (bad,)
+    reach.ask_for_the_waiting()
+    assert [w["workspace"] for w in world.open()[0].request.payload["safe_review"]["workspaces"]] == ["@mailbox", "grype"]
+    assert machine_reach.stands(world.spaces["anchore", "syft"]) is True   # the start itself says why
+    with pytest.raises(machine_reach.NotGiven):
+        _start(world, "syft")
+
+
+def test_a_key_of_the_operators_own_is_asked_for_by_name(world):
+    plain = world.spaces["autonomy", "plain"]
+    plain.env = {"XAI_API_KEY": "credential:grok.api-key", "OTHER": "credential:autonomy:x"}
+    asked = _held_back(world, name="plain", org="autonomy")
+    assert world.open()[0].request.payload["safe_review"]["workspaces"][0]["has"] == ["key:grok.api-key"]
+    world.answer(asked, "autonomy:plain")
+    _start(world, "plain", "autonomy")
+    plain.env["XAI_API_KEY"] = "credential:another"
+    assert _held_back(world, name="plain", org="autonomy") != asked

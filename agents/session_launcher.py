@@ -115,11 +115,11 @@ def _capability_mounts(capabilities) -> dict[str, str]:
       graph://86e04207-a25 § Example 2. The shim directory exposing
       ``expose_commands`` is materialized separately (see
       :func:`_capability_command_surface`).
-    * every ``secret_file_bindings`` entry mounts the host source at the
-      declared container path read-only. Secret values stay file-based —
-      they are never injected as env vars per the runtime model
-      (graph://86e04207-a25 § Runtime materialization).
+    * a capability with ``secret_file_bindings`` is refused
+      (:func:`machine_reach.refuse_the_unused`): a secret belongs in the
+      vault, and no workspace gets a file of this machine.
     """
+    machine_reach.refuse_the_unused(capabilities)
     mounts: dict[str, str] = {}
     for cap in capabilities:
         package_host = REPO_ROOT / cap.package_root
@@ -142,15 +142,13 @@ def _capability_mounts(capabilities) -> dict[str, str]:
             tt = cap.tool_target
             tt_host = REPO_ROOT / tt.source
             mounts[str(tt_host)] = f"{tt.target}:ro"
-        for container_path, host_source in cap.secret_file_bindings.items():
-            mounts[host_source] = f"{container_path}:ro"
     return mounts
 
 
 def capability_package_sources(capabilities) -> tuple[str, ...]:
     """The host directories :func:`_capability_mounts` mounts from this
     platform checkout for *capabilities*: each package root and each
-    ``tool_target`` source (never a secret file binding)."""
+    ``tool_target`` source."""
     out: list[str] = []
     for cap in capabilities or ():
         out.append(str(REPO_ROOT / cap.package_root))
@@ -403,11 +401,8 @@ def _resolve_env_source(env_name: str, source: str) -> str | None:
 
     * ``host:VAR_NAME`` — read ``os.environ["VAR_NAME"]`` at launch
       time. Drops the binding if the host env var is unset.
-    * ``file:/abs/path:VAR_NAME`` — parse the file as dotenv-style
-      ``KEY=VALUE`` pairs (``#`` comments and blank lines skipped;
-      values may be optionally double- or single-quoted) and return
-      ``VAR_NAME``'s value. Drops the binding if the file is missing,
-      unreadable, or the var is absent.
+    * ``file:`` — no workspace gets a file of this machine: the start
+      is refused before (:func:`machine_reach.refuse_the_unused`).
     * any other string — passed through verbatim. Keeps test fixtures
       and any direct-literal callers working without migration; a
       future vault-backed scheme will register here.
@@ -436,53 +431,6 @@ def _resolve_env_source(env_name: str, source: str) -> str | None:
             return None
         return value
 
-    if parsed.kind == "file":
-        path_str, var = parsed.locator, parsed.variable
-        if not parsed.valid:
-            if parsed.error == "missing_separator":
-                logger.warning(
-                    "capability env %s: malformed file source %r (expected "
-                    "file:/path:VAR_NAME)", env_name, source,
-                )
-            else:
-                logger.warning(
-                    "capability env %s: malformed file source %r", env_name, source,
-                )
-            return None
-        path = Path(path_str)
-        if not path.is_file():
-            logger.info(
-                "capability env %s: file %s missing; binding dropped",
-                env_name, path,
-            )
-            return None
-        try:
-            text = path.read_text()
-        except OSError:
-            logger.exception(
-                "capability env %s: failed reading %s", env_name, path,
-            )
-            return None
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if "=" not in stripped:
-                continue
-            key, val = stripped.split("=", 1)
-            if key.strip() != var:
-                continue
-            val = val.strip()
-            # Strip a single matching pair of surrounding quotes.
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
-            return val
-        logger.info(
-            "capability env %s: var %r not in %s; binding dropped",
-            env_name, var, path,
-        )
-        return None
-
     if parsed.kind == "credential":
         key = parsed.locator
         if not parsed.valid:
@@ -503,6 +451,9 @@ def _resolve_env_source(env_name: str, source: str) -> str | None:
             )
             return None
         return value
+
+    if parsed.kind == "file":
+        return None
 
     # Plain literal value — backward compat with test fixtures and any
     # caller that hasn't migrated to the source-scheme syntax.
@@ -2421,6 +2372,9 @@ def build_mount_plan(
     """
     from agents.mount_plan import MountPlan, mount_spec
 
+    def own(source, spec):
+        return mount_spec(machine_reach.Ours(source), spec)
+
     transcript_mount = transcript_dir(harness)
     plan = MountPlan(allow_docker_socket=allow_docker_socket)
     # Beads state comes from the STATE volume, not the code volume. It is
@@ -2485,12 +2439,12 @@ def build_mount_plan(
         pass
     except OSError as exc:
         logger.warning("beads: could not make the masked file in %s (%s)", beads_src, exc)
-    plan.set(mount_spec(beads_src, "/data/.beads"), replace=False)
+    plan.set(own(beads_src, "/data/.beads"), replace=False)
     # ``.beads`` is rw for bd, but its dolt-remote credential is host-only
     # material no session reads; mask it with an empty ro device bind (auto-j3oj3).
-    plan.set(mount_spec("/dev/null", "/data/.beads/.beads-credential-key:ro"), replace=False)
-    plan.set(mount_spec(run_dir, "/workspace/output"), replace=False)
-    plan.set(mount_spec(sessions_dir, transcript_mount), replace=False)
+    plan.set(own("/dev/null", "/data/.beads/.beads-credential-key:ro"), replace=False)
+    plan.set(own(run_dir, "/workspace/output"), replace=False)
+    plan.set(own(sessions_dir, transcript_mount), replace=False)
 
     # Caller mounts: dispatcher worktrees/clones/git-metadata/artifacts (NODE, under
     # DATA_ROOT) plus workspace-declared host paths (HOST), or the CLI's
@@ -2502,7 +2456,7 @@ def build_mount_plan(
     if not plan.has_dest("/workspace/repo"):
         snapshot = _ensure_platform_snapshot()
         if snapshot is not None:
-            plan.set(mount_spec(snapshot, "/workspace/repo:ro"), replace=False)
+            plan.set(own(snapshot, "/workspace/repo:ro"), replace=False)
 
     # Nested data/uploads view — only where its mount point exists (a read-only
     # /workspace/repo without data/uploads makes runc's mkdir an OCI failure).
@@ -2514,21 +2468,21 @@ def build_mount_plan(
             and (Path(repo_mount_host) / "data" / "uploads").is_dir()
             and not plan.has_dest("/workspace/repo/data")
             and not plan.has_dest(uploads_target)):
-        plan.set(mount_spec(DATA_ROOT / "uploads", f"{uploads_target}:ro"), replace=False)
+        plan.set(own(DATA_ROOT / "uploads", f"{uploads_target}:ro"), replace=False)
 
     # Capability mounts / shim / skills (launch_session only; fill-if-absent, so a
     # caller mount at the same dest still wins).
     shim_env: dict = {}
     if include_capabilities:
         for host_path, container_spec in _capability_mounts(capabilities).items():
-            plan.set(mount_spec(host_path, container_spec), replace=False)
+            plan.set(own(host_path, container_spec), replace=False)
         shim_mounts, shim_env = _capability_command_surface(capabilities, run_dir,
                                                             gh_broker=gh_broker)
         for host_path, container_spec in shim_mounts.items():
-            plan.set(mount_spec(host_path, container_spec), replace=False)
+            plan.set(own(host_path, container_spec), replace=False)
         for host_path, container_spec in _capability_skill_surface(
                 capabilities, run_dir, harness).items():
-            plan.set(mount_spec(host_path, container_spec), replace=False)
+            plan.set(own(host_path, container_spec), replace=False)
 
     # Codex trust pre-seed: worktree_host from the plan built so far (before the
     # optional tool mounts) — the pre-refactor derivation point.
@@ -2542,14 +2496,14 @@ def build_mount_plan(
     for host_path, container_spec in _resolve_optional_tool_mounts(
         worktree_host=worktree_host, run_dir=run_dir, working_dir=working_dir,
     ).items():
-        plan.set(mount_spec(host_path, container_spec))
+        plan.set(own(host_path, container_spec))
 
     if global_claude_md is not None:
-        plan.set(mount_spec(global_claude_md, "/home/agent/.claude/CLAUDE.md:ro"))
+        plan.set(own(global_claude_md, "/home/agent/.claude/CLAUDE.md:ro"))
         # Mirror to AGENTS.md so Codex picks up the same workspace primer.
-        plan.set(mount_spec(global_claude_md, "/home/agent/.codex/AGENTS.md:ro"))
+        plan.set(own(global_claude_md, "/home/agent/.codex/AGENTS.md:ro"))
     if startup_script is not None:
-        plan.set(mount_spec(startup_script, "/startup.sh:ro"))
+        plan.set(own(startup_script, "/startup.sh:ro"))
 
     # Asked while nobody else has the directory: _refuse_a_live_predecessor.
     for spec in plan.specs():
@@ -3896,8 +3850,8 @@ def launch_session(
     # operator's own act (server._host_start_refused).
     if not host_terminal:
         try:
-            machine_reach.require(for_workspace, cmd, [spec.source for spec in plan.specs()],
-                                  start_script_text(plan))
+            machine_reach.require(for_workspace, cmd, plan.specs(), start_script_text(plan),
+                                  env=prep.extra_env, capabilities=capabilities, carried=carried is not None)
         except BaseException:
             auth_db.revoke_token(name)
             raise

@@ -9,7 +9,8 @@ start asks again.
 
 The answer is written into the machine's own store (``autonomy.machine.workspace-reach``)
 by each of the operator's machines for itself, when the tap reaches it, and
-only for a workspace that is the same there. A machine that is away does so
+only for a workspace that is the same there. An organization's mail servers,
+which its password goes to, are one more such entry (:func:`ask_for_mailbox`). A machine that is away does so
 when it is back; until then a start there waits.
 """
 
@@ -58,6 +59,23 @@ def item_for(workspace, asked, runs: str) -> dict:
         org_name = None
     return {"org": workspace.graph_project, "org_name": str(org_name or workspace.graph_project)[:80], "workspace": workspace.id,
             "name": str(getattr(workspace, "name", None) or workspace.id)[:80], "has": sorted(asked), "runs": runs}
+
+
+def _servers_here(org: str) -> frozenset[str]:
+    """What *org*'s mail password would be sent to on this machine now."""
+    from agents.capabilities.mailbox.backend import api
+
+    return frozenset(getattr(api, "servers_here", lambda _org: ())(org))
+
+
+def _mailbox_item(org: str) -> dict | None:
+    """The entry for *org*'s mail servers, None when it has none here."""
+    from types import SimpleNamespace
+
+    servers = _servers_here(org)
+    if not servers:
+        return None
+    return item_for(SimpleNamespace(graph_project=org, id=machine_reach.MAILBOX, name="Mail"), servers, machine_reach.mark("", "", ""))
 
 
 def _machines() -> tuple[str, list[str]]:
@@ -122,6 +140,8 @@ def inbox_text(status: ApprovalStatus) -> tuple[str, str | None]:
     review = status.request.payload.get("safe_review") or {}
     items = review.get("workspaces") or []
     if len(items) == 1:
+        if items[0].get("workspace") == machine_reach.MAILBOX:
+            return "Mail servers", str(items[0].get("org_name") or "?")
         return "Rights on this computer", f"{items[0].get('name') or '?'} ({items[0].get('org_name') or '?'})"
     return "Rights on this computer", f"{len(items)} workspaces"
 
@@ -196,10 +216,17 @@ def ask_for(needs: machine_reach.NeedsTheOperator, *, by_person: bool) -> str | 
 
 def ask_for_workspace(workspace, *, by_person: bool = False) -> str | None:
     """The request for *workspace*, before anything starts; None when it needs none."""
-    asked, runs = machine_reach.foreseen(workspace)
-    if not asked or machine_reach.stands(workspace):
+    if machine_reach.stands(workspace):
         return None
+    asked, runs = machine_reach.foreseen(workspace)
     return ask([item_for(workspace, asked, runs)], by_person=by_person)
+
+
+def ask_for_mailbox(org: str, *, by_person: bool = False) -> str | None:
+    """The request for *org*'s mail servers as they are now: the one that is
+    open, or a new one. None after a no, and when it has none."""
+    item = _mailbox_item(org)
+    return ask([item], by_person=by_person) if item else None
 
 
 #: Workspaces the dispatcher waits for (agents/dispatcher.py), by "org:workspace".
@@ -225,6 +252,7 @@ def _ask_for_the_waiting() -> None:
     from agents import workspace_settings
     from tools.data_paths import DATA_ROOT
     from tools.graph import settings_ops
+    from tools.graph.cross_org import list_org_slugs
 
     if not _taken_in:
         take_in_the_answers()
@@ -232,9 +260,17 @@ def _ask_for_the_waiting() -> None:
     if settings_ops.read_set_member(_FIRST, "default", org="machine") is None:
         items = []
         for workspace in workspace_settings.load_workspaces().values():
-            asked, runs = machine_reach.foreseen(workspace)
+            try:
+                asked, runs = machine_reach.foreseen(workspace)
+            except machine_reach.NotGiven as exc:       # no question for the operator: a start says it
+                logger.warning("workspace %s of %s: %s", workspace.id, workspace.graph_project, exc)
+                continue
             if asked and not machine_reach.stands(workspace):
                 items.append(item_for(workspace, asked, runs))
+        for org in list_org_slugs():
+            item = _mailbox_item(org)
+            if item and not machine_reach.mailbox_may(org, item["has"]):
+                items.append(item)
         approval = ask(sorted(items, key=key_of), first=True) if items else None
         settings_ops.upsert_by_key(_FIRST, 1, "default", {"asked": len(items), "approval_id": approval or ""}, org="machine")
     try:
@@ -257,6 +293,8 @@ def _same_here(item: dict) -> bool:
     from agents import workspace_settings
 
     try:
+        if item["workspace"] == machine_reach.MAILBOX:
+            return _servers_here(item["org"]) == set(item["has"])
         workspace = workspace_settings.get_workspace(item["workspace"], org=item["org"])
         return machine_reach.foreseen(workspace)[1] == item["runs"]
     except Exception:  # noqa: BLE001 - it isn't here, or can't be read: a start will ask

@@ -30,6 +30,13 @@ GOLDEN = Path(__file__).parent / "golden" / "launch_preparation.json"
 FROZEN = _real_datetime(2026, 11, 6, 23, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _the_operator_said_yes(monkeypatch):
+    """What a start is asked about is tests/test_machine_reach.py's."""
+    from agents import machine_reach
+    monkeypatch.setattr(machine_reach, "require", lambda *_, **__: None)
+
+
 class _FrozenDatetime(_real_datetime):
     @classmethod
     def now(cls, tz=None):

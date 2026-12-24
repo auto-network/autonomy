@@ -137,8 +137,8 @@ def the_operator(monkeypatch):
     asked = []
     says = {"yes": True}
 
-    def require(workspace, command, sources, start_script=""):
-        reach = machine_reach.reach_of(command, sources, getattr(workspace, "env_from_host", None) or ())
+    def require(workspace, command, mounts, start_script="", **_):
+        reach = machine_reach.reach_of(command, [m.source for m in mounts], getattr(workspace, "env_from_host", None) or ())
         asked.append((workspace, set(reach), start_script))
         if reach and not says["yes"]:
             raise machine_reach.NeedsTheOperator(None, reach, "")
@@ -812,16 +812,12 @@ def _jira_capability() -> MaterializedCapability:
         package_root="agents/capabilities/jira",
         mount_target=f"{CAPABILITIES_MOUNT_DIR}/autonomy-jira",
         required_env=("JIRA_EMAIL", "JIRA_BASE_URL"),
-        required_secret_files=("/run/secrets/jira_token",),
         tool_paths=("agents/capabilities/jira/tools",),
         primer_path="agents/capabilities/jira/primer.md",
         skill_path="agents/capabilities/jira/SKILL.md",
         env_bindings={
             "JIRA_EMAIL": "ops@example.com",
             "JIRA_BASE_URL": "https://example.atlassian.net",
-        },
-        secret_file_bindings={
-            "/run/secrets/jira_token": "/etc/autonomy/secrets/jira_token",
         },
     )
 
@@ -884,7 +880,7 @@ def test_image_baked_capability_mounts_package_root_and_env(
     assert not any(e.startswith("JIRA_") for e in envs)
 
 
-def test_mounted_tools_capability_secret_file_and_env(
+def test_mounted_tools_capability_package_and_env(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
     _run(
@@ -900,31 +896,21 @@ def test_mounted_tools_capability_secret_file_and_env(
         m.endswith(f"agents/capabilities/jira:{CAPABILITIES_MOUNT_DIR}/autonomy-jira:ro")
         for m in mounts
     )
-    # Secret-file mount lands at the declared container path.
-    assert (
-        "/etc/autonomy/secrets/jira_token:/run/secrets/jira_token:ro" in mounts
-    )
     # Non-secret env bindings are exported.
     assert "JIRA_EMAIL=ops@example.com" in envs
     assert "JIRA_BASE_URL=https://example.atlassian.net" in envs
 
 
-def test_secret_token_is_not_injected_as_env(
+def test_a_capability_with_a_file_of_the_machine_is_not_started(
     tmp_path, fake_creds, fake_crosstalk, captured_run,
 ):
-    """Acceptance criterion: secret-file delivery stays file-based."""
-    _run(
-        output_dir=str(tmp_path / "run"),
-        capabilities=(_jira_capability(),),
-    )
-    cmd = captured_run[0]
-    envs = _envs(cmd)
-    # The Jira token must NOT appear as an env var (no JIRA_TOKEN= etc.).
-    for env_spec in envs:
-        assert "jira_token" not in env_spec.lower()
-        assert "JIRA_TOKEN" not in env_spec
-        # Sanity: the secret host path must not have leaked into env either.
-        assert "/etc/autonomy/secrets/jira_token" not in env_spec
+    from dataclasses import replace
+
+    from agents import machine_reach
+    with pytest.raises(machine_reach.NotGiven, match="autonomy/jira"):
+        _run(output_dir=str(tmp_path / "run"),
+             capabilities=(replace(_jira_capability(), secret_file_bindings={"/run/x": "/etc/x"}),))
+    assert not any(cmd[:2] == ["docker", "run"] for cmd in captured_run)
 
 
 def test_capability_skill_installed_at_claude_discovery_path(
@@ -1038,10 +1024,6 @@ def test_both_capabilities_render_without_clobber(
     assert "GH_TOKEN=ghp_value" in envs
     assert "JIRA_EMAIL=ops@example.com" in envs
     assert "JIRA_BASE_URL=https://example.atlassian.net" in envs
-    # Secret file present.
-    assert (
-        "/etc/autonomy/secrets/jira_token:/run/secrets/jira_token:ro" in mounts
-    )
 
 
 # ── tool_target / command-surface (auto-1webn.2) ────────────
@@ -1058,7 +1040,6 @@ def _jira_with_tool_target() -> MaterializedCapability:
         package_root="agents/capabilities/jira",
         mount_target=f"{CAPABILITIES_MOUNT_DIR}/autonomy-jira",
         required_env=("JIRA_EMAIL", "JIRA_BASE_URL"),
-        required_secret_files=("/run/secrets/jira_token",),
         primer_path="agents/capabilities/jira/primer.md",
         skill_path="agents/capabilities/jira/SKILL.md",
         tool_target=CapabilityToolTarget(
@@ -1074,9 +1055,6 @@ def _jira_with_tool_target() -> MaterializedCapability:
         env_bindings={
             "JIRA_EMAIL": "ops@example.com",
             "JIRA_BASE_URL": "https://example.atlassian.net",
-        },
-        secret_file_bindings={
-            "/run/secrets/jira_token": "/etc/autonomy/secrets/jira_token",
         },
     )
 
@@ -1203,8 +1181,7 @@ def test_tool_target_without_expose_commands_skips_shim_dir(
 class TestResolveEnvSource:
     """``env_bindings`` values support source schemes so the actual
     secret never sits in the graph DB. ``host:VAR_NAME`` forwards a
-    dashboard-host env var; ``file:/path:VAR_NAME`` reads VAR_NAME from
-    a dotenv-style file. Plain strings still pass through verbatim
+    dashboard-host env var. Plain strings still pass through verbatim
     for backward compat with test fixtures and direct-literal callers.
     """
 
@@ -1223,41 +1200,11 @@ class TestResolveEnvSource:
     def test_host_scheme_rejects_empty_var_name(self):
         assert session_launcher._resolve_env_source("GH_TOKEN", "host:") is None
 
-    def test_file_scheme_resolves_from_dotenv(self, tmp_path):
+    def test_no_file_of_the_machine_is_read(self, tmp_path):
         envfile = tmp_path / "secrets.env"
-        envfile.write_text(
-            "# comment\n"
-            "OTHER=ignored\n"
-            'GH_TOKEN="ghp_from_file"\n'
-            "BLANK=\n"
-        )
+        envfile.write_text("GH_TOKEN=ghp_from_file\n")
         assert session_launcher._resolve_env_source(
             "GH_TOKEN", f"file:{envfile}:GH_TOKEN",
-        ) == "ghp_from_file"
-
-    def test_file_scheme_handles_unquoted_values(self, tmp_path):
-        envfile = tmp_path / "secrets.env"
-        envfile.write_text("GH_TOKEN=ghp_unquoted\n")
-        assert session_launcher._resolve_env_source(
-            "GH_TOKEN", f"file:{envfile}:GH_TOKEN",
-        ) == "ghp_unquoted"
-
-    def test_file_scheme_drops_when_file_missing(self, tmp_path):
-        missing = tmp_path / "nope.env"
-        assert session_launcher._resolve_env_source(
-            "GH_TOKEN", f"file:{missing}:GH_TOKEN",
-        ) is None
-
-    def test_file_scheme_drops_when_var_absent(self, tmp_path):
-        envfile = tmp_path / "secrets.env"
-        envfile.write_text("OTHER=value\n")
-        assert session_launcher._resolve_env_source(
-            "GH_TOKEN", f"file:{envfile}:GH_TOKEN",
-        ) is None
-
-    def test_file_scheme_rejects_malformed_source(self):
-        assert session_launcher._resolve_env_source(
-            "GH_TOKEN", "file:/no/var/separator",
         ) is None
 
     def test_plain_literal_passes_through_for_backward_compat(self):
@@ -3543,7 +3490,7 @@ def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_cred
     ({}, set()), ({"harness": "codex"}, set()), ({"detach": False}, set()), ({"prompt": "do it"}, set()),
     ({"network_host": False, "needs_nested_docker": False}, set()),
     ({"needs_nested_docker": True}, {"all-rights"}), ({"runtime": "privileged"}, {"all-rights"}), ({"runtime": "sysbox"}, {"runtime:sysbox-runc"}),
-    ({"network_host": True}, {"network"}), ({"mounts": {"/": "/host:ro"}}, {"folders"})])
+    ({"network_host": True}, {"network"}), ({"mounts": {"/": "/host:ro"}}, {"folders", "all-rights"})])
 def test_only_what_reaches_past_the_container_is_asked(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, kw, reach):
     """Of the command that runs, with everything the launcher adds by itself."""
     from types import SimpleNamespace

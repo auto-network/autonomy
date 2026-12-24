@@ -42,6 +42,13 @@ SECRETS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _the_operator_said_yes(monkeypatch):
+    """What a start is asked about is tests/test_machine_reach.py's."""
+    from agents import machine_reach
+    monkeypatch.setattr(machine_reach, "require", lambda *_, **__: None)
+
+
 @pytest.fixture
 def secret_sources(monkeypatch):
     monkeypatch.setattr(session_launcher.secrets, "token_urlsafe", lambda n=32: RAW_TOKEN)

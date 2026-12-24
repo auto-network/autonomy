@@ -14,6 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from agents.machine_reach import Ours
 from tools.disclosure.scan_key import scan_key
 
 _FIELDS = ("session", "repo", "org")
@@ -61,7 +62,7 @@ def clone_of(values: dict) -> Path:
 
 def mounts(payload: dict) -> dict[str, str]:
     """The container's extra mounts: the clone and the verifier, read-only."""
-    return {str(clone_of(_checked(payload))): "/repo:ro", str(SCANNER_DIR): "/opt/disclosure:ro"}
+    return {Ours(clone_of(_checked(payload))): "/repo:ro", Ours(SCANNER_DIR): "/opt/disclosure:ro"}
 
 
 def build_primer(payload: dict) -> str:

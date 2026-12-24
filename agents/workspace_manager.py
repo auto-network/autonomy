@@ -64,6 +64,7 @@ from agents.workspace_settings import (
     WorkspaceMountMissingError,
 )
 from agents import kept_work, mount_plan
+from agents.machine_reach import Ours
 
 #: The org-partitioned volume workspace mounts resolve inside (auto-m7vh7).
 ORGS_VOLUME_NAME = "autonomy-orgs"
@@ -1802,13 +1803,13 @@ def prepare_session_mounts(
             _install_invalidation_hooks(
                 worktree, _worktree_basename(repo.url),
             )
-            mounts[str(worktree)] = repo.mount
+            mounts[Ours(worktree)] = repo.mount
             # Worktree's .git file points at an absolute host path inside the
             # managed clone — mount the clone at that same path (rw) so the
             # container can resolve it and so ``git add``/``commit`` can
             # write the worktree's per-worktree git state (index, refs) that
             # lives at ``<clone>/.git/worktrees/<name>/``.
-            mounts[str(clone)] = str(clone)
+            mounts[Ours(clone)] = str(clone)
             # Protect the bare clone's shared worktree metadata from cross-
             # container corruption (e.g. an in-container ``git worktree prune``
             # that decides every sibling session's host path is missing).
@@ -1832,14 +1833,14 @@ def prepare_session_mounts(
                 clone, own_metadata_name, worktree,
                 worktrees_dir=worktrees_dir,
             )
-            mounts[str(git_worktrees_dir)] = f"{git_worktrees_dir}:ro"
-            mounts[str(git_worktrees_dir / own_metadata_name)] = str(
+            mounts[Ours(git_worktrees_dir)] = f"{git_worktrees_dir}:ro"
+            mounts[Ours(git_worktrees_dir / own_metadata_name)] = str(
                 git_worktrees_dir / own_metadata_name
             )
         else:
             if id(repo) not in kept:
                 _update_readonly_clone(clone, git_timeout=git_timeout, **({"moved": moved} if moved else {}))
-            mounts[str(clone)] = f"{repo.mount}:ro"
+            mounts[Ours(clone)] = f"{repo.mount}:ro"
         if progress_callback is not None:
             try:
                 progress_callback(idx + 1, total, _worktree_basename(repo.url))
@@ -1923,7 +1924,24 @@ def _machine_located_mount_source(key: str, org: str) -> str | None:
     except GraphDBMissing:
         return None
     path = ((row or {}).get("payload") or {}).get("path")
-    return str(path) if isinstance(path, str) and path else None
+    if not isinstance(path, str) or not path:
+        return None
+    # Where the paths are this process's own, a link is what it leads to.
+    return os.path.realpath(path) if mount_plan.discover_topology().is_host_process else os.path.normpath(path)
+
+
+def folders_of_this_machine(workspace: WorkspaceV1) -> list[str]:
+    """The folders that this machine's own list gives *workspace*: the sources
+    :func:`_apply_workspace_mount_settings` mounts for its machine-located mounts."""
+    found = []
+    for key, rs in (getattr(workspace, "mounts", None) or {}).items():
+        payload = rs.payload
+        if (_pinned_elsewhere(payload) is None and getattr(payload, "shared_folder", None) is None
+                and payload.subpath is None and workspace.graph_project):
+            source = _machine_located_mount_source(key, workspace.graph_project)
+            if source is not None:
+                found.append(source)
+    return found
 
 
 def _mount_is_node_storage(payload) -> bool:
@@ -2421,7 +2439,7 @@ def _apply_workspace_mount_settings(
             if spec is None:
                 continue
             host_path, container_spec, _node_path = spec
-            mounts[host_path] = container_spec
+            mounts[Ours(host_path)] = container_spec
         else:
             # MACHINE-LOCATED: the org row carries no location; this
             # machine's own artifact-path row supplies it. No row means
@@ -2492,6 +2510,7 @@ def _apply_workspace_mount_settings(
                         mount_key=key,
                         reason=f"declares kind=file but {source} is not a "
                                f"regular file")
+            mounts.pop(source, None)  # a name of ours for it doesn't make it ours
             mounts[source] = mount_plan.BindRefuseMissing(
                 f"{payload.container_path}:{payload.mode}"
             )
@@ -2538,7 +2557,7 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
             logger.warning("workspace: shared folder %s disabled here and no "
                            "placeholder (%s); launching without it", key, exc)
             return
-        mounts[str(placeholder)] = f"{payload.container_path}:ro"
+        mounts[Ours(placeholder)] = f"{payload.container_path}:ro"
         return
     try:
         read_src = folder_paths.read_path(org, folder)
@@ -2547,7 +2566,7 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
         logger.warning("workspace: shared folder %s unavailable here (%s); the "
                        "session launches without it", key, exc)
         return
-    mounts[str(read_src)] = f"{payload.container_path}:ro"
+    mounts[Ours(read_src)] = f"{payload.container_path}:ro"
     if not session_name:
         return
     try:
@@ -2562,14 +2581,14 @@ def _apply_shared_folder_mount(key: str, payload, org: str,
     # The commit directory (v19 component 3): the host puts the base bundle
     # here at a lease grant and the session writes its candidate delta here.
     # Files only, so a plain bind: nothing is mounted into it later.
-    mounts[str(commit_src)] = f"{folder_paths.commit_container_path(payload.container_path)}:rw"
+    mounts[Ours(commit_src)] = f"{folder_paths.commit_container_path(payload.container_path)}:rw"
     daemon_src = _daemon_frame_source(work_src)
     if daemon_src is None:
         logger.warning(
             "workspace: shared folder %s: no daemon-frame path for %s; the "
             "session launches without a working path", key, work_src)
         return
-    mounts[daemon_src] = mount_plan.SharedFolderWorkBind(
+    mounts[Ours(daemon_src)] = mount_plan.SharedFolderWorkBind(
         f"{folder_paths.working_container_path(payload.container_path)}:rw"
     )
 
