@@ -129,6 +129,16 @@ CREATE_LIBRARIAN_JOBS_INDEX = """\
 CREATE INDEX IF NOT EXISTS idx_librarian_jobs_status ON librarian_jobs(status, priority DESC, created_at ASC)
 """
 
+#: What a QUEUED agentic run needs to be started, beside its row: a restart of
+#: the dashboard takes it up again. Of its own table, so no reader of the runs
+#: hands the prompt on.
+CREATE_WAITING_LAUNCHES = """\
+CREATE TABLE IF NOT EXISTS waiting_launches (
+    run_id TEXT PRIMARY KEY,
+    needs TEXT NOT NULL
+)
+"""
+
 CREATE_DISPATCHER_STATE = """\
 CREATE TABLE IF NOT EXISTS dispatcher_state (
     key TEXT PRIMARY KEY,
@@ -169,6 +179,7 @@ def init_db(db_path: Path | str | None = None) -> None:
         conn.execute(CREATE_LIBRARIAN_JOBS)
         conn.execute(CREATE_LIBRARIAN_JOBS_INDEX)
         conn.execute(CREATE_DISPATCHER_STATE)
+        conn.execute(CREATE_WAITING_LAUNCHES)
         for stmt in _MIGRATIONS:
             try:
                 conn.execute(stmt)
@@ -1008,6 +1019,40 @@ def claim_queued_run(run_id: str) -> bool:
         conn.close()
 
 
+def keep_waiting_launch(run_id: str, needs: dict) -> None:
+    """Write down what the QUEUED run *run_id* needs to be started."""
+    conn = _get_conn()
+    try:
+        conn.execute(CREATE_WAITING_LAUNCHES)
+        conn.execute("INSERT OR REPLACE INTO waiting_launches (run_id, needs) VALUES (?, ?)", (run_id, json.dumps(needs)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def forget_waiting_launch(run_id: str) -> None:
+    conn = _get_conn()
+    try:
+        conn.execute(CREATE_WAITING_LAUNCHES)
+        conn.execute("DELETE FROM waiting_launches WHERE run_id = ?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def waiting_launches() -> dict[str, dict]:
+    """What the runs that are QUEUED now need, by run."""
+    conn = _get_conn()
+    try:
+        conn.execute(CREATE_WAITING_LAUNCHES)
+        rows = conn.execute(
+            "SELECT w.run_id, w.needs FROM waiting_launches w JOIN dispatch_runs r ON r.id = w.run_id "
+            "WHERE r.status = 'QUEUED'").fetchall()
+    finally:
+        conn.close()
+    return {row[0]: json.loads(row[1]) for row in rows}
+
+
 def get_active_agentic_runs() -> list[dict]:
     """Agentic rows occupying launch capacity: QUEUED/PREPARING/RUNNING."""
     conn = _get_conn()
@@ -1035,7 +1080,9 @@ def fail_stale_prelaunch_runs(exclude_run_ids=None) -> int:
     once the previous process is gone any pre-launch row it accepted is an
     orphan by definition. Returns the number of rows failed.
 
-    ``exclude_run_ids`` names rows the CALLING process accepted itself. Under
+    A run that only waits had nothing begun: the caller takes it up again from
+    :func:`waiting_launches` and names it in ``exclude_run_ids``, which also
+    names rows the CALLING process accepted itself. Under
     the zero-downtime hand-off the replacement worker takes traffic before its
     predecessor exits, so by the time it sweeps it may hold live launches of
     its own; those are not orphans and must survive the sweep.
@@ -1046,13 +1093,17 @@ def fail_stale_prelaunch_runs(exclude_run_ids=None) -> int:
         sql = (
             "UPDATE dispatch_runs SET status = 'FAILED', "
             "failure_class = 'orphaned-prelaunch', "
-            "reason = 'dashboard restarted during queued/preparing launch', "
+            "reason = CASE status WHEN 'QUEUED' "
+            "THEN 'Autonomy restarted while this was waiting. Start it again.' "
+            "ELSE 'Autonomy restarted while this was starting. Start it again.' END, "
             "completed_at = datetime('now') "
             "WHERE kind = 'agentic' AND status IN ('QUEUED', 'PREPARING')"
         )
         if excluded:
             sql += " AND id NOT IN (" + ",".join("?" for _ in excluded) + ")"
         cur = conn.execute(sql, excluded)
+        conn.execute(CREATE_WAITING_LAUNCHES)
+        conn.execute("DELETE FROM waiting_launches WHERE run_id NOT IN (SELECT id FROM dispatch_runs WHERE status = 'QUEUED')")
         conn.commit()
         return cur.rowcount or 0
     except Exception:

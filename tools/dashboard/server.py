@@ -24890,11 +24890,37 @@ def _resolved_dispatch_limits() -> dict:
 _agentic_prep_semaphore = asyncio.Semaphore(3)
 
 
-# Launch context for QUEUED rows, held in-process (run_id -> kwargs for
-# _agentic_launch_task). Deliberately NOT persisted: a dashboard restart
-# loses it, and the startup sweep fails the matching QUEUED/PREPARING
-# rows as orphaned-prelaunch — consistent by construction.
+# Launch context for QUEUED rows (run_id -> kwargs for _agentic_launch_task),
+# written down beside the row as well (dispatch_db.waiting_launches): a run can
+# wait for hours, for a free place or for the operator's yes, and the next
+# start of the dashboard takes it up again. The claim is made on the row, so
+# two processes that both hold it start it once.
 _pending_agentic_launches: dict = {}
+
+
+def _needs_of_launch(ctx: dict) -> dict:
+    """*ctx* as it is written down: the workspace by its name."""
+    workspace = ctx["workspace"]
+    return {**{k: v for k, v in ctx.items() if k != "output_dir_path"},
+            "workspace": {"id": workspace.id, "org": workspace.graph_project}, "use_key": list(ctx["use_key"])}
+
+
+def _take_up_waiting_launches() -> None:
+    """At the start: the runs that waited when the previous process ended.
+    What can't be taken up is left to the sweep, which says that it ended."""
+    from agents.dispatch_db import waiting_launches
+
+    for run_id, needs in waiting_launches().items():
+        if run_id in _pending_agentic_launches:
+            continue
+        try:
+            workspace = workspace_settings.get_workspace(needs["workspace"]["id"], org=needs["workspace"]["org"])
+            _pending_agentic_launches[run_id] = {
+                **needs, "workspace": workspace, "output_dir_path": Path(needs["output_dir"]), "use_key": tuple(needs["use_key"]),
+                # The workspace as it is now, its image too.
+                "launch_kwargs": {**needs["launch_kwargs"], "image": workspace.image}}
+        except Exception:  # noqa: BLE001 - one of them doesn't keep the others
+            logger.exception("the waiting run %s can't be taken up again", run_id)
 _agentic_queue_event: asyncio.Event = asyncio.Event()
 _agentic_queue_task: asyncio.Task | None = None
 _AGENTIC_QUEUE_CEILING = 200
@@ -24942,7 +24968,7 @@ async def _drain_agentic_queue_pass() -> int:
     is passed over, so other uses keep starting.
     """
     from agents.dispatch_db import (
-        claim_queued_run, get_active_agentic_runs, update_run_status,
+        claim_queued_run, forget_waiting_launch, get_active_agentic_runs, update_run_status,
     )
     limits = await asyncio.to_thread(_resolved_dispatch_limits)
     cap = limits["agentic_max_concurrent"]
@@ -24980,6 +25006,7 @@ async def _drain_agentic_queue_pass() -> int:
             continue
         occupied += 1
         started += 1
+        await asyncio.to_thread(forget_waiting_launch, run_id)
         asyncio.create_task(
             _agentic_launch_task(run_id=run_id, **ctx),
             name=f"agentic-launch-{run_id}",
@@ -25830,6 +25857,11 @@ async def _queue_agent_action(
         "label": title,
         "use_key": (target_org, use),
     }
+    try:
+        from agents.dispatch_db import keep_waiting_launch
+        await asyncio.to_thread(keep_waiting_launch, run_id, _needs_of_launch(_pending_agentic_launches[run_id]))
+    except Exception:  # it still starts here; only a restart would end it
+        logger.exception("agent-actions: what %s needs could not be written down", run_id)
     await asyncio.to_thread(use_gate.too_many_waiting, use, waiting + 1, org=target_org, label=title)
     _agentic_queue_event.set()
     if os.environ.get("AGENT_ACTIONS_SYNC_LAUNCH"):
@@ -29080,6 +29112,7 @@ async def _activate_worker(reason: str) -> None:
         from agents.dispatch_db import fail_stale_prelaunch_runs
         # Rows this process accepted during the overlap window are live, not
         # orphans: their launch contexts are in _pending_agentic_launches.
+        await asyncio.to_thread(_take_up_waiting_launches)
         owned_here = set(_pending_agentic_launches)
         swept = await asyncio.to_thread(fail_stale_prelaunch_runs, owned_here)
         if swept:

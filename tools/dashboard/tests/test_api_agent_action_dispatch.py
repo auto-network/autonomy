@@ -2134,3 +2134,99 @@ class TestAPrivateGroupsWorkspace:
             target_org="autonomy", member_key="note.x", custom_input="x", dispatched_by_session="",
             action={"workspace": name}))
         assert (status, body["error"]) == (409, "no workspace for the action")
+
+
+# ── a run that waits goes on after a restart ──
+
+def _restart(server_mod):
+    """What the next process does with the runs of the one before."""
+    from agents.dispatch_db import fail_stale_prelaunch_runs
+    server_mod._pending_agentic_launches.clear()
+    server_mod._take_up_waiting_launches()
+    return fail_stale_prelaunch_runs(set(server_mod._pending_agentic_launches))
+
+
+def _run(run_id):
+    from agents.dispatch_db import _get_conn
+    conn = _get_conn()
+    try:
+        return dict(zip(("status", "reason"), conn.execute("SELECT status, reason FROM dispatch_runs WHERE id = ?", (run_id,)).fetchone()))
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def full(monkeypatch):
+    """No place is free, until one is."""
+    from tools.dashboard import server as server_mod
+    limits = {"bead_max_concurrent": 2, "agentic_max_concurrent": 0}
+    monkeypatch.setattr(server_mod, "_resolved_dispatch_limits", lambda: limits)
+    yield limits
+    server_mod._pending_agentic_launches.clear()
+
+
+def _drain(server_mod):
+    async def go():
+        started = await server_mod._drain_agentic_queue_once()
+        await asyncio.gather(*(t for t in asyncio.all_tasks() if t.get_name().startswith("agentic-launch-")))
+        return started
+    return asyncio.run(go())
+
+
+def test_a_run_that_waits_for_a_place_goes_on_after_a_restart_once(client, note_dispatch, patch_launch_session, full):
+    from agents import dispatch_db
+    from tools.dashboard import server as server_mod
+    run_id = note_dispatch().json()["run_id"]
+    before = dict(server_mod._pending_agentic_launches[run_id])
+    assert _restart(server_mod) == 0 and _run(run_id)["status"] == "QUEUED"
+    after = server_mod._pending_agentic_launches[run_id]
+    assert {k: v for k, v in after.items() if k != "workspace"} == {k: v for k, v in before.items() if k != "workspace"}
+    assert after["workspace"].id == before["workspace"].id
+    assert _restart(server_mod) == 0                        # and over another one
+    full["agentic_max_concurrent"] = 5
+    assert _drain(server_mod) == 1 and _drain(server_mod) == 0
+    assert len(patch_launch_session) == 1 and _run(run_id)["status"] == "RUNNING"
+    assert dispatch_db.waiting_launches() == {} and _restart(server_mod) == 0
+
+
+def test_two_processes_that_both_hold_it_start_it_once(client, note_dispatch, patch_launch_session, full):
+    """The new one takes it up before the old one is gone."""
+    from tools.dashboard import server as server_mod
+    run_id = note_dispatch().json()["run_id"]
+    old = dict(server_mod._pending_agentic_launches)
+    _restart(server_mod)
+    full["agentic_max_concurrent"] = 5
+    assert _drain(server_mod) == 1
+    server_mod._pending_agentic_launches.clear()
+    server_mod._pending_agentic_launches.update(old)
+    assert _drain(server_mod) == 0 and len(patch_launch_session) == 1 and _run(run_id)["status"] == "RUNNING"
+
+
+def test_one_whose_workspace_is_gone_ends_and_says_so_and_the_others_go_on(client, note_dispatch, monkeypatch, full):
+    from agents.dispatch_db import keep_waiting_launch, waiting_launches
+    from tools.dashboard import server as server_mod
+    gone, stays = note_dispatch().json()["run_id"], note_dispatch().json()["run_id"]
+    needs = waiting_launches()[gone]
+    keep_waiting_launch(gone, {**needs, "workspace": {"id": "no-such", "org": "autonomy"}})
+    assert _restart(server_mod) == 1
+    assert _run(gone) == {"status": "FAILED", "reason": "Autonomy restarted while this was waiting. Start it again."}
+    assert _run(stays)["status"] == "QUEUED" and set(waiting_launches()) == {stays}
+
+
+def test_one_that_was_being_started_ends_and_says_so(client, note_dispatch, full):
+    from agents.dispatch_db import claim_queued_run
+    from tools.dashboard import server as server_mod
+    run_id = note_dispatch().json()["run_id"]
+    assert claim_queued_run(run_id) and _restart(server_mod) == 1
+    assert _run(run_id) == {"status": "FAILED", "reason": "Autonomy restarted while this was starting. Start it again."}
+
+
+def test_the_first_start_of_this_version_has_no_table_yet(client, note_dispatch, full):
+    from agents.dispatch_db import _get_conn
+    from tools.dashboard import server as server_mod
+    run_id = note_dispatch().json()["run_id"]
+    conn = _get_conn()
+    conn.execute("DROP TABLE waiting_launches")
+    conn.commit()
+    conn.close()
+    assert _restart(server_mod) == 1 and _run(run_id)["status"] == "FAILED"
