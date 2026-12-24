@@ -62,6 +62,9 @@ function welcomeApp() {
     inviteBroken: false,
     secondOpen: false,
     reachSeenAt: 0,
+    // The picture chosen at 'You' couldn't be stored (initials-picture.js).
+    pictureNotKept: false,
+    pictureNotKeptLine: '',
     inviteName: '',
     inviteInitial: '?',
     fleetEnrollment: null,
@@ -395,6 +398,12 @@ function welcomeApp() {
       // once the open step is done, back to the front page. Only that one
       // word is taken, never an address.
       this.returnToFront = q.get('return') === 'summary';
+      var IP = window.AutonomyInitialsPicture;
+      if (IP) {
+        this.pictureNotKeptLine = IP.NOT_KEPT_LINE;
+        this.pictureNotKept = IP.notKept();
+        window.addEventListener('autonomy:picture-not-kept', () => { this.pictureNotKept = true; });
+      }
       // An invitation is only what carries an invitation's parts (as
       // /network/join reads them); anything else after the ? or the # (a
       // setup code, an anchor, a mail program's addition) is none. A link

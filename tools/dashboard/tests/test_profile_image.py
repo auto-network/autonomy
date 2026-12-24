@@ -235,3 +235,29 @@ class TestCompactDerivative:
         b64 = out.compact_data_uri.split(",", 1)[1]
         # The declared bytes round-trip through the URI unchanged.
         assert base64.b64decode(b64) == out.compact_webp
+
+
+@pytest.mark.parametrize("width,height", [(4000, 3000), (3000, 4000)])
+def test_the_pages_middle_square_of_a_photo_comes_out_round(width, height):
+    # The page sends a photo's middle square ({x:0, y:0, size:1}; the crop is
+    # a part of EACH axis, so only a square keeps a circle round). Here the
+    # page's cut is done the same way: a photo upright and one across, with a
+    # circle in the middle, must come out with the circle round.
+    from PIL import ImageDraw
+    photo = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(photo)
+    cx, cy, r = width // 2, height // 2, 1000
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill="black")
+    side = min(width, height)
+    square = photo.crop(((width - side) // 2, (height - side) // 2,
+                         (width - side) // 2 + side, (height - side) // 2 + side))
+    raw = io.BytesIO()
+    square.save(raw, format="PNG")
+    out = Image.open(io.BytesIO(profile_image.process_profile_image(
+        raw.getvalue(), {"x": 0, "y": 0, "size": 1}).canonical_webp)).convert("L")
+    assert out.size[0] == out.size[1]
+    dark = [(x, y) for y in range(out.size[1]) for x in range(out.size[0]) if out.getpixel((x, y)) < 128]
+    xs, ys = [p[0] for p in dark], [p[1] for p in dark]
+    across, down = max(xs) - min(xs), max(ys) - min(ys)
+    assert abs(across - down) <= 2, (across, down)
+    assert abs((max(xs) + min(xs)) / 2 - out.size[0] / 2) <= 2

@@ -917,6 +917,10 @@
     return _kickerHtml(2) + '<h1 class="ob-title">Secure your account</h1>';
   }
 
+  // The picture chosen at 'You', kept while the page lives so Back and again
+  // shows the same one.
+  var _picture = null;
+
   function _createFromStep1(overlay) {
     var name = (overlay.querySelector('#onboarding-name').value || '').trim();
     var p1 = overlay.querySelector('#onboarding-password').value;
@@ -927,6 +931,16 @@
         if (!O) return;
         O.hasIdentity = true;
         O.userName = name;
+        // Stored as a photo is; a failure leaves the profile without one,
+        // where it can be chosen again.
+        if (_picture && window.AutonomyInitialsPicture) {
+          _picture.name = name;
+          window.AutonomyInitialsPicture.save(_picture).then(_identityChanged).catch(function (e) {
+            console.warn('[onboarding] the picture was not stored', e);
+            window.AutonomyInitialsPicture.noteNotKept(true);
+            window.dispatchEvent(new CustomEvent('autonomy:picture-not-kept'));
+          });
+        }
         O.setupFailures = failures || [];
         _identityChanged();
         // Securing the account waits for the final address (Welcome,
@@ -947,6 +961,7 @@
       'class="ob-sr" tabindex="-1" aria-hidden="true" value="' + _esc(userName) + '">' +
       '<label class="ob-label" for="onboarding-name">Your name</label>' +
       '<input id="onboarding-name" data-testid="onboarding-name" value="' + _esc(userName) + '" autocomplete="name" class="ob-field">' +
+      '<div id="onboarding-picture" data-testid="onboarding-picture" class="ob-picture"></div>' +
       '<label class="ob-label" for="onboarding-password">Password</label>' +
       '<input type="password" id="onboarding-password" data-testid="onboarding-password" autocomplete="new-password" class="ob-field">' +
       '<label class="ob-label" for="onboarding-password2">Password again</label>' +
@@ -1126,6 +1141,15 @@
       var userInput = overlay.querySelector('#onboarding-username');
       if (nameInput && userInput) {
         nameInput.addEventListener('input', function () { userInput.value = nameInput.value; });
+      }
+      // Your picture: the initials on a colour until a photo is chosen. It is
+      // stored once the identity exists (_createFromStep1).
+      var pictureHost = overlay.querySelector('#onboarding-picture');
+      var P = window.AutonomyInitialsPicture;
+      if (pictureHost && P) {
+        if (!_picture) _picture = P.defaults(nameInput ? nameInput.value : '');
+        var drawn = P.mount(pictureHost, _picture);
+        if (nameInput) nameInput.addEventListener('input', function () { _picture.name = nameInput.value; drawn.show(); });
       }
     }
     if (_pendingRecovery && overlay.querySelector('#onboarding-recovery-code') && window.AutonomyRecoveryPdf

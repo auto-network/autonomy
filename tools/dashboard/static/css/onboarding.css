@@ -509,3 +509,32 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
   .ob-theme .ob-coderow .ob-code { flex: 1 1 100%; }
   .ob-theme .ob-coderow .ob-btn { flex: 1 1 0; min-height: 48px; }
 }
+
+/* Your picture (initials-picture.js): the circle, its colour and size, the
+   typefaces (the faces declared at the top). As in the set-up's drawing. */
+.ob-theme .ob-picture { margin: 18px 0 22px; }
+.ip { display: grid; gap: 10px; min-width: 0; }
+.ip-label { font-size: 15px; font-weight: 600; color: var(--ob-ink, inherit); }
+.ip-row { display: flex; align-items: center; gap: 22px; }
+.ip-me { flex: none; width: 120px; height: 120px; border-radius: 50%; overflow: hidden; }
+.ip-me svg, .ip-alt > svg:not(.ip-cam), .ip-type svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.ip-other { display: grid; justify-items: center; gap: 2px; }
+.ip-alt { width: 56px; height: 56px; border: 0; border-radius: 50%; padding: 0; cursor: pointer; overflow: hidden; color: var(--ob-ink3, #9ca3af); display: grid; place-items: center; }
+.ip-alt.ip-empty { border: 1.5px dashed currentColor; background: var(--ob-bg2, transparent); }
+.ip-cam { width: 28px; height: 28px; display: block; }
+.ip-swap { background: none; border: 0; padding: 0 8px; min-height: 44px; font-size: 15px; color: var(--ob-link, #a5b4fc); cursor: pointer; }
+.ip-mine { display: grid; gap: 14px; margin-top: 10px; }
+.ip-mine[hidden] { display: none; }
+.ip-slide, .ip-typed { display: grid; grid-template-columns: 74px 1fr; align-items: center; gap: 12px; font-size: 15.5px; font-weight: 600; min-height: 44px; }
+.ip-slide input { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: none; cursor: pointer; }
+.ip-slide input::-webkit-slider-runnable-track { height: 12px; border-radius: 12px; background: var(--ob-rule, #374151); }
+.ip-slide input::-moz-range-track { height: 12px; border-radius: 12px; background: var(--ob-rule, #374151); }
+.ip-slide input::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -8px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 6px #0006; }
+.ip-slide input::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 6px #0006; }
+.ip-hue input::-webkit-slider-runnable-track { background: linear-gradient(90deg, oklch(.6 .16 0), oklch(.6 .16 60), oklch(.6 .16 120), oklch(.6 .16 180), oklch(.6 .16 240), oklch(.6 .16 300), oklch(.6 .16 359)); }
+.ip-hue input::-moz-range-track { background: linear-gradient(90deg, oklch(.6 .16 0), oklch(.6 .16 60), oklch(.6 .16 120), oklch(.6 .16 180), oklch(.6 .16 240), oklch(.6 .16 300), oklch(.6 .16 359)); }
+.ip-slide input:focus-visible { outline: 2px solid var(--ob-ring, #818cf8); outline-offset: 2px; border-radius: 12px; }
+.ip-types { display: flex; gap: 9px; }
+.ip-type { flex: 1 1 0; max-width: 46px; aspect-ratio: 1; padding: 0; border: 0; border-radius: 14px; overflow: hidden; cursor: pointer; outline: 2px solid transparent; outline-offset: 2px; }
+.ip-type[aria-pressed="true"] { outline-color: var(--ob-act, #5B52F0); }
+

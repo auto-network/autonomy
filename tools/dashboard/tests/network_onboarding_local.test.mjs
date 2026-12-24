@@ -617,3 +617,24 @@ test('the background question after You closes only its own overlay, never one o
   release(); for (let i = 0; i < 5; i++) await settle();   // the late answer: nothing to ask
   assert.equal(overlay() && overlay().getAttribute('data-step'), '2', 'Secure your account still stands');
 });
+
+// Your picture is chosen at 'You' and stored, as a photo is, once the identity exists.
+test('the picture chosen at You is stored once the identity exists, with the name typed', async () => {
+  const { w } = boot();
+  const saved = [], mounted = [];
+  w.AutonomyInitialsPicture = {
+    defaults: (name) => ({ name, hue: 262, size: 0.42, type: 0, own: '', photo: false }),
+    mount: (host, state) => { mounted.push(state); host.innerHTML = '<div data-testid="initials-picture"></div>'; return { show() {} }; },
+    save: async (state) => { saved.push(JSON.parse(JSON.stringify(state))); return { ok: true }; },
+  };
+  await w.AutonomyOnboarding.open();
+  assert.ok(w.document.querySelector('[data-testid="onboarding-picture"] [data-testid="initials-picture"]'));
+  mounted[0].hue = 40; mounted[0].type = 1;           // the person's choice
+  assert.equal(saved.length, 0, 'nothing is stored before there is an identity');
+  await createIdentity(w);
+  for (let i = 0; i < 10 && !saved.length; i++) await settle();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].name, 'Grok');
+  assert.equal(saved[0].hue, 40);
+  assert.equal(saved[0].type, 1);
+});
