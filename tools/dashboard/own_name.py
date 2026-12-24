@@ -13,6 +13,7 @@ that carries the digits of the person's key, which needs nobody's yes.
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from typing import Callable
 
@@ -50,7 +51,7 @@ def _registered() -> bool:
 
 
 def _ask(op: str, name: str, *, wait_s: float, control: Callable | None = None,
-         sleep: Callable[[float], None] = time.sleep) -> dict:
+         sleep: Callable[[float], None] = time.sleep, **args) -> dict:
     """One question to the registry. Blocking: off the event loop."""
     from tools.dashboard import link_serving_supervisor as supervisor
 
@@ -62,7 +63,7 @@ def _ask(op: str, name: str, *, wait_s: float, control: Callable | None = None,
     started, deadline = False, time.monotonic() + wait_s
     while True:
         try:
-            reply = control(SCOPE, op, {"name": name})
+            reply = control(SCOPE, op, {"name": name, **args})
             if (reply or {}).get("error") == "too-fast" and time.monotonic() < deadline:
                 sleep(1.0)      # one question a second (names.ASKS_PER_SECOND)
                 continue
@@ -81,9 +82,9 @@ def _ask(op: str, name: str, *, wait_s: float, control: Callable | None = None,
     return reply
 
 
-def _try(op: str, name: str, wait_s: float) -> dict | None:
+def _try(op: str, name: str, wait_s: float, **args) -> dict | None:
     try:
-        return _ask(op, name, wait_s=wait_s)
+        return _ask(op, name, wait_s=wait_s, **args)
     except NameUnknown as exc:
         logger.info("own name: can't be asked (%s)", exc)
     except Exception:
@@ -103,7 +104,7 @@ def check(name: str) -> dict:
     name = name.strip().lower()
     answer = {"name": name, "domain": SERVE_BASE_DOMAIN, "address": f"{name}.{SERVE_BASE_DOMAIN}",
               "state": "unknown", "reason": None, "mine": None}
-    reply = _try("serve.name.check", name, TYPING_WAIT_S)
+    reply = _try_with_ticket("serve.name.check", name, TYPING_WAIT_S)
     if reply is None:
         return answer
     answer["mine"] = reply.get("mine")
@@ -122,7 +123,8 @@ def claim(name: str) -> str:
 
     if not isinstance(name, str):
         raise ServicePublicationError("name_refused", 409)
-    reply = _try("serve.name.claim", name.strip().lower(), FIRST_WAIT_S)
+    name = name.strip().lower()
+    reply = _try_with_ticket("serve.name.claim", name, FIRST_WAIT_S)
     if reply is None:
         raise ServicePublicationError("name_unavailable", 409)
     if not reply.get("free"):
@@ -141,3 +143,72 @@ def recorded() -> str | None:
 
     return next((row["zone"] for row in service_publication.list_zones(SCOPE)
                  if row["binding_kind"] == "registry" and row["state"] == "active"), None)
+
+
+# -- a set-up that was never finished ----------------------------------------
+#
+# Its name can be given back in its first week, over the connection that still
+# speaks for it, while nothing but this dashboard stands under it. It is then
+# kept 90 days for this computer (the ticket) and free for others afterwards.
+
+
+def _tickets() -> dict:
+    """{name: ticket} of the names this computer gave back."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas import own_name_ticket as schema
+
+    try:
+        return {row.key: row.payload["ticket"] for row in settings_ops.read_owned_set(
+            schema.OWN_NAME_TICKET_SET_ID, org="machine").members}
+    except Exception:
+        logger.warning("own name: the tickets can't be read", exc_info=True)
+        return {}
+
+
+def _try_with_ticket(op: str, name: str, wait_s: float) -> dict | None:
+    """A question about *name*, with the ticket if this computer gave it back.
+    A registry that knows no tickets is asked once more without."""
+    ticket = _tickets().get(name) if name else None
+    if ticket is not None:
+        reply = _try(op, name, wait_s, ticket=ticket)
+        if reply is not None:
+            return reply
+    return _try(op, name, wait_s)
+
+
+def _keep_ticket(name: str, ticket: str) -> None:
+    from tools.graph import settings_ops
+    from tools.graph.schemas import own_name_ticket as schema
+
+    settings_ops.upsert_by_key(
+        schema.OWN_NAME_TICKET_SET_ID, schema.OWN_NAME_TICKET_REVISION, name,
+        {"ticket": ticket, "given_back_at": time.time()}, org="machine")
+
+
+def _own_label() -> str | None:
+    zone = recorded()
+    return None if zone is None else zone.removesuffix("." + SERVE_BASE_DOMAIN)
+
+
+def give_back(*, only_ask: bool = False) -> str:
+    """Call before an unfinished set-up starts again, while its person is still
+    here; never for a finished one. ``"free"``: this computer can choose the
+    name again. ``"stays"``: it is taken for good (older than a week, in use,
+    or the network can't be asked). ``"none"``: there is no name. *only_ask*
+    changes nothing. Never raises: starting again doesn't wait for this."""
+    try:
+        name = _own_label()
+        if name is None:
+            return "none"
+        args = {}
+        if not only_ask:
+            # Kept here first: a ticket nobody holds would lock the name.
+            args["ticket"] = secrets.token_hex(32)
+            _keep_ticket(name, args["ticket"])
+        reply = _try("serve.name.give-back", name, FIRST_WAIT_S, **args)
+        if reply and reply.get("can") is True and (only_ask or reply.get("given_back") is True):
+            return "free"
+        logger.info("own name: stays taken (%s)", (reply or {}).get("why"))
+    except Exception:
+        logger.warning("own name: could not be given back", exc_info=True)
+    return "stays"

@@ -211,3 +211,42 @@ def test_before_the_persons_yes_nothing_goes_out(api, network, choice, monkeypat
     assert ask(api, "maya12")["state"] == "unknown"
     assert publish(api, name="maya12").json()["error"] == "name_unavailable"
     assert (network.asked, network.started) == (0, 0)
+
+
+def test_started_again_the_same_computer_chooses_the_same_name(api, network):
+    """An unfinished set-up gives its name back and the next person on this
+    computer takes it; nobody else can meanwhile."""
+    assert own_name.give_back() == "none"
+    own_name.claim("maya12")
+    assert own_name.give_back(only_ask=True) == "free"
+    assert own_name.check("maya12")["state"] == "yours", "asking changes nothing"
+    assert own_name.give_back() == "free"
+
+    assert network.ask(network.ben, "serve.name.claim", {"name": "maya12"})["why"] == "taken"
+    network.maya = network.ben                       # the new person, the same computer
+    assert own_name.check("maya12")["state"] == "free"
+    assert own_name.claim("maya12") == "maya12.serve.auto.network"
+    assert own_name.check("maya12")["state"] == "yours"
+
+
+@pytest.mark.parametrize("what", ["down", "old server", "too late"])
+def test_starting_again_never_waits_for_the_name(api, network, what, monkeypatch):
+    own_name.claim("maya12")
+    if what == "down":
+        network.up = network.can_start = False
+    elif what == "old server":
+        network.knows = False
+    else:
+        network.store._conn.execute("UPDATE serve_zones SET created_at = created_at - 8 * 86400")
+    assert own_name.give_back(only_ask=True) == "stays"
+    assert own_name.give_back() == "stays"
+
+
+def test_a_server_that_knows_no_tickets_still_answers_about_that_name(api, network, monkeypatch):
+    own_name.claim("maya12")
+    own_name.give_back()
+    ask = network.ask
+    monkeypatch.setattr(network, "ask", lambda tunnel, op, args: (
+        {"ok": False, "error": "bad-request"} if "ticket" in args else ask(tunnel, op, args)))
+    network.maya = network.ben
+    assert own_name.check("maya12")["state"] == "taken"

@@ -1145,7 +1145,7 @@ _ZONE_OP_ARGS = {
     "serve.zone.claim": frozenset({"zone", "binding_kind"}),
     "serve.zone.release": frozenset({"zone"}),
 }
-_NAME_OPS = ("serve.name.check", "serve.name.claim")
+_NAME_OPS = ("serve.name.check", "serve.name.claim", "serve.name.give-back")
 _ZONE_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
@@ -1422,6 +1422,10 @@ class HostRoutes:
 
     #: Is this organization not to be reached from outside now (switches.py)?
     closed_to_outside = staticmethod(lambda org: False)
+
+    def forget(self, reservation: str) -> None:
+        """End the lease of a host that is nobody's any more."""
+        self._drop(reservation)
 
     def route(self, host: str) -> Optional["Tunnel"]:
         """Resolve a serving hostname to its leased live tunnel, or None.
@@ -2172,21 +2176,36 @@ def _may_ask_for_names(tunnel: "Tunnel") -> bool:
 
 
 def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
-                  store: RegistryStore, now: int) -> dict:
+                  store: RegistryStore, now: int,
+                  host_routes: "HostRoutes | None" = None) -> dict:
     """serve.name.check / serve.name.claim: a person asks for a name of their
-    own (names.py). Whose it becomes is the connection's own organization,
-    which the request can't name. For people only: an organization has many
+    own (names.py). serve.name.give-back: the name of a set-up that was never
+    finished; without a ticket it's only asked. Whose a name is or becomes is
+    the connection's own organization, which the request can't name. For people only: an organization has many
     members, and any of them could use up its one name."""
     from . import names
 
     if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
         raise _CtrlError("not-authorized")
-    if not isinstance(args, dict) or set(args) != {"name"}:
+    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket"}:
+        raise _CtrlError("bad-request")
+    ticket = names.ticket_mark(args["ticket"]) if "ticket" in args else None
+    if "ticket" in args and ticket is None:
         raise _CtrlError("bad-request")
     if not _may_ask_for_names(tunnel):
         raise _CtrlError("too-fast")
     name = args["name"]
-    given = store.names_given()
+    if op == "serve.name.give-back":
+        # Without a ticket it only says whether it could be.
+        why, ended = store.give_name_back(
+            names.domain_of(name) if isinstance(name, str) else "", org=tunnel.org,
+            ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
+        for reservation in ended if host_routes is not None else ():
+            host_routes.forget(reservation)
+        return {"name": name, "can": why is None, "why": why,
+                "given_back": why is None and ticket is not None}
+    kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
+    given = store.names_given(**kept)
     mine = next((n for n, owner, _state in given if owner == tunnel.org), None)
     if op == "serve.name.check":
         why = names.refusal(name, tunnel.org, given)
@@ -2194,7 +2213,7 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
         why = names.own_rule(name) if name != mine else None
         if why is None:
             why = store.claim_name(
-                names.domain_of(name), org=tunnel.org, now=now,
+                names.domain_of(name), org=tunnel.org, now=now, **kept,
                 refusal=lambda current: names.refusal(name, tunnel.org, current))
             mine = name if why is None else mine
     return {"name": name, "free": why is None, "why": why, "mine": mine,
@@ -2242,7 +2261,7 @@ async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
         elif op in _ZONE_OP_ARGS:
             result = _ctrl_zone_op(tunnel, op, args, store, now)
         elif op in _NAME_OPS:
-            result = _ctrl_name_op(tunnel, op, args, store, now)
+            result = _ctrl_name_op(tunnel, op, args, store, now, host_routes)
         elif op in _DNS01_ARGS:
             result = _ctrl_dns01(
                 tunnel, op, args, store, now,

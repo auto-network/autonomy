@@ -10,12 +10,20 @@ The rules (operator, 4 December 2026): at least six characters, nothing that
 reads like a name already given out, one name for each person. No list of
 forbidden words, except the ones people would take for the platform itself.
 
+A name is never given to somebody else, with one exception: a set-up begun and
+never finished, whose key is lost. In the name's first week its owner's own
+connection may give it back, while nothing else hangs on it. It is then kept
+for KEPT_S for whoever holds the ticket made at that moment, which is the same
+computer starting again; and only then free for anybody. By that time every
+certificate the first set-up got for it has run out.
+
 Pure functions, no I/O. :func:`skeleton` is also what the dashboard compares
 with (tools/dashboard/label_lookalike.py).
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from typing import Iterable, Optional
@@ -42,6 +50,12 @@ _SINGLE = str.maketrans({
 # Letter pairs that fuse at a glance. "cl"/"d" and "nn"/"m" are left out on
 # purpose: they turn ordinary words (clock, anna) into other ordinary words.
 _PAIRS = (("rn", "m"), ("vv", "w"))
+
+#: How long after its claim a name can be given back, and how long it is then
+#: kept for the ticket: a certificate made in that week lasts 90 days.
+GIVE_BACK_S = 7 * 24 * 3600
+KEPT_S = 90 * 24 * 3600
+GIVEN_BACK = "given-back"
 
 #: How often one connection may ask: a person who types, not a list read out.
 ASKS_BURST, ASKS_PER_SECOND = 20, 1.0
@@ -84,6 +98,16 @@ def own_rule(name: object) -> Optional[str]:
             or any(skeleton(brand) in shape for brand in BRANDS):
         return RESERVED
     return None
+
+
+_TICKET = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def ticket_mark(ticket: object) -> Optional[str]:
+    """What the registry keeps of a ticket, None for no ticket at all."""
+    if not isinstance(ticket, str) or _TICKET.fullmatch(ticket) is None:
+        return None
+    return hashlib.sha256(bytes.fromhex(ticket)).hexdigest()
 
 
 def refusal(name: str, org: str, given: Iterable[tuple[str, str, str]]) -> Optional[str]:

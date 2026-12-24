@@ -1655,21 +1655,31 @@ class RegistryStore:
             raise
 
     @_locked
-    def names_given(self) -> list[tuple[str, str, str]]:
-        """(name, owner's uuid, state) of every allocated domain."""
+    def names_given(self, *, ticket: Optional[str] = None,
+                    kept_since: int = 0) -> list[tuple[str, str, str]]:
+        """(name, owner's uuid, state) of every allocated domain. One that was
+        given back is left out for whoever has its *ticket* (names.ticket_mark),
+        and for everybody once it was given back before *kept_since*."""
         return [(row["zone"].split(".", 1)[0], row["org_uuid"], row["state"])
                 for row in self._conn.execute(
-                    "SELECT zone, org_uuid, state FROM serve_zones WHERE binding_kind = 'registry'")]
+                    "SELECT zone, org_uuid, state FROM serve_zones WHERE binding_kind = 'registry'"
+                    " AND NOT (state = 'given-back' AND (binding_value IS ? OR updated_at < ?))",
+                    (ticket, kept_since))]
 
     @_locked
-    def claim_name(self, zone: str, *, org: str, now: int, refusal) -> Optional[str]:
+    def claim_name(self, zone: str, *, org: str, now: int, refusal,
+                   ticket: Optional[str] = None, kept_since: int = 0) -> Optional[str]:
         """Give the free name *zone* to *org*: None, or why not. *refusal*
         judges what is given out, in the same write transaction, so of two who
         ask at once one has it and the other is told."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
-            why = refusal(self.names_given.__wrapped__(self))
+            why = refusal(self.names_given.__wrapped__(
+                self, ticket=ticket, kept_since=kept_since))
             if why is None:
+                # Left out above and so not refused: free for this one.
+                self._conn.execute(
+                    "DELETE FROM serve_zones WHERE zone = ? AND state = 'given-back'", (zone,))
                 self._conn.execute(
                     "INSERT INTO serve_zones (zone, org_uuid, binding_kind, binding_value,"
                     " state, verified_at, created_at, updated_at)"
@@ -1680,6 +1690,38 @@ class RegistryStore:
                     (zone, org, org, now, now, now))
             self._conn.commit()
             return why
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    @_locked
+    def give_name_back(self, zone: str, *, org: str, ticket: Optional[str],
+                       claimed_after: int, now: int) -> tuple[Optional[str], list[str]]:
+        """Give the name back that *org* claimed after *claimed_after*: why it
+        can't be, or None and the reservations under it, which end with it.
+        Without a *ticket* it is only asked. A name in use stays: something
+        shared, or more than the one address of a dashboard being set up."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._conn.execute(
+                "SELECT created_at FROM serve_zones WHERE zone = ? AND org_uuid = ?"
+                " AND binding_kind = 'registry' AND state = 'active'", (zone, org)).fetchone()
+            under = [r["reservation_id"] for r in self._conn.execute(
+                "SELECT reservation_id, host FROM serve_hosts WHERE org_uuid = ?", (org,))]
+            why = ("not_yours" if row is None
+                   else "too_late" if row["created_at"] <= claimed_after
+                   else "in_use" if len(under) > 1 or self._conn.execute(
+                       "SELECT 1 FROM links WHERE org_uuid = ? LIMIT 1", (org,)).fetchone()
+                   else None)
+            if why is not None or ticket is None:
+                self._conn.rollback()
+                return why, []
+            self._conn.execute("DELETE FROM serve_hosts WHERE org_uuid = ?", (org,))
+            self._conn.execute(
+                "UPDATE serve_zones SET state = 'given-back', binding_value = ?, updated_at = ?"
+                " WHERE zone = ?", (ticket, now, zone))
+            self._conn.commit()
+            return None, under
         except Exception:
             self._conn.rollback()
             raise

@@ -195,3 +195,93 @@ def test_nobody_reads_out_the_names_by_asking_fast(maya, ben):
         assert all(r["ok"] for r in replies[:names.ASKS_BURST])
         assert [r.get("error") for r in replies[-3:]] == ["too-fast"] * 3
         assert check(other, "garden")["ok"]
+
+
+TICKET, OTHER_TICKET = "ab" * 32, "cd" * 32
+
+
+def give_back(ws, name, **args):
+    return _ctrl(ws, "serve.name.give-back", {"name": name, **args})
+
+
+def publish(ws, zone, app="dashboard"):
+    return _ctrl(ws, "host-register", {"reservation": relay.zone_reservation_id(zone, app),
+                                       "host": f"{app}.{zone}"})
+
+
+def test_an_unfinished_set_ups_name_comes_back_to_the_same_computer(app, client, clock, maya, ben):
+    """The key is lost; the computer's connection still speaks for the person
+    who is gone. The next person on that computer takes the name again."""
+    with maya.connected() as old:
+        zone = claim(old, "maya12")["zone"]
+        assert publish(old, zone)["ok"] is True
+        clock.now += 6 * DAY
+        asked = give_back(old, "maya12")
+        assert (asked["can"], asked["given_back"]) == (True, False)
+        assert claim(old, "maya12")["free"] is True                 # asking changed nothing
+        assert give_back(old, "maya12", ticket=TICKET)["given_back"] is True
+        # Nothing answers under it any more, and its row of the address is gone.
+        assert app.state.store.get_host_ownership(relay.zone_reservation_id(zone, "dashboard")) is None
+    with ben.connected() as new:
+        assert check(new, "maya12")["why"] == "taken"               # without the ticket
+        assert _ctrl(new, "serve.name.claim", {"name": "maya12", "ticket": OTHER_TICKET})["why"] == "taken"
+        assert _ctrl(new, "serve.name.check", {"name": "maya12", "ticket": TICKET})["free"] is True
+        got = _ctrl(new, "serve.name.claim", {"name": "maya12", "ticket": TICKET})
+        assert (got["free"], got["mine"]) == (True, "maya12")
+        assert publish(new, zone)["ok"] is True
+    assert app.state.store.names_given() == [("maya12", ben.org, "active")]
+
+
+def test_for_others_a_name_given_back_is_free_when_its_certificates_have_run_out(app, maya, ben):
+    def given_back_ago(seconds):
+        app.state.store._conn.execute(
+            "UPDATE serve_zones SET updated_at = ? WHERE state = 'given-back'", (NOW - seconds,))
+        app.state.store._conn.commit()
+
+    with maya.connected() as old, ben.connected() as new:
+        claim(old, "maya12")
+        give_back(old, "maya12", ticket=TICKET)
+        given_back_ago(90 * DAY)
+        assert claim(new, "maya12")["why"] == "taken"
+        assert claim(new, "rnaya12")["why"] == "lookalike"          # its likeness neither
+        given_back_ago(90 * DAY + 1)
+        assert claim(new, "maya12")["free"] is True
+    assert app.state.store.names_given() == [("maya12", ben.org, "active")]
+
+
+def test_a_name_older_than_a_week_or_somebody_elses_stays(app, clock, maya, ben):
+    with maya.connected() as mine, ben.connected() as his:
+        claim(mine, "maya12")
+        assert give_back(his, "maya12", ticket=TICKET)["why"] == "not_yours"
+        clock.now += 7 * DAY
+        late = give_back(mine, "maya12", ticket=TICKET)
+        assert (late["given_back"], late["why"]) == (False, "too_late")
+    assert app.state.store.names_given() == [("maya12", maya.org, "active")]
+
+
+def test_a_name_in_use_stays(app, maya):
+    """More than the one dashboard under it: a page of theirs is published."""
+    with maya.connected() as mine:
+        zone = claim(mine, "maya12")["zone"]
+        assert publish(mine, zone)["ok"] and publish(mine, zone, "photos")["ok"]
+        assert give_back(mine, "maya12")["why"] == "in_use"
+        assert give_back(mine, "maya12", ticket=TICKET)["why"] == "in_use"
+    assert len(app.state.store.names_given()) == 1
+
+
+def test_a_shared_link_keeps_the_name(app, maya):
+    with maya.connected() as mine:
+        claim(mine, "maya12")
+        app.state.store._conn.execute(
+            "INSERT INTO links (token, org_uuid, target_uuid, target_type, meta, created_at, subject_kind)"
+            " VALUES ('t', ?, 'n', 'note', '{}', ?, 'org')", (maya.org, NOW))
+        app.state.store._conn.commit()
+        assert give_back(mine, "maya12", ticket=TICKET)["why"] == "in_use"
+
+
+@pytest.mark.parametrize("ticket", ["", "ab", 7, None, "AB" * 32])
+def test_a_ticket_that_is_none_is_refused(maya, ticket):
+    with maya.connected() as mine:
+        claim(mine, "maya12")
+        for op in ("serve.name.give-back", "serve.name.claim"):
+            assert _ctrl(mine, op, {"name": "maya12", "ticket": ticket})["error"] == "bad-request"

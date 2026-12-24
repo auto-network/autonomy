@@ -139,6 +139,7 @@ from . import commit_policy  # noqa: F401 — autonomy.commit.policy#1 + operati
 from . import network_identity  # noqa: F401 — autonomy.network.{org-key,binding,link-grant}#1
 from . import namespace_reservation  # noqa: F401 — autonomy.network.namespace-reservation#1
 from . import serve_zone  # noqa: F401 — autonomy.network.serve-zone#1
+from . import own_name_ticket  # noqa: F401 — autonomy.network.own-name-ticket#1
 from . import dashboard_auth  # noqa: F401 — autonomy.identity.dashboard-auth#1
 from . import personal_identity  # noqa: F401 — autonomy.identity.{personal,passkey}#1
 from . import user  # noqa: F401 — autonomy.user#1 (mutable Personal profile)
