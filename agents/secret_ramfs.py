@@ -191,6 +191,9 @@ SESSION_SECRET_DST = "/run/secrets"
 #: introduced.
 SESSION_SECRET_UID = 1000
 
+#: Docker's name for the runtime that gives a session a user namespace.
+SYSBOX_RUNTIME = "sysbox-runc"
+
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -226,6 +229,33 @@ def _container_image(container: str) -> str:
             f"helper: {out.stderr.strip()}"
         )
     return out.stdout.strip()
+
+
+def _enter_args(container: str, pid: int, uid: int | None = None) -> list:
+    """The nsenter arguments that put a helper into *container*'s mounts, as
+    *uid* (None: root).
+
+    A Sysbox session has a user namespace of its own. Its files belong to that
+    namespace's users, so root from outside can create nothing there ("Value
+    too large for defined data type"), and a file given to uid 1000 would not
+    be the session's. The helper enters the user namespace as well. A session
+    without one refuses that (EINVAL), hence the question.
+    """
+    out = subprocess.run(
+        ["docker", "inspect", "--format", "{{.HostConfig.Runtime}}", container],
+        capture_output=True, text=True, timeout=15,
+    )
+    if out.returncode != 0:
+        raise ProvisionError(
+            f"could not resolve {container!r}'s runtime: {(out.stderr or '').strip()}")
+    own_users = out.stdout.strip() == SYSBOX_RUNTIME
+    args = ["-t", str(pid), "-m"]
+    if own_users:
+        args.append("-U")
+        uid = uid or 0      # from outside, "root" is nobody in there
+    if uid is not None:
+        args += ["-S", str(int(uid)), "-G", str(int(uid))]
+    return args
 
 
 def _deliver_script(sizes: dict, uid: int) -> str:
@@ -306,7 +336,7 @@ def deliver_secret_files(
     r = subprocess.run(
         ["docker", "run", "--rm", "-i", "--user", "0", "--privileged", "--pid=host",
          "--entrypoint", "nsenter", image,
-         "-t", str(pid), "-m", "--", "sh", "-c",
+         *_enter_args(container, pid), "--", "sh", "-c",
          _deliver_script({f: len(d) for f, d in files.items()}, uid)],
         input=b"".join(files.values()), capture_output=True, timeout=timeout,
     )
@@ -340,7 +370,7 @@ def destroy_secret_file(
     r = subprocess.run(
         ["docker", "run", "--rm", "--user", "0", "--privileged", "--pid=host",
          "--entrypoint", "nsenter", image,
-         "-t", str(pid), "-m", "--", "sh", "-c",
+         *_enter_args(container, pid), "--", "sh", "-c",
          f'rm -f "{SESSION_SECRET_DST}/{filename}"'],
         capture_output=True, timeout=timeout,
     )
@@ -393,8 +423,7 @@ def read_secret_file(
         r = subprocess.run(
             ["docker", "run", "--rm", "--user", "0", "--privileged", "--pid=host",
              "--entrypoint", "nsenter", image,
-             "-t", str(pid), "-m", "-S", str(int(uid)), "-G", str(int(uid)),
-             "--", "sh", "-c", script],
+             *_enter_args(container, pid, uid), "--", "sh", "-c", script],
             capture_output=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:

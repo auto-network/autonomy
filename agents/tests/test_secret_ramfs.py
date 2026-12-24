@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import subprocess
+
 import pytest
 import yaml
 
@@ -112,6 +114,33 @@ def test_deliver_pipes_plaintext_over_stdin_only(monkeypatch):
     assert "-i" in seen["cmd"]
 
 
+@pytest.mark.parametrize("runtime,root,session", [
+    ("runc", ["-t", "42", "-m"], ["-t", "42", "-m", "-S", "1000", "-G", "1000"]),
+    ("sysbox-runc", ["-t", "42", "-m", "-U", "-S", "0", "-G", "0"],
+     ["-t", "42", "-m", "-U", "-S", "1000", "-G", "1000"]),
+])
+def test_the_helper_enters_a_sysbox_sessions_own_users(monkeypatch, runtime, root, session):
+    """Without its user namespace a delivery into a Sysbox session fails; with
+    it a delivery into any other session does."""
+    helpers = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:2] == ["docker", "inspect"]:
+            assert cmd[-2:] == ["{{.HostConfig.Runtime}}", "auto-x"]
+            return subprocess.CompletedProcess(cmd, 0, runtime + "\n", "")
+        helpers.append(cmd[cmd.index("img") + 1:cmd.index("--")])
+        return subprocess.CompletedProcess(cmd, 0, b"value", b"")
+
+    monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
+    monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 42)
+    monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
+
+    secret_ramfs.deliver_secret_file("auto-x", "key", b"value")
+    secret_ramfs.destroy_secret_file("auto-x", "key")
+    assert secret_ramfs.read_secret_file("auto-x", "key") == b"value"
+    assert helpers == [root, root, session]
+
+
 def test_deliver_files_writes_every_file_in_one_helper(monkeypatch):
     """A launch's sign-ins go in one privileged helper run, concatenated on
     stdin and split by byte count."""
@@ -128,6 +157,7 @@ def test_deliver_files_writes_every_file_in_one_helper(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 7)
+    monkeypatch.setattr(secret_ramfs, "_enter_args", lambda c, pid, uid=None: ["-t", str(pid), "-m"])
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
 
     paths = secret_ramfs.deliver_secret_files(
