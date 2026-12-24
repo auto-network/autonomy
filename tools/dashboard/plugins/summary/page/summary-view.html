@@ -1303,43 +1303,21 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    scroll.addEventListener('touchend',end,{passive:false});scroll.addEventListener('touchcancel',end,{passive:false})})();
 
  /* ---- answering: the card turns over and becomes the receipt ---- */
- /* one line at the bottom. One with an Undo keeps its place until its time is over: what is said meanwhile gets a line of its own.
-    One that ends still catches what was meant for it for a moment: a late press on its Undo must not reach an answer that lies there.
-    Returns what takes it away, or gives it s seconds from now. */
- var says_=[toast];
- /* where a line goes, in px above the usual place: with an Undo on a phone it never lies over an answer, nor over another button as big as one, of
-    the cards in the pile; over nothing else that can be pressed either, least of all on the card on top, if there is such a place. Several are put away
-    one after the other with the finger where it is, and the line doesn't move: so the next cards count as well as the one on top. null: there is no such place. */
- function above_(l,undo,stay){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),lines_=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
-   function pressed_(p,y,grows,which){var c=p.getBoundingClientRect(),z=c.width/p.offsetWidth||1;return [].filter.call(p.querySelectorAll(which),function(e){return e.offsetHeight}).map(function(e){var k=e.getBoundingClientRect(),t=y+(k.top-c.top)/z;return {left:k.left,right:k.right,top:t,bottom:t+k.height/z+grows}})}
-   function clear_(full,m){return !full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56})}
-   function free_(full,most){if(stay&&clear_(full,l._up))return l._up;for(var m=0;m<=most;m+=4)if(clear_(full,m))return m;return null}
-   if(!undo||wide.matches){var t=!wide.matches&&!openAsk&&$('.say .th:not(.ghost_)');t=t&&t.getBoundingClientRect();return free_(t?lines_.concat({left:t.left,right:t.right,top:t.top,bottom:t.bottom}):lines_,300)}
-   /* where a card comes to rest, not where it is on its way there; with fewer cards behind it, it reaches a little further down */
-   var at_=stack.getBoundingClientRect().top,th=$('.say .th:not(.ghost_)'),edge=function(n){return 14*Math.max(0,Math.min(2,n-1))},ANY='button,a,[contenteditable]',d,m;
-   /* among the open questions the stacks stand below each other: the card on top of every other one counts as well, and what lies between them */
-   var rest_=function(c){return (c.offsetParent||stack).getBoundingClientRect().top+c.offsetTop},more_=!mode_?function(){return []}:function(which){return decks_.reduce(function(l,d){return d===deck_||!d.pile[0]?l:l.concat(pressed_(d.pile[0],rest_(d.pile[0]),0,which))},[].filter.call(decksEl.querySelectorAll(ANY),function(e){return !e.closest('.card')&&e.offsetHeight}).map(function(e){var k=e.getBoundingClientRect();return {left:k.left,right:k.right,top:k.top,bottom:k.bottom}}))};
-   function full_(d,which){return pile.slice(0,d).reduce(function(l,c,i){return l.concat(pressed_(c,mode_?rest_(c):at_+c.offsetTop,edge(pile.length)-edge(pile.length-i),which))},lines_.concat(more_(which),th?pressed_(th,th.getBoundingClientRect().top,0,ANY):[]))}
-   for(d=3;d;d--){m=[full_(d,ANY),full_(1,ANY).concat(full_(d,'.opt')),full_(d,'.opt')].reduce(function(m,l){return m===null?free_(l,460):m},null);if(m!==null)return m}
-   return null}
- /* what is only said makes room when a message appears where it lies; a line with an Undo never moves */
- function moveUp_(){says_.forEach(function(l){if(l._undo||!l.classList.contains('on'))return;l._up=above_(l)||0;l.style.marginBottom=l._up?l._up+'px':''})}
- /* but the stacks of open questions move under it, by a finger or by a tab: once they rest it keeps clear of what is there now, and stays where it is if it does.
-    Never from under a finger: one that is down may be on its Undo */
- var restT_=0;decksEl.addEventListener('scroll',function(){clearTimeout(restT_);restT_=setTimeout(function rests_(){if(!mode_)return;if(down>0){restT_=setTimeout(rests_,140);return}says_.forEach(function(l){if(!l._undo||!l.classList.contains('on'))return;var m=above_(l,true,true);if(m===null||m===l._up)return;l._up=m;l.style.marginBottom=m?m+'px':''})},140)},{passive:true});
- function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
-   if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
-   if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
-   b=l.querySelector('button');if(b)b.remove();l.firstElementChild.textContent=x;l._undo=!!undo;l._at=Date.now();l._me=me;function off(){if(l._me!==me)return;clearTimeout(l._t);l._undo=false;l.classList.remove('on');l.classList.add('ends_');setTimeout(function(){l.classList.remove('ends_')},700)}
-   if(undo){b=el('button',null,'Undo');b.onclick=function(e){e.stopPropagation();if(l._me!==me||!l._undo)return;off();undo()};l.appendChild(b)}
+ /* What is said, for a moment: one line, always at the same place, right above the box they write in, whatever stands there. A newer one takes the place,
+    and an Undo that stood there is over with it. One that ends still catches what was meant for it for a moment: a late press on its Undo must not reach
+    what lies there. Returns what takes it away, or gives it s seconds from now. */
+ function low_down_(){var b;if(wide.matches){toast.style.bottom='';return}b=[].filter.call(root.querySelectorAll('.ed'),function(e){var r=e.getBoundingClientRect(),h=r.width&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return h&&e.contains(h)}).pop();toast.style.bottom=b?innerHeight-b.getBoundingClientRect().top+8+'px':''}
+ addEventListener('resize',low_down_);if(window.ResizeObserver)new ResizeObserver(low_down_).observe($('.say'));
+ function say(x,undo,s){var l=toast,b=l.querySelector('button'),me={},late=l._undo;if(b)b.remove();l.firstElementChild.textContent=x;l._undo=!!undo;l._at=Date.now();l._me=me;l.classList.remove('ends_');
+   function off(){if(l._me!==me)return;clearTimeout(l._t);l._undo=false;l.classList.remove('on');l.classList.add('ends_');setTimeout(function(){if(l._me===me)l.classList.remove('ends_')},700)}
+   if(undo){b=el('button',null,'Undo');b.onclick=function(e){e.stopPropagation();if(l._me!==me||!l._undo||late&&Date.now()-l._at<400)return;off();undo()};l.appendChild(b)}       /* a press meant for the one that has just gone undoes nothing */
    function until_(n){if(l._me!==me||!l.classList.contains('on'))return;clearTimeout(l._t);if(n)l._t=setTimeout(off,n*1000);else off()}
-   l._up=above_(l,!!undo);if(l._up===null){var old=says_.filter(function(k){return k!==l&&k._undo}).sort(function(p,q){return p._at-q._at})[0];l._up=old?old._up:0;if(old){old._off();old.classList.remove('ends_')}}l._off=off;l.style.marginBottom=l._up?l._up+'px':'';l.classList.add('on');until_(undo?s:2.6);return until_}
+   low_down_();l.classList.add('on');until_(undo?s:2.6);return until_}
  function cardOf(a){if(wide.matches)return seat(a.id);return decks_.reduce(function(c,d){return c||(d===deck_?pile:d.pile).find(function(k){return k.dataset.id===a.id})},null)}
  function turn(a,then){var c=cardOf(a),go=function(){if(mode_){var w_=wide.matches;a.answer?(w_?foldWide_:fold_)(a):(w_?unfoldWide_:unfold_)(a);return}if(!c){then&&then();return}if(wide.matches){redo(a,true);return}delete kept_[a.id];if(calm.matches){face(c,a);fit();return}
      var P='perspective(1100px) ';c.animate([{transform:P+'rotateY(0)'},{transform:P+'rotateY(90deg) scale(.96)'}],{duration:170,easing:'ease-in'}).onfinish=function(){face(c,a);fit();c.animate([{transform:P+'rotateY(-90deg) scale(.96)'},{transform:P+'rotateY(0)'}],{duration:300,easing:EASE})}};
    if(openAsk){collapse(true);setTimeout(go,calm.matches?0:240)}else go()}
  function counts(){if(mode_)modeSays_();drawTopics();mark_(0);drawUnder()}
- new MutationObserver(function(){setTimeout(moveUp_,calm.matches?0:320)}).observe($('.say'),{childList:true});
  /* *was*: for an answer in their own words, the wording they answered (a session may reword its question while a photo is on its way), and what
     they had added. If it doesn't arrive, their words and photos are back in the box. */
  /* what is under way on a question (again.js): every state goes through take_() before the page, the wall, an open card or a conversation has it */
@@ -1418,7 +1396,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(a.s){t.status=a.s;t._info=a}else if(a.q){t.asked=a.q;t._asked=a}else t.asks.push(a);return t}
  function dismiss(a,self_,good){delete a.unsent;if(!a.answer)forget_(a.id,'answer');var at_=new Date().toISOString();if(good){a.good=at_;good_[a.id]={at:at_,till:Infinity};delete a.back}else a.dismissed=true;var c=cardOf(a),t=topic(),open=!a.kind&&!a.answer,i_=org().topics.indexOf(t);buzz();var o=org().id,went=null;setTimeout(function(){went=topic().id},calm.matches?0:320);
    var at_gone,going,which=stamp_(a)?{at:stamp_(a)}:open?{asked:a.ask}:meant_(a.answer),none=setTimeout(function(){back('No answer came. The card is back.')},60000),line_=function(){},lineSaid=false;
-   function showLine(){if(!self_&&!lineSaid){lineSaid=true;line_=say(!good&&open?'Dismissed.':good&&a.holds_up?'Good for now. Work waits for this one.':'Good for now.',undo,UNDO_)}}      /* once the next card is on top: the line keeps clear of its buttons */
+   function showLine(){if(!self_&&!lineSaid){lineSaid=true;line_=say(!good&&open?'Dismissed.':good&&a.holds_up?'Good for now. Work waits for this one.':'Good for now.',undo,UNDO_)}}
    var heard_=a.talk?a.talk.lines.filter(function(x){return x.who==='them'}).map(function(x){return x.at}).sort().pop()||'':'';
    going=good?wire('good',{ask:a.id,on:true,asked:a.ask,said:heard_}):wire('dismiss',Object.assign({ask:a.id},which));
    if(good)going.then(function(){settleGood_(at_)},function(){});

@@ -24,7 +24,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     out['a tap meant for the card before does nothing'] = quick === 'a2' && await sent() === '' && await ids() === 'a2,a3,a1';
     await t.wait(400); await t.tap('.card[data-id=a2] .never_'); await t.wait(700);
     out['it leaves, and the question is named as shown'] = await ids() === 'a3,a1' && JSON.stringify(await t.js('sent[0]')) === JSON.stringify(['good', {ask: 'a2', on: true, asked: 'Question a2?', said: ''}]); out['the notice'] = await toast() === 'Good for now. Undo';
-    out['no answer of the next card is under it'] = await t.js(`(r=>[...document.querySelectorAll('.card[data-id=a3] .acts .opt')].every(o=>{const k=o.getBoundingClientRect();return k.bottom<=r.top||k.top>=r.bottom}))(document.querySelector('.toast').getBoundingClientRect())`);
+    out['the notice stands right above the box'] = await t.js(`(l=>{const b=[...document.querySelectorAll('.say .ed')].find(e=>e.offsetHeight).getBoundingClientRect();return Math.abs(b.top-l.bottom-8)<1})(document.querySelector('.toast').getBoundingClientRect())`);
     await undo(); await t.wait(700); out['undone, it is back on top'] = await ids() === 'a2,a3,a1' && await sent() === 'good:a2,show:a2' && await toast() === '';
     // a state without it has come meanwhile, and another late one after the undo
     await t.wait(400); await t.tap('.card[data-id=a2] .never_'); await t.wait(500); await without('a2'); await t.wait(1400); const gone = await ids(); await undo(); await t.wait(700); const back = await ids(); await without('a2'); await t.wait(1500);

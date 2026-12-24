@@ -1,4 +1,4 @@
-/* Undo after the Dismiss of a card (auto-cy7da), with real touches: a status, an answered card, what they asked for, two in a row, the last card of a section,
+/* Undo after the Dismiss of a card (auto-cy7da), with real touches: a status, an answered card, what they asked for, two in a row, where the line stands, the last card of a section,
  * before the server has answered, and a page state from before that arrives in between. gone.cjs does the same for an open question. */
 'use strict';
 const http = require('http'), assert = require('assert/strict'), page = require('./served.cjs').page;
@@ -12,7 +12,7 @@ const state = {version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {or
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
   r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + `;window.sent=[];window.bad=[];window.slow=[];addEventListener('error',e=>bad.push(e.message));
     const T=k=>m=>{sent.push([k,m]);const r={ok:true,status:k==='dismiss'?'dismissed':'put_back',...(k==='dismiss'?{undo_s:window.secs||6}:{})};return window.away?new Promise(ok=>slow.push(()=>ok(r))):window.fail===k?Promise.reject(new Error('HTTP 500')):Promise.resolve(r)};
-    window.SUMMARY_TRANSPORT={dismiss:T('dismiss'),putBack:T('putBack'),revert:T('revert'),dismissMessage:T('dismiss')}</script>` + page); });
+    window.SUMMARY_TRANSPORT={dismiss:T('dismiss'),good:T('good'),putBack:T('putBack'),revert:T('revert'),dismissMessage:T('dismiss')}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-undo-' + process.pid);
@@ -23,8 +23,6 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const bye = async id => { await mark(id, `[...document.querySelectorAll('.stack .card[data-id="${id}"] button')].find(b=>b.textContent==='Good for now')`); await t.tap('[data-hit]'); };
   const undo = async (n = 0) => { await mark('', `document.querySelectorAll('.toast.on button')[${n}]`); await t.tap('[data-hit]'); };
   const state_ = f => t.js(`(()=>{const s=JSON.parse(JSON.stringify(window.FIXTURE));s.version='y'+Math.random();s.orgs[0].updated_at=new Date().toISOString();(${f})(s.orgs[0]);SUMMARY_VIEW.replace(s)})()`);
-  /* the buttons of the card on top that a line lies over */
-  const covered = (which = 'button') => t.js(`(()=>{const c=[...document.querySelectorAll('.stack .card')].filter(c=>c.style.opacity!=='0').sort((a,b)=>b.style.zIndex-a.style.zIndex)[0],l=[...document.querySelectorAll('.toast.on')].map(e=>e.getBoundingClientRect());return [...c.querySelectorAll('${which}')].filter(b=>b.offsetHeight&&!l.every(r=>{const k=b.getBoundingClientRect();return k.bottom<=r.top||k.top>=r.bottom||k.right<=r.left||k.left>=r.right})).map(b=>b.textContent).join()})()`);
   const go = async (w = 390, h = 844) => { await t.go(url, w, h); await t.wait(500); }, last = (l, k) => l.filter(x => x[0] === k).map(x => x[1]).pop();
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), drop = {'status:a': `o=>{o.topics[0].status=null}`, 'asked:a': `o=>{o.topics[0].asked=null}`, a1: `o=>{o.topics[0].asks.shift()}`};
   const next = async () => { await t.drag([250, 300], [-170, 0], 160); await t.wait(450); };
@@ -41,18 +39,19 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await state_(drop[id]); await t.wait(1500); out[id + ': a late state does not take it away'] = await ids() === before;
       const s = await sent(); out[id + ': the server is told which'] = same(s.map(x => x[0]), ['dismiss', 'putBack']) && same(last(s, 'putBack'), {ask: id, ...what});
     }
-    // two in a row: a line each, the first stays where it is, and each brings back its own
+    // two in a row: the newer one takes the place, and the Undo of the first is over with it
     await go(); const [p, q] = order; await bye(p); await t.wait(900); const [one] = await lines(); await bye(q); await t.wait(500); const two = await lines();
-    out['two in a row: two lines, the first where it was'] = two.length === 2 && same([two[0].x, two[0].y], [one.x, one.y]) && two[1].y + 44 <= two[0].y;
-    out['no button of the next card is under them'] = await covered() === '';
-    if (process.env.SHOT) await t.shot(process.env.SHOT);
-    await undo(0); await t.wait(600); out['the first Undo is the first card\u2019s'] = (await ids()).startsWith(p) && !(await ids()).includes(q) && (await lines()).length === 1 && same((await lines())[0].y, two[1].y);
-    await undo(0); await t.wait(600); out['and the second the second\u2019s'] = same((await ids()).split(',').sort(), [...order].sort()) && same((await sent()).filter(x => x[0] === 'putBack').map(x => x[1].ask), [p, q]);
-    // questions next in the pile: once they have come to rest, no answer lies under a line, on any phone, after one Dismiss and after two
-    const ask = (id, n) => ({...card(id), options: ['Yes, please', 'No, never', 'Later', 'Ask me'].slice(0, n).map((label, i) => ({id: 'y' + i, label, then: {title: 'x', steps: []}}))}), under = [];
-    for (const [w, h] of [[390, 844], [402, 874], [375, 667]]) for (const pile of [[2, 2, 3], [3, 4, 3], [2, 1, 2]]) { await go(w, h); await state_(`o=>{Object.assign(o.topics[0],{status:null,asked:null,asks:${JSON.stringify(pile.map((n, i) => ask('p' + i, n)))}})}`); await until(`document.querySelectorAll('.stack .card[data-id^=p]').length>2`); await t.wait(800);
-      for (const id of ['p0', 'p1']) { await bye(id); await t.wait(900); const l = await covered('.opt'); if (l) under.push([w, pile.join(''), id, l]); } }
-    out['no answer of a question under a line'] = under.length === 0; if (under.length) console.error(JSON.stringify(under));
+    out['two in a row: one line, where the first was'] = two.length === 1 && two[0].y === one.y && two[0].t === 'Good for now. Undo';
+    await undo(); await t.wait(600); out['its Undo is the second card\u2019s; the first stays away'] = !(await ids()).includes(p) && (await ids()).startsWith(q) && (await lines()).length === 0 && same((await sent()).map(x => [x[0], x[1].ask]), [['dismiss', p], ['dismiss', q], ['putBack', q]]);
+    await go(); await bye(p); await t.wait(900); await t.js(`[...document.querySelectorAll('.stack .card')].sort((a,b)=>b.style.zIndex-a.style.zIndex).map(c=>[...c.querySelectorAll('button')].find(b=>b.textContent==='Good for now')).find(b=>b&&b.closest('.card').dataset.id==='${q}').click()`); await until(`SUMMARY_VIEW&&sent.length===2`); await t.wait(330); const quick = await t.js(`(b=>{const n=sent.length;b.click();return sent.length===n})(document.querySelector('.toast.on button'))`); out['a press meant for the first undoes nothing'] = quick;
+    // always right above the box, whatever stands there: cards of every height, and a reply over the box; it never climbs
+    const ask = (id, n) => ({...card(id), options: ['Yes, please', 'No, never', 'Later', 'Ask me'].slice(0, n).map((label, i) => ({id: 'y' + i, label, then: {title: 'x', steps: []}}))}), wrong = [], reply = n => `o.messages=[{id:'msg:9',place:{kind:'card',ref:'p${n}'},to:o.topics[0].source,text:'The links',at:'${D}',state:'replied',updated_at:'${D}',seen_at:'${D}',reply:{text:'${'You are right, the second one sits higher than the first. '.repeat(3)}',at:'${D}'}}]`;
+    const place = () => t.js(`(()=>{const l=document.querySelector('.toast.on').getBoundingClientRect(),b=[...document.querySelectorAll('.say .ed')].find(e=>e.offsetHeight).getBoundingClientRect(),h=document.querySelector('.say .th:not(.ghost_)');return [Math.round((b.top-l.bottom)*10)/10,Math.abs(l.left+l.width/2-innerWidth/2)<1,!!h&&h.getBoundingClientRect().height>60,Math.round(l.top)]})()`);
+    for (const [w, h] of [[390, 844], [402, 874], [375, 667], [390, 500]]) for (const pile of [[2, 2, 3], [3, 4, 3], [2, 1, 2]]) for (const said_ of h === 500 ? [''] : ['', reply(1)]) { await go(w, h === 500 ? 844 : h); await state_(`o=>{Object.assign(o.topics[0],{status:null,asked:null,asks:${JSON.stringify(pile.map((n, i) => ask('p' + i, n)))}});${said_}}`); await until(`document.querySelectorAll('.stack .card[data-id^=p]').length>2`); await t.wait(700);
+      if (h === 500) { await t.send('Emulation.setDeviceMetricsOverride', {width: w, height: h, deviceScaleFactor: 1, mobile: true}); await t.wait(500); }       // as with the keyboard up
+      await t.js(`[...document.querySelectorAll('.stack .card[data-id=p0] button')].find(b=>b.textContent==='Good for now').click()`); await until(`document.querySelector('.toast.on')`); await t.wait(300); const a = await place(); await t.wait(900); const b = await place(); if (process.env.PICTURES && w === 402 && said_ && pile[1] === 2) await t.shot(process.env.PICTURES + '/notice.png');
+      if (a[0] !== 8 || b[0] !== 8 || !a[1] || !!said_ !== b[2]) wrong.push([w, h, pile.join(''), !!said_, a, b]); }
+    out['8 px above the box, always, and it stays there'] = wrong.length === 0; if (wrong.length) console.error(JSON.stringify(wrong));
     // before the server has answered: the Undo is there, and it goes right behind
     await go(); await t.js('away=true'); await bye(p); await t.wait(500); const early = await lines(); await undo(); await t.wait(500);
     out['no answer yet: undone all the same'] = early.length === 1 && await ids() === all && same((await sent()).map(x => x[0]), ['dismiss', 'putBack']); await t.js('away=false;slow.forEach(f=>f())'); await t.wait(500); out['and the late answer changes nothing'] = await ids() === all && (await lines()).length === 0;
