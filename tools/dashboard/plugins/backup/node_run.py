@@ -141,8 +141,13 @@ def _last(said: str) -> dict | None:
 
 def start(place: dict, now: float | None = None) -> bool:
     """Start a copy; False when one is there already. What stands in its way
-    from an earlier run is collected first."""
+    from an earlier run is collected first. While the set-up has no password
+    yet there's nothing to copy: that is no failure, and the first minute after
+    it is finished starts one."""
     global _step
+    from tools.dashboard import unfinished_setup
+    if unfinished_setup.unfinished():
+        return False
     if collect(wait=False) == "running":
         return False
     started = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)

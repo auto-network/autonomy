@@ -72,6 +72,8 @@ def docker(monkeypatch):
     monkeypatch.setattr(nr.subprocess, "run", run)
     monkeypatch.setattr(nr, "node_argv", lambda verb, source, **k: ["docker", "run", f"{nr.STARTED}={k.get('started', '')}"])
     monkeypatch.setattr(nr.time, "sleep", lambda _s: setattr(d, "there", False))
+    from tools.dashboard import unfinished_setup
+    monkeypatch.setattr(unfinished_setup, "unfinished", lambda: False)
     monkeypatch.setattr(nr, "_place", lambda: PLACE)
     monkeypatch.setattr(nr, "record", lambda started, ended, place: d.rows.__setitem__(started.isoformat(), ended))
     monkeypatch.setattr(nr, "_step", None)
@@ -111,6 +113,19 @@ def test_never_set_up_docker_is_not_even_asked(docker, monkeypatch):
     monkeypatch.setattr(nr, "_runs", lambda: [])
     nr.tick(NOW)
     assert docker.calls == []
+
+
+def test_nothing_is_copied_before_the_set_up_is_finished_and_that_is_no_failure(docker, monkeypatch):
+    from tools.dashboard import unfinished_setup
+    from tools.dashboard.plugins.backup import state
+    monkeypatch.setattr(nr, "_runs", lambda: [])
+    monkeypatch.setattr(unfinished_setup, "unfinished", lambda: True)
+    nr.tick(NOW)
+    assert nr.start(PLACE, NOW) is False                     # nor by the button
+    assert "run" not in docker.calls and docker.rows == {} and nr._step is None and state.judge([], [], NOW) is None
+    monkeypatch.setattr(unfinished_setup, "unfinished", lambda: False)
+    nr.tick(NOW + 60)
+    assert docker.calls.count("run") == 1 and docker.there
 
 
 def test_a_reason_stays_a_reason_on_the_way_to_the_page(monkeypatch):
