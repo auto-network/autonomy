@@ -229,3 +229,27 @@ def test_a_transcript_is_opened_for_it_once(tmp_path, monkeypatch, way):
     with path.open("a") as f:
         f.write((_said(way, "first", "2026-12-24T22:40:00.000Z") if way else _claude_line("first")) + "\n")
     assert {session_monitor._claude_entrypoint(path) for _ in range(10)} == {way} and len(opened) == 2
+
+
+@pytest.mark.parametrize("inner", [lambda: "\n".join(_program(INNER)) + "\n", lambda: _inner_text(OWN, INNER)], ids=["by a program", "names its starter"])
+def test_what_an_inner_run_said_stands_in_nobodys_conversation(screen, inner):
+    """Also not in one that hung on it before, and is read from its start anew."""
+    from tools.dashboard import server
+
+    before, after = screen.folder / f"{DEEPER}.jsonl", screen.folder / f"{NEXT}.jsonl"
+    before.write_text(_screen(DEEPER, "the day before"))
+    after.write_text(_screen(NEXT, "after /clear"))
+    (screen.folder / f"{INNER}.jsonl").write_text(inner())
+
+    def shown(linked, *uuids):
+        return [stem for stem, _ in server._session_chain_files({"session_uuids": json.dumps(uuids)}, linked)]
+    assert shown(screen.own, DEEPER, OWN, INNER) == [DEEPER, OWN]           # it found back
+    assert shown(after, DEEPER, OWN, INNER, NEXT) == [DEEPER, OWN, NEXT]    # and went on
+
+
+def test_a_tasks_own_files_all_stay(screen):
+    from tools.dashboard import server
+
+    for me in (OWN, NEXT):
+        (screen.folder / f"{me}.jsonl").write_text("\n".join(_program(me)) + "\n")
+    assert [stem for stem, _ in server._session_chain_files({"session_uuids": json.dumps([OWN, NEXT])}, screen.folder / f"{NEXT}.jsonl")] == [OWN, NEXT]

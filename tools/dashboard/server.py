@@ -7723,6 +7723,8 @@ def _session_chain_files(
     unknowable — legacy rows with empty/sparse ``session_uuids``, stems
     whose files are gone, or an ordering that doesn't end at the linked
     file. Old sessions must keep working exactly as single-file sessions.
+    A Claude that a program started inside the session is no part of it, also
+    where the row was linked to one for a while.
     """
     cur_stem = session_file.stem
     stems: list[str] = []
@@ -7733,6 +7735,8 @@ def _session_chain_files(
                 stems = [str(s) for s in raw if s]
         except (TypeError, ValueError, json.JSONDecodeError):
             stems = []
+    if len(stems) > 1:
+        stems = [s for s in stems if s == cur_stem or not session_monitor_mod.is_inner_run(s, session_file, stems)]
     if not stems or stems[-1] != cur_stem:
         return [(cur_stem, session_file)]
     search_dirs = [session_file.parent]

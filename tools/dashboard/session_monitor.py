@@ -418,6 +418,13 @@ def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
     return _on_screen(own, path) if _is_a_program(_claude_entrypoint(path)) else None
 
 
+def is_inner_run(session: str, beside: Path, own: Iterable[str]) -> bool:
+    """Whether *session*, one of those a row was linked to, was started inside
+    another of them (:func:`_claude_own_file`)."""
+    found = _claude_transcript(session, beside)
+    return found is not None and _claude_own_file(found, own) is not None
+
+
 def _written_before(path: Path, moment: str) -> int:
     """Bytes of the complete lines before the first record stamped *moment* or later."""
     offset = 0
