@@ -74,7 +74,7 @@
     }).join('');
   }
 
-  // Its icon, under the name and always in view (the operator, 24 Dec): the
+  // Its icon, under the name and always in view: the
   // first letter on one of seven colours, or a picture of one's own; stored
   // with the organization (identity color and favicon).
   function _pickerHtml() {

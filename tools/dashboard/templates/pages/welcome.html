@@ -272,7 +272,7 @@
         <!-- Autonomy Network: two boxes, this computer's name and your domain
              (operator, Mac run 5); both kept, since passkeys belong to
              the exact address. -->
-        <!-- A name of one's own (operator, 2026-12-23): "Choose your domain",
+        <!-- A name of one's own: "Choose your domain",
              then this computer's name, then where it opens. Only when the
              server gives names out; otherwise today's two boxes below. -->
         <template x-if="reachChoice === 'autonomy' && namesMode()">
@@ -491,7 +491,7 @@
           </span>
         </label>
         <!-- Both choices stand from the start; installing by itself is dimmed
-             until checking is on (the operator, 24 Dec). -->
+             until checking is on. -->
         <label class="pref nested" :class="updatePref.auto_check ? '' : 'dim'">
           <input type="checkbox" data-testid="welcome-update-auto-install"
                  :checked="updatePref.auto_install" :disabled="updatePrefSaving || !updatePref.auto_check"

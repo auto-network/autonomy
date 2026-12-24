@@ -459,7 +459,7 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 /* The identity overlay's count, as quiet as the Welcome page's. */
 #network-onboarding .ob-count { margin: 0 0 8px; font: 600 15px/1.3 var(--ob-sans); color: var(--ob-ink3); }
 
-/* The organization's icon, under its name (the operator, 24 Dec). */
+/* The organization's icon, under its name. */
 #create-org .ob-iconrow .ob-label { margin-top: 14px; }
 #create-org .ob-iconpick { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
 #create-org .ob-iconpick [data-testid=create-org-swatch] { width: 34px; height: 34px; border-radius: 10px; }
