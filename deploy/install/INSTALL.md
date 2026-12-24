@@ -184,8 +184,9 @@ bash quickstart.sh --source <source you chose> --bare
 # → http://localhost  (or :8088 / :8089; the installer prints it, and the code for another device)
 ```
 
-`quickstart.sh` takes `--bare`, `--fleet-invite "$FLEET_INVITATION"`, or
-`--org-invite "$INVITATION"`; add `--data-root PATH`
+`quickstart.sh` takes `--bare` or `--fleet-invite "$FLEET_INVITATION"`. An
+organization's invitation isn't given to it: in the set-up, the person chooses
+"I have an invitation" and pastes the link there. Add `--data-root PATH`
 for host-path data, `--direct-advertise ws://<reachable-ip>:9410` on a fleet
 machine, and `--claude-token-file FILE` for a new identity's inference token.
 It pauses for consent before the mutating steps unless `--yes` is given. It
@@ -229,29 +230,11 @@ Caddy image, pulled (Path B) or built (Path A) during installation. That does
 not start its profile or consume runtime resources. The Dashboard starts that
 container only while a ready published Service exists.
 
-**Joining an existing organization instead** (the user has an invitation
-code): don't found — join. The invitation rides install arguments, exactly
-as DEPLOY.md documents:
-
-```bash
-docker run \
-  -e AUTONOMY_INVITE="$INVITATION" \
-  --mount source=autonomy-data,destination=/app/data \
-  -p 8080:8080 -p 127.0.0.1:80:8081 autonomy-node:local
-```
-
-Started by hand like this, the first set-up asks for a code. It is in the
-container's output (`docker logs <container>`); a new one:
-`docker exec -u autonomy <container> python3 -m tools.dashboard.first_setup`.
-
-`AUTONOMY_FIRST_ORG` and `AUTONOMY_INVITE` are mutually exclusive. A join
-that needs approval parks safely and resumes on restart with the same
-invitation — approvals are asynchronous, so expect to continue setup while
-it's pending (§6a). There is no production mounted-personal-password variant.
-With no one-time stdin password, a headless start may validate and stage the
-invitation, but must not mint an identity or membership claim. The separately
-guarded file input used by the multi-node test harness is test automation only
-and is not an installation interface.
+**Joining an existing organization instead** (the user was invited): the
+invitation isn't given to an installer. Install as above with `--bare`; in the
+set-up the user chooses "I have an invitation" and pastes the link there.
+Somebody in the organization may have to approve it, so expect to continue the
+setup while it's pending (§6a).
 
 **Joining an existing personal Fleet instead** (the operator copied the Fleet
 invitation from their Dashboard): start the fresh node with that value. The
@@ -266,8 +249,7 @@ The parent Dashboard receives the machine request in its ordinary approval
 inbox. The operator compares the code, names the machine, and approves it.
 The joining browser then opens the delivered personal identity and proves its
 assigned machine key; no personal root seed is sent to either server.
-`AUTONOMY_FIRST_ORG`, `AUTONOMY_INVITE`, and `AUTONOMY_FLEET_INVITE` are
-mutually exclusive.
+`AUTONOMY_FIRST_ORG` and `AUTONOMY_FLEET_INVITE` are mutually exclusive.
 
 **What will NOT happen, on either path:** no account creation, no license
 check, no telemetry, no CDN at runtime. Building fetches anonymously (base
@@ -380,7 +362,7 @@ the floor; charm is optional.
   `AUTONOMY_HOST_DATA_ROOT`.
 - **To reset and start fresh** (abandon this install's identity/org and
   re-run first-boot, e.g. to switch from `AUTONOMY_FIRST_ORG` to
-  `AUTONOMY_INVITE`/`AUTONOMY_FLEET_INVITE` or vice versa): first-run
+  `AUTONOMY_FLEET_INVITE` or vice versa): first-run
   initialization is idempotent, so re-running the installer against
   an already-bootstrapped volume is a no-op for the founding mode — it sees
   the work as already done and won't switch paths. A real reset needs the

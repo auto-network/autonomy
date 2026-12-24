@@ -3,7 +3,6 @@
 #
 #   bash quickstart.sh --source <git URL> --first-org myorg                  # found a new identity's org
 #   bash quickstart.sh --source <git URL> --fleet-invite "$FLEET_INVITATION" # join the operator's personal fleet
-#   bash quickstart.sh --source <git URL> --org-invite "$INVITATION"         # join an existing organization
 #   bash quickstart.sh --source <git URL> --bare                             # boot with no role; claim an
 #                                                                            # invitation later in the browser
 #
@@ -34,12 +33,13 @@ set -euo pipefail
 
 ARGS=("$@")
 ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT="" HTTP_PORT="" DIRECT="" TOKEN_FILE=""
-INSTALL_DOCKER=0 YES=0 OPEN=""
+INSTALL_DOCKER=0 YES=0 OPEN="" INVITED=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --first-org) ROLE_KIND=first-org; ROLE_VALUE="$2"; shift 2 ;;
         --fleet-invite) ROLE_KIND=fleet; ROLE_VALUE="$2"; shift 2 ;;
-        --org-invite) ROLE_KIND=org; ROLE_VALUE="$2"; shift 2 ;;
+        # Nothing in the node takes it from here; older guides name it. Said twice, not refused.
+        --org-invite) ROLE_KIND=bare; ROLE_VALUE=""; INVITED=1; shift 2 ;;
         --bare) ROLE_KIND=bare; ROLE_VALUE=""; shift ;;
         --source) SOURCE="$2"; shift 2 ;;
         --data-root) DATA_ROOT="$2"; shift 2 ;;
@@ -50,11 +50,11 @@ while [[ $# -gt 0 ]]; do
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
         --open-to-network) OPEN=1; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-[[ -n "$ROLE_KIND" ]] || { echo "one of --first-org / --fleet-invite / --org-invite / --bare is required" >&2; exit 2; }
+[[ -n "$ROLE_KIND" ]] || { echo "one of --first-org / --fleet-invite / --bare is required" >&2; exit 2; }
 [[ -n "$SOURCE" ]] || { echo "--source <git URL or path> is required: the source to build from" >&2; exit 2; }
 
 confirm() {
@@ -351,6 +351,8 @@ choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; e
 
 # ── 2. Build ─────────────────────────────────────────────────────────────────
 check_port "$PORT" "$(recorded_port)" || exit 1
+INVITED_WORDS='Set Autonomy up first. In the set-up, choose "I have an invitation" and paste the link there.'
+[[ -z "$INVITED" ]] || echo "$INVITED_WORDS"
 confirm "Build Autonomy and start it now?" || exit 1
 # The build reads no setting; the two values Compose requires to load the file
 # are given here only so it loads.
@@ -467,7 +469,6 @@ ROLE_ENV=()
 case "$ROLE_KIND" in
     first-org) ROLE_ENV=(-e "AUTONOMY_FIRST_ORG=$ROLE_VALUE") ;;
     fleet)     ROLE_ENV=(-e "AUTONOMY_FLEET_INVITE=$ROLE_VALUE") ;;
-    org)       ROLE_ENV=(-e "AUTONOMY_INVITE=$ROLE_VALUE") ;;
 esac
 echo "==> starting the node (deploy/recreate.sh in the $CODE_VOLUME volume)"
 docker run --rm "${ROLE_ENV[@]}" -v /var/run/docker.sock:/var/run/docker.sock -v "$CODE_VOLUME:/app" \
@@ -525,6 +526,6 @@ if [[ "$ROLE_KIND" == fleet ]] && UNUSED="$(unused_code "$DASHBOARD")"; then
 fi
 case "$ROLE_KIND" in
     fleet) echo "Next: open the address above. When the page and your other computer show the same code, approve this one there." ;;
-    org)   echo "Next: open the address above and follow the page. Somebody in the organization may have to let you in." ;;
     *)     echo "Next: open the address above and follow the page." ;;
 esac
+[[ -z "$INVITED" ]] || echo "$INVITED_WORDS"

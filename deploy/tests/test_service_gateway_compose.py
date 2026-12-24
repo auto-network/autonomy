@@ -248,6 +248,14 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     assert len(start) == 1 and "--profile" not in start[0]
     assert "COMPOSE_PROFILES" not in (code / ".env").read_text()
 
+    # Nothing in the node takes an organization's invitation from the installer. Whoever
+    # gives one by an older guide is told twice: before the build and as the last word.
+    invited = subprocess.run([command[0], command[1], "--org-invite", "SECRET", *command[3:]], capture_output=True, text=True,
+                             timeout=60, env=dict(env, T_LOG=str(tmp_path / "invited.log")))
+    lines = [n for n, line in enumerate(invited.stdout.splitlines()) if line.startswith("Set Autonomy up first.")]
+    assert invited.returncode == 0 and len(lines) == 2 and lines[1] == len(invited.stdout.splitlines()) - 1, invited.stderr
+    assert "SECRET" not in (tmp_path / "invited.log").read_text() + invited.stdout + (code / ".env").read_text()
+
     # A second run takes --port over what the first wrote down. Nothing answers this
     # time: it says so, how to look, and doesn't call it running.
     for dashboard, words in (("running 0", "doesn't answer yet"), ("restarting 4", "doesn't answer.")):

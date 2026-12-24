@@ -31,7 +31,7 @@ not an invitation: `invitation_from_join_url` refuses it.
 
 ## Converting the invite URL to an invitation code (agent instruction, literal)
 
-The join mechanisms (`AUTONOMY_INVITE`, the loopback join API) accept a
+A person pastes the link itself in the set-up. The loopback join API accepts a
 **v2 invitation code**, not the URL. Do not paste the URL where a code is
 expected. From an invite link `https://<host>/l/<TOKEN>#k=<KEY>&t=<BEARER>`,
 run (from a temporary clone of the source, removed afterwards, as in
@@ -52,8 +52,7 @@ print(encode_invitation(invitation))
 PY
 ```
 
-The printed code (base64 body + checksum) is what you pass as
-`AUTONOMY_INVITE` at install, or in `{"invite": "<code>"}` to an
-already-running node's loopback join API. The fragment's `t` value is the
+The printed code (base64 body + checksum) goes in `{"invite": "<code>"}` to the
+running node's loopback join API. The fragment's `t` value is the
 ledger bearer: it goes into this conversion and nowhere else — never into a log,
 a chat message beyond the user's own paste, or any other server request.
