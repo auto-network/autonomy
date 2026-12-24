@@ -384,9 +384,10 @@ function welcomeApp() {
       var link = this.invitationLink(location.search, location.hash);
       this.invited = !wantsAssistant && link === 'complete';
       this.inviteBroken = !wantsAssistant && link === 'incomplete';
-      var org = q.get('org') || '';
-      this.inviteName = org;
-      this.inviteInitial = (org.charAt(0) || '?').toUpperCase();
+      // The link's org is the organization's id, never its name: the page
+      // says 'an organization' until the name is known (the join page asks).
+      this.inviteName = '';
+      this.inviteInitial = '?';
       await this.refresh();
       this.returnFrom = this.step;
       this.loadUpdatePref();

@@ -26,3 +26,13 @@ it('a cut-off invitation is said to be incomplete, never "You\'re invited"', () 
   assert.equal(page.invitationLink(FULL_Q, ''), 'incomplete');
   assert.equal(page.invitationLink('', FULL_H), 'incomplete');
 });
+it('the invited step never shows the link\'s organization id as its name', () => {
+  // The link's org is an id; the page says "an organization" until the name
+  // is known (seen: "You're invited to 12345678-1234-…").
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'pages', 'welcome.js'), 'utf8');
+  assert.doesNotMatch(src, /inviteName\s*=\s*(org|q\.get\('org'\))/);
+  const html = fs.readFileSync(path.join(__dirname, '..', 'templates', 'pages', 'welcome.html'), 'utf8');
+  assert.match(html, /'You’re invited to an organization\.'/);
+  assert.equal(page.inviteName, '');
+});

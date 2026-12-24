@@ -466,7 +466,7 @@
         <h1 class="ob-h1">Create an organization</h1>
         <template x-if="invited">
           <div class="invite-org" data-testid="welcome-invite-org">
-            <span class="mark" x-text="inviteInitial"></span>
+            <span class="mark" x-show="inviteName" x-text="inviteInitial"></span>
             <p x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
           </div>
         </template>
