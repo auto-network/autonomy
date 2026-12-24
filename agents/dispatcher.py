@@ -56,6 +56,7 @@ from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, f
 from agents import finished_tasks, refused_sign_in, tasks_rest, use_gate
 from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
+from agents import workspace_settings
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
 from tools.data_paths import DATA_ROOT, open_session_file, read_session_file, write_in_run_dir
@@ -3920,6 +3921,9 @@ def dispatch_cycle(
 
     if available:
         print(f"  {len(available)} available beads, {slots} slot(s) open")
+        # A workspace made or changed since: this process hears of no change of
+        # a setting, and a task is blocked for good by what isn't so any more.
+        workspace_settings.invalidate_caches()
         available.sort(key=lambda b: b.get("priority", 99))
 
     dashboard_paused = _is_dashboard_dispatch_paused()

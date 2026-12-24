@@ -241,3 +241,30 @@ def test_the_shared_tracker_goes_by_the_label_only_for_one_without_its_own(three
     assert (of("org:autonomy"), of("org:new"), of("org:shed"), of()) == ("autonomy", "new", "personal", "personal")
     three.says("garden", '{"dolt_database": "shed"}')        # another one can't take that away
     assert of("org:shed") == "personal"
+
+
+def test_a_workspace_made_meanwhile_counts_in_the_next_round(trackers, monkeypatch):
+    """The dispatcher runs for weeks, and nobody tells it of a changed setting."""
+    from agents import workspace_settings
+    made = {}
+    monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", lambda: dict(made))
+    monkeypatch.setattr(disp, "poll_and_collect", lambda _r: None)
+    monkeypatch.setattr(disp, "poll_and_collect_librarians", lambda _r: None)
+    monkeypatch.setattr(disp, "poll_and_collect_agentic", lambda: None)
+    monkeypatch.setattr(disp, "db_is_paused", lambda: False)
+    monkeypatch.setattr(disp, "is_label_paused", lambda _l: False)
+    monkeypatch.setattr(disp, "get_paused_labels", set)
+    monkeypatch.setattr(disp, "get_claimed_beads", set)
+    monkeypatch.setattr(disp, "launch_backoff_active", lambda _b: False)
+    monkeypatch.setattr(disp, "_is_dashboard_dispatch_paused", lambda: False)
+    monkeypatch.setattr(disp.tasks_rest, "resting", lambda: False)
+    monkeypatch.setattr(disp, "get_ready_beads", lambda _l: [{"id": "shed-1", "labels": ["org:shed"], "_tracker_org": "shed"}])
+    monkeypatch.setattr(disp, "get_consecutive_failures", lambda _b: (0, 0))
+    seen = []
+    monkeypatch.setattr(disp, "project_for_bead", lambda _b: seen.append(sorted(disp.load_workspaces())) or None)
+    config = disp.DispatcherConfig(dry_run=True)
+    disp.dispatch_cycle(config, [], [])
+    made["shed"] = _workspace("shed")
+    disp.dispatch_cycle(config, [], [])
+    workspace_settings.invalidate_caches()
+    assert seen == [[], ["shed"]]
