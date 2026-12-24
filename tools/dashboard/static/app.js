@@ -2088,6 +2088,8 @@ function _frontPageStatus(frame) {
       color: v ? v.color.replace('--dot', '--fp-dot') : FRONT_PAGE_COLORS.work,
       ring: v ? { color: v.color.replace('--dot', '--fp-dot'), part: v.part } : null });
   }
+  // Sessions that stopped while they were at work: after all that needs the person, and no question.
+  if (c.stopped && out.length < 5) out.push({ id: 'stopped', text: many(c.stopped, 'session stopped', 'sessions stopped'), tone: 'clear', go: 'stopped', hollow: true, color: FRONT_PAGE_COLORS.dim });
   // Not all is clear while the set-up was left half-way; the page behind this has the way on.
   if (c.setup && !out.length) out.push({ id: 'setup', text: 'Set-up not finished', tone: 'clear', go: 'setup', hollow: true, color: FRONT_PAGE_COLORS.dim });
   return out.length ? out : [{ id: 'clear', text: 'All clear', tone: 'clear', color: FRONT_PAGE_COLORS.good }];

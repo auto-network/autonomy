@@ -95,6 +95,25 @@ def test_whoever_finds_it_gone_first_keeps_it(db, boot):  # noqa: F811
     assert {k: v["restart"] for k, v in _stopped().items()} == {"a": True}
 
 
+@pytest.mark.parametrize("left", ["dispatch", "librarian", "agentic", "microvm"])
+def test_what_nobody_decides_here_does_not_keep_the_restart_alive(db, boot, left):  # noqa: F811
+    """A session that dies much later didn't end with the computer."""
+    computer_restart.look()
+    computer_restart._LOOKS.clear()
+    _seed_live("left-over")
+    conn = dashboard_db.get_conn()
+    conn.execute("UPDATE tmux_sessions SET backend='microvm'" if left == "microvm" else f"UPDATE tmux_sessions SET type='{left}'")
+    conn.commit()
+    boot.id = "two"
+    computer_restart.look()
+    computer_restart._LOOKS.clear()                                             # and the dashboard starts once more
+    _seed_live("later")
+    conn.execute("UPDATE tmux_sessions SET attention='thinking' WHERE tmux_name='later'")
+    conn.commit()
+    dashboard_db.mark_dead("later")
+    assert {k: v["restart"] for k, v in _stopped().items()} == {"later": False}
+
+
 def test_a_death_is_recorded_even_when_the_note_fails(db, boot, monkeypatch):  # noqa: F811
     _seed_live("a")
     monkeypatch.setattr(computer_restart, "look", lambda: 1 / 0)

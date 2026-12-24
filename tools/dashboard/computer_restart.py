@@ -78,6 +78,10 @@ def look() -> Restart:
     conn = dashboard_db.get_conn()
     beside = conn.execute("PRAGMA database_list").fetchone()[2] or ""
     if beside not in _LOOKS:
-        running = {r[0] for r in conn.execute("SELECT tmux_name FROM tmux_sessions WHERE state='ACTIVE'")}
+        # Those that are looked after here: each of them is found gone, or alive. One that
+        # nobody decides would keep the old id, and a later end would be laid to this restart.
+        running = {r[0] for r in conn.execute(
+            "SELECT tmux_name FROM tmux_sessions WHERE state='ACTIVE' AND COALESCE(backend, '') != ?"
+            " AND type NOT IN ('dispatch', 'librarian', 'agentic')", (dashboard_db.BACKEND_MICROVM,))}
         _LOOKS[beside] = Restart(Path(beside or "/nonexistent/x").parent / "computer_boot.state", running)
     return _LOOKS[beside]

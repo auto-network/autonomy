@@ -18,6 +18,12 @@ test('nothing to say: all is clear, on a machine in use too', () => {
   assert.deepEqual(says({}), [['All clear', '']]);              // a page from before it could say so
   assert.deepEqual(says({ setup: false }), [['All clear', '']]);
 });
+test('sessions that stopped: not all is clear, after all that needs the person, and no question', () => {
+  assert.deepEqual(says({ stopped: 1 }), [['1 session stopped', 'stopped']]);
+  assert.deepEqual(says({ stopped: 3, asks: 1 }), [['1 question for you', 'ask'], ['3 sessions stopped', 'stopped']]);
+  assert.deepEqual(says({ stopped: 1, setup: true }), [['1 session stopped', 'stopped']]);
+  assert.deepEqual(says({ stopped: 0 }), [['All clear', '']]);
+});
 test('the set-up was left half-way: not all is clear, and a tap goes on with it', () => assert.deepEqual(says({ setup: true }), [['Set-up not finished', 'setup']]));
 test('what waits for them comes first', () => {
   assert.deepEqual(says({ setup: true, asks: 1 }), [['1 question for you', 'ask']]);
