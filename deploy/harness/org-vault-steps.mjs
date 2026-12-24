@@ -23,7 +23,7 @@ const DEF = {
 const GROUP = 'vault-proof-group';
 const NOT_RELEASED = 'this secret is not released into sessions';
 // The dialog's result titles for a completed deposit, release and signature.
-const SUCCESS_TITLES = ['Secret vaulted', 'Credential released', 'Signed'];
+const SUCCESS_TITLES = ['Secret vaulted', 'Secret released', 'Credential released', 'Signed'];
 
 export function orgVaultSteps(h) {
   const {browser, js, action, waitFor, click, save, withStep, compose, evidence, alicePort, bobPort, openOrganizationScreen} = h;
