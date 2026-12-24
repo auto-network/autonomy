@@ -281,11 +281,16 @@ class MessageService:
     def mine(self, org: str, mid: str, session_ref: str) -> tuple[str, dict] | None:
         """The message *mid*, when it is for the session *session_ref*: from its
         row, or as it was handed over with the delivery, before the row synced."""
-        return next(((k, r) for k, r in self._known(org) if session_ref and k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
+        return next(((k, r) for k, r in self._known(org, mid) if session_ref and k.rpartition(":")[2] == mid and str(r.get("to")).lower() == session_ref.lower()), None)
 
-    def _known(self, org: str) -> list[tuple[str, dict]]:
-        """:meth:`view`, and what was handed over and hasn't synced yet."""
-        rows = dict(self.view(org))
+    def _known(self, org: str, mid: str = "") -> list[tuple[str, dict]]:
+        """:meth:`view`, and what was handed over and hasn't synced yet; with
+        *mid* the messages without that id need not be among them, nor be read."""
+        read = getattr(self.store, "with_ids", None)
+        if mid and read:
+            rows = {k: self._join(org, r, self.answers.get(org, k)) for k, r in read(org, [mid]) if self._known_kind(r)}
+        else:
+            rows = dict(self.view(org))
         for (o, key), row in list(self._handed.items()):
             if o == org and key not in rows:
                 rows[key] = self._join(org, row, self.answers.get(org, key))
@@ -293,7 +298,7 @@ class MessageService:
 
     def comment(self, org: str, mid: str) -> str:
         """The key of the message *mid* when it looked, or looks, for its one."""
-        return next((k for k, r in self._known(org) if k.rpartition(":")[2] == mid and r.get("comment")), "")
+        return next((k for k, r in self._known(org, mid) if k.rpartition(":")[2] == mid and r.get("comment")), "")
 
     def handed(self, org: str, key: str, row: dict) -> None:
         """A message for a session here, from the machine it was written on."""

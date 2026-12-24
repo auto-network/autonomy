@@ -285,3 +285,21 @@ def test_one_row_that_fails_holds_up_no_other(page, monkeypatch):  # noqa: F811
     with pytest.raises(settings_ops.SettingsUnsigned):
         mail.tick(ORG, "@tag:")
     assert sent == []
+
+
+def test_a_reply_finds_its_message_by_the_id_however_many_there_are(page, reads):  # noqa: F811
+    mail = runtime.message_service()
+    for i in range(12):
+        mail.store.write(ORG, f"s1@tag:m{i}", {"to": "s1@alpha", "text": "x", "at": iso(40), "delivery": "delivered"})
+        aged(MESSAGE_SET_ID, f"s1@tag:m{i}", 40)
+    mail.store.write(ORG, "s1@tag:later", {"to": "s1@alpha", "text": "x", "at": iso(0), "delivery": "delivered", "place": {"kind": "of a later version"}})
+    mail.store.write(ORG, "s1@tag:c1", {"to": "s1@alpha", "text": "x", "at": iso(0), "comment": {"until": iso(0), "offered": []}})
+    mail.handed(ORG, "s1@far:m99", {"to": "s1@alpha", "text": "x", "at": iso(0)})
+    reads.clear()
+    assert mail.mine(ORG, "m1", "S1@alpha")[0] == "s1@tag:m1" and dict(reads)[MESSAGE_SET_ID] == 1     # not m10, m11
+    assert mail.mine(ORG, "m99", "s1@alpha")[0] == "s1@far:m99"         # its row hasn't synced yet
+    assert mail.mine(ORG, "m1", "s2@alpha") is None and mail.mine(ORG, "later", "s1@alpha") is None and mail.mine(ORG, "1", "s1@alpha") is None
+    assert mail.mine(ORG, "", "s1@alpha") is None and len(mail._known(ORG)) == 14
+    assert mail.comment(ORG, "c1") == "s1@tag:c1" and mail.comment(ORG, "m1") == ""
+    assert mail.reply(ORG, "m1", "s1@alpha", "It is done.") == {"status": "ok"}
+    assert mail.message(ORG, "s1@tag:m1")["replies"][0]["text"] == "It is done."

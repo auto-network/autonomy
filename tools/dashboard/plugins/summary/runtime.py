@@ -1358,6 +1358,11 @@ class _SetStore:
     def some(self, org: str, keys) -> list[tuple[str, dict]]:
         return own_rows(org, self.set_id, only=_among(keys))
 
+    def with_ids(self, org: str, ids) -> list[tuple[str, dict]]:
+        """The rows of any session whose key ends in one of *ids*."""
+        return own_rows(org, self.set_id, only=(
+            """substr("key", instr("key", ':') + 1) IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(ids)),)))
+
     def changed(self, org: str, beside: str) -> list[tuple[str, dict]]:
         """Rows changed within the week, here or under the same key in *beside*."""
         since = _changed_since()
@@ -1378,10 +1383,6 @@ class _SetStore:
 class _RequestStore(_SetStore):
     """The lines of "You asked for". What each read leaves out, the database
     passes over; MemorySetStore, which has none of these, gives every row."""
-
-    def with_ids(self, org: str, ids) -> list[tuple[str, dict]]:
-        return own_rows(org, self.set_id, only=(
-            """substr("key", instr("key", ':') + 1) IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(ids)),)))
 
     def with_tasks(self, org: str) -> list[tuple[str, dict]]:
         return own_rows(org, self.set_id, only=("ifnull(json_extract(payload, '$.bead'), '') != ''", ()))
