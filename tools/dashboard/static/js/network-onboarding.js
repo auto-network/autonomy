@@ -653,14 +653,10 @@
   // Secure your account is step 3 (auto-ft7nt).
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
+    // The same quiet 'Step N of 6' as every step of the Welcome page.
     var n = step === 2 ? 3 : 1;
-    var bars = '';
-    var total = window.AutonomyWelcomeTotal ? window.AutonomyWelcomeTotal() : 6;
-    var at = window.AutonomyWelcomeNo ? window.AutonomyWelcomeNo(n) : n;
-    for (var i = 1; i <= total; i++) bars += '<i class="' + (i < at ? 'done' : i === at ? 'on' : '') + '"></i>';
     var count = window.AutonomyWelcomeCount ? window.AutonomyWelcomeCount(n) : 'Step ' + n + ' of 6';
-    return '<div class="ob-bars" aria-hidden="true">' + bars + '</div>' +
-      '<p class="ob-kick" data-testid="onboarding-count">' + count + '</p>';
+    return '<p class="ob-count" data-testid="onboarding-count">' + count + '</p>';
   }
 
   function _headerHtml(step) {
