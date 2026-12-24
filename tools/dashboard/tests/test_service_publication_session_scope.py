@@ -86,6 +86,7 @@ def create_api(request, monkeypatch):
     monkeypatch.setattr(targets, "_authenticate_bearer", _bearer)
     _client, _events, service, _containers, _reachable = request.getfixturevalue("target_api")
     monkeypatch.setattr(service, "_persona_for_org", lambda org: ("00" * 32, "Jeremy"))
+    monkeypatch.setattr(network_routes, "_not_registered", lambda org: None)
     monkeypatch.setattr(network_routes, "_reconcile_serving_after_publication",
                         lambda org: _noop())
     app = Starlette(
@@ -132,6 +133,31 @@ def test_a_session_creating_a_link_waits_for_the_operator(create_api, monkeypatc
     assert opened == [("session-a", {"app_label": "mine", "port": 8000, "org_slug": "acme"})]
     assert not any(r["app_label"] == "mine" for r in
                    create_api.get("/api/network/service-reservations", headers=_as("local")).json()["reservations"])
+
+
+def test_without_a_registration_nobody_is_asked_for_a_yes(create_api, monkeypatch):
+    from tools.dashboard import attention_routes, network_routes
+
+    monkeypatch.setattr(network_routes, "_not_registered", lambda org: f"{org} is not registered yet.")
+    monkeypatch.setattr(attention_routes, "approval_runtime", lambda: pytest.fail("no approval is opened"))
+    made = create_api.post("/api/network/service-reservations",
+                           json={"app_label": "mine", "port": 8000}, headers=_as("session-a"))
+    assert (made.status_code, made.json()["error"]) == (409, "not_registered")
+    assert "acme is not registered yet." in made.text
+
+
+@pytest.mark.parametrize("binding,error,registerable,says", [
+    ({"org_uuid": "u"}, None, False, None),
+    (None, "no binding", True, "not registered with auto.network yet"),
+    (None, "the store could not be read", False, None),
+])
+def test_only_a_missing_registration_is_said(monkeypatch, binding, error, registerable, says):
+    from tools.dashboard import link_approvals, network_routes
+
+    monkeypatch.setattr(link_approvals, "_load_binding", lambda org: (binding, error))
+    monkeypatch.setattr(link_approvals, "_is_registerable_on_first_publish", lambda org: registerable)
+    said = network_routes._not_registered("acme")
+    assert said is None if says is None else says in said
 
 
 def test_a_session_releases_the_link_the_operator_bound_to_it(create_api):

@@ -3944,6 +3944,18 @@ async def get_service_reservations(request: Request) -> JSONResponse:
     return JSONResponse({"reservations": service_publication.list_reservations(org)})
 
 
+def _not_registered(org: str) -> str | None:
+    """What to do first when *org* isn't registered with auto.network, or
+    None. A registration that can't be read is no reason to refuse."""
+    from tools.dashboard import link_operations
+
+    try:
+        link_operations._binding_or_refuse(org)
+    except link_operations.LinkOperationError as exc:
+        return (exc.detail or exc.code) if exc.code == link_operations.NOT_REGISTERED else None
+    return None
+
+
 async def _open_publication_approval(request: Request, org: str, session: str,
                                      plan, body: dict) -> JSONResponse:
     """The session's change needs the operator: prove its port is live (as
@@ -3954,6 +3966,11 @@ async def _open_publication_approval(request: Request, org: str, session: str,
     from tools.dashboard.api_auth import principal_from_request
     from tools.dashboard.approval_service import ApprovalServiceError
 
+    # Said before anybody is asked for a yes: without the registration the
+    # address leads nowhere. The same words as for a share link.
+    unregistered = await asyncio.to_thread(_not_registered, org)
+    if unregistered is not None:
+        return _service_publication_error("not_registered", 409, unregistered)
     try:
         await service_publication._validated_live_target(org, session, plan.port)
     except service_publication.ServicePublicationError as exc:

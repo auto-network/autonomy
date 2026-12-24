@@ -75,6 +75,7 @@ def env(request, monkeypatch):
     monkeypatch.setattr(targets, "_authenticate_bearer", _bearer)
     _client, events, service, _containers, reachable = request.getfixturevalue("target_api")
     monkeypatch.setattr(service, "_persona_for_org", lambda org: ("00" * 32, "Jeremy"))
+    monkeypatch.setattr(network_routes, "_not_registered", lambda org: None)   # it is
     monkeypatch.setattr(network_routes, "_reconcile_serving_after_publication",
                         lambda org: _noop())
     machine = Machine()
