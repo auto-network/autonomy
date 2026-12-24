@@ -2956,7 +2956,8 @@ def backup_warning() -> dict | None:
 
 
 def page_auto() -> dict | None:
-    """Auto, before all organizations (auto.py); None while it isn't on."""
+    """Auto, before all organizations (auto.py); None while it isn't on.
+    ``unreadable``: it can't be told right now, and the page keeps what it has."""
     from tools.dashboard.plugins.summary import auto
     try:
         them = auto.who()
@@ -2967,7 +2968,7 @@ def page_auto() -> dict | None:
         return auto.for_page(them, message_service().current(them["org"]), session_state(them["session"]), _said, lambda lines: _talk(lines, seen))
     except Exception:  # noqa: BLE001 — the page stands without it
         logger.warning("summary: Auto is unreadable", exc_info=True)
-        return None
+        return {"unreadable": True}
 
 
 def page_look() -> dict:

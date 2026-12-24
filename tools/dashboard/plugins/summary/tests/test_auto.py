@@ -59,8 +59,7 @@ def test_off_or_half_filled_nothing_of_it_is_there(w, row):
 def test_an_unreadable_row_takes_nothing_else_with_it(w, monkeypatch):
     monkeypatch.setattr(auto, "read", lambda: 1 / 0)
     s = runtime.build_state()
-    assert "auto" not in s and s["orgs"]
-
+    assert s["auto"] == {"unreadable": True} and s["orgs"]           # which is not "switched off"
 
 def test_no_session_can_make_itself_auto():
     from tools.graph import schemas, settings_ops
@@ -68,4 +67,3 @@ def test_no_session_can_make_itself_auto():
     for org in (A, "personal"):
         with settings_ops.session_write(org), pytest.raises(settings_ops.ProtectedSettingError):
             settings_ops._guard_a_sessions_write("summary.auto", "auto", None)
-

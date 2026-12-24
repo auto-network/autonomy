@@ -68,6 +68,7 @@
   }
   function drop(m) { sending = sending.filter(function (x) { return x !== m; }); drawn = ''; lines(); }
   function heard(a) {
+    if (a && a.unreadable) return;       /* not switched off: what is here stays, also under their hands */
     var was = A; A = a || null; if (!A && !btn) return; if (A && !btn) make();
     if (was && A && A.seen_key === was.seen_key && was.seen_at > (A.seen_at || '')) A.seen_at = was.seen_at;      /* seen here a moment ago, and this state is older */
     if (!A) { close(); look(); button(); return; }
