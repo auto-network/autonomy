@@ -53,8 +53,13 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   const code=textOf('bob','[data-testid="fleet-comparison-code"]');
   save('bob','fleet-request-pending',browser('bob','snapshot','-i'));
   withStep('alice','open pending Fleet approval',()=>{
-    browser('alice','click','[data-row-kind="pending_admission"]');
-    browser('alice','wait','--fn',"location.pathname==='/activity'");
+    // The approval may already stand open by itself on the first computer's
+    // page; only otherwise is the waiting row tapped.
+    const open=js('alice',"(()=>{const d=document.querySelector('[data-testid=approval-dialog]');return !!(d&&d.shadowRoot&&d.shadowRoot.querySelector('#fields .value.mono'))})()");
+    if(!open){
+      browser('alice','click','[data-row-kind="pending_admission"]');
+      browser('alice','wait','--fn',"location.pathname==='/activity'");
+    }
     waitFor('alice','#fields .value.mono');
   });
   const approvalCode=js('alice',"document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelector('#fields .value.mono').textContent.trim()");
