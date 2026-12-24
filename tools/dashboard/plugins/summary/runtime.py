@@ -1837,6 +1837,7 @@ def first_session(org: str) -> dict | None:
         return None
     from tools.dashboard import launch_failures, session_presence
     from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.getting_started import first as first_text
     from tools.dashboard.plugins.summary import quiet
     from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
     try:
@@ -1851,6 +1852,8 @@ def first_session(org: str) -> dict | None:
         got = quiet.first_session(list(rows.values()), derive_lifecycle_state, spoke, time.time())
         if got is None:
             return None
+        if got["state"] == "ready" and not first_text.is_first(quiet.FIRST, got["name"]):
+            got["state"] = "late"           # it was not told to ask anything: they have begun on another computer
         why = launch_failures.shown(rows[got["name"]], "FAILED")["reason"] if got["state"] == "failed" else ""
         says = quiet.headline((newest_overviews(org, {got["name"]}).get(got["name"]) or {}).get("markdown") or "") if got["state"] == "late" else ""     # something did come
         return {"state": got["state"], "ref": f"{got['name']}@{machine_label()}", **({"why": why} if why else {}), **({"says": says} if says else {})}

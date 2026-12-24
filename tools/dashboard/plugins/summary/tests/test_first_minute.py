@@ -143,6 +143,7 @@ def test_from_the_records_of_this_computer(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(current=lambda org: asks_))
     monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(current=lambda org: words))
     monkeypatch.setattr(runtime, "newest_overviews", lambda org, names=None: {})
+    monkeypatch.setattr("tools.dashboard.plugins.getting_started.first.is_first", lambda workspace, name: True)
     assert runtime.first_session("personal") == {"state": "ready", "ref": "auto-1@Here"} and runtime.first_session("acorn") is None
     rows[1].update(state="FAILED", lifecycle_detail=json.dumps({"reason": "The assistant isn't signed in."}))
     assert runtime.first_session("personal")["state"] == "failed"

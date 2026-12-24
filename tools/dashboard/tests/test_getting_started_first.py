@@ -64,6 +64,16 @@ def test_an_answered_card_counts_on_each_of_their_computers(sessions):
     assert not is_first("here")
 
 
+def test_the_page_promises_no_question_from_a_session_that_was_told_to_ask_none(sessions, monkeypatch):
+    """Their second computer: the answer has come from the first one, and a session runs here."""
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr("tools.dashboard.session_presence.session_org", lambda row: "personal")   # its workspace isn't installed here
+    sessions("here")
+    assert runtime.first_session("personal")["state"] == "ready"
+    _answer(option="show", label="Show me")
+    assert runtime.first_session("personal")["state"] == "late"
+
+
 def test_a_message_from_the_page_counts_as_well(sessions):
     sessions("here")
     runtime._SetStore(schemas.MESSAGE_SET_ID).write("personal", "s1@there:m1", {"to": "s1@there", "text": "Hello", "at": AT})
