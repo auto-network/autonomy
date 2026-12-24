@@ -19,7 +19,7 @@ from tools.network.registry.app import SESSION_COOKIE
 from tools.network.registry.assertion import Assertion, IDENTIFY_SCOPE, build_assertion
 from tools.network.registry.store import LinkGrant, RegistryStore
 
-from .conftest import DAY, NOW, ORG, TARGET, mint_link, signed
+from .conftest import DAY, NOW, ORG, TARGET, mint_link, register, signed
 
 ORIGIN = "https://dash.example"
 
@@ -439,3 +439,30 @@ class TestConcurrencyRaceSafety:
         assert results.count(200) == 1
         assert results.count(401) == 31
         assert 500 not in results
+
+
+# -- the cookie's name -----------------------------------------------------------
+
+def test_behind_https_the_cookie_is_this_hosts_own(clock, root, session_key, session_cert):
+    """Its name has the __Host- prefix there, and only that name counts."""
+    from tools.network.registry.app import create_app
+
+    app = create_app(":memory:", now_fn=clock)          # as it runs: behind https
+    linked = TestClient(app, base_url="https://auto.network")
+    assert register(linked, clock, root).status_code == 201
+    wire = operator_assertion(session_key, session_cert, nonce=_n("5"))
+    answer = linked.post("/v1/link", json=wire)
+    name, rest = answer.headers["set-cookie"].split("=", 1)
+    assert name == f"__Host-{SESSION_COOKIE}"
+    said = rest.lower()
+    assert "secure" in said and "path=/" in said and "domain" not in said
+
+    value = rest.split(";", 1)[0]
+    looking = TestClient(app, base_url="https://auto.network")
+
+    def told(cookie_name):
+        return looking.get("/v1/link/hints", params={"org": ORG},
+                           headers={"cookie": f"{cookie_name}={value}"}).json()
+    nobody = looking.get("/v1/link/hints", params={"org": ORG}).json()
+    assert told(name) != nobody
+    assert told(SESSION_COOKIE) == nobody

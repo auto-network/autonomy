@@ -872,9 +872,13 @@ def create_app(
     def now() -> int:
         return int(now_fn())
 
+    # With this prefix only this host can set it. It asks for https, which a
+    # plain test server hasn't.
+    session_cookie = f"__Host-{SESSION_COOKIE}" if secure_cookies else SESSION_COOKIE
+
     def _set_session_cookie(response: Response, session_id: str, max_age: int) -> None:
         response.set_cookie(
-            key=SESSION_COOKIE,
+            key=session_cookie,
             value=session_id,
             max_age=max_age,
             httponly=True,
@@ -885,7 +889,7 @@ def create_app(
 
     def _current_session(request: Request, t: int):
         """The caller's live session, or None (missing/expired cookie)."""
-        session_id = request.cookies.get(SESSION_COOKIE)
+        session_id = request.cookies.get(session_cookie)
         if not session_id:
             return None
         session = store.get_session(session_id)
