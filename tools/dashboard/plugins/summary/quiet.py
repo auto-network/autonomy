@@ -30,6 +30,7 @@ NO_WORKSPACE = "No workspace is ready here yet."
 #: The set-up's own session, which puts the first question on the page (plugins/getting_started).
 FIRST = "getting-started"
 FIRST_S = 5 * 60                       # from when it runs; after that it is said that nothing came
+FIRST_DAY_S = 86400                    # from its start; later it is no first minute any more, however it stands
 
 
 def running_since(row: dict) -> float:
@@ -52,10 +53,13 @@ def first_session(rows: list[dict], state: Callable[[dict], str], spoke: Callabl
     starts; late, nothing came in FIRST_S; ended, or failed, before anything
     came. *rows*: the sessions of the person's own space on this computer.
     None once there is anything else to stand on: another session, a word to
-    it, or a card or an overview of its own (*spoke*). Of two the first that is
-    still there counts."""
+    it, or a card or an overview of its own (*spoke*), and a day after its
+    start. Of two the first that is still there counts."""
     mine = sorted((r for r in rows if r.get("project") == FIRST), key=lambda r: r.get("created_at") or 0)
     if not mine or len(mine) < len(rows) or any(r.get("last_input_at") for r in mine) or spoke({r["tmux_name"] for r in mine}):
+        return None
+    mine = [r for r in mine if now - (r.get("created_at") or now) < FIRST_DAY_S]
+    if not mine:
         return None
     there = [r for r in mine if state(r) in ("LAUNCHING", "ACTIVE")]
     if not there:

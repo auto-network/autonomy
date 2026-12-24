@@ -32,7 +32,7 @@ def stands(*rows, spoke=()):
 @pytest.mark.parametrize("state,ran,created,says", [
     ("LAUNCHING", None, 20, "ready"), ("LAUNCHING", None, 900, "ready"),        # its start says itself when it fails
     ("ACTIVE", 5, 300, "ready"), ("ACTIVE", 299, 900, "ready"),                 # from its running, not from its launch
-    ("ACTIVE", 301, 320, "late"), ("ACTIVE", 86400, 86500, "late"),
+    ("ACTIVE", 301, 320, "late"), ("ACTIVE", 86000, 86300, "late"),
     ("ACTIVE", None, 100, "ready"), ("ACTIVE", None, 601, "late"),
     ("ENDED", 400, 500, "ended"), ("FAILED", None, 500, "failed"),              # never "it is taking longer"
 ])
@@ -46,6 +46,14 @@ def test_it_says_nothing_once_there_is_anything_else(row):
     assert stands(first, spoke=["auto-1"]) is None                              # its card, its overview, or a word to it
     assert stands({**first, "last_input_at": NOW - 5}) is None                  # they talk with it in its own view
     assert stands(first, row("auto-2", project="desk")) is None and stands(row(state="STOPPING")) is None
+
+
+@pytest.mark.parametrize("state", ["LAUNCHING", "ACTIVE", "ENDED", "FAILED"])
+def test_a_day_later_it_is_no_first_minute_any_more(row, state):
+    """A computer whose only session was long ago has the ordinary quiet page."""
+    assert stands(row(state=state, ran=86000, created=86399)) is not None and stands(row(state=state, ran=86000, created=86400)) is None
+    old, new = row("auto-1", state=state, ran=90000, created=90000), row("auto-2", ran=5, created=20)
+    assert stands(old, new) == {"name": "auto-2", "state": "ready"} and stands(old, new, spoke=["auto-1"]) is None
 
 
 def test_two_that_were_started_are_one_the_first_that_is_there(row):
