@@ -4439,12 +4439,14 @@ class SessionMonitor:
         is needed for dashboard-restart or retry-sweep-created sources —
         they pick up an appender on their next tail event.
 
-        Behind the ``ingest.tail_appender`` flag. Best-effort: any failure
+        Unless the ``ingest.tail_appender`` flag is off. Best-effort: any failure
         here must never affect the live viewer's own tailing.
         """
         try:
             from tools.dashboard import feature_flags
-            if not feature_flags.is_enabled("ingest.tail_appender"):
+            # On unless switched off: a new computer has no row for it, and
+            # nothing else files what is said before a session ends.
+            if not feature_flags.is_enabled("ingest.tail_appender", default=True):
                 return
         except Exception:
             return

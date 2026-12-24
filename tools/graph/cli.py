@@ -1025,8 +1025,8 @@ def _auto_provenance(db, title: str = ""):
     """
     # W4 (auto-gah4g): no more auto-ingest sweep on the read path — eager
     # source creation (W2) + the tail-primary appender (W3) keep the graph
-    # current without a per-call estate scan; the manifest catch-up sweep
-    # (catch_up_sweep, startup + 30min timer) is the freshness backstop.
+    # current without a per-call estate scan. Nothing sweeps by itself: what
+    # they missed comes when the session ends, or with `graph sessions --all`.
     source = _resolve_current_source(db)
     if not source:
         return None, None
@@ -3437,9 +3437,9 @@ def cmd_attention(args):
     client = get_client()
     # W4 (auto-gah4g): no more host-only auto-ingest refresh — eager
     # source creation (W2) + the tail-primary appender (W3) keep the
-    # graph current without a per-call estate scan; the manifest catch-up
-    # sweep (catch_up_sweep, startup + 30min timer) is the freshness
-    # backstop.
+    # graph current without a per-call estate scan. Nothing sweeps by
+    # itself: what they missed comes when the session ends, or with
+    # `graph sessions --all`.
 
     ctx = getattr(args, "context", 0)
     rows = client.list_attention(

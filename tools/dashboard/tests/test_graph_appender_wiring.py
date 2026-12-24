@@ -127,6 +127,28 @@ class TestGraphAppenderTick:
         assert "auto-flagoff" not in mon._graph_appenders
 
     @pytest.mark.asyncio
+    async def test_a_new_computer_files_what_is_said_at_once(self, setup_env, monkeypatch):
+        """Read 2026-12-24: the switch stood on our own dashboards only, so
+        everywhere else a running session's words were found by no search.
+        No row of any flag here, and none is pretended."""
+        from tools.dashboard import feature_flags
+        from tools.graph.db import GraphDB
+
+        tmp_path, db_path, orgs_dir = setup_env
+        monkeypatch.setattr(feature_flags, "_flags_snapshot", lambda org: {})
+        jsonl = tmp_path / "sess.jsonl"
+        jsonl.write_bytes(_entry_bytes("Please count the ladders tonight", "2026-05-01T10:00:00Z"))
+        _insert_row(db_path, "auto-new", jsonl_path=str(jsonl))
+        _, mon = _fresh_monitor()
+        await mon._graph_appender_tick("auto-new", jsonl)
+        found = GraphDB(orgs_dir / "autonomy.db")
+        try:
+            # its words, and the title made of them
+            assert {r["content"] for r in found.search("ladders")} == {"Please count the ladders tonight"}
+        finally:
+            found.close()
+
+    @pytest.mark.asyncio
     async def test_builds_and_feeds_on_first_tick(self, setup_env):
         tmp_path, db_path, orgs_dir = setup_env
         jsonl = tmp_path / "sess.jsonl"
