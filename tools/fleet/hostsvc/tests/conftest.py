@@ -1,3 +1,5 @@
+import pytest
+
 """Host-service tests import the dashboard's server (D3's real relay receiver
 in test_relay), whose import configures log files and whose paths write run
 directories: point them at per-worker temporary directories, as the
@@ -21,3 +23,13 @@ def _isolate_repo_data_writes():
 
 
 _isolate_repo_data_writes()
+
+
+@pytest.fixture(autouse=True)
+def copies_lie_in_tmp_path(request, monkeypatch):
+    """A repository is a copy of ours by its place (workspace_manager.REPOS_DIR);
+    here that is the test's own folder."""
+    if "tmp_path" in request.fixturenames:
+        from agents import workspace_manager
+
+        monkeypatch.setattr(workspace_manager, "REPOS_DIR", request.getfixturevalue("tmp_path"))

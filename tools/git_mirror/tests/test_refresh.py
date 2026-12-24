@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agents import workspace_manager
 from tools.git_mirror import refresh
 
 
@@ -41,6 +42,7 @@ def repos(tmp_path, monkeypatch):
     # The managed clone of URL (workspace_manager.managed_clone_path's path
     # in the job's container) is this clone.
     monkeypatch.setattr(refresh, "managed_clone", lambda url: clone if url == URL else None)
+    monkeypatch.setattr(workspace_manager, "REPOS_DIR", tmp_path / "repos")
     return SimpleNamespace(clone=clone, checkout=checkout, work=work)
 
 
