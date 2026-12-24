@@ -816,21 +816,27 @@
     }
   }
 
-  // Whether the passkey also opens the identity on its own now.
+  // Made and not entered in the signed policy a passkey opens nothing, neither
+  // the address nor the account. So it is taken back, and said.
+  async function _takeBack(enrolled, why) {
+    try {
+      await fetch('/api/identity/passkey/' + encodeURIComponent(enrolled.credential_id), { method: 'DELETE', credentials: 'same-origin' });
+    } catch (e) { /* it counts for nothing anyway: the status says lets_in */ }
+    console.warn('[onboarding] the passkey was not entered:', (why && why.message) || why);
+    throw Object.assign(new Error(/no PRF/.test((why && why.message) || '')
+      ? 'This passkey can\u2019t open Autonomy, so nothing was added. Try another one, for example this device\u2019s own, or choose Not now.'
+      : 'The passkey couldn\u2019t be added. Try again, or choose Not now.'), { name: 'PasskeyNotUsable' });
+  }
+
+  // Enter the passkey in the policy; it opens the identity on its own then.
   async function _passkeyOpens(enrolled, password) {
     var rootFactor;
-    try { rootFactor = await _deps.load('./ceremony/passkey-root-factor.js'); }
-    catch (e) { return false; }        // a dashboard without it: sign-in passkey only
-    if (!rootFactor || !rootFactor.grantPasskeyRootFactor) return false;
     try {
+      rootFactor = await _deps.load('./ceremony/passkey-root-factor.js');
       await rootFactor.grantPasskeyRootFactor({ password: password, enrolled: enrolled });
       return true;
     } catch (e) {
-      // This device's passkey can sign in but cannot hold the identity
-      // (no PRF). It stays a sign-in passkey; the password is asked
-      // for when it is needed, so this needs no screen of its own.
-      console.warn('[onboarding] passkey kept for sign-in only:', (e && e.message) || e);
-      return false;
+      return _takeBack(enrolled, e);
     }
   }
 

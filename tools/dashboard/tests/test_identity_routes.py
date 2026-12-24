@@ -1860,3 +1860,47 @@ def test_removing_a_passkey_ends_the_gates_sessions_first(env, root, monkeypatch
     assert remove().status_code == 200
     # Ended while it was still listed, and once more when it was off the list.
     assert seen == [[credential_id], []] and _enrolled(env) == []
+
+
+# ── a passkey that was made and never entered in the policy ───────────────
+
+
+@pytest.fixture
+def made_and_not_entered(env, root, monkeypatch):
+    """Its row is there; the step that names it in the signed policy broke off."""
+    from tools.dashboard import passkey_gate
+
+    ended = []
+    monkeypatch.setattr(passkey_gate, "end_sessions", lambda: ended.append(True))
+    monkeypatch.setattr(passkey_gate, "end_sessions_since", lambda: ended.append(True))
+    monkeypatch.setattr(passkey_gate, "_rematerialize", lambda: None)
+    entered, _body = _policy_with_enrolled_passkey(env, root)
+    ended.clear()
+    assert _enroll(env, root, cred_id=b"never-entered-000001", prf_input=PRF_INPUT, body_prf_input=PRF_INPUT).status_code == 200
+    (left,) = set(_enrolled(env)) - {entered}
+    return entered, left, ended
+
+
+def test_a_passkey_that_was_not_entered_counts_for_nothing(env, made_and_not_entered):
+    entered, left, _ended = made_and_not_entered
+    status = env.get("/api/identity/status").json()
+    assert {k["credential_id"]: k["lets_in"] for k in status["passkeys"]} == {entered: True, left: False}
+    assert status["passkeys_for_host"] == 1
+    # The device may make one again; "already enrolled" is said only of one that lets in.
+    options = env.post("/api/identity/passkey/register-options", json={}).json()["options"]
+    assert left not in {c["id"].rstrip("=") for c in options.get("excludeCredentials") or []}
+
+
+def test_taking_it_back_throws_nobody_out_at_the_address(env, made_and_not_entered, monkeypatch):
+    """The gate's sessions end all at once, so the person in the middle of the
+    set-up would stand before a closed door."""
+    entered, left, ended = made_and_not_entered
+    assert env.delete(f"/api/identity/passkey/{left}").status_code == 200
+    assert _enrolled(env) == [entered] and ended == []
+
+
+def test_an_older_one_ends_them_as_any_other(env, made_and_not_entered, monkeypatch):
+    _entered, left, ended = made_and_not_entered
+    monkeypatch.setattr(identity_routes, "_ENTERED_WITHIN_S", 0)
+    assert env.delete(f"/api/identity/passkey/{left}").status_code == 200
+    assert ended

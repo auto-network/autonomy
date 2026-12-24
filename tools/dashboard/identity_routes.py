@@ -46,6 +46,7 @@ options, which the browser flow does anyway.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import contextlib
 import base64
 import hashlib
@@ -244,6 +245,34 @@ def _passkey_rows():
     return [m for m in members if isinstance(m.payload, dict)]
 
 
+def _entered_passkeys() -> frozenset[str] | None:
+    """The passkeys that let somebody in; None where that isn't known."""
+    from tools.dashboard import unlock_routes
+    try:
+        let_in = unlock_routes.passkeys_let_in()
+    except Exception:       # noqa: BLE001 - the sign-in itself says what is wrong
+        return None
+    return let_in and let_in.entering
+
+
+#: A passkey is entered in the same step that makes it.
+_ENTERED_WITHIN_S = 600
+
+
+def _never_entered(payload: dict) -> bool:
+    """Whether this passkey was just made and the step that enters it broke
+    off. It has opened nothing, so nothing of it has to end."""
+    from tools.network.idkit.armor import armor_version
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+    try:
+        made = calendar.timegm(time.strptime(payload["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        armor = _personal_member().payload["armored_private_key"]
+        return (0 <= time.time() - made < _ENTERED_WITHIN_S and armor_version(armor) == 3
+                and payload["credential_id"] not in {f.get("credential_id") for f in parse_armored_envelope(armor)["factors"]})
+    except Exception:       # noqa: BLE001 - not known: then as for any other
+        return False
+
+
 def _factor_metadata_rows() -> dict[str, dict]:
     members = settings_ops.read_owned_set(FACTOR_METADATA_SET_ID, org=None).members
     return {
@@ -344,6 +373,7 @@ async def get_status(request: Request) -> JSONResponse:
             # required pair is in force before offering to change it.
             "require_pair": bool(personal.payload.get("require_pair", False)),
         }
+    entered = _entered_passkeys()
     rows = [{
         "credential_id": m.payload.get("credential_id"),
         "label": m.payload.get("label"),
@@ -358,6 +388,9 @@ async def get_status(request: Request) -> JSONResponse:
         # The PRF input this passkey is evaluated on, from its signed
         # statement; null for a passkey on the legacy input.
         "prf_input": _passkey_prf_input(m.payload),
+        # Whether it signs anybody in. Its row alone doesn't: the signed
+        # policy has to name it.
+        "lets_in": m.payload.get("credential_id") in entered if entered is not None else True,
     } for m in passkeys]
     # The mutable Personal profile (autonomy.user#1) — the SAME serialized
     # shape GET /api/identity/profile returns. Additive: personal_identity
@@ -401,7 +434,7 @@ async def get_status(request: Request) -> JSONResponse:
         # Which of the stored passkeys could assert on THIS host —
         # informational today, the gate's input later.
         "rp_id": rp_id,
-        "passkeys_for_host": sum(1 for r in rows if r["rp_id"] == rp_id),
+        "passkeys_for_host": sum(1 for r in rows if r["rp_id"] == rp_id and r["lets_in"]),
         "signed_in": session is not None,
         "method": (session or {}).get("method"),
         # The passkey credential that opened this session (null for password
@@ -1677,10 +1710,11 @@ async def post_register_options(request: Request) -> JSONResponse:
                             status_code=500)
     # Exclude only passkeys enrolled with their own PRF input. A passkey from
     # the earlier scheme (no prf_input) must not block creating its
-    # replacement on the same device.
-    exclude = []
+    # replacement on the same device, nor one that lets nobody in.
+    exclude, entered = [], _entered_passkeys()
     for row in existing:
-        if row.payload.get("rp_id") != rp_id or not row.payload.get("prf_input"):
+        if row.payload.get("rp_id") != rp_id or not row.payload.get("prf_input") \
+                or entered is not None and row.payload.get("credential_id") not in entered:
             continue
         try:
             exclude.append(PublicKeyCredentialDescriptor(
@@ -1999,7 +2033,10 @@ async def delete_passkey(request: Request) -> JSONResponse:
     if role is not None:
         return JSONResponse({"ok": False, "error": _STILL_IN_THE_LOCK[role]}, status_code=409)
 
-    if (refused := _end_gate_sessions()) is not None:
+    # The gate's sessions don't say which passkey opened them, so all end with
+    # one: also of whoever is at the address just now, in the middle of a set-up.
+    opened_nothing = _never_entered(target.payload)
+    if not opened_nothing and (refused := _end_gate_sessions()) is not None:
         return refused
     try:
         with settings_ops.identity_write_context():
@@ -2010,7 +2047,7 @@ async def delete_passkey(request: Request) -> JSONResponse:
                             status_code=500)
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
-    _refresh_passkey_gate(removed=True)
+    _refresh_passkey_gate(removed=not opened_nothing)
     return _with_sessions_ended(request, {"ok": True, "credential_id": credential_id}, removed=credential_id)
 
 

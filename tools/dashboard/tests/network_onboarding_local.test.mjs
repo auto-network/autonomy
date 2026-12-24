@@ -214,22 +214,18 @@ test('a new passkey is granted as a root factor with the same password', async (
   assert.equal(w.document.querySelector('#network-onboarding'), null);
 });
 
-// A passkey that cannot hold the identity stays for sign-in; the password
-// is asked for when it is needed, so there is no screen for it (copy
-// rubric graph://37026a57-475, test 1).
-test('a passkey that cannot hold the identity stays for sign-in and finishes', async () => {
-  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error('this passkey can sign in but cannot hold your identity (no PRF)'); } } });
-  await secureWithPasskey(w);
-  for (let i = 0; i < 20 && w.document.querySelector('#network-onboarding'); i++) await settle();
-  assert.deepEqual(calls.enrolled, ['This device']);
-  assert.equal(w.document.querySelector('#network-onboarding'), null);
-});
-
-test('a dashboard without the root-factor module keeps the passkey for sign-in and finishes', async () => {
-  const { w, calls } = boot();
-  await secureWithPasskey(w);
-  assert.deepEqual(calls.enrolled, ['This device']);
-  assert.equal(w.document.querySelector('#network-onboarding'), null);
+// Only the signed policy lets a passkey in. One that isn't entered there
+// opens nothing, so it is taken back and said; nobody goes on with it.
+test('a passkey that could not be entered is taken back, and the step says so', async () => {
+  for (const [why, said] of [['this passkey has no PRF, so it can sign in', /can.t open Autonomy, so nothing was added/], ['Failed to fetch', /couldn.t be added/]]) {
+    const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error(why); } } });
+    const asked = [], real = w.fetch;
+    w.fetch = async (url, options) => { if ((options || {}).method === 'DELETE') { asked.push(String(url)); return { ok: true, json: async () => ({ ok: true }) }; } return real(url, options); };
+    await secureWithPasskey(w);
+    assert.deepEqual(calls.enrolled, ['This device']);
+    assert.deepEqual(asked, ['/api/identity/passkey/cred-1']);
+    assert.match(w.document.querySelector('#network-onboarding').textContent, said);
+  }
 });
 
 // Safari's "Use Strong Password" fills only fields in a real form with a
