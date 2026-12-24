@@ -511,3 +511,27 @@ def test_a_restored_copy_forgets_how_it_was_set_up_and_still_refuses_a_second_se
     assert stranger.post(first_setup.PAGE, json={"code": first_setup.new_code()}).status_code != 200
     assert stranger.get("/").headers["location"].startswith("/unlock")
     assert first_setup.main([]) == 3
+
+
+def test_the_installers_restore_forgets_the_record_in_a_data_folder_without_a_dashboard(tmp_path):
+    # --restore fills a volume, then runs this with no dashboard and no network:
+    # it says nothing and ends with 0, with the record there, gone, or never kept.
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k not in ("AUTONOMY_DATA_ROOT", "AUTONOMY_ORGS_DIR")}
+    def run(code):
+        return subprocess.run([sys.executable, "-c", code], env={**env, "AUTONOMY_DATA_ROOT": str(tmp_path)},
+                              capture_output=True, text=True, timeout=120)
+    cli = [sys.executable, "-m", "tools.dashboard.first_setup", "--forget-record"]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    done = subprocess.run(cli + [str(empty)], env=env, capture_output=True, text=True, timeout=120)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    assert list(empty.iterdir()) == []                      # nothing made where there was nothing
+    assert run("from tools.dashboard import first_setup as f; f.record('local')").returncode == 0
+    for _ in range(2):                                      # the second time there's nothing left
+        done = subprocess.run(cli + [str(tmp_path)], env=env, capture_output=True, text=True, timeout=120)
+        assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    seen = run("from tools.dashboard import first_setup as f; print(f.recorded())")
+    assert seen.stdout.strip() == "None", seen.stderr

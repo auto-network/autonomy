@@ -469,10 +469,31 @@ def page_html() -> str:
         .replace("__COMMAND__", COMMAND)
 
 
+def _forget_record_in(folder: str) -> int:
+    root = Path(folder)
+    if not folder or not root.is_dir():
+        print(f"no such data folder: {folder!r}", file=sys.stderr)
+        return 2
+    if not (root / "machine.db").is_file():
+        return 0                 # a copy of a release before the record, or none
+    # The stores root at this folder; set before anything resolves them.
+    if "tools.data_paths" in sys.modules:
+        raise RuntimeError("the data folder must be chosen before tools.data_paths is imported")
+    os.environ["AUTONOMY_DATA_ROOT"] = str(root.resolve())
+    os.environ.pop("AUTONOMY_ORGS_DIR", None)
+    forget_record()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print a new code; with ``--installer``, on the same line, the path to
     open on http://localhost. Exit 3, printing nothing on stdout, when this
-    dashboard is set up already."""
+    dashboard is set up already. With ``--forget-record <data folder>``
+    (the installer's --restore, no dashboard running): forget_record() on the
+    copy in that folder, silently, 0 also when there is nothing to forget."""
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["--forget-record"]:
+        return _forget_record_in(args[1] if len(args) > 1 else "")
     if os.getuid() == 0:
         print(f"run it as the dashboard's own user:\n  {COMMAND}", file=sys.stderr)
         return 2
@@ -481,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
               "no code is needed.", file=sys.stderr)
         return 3
     code = new_code()
-    if "--installer" in (sys.argv[1:] if argv is None else argv):
+    if "--installer" in args:
         print(code, "/" if local_door_open() else f"{PAGE}#code={code}")
         return 0
     print(code)
