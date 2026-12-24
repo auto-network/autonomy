@@ -46,6 +46,35 @@ def test_a_message_arrives_is_answered_and_the_reply_is_news(m):
     assert m.page()[0]["reply"]["text"] == "It started."
 
 
+@pytest.mark.parametrize("kind", ["check", "closed", "something-later"])
+def test_a_kind_of_a_later_version_is_left_alone(m, kind, caplog):
+    """Two machines run different versions for a while at every update, and a way back meets what the newer one wrote."""
+    wrote = {i: {"to": "s1@alpha", "text": "Dismissed", "by": "op", "at": asks.now_iso(), "delivery": state, "attempts": 0,
+                 "place": {"kind": kind, "ref": "0000000a", "about": "A bell", "back": True}}
+             for i, state in (("0000001a", "pending"), ("0000001b", "waiting"), ("0000001c", "delivered"))}
+    for i, row in wrote.items():
+        m.svc.store.write("autonomy", f"op@tag:{i}", dict(row))
+    m.svc.remind[kind] = (1, lambda row, mid: "Remember?")
+    m.t += 3600
+    with caplog.at_level("INFO"):
+        for _ in range(3):
+            m.svc.tick("autonomy", "@tag:")
+            assert m.page() == [] and m.svc.unanswered("autonomy", "s1@alpha") == [] and m.svc.current("autonomy") == []
+    assert m.svc.again("autonomy", "op@tag:0000001a") is False and m.svc.reply("autonomy", "0000001c", "s1@alpha", "It is there.")["status"] == "missing"
+    m.svc.handed("autonomy", "op@tag:0000001d", dict(wrote["0000001a"]))
+    assert m.svc.arrived("autonomy") == {} and m.svc.mine("autonomy", "0000001d", "s1@alpha") is None
+    assert m.out == [] and dict(m.svc.store.rows("autonomy")) == {f"op@tag:{i}": row for i, row in wrote.items()}       # the newer one still has to send it
+    assert sum(kind in r.getMessage() for r in caplog.records) == 1                                                    # said once
+
+
+@pytest.mark.parametrize("place", [*({"kind": k, "ref": "a", "about": "x"} for k in messages.KINDS), {}])
+def test_every_kind_of_today_is_sent(m, place):
+    m.svc.store.write("autonomy", "op@tag:0000001a", {"to": "s1@alpha", "text": "Hello", "by": "op", "at": asks.now_iso(), "delivery": "pending", "place": place})
+    m.t += 3600
+    m.svc.tick("autonomy", "@tag:")
+    assert len(m.out) == 1 and len(m.svc.current("autonomy")) == 1
+
+
 def test_only_the_session_it_was_sent_to_may_reply(m):
     r = m.send()
     for who in ("s2@alpha", "s1@beta", ""):
@@ -276,6 +305,9 @@ def test_messages_live_signed_in_the_organizations_settings(org, monkeypatch):  
     assert len(runtime.own_rows(ORG, MESSAGE_SET_ID)) == 1
     assert svc.for_page(ORG, {}, lambda ref: "x")[0]["reply"]["text"] == "On Saturday."
     assert asks._ts(svc.store.rows(ORG)[0][1]["delivered_at"])
+    row = {**svc.store.rows(ORG)[0][1], "delivery": "pending", "place": {"kind": "something-later", "ref": "a", "back": True}}
+    svc.store.write(ORG, "op@tag:0000001a", row)
+    assert [k for k, _r in svc.current(ORG)] == [r["key"]] == [k for k, _r in svc.view(ORG)] and svc.store.get(ORG, "op@tag:0000001a") == row
 
 
 def test_a_page_opened_before_a_handover_still_finds_the_session(routes, monkeypatch):

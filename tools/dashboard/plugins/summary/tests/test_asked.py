@@ -552,6 +552,15 @@ def test_wrong_links_can_be_taken_back(q, repo):
     assert q.post(f"took/{rid}", {"no_task": True}).json()["state"] == "live"
 
 
+def test_what_a_later_version_closed_reads_as_not_done_and_can_be_written_again(q):
+    rid = q.took().json()["id"]
+    (key, row), = q.reqs.store.rows(A)
+    q.reqs.store.write(A, key, {**row, "declined": "They have a bell now.", "over": True})
+    assert q.state(rid) == "declined" and q.card() is None or "Not doing it" in str(q.card())
+    assert q.post(f"took/{rid}", {"line": "A bell"}).status_code == 200
+    assert q.reqs.store.rows(A)[0][1]["over"] is True                   # kept for the version that knows it
+
+
 def test_bare_for_a_day_is_overdue_and_anything_said_clears_it(q):
     bare, said, done = (q.took(line=x).json() for x in ("One", "Two", "Three"))
     assert "--waits-for" in bare["note"]

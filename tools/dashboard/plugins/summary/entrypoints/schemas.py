@@ -509,6 +509,7 @@ class SessionRequestV1(SettingSchema):
     waits_for: str = field(default="", description="What comes first, in words")
     waits_now: bool = field(default=False, description="waits_for was said after the newest commit, so it is true of what is built too")
     declined: str = field(default="", description="Why it will not be done")
+    over: bool = field(default=False, description="Written by a later version: declined because the operator doesn't need it any more. Kept as it is")
     result: str = field(default="", description="What they got, for a request that needed no code and no task; done with it")
     at: str = field(required=True, description="ISO-8601, when the session named it")
     said_at: str = field(default="", description="ISO-8601, when the operator said it, where that is known and earlier")

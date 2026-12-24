@@ -554,6 +554,8 @@ export interface SessionRequestV1 {
   waits_now?: boolean;
   /** Why it will not be done */
   declined?: string;
+  /** Written by a later version: declined because the operator doesn't need it any more. Kept as it is */
+  over?: boolean;
   /** What they got, for a request that needed no code and no task; done with it */
   result?: string;
   /** ISO-8601, when the session named it */

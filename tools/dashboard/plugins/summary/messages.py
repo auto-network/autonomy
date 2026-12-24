@@ -67,6 +67,20 @@ class MessageService:
         #: What a section is called, for the session that gets what was written there.
         self.section_name: Callable[[str, str], str] = lambda org, ref: ""
         self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
+        self._later: set[str] = set()
+
+    def _known_kind(self, row: dict) -> bool:
+        """Not one that only a later version knows. Two machines run different
+        versions for a while at every update, and a way back meets what the
+        newer one wrote. Such a message is left as it is, neither shown nor
+        counted nor sent: the version that wrote it does that."""
+        kind = (row.get("place") or {}).get("kind") or ""
+        if not kind or kind in KINDS:
+            return True
+        if kind not in self._later:
+            self._later.add(kind)
+            logger.info("summary: messages of the kind %s are for a later version and left alone", kind)
+        return False
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
         said = said or {}
@@ -81,13 +95,13 @@ class MessageService:
 
     def view(self, org: str) -> list[tuple[str, dict]]:
         said = dict(self.answers.rows(org))
-        return [(k, self._join(org, r, said.get(k))) for k, r in self.store.rows(org)]
+        return [(k, self._join(org, r, said.get(k))) for k, r in self.store.rows(org) if self._known_kind(r)]
 
     def current(self, org: str) -> list[tuple[str, dict]]:
         """:meth:`view` without what is too old to show or to send again."""
         if not hasattr(self.store, "changed"):
             return self.view(org)
-        rows = self.store.changed(org, self.answers.set_id)
+        rows = [(k, r) for k, r in self.store.changed(org, self.answers.set_id) if self._known_kind(r)]
         said = dict(self.answers.some(org, [k for k, _r in rows]))
         return [(k, self._join(org, r, said.get(k))) for k, r in rows]
 
@@ -158,7 +172,7 @@ class MessageService:
         """Send the message *key* now if it hasn't arrived, without waiting for the loop."""
         with self._sending:
             row = self.store.get(org, key)
-            return bool(row) and row.get("delivery") != "delivered" and self._try(org, key, row)
+            return bool(row) and self._known_kind(row) and row.get("delivery") != "delivered" and self._try(org, key, row)
 
     def _try(self, org: str, key: str, row: dict) -> bool:
         self.ready(org)                                 # what can't be noted as delivered would go out again
@@ -258,6 +272,8 @@ class MessageService:
 
     def handed(self, org: str, key: str, row: dict) -> None:
         """A message for a session here, from the machine it was written on."""
+        if not self._known_kind(row):
+            return
         with self._lock:
             self._handed[(org, key)] = dict(row)
             while len(self._handed) > HANDED:
@@ -283,7 +299,7 @@ class MessageService:
         now = self.clock()
         rows = self.store.changed(org, self.answers.set_id) if hasattr(self.store, "changed") else self.store.rows(org)
         for key, row in rows:
-            if row.get("comment") and not row["comment"].get("handed_at"):
+            if not self._known_kind(row) or row.get("comment") and not row["comment"].get("handed_at"):
                 continue                                # nobody's yet, or taken by its own word (comments.py)
             if owner in key and row.get("delivery") in ("waiting", "pending") \
                     and now - asks._ts(row["at"]) < KEEP_S \
