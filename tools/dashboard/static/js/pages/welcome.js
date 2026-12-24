@@ -790,13 +790,6 @@ function welcomeApp() {
       this.splashSeen = true;
       this.beginIdentity();
     },
-    // The greeting uses the first word of the one name field ("Welcome,
-    // Jeremy"); a one-word name is used whole, and the full name stays
-    // everywhere else (operator, Mac run 5).
-    greeting() {
-      var first = (this.userName || '').trim().split(/\s+/)[0];
-      return first ? 'Welcome, ' + first : 'Welcome';
-    },
     // Your vault appears once the address is chosen, on every path (the
     // question only on the Autonomy Network), so onboarding has six steps.
     // Your vault is a step on every path, so the list and the count show it
@@ -848,11 +841,6 @@ function welcomeApp() {
     // One count across the identity overlay and this page (auto-ft7nt).
     stepCount() {
       return 'Step ' + this.displayNo(this.step) + ' of ' + this.stepTotal();
-    },
-    vaultSummary() {
-      return { allowed: 'Reconnects on its own after a restart.',
-               local_only: 'Waits for you on this computer after a restart.',
-               seen: 'Your secrets stay encrypted in your vault.' }[this.vaultRemote] || '';
     },
     async saveVault() {
       if (!this.vaultChoice) return;
@@ -1343,21 +1331,12 @@ function welcomeApp() {
       var host = (location.hostname || '').toLowerCase();
       return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
     },
-    youLine() {
-      var where = this.onItsComputer() ? 'on this computer' : 'on the computer it runs on';
-      return this.userName ? ('You\u2019re ' + this.userName + ' ' + where + '.') : ('Your identity is set ' + where + '.');
-    },
     hereOnlyLabel() {
       return this.onItsComputer() ? 'This computer only' : 'Only the computer it runs on';
     },
     // The line follows the label: opened from a phone, 'this' would be the phone.
     hereOnlyLine() {
       return (this.onItsComputer() ? 'Only this machine can open Autonomy.' : 'Only the computer Autonomy runs on can open it.') + ' You can change this later.';
-    },
-    secureDoneLine() {
-      var passkey = this.passkeysForHost ? 'a passkey for this address' : '';
-      if (this.recoveryRead) return passkey ? 'Recovery code saved, and ' + passkey + '.' : 'Recovery code saved.';
-      return passkey ? 'A passkey for this address.' : 'Your account is set up.';
     },
     assistantConnected(harness) {
       this.stopSigninWatch();

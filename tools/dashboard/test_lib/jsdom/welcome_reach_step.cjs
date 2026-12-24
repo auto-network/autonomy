@@ -71,11 +71,6 @@ async function main(){
   //    graph://dcdba7fe-3f8); the status carried what the question needs.
   assert.equal(app.step,2);
   assert.equal(app.stepCount(),'Step 2 of 6');
-  // The greeting uses the first word of the one name field (Mac run 5).
-  assert.equal(app.greeting(),'Welcome, Alice');
-  app.userName='Jeremy Spilman';assert.equal(app.greeting(),'Welcome, Jeremy');
-  app.userName='  ';assert.equal(app.greeting(),'Welcome');
-  app.userName='Alice';
   assert.equal(app.reachChoice,'');
   assert.equal(app.reachCanSubmit(),false);
   assert.equal(app.reachLabelBound,'');

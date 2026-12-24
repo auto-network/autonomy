@@ -232,17 +232,9 @@ async function main(){
   assert.equal(appV.vaultRemote,'seen');
   assert.equal(appV.step,4);
   assert.equal(appV.stepCount(),'Step 5 of 6');
-  assert.doesNotMatch(appV.vaultSummary(),/Waits for you/);
   // The assistant sheet counts like every other step (Step 6 of 6).
   appV.hasOrg=true;
   assert.equal(appV.stepCount(),'Step 6 of 6');
-  // "Recovery code saved." only when it was really read.
-  appV.recoveryRead=false;appV.passkeysForHost=0;
-  assert.equal(appV.secureDoneLine(),'Your account is set up.');
-  appV.recoveryRead=true;
-  assert.equal(appV.secureDoneLine(),'Recovery code saved.');
-  appV.passkeysForHost=1;
-  assert.equal(appV.secureDoneLine(),'Recovery code saved, and a passkey for this address.');
   // On a Tailnet the vault step explains and moves on: no question, nothing
   // POSTed, remembered for this address.
   const appT=factory();
@@ -259,11 +251,9 @@ async function main(){
   // A device setting up from elsewhere isn't "this computer".
   sandbox.location.hostname='localhost';
   const appH=factory();appH.userName='Maya Chen';
-  assert.equal(appH.youLine(),'You\u2019re Maya Chen on this computer.');
   assert.equal(appH.hereOnlyLabel(),'This computer only');
   assert.equal(appH.hereOnlyLine(),'Only this machine can open Autonomy. You can change this later.');
   sandbox.location.hostname='192.168.1.20';
-  assert.equal(appH.youLine(),'You\u2019re Maya Chen on the computer it runs on.');
   assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
   // The line follows the label: from a phone, 'this machine' would be the phone.
   assert.equal(appH.hereOnlyLine(),'Only the computer Autonomy runs on can open it. You can change this later.');
