@@ -390,53 +390,69 @@ restore_refused() {
     echo "There is an Autonomy on this computer already, and --restore never overwrites one. Nothing was changed." >&2
     echo "Remove it first (README, \"Removing it\"), or run this without --restore to go on with it." >&2
 }
-restore_unfinished() {  # restore_unfinished <node image> [<data folder>] ; stops where a restore broke off
+restore_unfinished() {  # restore_unfinished <node image> [<data root>] ; stops where a restore broke off
     if docker volume inspect autonomy-data >/dev/null 2>&1; then
         docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint test "$1" -e /v/.restore-unfinished || return 0
     else
-        [[ -n "${2:-}" && -e "$2/.restore-unfinished" ]] || return 0
+        [[ -n "${2:-}" && -e "$2/data/.restore-unfinished" ]] || return 0
     fi
     echo "A restore on this computer broke off, and what it left is not whole. Nothing was changed." >&2
     echo "Take it away with this line:" >&2
-    echo "    docker volume rm autonomy-data" >&2
-    [[ -z "${2:-}" ]] || echo "and empty the folder $2" >&2
+    echo "    docker volume rm autonomy-data autonomy-orgs" >&2
+    [[ -z "${2:-}" ]] || echo "and empty the folders $2/data and $2/orgs" >&2
     echo "Then run this again with --restore and the copy." >&2
     exit 2
 }
 restore_undo() {  # restore_undo <node image> ; takes away what this run made, and only that
-    local n
+    local n volume left
     trap '' INT TERM HUP    # a second Ctrl-C doesn't stop the tidying
-    for n in 1 2 3 4 5 6 7 8 9 10; do   # a container that is just going still holds the volume
+    for n in 1 2 3 4 5 6 7 8 9 10; do   # a container that is just going still holds the volumes
         docker rm -f "autonomy-restore-$RESTORE_RUN" >/dev/null 2>&1 || true
-        [[ "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' autonomy-data 2>/dev/null)" == "$RESTORE_RUN" ]] || return 0
-        # The files too: a volume in a folder of the person's (--data-root) leaves them there.
-        # This run's own mark is only ever written into an empty volume.
-        docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint sh "$1" -c '
-            [ "$(cat /v/.restore-unfinished 2>/dev/null)" != "$1" ] || find /v -mindepth 1 -delete' sh "$RESTORE_RUN" >/dev/null 2>&1 || true
-        if docker volume rm autonomy-data >/dev/null 2>&1; then return 0; fi
+        left=""
+        for volume in autonomy-orgs autonomy-data; do
+            [[ "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' "$volume" 2>/dev/null)" == "$RESTORE_RUN" ]] || continue
+            # The files too: a volume in a folder of the person's (--data-root) leaves them there.
+            # This run's own mark is only ever written into an empty volume.
+            docker run --rm --network none --user 0:0 -v "$volume:/v:nocopy" --entrypoint sh "$1" -c '
+                [ "$(cat /v/.restore-unfinished 2>/dev/null)" != "$1" ] || find /v -mindepth 1 -delete' sh "$RESTORE_RUN" >/dev/null 2>&1 || true
+            docker volume rm "$volume" >/dev/null 2>&1 || left="$left $volume"
+        done
+        [[ -n "$left" ]] || return 0
         sleep 1
     done
-    echo "What this restore made could not all be taken away: the volume autonomy-data is still there." >&2
+    echo "What this restore made could not all be taken away: still there is$left." >&2
 }
-restore_fill() {  # restore_fill <node image> [<docker volume create options>...]
-    local image="$1"; shift
-    if docker volume inspect autonomy-data >/dev/null 2>&1; then restore_refused; exit 2; fi
+restore_fill() {  # restore_fill <node image> [<data root>]
+    local image="$1" root="${2:-}" volume backing
+    for volume in autonomy-orgs autonomy-data; do
+        if docker volume inspect "$volume" >/dev/null 2>&1; then restore_refused; exit 2; fi
+    done
     trap 'restore_undo "$image"; echo; echo "Broken off. Nothing was installed." >&2; exit 130' INT TERM HUP
-    docker volume create "$@" --label autonomy.restore="$RESTORE_RUN" --label com.docker.compose.project=autonomy \
-        --label com.docker.compose.volume=autonomy-data autonomy-data >/dev/null
+    for volume in autonomy-orgs autonomy-data; do
+        backing=()
+        if [[ -n "$root" ]]; then
+            mkdir -p "$root/${volume#autonomy-}"
+            backing=(--driver local --opt type=none --opt o=bind --opt "device=$root/${volume#autonomy-}")
+        fi
+        docker volume create ${backing[@]+"${backing[@]}"} --label autonomy.restore="$RESTORE_RUN" \
+            --label com.docker.compose.project=autonomy --label com.docker.compose.volume="$volume" "$volume" >/dev/null
+    done
     # nocopy: Docker would put the image's own files in first. The mark goes last of all,
-    # when nobody broke this off: while it is there, no installer starts on this volume. uploads/.gitkeep: a session's
-    # mount point.
+    # when nobody broke this off: while it is there, no installer starts on these volumes.
+    # uploads/.gitkeep: a session's mount point.
     if ! docker run --rm --name "autonomy-restore-$RESTORE_RUN" --network none --user 0:0 -v autonomy-data:/v:nocopy \
-        --mount "type=bind,\"source=$RESTORE\",target=/copy,readonly" --entrypoint sh "$image" -c '
+        -v autonomy-orgs:/o:nocopy --mount "type=bind,\"source=$RESTORE\",target=/copy,readonly" --entrypoint sh "$image" -c '
             set -e
-            [ -z "$(ls -A /v)" ] || { echo "the place for the data is not empty" >&2; exit 1; }
-            echo "$1" > /v/.restore-unfinished
-            python3 -m tools.portability restore /copy /v/.new >/dev/null
-            find /v/.new -mindepth 1 -maxdepth 1 -exec mv {} /v/ \;
-            rmdir /v/.new
+            [ -z "$(ls -A /v)$(ls -A /o)" ] || { echo "the place for the data is not empty" >&2; exit 1; }
+            for to in /o /v; do echo "$1" > $to/.restore-unfinished; done
+            python3 -m tools.portability restore /copy /v/.new --orgs-output /o/.new >/dev/null
+            for to in /o /v; do
+                [ -d $to/.new ] || continue     # a copy without files of the workspaces
+                find $to/.new -mindepth 1 -maxdepth 1 -exec mv {} $to/ \;
+                rmdir $to/.new
+            done
             mkdir -p /v/uploads && touch /v/uploads/.gitkeep
-            chown -hR 1000:1000 /v
+            chown -hR 1000:1000 /v /o
             # The day and door of the old computer: not on this sign-in page. As the owner, and
             # never a reason to break off.
             setpriv --reuid=1000 --regid=1000 --clear-groups \
@@ -448,7 +464,8 @@ restore_fill() {  # restore_fill <node image> [<docker volume create options>...
         exit 1
     fi
     trap - INT TERM HUP
-    docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint rm "$image" /v/.restore-unfinished
+    docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy -v autonomy-orgs:/o:nocopy \
+        --entrypoint rm "$image" /o/.restore-unfinished /v/.restore-unfinished
 }
 [[ -z "$RESTORE" ]] || restore_ask "$RESTORE"
 INVITED_WORDS='Set Autonomy up first. In the set-up, choose "I have an invitation" and paste the link there.'
@@ -461,15 +478,10 @@ AUTONOMY_HOST_HOME="$HOME" AUTONOMY_SUBNET=172.31.255.0/24 \
     docker compose --project-directory "$SRC" -f "$SRC/docker-compose.yml" --env-file /dev/null \
     --profile service-gateway build dashboard service-gateway
 NODE_IMAGE=autonomy-node:local
-restore_unfinished "$NODE_IMAGE" "${DATA_ROOT:+$DATA_ROOT/data}"
+restore_unfinished "$NODE_IMAGE" "$DATA_ROOT"
 if [[ -n "$RESTORE" ]]; then
     echo "==> restoring"
-    if [[ -n "$DATA_ROOT" ]]; then
-        mkdir -p "$DATA_ROOT/data"
-        restore_fill "$NODE_IMAGE" --driver local --opt type=none --opt o=bind --opt "device=$DATA_ROOT/data"
-    else
-        restore_fill "$NODE_IMAGE"
-    fi
+    restore_fill "$NODE_IMAGE" "$DATA_ROOT"
 fi
 
 # ── 3. The code volume: seeded from the node image ───────────────────────────

@@ -527,16 +527,16 @@ def test_the_dashboards_port_is_looked_at_first(script):
     assert max(text.index(f"\n{name}() {{") for name in names) < first < text.index(work)
 
 
-# A Docker with one volume: the file "volume" is there while autonomy-data is, and holds its label.
+# A Docker whose volumes are files: the file is there while the volume is, and holds its label.
 _RESTORE_DOCKER = """
 docker() {
     echo "docker $*" >> calls
     case "$1 $2 $*" in
         "volume ls "*) echo "$VOLUMES" ;;
-        "volume inspect "*Labels*) [[ ! -f volume ]] || cat volume ;;
-        "volume inspect "*) [[ -f volume && -z "$BLIND" ]] ;;
-        "volume create "*) [[ -f volume ]] || { sed 's/.*autonomy.restore=\\([^ ]*\\).*/\\1/' <<<"$*" > volume; } ;;
-        "volume rm "*) rm volume ;;
+        "volume inspect "*Labels*) [[ ! -f "${@: -1}" ]] || cat "${@: -1}" ;;
+        "volume inspect "*) [[ -f "$3" && -z "$BLIND" ]] ;;
+        "volume create "*) [[ -f "${@: -1}" ]] || { sed 's/.*autonomy.restore=\\([^ ]*\\).*/\\1/' <<<"$*" > "${@: -1}"; } ;;
+        "volume rm "*) rm "$3" ;;
         "run --rm "*"--entrypoint test"*) [[ -n "$MARK" ]] ;;
         "run --rm "*" --name autonomy-restore"*) case "$FILL" in
             refused) echo "portability: torn" >&2; return 1 ;;
@@ -579,7 +579,7 @@ def test_a_copy_is_brought_back_only_to_an_empty_computer_and_on_the_persons_wor
         if os.geteuid() == 0:
             pytest.skip("root may read everything")
     if "autonomy-data" in volumes.split():
-        (tmp_path / "volume").write_text(label)
+        (tmp_path / "autonomy-data").write_text(label)
     run, done = _restore(script, tmp_path, 'restore_ask "my copy.tar.gz"; echo "goes on with $RESTORE"', answer, VOLUMES=volumes)
     assert run.returncode == code and says in run.stdout + run.stderr, run.stderr
     assert ("goes on with " + str(file) in run.stdout) is (code == 0)
@@ -598,15 +598,16 @@ def test_a_copy_is_brought_back_only_to_an_empty_computer_and_on_the_persons_wor
 def test_a_restore_that_does_not_finish_leaves_no_volume(script, tmp_path, fill, code, says):
     run, calls = _restore(script, tmp_path, "restore_fill image; echo filled", FILL=fill)
     assert run.returncode == code and says in run.stderr, run.stderr
-    assert ("filled" in run.stdout) is (not fill) is (tmp_path / "volume").exists()
+    assert ("filled" in run.stdout) is (not fill)
+    assert all((tmp_path / volume).exists() is (not fill) for volume in ("autonomy-data", "autonomy-orgs"))
     filled = (tmp_path / "calls").read_text().split("docker run --rm --name", 1)[1]
-    assert "--network none" in filled and "autonomy-data:/v:nocopy" in filled
+    assert "--network none" in filled and "autonomy-data:/v:nocopy" in filled and "autonomy-orgs:/o:nocopy" in filled
     # As the volume's owner, after it is given to them; a failure is said and breaks nothing off.
-    given, forgot = filled.index("chown -hR 1000:1000 /v"), filled.index("--forget-record /v")
+    given, forgot = filled.index("chown -hR 1000:1000 /v /o"), filled.index("--forget-record /v")
     assert given < filled.index("setpriv --reuid=1000 --regid=1000 --clear-groups") < forgot
     assert filled[forgot:].split("\n")[1].strip().startswith("|| echo ")
     # The mark goes only when nobody broke it off: Docker finishes the filling after a TERM.
-    assert any("--entrypoint rm image /v/.restore-unfinished" in call for call in calls) is (not fill)
+    assert any("--entrypoint rm image /o/.restore-unfinished /v/.restore-unfinished" in call for call in calls) is (not fill)
     assert '--mount type=bind,"source=/home/me/my, copy.tar.gz",target=/copy,readonly' in filled
     # Filled before the services are made and before the code volume is there.
     text = script.read_text()
@@ -616,17 +617,19 @@ def test_a_restore_that_does_not_finish_leaves_no_volume(script, tmp_path, fill,
 
 @BOTH
 @pytest.mark.parametrize("blind", ["", "1"])
-def test_a_volume_this_run_did_not_make_is_never_removed(script, tmp_path, blind):
+@pytest.mark.parametrize("volume", ["autonomy-data", "autonomy-orgs"])
+def test_a_volume_this_run_did_not_make_is_never_removed(script, tmp_path, volume, blind):
     """Somebody's stopped Autonomy, also where every look for it fails."""
-    (tmp_path / "volume").write_text("")
+    (tmp_path / volume).write_text("")
     run, calls = _restore(script, tmp_path, "restore_fill image; echo filled", BLIND=blind, FILL="refused")
     assert run.returncode == (1 if blind else 2) and "filled" not in run.stdout
-    assert (tmp_path / "volume").exists() and not any("volume rm" in call or "-delete" in call for call in calls)
+    assert (tmp_path / volume).exists() and not any("volume rm " + volume in call for call in calls)
+    assert not any("-delete" in call and f"-v {volume}:" in call for call in calls)
 
 
 @BOTH
 def test_no_installer_starts_on_half_a_restore(script, tmp_path):
-    (tmp_path / "volume").write_text("earlier-run")
+    (tmp_path / "autonomy-data").write_text("earlier-run")
     run, calls = _restore(script, tmp_path, "restore_unfinished image; echo goes on", MARK="1")
     assert run.returncode == 2 and "docker volume rm autonomy-data" in run.stderr and "goes on" not in run.stdout
     assert not any("volume rm" in call for call in calls)            # said, not done
@@ -634,10 +637,11 @@ def test_no_installer_starts_on_half_a_restore(script, tmp_path):
     run, _ = _restore(script, tmp_path, "restore_unfinished image; echo goes on")
     assert run.returncode == 0 and "goes on" in run.stdout
     # The volume is taken away, the person's own folder (--data-root) still holds the files.
-    (tmp_path / "volume").unlink()
-    (tmp_path / ".restore-unfinished").write_text("earlier-run")
+    (tmp_path / "autonomy-data").unlink()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / ".restore-unfinished").write_text("earlier-run")
     run, _ = _restore(script, tmp_path, 'restore_unfinished image "$PWD"; echo goes on')
-    assert run.returncode == 2 and f"empty the folder {tmp_path}" in run.stderr
+    assert run.returncode == 2 and f"empty the folders {tmp_path}/data and {tmp_path}/orgs" in run.stderr
     text = script.read_text()
     asked = re.search(r'^restore_unfinished "', text, re.M).start()
     assert asked < re.search(r'^ +restore_fill "', text, re.M).start()
@@ -659,3 +663,15 @@ def test_a_no_is_answered_and_a_restore_asks_once(script):
                              env={**os.environ, "YES": "0", "RESTORE": restore, "AUTONOMY_DOCKER_INSTALLED": docker})
         assert ("goes on" in run.stdout) is goes_on and says in run.stdout, (answer, restore, run)
         assert run.returncode == (0 if goes_on else 1)
+
+
+@BOTH
+def test_a_restore_into_the_persons_own_folders(script, tmp_path):
+    """--data-root: each volume in the folder docker-compose.host-data.yml names for it."""
+    root = tmp_path / "my data"
+    run, calls = _restore(script, tmp_path, 'restore_fill image "$PWD/my data"; echo filled')
+    assert "filled" in run.stdout, run.stderr
+    assert (root / "data").is_dir() and (root / "orgs").is_dir()
+    for name in ("data", "orgs"):
+        made = next(call for call in calls if call.startswith("docker volume create") and call.endswith(f" autonomy-{name}"))
+        assert f"device={root}/{name} " in made
