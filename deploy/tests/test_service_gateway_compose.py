@@ -174,6 +174,8 @@ if args[:2] == ["volume", "inspect"]:
     sys.exit(0 if os.path.isdir(code) else 1)
 if args[:2] == ["volume", "create"]:
     os.makedirs(code)
+if args[:1] == ["run"] and "--entrypoint" in args and args[args.index("--entrypoint") + 1] == "test":
+    sys.exit(1)  # is that file there? No: no restore broke off here
 if args[:1] == ["run"] and "-v" in args and "autonomy-code:/app" in args and "-c" in args:
     script = args[args.index("-c") + 1].replace("/app/", code + "/")
     sys.exit(subprocess.run(["sh", "-c", script]).returncode)

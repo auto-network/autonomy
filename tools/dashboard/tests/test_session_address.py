@@ -188,7 +188,7 @@ WRITERS = {
     "plugins/mission_control/compose.py": (1, "sessions live here"),
     "plugins/mission_control/viewer/bootstrap.js": (1, "participants, on any machine"),
     "plugins/summary/answering.py": (1, "the session that asks to answer the operator, as name@machine"),
-    "plugins/summary/page/summary-view.html": (5, "the asker, and the session a first sentence started, as name@machine"),
+    "plugins/summary/page/summary-view.html": (6, "the asker, the session a first sentence started and one that stopped, as name@machine"),
     "plugins/summary/projects.py": (2, "the asker, as name@machine"),
     "plugins/summary/runtime.py": (1, "a session the overview names, as name@machine"),
     "server.py": (2, "an ended session's viewer page; a commit's session, on any machine"),
