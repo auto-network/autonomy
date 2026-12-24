@@ -54,7 +54,7 @@ SYNOPSIS = {
     "related_set_ids": [],
 }
 
-_TIMES = ("org_step_at", "finished_at", "vault_remote_unlock_at", "address_waiting")
+_TIMES = ("org_step_at", "finished_at", "vault_remote_unlock_at", "address_waiting", "fleet_joined_at")
 
 
 @written_by("dashboard")
@@ -82,6 +82,11 @@ class OnboardingStateV1(SettingSchema):
         required=False,
         description="The address the person went on without ('Go on here' in the set-up): until it "
                     "is opened or put away, the front page says when it is ready. Absent otherwise.")
+
+    fleet_joined_at: str = field(
+        required=False,
+        description="UTC ISO time this computer joined the person's other computer (one's own "
+                    "second computer): until everything has come from there it waits, not the set-up.")
 
     @classmethod
     def validate(cls, payload: Any) -> None:

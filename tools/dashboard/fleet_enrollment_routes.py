@@ -1031,7 +1031,14 @@ async def local_sync_status(request: Request) -> JSONResponse:
     denied = _operator_required(request)
     if denied is not None:
         return denied
-    return JSONResponse({"ok": True, "status": _local_sync_phase()})
+    phase = await asyncio.to_thread(_local_sync_phase)
+    if phase == "complete":
+        try:
+            from tools.dashboard import onboarding_state
+            await asyncio.to_thread(onboarding_state.fleet_waiting, lambda: phase)
+        except Exception:
+            logging.getLogger(__name__).exception("could not finish the set-up of a joined computer")
+    return JSONResponse({"ok": True, "status": phase})
 
 
 #: The other computer said no to these install codes: this process doesn't ask
@@ -1355,6 +1362,11 @@ async def complete_local_enrollment(request: Request) -> JSONResponse:
             raise ValueError("this Dashboard already has a different Fleet identity")
         await asyncio.to_thread(_activate_runtime, body["runtime"])
         state.delete(recovery.request_id)
+        try:
+            from tools.dashboard import onboarding_state
+            await asyncio.to_thread(onboarding_state.note_fleet_joined)
+        except Exception:   # the joining stands; only the waiting page is lost
+            logging.getLogger(__name__).exception("could not record that this computer joined")
     except (
         ValueError,
         TypeError,

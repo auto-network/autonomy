@@ -29,6 +29,9 @@
   .welcome .fleet-success button { min-width:12rem; min-height:3rem; }
   .welcome .fleet-sync-row { height:3rem; display:flex; align-items:center; gap:.65rem; color:var(--dim); font-size:.95rem; font-weight:650; }
   .welcome .fleet-sync-row.complete { color:#6ee7b7; }
+  .welcome .fleet-wait { max-width:22rem; margin:.5rem auto 0; text-align:center; color:var(--dim); font-size:.95rem; line-height:1.5; }
+  .welcome .fleet-wait p { margin:0 0 1rem; text-wrap:balance; }
+  .welcome .fleet-wait .link { display:inline-flex; align-items:center; min-height:44px; padding:0 .75rem; font-size:.9rem; }
   .welcome .fleet-sync-indicator { width:.72rem; height:.72rem; border:2px solid #4b5563; border-top-color:#a5b4fc; border-radius:50%; animation:fleet-spin .85s linear infinite; }
   .welcome .fleet-sync-row.complete .fleet-sync-indicator { border:0; border-radius:0; width:auto; height:auto; animation:none; color:var(--ok); }
   @keyframes fleet-spin { to { transform:rotate(360deg); } }
@@ -173,8 +176,14 @@
       <h1>Machine approved</h1>
       <div class="fleet-sync-row" :class="fleetSyncStatus === 'complete' ? 'complete' : ''">
         <span class="fleet-sync-indicator" aria-hidden="true" x-text="fleetSyncStatus === 'complete' ? '✓' : ''"></span>
-        <span x-text="fleetSyncStatus === 'complete' ? 'Synchronization complete' : 'Synchronizing with fleet'"></span>
+        <span x-text="fleetSyncStatus === 'complete' ? 'Everything is here' : 'Getting everything from your other computer'"></span>
       </div>
+      <template x-if="fleetSyncStatus !== 'complete'">
+        <div class="fleet-wait" data-testid="welcome-fleet-wait">
+          <p>Leave your other computer on until everything is here.</p>
+          <a href="/summary" class="link" data-testid="welcome-fleet-go-on">Go to your dashboard</a>
+        </div>
+      </template>
     </div>
   </template>
 

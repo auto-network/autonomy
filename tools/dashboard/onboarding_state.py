@@ -121,6 +121,30 @@ def _write(payload: dict) -> None:
     settings_ops.write_by_key(SET_ID, SCHEMA_REVISION, KEY, payload, org="machine")
 
 
+def note_fleet_joined() -> None:
+    """This computer joined the person's other computer: its set-up is that
+    one's, and it waits for everything to come from there. Only the server
+    records it, where the joining completes; never undone."""
+    with _LOCK:
+        state = read_state()
+        if "fleet_joined_at" not in state:
+            state["fleet_joined_at"] = _now()
+            _write(state)
+
+
+def fleet_waiting(phase) -> bool:
+    """Whether this computer joined and is still waiting for everything from
+    the other one. ``phase()`` says 'complete' once it is all here; then the
+    set-up is finished here too (it never sees the ordinary steps)."""
+    state = read_state()
+    if not state.get("fleet_joined_at") or state.get("finished_at"):
+        return False
+    if phase() != "complete":
+        return True
+    apply({"finished": True})
+    return False
+
+
 def apply(body: dict) -> dict:
     """Record a checked change: read, merge and write as one step."""
     with _LOCK:

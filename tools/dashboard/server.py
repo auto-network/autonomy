@@ -16523,12 +16523,27 @@ def _welcome_gate_open() -> bool:
     try:
         if not _has_personal_identity():
             return True
+        # One's own second computer waits for everything from the other one,
+        # even once an organization's name has come.
+        if _fleet_waiting():
+            return True
         if _has_collaborative_org():
             return False
         from tools.dashboard import onboarding_state
         return not onboarding_state.finished()
     except Exception:
         logger.exception("welcome gate check failed; not gating")
+        return False
+
+
+def _fleet_waiting() -> bool:
+    """One's own second computer that hasn't got everything from the other
+    one yet; finishes its set-up once it has. Unreadable reads as not."""
+    try:
+        from tools.dashboard import fleet_enrollment_routes, onboarding_state
+        return onboarding_state.fleet_waiting(fleet_enrollment_routes._local_sync_phase)
+    except Exception:
+        logger.exception("whether this computer waits for its other one: unknown")
         return False
 
 
@@ -16624,7 +16639,11 @@ async def page_welcome_fragment(request):
         request, "pages/welcome.html",
         {
             "fleet_enrollment": _fleet_enrollment_first_render(),
-            "fleet_sync": request.query_params.get("fleet_sync") == "1",
+            # What the computer IS decides, not the address bar: one that
+            # joined and is still waiting stands at the waiting however the
+            # page was opened.
+            "fleet_sync": request.query_params.get("fleet_sync") == "1"
+            or await asyncio.to_thread(_fleet_waiting),
             # While setup is unfinished the shell hides what leads nowhere yet
             # (onboarding.css). An unreadable gate reads as not open, so the
             # menu then stays.

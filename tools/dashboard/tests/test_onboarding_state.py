@@ -251,3 +251,54 @@ def test_switches_that_cannot_be_read_still_lead_home(test_client, monkeypatch, 
 
 def test_without_that_page_the_board_opens(test_client, monkeypatch, store):
     assert _home(test_client, monkeypatch, lambda: {"summary": False}) == "/beads"
+
+
+# One's own second computer: what it IS decides, not the address bar. Joined
+# and still waiting, it stands at the waiting however the page was opened, the
+# front-page gate included; once everything is here its set-up is finished
+# (it never sees the ordinary steps), and that holds.
+def test_a_joined_computer_waits_for_its_other_one_however_the_page_is_opened(
+        test_client, monkeypatch, store):
+    from tools.dashboard import fleet_enrollment_routes, server
+    phase = {"now": "synchronizing"}
+    monkeypatch.setattr(fleet_enrollment_routes, "_local_sync_phase", lambda: phase["now"])
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: False)    # the page itself, unlocked
+    monkeypatch.setattr(server, "_has_personal_identity", lambda: True)
+    monkeypatch.setattr(server, "_has_collaborative_org", lambda: True)   # its name came already
+    assert server._welcome_gate_open() is False                           # not joined: as before
+    assert "data-fleet-sync='false'" in test_client.get("/pages/welcome").text
+    onboarding_state.note_fleet_joined()
+    joined = store["fleet_joined_at"]
+    onboarding_state.note_fleet_joined()                                  # once, never moved
+    assert store["fleet_joined_at"] == joined
+    assert server._welcome_gate_open() is True
+    page = test_client.get("/pages/welcome").text                         # the address typed anew
+    assert "data-fleet-sync='true'" in page
+    assert "Leave your other computer on until everything is here." in page
+    assert 'href="/summary"' in page and "Go to your dashboard" in page
+    assert "finished_at" not in store
+    phase["now"] = "complete"
+    assert server._welcome_gate_open() is False                           # on to the front page
+    assert store["finished_at"]
+    assert "data-fleet-sync='false'" in test_client.get("/pages/welcome").text
+    phase["now"] = "synchronizing"                                        # it stays finished
+    assert server._welcome_gate_open() is False
+
+
+def test_the_waiting_ends_where_the_page_asks_how_far_it_is(test_client, monkeypatch, store):
+    from tools.dashboard import fleet_enrollment_routes
+    monkeypatch.setattr(fleet_enrollment_routes, "_operator_required", lambda request: None)
+    monkeypatch.setattr(fleet_enrollment_routes, "_local_sync_phase", lambda: "complete")
+    onboarding_state.note_fleet_joined()
+    import asyncio
+    import json
+    r = asyncio.run(fleet_enrollment_routes.local_sync_status(None))
+    assert json.loads(r.body) == {"ok": True, "status": "complete"}
+    assert store["finished_at"]
+
+
+def test_only_the_server_says_a_computer_joined(test_client, monkeypatch, store):
+    _as(monkeypatch, OPERATOR)
+    r = test_client.post(URL, json={"fleet_joined_at": "2026-12-24T10:00:00Z"}, headers=SAME_ORIGIN)
+    assert r.status_code == 400
+    assert "fleet_joined_at" not in store
