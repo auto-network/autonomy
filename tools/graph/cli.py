@@ -218,7 +218,7 @@ from .worktree_cmd import (
     cmd_worktree_sync,
 )
 from . import client as _client_mod
-from .client import get_client, HttpClient, GraphHttpError
+from .client import get_client, in_plain_words, HttpClient, GraphHttpError
 
 
 def cmd_ingest(args):
@@ -2835,7 +2835,7 @@ def _dashboard_json(method: str, path: str, payload: dict | None = None, *,
     except urllib.error.HTTPError as e:
         try:
             body = json.loads(e.read())
-            msg = body.get("error") or body.get("refusal") or str(e)
+            msg = in_plain_words(body.get("error")) or body.get("refusal") or str(e)
         except Exception:
             msg = str(e)
         print(f"  \u2717 {msg}", file=sys.stderr)

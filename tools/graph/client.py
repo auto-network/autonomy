@@ -135,7 +135,15 @@ def _translate_http_error(status: int, body: dict) -> Exception:
         if detail and detail != msg:
             msg = f"{msg}: {detail}"
         return ValueError(msg)
-    return GraphHttpError(body.get("error") or f"HTTP {status}", status, body)
+    return GraphHttpError(in_plain_words(body.get("error")) or f"HTTP {status}", status, body)
+
+
+def in_plain_words(answer: "str | None") -> "str | None":
+    """The server's *answer* as graph prints it. Its own text stays what the
+    pages and the machines compare."""
+    if answer == "global operator authority required":
+        return "Only the operator can do this, on the dashboard or in a host terminal on this computer."
+    return answer
 
 
 

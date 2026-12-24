@@ -106,3 +106,18 @@ def test_any_other_error_of_any_other_command_goes_on_as_it_was(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["graph", "sources"])
     with pytest.raises(client.GraphHttpError, match="busy"):
         cli.main()
+
+
+def test_what_only_the_operator_can_do_is_said_in_plain_words(monkeypatch, capsys):
+    http = client.HttpClient("https://localhost:1")
+    monkeypatch.setattr(cli, "get_client", lambda: http)
+    _answer(monkeypatch, 403, b'{"error": "global operator authority required"}')
+    with pytest.raises(client.GraphHttpError) as told:
+        http._get("/api/x")
+    assert told.value.body["error"] == "global operator authority required"      # what is compared stays
+    monkeypatch.setattr(sys, "argv", ["graph", "sources"])
+    with pytest.raises(SystemExit) as end:
+        cli.main()
+    assert end.value.code == 1
+    assert capsys.readouterr().err == (
+        "Error: Only the operator can do this, on the dashboard or in a host terminal on this computer.\n")
