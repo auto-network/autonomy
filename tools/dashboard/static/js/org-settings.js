@@ -327,6 +327,7 @@
     missing_capability_implementation_version: 'Implementation version is unavailable',
     capability_implementation_contract_mismatch: 'Implementation contract does not match',
     missing_repository_credential: 'No credential to fetch it',
+    repository_unchecked: 'Couldn\u2019t be checked: GitHub didn\u2019t answer',
     machine_repository_credential: "Fetched with this machine's SSH setup",
     unanswerable_here: 'Cannot be answered from here',
     unreadable: 'Could not be read',
@@ -387,8 +388,9 @@
     }
     var state = el('span', 'orgset-thing-state');
     state.appendChild(el('i', 'orgset-dot ' + (blocking ? 'orgset-dot-blocking' : 'orgset-dot-advisory')));
-    state.appendChild(el('span', '', (STATE[t.kind] || t.kind || '') + ' · '
-      + (blocking ? 'Blocks launch' : 'Still runs without it')));
+    // Whether it starts isn't known where nobody answered, so nothing is said of it.
+    state.appendChild(el('span', '', (STATE[t.kind] || t.kind || '') + (t.kind === 'repository_unchecked' ? ''
+      : ' · ' + (blocking ? 'Blocks launch' : 'Still runs without it'))));
     main.appendChild(state);
     head.appendChild(main);
 

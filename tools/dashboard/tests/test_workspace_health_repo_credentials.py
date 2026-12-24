@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from agents import public_repos
 from agents.workspace_readiness import org_readiness
 from tools.dashboard.server import _things_missing, _workspace_unresolved
 from tools.graph import settings_ops
@@ -31,6 +32,8 @@ def store(tmp_path, monkeypatch):
     # The audited vault is the operator's personal store; which entries are
     # sealed is the one fact stood in, probed by key exactly as the hook does.
     monkeypatch.setattr(ws_schema, "audited_entry_exists", lambda key: key in sealed)
+    # GitHub wants a sign-in for every repository here, unless a test says else.
+    monkeypatch.setattr(public_repos, "ask", lambda slugs, within: {s: False for s in slugs})
     yield sealed
     GraphDB.close_all_pooled()
 
@@ -162,3 +165,35 @@ def test_a_secret_the_member_adds_themselves_carries_its_step(store):
     assert add() == [{"entry": ENTRY, "title": "GitHub token"}]
     store.add(ENTRY)
     assert add() == []
+
+
+def test_only_what_github_wants_a_sign_in_for_needs_a_token(store, monkeypatch):
+    asked = []
+
+    def ask(slugs, within):
+        asked.append((sorted(slugs), within))
+        return {s: {"operator-gh/blindhash": True}.get(s) for s in slugs}
+    monkeypatch.setattr(public_repos, "ask", ask)
+    _workspace("ops", OPERATOR_GH_REPOS)
+    _workspace("open", OPERATOR_GH_REPOS[:1])
+    _workspace("elsewhere", [{"host": "gitlab.example.com", "repo": "x/y", "mount": "/x"}])
+    report, rows = _report()
+    # public: nothing is missing, with or without a token named for its owner
+    assert rows["open"].ready and not rows["open"].blocking
+    # no answer: neither asked for a token nor called ready, and it says so
+    [thing] = [t for t in report["things"] if t["kind"] == "repository_unchecked"]
+    assert (thing["subject"], thing["needed_by"], thing["severity"]) == ("operator-gh/infra", ["ops"], "advisory")
+    assert not rows["ops"].ready and not rows["ops"].blocking
+    assert "missing_repository_credential" not in str(report["things"])
+    text = render(report)
+    assert "Couldn't be checked" in text and "graph vault" not in text and "Not answered" in text
+    # asked once for all of them, two seconds at most, and only for GitHub's
+    assert asked == [(["operator-gh/blindhash", "operator-gh/infra"], 2.0)]
+
+
+def test_github_is_not_asked_where_no_token_is_missing(store, monkeypatch):
+    monkeypatch.setattr(public_repos, "ask", lambda *a, **kw: 1 / 0)
+    _workspace("ops", OPERATOR_GH_REPOS)
+    _map_owner()
+    store.add(ENTRY)
+    assert org_readiness(ORG)[0].ready

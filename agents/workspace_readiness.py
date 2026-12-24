@@ -23,7 +23,7 @@ finding for that reason.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field as _dc_field
+from dataclasses import dataclass, field as _dc_field, replace
 
 from tools.graph import settings_ops
 from tools.graph.schemas.workspace import WORKSPACE_SET_ID
@@ -72,8 +72,43 @@ def _classify(findings) -> tuple[list, list, list]:
     return blocking, advisory, unanswerable
 
 
+#: How long the check waits for GitHub; a page stands behind it.
+_GITHUB_S = 2.0
+
+
+def _with_githubs_answer(rows: list[WorkspaceReadiness]) -> list[WorkspaceReadiness]:
+    """*rows*, where a repository's token is missing only if GitHub wants one.
+
+    A public repository is fetched without (workspace_manager). Which one is,
+    only GitHub knows; while it doesn't say, the finding becomes "couldn't be
+    checked": no token is asked for on a guess, and the workspace doesn't
+    count as ready either."""
+    from agents import public_repos
+
+    token = "missing_repository_credential"
+    named = {f.name for row in rows for f in row.blocking if f.kind == token}
+    public = public_repos.ask(named, within=_GITHUB_S) if named else {}
+    for row in rows:
+        kept = []
+        for finding in row.blocking:
+            said = public.get(finding.name) if finding.kind == token else False
+            if said is None:
+                row.unanswerable.append(replace(
+                    finding, kind="repository_unchecked", severity="advisory", subject=finding.name,
+                    detail=f"GitHub didn't say in time whether {finding.name} needs a sign-in",
+                    looked_in="GitHub, without a sign-in", help="Open this again in a moment"))
+            elif said is False:
+                kept.append(finding)
+        row.blocking = kept
+    return rows
+
+
 def workspace_readiness(workspace_id: str, *, org: str) -> WorkspaceReadiness:
     """What one workspace still needs here."""
+    return _with_githubs_answer([_walk(workspace_id, org=org)])[0]
+
+
+def _walk(workspace_id: str, *, org: str) -> WorkspaceReadiness:
     row = settings_ops.read_set_key(WORKSPACE_SET_ID, workspace_id, org=org)
     payload = (row or {}).get("payload") or {}
     findings, satisfied = settings_ops.inspect_setting(
@@ -99,10 +134,10 @@ def org_readiness(org: str) -> list[WorkspaceReadiness]:
     ask the operator to provision something they do not own.
     """
     members = settings_ops.read_owned_set(WORKSPACE_SET_ID, org=org).members
-    return [
-        workspace_readiness(str(member.key), org=org)
+    return _with_githubs_answer([
+        _walk(str(member.key), org=org)
         for member in sorted(members, key=lambda m: str(m.key))
-    ]
+    ])
 
 
 # ── capabilities ─────────────────────────────────────────────────────────

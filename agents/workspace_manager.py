@@ -500,10 +500,14 @@ def ensure_managed_clone(
         needed, auth = exc, _token_git_auth(parse_repo_url(url)[0], None)
     try:
         with _clone_lock(clone_path):
-            return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                                auth=auth)
+            clone = _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                                 auth=auth)
+        if needed is not None:
+            _saw(url, public=True)
+        return clone
     except WorkspaceError as exc:
         if needed is not None and sign_in_wanted(exc):
+            _saw(url, public=False)
             raise needed from exc
         said = exc if auth else _without_a_named_token(url, org, exc)
         if not isinstance(said, SecretNeeded) or _SIGN_IN_WANTED[0] in str(exc):
@@ -512,10 +516,22 @@ def ensure_managed_clone(
         # there for anybody over https, so GitHub is asked that way once.
         try:
             with _clone_lock(clone_path):
-                return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                                    auth=_token_git_auth(parse_repo_url(url)[0], None))
+                clone = _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                                     auth=_token_git_auth(parse_repo_url(url)[0], None))
+            _saw(url, public=True)
+            return clone
         except WorkspaceError as again:
-            raise (said if sign_in_wanted(again) else again) from exc
+            if not sign_in_wanted(again):
+                raise again from exc
+            _saw(url, public=False)
+            raise said from exc
+
+
+def _saw(url: str, *, public: bool) -> None:
+    """Tell the check of what a workspace needs what this fetch has shown."""
+    from agents import public_repos
+
+    public_repos.saw(parse_repo_url(url)[1], public)
 
 
 def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int,

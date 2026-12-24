@@ -36,6 +36,7 @@ KIND_LABELS = {
     "missing_vault_credential": "Not in the vault",
     "unreadable_vault": "Vault could not be read",
     "missing_repository_credential": "No credential to fetch it",
+    "repository_unchecked": "Couldn't be checked",
     "machine_repository_credential": "Fetched with this machine's SSH setup",
     "machine_mount_elsewhere": "Lives on another machine",
     "unanswerable_here": "Cannot be answered from here",
@@ -57,7 +58,7 @@ _FRAME_KINDS = {
 
 
 def _section(thing: dict) -> str:
-    if thing.get("kind") == "unanswerable_here":
+    if thing.get("kind") in ("unanswerable_here", "repository_unchecked"):
         return "unanswerable"
     return "advisory" if thing.get("severity") == "advisory" else "blocking"
 
@@ -129,7 +130,7 @@ def render(report: dict) -> str:
     ]
     heads = {
         "blocking": "Not ready — fix each of these",
-        "unanswerable": "Not answered — ask where the answer lives",
+        "unanswerable": "Not answered — ask again, or where the answer lives",
         "advisory": "Advisory — workspaces still launch without these",
     }
     for section in ("blocking", "unanswerable", "advisory"):
