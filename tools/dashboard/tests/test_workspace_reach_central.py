@@ -333,3 +333,49 @@ def test_a_key_of_the_operators_own_is_asked_for_by_name(world):
     _start(world, "plain", "autonomy")
     plain.env["XAI_API_KEY"] = "credential:another"
     assert _held_back(world, name="plain", org="autonomy") != asked
+
+
+def test_the_mailbox_itself_waits_for_the_yes_and_asks_once(world, monkeypatch):
+    """The mailbox's own code against this gate: several tries are one request,
+    and no vault entry is opened before the yes, after a no, or for a server
+    that was changed since."""
+    import os
+
+    from agents.capabilities.mailbox.backend import api
+    from tools.graph import ops as graph_ops
+
+    for name in [n for n in os.environ if n.startswith("MAILBOX_")]:
+        monkeypatch.delenv(name)
+    config = {"imap_host": "IMAP.example.com", "smtp_host": "smtp.example.com", "username": "bot@example.com",
+              "password_vault_key": "mail.password"}
+    read_set, read_set_key, opened = graph_ops.read_set, settings_ops.read_set_key, []
+    monkeypatch.setattr(graph_ops, "read_set", lambda set_id, **kw: SimpleNamespace(members=[SimpleNamespace(
+        payload={"contract": "mailbox", "broker_config": config})]) if set_id == "autonomy.org.capability.install" else read_set(set_id, **kw))
+
+    def vault(set_id, key, **kw):
+        if set_id != "autonomy.vault.audited":
+            return read_set_key(set_id, key, **kw)
+        opened.append(key)
+        return {"payload": {"value": "secret"}, "vault_error": None}
+    monkeypatch.setattr(settings_ops, "read_set_key", vault)
+
+    def tries(sentence):
+        for ask in (api.MailboxConfig.resolve, api.require_allowed, api.MailboxConfig.resolve):
+            with pytest.raises(api.MailboxError, match=sentence):
+                ask("anchore")
+        assert opened == []
+
+    tries("wait for the operator's yes")
+    (only,) = world.open()
+    (row,) = only.request.payload["safe_review"]["workspaces"]
+    assert row["has"] == ["mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@smtp.example.com:587"]
+    world.answer(only.request.approval_id, "anchore:@mailbox")
+    assert api.MailboxConfig.resolve("anchore").password == "secret" and opened == ["anchore:mail.password"]
+
+    opened.clear()
+    config["smtp_host"] = "smtp.example.org"
+    tries("wait for the operator's yes")
+    (again,) = world.open()
+    world.answer(again.request.approval_id)
+    tries("the operator said no")
+    assert world.open() == []

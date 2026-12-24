@@ -253,6 +253,7 @@ def test_a_no_and_a_check_that_fails_both_leave_the_vault_closed(monkeypatch, in
 @pytest.mark.parametrize("change", [
     {"imap_host": "mail.example.org:993@example.com"}, {"imap_host": "a b"},
     {"smtp_host": "user@example.com"}, {"imap_host": "example.com/x"},
+    {"smtp_host": "mail_1.example.com"}, {"imap_host": ".".join(["a" * 60] * 5)},
     {"password_vault_key": "a@example.com:1"}, {"password_vault_key": "other:entry"},
     {"imap_port": "0"}, {"smtp_port": "70000"}, {"imap_port": "9 93"},
 ])
@@ -264,6 +265,16 @@ def test_a_setting_that_isnt_plain_names_and_ports_is_refused(monkeypatch, insta
     with pytest.raises(api.MailboxError, match="setting isn't valid"):
         api.MailboxConfig.resolve("acme")
     assert opened == [] and allowed.asked == []
+
+
+def test_every_server_that_is_accepted_can_be_asked_about(installed):
+    """One entry the gate can't show would keep its whole list from being asked."""
+    from agents.machine_reach import is_reach
+    config, _opened = installed
+    longest = ".".join(["a" * 63] * 3 + ["b" * 61])
+    config.update(imap_host=longest, smtp_host="10.0.0.1", smtp_port="65535", password_vault_key="A" + "a._-" * 31)
+    values = api.servers_here("acme")
+    assert len(longest) == 253 and len(values) == 2 and all(map(is_reach, values))
 
 
 def test_an_organization_without_a_mailbox_asks_nothing(monkeypatch, installed):

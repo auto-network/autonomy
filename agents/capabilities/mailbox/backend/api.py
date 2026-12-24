@@ -76,8 +76,9 @@ def installed_config(org: str | None) -> dict:
     return {}
 
 
-_LABEL = r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?"
-_HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
+# What passes here also passes the form of agents.machine_reach.is_reach.
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST = re.compile(rf"(?=.{{1,253}}\Z){_LABEL}(?:\.{_LABEL})*")
 _ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 #: Stands for the vault entry when this computer names its own password file.
 OWN_FILE = "this-computer"
