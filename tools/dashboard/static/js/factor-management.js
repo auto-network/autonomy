@@ -1198,11 +1198,14 @@ export function credentialsPanel() {
     async _unregisterStaged(rows) {
       for (const r of rows) {
         const en = r._enroll;
+        let gone = false;
         try {
-          await fetch('/api/identity/passkey/' + encodeURIComponent(en.credId), {
+          const r = await fetch('/api/identity/passkey/' + encodeURIComponent(en.credId), {
             method: 'DELETE', credentials: 'same-origin',
           });
+          gone = r.ok || r.status === 404;
         } catch (e) { /* the record stays; the next load shows it */ }
+        if (!gone) continue;    // still on the list, so the device keeps it too
         en.registered = false;
         signalUnknownPasskey(en.minted && en.minted.rp_id, en.credId);
       }

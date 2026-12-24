@@ -420,6 +420,24 @@ test('signalUnknownPasskey tells the browser a credential is gone, and is inert 
   }
 });
 
+test('a passkey taken back is forgotten by the device only once the dashboard has removed it', async () => {
+  const { credentialsPanel } = await import('../static/js/factor-management.js');
+  const forgotten = [];
+  const saved = [globalThis.fetch, globalThis.PublicKeyCredential];
+  globalThis.PublicKeyCredential = { signalUnknownCredential: async (o) => { forgotten.push(o.credentialId); } };
+  const answers = { removed: 200, unknown: 404, refused: 409, unread: 503 };
+  globalThis.fetch = async (url) => {
+    const status = answers[String(url).split('/').pop()];
+    if (!status) throw new TypeError('Failed to fetch');
+    return { ok: status === 200, status };
+  };
+  const rows = [...Object.keys(answers), 'away'].map((credId) => ({ _enroll: { credId, registered: true, minted: { rp_id: 'h.example' } } }));
+  try { await credentialsPanel()._unregisterStaged(rows); }
+  finally { [globalThis.fetch, globalThis.PublicKeyCredential] = saved; }
+  assert.deepEqual(forgotten, ['removed', 'unknown']);
+  assert.deepEqual(rows.filter((r) => r._enroll.registered).map((r) => r._enroll.credId), ['refused', 'unread', 'away']);
+});
+
 test('renaming a staged new passkey writes the name into its staged slot, and sends no metadata patch', async () => {
   const { credentialsPanel } = await import('../static/js/factor-management.js');
   const panel = credentialsPanel();
