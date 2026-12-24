@@ -144,7 +144,8 @@ def start(rev: str, base: str, workers: int) -> int:
     env = {**os.environ, "AUTONOMY_TEST_GUARD_DIR": str(guard), "AUTONOMY_TEST_GUARD_LOG": str(guard / "log.tsv")}
     code = 0
     for name, clone, runner in runs(where):
-        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(clone)], check=True)
+        # Whole, not --shared: the platform starts nothing from a copy that borrows objects (agents/git_safe.py).
+        subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO), str(clone)], check=True)
         subprocess.run(["git", "-C", str(clone), "checkout", "-q", "--detach", sha], check=True)
         config = clone / "pyproject.toml"
         text, n = re.subn(r'addopts = "-n \d+ ', f'addopts = "-n {workers} ', config.read_text())
