@@ -128,6 +128,7 @@ function makeHarness(rows) {
     stores,
     fireSettingChanged,
     fireAlpineInit,
+    fireDocument(name) { for (const cb of docListeners[name] || []) cb(); },
     winListeners,
   };
 }
@@ -279,5 +280,63 @@ describe('Alpine.store("flags") sync cache + live update', () => {
     const store = h.stores.flags;
     assert.equal(store.isLoaded, true);   // marked loaded even on failure
     assert.equal(store.get('voice.client_enabled'), false);
+  });
+
+  // The server's own reader, and the way back into view.
+  function served(h, answers) {
+    const asked = [];
+    h.window.Autonomy.fetch = async (url) => { asked.push(url); const a = answers.shift(); if (!a) throw new Error('away'); return typeof a === 'number' ? { ok: false, status: a, json: async () => ({}) } : { ok: true, status: 200, json: async () => a }; };
+    return asked;
+  }
+
+  it('takes the switches as the server reads them, and nothing else', async () => {
+    const h = makeHarness({ 'voice.client_enabled': { enabled: false } });
+    const asked = served(h, [{ flags: { 'voice.client_enabled': true, 'front_page.words_wide': true, 'x.off': false } }]);
+    h.fireAlpineInit(); await flush(); await flush(); await flush();
+    assert.deepEqual(asked, ['/api/feature-flags']);
+    assert.equal(h.stores.flags.get('front_page.words_wide'), true);
+    assert.equal(h.stores.flags.get('voice.client_enabled'), true);
+    assert.equal(h.stores.flags.get('x.off'), false);
+  });
+
+  it('who is not the operator reads what the organization shows, as before', async () => {
+    const h = makeHarness({ 'voice.client_enabled': { enabled: true } });
+    served(h, [403]);
+    h.fireAlpineInit(); await flush(); await flush(); await flush();
+    assert.equal(h.stores.flags.get('voice.client_enabled'), true);
+  });
+
+  it('without an answer, or with an error, it keeps what the server said, also after a change', async () => {
+    // The organization's list has the voice switch alone: read in the server's place, it would put the other one off.
+    const h = makeHarness({ 'voice.client_enabled': { enabled: true } }), on = { flags: { 'voice.client_enabled': true, 'front_page.words_wide': true } };
+    served(h, [on, null, 503, 401, on, 403]);
+    h.fireAlpineInit(); await flush(); await flush(); await flush();
+    const wide = async () => { h.fireSettingChanged({ key: 'x' }); await flush(); await flush(); await flush(); await flush(); return h.stores.flags.get('front_page.words_wide'); };
+    assert.equal(await wide(), true); assert.equal(await wide(), true); assert.equal(await wide(), true);
+    assert.equal(await h.window.Autonomy.flags.get('front_page.words_wide'), true);
+    assert.equal(await wide(), false);                  // 403: not theirs any more
+    assert.equal(h.stores.flags.get('voice.client_enabled'), true);
+  });
+
+  it('a first question without an answer: the organization\'s list, and the server\'s when it answers', async () => {
+    const h = makeHarness({ 'voice.client_enabled': { enabled: true } });
+    served(h, [null, { flags: { 'voice.client_enabled': true, 'front_page.words_wide': true } }]);
+    h.fireAlpineInit(); await flush(); await flush(); await flush();
+    assert.equal(h.stores.flags.get('voice.client_enabled'), true); assert.equal(h.stores.flags.get('front_page.words_wide'), false);
+    h.fireSettingChanged({ key: 'x' }); await flush(); await flush(); await flush(); await flush();
+    assert.equal(h.stores.flags.get('front_page.words_wide'), true);
+  });
+
+  it('back in view it asks again: once a minute, not during a dictation, and keeps what it has', async () => {
+    const h = makeHarness({ 'voice.client_enabled': { enabled: true } }), on = { flags: { 'voice.client_enabled': true } };
+    const asked = served(h, [on, { flags: { 'voice.client_enabled': true, 'a.new': true } }, null]);
+    const real = h.sandbox.Date = class extends Date { static now() { return real.at; } }; real.at = 1e6;
+    h.fireAlpineInit(); await flush(); await flush(); await flush();
+    const back = async (ms, capture) => { real.at += ms; h.stores.voice = { captureStatus: capture }; h.document.hidden = false; h.fireDocument('visibilitychange'); await flush(); await flush(); await flush(); await flush(); };
+    await back(30000, 'absent'); assert.equal(asked.length, 1);
+    await back(40000, 'live'); assert.equal(asked.length, 1);
+    await back(1000, 'absent'); assert.equal(asked.length, 2); assert.equal(h.stores.flags.get('a.new'), true);
+    await back(61000, 'absent'); assert.equal(asked.length, 3);
+    assert.equal(h.stores.flags.get('a.new'), true); assert.equal(h.stores.flags.get('voice.client_enabled'), true);
   });
 });

@@ -16411,6 +16411,19 @@ def _load_template(name: str, **context) -> str:
     )
 
 
+async def api_feature_flags(request):
+    """GET /api/feature-flags: ``{"flags": {name: on or off}}`` for the operator's
+    own pages (static/js/lib/feature-flags.js), from the reader the server itself
+    uses. Names and on/off only. An organization's session or member gets none:
+    the switches are the operator's."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import feature_flags
+    org = api_auth.organization_scope_from_request(request) or _dashboard_default_org()
+    return JSONResponse({"flags": await asyncio.to_thread(feature_flags.for_page, org)})
+
+
 async def api_version(request):
     return JSONResponse({"version": _static_version()})
 
@@ -27671,6 +27684,7 @@ routes = [
     Route("/api/timeline", api_timeline),
     Route("/api/timeline/stats", api_timeline_stats),
     Route("/api/version", api_version),
+    Route("/api/feature-flags", api_feature_flags, methods=["GET"]),
     Route("/api/software/update-status", api_software_update_status),
     Route("/api/software/running", api_software_running),
     Route("/api/software/update", api_software_update, methods=["POST"]),

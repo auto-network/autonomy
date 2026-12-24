@@ -49,7 +49,7 @@ def invalidate_cache(*, org: str | None = None, all_orgs: bool = False) -> None:
             _flags_by_org.pop(org, None)
 
 
-def _read_current(org: str | None):
+def _read_current(org: str | None, **scope):
     """The stored flags as they are now, read on a connection of its own.
 
     What is read here is kept until the next change, so it must not be old.
@@ -62,7 +62,7 @@ def _read_current(org: str | None):
     """
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flags") as reader:
         return reader.submit(
-            settings_ops.read_set, FEATURE_FLAGS_SET_ID, org=org, peers=[],
+            settings_ops.read_set, FEATURE_FLAGS_SET_ID, org=org, **scope,
         ).result()
 
 
@@ -73,7 +73,7 @@ def _flags_snapshot(
     with _cache_lock:
         snapshot = _flags_by_org.get(resolved_org)
         if snapshot is None:
-            members = _read_current(resolved_org)
+            members = _read_current(resolved_org, peers=[])
             snapshot = {m.key: dict(m.payload or {}) for m in members.members}
             _flags_by_org[resolved_org] = snapshot
         return snapshot
@@ -118,3 +118,14 @@ def all_flags(
     is not guaranteed. Empty when the set has no members.
     """
     return {name: dict(payload) for name, payload in _flags_snapshot(org).items()}
+
+
+def for_page(org: str | None = None) -> dict[str, bool]:
+    """``{flag_name: on or off}`` for the operator's own pages: what
+    :func:`is_enabled` says, read anew, so that a page and the server never
+    disagree about a switch. A flag that has no row in the personal store and is
+    only seen through *org*, the page's organization, counts as the page has
+    always seen it."""
+    seen = _read_current(org).members if org else []
+    own = _read_current(_FLAGS_ORG, peers=[]).members
+    return {m.key: (m.payload or {}).get("enabled") is True for m in (*seen, *own)}

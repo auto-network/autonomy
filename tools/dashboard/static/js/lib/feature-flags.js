@@ -1,7 +1,11 @@
 /**
  * Operator-controlled feature flags — Alpine.store('flags') + window.Autonomy.flags.
  *
- * Reads `dashboard.feature_flags#1` via Schema.of('dashboard.feature_flags').
+ * Asks GET /api/feature-flags: the switches as the server itself reads them, from
+ * the operator's personal store (tools/dashboard/feature_flags.py). Read as the
+ * page's organization, a switch just written there would be missing. Who isn't the
+ * operator gets none there and reads `dashboard.feature_flags#1` as an
+ * organization may, via Schema.of('dashboard.feature_flags').
  * Live-invalidates on remote changes via Schema.prototype.onChange(),
  * which routes through the existing window.dashboardEvents.onSettingChanged
  * channel and re-dispatches as the page-local CustomEvent
@@ -32,6 +36,9 @@
   var FEATURE_FLAGS_SET_ID = 'dashboard.feature_flags';
   var FEATURE_FLAGS_REVISION = 1;
   var CHANGE_EVENT = 'autonomy:flag-changed';
+  var URL_ = '/api/feature-flags';
+  // A page that slept (a phone's, in the background) may have missed a change.
+  var AGAIN_MS = 60000;
 
   var _proxyPromise = null;
   var _onChangeUnsub = null;
@@ -68,9 +75,32 @@
     });
   }
 
+  // The switches as the server last told them: {name: {enabled}}. Null while it
+  // has told nothing, or to somebody who isn't the operator.
+  var _told = null;
+
+  // Asks the server. What it says is what counts; when it says nothing (away,
+  // locked, signed out), what it said before still does. Only a clear 403,
+  // "not yours", and a page that was never told, lead to the organization's list.
+  async function _fromServer() {
+    var A = window.Autonomy, ask = A && typeof A.fetch === 'function' ? A.fetch : typeof fetch === 'function' ? fetch : null;
+    if (!ask) return _told;
+    try {
+      var res = await ask(URL_, { credentials: 'same-origin' });
+      if (res && res.status === 403) return (_told = null);
+      var body = res && res.ok ? await res.json() : null;
+      if (!body || !body.flags || typeof body.flags !== 'object') return _told;
+      var out = {};
+      Object.keys(body.flags).forEach(function(k) { out[k] = { enabled: body.flags[k] === true }; });
+      return (_told = out);
+    } catch (e) { return _told; }
+  }
+
   async function _getFlag(name) {
     var proxy = await _getProxy();
     _bindOnChange(proxy);
+    var all = await _fromServer();
+    if (all) return !!all[name] && all[name].enabled === true;
     var row = await proxy.read(name);
     if (!row || !row.payload) return false;
     return row.payload.enabled === true;
@@ -79,6 +109,8 @@
   async function _allFlags() {
     var proxy = await _getProxy();
     _bindOnChange(proxy);
+    var all = await _fromServer();
+    if (all) return all;
     var rows = await proxy.all();
     var out = {};
     if (!Array.isArray(rows)) return out;
@@ -100,7 +132,7 @@
       // Schema.of call lands the next time. Production code does not
       // need this; Schema.of already caches across the page lifetime.
       _resetForTests: function() {
-        _proxyPromise = null;
+        _proxyPromise = null; _told = null;
         if (_onChangeUnsub) { try { _onChangeUnsub(); } catch (_) {} }
         _onChangeUnsub = null;
       },
@@ -120,7 +152,9 @@
         return this._values[name] === true;
       },
 
-      _load: async function() {
+      // *again*: asked once more, by a page that has the switches already. An
+      // organization's list without an answer comes empty; then it keeps what it has.
+      _load: async function(again) {
         var snap;
         try {
           snap = await _allFlags();
@@ -131,6 +165,7 @@
           this.isLoaded = true;   // mark loaded even on failure so consumers don't stall
           return;
         }
+        if (again && !Object.keys(snap).length) return;
         var next = {};
         for (var name in snap) {
           if (Object.prototype.hasOwnProperty.call(snap, name)) {
@@ -142,7 +177,7 @@
       },
 
       _refresh: function() {
-        return this._load();
+        return this._load(true);
       },
     });
     // Kick the initial load asynchronously; consumers see isLoaded=false
@@ -152,6 +187,16 @@
     window.addEventListener(CHANGE_EVENT, function() {
       var store = window.Alpine.store('flags');
       if (store && typeof store._refresh === 'function') store._refresh();
+    });
+    // Back in view: asked again, at most once a minute, and never while a
+    // dictation runs, so that no box changes its shape under it.
+    var asked = Date.now();
+    document.addEventListener('visibilitychange', function() {
+      var voice = window.Alpine.store('voice'), now = Date.now();
+      if (document.hidden || now - asked < AGAIN_MS) return;
+      if (voice && voice.captureStatus && voice.captureStatus !== 'absent') return;
+      asked = now;
+      window.Alpine.store('flags')._load(true);
     });
   }
 
