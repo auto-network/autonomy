@@ -17,8 +17,9 @@ There is no account with us, and your work stays on your machines.
 - Linux on an Intel or AMD processor. On ARM it installs, but no session has
   been tried there yet.
 - Macs with an Apple processor: installing a release there has not been tried yet.
-- On Windows, Linux inside it (WSL2). Seen working on Windows Server 2025 with
-  Ubuntu 26.04, not yet tried on Windows 10 or 11. The installer asks before it
+- On Windows, Linux inside it (WSL2): [step by step](deploy/install/platform/wsl2.md).
+  Seen working on Windows Server 2025 with Ubuntu 26.04, not yet tried on
+  Windows 10 or 11. The installer asks before it
   adds itself to the programs Windows starts when you sign in: without that,
   Windows stops it when you close the last Ubuntu window.
 - [Docker](https://docs.docker.com/engine/install/) 26 or newer, with Compose,
@@ -50,7 +51,7 @@ Either asks before it changes anything and prints the address to open. At first
 only this computer can open it. For your phone or another computer you choose a
 way at the first set-up: your own Tailscale network, or an address at
 auto.network. `--open-to-network` also makes it reachable from the other
-devices in your local network.
+devices in your local network, but not on Windows.
 
 **The first assistant takes about ten minutes.** Your machine first builds the
 images assistants run in; with a slow connection it takes longer. Meanwhile you
