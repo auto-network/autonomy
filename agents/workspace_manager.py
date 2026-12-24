@@ -423,13 +423,16 @@ def _clone_lock(clone_path: Path, moved: Callable[[], None] | None = None):
     itself when nothing comes."""
     clone_path.parent.mkdir(parents=True, exist_ok=True)
     with open(_clone_lock_file(clone_path), "a") as turn:
+        told = 0.0
         while moved is not None:
             try:
                 fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                moved()
-                time.sleep(1)
+                if time.monotonic() - told >= 5:
+                    told = time.monotonic()
+                    moved()
+                time.sleep(0.5)
         else:
             fcntl.flock(turn, fcntl.LOCK_EX)
         yield
