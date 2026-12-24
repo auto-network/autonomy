@@ -39,7 +39,7 @@ def _webp_data_uri(nbytes: int = 32) -> str:
 
 
 def _ok(**extra) -> dict:
-    payload = {"display_name": "Jeremy Spilman", "updated_at": TS}
+    payload = {"display_name": "Jordan Sample", "updated_at": TS}
     payload.update(extra)
     return payload
 

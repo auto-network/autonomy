@@ -2539,7 +2539,7 @@ def test_the_operator_is_one_person_on_the_presence_list():
          patch.object(mc_api, "_heartbeat_presence") as beat:
         ident.return_value = {
             "participant_id": mc_api.OPERATOR_PARTICIPANT_ID,
-            "participant_label": "Jeremy Spilman",
+            "participant_label": "Jordan Sample",
         }
         client.post(f"/api/missions/{mission_id}/here")
     who, kind = beat.call_args.args[1], beat.call_args.kwargs["kind"]
@@ -2570,7 +2570,7 @@ def test_the_operator_presence_id_matches_the_one_every_page_uses():
 
 def _op(monkeypatched=None):
     return {"participant_id": mc_api.OPERATOR_PARTICIPANT_ID,
-            "participant_label": "Jeremy Spilman"}
+            "participant_label": "Jordan Sample"}
 
 
 def test_a_screens_question_lands_asked_by_the_screen_and_answered_by_you():
@@ -2589,7 +2589,7 @@ def test_a_screens_question_lands_asked_by_the_screen_and_answered_by_you():
     q = r.json()["question"]
     assert q["asked_by_label"] == "Infra", "the screen is not recorded as the asker"
     assert q["asked_by_participant_id"] == f"pillar:{pillar['pillar_id']}"
-    assert q["answered_by_session"] == "Jeremy Spilman", "the operator is not the answerer"
+    assert q["answered_by_session"] == "Jordan Sample", "the operator is not the answerer"
     assert q["answer"] == "On -- the guidance changed."
     # A screen's question is cleared by the screen, not by being answered.
     assert q["closed_at"] is None
@@ -2693,7 +2693,7 @@ def test_the_relay_leads_with_the_heading_not_the_slug():
     mission_id = _mission_with_site(client)
     pillar = db.create_pillar(mission_id, "Infra", "auto-infra", "#4ade80")
     entry = db.ask_question(
-        mission_id, "Do it", "guest:1", "Jeremy Spilman",
+        mission_id, "Do it", "guest:1", "Jordan Sample",
         pillar_id=pillar["pillar_id"], anchor="decision:settings-invariant-bump",
         anchor_title="Bump the settings schema version",
     )
@@ -2758,7 +2758,7 @@ def test_you_are_never_nagged_about_a_question_your_own_screen_asked():
 
     with patch.object(mc_api, "_operator_identity", return_value={
             "participant_id": mc_api.OPERATOR_PARTICIPANT_ID,
-            "participant_label": "Jeremy Spilman"}), \
+            "participant_label": "Jordan Sample"}), \
          patch.object(mc_api, "_relay_answer", new_callable=AsyncMock):
         entry = client.post(
             f"/api/pillars/{pillar['pillar_id']}/asked",
@@ -3141,7 +3141,7 @@ async def test_a_guest_whose_record_is_gone_is_still_shown(tmp_path, monkeypatch
 def test_forgetting_a_guest_stops_their_link_working(tmp_path):
     """The token IS the row, so removing the person removes the way in."""
     db_path = tmp_path / "mc.db"
-    visitor = db.create_visitor_token("Jeremy Spilman", db_path=db_path)
+    visitor = db.create_visitor_token("Jordan Sample", db_path=db_path)
     assert db.resolve_visitor(visitor["token"], db_path=db_path) is not None
 
     assert db.delete_visitor(visitor["participant_id"], db_path=db_path) is True
@@ -3153,7 +3153,7 @@ def test_forgetting_a_guest_leaves_what_they_said(tmp_path):
     person must never blank a question or make it look unasked."""
     db_path = tmp_path / "mc.db"
     mission = db.create_mission("Widget Metrics", "auto-x", db_path=db_path)
-    visitor = db.create_visitor_token("Jeremy Spilman", db_path=db_path)
+    visitor = db.create_visitor_token("Jordan Sample", db_path=db_path)
     entry = db.ask_question(
         mission["mission_id"], "why three paths?",
         visitor["participant_id"], visitor["display_name"], db_path=db_path)
@@ -3162,7 +3162,7 @@ def test_forgetting_a_guest_leaves_what_they_said(tmp_path):
 
     kept = db.get_question(mission["mission_id"], entry["entry_id"], db_path=db_path)
     assert kept["question"] == "why three paths?"
-    assert kept["asked_by_label"] == "Jeremy Spilman"
+    assert kept["asked_by_label"] == "Jordan Sample"
 
 
 def test_forgetting_somebody_who_was_never_there_says_so(tmp_path):

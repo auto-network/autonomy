@@ -158,7 +158,7 @@ async function router(url, opts) {
   if (u.includes('/api/identity/status')) {
     return jsonResponse({
       rp_id: RP,
-      personal_identity: { display_name: 'Jeremy Spilman' },
+      personal_identity: { display_name: 'Jordan Sample' },
       passkeys: SERVER.passkeyRows,
     });
   }

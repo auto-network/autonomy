@@ -601,10 +601,10 @@ def test_set_editable_field_resolves_user_account_id(jira_env, monkeypatch):
                 },
             }})
         if request.url.path == "/rest/api/3/user/search":
-            assert request.url.params["query"] == "Jeremy Spilman"
+            assert request.url.params["query"] == "Jordan Sample"
             return httpx.Response(200, json=[{
                 "accountId": "jeremy-account",
-                "displayName": "Jeremy Spilman",
+                "displayName": "Jordan Sample",
             }])
         posted["body"] = json.loads(request.content)
         return httpx.Response(204)
@@ -614,7 +614,7 @@ def test_set_editable_field_resolves_user_account_id(jira_env, monkeypatch):
         api.JiraConfig.resolve(),
         "ENT-1",
         "customfield_9",
-        "Jeremy Spilman\n",
+        "Jordan Sample\n",
     )
     assert posted["body"] == {
         "fields": {"customfield_9": {"accountId": "jeremy-account"}},

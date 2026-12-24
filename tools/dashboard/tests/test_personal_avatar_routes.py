@@ -142,7 +142,7 @@ def _att_rows(orgs_dir, db_name="personal"):
 
 
 def test_upload_stores_canonical_and_returns_its_url(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = _upload(env)
     assert r.status_code == 200, r.text
     body = r.json()
@@ -156,7 +156,7 @@ def test_upload_stores_canonical_and_returns_its_url(env, root):
     assert prof["avatar_attachment_id"] == body["avatar_attachment_id"]
     assert prof["avatar_url"] == body["avatar_url"]
     assert "avatar_icon_data_uri" not in prof
-    assert prof["display_name"] == "Jeremy Spilman"
+    assert prof["display_name"] == "Jordan Sample"
     assert prof["persisted"] is True
 
     # The stored attachment is a 512x512 WebP under the discarded-original name.
@@ -173,7 +173,7 @@ def test_upload_stores_canonical_and_returns_its_url(env, root):
 
 
 def test_upload_lands_in_personal_store_under_org_header(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.post(
         "/api/identity/profile/avatar?org=idorg",
         files={"avatar": ("photo.png", _png(), "image/png")},
@@ -191,7 +191,7 @@ def test_upload_lands_in_personal_store_under_org_header(env, root):
 
 
 def test_crop_is_forwarded_to_processor(env, root, monkeypatch):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     seen: dict = {}
     real = profile_image.process_profile_image
 
@@ -217,7 +217,7 @@ def test_crop_is_forwarded_to_processor(env, root, monkeypatch):
     "too_small", "too_many_pixels", "invalid_crop", "output_too_large",
 ])
 def test_processor_error_code_maps_to_400(env, root, monkeypatch, code):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
 
     def _raise(raw, crop):
         raise profile_image.ProfileImageError(code, f"boom: {code}")
@@ -232,14 +232,14 @@ def test_processor_error_code_maps_to_400(env, root, monkeypatch, code):
 
 
 def test_real_invalid_crop_is_400(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = _upload(env, crop={"x": 0.6, "y": 0.0, "size": 0.5})
     assert r.status_code == 400
     assert r.json()["code"] == "invalid_crop"
 
 
 def test_real_undecodable_is_400_and_writes_nothing(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = _upload(env, image=b"not an image" * 8)
     assert r.status_code == 400
     assert r.json()["code"] == "undecodable"
@@ -248,14 +248,14 @@ def test_real_undecodable_is_400_and_writes_nothing(env, root):
 
 
 def test_real_too_small_is_400(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = _upload(env, image=_png(64, 64))
     assert r.status_code == 400
     assert r.json()["code"] == "too_small"
 
 
 def test_present_but_empty_file_is_empty_code(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = _upload(env, image=b"")
     assert r.status_code == 400
     assert r.json()["code"] == "empty"
@@ -307,7 +307,7 @@ async def test_streaming_bound_trips_without_honest_header():
 def test_oversized_real_upload_is_refused(env, root):
     """An end-to-end body larger than the bound comes back 413, not a decode
     error — the bounded read fires before the multipart parse."""
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     over = b"A" * (identity_routes._max_avatar_request_bytes() + 4096)
     r = env.post(
         "/api/identity/profile/avatar",
@@ -322,14 +322,14 @@ def test_oversized_real_upload_is_refused(env, root):
 
 
 def test_non_multipart_body_is_bad_request(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.post("/api/identity/profile/avatar", json={"crop": _full_crop()})
     assert r.status_code == 400
     assert r.json()["code"] == "bad_request"
 
 
 def test_missing_avatar_and_missing_crop(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     missing_avatar = env.post(
         "/api/identity/profile/avatar",
         files={"other": ("x.txt", b"x", "text/plain")},
@@ -348,7 +348,7 @@ def test_missing_avatar_and_missing_crop(env, root):
 @pytest.mark.parametrize("duplicate", ["avatar", "crop"])
 def test_duplicate_required_multipart_part_is_rejected(env, root, duplicate):
     """The request has one unambiguous avatar and one crop."""
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     boundary = "profile-duplicate-boundary"
     parts = [
         ("avatar", "first.png", "image/png", _png()),
@@ -380,7 +380,7 @@ def test_duplicate_required_multipart_part_is_rejected(env, root, duplicate):
 
 
 def test_malformed_crop_json_is_invalid_crop(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.post(
         "/api/identity/profile/avatar",
         files={"avatar": ("photo.png", _png(), "image/png")},
@@ -409,7 +409,7 @@ def test_delete_refused_without_identity(env):
 
 
 def test_replacement_preserves_text_fields(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile",
               json={"biography": "Builder.", "initials": "JX"})
     first = _upload(env).json()["avatar_attachment_id"]
@@ -418,13 +418,13 @@ def test_replacement_preserves_text_fields(env, root):
     prof = _profile(env)
     assert prof["avatar_attachment_id"] == second
     # Every text field survived the replacement.
-    assert prof["display_name"] == "Jeremy Spilman"
+    assert prof["display_name"] == "Jordan Sample"
     assert prof["biography"] == "Builder."
     assert prof["initials_override"] == "JX"
 
 
 def test_delete_clears_the_reference_idempotently(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"biography": "Builder."})
     up = _upload(env).json()
     att_id = up["avatar_attachment_id"]
@@ -445,7 +445,7 @@ def test_delete_clears_the_reference_idempotently(env, root):
 
 
 def test_delete_idempotent_when_no_avatar(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"biography": "hi"})
     r = env.delete("/api/identity/profile/avatar")
     assert r.status_code == 200
@@ -458,7 +458,7 @@ def test_delete_idempotent_when_no_avatar(env, root):
 
 def test_final_write_failure_preserves_prior_reference_and_orphans_blob(
         env, root, monkeypatch):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     first = _upload(env).json()
     before = len(_att_rows(env._orgs_dir))  # type: ignore[attr-defined]
 
@@ -477,7 +477,7 @@ def test_final_write_failure_preserves_prior_reference_and_orphans_blob(
 
 
 def test_attach_then_activate_order(env, root, monkeypatch):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     order: list[str] = []
     real_attach = graph_ops.attach_file
     real_set = personal_profile.set_avatar
@@ -501,7 +501,7 @@ def test_attach_then_activate_order(env, root, monkeypatch):
 
 
 def test_status_reflects_avatar(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     up = _upload(env).json()
     body = env.get("/api/identity/status").json()
     assert body["profile"]["avatar_attachment_id"] == up["avatar_attachment_id"]

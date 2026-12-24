@@ -197,7 +197,7 @@ async function router(url, opts) {
   }
   if (u.includes('/api/identity/status')) {
     return ok({
-      personal_identity: { display_name: 'Jeremy Spilman' },
+      personal_identity: { display_name: 'Jordan Sample' },
       rp_id: RP,
       passkeys_for_host: 1,
       passkeys: [{ credential_id: SERVER.credId, rp_id: RP, transports: ['internal'], label: 'This device' }],

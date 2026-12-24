@@ -135,9 +135,9 @@ def test_patch_refused_without_canonical_root(env):
 
 
 def test_get_synthesizes_from_root_without_writing(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     prof = _profile(env)
-    assert prof["display_name"] == "Jeremy Spilman"
+    assert prof["display_name"] == "Jordan Sample"
     assert prof["biography"] == ""
     assert prof["initials"] == "JS"          # derived
     assert prof["initials_override"] is None
@@ -155,14 +155,14 @@ def test_get_synthesizes_from_root_without_writing(env, root):
 
 
 def test_patch_persists_and_merges(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.patch("/api/identity/profile",
                   json={"biography": "Builder of Autonomy."})
     assert r.status_code == 200, r.text
     prof = r.json()["profile"]
     assert prof["persisted"] is True
     # display_name was read-merged from the root baseline.
-    assert prof["display_name"] == "Jeremy Spilman"
+    assert prof["display_name"] == "Jordan Sample"
     assert prof["biography"] == "Builder of Autonomy."
     assert prof["initials"] == "JS"
     assert prof["updated_at"]
@@ -191,7 +191,7 @@ def test_patch_trims_values(env, root):
 
 
 def test_explicit_initials_override(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.patch("/api/identity/profile", json={"initials": "JX"})
     assert r.status_code == 200
     prof = r.json()["profile"]
@@ -200,7 +200,7 @@ def test_explicit_initials_override(env, root):
 
 
 def test_blank_initials_restores_derivation(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"initials": "JX"})
     # A blank value removes the override; derivation returns.
     r = env.patch("/api/identity/profile", json={"initials": ""})
@@ -213,7 +213,7 @@ def test_blank_initials_restores_derivation(env, root):
 
 
 def test_changing_name_keeps_explicit_override(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"initials": "JX"})
     r = env.patch("/api/identity/profile", json={"display_name": "Alex Doe"})
     assert r.status_code == 200
@@ -241,7 +241,7 @@ def _seed_avatar(uuid: str) -> None:
     """Simulate the follow-on avatar route: write the server-owned avatar
     field through the same protected context, onto the existing row."""
     existing = personal_profile.profile_member()
-    payload = dict(existing.payload) if existing else {"display_name": "Jeremy Spilman"}
+    payload = dict(existing.payload) if existing else {"display_name": "Jordan Sample"}
     payload["avatar_attachment_id"] = uuid
     payload["updated_at"] = "2026-09-12T00:00:00Z"
     with settings_ops.identity_write_context():
@@ -251,7 +251,7 @@ def _seed_avatar(uuid: str) -> None:
 
 
 def test_text_patch_preserves_avatar_fields(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"biography": "hi"})
     uuid = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
     _seed_avatar(uuid)
@@ -272,10 +272,10 @@ def test_revision_1_row_with_inline_icon_is_rewritten_on_next_write(env, root):
 
     from tools.graph.db import GraphDB
 
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     uuid = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
     legacy = {
-        "display_name": "Jeremy Spilman", "avatar_attachment_id": uuid,
+        "display_name": "Jordan Sample", "avatar_attachment_id": uuid,
         "avatar_icon_data_uri": "data:image/webp;base64," + base64.b64encode(b"R" * 40).decode(),
         "updated_at": "2026-09-12T00:00:00Z",
     }
@@ -318,7 +318,7 @@ def test_patch_rejects_invalid_value(env, root):
 
 
 def test_profile_pinned_to_personal_db_under_org_header(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     r = env.patch(
         "/api/identity/profile?org=idorg",
         json={"biography": "Pinned."},
@@ -356,11 +356,11 @@ def test_profile_pinned_to_personal_db_under_org_header(env, root):
 
 
 def test_status_carries_serialized_profile(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"biography": "Bio."})
     body = env.get("/api/identity/status").json()
     # The legacy display-name-only field is unchanged...
-    assert body["personal_identity"]["display_name"] == "Jeremy Spilman"
+    assert body["personal_identity"]["display_name"] == "Jordan Sample"
     # ...and the SAME serialized profile is added.
     assert body["profile"] == _profile(env)
     assert body["profile"]["biography"] == "Bio."
@@ -384,7 +384,7 @@ def test_generic_settings_write_refused(env, root):
 
 
 def test_root_and_passkey_rows_byte_identical_across_profile_write(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     assert _enroll(env, root).status_code == 200
     orgs_dir = env._orgs_dir  # type: ignore[attr-defined]
 

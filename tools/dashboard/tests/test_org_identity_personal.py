@@ -111,9 +111,9 @@ def test_no_identity_keeps_generated_personal(env):
 
 
 def test_root_name_fallback_without_writing(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     identity = _personal()
-    assert identity["name"] == "Jeremy Spilman"
+    assert identity["name"] == "Jordan Sample"
     assert identity["initial"] == "JS"              # derived from root name
     assert identity["favicon"] is None
     assert identity["icon_data_uri"] is None
@@ -125,7 +125,7 @@ def test_root_name_fallback_without_writing(env, root):
 
 
 def test_stored_profile_without_avatar(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     assert env.patch("/api/identity/profile",
                      json={"display_name": "Jer Doe"}).status_code == 200
     identity = _personal()
@@ -137,7 +137,7 @@ def test_stored_profile_without_avatar(env, root):
 
 
 def test_explicit_initials_override(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     assert env.patch("/api/identity/profile",
                      json={"initials": "JX"}).status_code == 200
     assert _personal()["initial"] == "JX"
@@ -147,7 +147,7 @@ def test_explicit_initials_override(env, root):
 
 
 def test_stored_profile_with_avatar(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"display_name": "Jer"})
     personal_profile.set_avatar(_ATT_A)
     identity = _personal()
@@ -161,8 +161,8 @@ def test_stored_profile_with_avatar(env, root):
 
 
 def test_rename_is_fresh_on_next_read(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
-    assert _personal()["name"] == "Jeremy Spilman"
+    _store_identity(env, root, name="Jordan Sample")
+    assert _personal()["name"] == "Jordan Sample"
     assert env.patch("/api/identity/profile",
                      json={"display_name": "Renamed Person"}).status_code == 200
     # First resolve after the mutation already reflects the rename.
@@ -172,7 +172,7 @@ def test_rename_is_fresh_on_next_read(env, root):
 
 
 def test_initials_change_is_fresh_on_next_read(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     assert _personal()["initial"] == "JS"
     env.patch("/api/identity/profile", json={"initials": "ZZ"})
     assert _personal()["initial"] == "ZZ"
@@ -182,7 +182,7 @@ def test_initials_change_is_fresh_on_next_read(env, root):
 
 
 def test_avatar_replace_and_removal_are_fresh(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     personal_profile.set_avatar(_ATT_A)
     assert _personal()["favicon"] == _AVATAR_A
     # Replace.
@@ -203,7 +203,7 @@ def test_personal_mutation_does_not_invalidate_other_orgs(env, root):
     # Resolve an unrelated slug and remember its object.
     before = org_identity.resolve_org_identity("anchore")
     # A Personal mutation bumps only the Personal generation.
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"display_name": "Someone"})
     after = org_identity.resolve_org_identity("anchore")
     assert after == before                       # byte-for-byte identical
@@ -213,7 +213,7 @@ def test_personal_mutation_does_not_invalidate_other_orgs(env, root):
 
 
 def test_host_session_gets_projected_personal(env, root):
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"display_name": "Host Person"})
     # A host session maps to the personal slug (session_org_slug).
     org = org_identity.resolve_session_org({"session_type": "host"})
@@ -229,7 +229,7 @@ def test_shared_org_and_unknown_unaffected_by_personal_generation(env, root):
     shared_before = org_identity.resolve_org_identity("anchore")
     unknown_before = org_identity.resolve_org_identity(None)
     # Mutate the Personal profile a few times.
-    _store_identity(env, root, name="Jeremy Spilman")
+    _store_identity(env, root, name="Jordan Sample")
     env.patch("/api/identity/profile", json={"display_name": "X"})
     env.patch("/api/identity/profile", json={"initials": "QQ"})
     assert org_identity.resolve_org_identity("anchore") == shared_before

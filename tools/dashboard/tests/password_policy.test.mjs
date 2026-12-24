@@ -53,7 +53,7 @@ test('the first guesses are refused (both reviewers\' examples)', () => {
   for (const p of ['passwordpassword', 'Password Password', 'sunshine sunshine', 'Password1!Password1!',
     'P@ssw0rd1234', 'Summer2026Winter', '1q2w3e4r5t6y', 'password password', 'iloveyouiloveyou',
     'letmein letmein', 'summer2026summer', 'welcome to autonomy', 'aaaabbbbcccc', '123456789012345678']) easy(p);
-  easy('jeremyjeremy1', 'Jeremy Spilman');
+  easy('jordanjordan1', 'Jordan Sample');
   easy('maya.chen.1990', 'Maya Chen');
 });
 

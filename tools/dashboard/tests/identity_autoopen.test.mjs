@@ -28,7 +28,7 @@ function bootShell({ pendingSlot, failStatusFirst } = {}) {
   );
   const win = dom.window;
   const signedIn = {
-    personal_identity: { display_name: 'Jeremy Spilman' },
+    personal_identity: { display_name: 'Jordan Sample' },
     passkeys: [{ credential_id: 'Y3JlZC1B' }],
     signed_in: true, enforced: true, method: 'passkey',
     onboarding_needed: false, gate_disabled: false,
