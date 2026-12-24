@@ -235,8 +235,8 @@ def compare(records: dict[str, dict]) -> dict[str, int]:
     early = [item for item in values if stopped_after(item)]
     landed = [item for item in values if item["state"] == "landed" and item not in early]
     waiting = [item for item in values if item["state"] == "waiting"]
-    old = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - LEFT_S, timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.strptime(_now(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    old = datetime.fromtimestamp(now.timestamp() - LEFT_S, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"too_early": len(early),
             "same": sum(1 for item in landed if not item["stopped_by"]),
             "refused": sum(1 for item in landed if item["stopped_by"]),
