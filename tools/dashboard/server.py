@@ -79,7 +79,7 @@ def _code_at_start() -> dict:
 _RUNNING_CODE = _code_at_start()
 
 from tools.graph import sqlite_defaults
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store
+from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store, write_in_run_dir
 from tools.dashboard import tmux_route
 
 from starlette.applications import Starlette
@@ -15351,33 +15351,44 @@ async def api_session_upload(request):
 async def _store_uploads(uploads, *, tmux_session: str):
     """Write *uploads* to the session's run directory, else data/uploads; the
     upload answer."""
+    run_dir = None
     if tmux_session:
         if not _TMUX_NAME_RE.match(tmux_session):
             return JSONResponse({"error": "invalid tmux_session"}, status_code=400)
         from tools.dashboard.session_monitor import current_run_dir
         run_dir = current_run_dir(AGENT_RUNS_DIR, tmux_session)
-        if run_dir is not None:
-            target_dir = run_dir / ".uploads"
-        else:
+        if run_dir is None:
             return JSONResponse(
                 {"error": f"no run dir for session {tmux_session!r}"},
                 status_code=404,
             )
+        target_dir = run_dir / ".uploads"
     else:
         target_dir = DATA_ROOT / "uploads"
-
-    target_dir.mkdir(parents=True, exist_ok=True)
+        target_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
     for upload in uploads:
         # The one naming rule, shared with a VM session's upload (auto-hcddq).
         from tools.dashboard.upload_names import unique_name, upload_name
 
-        dest = target_dir / unique_name(upload_name(upload.filename),
-                                        lambda n: (target_dir / n).exists())
-
         contents = await upload.read()
-        dest.write_bytes(contents)
+
+        def store() -> Path:
+            while True:
+                dest = target_dir / unique_name(upload_name(upload.filename), lambda n: os.path.lexists(target_dir / n))
+                if run_dir is None:
+                    dest.write_bytes(contents)
+                    return dest
+                try:
+                    return write_in_run_dir(run_dir, f".uploads/{dest.name}", contents, new=True)
+                except FileExistsError:
+                    continue                    # another upload took the name just now
+        try:
+            dest = await asyncio.to_thread(store)
+        except OSError as exc:
+            logger.warning("upload for %s not stored: %s", tmux_session or "no session", exc)
+            return JSONResponse({"error": "the folder for uploads can't be written"}, status_code=409)
 
         host_path = str(dest)
         agent_path = await _deliver_file(tmux_session, host_path) if tmux_session else host_path

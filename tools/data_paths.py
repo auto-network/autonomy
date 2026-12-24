@@ -368,6 +368,40 @@ def local_session_path(stored: str) -> str:
     return str(DATA_ROOT).rstrip("/") + stored[i:]
 
 
+def write_in_run_dir(run_dir: str | Path, rel: str, data: bytes | str, *, new: bool = False, mode: int = 0o644) -> Path:
+    """Write *data* as *rel* in a session's run directory; its path.
+
+    The session writes there too, links included. So no link is followed on
+    the way, whatever changes meanwhile: each folder is opened inside the one
+    before, and the file is made afresh in the last. What went by its name is
+    replaced, or with *new* :class:`FileExistsError`. A folder that is a link
+    is refused (``OSError``)."""
+    *folders, name = Path(rel).parts
+    if Path(rel).is_absolute() or ".." in (*folders, name):
+        raise ValueError(f"{rel!r} is not a place in a run directory")
+    at = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for folder in folders:
+            try:
+                os.mkdir(folder, dir_fd=at)
+            except FileExistsError:
+                pass
+            inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+            os.close(at)
+            at = inner
+        if not new:
+            try:
+                os.unlink(name, dir_fd=at)
+            except FileNotFoundError:
+                pass
+        with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=at), "wb") as f:
+            f.write(data.encode() if isinstance(data, str) else data)
+            os.fchmod(f.fileno(), mode)
+    finally:
+        os.close(at)
+    return Path(run_dir) / rel
+
+
 def refuse_real_data_fallback_enabled() -> bool:
     """Return whether repository-local fallback paths must be refused."""
     value = os.environ.get(REFUSE_REAL_DATA_FALLBACK_ENV, "")

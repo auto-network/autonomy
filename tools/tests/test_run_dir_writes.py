@@ -1,0 +1,66 @@
+"""What the dashboard writes in a session's run directory stays there: the
+session writes in it as well, links included."""
+import os
+import stat
+
+import pytest
+
+from tools.data_paths import write_in_run_dir
+
+
+@pytest.fixture
+def run(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "kept").write_text("kept")
+    (tmp_path / "agent-runs" / "auto-1").mkdir(parents=True)
+    return tmp_path / "agent-runs" / "auto-1"
+
+
+def _untouched(run):
+    elsewhere = run.parents[1] / "elsewhere"
+    return [(p.name, p.read_text()) for p in elsewhere.iterdir()] == [("kept", "kept")]
+
+
+def test_it_writes_and_replaces(run):
+    assert write_in_run_dir(run, "a/b/c.txt", "one") == run / "a/b/c.txt"
+    write_in_run_dir(run, "a/b/c.txt", b"two", mode=0o755)
+    assert (run / "a/b/c.txt").read_bytes() == b"two" and stat.S_IMODE((run / "a/b/c.txt").stat().st_mode) == 0o755
+    with pytest.raises(FileExistsError):
+        write_in_run_dir(run, "a/b/c.txt", "three", new=True)
+
+
+def test_a_folder_that_is_a_link_is_refused(run):
+    (run / "a").symlink_to(run.parents[1] / "elsewhere")
+    (run / "b").mkdir()
+    (run / "b" / "c").symlink_to("../../../elsewhere")
+    for rel in ("a/kept", "a/new", "b/c/kept", "b/c/d/new"):
+        with pytest.raises(OSError):
+            write_in_run_dir(run, rel, "x")
+    assert _untouched(run)
+
+
+@pytest.mark.parametrize("target", ["../../elsewhere/kept", "../../elsewhere/new", "nowhere"])
+def test_a_file_that_is_a_link_is_replaced_and_not_followed(run, target):
+    (run / "f").symlink_to(target)
+    with pytest.raises(FileExistsError):
+        write_in_run_dir(run, "f", "x", new=True)
+    write_in_run_dir(run, "f", "x")
+    assert not (run / "f").is_symlink() and (run / "f").read_text() == "x" and _untouched(run)
+
+
+def test_a_pipe_doesnt_hold_it_up(run):
+    os.mkfifo(run / "f")
+    write_in_run_dir(run, "f", "x")
+    assert (run / "f").read_text() == "x"
+
+
+@pytest.mark.parametrize("rel", ["../x", "a/../../x", "/x"])
+def test_a_place_is_inside(run, rel):
+    with pytest.raises(ValueError):
+        write_in_run_dir(run, rel, "x")
+
+
+def test_the_data_folder_may_be_behind_a_link_of_ours(run, tmp_path):
+    (tmp_path / "data").symlink_to(tmp_path / "agent-runs")
+    write_in_run_dir(tmp_path / "data" / "auto-1", "a/f", "x")
+    assert (run / "a/f").read_text() == "x"

@@ -55,3 +55,42 @@ def test_a_file_lands_in_the_uploads_folder_whatever_its_name(client, tmp_path, 
     assert r.status_code == 200, r.text
     (written,) = _files(tmp_path)
     assert written.startswith("data/uploads/") and written.count("/") == 2
+
+
+@pytest.fixture
+def run(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_session_not_the_callers", lambda request, name: False)
+
+    async def delivered(session, host_path):
+        return host_path
+    monkeypatch.setattr(srv, "_deliver_file", delivered)
+    run = tmp_path / "data" / "agent-runs" / "auto-1-20260101-100000"
+    run.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    return run
+
+
+def _upload(client, name="a.txt"):
+    return client.post("/api/upload", data={"tmux_session": "auto-1"}, files={"file": (name, b"x")})
+
+
+def test_a_sessions_file_lands_in_its_run_directory(client, run):
+    assert [_upload(client).json()["files"][0]["rel_path"] for _ in range(3)] == [".uploads/a.txt", ".uploads/a_1.txt", ".uploads/a_2.txt"]
+    assert _files(run) == [".uploads/a.txt", ".uploads/a_1.txt", ".uploads/a_2.txt"]
+
+
+def test_and_nowhere_else_wherever_its_folder_leads(client, run, tmp_path):
+    for target in (tmp_path / "elsewhere", "../../../elsewhere", tmp_path / "not-there"):
+        (run / ".uploads").symlink_to(target)
+        assert _upload(client).status_code == 409
+        (run / ".uploads").unlink()
+    (run / ".uploads").write_text("a file")
+    assert _upload(client).status_code == 409
+    assert _files(tmp_path / "elsewhere") == [] and not (tmp_path / "not-there").exists()
+
+
+def test_a_name_that_is_a_link_is_taken(client, run, tmp_path):
+    (run / ".uploads").mkdir()
+    (run / ".uploads" / "a.txt").symlink_to(tmp_path / "elsewhere" / "a.txt")
+    assert _upload(client).json()["filename"] == "a_1.txt"
+    assert _files(tmp_path / "elsewhere") == []
