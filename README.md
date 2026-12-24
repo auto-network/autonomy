@@ -130,6 +130,7 @@ worked with stay in its memory.
 ## More
 
 - [`DEPLOY.md`](DEPLOY.md): running it, updates, backups, releases
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): report a problem, suggest something, take part
 - [`THIRD-PARTY.md`](THIRD-PARTY.md): the parts made by others
 - **Terms of use:** not settled in this repository yet. Until a file `LICENSE`
   is here, none are granted.

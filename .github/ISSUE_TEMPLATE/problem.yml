@@ -1,0 +1,31 @@
+name: Something doesn't work
+description: Installing, updating or using Autonomy
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Please leave out keys, passwords, names and addresses, also from copied output.
+        A weakness that could harm people: write only that you found one, not what it is. We answer with a way to tell us in private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened?
+      description: The command or the page, and the exact message. What did you expect instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Which computer?
+      options:
+        - Linux
+        - Windows with WSL
+        - Mac
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version?
+      description: 'The name of the release you installed. If it did not install, say so, and which of the two install commands you used.'

@@ -1,0 +1,10 @@
+name: An idea
+description: Something Autonomy should do, or do differently
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to be able to do?
+      description: What are you trying to get done, and what stands in the way today?
+    validations:
+      required: true
