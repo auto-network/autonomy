@@ -1171,9 +1171,9 @@ def validate_org_zone(zone: str, *, allow_managed: bool = False) -> str:
         raise ZoneValidationError("a delegated zone needs at least three labels")
     if any(_ZONE_LABEL_RE.match(label) is None for label in labels):
         raise ZoneValidationError("zone carries a malformed label")
-    if zone == SERVE_BASE_DOMAIN or zone.endswith("." + SERVE_BASE_DOMAIN) \
-            or zone == "auto.network" or zone.endswith(".auto.network"):
-        raise ZoneValidationError("zone must be outside auto.network")
+    from .domains import is_platform_name
+    if is_platform_name(zone):
+        raise ZoneValidationError("zone must be outside auto.network and uni.lat")
     return zone
 
 
@@ -2179,7 +2179,8 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
                   store: RegistryStore, now: int,
                   host_routes: "HostRoutes | None" = None) -> dict:
     """serve.name.check / serve.name.claim: a person asks for a name of their
-    own (names.py). serve.name.give-back: the name of a set-up that was never
+    own (names.py), *under* one of the endings we give names under; without
+    that it's the first. serve.name.give-back: the name of a set-up that was never
     finished; without a ticket it's only asked. Whose a name is or becomes is
     the connection's own organization, which the request can't name. For people only: an organization has many
     members, and any of them could use up its one name."""
@@ -2187,7 +2188,10 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
 
     if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
         raise _CtrlError("not-authorized")
-    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket"}:
+    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket", "under"}:
+        raise _CtrlError("bad-request")
+    under = args.get("under", names.BASE_DOMAIN)
+    if under not in names.NAME_DOMAINS:
         raise _CtrlError("bad-request")
     ticket = names.ticket_mark(args["ticket"]) if "ticket" in args else None
     if "ticket" in args and ticket is None:
@@ -2195,31 +2199,31 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
     if not _may_ask_for_names(tunnel):
         raise _CtrlError("too-fast")
     name = args["name"]
+    asked = names.domain_of(name, under) if isinstance(name, str) else ""
     if op == "serve.name.give-back":
         # Without a ticket it only says whether it could be.
         why, ended = store.give_name_back(
-            names.domain_of(name) if isinstance(name, str) else "", org=tunnel.org,
-            ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
+            asked, org=tunnel.org, ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
         for reservation in ended if host_routes is not None else ():
             host_routes.forget(reservation)
         return {"name": name, "can": why is None, "why": why,
                 "given_back": why is None and ticket is not None}
     kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
-    given = store.names_given(
-        asked=names.domain_of(name) if isinstance(name, str) else "", **kept)
-    mine = next((n for n, owner, state in given
-                 if owner == tunnel.org and state != names.GIVEN_BACK), None)
+    given = store.names_given(asked=asked, **kept)
+    mine = names.held(tunnel.org, given, under)
     if op == "serve.name.check":
-        why = names.refusal(name, tunnel.org, given)
+        why = names.refusal(name, tunnel.org, given, under)
     else:
-        why = names.own_rule(name) if name != mine else None
+        why = names.own_rule(name, under) if asked != mine else None
         if why is None:
             why = store.claim_name(
-                names.domain_of(name), org=tunnel.org, now=now, **kept,
-                refusal=lambda current: names.refusal(name, tunnel.org, current))
-            mine = name if why is None else mine
-    return {"name": name, "free": why is None, "why": why, "mine": mine,
-            "zone": names.domain_of(name) if why is None else None}
+                asked, org=tunnel.org, now=now, **kept,
+                refusal=lambda current: names.refusal(name, tunnel.org, current, under))
+            mine = asked if why is None else mine
+    label, _, ending = (mine or "").partition(".")
+    return {"name": name, "free": why is None, "why": why, "mine": label or None,
+            "mine_under": ending or None, "zone": asked if why is None else None,
+            "endings": list(names.NAME_DOMAINS)}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,

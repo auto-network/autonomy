@@ -28,7 +28,16 @@ from __future__ import annotations
 import struct
 import time
 
+from .domains import PLATFORM_ZONES, UNI_DOMAIN
+
 ZONE = "serve.auto.network"
+#: Answered for whatever the registry says, or while it is down.
+ZONES = PLATFORM_ZONES
+#: A domain that sends no mail says so, else anybody could write in its name.
+_FIXED_TXT = {
+    UNI_DOMAIN: "v=spf1 -all",
+    "_dmarc." + UNI_DOMAIN: "v=DMARC1; p=reject; sp=reject",
+}
 NS_NAMES = ("ns1.auto.network.", "ns2.auto.network.")
 SOA_MNAME = "ns1.auto.network."
 SOA_RNAME = "hostmaster.auto.network."
@@ -68,7 +77,7 @@ class ZoneState:
         #: () -> iterable of zone names this responder is authoritative for.
         #: The base zone is always included; org-owned delegated zones join
         #: it once claimed and verified (the zone-state feed carries them).
-        self.zones = zones or (lambda: (ZONE,))
+        self.zones = zones or (lambda: ZONES)
         #: fqdn (lowercase, trailing dot) -> list of TXT strings
         self.txt_lookup = txt_lookup or (lambda name: [])
         #: fqdn -> answer TTL for that name's TXT values (bhs3c honors
@@ -288,6 +297,9 @@ def handle_query(raw: bytes, state: ZoneState, *, tcp: bool = False,
             _rr(_QPTR, _TYPE_SOA, _CLASS_IN, NS_TTL, _soa_rdata(now, mname=ns_names[0]))])
 
     if qtype == _TYPE_TXT:
+        if qname in _FIXED_TXT:
+            return finish(0, aa=True, answers=[_rr(
+                _QPTR, _TYPE_TXT, _CLASS_IN, NS_TTL, _txt_rdata(_FIXED_TXT[qname]))])
         if qname.startswith(_CHALLENGE_PREFIX):
             values = state.txt_lookup(qname + ".")
             if values:

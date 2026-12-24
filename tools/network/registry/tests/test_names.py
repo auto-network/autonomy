@@ -66,7 +66,7 @@ def test_a_free_name_becomes_the_first_ones_and_carries_a_page(app, client, maya
     with maya.connected() as mine, ben.connected() as his:
         assert check(mine, "maya12") | {"id": 0} == {
             "ok": True, "id": 0, "name": "maya12", "free": True, "why": None, "mine": None,
-            "zone": "maya12.serve.auto.network"}
+            "mine_under": None, "zone": "maya12.serve.auto.network", "endings": list(domains.NAME_DOMAINS)}
         assert app.state.store.names_given() == []             # asking gives nothing out
         got = claim(mine, "maya12")
         assert (got["free"], got["mine"], got["zone"]) == (True, "maya12", "maya12.serve.auto.network")
@@ -145,7 +145,7 @@ def test_of_two_at_the_same_moment_one_has_it(tmp_path):
             barrier.wait()
             return store.claim_name(
                 names.domain_of(name), org=org, now=NOW,
-                refusal=lambda given: "taken" if any(n == name for n, *_ in given) else None)
+                refusal=lambda given: "taken" if any(n == names.domain_of(name) for n, *_ in given) else None)
         with ThreadPoolExecutor(2) as pool:
             assert sorted(map(str, pool.map(ask_for, zip(stores, people)))) == ["None", "taken"]
     for store in stores:
@@ -229,7 +229,7 @@ def test_an_unfinished_set_ups_name_comes_back_to_the_same_computer(app, client,
         got = _ctrl(new, "serve.name.claim", {"name": "maya12", "ticket": TICKET})
         assert (got["free"], got["mine"]) == (True, "maya12")
         assert publish(new, zone)["ok"] is True
-    assert app.state.store.names_given() == [("maya12", ben.org, "active")]
+    assert app.state.store.names_given() == [("maya12.serve.auto.network", ben.org, "active")]
 
 
 def test_for_others_a_name_given_back_is_free_when_its_certificates_have_run_out(app, maya, ben):
@@ -246,7 +246,7 @@ def test_for_others_a_name_given_back_is_free_when_its_certificates_have_run_out
         assert claim(new, "rnaya12")["why"] == "lookalike"          # its likeness neither
         given_back_ago(90 * DAY + 1)
         assert claim(new, "maya12")["free"] is True
-    assert app.state.store.names_given() == [("maya12", ben.org, "active")]
+    assert app.state.store.names_given() == [("maya12.serve.auto.network", ben.org, "active")]
 
 
 def test_giving_back_twice_with_the_same_ticket_is_the_same_yes(app, clock, maya):
@@ -276,7 +276,7 @@ def test_a_ticket_counts_for_its_own_name_only(app, maya, ben):
         # Whoever begins anew on that computer may want another name.
         assert with_ticket(his, "serve.name.claim", "garden-robin")["free"] is True
     assert sorted(app.state.store.names_given()) == [
-        ("garden-robin", ben.org, "active"), ("maya12", maya.org, "given-back")]
+        ("garden-robin.serve.auto.network", ben.org, "active"), ("maya12.serve.auto.network", maya.org, "given-back")]
 
 
 def test_who_gave_it_back_and_goes_on_after_all_takes_it_again(app, clock, maya):
@@ -303,7 +303,7 @@ def test_a_name_older_than_a_week_or_somebody_elses_stays(app, clock, maya, ben)
         clock.now += 7 * DAY
         late = give_back(mine, "maya12", ticket=TICKET)
         assert (late["given_back"], late["why"]) == (False, "too_late")
-    assert app.state.store.names_given() == [("maya12", maya.org, "active")]
+    assert app.state.store.names_given() == [("maya12.serve.auto.network", maya.org, "active")]
 
 
 def test_a_name_in_use_stays(app, maya):

@@ -1,0 +1,137 @@
+"""Names under uni.lat: free ones stand under one of our words, a name directly
+under the domain is given to nobody, and the addresses of today go on as they
+are."""
+
+from __future__ import annotations
+
+import pytest
+
+from tools.graph.schemas.serve_zone import validate_zone_value
+from tools.network.registry import domains, names, relay
+from tools.network.registry.dns_server import DnsService
+
+from .test_dns01_ops import _ctrl
+from .test_dns_responder import RELAY_IP, ask
+from .test_names import CAPS, TICKET, ben, maya, publish  # noqa: F401
+from .test_serve_zones import _state
+
+HOME, NEST = "home.uni.lat", "nest.uni.lat"
+
+
+def name(ws, op, name, under=None, **more):
+    return _ctrl(ws, f"serve.name.{op}", {"name": name, **({"under": under} if under else {}), **more})
+
+
+def test_a_free_name_under_a_word_is_a_whole_address(app, maya, ben):
+    with maya.connected() as mine, ben.connected() as his:
+        got = name(mine, "claim", "maya12", HOME)
+        assert (got["free"], got["mine"], got["mine_under"], got["zone"]) == (
+            True, "maya12", HOME, "maya12.home.uni.lat")
+        zone = got["zone"]
+        assert _ctrl(mine, "serve.zone.claim", {"zone": zone, "binding_kind": "registry"})["ok"]
+        assert publish(mine, zone)["ok"]
+        assert not publish(his, zone, "other")["ok"]
+        assert name(his, "claim", "maya12", HOME)["why"] == "taken"
+        assert name(his, "claim", "mayal2", HOME)["why"] == "lookalike"
+        # The same name under another word, and under the first domain, is another's.
+        assert name(his, "claim", "maya12", NEST)["free"] is True
+    assert app.state.store.active_serve_zones() == {
+        "maya12.home.uni.lat": maya.org, "maya12.nest.uni.lat": ben.org}
+
+
+def test_one_under_each_domain_not_under_each_word(maya):
+    with maya.connected() as mine:
+        assert name(mine, "claim", "maya12")["free"] is True
+        assert name(mine, "claim", "maya12", HOME)["free"] is True
+        assert name(mine, "claim", "maya12", NEST)["why"] == "have_one"
+        assert name(mine, "claim", "other1")["why"] == "have_one"
+        assert [name(mine, "check", "maya12", u)["mine_under"] for u in (None, HOME, NEST)] == [
+            domains.BASE_DOMAIN, HOME, HOME]
+
+
+@pytest.mark.parametrize("under", ["uni.lat", "bank.uni.lat", "auto.network", "", None, 7,
+                                   "maya12.home.uni.lat", "HOME.uni.lat"])
+def test_nothing_is_given_directly_under_the_domain_or_under_other_words(app, maya, under):
+    with maya.connected() as mine:
+        assert _ctrl(mine, "serve.name.claim", {"name": "maya12", "under": under})["ok"] is False
+    assert app.state.store.names_given() == []
+
+
+@pytest.mark.parametrize("zone", ["maya12.uni.lat", "home.uni.lat", "uni.lat", "a.maya12.home.uni.lat"])
+def test_nobody_brings_such_a_domain_along_as_their_own(client, maya, zone):
+    with maya.connected() as mine:
+        for kind in ("registry", "ns-token", "parent-txt"):
+            assert _ctrl(mine, "serve.zone.claim", {"zone": zone, "binding_kind": kind})["ok"] is False
+    with pytest.raises(Exception):
+        validate_zone_value(zone)
+    assert not domains.is_managed_domain(zone)
+
+
+@pytest.mark.parametrize("wanted,why", [
+    ("billing", "reserved"), ("bi11ing", "reserved"), ("paypa1", "reserved"),
+    ("web-mail", "reserved"), ("taxoffice", "reserved"), ("autonomy-help", "reserved"),
+    ("maya", "too_short"), ("student", None), ("garden", None), ("jeremy", None),
+])
+def test_what_would_be_taken_for_something_else_is_reserved(wanted, why):
+    assert names.own_rule(wanted, HOME) == why
+
+
+def test_the_list_counts_under_the_second_domain_only():
+    assert names.own_rule("microsoft", HOME) == "reserved"
+    assert names.own_rule("microsoft") is None
+
+
+def test_the_list_is_well_formed_and_nothing_stands_twice():
+    text = names.Path(names.__file__).with_name("reserved_names.txt").read_text()
+    words = [w for line in text.splitlines() for w in line.partition("#")[0].split()]
+    assert len(words) == len(set(words)) > 500
+    assert all(names._NAME.fullmatch(word) for word in words)
+
+
+def test_an_unfinished_set_ups_name_comes_back_and_only_its_own_page_ends(app, maya, ben):
+    with maya.connected() as old:
+        zone = name(old, "claim", "maya12", HOME)["zone"]
+        assert publish(old, zone)["ok"]
+        assert name(old, "give-back", "maya12", HOME, ticket=TICKET)["given_back"] is True
+        assert app.state.store.get_host_ownership(relay.zone_reservation_id(zone, "dashboard")) is None
+    with ben.connected() as new:
+        assert name(new, "claim", "maya12", HOME)["why"] == "taken"
+        assert name(new, "claim", "maya12", HOME, ticket=TICKET)["free"] is True
+
+
+def test_giving_one_name_back_leaves_the_page_under_the_other(app, maya):
+    with maya.connected() as mine:
+        first = name(mine, "claim", "maya12")["zone"]
+        name(mine, "claim", "maya12", HOME)
+        assert publish(mine, first)["ok"]
+        assert name(mine, "give-back", "maya12", HOME, ticket=TICKET)["given_back"] is True
+        assert app.state.store.get_host_ownership(relay.zone_reservation_id(first, "dashboard"))
+
+
+def test_the_name_servers_answer_for_the_whole_domain(app):
+    state = _state([*domains.PLATFORM_ZONES, "maya12.home.uni.lat"],
+                   {"_acme-challenge.maya12.home.uni.lat.": ["proof"]})
+    for host in ("uni.lat", "home.uni.lat", "dashboard.maya12.home.uni.lat"):
+        assert ask(state, host, "A")["answers"][0][3] == RELAY_IP
+    assert {a[3] for a in ask(state, "uni.lat", "NS")["answers"]} == {
+        "ns1.auto.network.", "ns2.auto.network."}
+    below = ask(state, "home.uni.lat", "NS")
+    assert below["rcode"] == 0 and below["answers"] == []
+    assert "proof" in str(ask(state, "_acme-challenge.maya12.home.uni.lat", "TXT")["answers"])
+    # It sends no mail, and says so.
+    assert "v=spf1 -all" in str(ask(state, "uni.lat", "TXT")["answers"])
+    assert "p=reject" in str(ask(state, "_dmarc.uni.lat", "TXT")["answers"])
+    assert ask(state, "uni.lat", "AAAA")["answers"] == []
+
+
+def test_both_domains_are_answered_before_the_registry_was_ever_reached():
+    service = DnsService(relay_ip=RELAY_IP, node_id="n1", registry_url="http://127.0.0.1:1")
+    assert service.state.zones() == domains.PLATFORM_ZONES
+
+
+def test_the_administrator_gives_out_the_same_kind_and_no_other(app, maya):
+    store = app.state.store
+    assert domains.reserve_domain(store, "firstorg.nest.uni.lat", maya.org, now=1)["state"] == "active"
+    for wrong in ("firstorg.uni.lat", "a.b.nest.uni.lat"):
+        with pytest.raises(ValueError):
+            domains.reserve_domain(store, wrong, maya.org, now=1)

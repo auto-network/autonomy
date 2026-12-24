@@ -180,7 +180,7 @@ def test_claim_zone_records_only_the_registry_verdict(monkeypatch):
     [
         ({"ok": False, "error": "zone-unverified: parent does not delegate x to ns1.auto.network, ns2.auto.network"}, "zone_unverified", 409),
         ({"ok": False, "error": "zone-owned-elsewhere"}, "zone_owned_elsewhere", 409),
-        ({"ok": False, "error": "zone-invalid: zone must be outside auto.network"}, "zone_invalid", 400),
+        ({"ok": False, "error": "zone-invalid: zone must be outside auto.network and uni.lat"}, "zone_invalid", 400),
         ({"ok": False, "error": "not-authorized"}, "zone_not_authorized", 403),
     ],
 )

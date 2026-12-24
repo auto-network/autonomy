@@ -29,7 +29,7 @@ import struct
 import time
 import urllib.request
 
-from .dns_responder import ZONE, ZoneState, handle_query
+from .dns_responder import ZONES, ZoneState, handle_query
 
 logger = logging.getLogger("registry.dns")
 
@@ -85,7 +85,7 @@ class _ChallengeCache:
     def __init__(self, registry_url: str):
         self._url = f"{registry_url.rstrip('/')}/v1/dns/zone-state"
         self._challenges: dict[str, tuple[list[str], int]] = {}
-        self._zones: tuple[str, ...] = (ZONE,)
+        self._zones: tuple[str, ...] = ZONES
         #: zone -> NS names (trailing dot) for zones delegated to token
         #: name servers; absent zones answer the shared ns1/ns2 set.
         self._zone_ns: dict[str, tuple[str, ...]] = {}
@@ -101,9 +101,9 @@ class _ChallengeCache:
         # Org zones ride the same feed; the base zone is always served.
         # Fail soft exactly like challenges: a bad feed keeps the last set.
         if isinstance(zones, list):
-            self._zones = (ZONE,) + tuple(
+            self._zones = ZONES + tuple(
                 str(z).rstrip(".").lower() for z in zones
-                if isinstance(z, str) and z and z != ZONE
+                if isinstance(z, str) and z and z not in ZONES
             )
         zone_ns = data.get("zone_ns", {})
         if isinstance(zone_ns, dict):
