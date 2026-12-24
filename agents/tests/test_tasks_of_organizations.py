@@ -162,8 +162,13 @@ def test_one_that_is_fenced_off_waits_says_so_once_and_takes_nobodys_turn(tracke
     fenced = ["shed-1"]
     monkeypatch.setattr(disp, "may_change_the_platform", lambda bead, *_a: bead["id"] not in fenced)
     beads = [{"id": "shed-1", "_tracker_org": "shed"}, {"id": "auto-2"}]
-    for _ in range(3):
+    disp._without_fenced(beads, dry_run=True)
+    assert not [c for c in tracker.calls if "--append-notes" in c]
+    real = disp._waits
+    monkeypatch.setattr(disp, "_waits", lambda *a, **k: real(*a, **k, now=at))
+    for at in (0.0, 60.0, 90000.0):                          # nobody looked for a day: all places were taken
         assert [b["id"] for b in disp._without_fenced(beads)] == ["auto-2"]
+    monkeypatch.setattr(disp, "_waits", real)
     said = [c for c in tracker.calls if "--append-notes" in c]
     assert len(said) == 1 and "its own code" in said[0][-1] and tracker.ready() != []      # still approved
     fenced.clear()                                           # somebody changed a workspace

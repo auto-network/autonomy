@@ -1122,8 +1122,9 @@ def _waits(bead_id: str, why: str | None, path: Path, *, tell_after: float, now:
     if why is None and held is None:
         return
     if why is not None:
-        if not isinstance(held, dict) or now - held["seen"] > SECRET_WAIT_GAP_S:
-            held = {"since": now, "told": False}
+        # Said at once: once, for as long as the reason is the same, also when nobody looked for hours.
+        if not isinstance(held, dict) or (now - held["seen"] > SECRET_WAIT_GAP_S if tell_after else held.get("why") != why):
+            held = {"since": now, "told": False} | ({} if tell_after else {"why": why})
         held["seen"] = now
         if not held["told"] and now - held["since"] >= tell_after:
             try:
@@ -1222,14 +1223,15 @@ def _fenced(bead: dict) -> str | None:
     return "This task belongs to a workspace with its own code. Tasks can't work there yet, so it wasn't started."
 
 
-def _without_fenced(beads: list[dict]) -> list[dict]:
+def _without_fenced(beads: list[dict], *, dry_run: bool = False) -> list[dict]:
     """*beads* that can be started. The others keep their approval and are
     looked at again each round, for somebody may change a workspace; they say so
     once, and take no other task's turn."""
     free = []
     for bead in beads:
         why = _fenced(bead)
-        _waits(bead["id"], why, FENCE_WAITS_PATH, tell_after=0.0)
+        if not dry_run:
+            _waits(bead["id"], why, FENCE_WAITS_PATH, tell_after=0.0)
         if why is None:
             free.append(bead)
         else:
@@ -3975,7 +3977,7 @@ def dispatch_cycle(
         # A workspace made or changed since: this process hears of no change of
         # a setting, and a task is blocked for good by what isn't so any more.
         workspace_settings.invalidate_caches()
-        available = _without_fenced(available)
+        available = _without_fenced(available, dry_run=config.dry_run)
         available.sort(key=lambda b: b.get("priority", 99))
 
     dashboard_paused = _is_dashboard_dispatch_paused()
