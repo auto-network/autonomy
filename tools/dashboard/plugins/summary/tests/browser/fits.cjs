@@ -60,7 +60,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await tell([said(1)]); await t.wait(1000); clear('sent', r = await rects()); out[k + 'sent: the card is shorter'] = r.card < alone.card;
       await tell([said(1, many.slice(0, 120))]); await t.wait(1000); clear('a reply', await rects());
       await tell([said(1, many + many + many + many)]); await t.wait(1000); const three = await rects(); clear('a long reply', three);
-      await t.js(`document.querySelector('.say .more_').click()`); await t.wait(250); r = await rects(); clear('opened', r); out[k + 'opened: longer, at most 40 percent, and scrolls in itself'] = (r.p > three.p || h < 700) && r.p <= h * .4 + 1 && await t.js(`(p=>{const y=p.scrollTop;p.scrollTop=9999;const ok=p.scrollTop>0;p.scrollTop=y;return ok})(document.querySelector('.say .th .you .said_'))`);
+      await t.js(`document.querySelector('.say .more_').click()`); await t.wait(250); r = await rects(); out[k + 'opened: over the page, all of it, and the message under the cards keeps its height'] = r.tall === three.tall && await t.js(`(f=>{const w=f.querySelector('.words_');w.scrollTop=9e4;const p=w.querySelector('p:not(.me)'),b=p.getBoundingClientRect();return !f.hidden&&p.scrollHeight<=p.clientHeight+1&&b.bottom<=innerHeight})(document.querySelector('.file_'))`);
+      await t.js(`document.querySelector('.file_ .back_').click()`); await t.wait(250); clear('opened, and back', await rects());
       await tell([said(1, many + many + many + many), said(2, many), said(3)]); await t.wait(1000); clear('three of them', await rects());
       await t.js(`document.querySelector('.say .ed').box.focus()`); await tell([]); await t.wait(1000); await t.js(`document.activeElement.blur()`); await t.wait(200); await tell([]); await t.wait(1000);
       r = await rects(); out[k + 'gone: the card is as tall as before'] = r.card === alone.card && !r.th;

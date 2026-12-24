@@ -526,7 +526,7 @@ class SessionMessageReplyV1(SettingSchema):
     set_id = MESSAGE_REPLY_SET_ID
     schema_revision = SCHEMA_REVISION
 
-    replies: list = field(default_factory=list, description="The last three: [{text, at}]; about a passage also {sub, wording, over}; "
+    replies: list = field(default_factory=list, description="The last nine: [{text, at}]; about a passage also {sub, wording, over}; "
                                                            "to a check {found: still | changed | over} (lines.py)")
     returned: bool = field(default=False, description="A reply came back once for its words; the next shows")
     to: str = field(default="", description="Before session.successor: name@machine of the successor")

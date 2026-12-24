@@ -18,6 +18,7 @@ require('./closed_world.cjs').play('whole reply', async w => {
   const press = x => t.js(`(b=>{if(!b)throw new Error('no '+${JSON.stringify(x)});b.click();return 1})([...document.querySelectorAll('.th button')].find(b=>b.offsetParent&&b.textContent===${JSON.stringify(x)}))`);
   const go = async (l, width = 390) => { texts = l; await open(); await size(width, 844); await t.wait(400); if (width < 700) await t.js(`(b=>b&&b.click())(document.querySelector('.topics [data-id="${where === 'talk' ? '@' : 'a'}"]'))`); await t.wait(700); };
 
+  const large = () => t.js(`(e=>e&&!e.hidden?[...e.querySelectorAll('.words_ p:not(.me)')].map(p=>p.scrollHeight>p.clientHeight+1?'cut':p.textContent).join('|'):'')(document.querySelector('.file_'))`), back = () => t.js(`document.querySelector('.file_ .back_').click()`);
   for (where of ['talk', 'section']) { const on = where === 'talk' ? 'the overview' : 'a section';
     await go([LONG, SHORT]); out['two replies on ' + on + ': both stand there, in their order'] = await said() === LONG + '|' + SHORT && await read() === 'begins,whole';
     out['with "More" for the one that is cut off, on ' + on] = /More/.test(await buttons()) && await inside();
@@ -25,7 +26,7 @@ require('./closed_world.cjs').play('whole reply', async w => {
     await press('Less'); await t.wait(500); out['and "Less" goes back, on ' + on] = await read() === 'begins,whole' && /More/.test(await buttons());
     await go([SHORT, SHORT]); out['the same sent again stands once, on ' + on] = await said() === SHORT;
     await go([SHORT, THIRD]); out['two short ones on ' + on + ' need no "More"'] = await read() === 'whole,whole' && !/More/.test(await buttons());
-    await go([LONG, SHORT, THIRD]); await press('More'); await t.wait(500); out['three on ' + on + ': "More" shows every one'] = await said() === [LONG, SHORT, THIRD].join('|') && await read() === 'whole,whole,whole';
+    await go([LONG, SHORT, THIRD]); await press('More'); await t.wait(500); out['three on ' + on + ': "More" shows every one, here or over the page'] = await large() === [LONG, SHORT, THIRD].join('|') || await said() === [LONG, SHORT, THIRD].join('|') && await read() === 'whole,whole,whole';
     await go([SHORT, THIRD, SHORT + ' ' + THIRD]); out['the first of three short ones is behind "More" on ' + on] = await read() === 'not there,whole,whole' && /More/.test(await buttons());
     await go([LONG]); out['one long reply on ' + on + ' begins, with "More"'] = await read() === 'begins' && /More/.test(await buttons()); }
 
@@ -34,6 +35,24 @@ require('./closed_world.cjs').play('whole reply', async w => {
   out['with the keyboard up the buttons are whole'] = /More/.test(await buttons()) && /Dismiss/.test(await buttons()) && await inside();
   out['and the last reply is there'] = /(whole|begins)$/.test(await read());
   await size(390, 844); await t.wait(700); out['the keyboard gone: both again'] = await read() === 'begins,whole';
+  // no room for all of it above the box: it opens over the page, and "Back" leads to where they were
+  const tapMore = async () => { await t.js(`[...document.querySelectorAll('.th .more_')].find(b=>b.offsetParent).id='more1'`); await t.tap('#more1'); await t.wait(500); };
+  const typed = () => t.js(`document.querySelector('.say .tx').textContent`), at_ = () => t.js(`JSON.stringify([...document.querySelectorAll('.th')].filter(h=>h.getClientRects().length).map(h=>{const r=h.getBoundingClientRect();return [r.top,r.height,scrollY,location.pathname]}))`);
+  await t.js(`document.querySelector('.say .tx').focus();document.execCommand('insertText',false,'And the')`); await size(390, 500); await t.wait(700); const stood = await at_(); await tapMore();
+  out['with the keyboard up "More" opens all of it over the page'] = await large() === LONG + '|' + SHORT;
+  out['no ring around "Back" after a tap'] = await t.js(`getComputedStyle(document.querySelector('.file_ .back_')).outlineStyle`) === 'none';
+  texts = [LONG, SHORT, THIRD]; await t.js(`(e=>{e.scrollTop=30;window.was_=e.scrollTop})(document.querySelector('.file_ .words_'));document.dispatchEvent(new Event('visibilitychange'))`); await t.wait(900);
+  out['a new reply stands at its end, and what they read does not move'] = await large() === [LONG, SHORT, THIRD].join('|') && await t.js(`was_>0&&document.querySelector('.file_ .words_').scrollTop===was_`) === true;
+  texts = [LONG, SHORT]; await back(); await t.wait(300);
+  out['"Back" leads to the same place, with the words begun in the box'] = await large() === '' && /More/.test(await buttons()) && /(whole|begins)$/.test(await read()) && await typed() === 'And the' && await at_() === stood;
+  await tapMore(); await t.js('history.back()'); await t.wait(400); out['the way back of the phone closes it, and the page stays'] = await large() === '' && await typed() === 'And the' && await at_() === stood;
+  await tapMore(); await t.js(`document.querySelector('.file_ .re_').click()`); await t.wait(400); out['"Reply" leads to the box, ready to write'] = await large() === '' && await typed() === 'And the' && await t.js(`document.activeElement===document.querySelector('.say .tx')`) === true;
+  await t.js(`history.pushState({app:1},'');window.left_=0;addEventListener('popstate',()=>left_++);0`); const leaves = async () => { await t.js('left_=0;history.back();0'); await t.wait(400); return t.js('left_'); };
+  await tapMore(); await t.js(`(b=>{b.click();b.click()})(document.querySelector('.file_ .back_'))`); await t.wait(700); out['"Back" twice quickly, and the next way back leaves the page as usual'] = await large() === '' && await leaves() === 1;
+  await tapMore(); await t.js(`(()=>{const b=history.back;history.back=()=>{};document.querySelector('.file_ .back_').click();history.back=b})()`); await t.wait(700); out['also when the browser never answered'] = await large() === '' && await leaves() === 1;
+  out['and no step is left in the history'] = !(await t.js('(history.state||{}).over_'));
+  await size(390, 844); await t.wait(500); const MUCH = LONG + ' ' + LONG; await go([MUCH, MUCH + ' End.']); await press('More'); await t.wait(500); out['two that are too long for the place open over the page, too'] = await large() === MUCH + '|' + MUCH + ' End.';
+  await t.js(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await t.wait(300); out['and Escape closes it'] = await large() === '';
   // it was whole, and the window got narrower
   await go([LONG.slice(0, 118)]); await size(690, 844); await t.wait(600); const broad = await buttons(); await size(320, 844); await t.wait(600);
   out['"More" comes when a reply is cut off later'] = !/More/.test(broad) && (await read() === 'begins') === /More/.test(await buttons()) && await read() === 'begins';
