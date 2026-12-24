@@ -197,3 +197,47 @@ def test_the_prompt_has_the_tasks_own_text_and_its_organizations_notes(tmp_path,
     assert asked["include_related_beads"] is False            # those are looked for in the shared tracker
     with pytest.raises(compose.NoText):
         compose.compose_prompt("tool-library-1")
+
+
+@pytest.fixture
+def three(tmp_path, monkeypatch):
+    """The shared tracker, one that uses the shared database, and two of their own."""
+    monkeypatch.setattr(disp, "DATA_ROOT", tmp_path)
+
+    def says(org, text):
+        place = tmp_path / ".beads" / ("orgs/" + org if org else "")
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "metadata.json").write_text(text)
+    for org, database in ((None, "auto"), ("autonomy", "auto"), ("shed", "shed"), ("garden", "garden")):
+        says(org, json.dumps({"dolt_database": database}))
+    asked = []
+
+    def run_bd(_args, beads_dir=None, **_k):
+        asked.append(beads_dir.name if beads_dir else None)
+        prefix = beads_dir.name if beads_dir else "auto"
+        return json.dumps([{"id": f"{prefix}-1", "labels": ["readiness:approved", "org:garden"]}])
+    monkeypatch.setattr(disp, "run_bd", run_bd)
+    return SimpleNamespace(says=says, asked=asked)
+
+
+def _whose():
+    return {b["id"]: disp.dispatch_org_for_bead(b) for b in disp.get_ready_beads()}
+
+
+def test_a_task_is_of_the_organization_whose_tracker_it_is_in_whatever_its_label_says(three):
+    assert _whose() == {"garden-1": "garden", "shed-1": "shed", "auto-1": "personal"} and three.asked == ["garden", "shed", None]
+
+
+@pytest.mark.parametrize("says", ['{"Dolt_Database": "shed"}', "{", "[]", '{"dolt_database": ""}', '{"dolt_database": "garden"}', '{"dolt_database": "auto"}'])
+def test_a_tracker_that_does_not_say_whose_it_is_gives_no_task(three, says):
+    """Its organization writes that file."""
+    three.says("shed", says)
+    found = _whose()
+    assert "shed-1" not in found and set(found.values()) <= {"garden", "personal"}
+
+
+def test_the_shared_tracker_goes_by_the_label_only_for_one_without_its_own(three):
+    of = lambda *labels: disp.dispatch_org_for_bead({"id": "auto-1", "labels": list(labels), "_tracker_org": None})
+    assert (of("org:autonomy"), of("org:new"), of("org:shed"), of()) == ("autonomy", "new", "personal", "personal")
+    three.says("garden", '{"dolt_database": "shed"}')        # another one can't take that away
+    assert of("org:shed") == "personal"

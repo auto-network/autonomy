@@ -355,6 +355,10 @@ def _tracker_database(beads_dir) -> str | None:
     return db if isinstance(db, str) and db else None
 
 
+def _shared_database() -> str:
+    return _tracker_database(DATA_ROOT / ".beads") or "auto"
+
+
 def _exclusive_bead_trackers() -> dict:
     """{org: beads_dir} for the provisioned trackers whose database belongs
     to that org ALONE -- the only ones that can vouch for a bead's org.
@@ -364,7 +368,7 @@ def _exclusive_bead_trackers() -> dict:
     without its own; a database named by two org dirs is likewise nobody's
     alone. Either is not exclusive, nor is a dir whose database cannot be
     read (review of f599e288)."""
-    shared = _tracker_database(DATA_ROOT / ".beads") or "auto"
+    shared = _shared_database()
     trackers = _provisioned_bead_trackers()
     databases = {org: _tracker_database(d) for org, d in trackers}
     uses: dict = {}
@@ -586,6 +590,13 @@ def get_ready_beads(label_filter: str | None = None) -> list[dict]:
     exclusive = _exclusive_bead_trackers()
     trackers = list(_provisioned_bead_trackers()) + [(None, None)]
     for tracker_org, tracker_dir in trackers:
+        if tracker_org is not None and tracker_org not in exclusive:
+            # What it names is its organization's to write. The shared database
+            # is asked below in any case; of any other nobody vouches whose the
+            # tasks are, so none is started.
+            if _tracker_database(tracker_dir) != _shared_database():
+                print(f"  The tasks of {tracker_org} are left out: its tracker doesn't name a database of its own", file=sys.stderr)
+            continue
         out = run_bd(["query", query, "--json"], beads_dir=tracker_dir)
         if not out:
             continue
@@ -1017,7 +1028,7 @@ def dispatch_org_for_bead(bead: dict) -> str:
     * a bead from an org tracker whose database is that org's alone runs as
       that org, whatever its label says (a mismatch is logged);
     * any other bead -- the shared database, however it was reached -- may
-      use its label only when the named org has no exclusive tracker, since
+      use its label only when the named org has no tracker of its own, since
       that org's beads then live in the shared database; otherwise it runs
       as personal.
 
@@ -1034,7 +1045,8 @@ def dispatch_org_for_bead(bead: dict) -> str:
                 bead.get("id"), tracker_org, label, tracker_org)
         return tracker_org
     if label:
-        if label not in _exclusive_bead_trackers():
+        own = dict(_provisioned_bead_trackers()).get(label)
+        if own is None or _tracker_database(own) == _shared_database():
             return label
         logger.warning(
             "bead %s in the shared database is labelled org:%s, which has its "
