@@ -258,6 +258,8 @@
 .welcome.ob-theme .splash-title { font: 500 clamp(36px, 9vw, 54px)/1.05 var(--ob-serif) !important; letter-spacing: -.02em; margin: 0 0 14px !important; color: var(--ob-ink); }
 /* The name in italics, the rest upright (operator, 2026-12-23). */
 .welcome.ob-theme .splash-title em { font-style: italic; }
+/* Two lines, each its own. */
+.welcome.ob-theme .splash-lede span { display: block; }
 .welcome.ob-theme .splash-lede { font-size: 19px; line-height: 1.5; color: var(--ob-ink2); margin: 0 0 26px; max-width: 34em; }
 .welcome.ob-theme .sp-rows { border-top: 1px solid var(--ob-rule); }
 /* One rule, at the top only (operator, 2026-12-23). */
