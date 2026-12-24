@@ -78,6 +78,22 @@ for (const [name, argument] of q.steps) {
   try { said.push({ ok: await O[name](argument) }); }
   catch (e) { said.push({ error: (e && e.message) || String(e), where: q.trace ? e.stack : undefined }); }
 }
+// The page somebody comes back to (pages/welcome-come-back.js), tapped as
+// `page` says: each [method, what stands in the code's field].
+if (q.page) {
+  w.setTimeout = (f) => setTimeout(f, 10);
+  w.eval(fs.readFileSync(path.join(js, 'pages/welcome-come-back.js'), 'utf8'));
+  const page = Object.assign({ hasIdentity: true, userName: '', reach: null, async refresh() {
+    const person = (await (await fetchHere('/api/identity/status')).json()).personal_identity;
+    this.hasIdentity = !!person; this.userName = (person || {}).display_name || ''; } }, w.AutonomyWelcomeComeBack);
+  page.comeBackHolds();
+  await page.refresh();
+  for (const [tap, code] of q.page) {
+    if (code) page.comeBackCode = code;
+    await page[tap]();
+    said.push({ ok: { page: page.comeBack, title: page.comeBackTitle(), error: page.comeBackError, name: page.comeBackName, saved: page.comeBackCodeSaved() } });
+  }
+}
 const dump = (name) => { try { return { ...w[name] }; } catch (e) { return null; } };
 process.stdout.write(JSON.stringify({ said, asked, cookies, local: dump('localStorage'), session: dump('sessionStorage'), disk,
   url: w.location.href }));

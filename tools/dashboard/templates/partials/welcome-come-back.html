@@ -1,0 +1,65 @@
+{# Coming back to a set-up that isn't finished: static/js/pages/welcome-come-back.js
+   says which of these stands. No password is ever asked for here: there is
+   none yet. #}
+<template x-if="ready && comeBack === 'asking'">
+  <p class="sub" style="margin-top:4rem" data-testid="come-back-asking">One moment&hellip;</p>
+</template>
+<template x-if="ready && comeBack && comeBack !== 'asking'">
+  <div class="ob-two cb-page" data-testid="welcome-come-back" :data-page="comeBack">
+    <div class="ob-left">
+      <h1 class="ob-h1" x-text="comeBackTitle()"></h1>
+
+      <template x-if="comeBack === 'here'"><div>
+        <p class="ob-lede">Let’s go on where you stopped.</p>
+        <div class="ob-go"><button data-testid="come-back-go-on" @click="goOn()">Go on</button></div>
+      </div></template>
+
+      <template x-if="comeBack === 'at-computer'"><div>
+        <p class="ob-lede" x-text="comeBackOnPhone() ? 'The set-up was begun there. When it’s finished, you can sign in here.' : 'Open Autonomy there. It brings you back here with a new link.'"></p>
+        <p class="ob-lede" data-testid="come-back-code-saved" x-show="comeBackCodeSaved()">Your recovery code is saved already.</p>
+      </div></template>
+
+      <template x-if="comeBack === 'by-code'"><div>
+        <p class="ob-lede">Go on there, if you can. Or get a new setup code on the server and type it here.</p>
+        <div class="ob-go cb-ways">
+          <a class="ob-btn ghost cb-link" href="/first-setup" data-hard-reload data-testid="come-back-type-code">Type a setup code</a>
+          <button class="secondary" data-testid="come-back-server-use-code" x-show="comeBackCodeMaybe()" @click="askForCode()">Use my recovery code</button>
+        </div>
+      </div></template>
+
+      <template x-if="comeBack === 'elsewhere'"><div>
+        <p class="ob-lede">Go on there, if you can.</p>
+        <div class="ob-go cb-ways">
+          <button class="secondary" data-testid="come-back-use-code" x-show="comeBackCodeMaybe()" @click="askForCode()">Use my recovery code</button>
+          <button class="secondary" data-testid="come-back-start-again" @click="askStartAgain()">Start again</button>
+        </div>
+      </div></template>
+
+      <template x-if="comeBack === 'code'"><form @submit.prevent="useCode()">
+        <label class="ob-label" for="come-back-code">Type or paste it</label>
+        <textarea id="come-back-code" class="ob-field cb-code" rows="3" x-model="comeBackCode" data-testid="come-back-code"
+                  autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" :disabled="comeBackBusy"></textarea>
+        <div class="ob-go cb-ways">
+          <button data-testid="come-back-code-go" :disabled="comeBackBusy" x-text="comeBackBusy ? 'One moment…' : 'Go on'"></button>
+          <button type="button" class="secondary" data-testid="come-back-code-back" :disabled="comeBackBusy" @click="backFromHere()">Go back</button>
+        </div>
+      </form></template>
+
+      <template x-if="comeBack === 'start-again'"><div>
+        <p class="ob-lede" x-show="comeBackAddress()" data-testid="come-back-address" x-text="(comeBackName === 'free' ? 'You can choose it again.' : 'That address stays taken and can’t be used again.') + ' Nothing else is lost: there is nothing in Autonomy yet.'"></p>
+        <p class="ob-lede" x-show="!comeBackAddress()">Nothing is lost: there is nothing in Autonomy yet.</p>
+        <p class="ob-lede" x-show="comeBackCodeSaved()" data-testid="come-back-code-stops">The recovery code you saved stops working.</p>
+        <div class="ob-go cb-ways">
+          <button data-testid="come-back-start-again-no" :disabled="comeBackBusy" @click="backFromHere()">Go back</button>
+          <button class="secondary" data-testid="come-back-start-again-yes" :disabled="comeBackBusy" @click="startAgain()" x-text="comeBackBusy ? 'One moment…' : 'Start again'"></button>
+        </div>
+      </div></template>
+
+      <template x-if="comeBack === 'unknown'"><div>
+        <div class="ob-go"><button data-testid="come-back-look-again" @click="comeBackTryAgain()">Try again</button></div>
+      </div></template>
+
+      <p class="ob-error" role="alert" data-testid="come-back-error" x-show="comeBackError" x-text="comeBackError"></p>
+    </div>
+  </div>
+</template>

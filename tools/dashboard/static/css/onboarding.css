@@ -288,6 +288,14 @@
 .welcome.ob-theme .ob-go > button:not(.secondary), .welcome.ob-theme .ob-go .actions > button:not(.secondary) { width: 100%; min-height: 54px; border-radius: 14px !important; padding: 0 30px !important; font: 600 17px/1 var(--ob-sans) !important; }
 .welcome.ob-theme .ob-go .actions > button.secondary { min-height: 54px; border-radius: 14px !important; }
 .welcome.ob-theme .splash .ob-go { margin-top: auto; }
+/* Coming back to an unfinished set-up (partials/welcome-come-back.html). */
+.welcome.ob-theme .cb-page .ob-h1 { margin-top: 34px !important; overflow-wrap: anywhere; }
+.welcome.ob-theme .cb-page[data-page="start-again"] .ob-h1 { font-size: 29px !important; line-height: 1.14 !important; }
+.welcome.ob-theme .cb-link { width: 100%; box-sizing: border-box; border-radius: 14px; text-decoration: none; }
+.welcome.ob-theme .cb-ways { display: flex; flex-direction: column; gap: 10px; }
+.welcome.ob-theme .cb-ways > button.secondary { width: 100%; min-height: 54px; border-radius: 14px !important; margin: 0 !important; }
+@media (min-width: 600px) { .welcome.ob-theme .cb-link { width: auto; min-width: 168px; } .welcome.ob-theme .cb-ways { align-items: flex-start; } .welcome.ob-theme .cb-ways > button.secondary { width: auto; min-width: 168px; padding: 0 30px !important; } }
+.ob-theme .cb-code { padding: 14px; min-height: 104px; line-height: 1.5; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .welcome.ob-theme .ob-rail { list-style: none; margin: 30px 0 0; padding: 20px 0 0; border-top: 1px solid var(--ob-rule); display: grid; gap: 2px; }
 .welcome.ob-theme .ob-rail li { display: grid; grid-template-columns: 24px 1fr; column-gap: 16px; align-items: center; min-height: 40px; font-size: 16.5px; color: var(--ob-ink3); }
 .welcome.ob-theme .ob-rail i { font-style: normal; width: 24px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
