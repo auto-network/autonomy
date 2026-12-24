@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Launch an agent container to work on a bead.
 #
-# Usage: ./agents/launch.sh <bead-id> [--dry-run] [--image=autonomy-session-TAG] [--detach] [--harness=claude|codex|grok] [--org=SLUG] [--workspace-id=ID] [--model=NAME]
+# Usage: ./agents/launch.sh <bead-id> [--dry-run] [--image=autonomy-session-TAG] [--detach] [--harness=claude|codex|grok] [--org=SLUG] [--workspace-id=ID] [--model=NAME] [--tracker=SLUG]
 #
 # Lifecycle (foreground mode — default):
 # 1. Creates a git worktree on a bead-specific branch
@@ -38,6 +38,7 @@ GRAPH_PROJECT=""
 GRAPH_TAGS=""
 WORKSPACE_ID=""
 MODEL=""
+TRACKER=""
 for arg in "$@"; do
     case $arg in
         --dry-run) DRY_RUN=true ;;
@@ -49,6 +50,7 @@ for arg in "$@"; do
         --graph-tags=*) GRAPH_TAGS="${arg#*=}" ;;
         --workspace-id=*) WORKSPACE_ID="${arg#*=}" ;;
         --model=*) MODEL="${arg#*=}" ;;
+        --tracker=*) TRACKER="${arg#*=}" ;;  # the organization whose tracker holds the bead
     esac
 done
 
@@ -107,7 +109,7 @@ worktree_git_wedged() {
 
 # ── Generate prompt ───────────────────────────────────
 echo "==> Generating prompt for $BEAD_ID..."
-PROMPT=$("$PYTHON" -m agents.compose "$BEAD_ID")
+PROMPT=$("$PYTHON" -m agents.compose "$BEAD_ID" ${TRACKER:+--tracker "$TRACKER"} ${GRAPH_PROJECT:+--org "$GRAPH_PROJECT"})
 if [[ -z "$PROMPT" ]]; then
     echo "ERROR: Empty prompt generated for $BEAD_ID" >&2
     exit 1
@@ -260,6 +262,9 @@ fi
 # Forward the model override only when set. When empty, launch_session_cli's
 # own workspace-then-default chain resolves the model exactly as before.
 MODEL_ARGS=()
+if [[ -n "$TRACKER" ]]; then
+    MODEL_ARGS+=("--tracker" "$TRACKER")
+fi
 if [[ -n "$MODEL" ]]; then
     MODEL_ARGS+=("--model" "$MODEL")
 fi

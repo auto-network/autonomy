@@ -37,8 +37,13 @@ def load_shared_blocks(labels: list[str] | None = None) -> list[str]:
     return blocks
 
 
-def compose_prompt(bead_id: str) -> str:
-    """Compose the full agent prompt for a bead.
+class NoText(RuntimeError):
+    """The task can't be read, so nobody may be sent to do it."""
+
+
+def compose_prompt(bead_id: str, *, tracker: str | None = None, org: str | None = None) -> str:
+    """Compose the full agent prompt for a bead, read from the tracker of the
+    organization *tracker* (none: the shared one), with notes of *org*.
 
     Returns a markdown string ready to be passed as the agent's prompt.
 
@@ -51,6 +56,7 @@ def compose_prompt(bead_id: str) -> str:
     """
     # Import here to avoid circular deps when running outside the repo
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from tools.graph.db import GraphDB, resolve_caller_db_path
     from tools.graph.primer import collect_primer_data, format_for_agent
     from tools.dashboard.dao.beads import get_bead
 
@@ -59,7 +65,16 @@ def compose_prompt(bead_id: str) -> str:
     # 1. Dynamic context — bead-specific data from the graph
     #    Pure context: task description, provenance, notes, pitfalls, siblings.
     #    No instructions, no CLI docs, no workflow guidance.
-    primer_data = collect_primer_data(bead_id)
+    bead = get_bead(bead_id, org=tracker)
+    if not bead:
+        raise NoText(f"{bead_id} can't be read from {tracker or 'the shared'} tracker")
+    db = GraphDB(resolve_caller_db_path(org)) if org else None
+    try:
+        # Tasks alike are looked for in the shared tracker only.
+        primer_data = collect_primer_data(bead_id, db=db, tracker=tracker, include_related_beads=tracker is None)
+    finally:
+        if db is not None:
+            db.close()
     sections.append(format_for_agent(primer_data))
 
     # 2. Shared instruction blocks (tool_guidelines.md + experience_report.md)
@@ -69,10 +84,9 @@ def compose_prompt(bead_id: str) -> str:
     #    - Working style guidance
     #    Label-matched subdirs (e.g. shared/dashboard/) are included when
     #    the bead has a matching label.
-    bead = get_bead(bead_id)
     # A bead with no labels stores null, and a dict default only covers an
     # absent key -- so this is None for such a bead unless asked for directly.
-    labels = (bead.get("labels") if bead else None) or []
+    labels = bead.get("labels") or []
     shared = load_shared_blocks(labels)
     if shared:
         sections.append("\n---\n")
@@ -99,9 +113,14 @@ def main():
     parser = argparse.ArgumentParser(description="Compose agent prompt for a bead")
     parser.add_argument("bead_id", help="Bead ID to generate prompt for")
     parser.add_argument("--output", "-o", help="Write to file instead of stdout")
+    parser.add_argument("--tracker", default="", help="The organization whose tracker holds the bead; none: the shared one")
+    parser.add_argument("--org", default="", help="The organization whose notes belong to the task")
     args = parser.parse_args()
 
-    prompt = compose_prompt(args.bead_id)
+    try:
+        prompt = compose_prompt(args.bead_id, tracker=args.tracker or None, org=args.org or None)
+    except NoText as exc:
+        sys.exit(f"ERROR: {exc}")
 
     if args.output:
         Path(args.output).write_text(prompt)

@@ -126,3 +126,18 @@ def _pin_host_process_topology(monkeypatch):
     mount_plan.reset_topology_cache()  # the topology is cached once; don't leak it across tests
     yield
     mount_plan.reset_topology_cache()
+
+
+@pytest.fixture(autouse=True)
+def a_tracker_that_has_every_task(request, monkeypatch, tmp_path_factory):
+    """The dispatcher reads a task where it was filed before it starts it, and
+    keeps those that ended in a file (agents/finished_tasks.py)."""
+    if "dispatch" not in request.module.__name__ and "tasks" not in request.module.__name__ and request.module.__name__.rsplit(".", 1)[-1] not in (
+            "test_run_secrets", "test_use_gate", "test_job_secret_path"):
+        return
+    from agents import finished_tasks
+    from tools.dashboard.dao import beads
+    monkeypatch.setattr(finished_tasks, "_here", {})
+    monkeypatch.setattr(finished_tasks, "_unwritten", False)
+    monkeypatch.setattr(finished_tasks, "PATH", tmp_path_factory.mktemp("finished") / "dispatch-finished.json")
+    monkeypatch.setattr(beads, "get_bead", lambda bead_id, org=None: {"id": bead_id, "title": bead_id})

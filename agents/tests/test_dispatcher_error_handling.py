@@ -249,13 +249,11 @@ class TestReleaseBead:
         result = release_bead("auto-1", "BLOCKED", "merge conflict")
 
         assert result is True
-        mock_retry.assert_called_once_with(["update", "auto-1", "-s", "open"])
         mock_run_bd.assert_any_call(
             ["update", "auto-1", "--append-notes", "Blocked: merge conflict"]
         )
-        mock_run_bd.assert_any_call(
-            ["update", "auto-1", "--remove-label", "readiness:approved"]
-        )
+        assert [c.args[0] for c in mock_retry.call_args_list] == [
+            ["update", "auto-1", "-s", "open"], ["update", "auto-1", "--remove-label", "readiness:approved"]]
 
 
 # ── Per-bead reopen retry cap (auto-je5rv item 4) ────────────────

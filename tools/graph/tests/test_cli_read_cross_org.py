@@ -535,7 +535,7 @@ def test_primer_provenance_pulls_peer_canonical_turns(orgs_root, monkeypatch):
 
         # _get_bead hits the dashboard DAO — stub it so we don't depend on
         # dashboard state.
-        monkeypatch.setattr(graph_primer, "_get_bead", lambda _id: {
+        monkeypatch.setattr(graph_primer, "_get_bead", lambda _id, _tracker=None: {
             "title": "test bead", "priority": 1, "status": "open",
             "description": "", "acceptance_criteria": "", "design": "",
             "comments": [], "notes": "", "labels": [],

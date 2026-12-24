@@ -60,7 +60,7 @@ def _run_bd(args: list[str], timeout: int = 15) -> str:
         return ""
 
 
-def _get_bead(bead_id: str) -> dict | None:
+def _get_bead(bead_id: str, tracker: str | None = None) -> dict | None:
     """Return bead details including comments via dashboard DAO.
 
     Bypasses the `bd` CLI because `bd show --json` omits comments and
@@ -68,7 +68,7 @@ def _get_bead(bead_id: str) -> dict | None:
     """
     from tools.dashboard.dao import beads as dao_beads
     try:
-        return dao_beads.get_bead(bead_id)
+        return dao_beads.get_bead(bead_id, org=tracker)
     except Exception:
         return None
 
@@ -83,6 +83,7 @@ def collect_primer_data(
     include_provenance: bool = True,
     include_related_beads: bool = True,
     max_context_chars: int = 15000,
+    tracker: str | None = None,
 ) -> dict:
     """Collect all primer data for a bead as a structured dict.
 
@@ -98,7 +99,7 @@ def collect_primer_data(
               "related_notes": [], "pitfalls": [], "related_beads": []}
 
     # ── 1. Bead Details ──────────────────────────────────────
-    bead = _get_bead(bead_id)
+    bead = _get_bead(bead_id, tracker)
     if bead:
         result["bead"] = {
             "title": bead.get("title", bead_id),
@@ -295,7 +296,7 @@ def collect_primer_data(
                         other_id = pair.get("issue_a_id")
                         other_title = pair.get("issue_a_title", "?")
                     if other_id:
-                        other_bead = _get_bead(other_id)
+                        other_bead = _get_bead(other_id, tracker)
                         result["related_beads"].append({
                             "bead_id": other_id,
                             "title": other_title,

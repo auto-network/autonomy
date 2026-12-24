@@ -53,7 +53,7 @@ from agents.git_status import (
     working_tree_clean_and_summary, has_working_tree_changes,
 )
 from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job, list_jobs, return_job
-from agents import refused_sign_in, tasks_rest, use_gate
+from agents import finished_tasks, refused_sign_in, tasks_rest, use_gate
 from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
@@ -430,11 +430,15 @@ def _beads_dir_for_args(args: list) -> "Path | None":
     if not mapping:
         return None
     # args[0] is always the bd subcommand — never an issue id, and some
-    # subcommands are dash-shaped (set-state), so skip it.
-    for a in args[1:]:
-        m = re.match(r"^([a-z][a-z0-9]*)-[a-z0-9]", str(a))
-        if m:
-            return mapping.get(m.group(1))
+    # subcommands are dash-shaped (set-state), so skip it. An organization's
+    # name, and with it the prefix, may have hyphens itself: the longest
+    # prefix an id begins with is its own.
+    for a in map(str, args[1:]):
+        own = max((p for p in mapping if a.startswith(p + "-") and len(a) > len(p) + 1), key=len, default=None)
+        if own is not None:
+            return mapping[own]
+        if re.match(r"^[a-z][a-z0-9]*-[a-z0-9]", a):
+            return None
     return None
 
 
@@ -597,6 +601,7 @@ def get_ready_beads(label_filter: str | None = None) -> list[dict]:
                 seen_ids.add(bid)
                 if isinstance(b, dict):
                     b["_tracker_org"] = tracker_org if tracker_org in exclusive else None
+                    b["_tracker"] = tracker_org         # where it is read and closed
                 beads.append(b)
     return beads
 
@@ -835,6 +840,23 @@ def _dispatch_run_cancelled(run_id: str) -> bool:
     return bool(row) and row.get("status") in ("CANCELLING", "CANCELLED")
 
 
+#: Outcomes after which only a person starts the task again.
+ENDED = ("DONE", "BLOCKED", AWAITING_LANDING)
+
+
+def _still_waits(bead_id: str) -> bool | None:
+    """Whether the bead's tracker still has it open and approved; None when it
+    can't be asked."""
+    try:
+        row = json.loads(run_bd(["show", bead_id, "--json"]) or "null")
+    except ValueError:
+        return None
+    row = row[0] if isinstance(row, list) and row else row
+    if not isinstance(row, dict):
+        return None
+    return row.get("status") not in ("closed", "done") and "readiness:approved" in (row.get("labels") or [])
+
+
 def release_bead(bead_id: str, status: str, reason: str) -> bool:
     """Release a bead after agent completion. Returns True if all ops succeed.
 
@@ -842,7 +864,11 @@ def release_bead(bead_id: str, status: str, reason: str) -> bool:
     re-queued. The dispatch_runs status is updated separately by _record_run().
     Uses retry for critical state mutations. Logs manual-cleanup
     warnings on persistent failure so stale beads are visible.
+    A bead that ended is held (agents/finished_tasks.py) until its tracker
+    was seen to know it.
     """
+    if status in ENDED:
+        finished_tasks.hold(bead_id, status, reason)
     try:
         if status == "DONE":
             # Golden-rule gate, host-side closer (auto-w41na): this bd
@@ -895,12 +921,12 @@ def release_bead(bead_id: str, status: str, reason: str) -> bool:
             # readiness:approved (mirroring the DONE-path golden-rule gate at
             # ~691) so the dispatcher stops picking it up; the operator sees the
             # reopened, unapproved bead and re-approves once it is unblocked.
-            run_bd(["update", bead_id, "--remove-label", "readiness:approved"])
+            _retry_bd(["update", bead_id, "--remove-label", "readiness:approved"])
         elif status == AWAITING_LANDING:
             # Finished, so it is not dispatched again; open until it lands.
             _retry_bd(["update", bead_id, "-s", "open"])
             run_bd(["update", bead_id, "--append-notes", reason])
-            run_bd(["update", bead_id, "--remove-label", "readiness:approved"])
+            _retry_bd(["update", bead_id, "--remove-label", "readiness:approved"])
         elif status == "FAILED":
             _retry_bd(["update", bead_id, "-s", "open"])
             run_bd(["update", bead_id, "--append-notes", f"Failed: {reason}"])
@@ -926,6 +952,13 @@ def release_bead(bead_id: str, status: str, reason: str) -> bool:
     action = "closed" if status == "DONE" else "reopened"
     print(f"  Close: OK → {bead_id} {action}")
     return True
+
+
+def _tell_again(bead_id: str, status: str, reason: str) -> None:
+    if status == "NOT_STARTED":
+        _block(bead_id, reason)
+    else:
+        release_bead(bead_id, status, reason)
 
 
 # ── Image routing ────────────────────────────────────────────────
@@ -1083,19 +1116,73 @@ def _secrets_are_there(bead_id: str, workspace: WorkspaceV1 | None, image: str) 
         _secret_waits(bead_id, why)
         return False
     _secret_waits(bead_id, None)
-    _not_started(bead_id, workspace, image, reply["refused"])
+    _not_started(bead_id, workspace.graph_project, image, f"Not started: {reply['refused']}.")
     return False
 
 
-def _not_started(bead_id: str, workspace: WorkspaceV1, image: str, why: str) -> None:
+def _block(bead_id: str, reason: str) -> None:
+    run_bd(["set-state", bead_id, "readiness=blocked", "--reason", reason])
+
+
+def _not_started(bead_id: str, org: str, image: str, reason: str) -> None:
     """A failed run that is the setup's fault, said once, and the bead blocked."""
-    reason, now = f"Not started: {why}.", time.time()
+    now = time.time()
     print(f"  {bead_id}: {reason}", file=sys.stderr)
     insert_run(run_id=f"{bead_id}-{datetime.now().strftime('%Y%m%d-%H%M%S')}", bead_id=bead_id, started_at=now,
                completed_at=now, status="FAILED", reason=reason, decision=None, commit_hash="", branch="",
                branch_base="", image=image, container_name="", exit_code=1, output_dir="", failure_class="setup",
-               org=workspace.graph_project)
-    run_bd(["set-state", bead_id, "readiness=blocked", "--reason", reason])
+               org=org)
+    finished_tasks.hold(bead_id, "NOT_STARTED", reason)
+    _block(bead_id, reason)
+
+
+def _platform_named(workspace: WorkspaceV1) -> bool:
+    """Whether *workspace* works on Autonomy's own code."""
+    from agents import workspace_manager
+    from tools.dashboard.push_signed import PUBLISH_REPO
+    said = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=str(REPO_ROOT), capture_output=True,
+                          text=True, timeout=15).stdout.strip()
+    # A Compose node's checkout may have no remote at all: the address itself counts beside it.
+    ours = {str(REPO_ROOT.resolve()), workspace_manager._github_folded_identity(f"https://github.com/{PUBLISH_REPO}.git"),
+            workspace_manager._github_folded_identity(said)} - {None}
+    return any((workspace_manager._github_folded_identity(repo.url) or repo.url) in ours for repo in workspace.repos)
+
+
+def may_change_the_platform(bead: dict, project: WorkspaceV1 | None, org: str) -> bool:
+    """Whether a task may run as tasks run today: in Autonomy's own code, which
+    its work is merged into. Only for the workspace that names that code, or,
+    for a task no workspace with code of its own claims, an organization that
+    has such a workspace. The shared tracker is Autonomy's own: a task there
+    that names no organization is one of its own too."""
+    if project is None and not bead.get("_tracker_org") and not bead_org(bead.get("labels")):
+        return True
+    if project is not None and project.repos:
+        return _platform_named(project)
+    return any(_platform_named(cfg) for cfg in load_workspaces().values()
+               if cfg.graph_project == org and cfg.audience is None)
+
+
+def _right_code(bead: dict, project: WorkspaceV1 | None, org: str, image: str) -> bool:
+    """False, said once and the task blocked, for one that would work in the wrong code."""
+    if may_change_the_platform(bead, project, org):
+        return True
+    _not_started(bead["id"], org, image, "This task belongs to a workspace with its own code. Tasks can't work there yet, "
+                 "so it wasn't started.")
+    return False
+
+
+def _text_is_there(bead: dict) -> bool:
+    """Whether the task can be read where it was filed, as the prompt will read it."""
+    from tools.dashboard.dao.beads import get_bead
+    try:
+        found = get_bead(bead["id"], org=bead.get("_tracker"))
+    except Exception as exc:  # noqa: BLE001 -- the tracker is away
+        print(f"  {bead['id']}: {exc}", file=sys.stderr)
+        found = None
+    if found:
+        return True
+    record_launch_failure(bead["id"], "This task's text can't be read right now, so it wasn't started")
+    return False
 
 
 def _operator_allows(bead_id: str, workspace: WorkspaceV1 | None, image: str) -> bool:
@@ -1119,7 +1206,8 @@ def _operator_allows(bead_id: str, workspace: WorkspaceV1 | None, image: str) ->
     if stands:
         return True
     _secret_waits(bead_id, None)
-    _not_started(bead_id, workspace, image, "the operator said no to its workspace's rights on this computer")
+    _not_started(bead_id, workspace.graph_project, image,
+                 "Not started: the operator said no to its workspace's rights on this computer.")
     return False
 
 
@@ -1164,6 +1252,7 @@ def start_agent(
     graph_tags: tuple[str, ...] = (),
     workspace_id: str | None = None,
     model: str | None = None,
+    tracker: str | None = None,
 ) -> RunningAgent | None:
     """Launch an agent container in detached mode. Returns immediately.
 
@@ -1201,6 +1290,8 @@ def start_agent(
         cmd.append(f"--graph-tags={','.join(graph_tags)}")
     if model:
         cmd.append(f"--model={model}")
+    if tracker:
+        cmd.append(f"--tracker={tracker}")
 
     try:
         result = subprocess.run(
@@ -1885,7 +1976,7 @@ def process_decision(dispatch_result: DispatchResult) -> str:
             "-d", desc,
             "-p", str(priority),
             *label_args,
-        ])
+        ], beads_dir=_beads_dir_for_args(["create", bead_id]))      # beside the task that found it
         if out:
             print(f"  Created discovered bead: {out}")
 
@@ -3759,6 +3850,11 @@ def dispatch_cycle(
     if slots > 0:
         rest = tasks_rest.resting()
         ready = [] if rest else get_ready_beads(config.label_filter)
+        try:
+            ready = ready if rest else finished_tasks.without_finished(ready, still_waits=_still_waits, tell_again=_tell_again)
+        except (OSError, ValueError) as exc:
+            print(f"  Which tasks have ended can't be read, so none is started: {exc}", file=sys.stderr)
+            ready = []
         if rest:
             print(f"  {tasks_rest.SENTENCE}")
         elif not ready:
@@ -3896,6 +3992,8 @@ def dispatch_cycle(
                     "--reason", str(e)])
             continue
         workspace = project if project is not None else fallback_workspace
+        if not _right_code(bead, project, graph_project, image) or not _text_is_there(bead):
+            continue
         if not _operator_allows(bead_id, workspace, image) or not _secrets_are_there(bead_id, workspace, image):
             continue
         agent = start_agent(
@@ -3909,6 +4007,7 @@ def dispatch_cycle(
                 else (fallback_workspace.id if fallback_workspace is not None else None)
             ),
             model=bead_model,
+            tracker=bead.get("_tracker"),
         )
         if agent:
             agent.labels = bead.get("labels") or []

@@ -122,7 +122,7 @@ def _workspace_memory_limit(workspace_id: str) -> int | None:
     return ws.memory_limit_mib if ws else None
 
 
-def _bead_title(bead_id: str) -> str | None:
+def _bead_title(bead_id: str, tracker: str | None = None) -> str | None:
     """Best-effort Dolt lookup of a bead's title, done once at dispatch.
 
     Stamped into ``.session_meta.json`` as ``bead_title`` so ingest never
@@ -130,7 +130,7 @@ def _bead_title(bead_id: str) -> str | None:
     """
     try:
         from tools.dashboard.dao.beads import get_bead_title_priority
-        info = get_bead_title_priority([bead_id]).get(bead_id)
+        info = get_bead_title_priority([bead_id], org=tracker).get(bead_id)
         if info and info.get("title"):
             return info["title"].strip()
     except Exception:
@@ -145,6 +145,7 @@ def main() -> int:
     parser.add_argument("--name", required=True, help="Container name")
     parser.add_argument("--prompt-file", help="Path to prompt file (reads content)")
     parser.add_argument("--bead-id", default="", help="Bead ID for metadata")
+    parser.add_argument("--tracker", default="", help="The organization whose tracker holds the bead; none: the shared one")
     parser.add_argument("--worktree", default="", help="Worktree path (overrides /workspace/repo)")
     parser.add_argument("--git-dir", default="", help="Git dir path (absolute, same on host+container)")
     parser.add_argument("--output-dir", default="", help="Pre-created output directory")
@@ -208,7 +209,7 @@ def main() -> int:
     metadata: dict = {}
     if args.bead_id:
         metadata["bead_id"] = args.bead_id
-        bead_title = _bead_title(args.bead_id)
+        bead_title = _bead_title(args.bead_id, args.tracker or None)
         if bead_title:
             metadata["bead_title"] = bead_title
     metadata["org"] = org
