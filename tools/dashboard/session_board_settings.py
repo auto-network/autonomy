@@ -283,18 +283,18 @@ def local_name(key: str) -> str | None:
     return base if machine == _local_pub() else None
 
 
-def _upgrade_legacy_members(rows: dict[str, dict]) -> None:
-    """Rewrite, in place and in the store, bare member names that are this
-    machine's sessions into keys. Rows written before members were keyed hold
+def _upgrade_legacy_members(rows: dict[str, dict]) -> list[str]:
+    """Rewrite in *rows* bare member names that are this machine's sessions
+    into keys; which rows it changed. Rows written before members were keyed hold
     bare names; only the machine that knows the session can say whose it is,
     so a name no local session answers to is left for its own machine."""
-    pub = _local_pub()
+    pub, upgraded = _local_pub(), []
     if not pub:
-        return
+        return upgraded
     try:
         from tools.dashboard.dao import dashboard_db
     except Exception:
-        return
+        return upgraded
     for slug, row in rows.items():
         members = row.get("members") or []
         changed = False
@@ -317,18 +317,35 @@ def _upgrade_legacy_members(rows: dict[str, dict]) -> None:
                     seen.add(m.get("session"))
                     kept.append(m)
             row["members"] = kept
-            _write(slug, row)
+            upgraded.append(slug)
+    return upgraded
 
 
-def _rows() -> dict[str, dict]:
-    """slug → stored payload (own store, every state)."""
+def _write_upgraded() -> None:
+    """Upgrade the rows in the store, as they are there now."""
+    _legacy_checked.clear()
+    rows = _stored()
+    for slug in _upgrade_legacy_members(rows):
+        _write(slug, rows[slug])
+
+
+def _stored() -> dict[str, dict]:
     out = {}
     for member in settings_ops.read_set(GROUP_SET_ID, org=STORE, peers=[]).members:
         payload = dict(member.payload or {})
         payload["slug"] = member.key
         payload["_id"] = member.id
         out[member.key] = payload
-    _upgrade_legacy_members(out)
+    return out
+
+
+def _rows() -> dict[str, dict]:
+    """slug → stored payload (own store, every state)."""
+    out = _stored()
+    if _upgrade_legacy_members(out):
+        from tools.dashboard import store_saves
+
+        store_saves.beside(_write_upgraded, "session groups: naming old members by their machine")
     return out
 
 
@@ -463,12 +480,17 @@ def _prune_now_and_then() -> None:
     if time.time() - _last_prune < _PRUNE_EVERY_S:
         return
     _last_prune = time.time()
-    try:
-        n = prune_ended_members()
-        if n:
-            logger.info("session groups: %d long-ended member(s) left their groups", n)
-    except Exception:
-        logger.warning("session groups: ended-member prune failed", exc_info=True)
+
+    def prune():
+        try:
+            n = prune_ended_members()
+            if n:
+                logger.info("session groups: %d long-ended member(s) left their groups", n)
+        except Exception:
+            logger.warning("session groups: ended-member prune failed", exc_info=True)
+    from tools.dashboard import store_saves
+
+    store_saves.beside(prune, "session groups: ended-member prune")
 
 
 def group_summaries() -> dict[str, dict]:

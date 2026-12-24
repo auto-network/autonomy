@@ -154,7 +154,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import session_harness
-from tools.dashboard import first_setup, missing_keys, plain_listener, waiting_starts, worker_handoff
+from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -23413,6 +23413,18 @@ def _generic_settings_write(handler):
     return wrapped
 
 
+def _says_when_not_saved(handler):
+    """503 and one plain sentence for a save whose store was busy too long."""
+    @functools.wraps(handler)
+    async def wrapper(request):
+        try:
+            return await handler(request)
+        except store_saves.NotSaved as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
+    return wrapper
+
+
+@_says_when_not_saved
 async def api_graph_setting_create(request):
     """POST /api/graph/setting — body: {set_id, schema_revision, key, payload, state}."""
     from tools.graph.schemas.registry import SchemaValidationError
@@ -23565,16 +23577,20 @@ async def api_graph_setting_create(request):
                     str(body["to"]))
             except StorageError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
-        sid = graph_ops.write_by_key(
-            body["set_id"],
-            int(body["schema_revision"]),
-            body["key"],
-            body["payload"],
-            state=body.get("state", "raw"),
-            org=write_org,
-            vault_policy_class_id=body.get("vault_policy_class_id"),
-            vault_group_id=group_id,
-        )
+
+        def write():
+            written = graph_ops.write_by_key(
+                body["set_id"],
+                int(body["schema_revision"]),
+                body["key"],
+                body["payload"],
+                state=body.get("state", "raw"),
+                org=write_org,
+                vault_policy_class_id=body.get("vault_policy_class_id"),
+                vault_group_id=group_id,
+            )
+            return written, graph_ops.take_shadowed_write(body["set_id"], body["key"])
+        sid, shadow = await store_saves.save(org, write)
     except SchemaValidationError as e:
         return JSONResponse(
             {"error": "schema validation failed", "detail": str(e)},
@@ -23595,7 +23611,6 @@ async def api_graph_setting_create(request):
     # it unchanged. A write API that says "created" about a row nothing can
     # read has told the caller the opposite of what happened.
     out: dict = {"id": sid}
-    shadow = graph_ops.take_shadowed_write(body["set_id"], body["key"])
     if shadow is not None:
         out["shadowed_by"] = {
             "winner_id": shadow.winner_id,
@@ -23608,6 +23623,7 @@ async def api_graph_setting_create(request):
     return JSONResponse(out, status_code=201)
 
 
+@_says_when_not_saved
 async def api_graph_setting_override(request):
     """POST /api/graph/setting/<id>/override — body: {payload, state}."""
     from tools.graph.schemas.registry import SchemaValidationError
@@ -23617,10 +23633,10 @@ async def api_graph_setting_override(request):
         return JSONResponse({"error": "payload required"}, status_code=400)
     org = api_auth.organization_scope_from_request(request)
     try:
-        sid = graph_ops.override_setting(
+        sid = await store_saves.save(org, lambda: graph_ops.override_setting(
             target_id, body["payload"], state=body.get("state", "raw"),
             org=org or graph_ops.CALLER_ORG,
-        )
+        ))
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except SchemaValidationError as e:
@@ -23635,6 +23651,7 @@ async def api_graph_setting_override(request):
     return JSONResponse({"id": sid}, status_code=201)
 
 
+@_says_when_not_saved
 async def api_graph_setting_exclude(request):
     """POST /api/graph/setting/<id>/exclude — body: {state}."""
     target_id = request.path_params["id"]
@@ -23645,10 +23662,10 @@ async def api_graph_setting_exclude(request):
         pass
     org = api_auth.organization_scope_from_request(request)
     try:
-        sid = graph_ops.exclude_setting(
+        sid = await store_saves.save(org, lambda: graph_ops.exclude_setting(
             target_id, state=body.get("state", "raw"),
             org=org or graph_ops.CALLER_ORG,
-        )
+        ))
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except ValueError as e:
@@ -23656,6 +23673,7 @@ async def api_graph_setting_exclude(request):
     return JSONResponse({"id": sid}, status_code=201)
 
 
+@_says_when_not_saved
 async def api_graph_setting_promote(request):
     """POST /api/graph/setting/<id>/promote — body: {to_state}."""
     sid = request.path_params["id"]
@@ -23665,7 +23683,8 @@ async def api_graph_setting_promote(request):
         return JSONResponse({"error": "to_state required"}, status_code=400)
     org = api_auth.organization_scope_from_request(request)
     try:
-        graph_ops.promote_setting(sid, to_state, org=org or graph_ops.CALLER_ORG)
+        await store_saves.save(org, lambda: graph_ops.promote_setting(
+            sid, to_state, org=org or graph_ops.CALLER_ORG))
     except graph_ops.CrossOrgWriteError as e:
         return _cross_org_error_response(e)
     except LookupError as e:
@@ -23737,6 +23756,7 @@ async def api_graph_source_promote(request):
     return JSONResponse({"ok": True, **result})
 
 
+@_says_when_not_saved
 async def api_graph_setting_deprecate(request):
     """POST /api/graph/setting/<id>/deprecate — body: {successor_id?}."""
     sid = request.path_params["id"]
@@ -23747,10 +23767,10 @@ async def api_graph_setting_deprecate(request):
         pass
     org = api_auth.organization_scope_from_request(request)
     try:
-        graph_ops.deprecate_setting(
+        await store_saves.save(org, lambda: graph_ops.deprecate_setting(
             sid, successor_id=body.get("successor_id"),
             org=org or graph_ops.CALLER_ORG,
-        )
+        ))
     except graph_ops.CrossOrgWriteError as e:
         return _cross_org_error_response(e)
     except LookupError as e:
@@ -23758,12 +23778,13 @@ async def api_graph_setting_deprecate(request):
     return JSONResponse({"ok": True})
 
 
+@_says_when_not_saved
 async def api_graph_setting_undeprecate(request):
     """POST /api/graph/setting/<id>/undeprecate — reverse a deprecation."""
     sid = request.path_params["id"]
     org = api_auth.organization_scope_from_request(request)
     try:
-        graph_ops.undeprecate_setting(sid, org=org or graph_ops.CALLER_ORG)
+        await store_saves.save(org, lambda: graph_ops.undeprecate_setting(sid, org=org or graph_ops.CALLER_ORG))
     except graph_ops.CrossOrgWriteError as e:
         return _cross_org_error_response(e)
     except LookupError as e:
@@ -23771,12 +23792,13 @@ async def api_graph_setting_undeprecate(request):
     return JSONResponse({"ok": True})
 
 
+@_says_when_not_saved
 async def api_graph_setting_delete(request):
     """DELETE /api/graph/setting/<id> — hard-delete (raw only)."""
     sid = request.path_params["id"]
     org = api_auth.organization_scope_from_request(request)
     try:
-        graph_ops.remove_setting(sid, org=org or graph_ops.CALLER_ORG)
+        await store_saves.save(org, lambda: graph_ops.remove_setting(sid, org=org or graph_ops.CALLER_ORG))
     except LookupError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except graph_ops.CrossOrgWriteError as e:
@@ -24083,6 +24105,7 @@ async def api_graph_set_ids(request):
     })
 
 
+@_says_when_not_saved
 async def api_graph_settings_migrate(request):
     """POST /api/graph/settings/<set_id>/migrate — body: {to_rev, dry_run?}.
 
@@ -24100,10 +24123,12 @@ async def api_graph_settings_migrate(request):
     dry_run = bool(body.get("dry_run", False))
     org = api_auth.organization_scope_from_request(request)
     try:
-        report = graph_ops.migrate_setting_revisions(
+        report = await store_saves.save(org, lambda: graph_ops.migrate_setting_revisions(
             set_id, to_rev, dry_run=dry_run,
             org=org or graph_ops.CALLER_ORG,
-        )
+        ))
+    except store_saves.NotSaved:
+        raise
     except Exception as e:  # noqa: BLE001 — mirror CLI surface
         return JSONResponse({"error": str(e)}, status_code=500)
     # Per-affected setting.changed events fire from settings_ops via the

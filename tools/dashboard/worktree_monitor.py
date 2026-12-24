@@ -50,6 +50,7 @@ from agents.workspace_manager import (
     scan_all_worktrees,
     scan_cache_stats,
 )
+from tools.dashboard import store_saves
 from tools.graph import settings_ops
 from tools.graph.schemas.source_control_review_state import (
     SCHEMA_REVISION as REVIEW_STATE_REVISION,
@@ -932,8 +933,8 @@ async def _refresh_bindings_via_rest(
         cached_state = str((cached or {}).get("state") or "").lower()
         if cached_state in ("closed", "merged"):
             try:
-                settings_ops.upsert_by_key(
-                    REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
+                await asyncio.to_thread(
+                    settings_ops.upsert_by_key, REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
                     cache_key, cached, org=_store_org(row.session_name),
                 )
             except Exception:
@@ -980,8 +981,8 @@ async def _refresh_bindings_via_rest(
             # still being in flight.
             payload["checks_stable"] = len(checks) == len(prev_checks)
             try:
-                settings_ops.upsert_by_key(
-                    REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
+                await asyncio.to_thread(
+                    settings_ops.upsert_by_key, REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
                     cache_key, payload, org=_store_org(row.session_name),
                 )
             except Exception:
@@ -1042,8 +1043,8 @@ async def _refresh_bindings_via_rest(
         if parsed.get("url"):
             payload["url"] = parsed["url"]
         try:
-            settings_ops.upsert_by_key(
-                REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
+            await asyncio.to_thread(
+                settings_ops.upsert_by_key, REVIEW_STATE_SET_ID, REVIEW_STATE_REVISION,
                 cache_key, payload, org=_store_org(row.session_name),
             )
         except Exception:
@@ -1449,14 +1450,17 @@ class WorktreeMonitor:
         return self._source_control_cache.get((session_name, repo_name))
 
     def _clear_persisted_nag_mode(self, key: tuple[str, str]) -> None:
-        """Delete the persisted watch row for ``key`` if one exists."""
-        setting = settings_ops.read_set_key(
-            WATCH_SET_ID,
-            _watch_key(*key),
-            org=_store_org(key[0]),
-        )
-        if setting is not None:
-            settings_ops.remove_setting(setting["id"], org=_store_org(key[0]))
+        """Delete the persisted watch row for ``key`` if one exists, and
+        nobody has set the watch anew meanwhile."""
+        def clear():
+            setting = settings_ops.read_set_key(
+                WATCH_SET_ID,
+                _watch_key(*key),
+                org=_store_org(key[0]),
+            )
+            if setting is not None and key not in self._nag_modes:
+                settings_ops.remove_setting(setting["id"], org=_store_org(key[0]))
+        store_saves.beside(clear, "worktree_monitor: clearing a watch that is over")
 
     def _clear_persisted_terminal_fires(self, key: tuple[str, str]) -> None:
         """Delete all persisted terminal-fire ledger rows for ``key``."""
@@ -2231,7 +2235,8 @@ class WorktreeMonitor:
             fired[review_id] = head_sha
             if head_sha:
                 try:
-                    settings_ops.upsert_by_key(
+                    await asyncio.to_thread(
+                        settings_ops.upsert_by_key,
                         TERMINAL_FIRE_SET_ID,
                         TERMINAL_FIRE_REVISION,
                         _terminal_fire_key(session_name, _repo, review_id, head_sha),
