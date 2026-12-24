@@ -804,6 +804,14 @@ python -m tools.portability restore \
 A torn, altered, structurally incomplete, or newer-format artifact is refused;
 restore never overlays an existing volume.
 
+The copy holds what `STORE_MANIFEST` lists and the files attached to it
+(`attachments/`, `uploads/`). Whatever else lies in the volume, such as logs, is
+not in it; `snapshot` names it at the end, by folder and size. A copy from an
+older release is taken: what it didn't have yet is named, and starts empty. One
+from a newer release is refused, with the name of what this node doesn't know.
+Copies made before the end of December 2026 have no files attached to personal
+notes or pasted to sessions, and said nothing about it: make a new one.
+
 The optional Dolt/beads backend lives in the separate `dolt-data` volume and
 is therefore not silently claimed as part of `/app/data`. When beads is in
 use, export a consistent `beads.sql` while Dolt is also quiesced and pass

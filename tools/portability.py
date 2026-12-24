@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from tools import sqlite_snapshot
 from tools.data_paths import (
+    ATTACHED_FILE_DIRS,
     REFUSE_REAL_DATA_FALLBACK_ENV,
     STORE_MANIFEST,
     resolve_store,
@@ -156,6 +157,25 @@ def _file_rows(payload_root: Path) -> list[dict]:
     return rows
 
 
+def _left_out(root: Path) -> list[dict]:
+    """What lies in the volume and is in no snapshot, by name and size: a
+    person who relies on the copy has to be told, in names of folders only."""
+    taken = {PurePosixPath(store.relative).parts[0] for store in STORE_MANIFEST}
+    taken |= {*ATTACHED_FILE_DIRS, VOLUME_STAMP}
+    taken |= {f"{store.relative}{end}" for store in STORE_MANIFEST if store.kind == "db"
+              for end in ("-wal", "-shm", "-journal")}
+    rows = []
+    for entry in sorted(root.iterdir()):
+        if entry.name in taken:
+            continue
+        size = 0
+        for path in [entry, *(entry.rglob("*") if entry.is_dir() and not entry.is_symlink() else ())]:
+            info = path.lstat()
+            size += info.st_size if stat.S_ISREG(info.st_mode) else 0
+        rows.append({"name": entry.name, "size": size})
+    return rows
+
+
 def _snapshot_id(manifest_without_id: dict) -> str:
     return hashlib.sha256(_canonical_json(manifest_without_id)).hexdigest()
 
@@ -261,6 +281,13 @@ def create_snapshot(
                     f"unsupported store kind {store.kind!r} for {store.key!r}"
                 )
 
+        attached: list[dict] = []
+        for name in ATTACHED_FILE_DIRS:
+            source = root / name
+            attached.append({"relative": name, "present": source.exists()})
+            if source.exists():
+                _copy_directory(source, payload / name, root=root, sqlite_children=False)
+
         stamp = root / VOLUME_STAMP
         if stamp.exists():
             _copy_regular(stamp, payload / VOLUME_STAMP, root=root)
@@ -283,6 +310,8 @@ def create_snapshot(
             "consistency": "quiesced",
             "volume_schema_version": _read_volume_version(root),
             "stores": stores,
+            "attached": attached,
+            "left_out": _left_out(root),
             "files": _file_rows(payload),
             "beads": beads,
         }
@@ -407,37 +436,50 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
             "snapshot volume schema version does not match its payload"
         )
 
-    expected_stores = [
-        (store.key, store.relative, store.kind) for store in STORE_MANIFEST
-    ]
+    # A copy from an older release knows fewer stores: the ones it lacks start
+    # empty here. One with a store this node doesn't know is from a newer one.
+    known = {store.key: store for store in STORE_MANIFEST}
     store_rows = manifest.get("stores", [])
     if not isinstance(store_rows, list) or not all(
         isinstance(row, dict) for row in store_rows
     ):
         raise PortabilityError("snapshot has an invalid store manifest")
-    actual_stores = [
-        (row.get("key"), row.get("relative"), row.get("kind"))
-        for row in store_rows
-    ]
-    if actual_stores != expected_stores:
-        raise PortabilityError("snapshot store manifest does not match this node")
-    for store, row in zip(STORE_MANIFEST, store_rows, strict=True):
-        present = row.get("present")
+    keys = [row.get("key") for row in store_rows]
+    if not all(isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
+        raise PortabilityError("snapshot has an invalid store manifest")
+    if unknown := sorted(set(keys) - set(known)):
+        raise PortabilityError(
+            "this snapshot is from a newer release than this node; it has "
+            f"{', '.join(unknown)}. Install that release first"
+        )
+    if not {"orgs", "personal"} <= set(keys):
+        raise PortabilityError("snapshot has an invalid store manifest")
+    declared: list[tuple[str, str, object]] = []
+    for row in store_rows:
+        store = known[row["key"]]
+        if (row.get("relative"), row.get("kind")) != (store.relative, store.kind):
+            raise PortabilityError("snapshot store manifest does not match this node")
+        declared.append((store.relative, store.kind, row.get("present")))
+    attached = manifest.get("attached", [])
+    if not isinstance(attached, list) or not all(
+        isinstance(row, dict) and row.get("relative") in ATTACHED_FILE_DIRS for row in attached
+    ):
+        raise PortabilityError("snapshot has an invalid list of attached files")
+    declared += [(row["relative"], "dir", row.get("present")) for row in attached]
+    for relative, kind, present in declared:
         if not isinstance(present, bool):
             raise PortabilityError(
-                f"snapshot store {store.key!r} has an invalid presence marker"
+                f"snapshot store {relative!r} has an invalid presence marker"
             )
-        store_path = payload_root / store.relative
+        store_path = payload_root / relative
         if present != store_path.exists():
             raise PortabilityError(
-                f"snapshot store {store.key!r} presence does not match its payload"
+                f"snapshot store {relative!r} presence does not match its payload"
             )
-        if present and store.kind == "dir" and not store_path.is_dir():
-            raise PortabilityError(
-                f"snapshot store {store.key!r} is not a directory"
-            )
-        if present and store.kind in {"db", "file"} and not store_path.is_file():
-            raise PortabilityError(f"snapshot store {store.key!r} is not a file")
+        if present and kind == "dir" and not store_path.is_dir():
+            raise PortabilityError(f"snapshot store {relative!r} is not a directory")
+        if present and kind in {"db", "file"} and not store_path.is_file():
+            raise PortabilityError(f"snapshot store {relative!r} is not a file")
 
     expected_files: dict[str, dict] = {}
     for row in manifest.get("files", []):
@@ -748,6 +790,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _size(count: int) -> str:
+    for unit in ("bytes", "KB", "MB"):
+        if count < 1000:
+            return f"{count:.0f} {unit}"
+        count /= 1000
+    return f"{count:.1f} GB"
+
+
+def lacking(manifest: dict) -> list[str]:
+    """What a restored copy did not have, in a person's words."""
+    said = []
+    if "attached" not in manifest:
+        said.append("pictures and files attached to your own notes and to sessions "
+                    "(copies made before the end of December 2026 have none)")
+    missing = {store.key for store in STORE_MANIFEST} - {row["key"] for row in manifest["stores"]}
+    if missing:
+        said.append("newer parts, which start empty: " + ", ".join(sorted(missing)))
+    return said
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -772,6 +834,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"portability: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
+    if args.command == "snapshot" and result["left_out"]:
+        print("Not in this copy: " + ", ".join(
+            f"{row['name']} ({_size(row['size'])})" for row in result["left_out"]), file=sys.stderr)
+    if args.command == "restore":
+        for what in lacking(result):
+            print(f"This copy did not have {what}.", file=sys.stderr)
     return 0
 
 

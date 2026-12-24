@@ -160,6 +160,12 @@ STORE_MANIFEST: tuple = (
           "organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories"),
 )
 
+#: Files that belong to records in the stores above and lie beside them, in no
+#: store of their own: the personal store's attachments, pictures pasted to
+#: sessions, and (``uploads/fleet``) attachments that came from another of the
+#: operator's computers. An organization's lie in ``orgs/`` with its store.
+ATTACHED_FILE_DIRS: tuple = ("attachments", "uploads")
+
 STORES_BY_KEY = {store.key: store for store in STORE_MANIFEST}
 
 #: The operator's local stores, derived from the manifest (the rows with

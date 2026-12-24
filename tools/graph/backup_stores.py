@@ -88,6 +88,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.data_paths import (  # noqa: E402
+    ATTACHED_FILE_DIRS,
     DATA_ROOT,
     STORE_MANIFEST,
     resolve_store,
@@ -127,8 +128,7 @@ _OPTIONAL = {"beads"} | set(
 # Live data dirs under the data root that predate (or sit outside) the
 # volume contract. Best-effort offsite coverage; absence is not an error.
 _OFF_MANIFEST_DATA_DIRS = (
-    "attachments",
-    "uploads",
+    *ATTACHED_FILE_DIRS,
     "experiments",
     "voice-captures",
     "voice-traces",

@@ -447,6 +447,97 @@ def test_snapshot_refuses_an_uninitialized_directory(tmp_path):
         )
 
 
+def _small_node(volume: Path) -> dict[str, bytes]:
+    """The least a snapshot takes for a node, with attached files where the app puts them."""
+    (volume / "orgs").mkdir(parents=True)
+    for name in ("personal.db", "dashboard.db", "orgs/shed.db"):
+        db = sqlite3.connect(volume / name)
+        db.execute("create table t (x)")
+        db.commit()
+        db.close()
+    files = {name: os.urandom(300) for name in (
+        "attachments/ab/ab12.png", "uploads/fleet/cd/cd34.pdf", "uploads/pasted.png",
+        "orgs/attachments/ef/ef56.png", "orgs/uploads/fleet/01/0123.png", "agent-runs/s/u.jsonl")}
+    for name, data in files.items():
+        path = volume / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (volume / "attachments/ab/ab12.png").chmod(0o600)
+    return files
+
+
+def _rewritten(artifact: Path, target: Path, change) -> Path:
+    """The same copy as if another release had made it: its manifest changed, whole."""
+    from tools.portability import _canonical_json, _snapshot_id
+
+    with tarfile.open(artifact) as source, tarfile.open(target, "w:gz") as out:
+        for member in source.getmembers():
+            data = source.extractfile(member).read() if member.isfile() else None
+            if member.name == SNAPSHOT_MANIFEST:
+                manifest = json.loads(data)
+                manifest.pop("snapshot_id")
+                change(manifest)
+                manifest["snapshot_id"] = _snapshot_id(manifest)
+                data = _canonical_json(manifest)
+                member.size = len(data)
+            out.addfile(member, io.BytesIO(data) if data is not None else None)
+    return target
+
+
+def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys):
+    """SEEN 2026-12-24: the personal store's attachments, those from another computer and
+    pictures pasted to sessions were in no snapshot, and nothing said so."""
+    from tools.portability import main
+
+    files = _small_node(tmp_path / "old")
+    (tmp_path / "old/logs").mkdir()
+    (tmp_path / "old/logs/dashboard.log").write_bytes(b"x" * 2_500_000)
+    (tmp_path / "old/personal.db-wal").write_bytes(b"")
+    artifact = tmp_path / "copy.tar.gz"
+    assert main(["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced"]) == 0
+    assert capsys.readouterr().err == "Not in this copy: logs (2 MB)\n"
+    assert main(["restore", str(artifact), str(tmp_path / "new")]) == 0
+    assert capsys.readouterr().err == ""
+    for name, data in files.items():
+        assert (tmp_path / "new" / name).read_bytes() == data, name
+    assert (tmp_path / "new/attachments/ab/ab12.png").stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / "new/logs").exists()
+
+
+def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
+    from tools.portability import main
+
+    _small_node(tmp_path / "old")
+    for name in ("attachments", "uploads"):
+        __import__("shutil").rmtree(tmp_path / "old" / name)
+    artifact = tmp_path / "copy.tar.gz"
+    create_snapshot(tmp_path / "old", artifact, quiesced=True)
+
+    def older(manifest):
+        del manifest["attached"], manifest["left_out"]
+        manifest["stores"] = [row for row in manifest["stores"] if row["key"] != "shared_folders"]
+
+    assert main(["restore", str(_rewritten(artifact, tmp_path / "older.tar.gz", older)), str(tmp_path / "new")]) == 0
+    said = capsys.readouterr().err
+    assert "did not have pictures and files attached" in said and "start empty: shared_folders" in said
+    assert (tmp_path / "new/personal.db").is_file()
+
+    def newer(manifest):
+        manifest["stores"].append({"key": "dreams", "relative": "dreams.db", "kind": "db", "present": False})
+
+    with pytest.raises(PortabilityError, match="newer release than this node; it has dreams"):
+        restore_snapshot(_rewritten(artifact, tmp_path / "newer.tar.gz", newer), tmp_path / "other")
+    assert not (tmp_path / "other").exists()
+    for wrong in (lambda m: m["stores"].append(m["stores"][0]),
+                  lambda m: m["stores"].pop(0),
+                  lambda m: m["stores"][0].update(relative="elsewhere"),
+                  lambda m: m["attached"][0].update(relative="../out"),
+                  lambda m: m["attached"][0].update(present=True)):
+        with pytest.raises(PortabilityError):
+            restore_snapshot(_rewritten(artifact, tmp_path / "wrong.tar.gz", wrong), tmp_path / "other")
+        (tmp_path / "wrong.tar.gz").unlink()
+
+
 def test_torn_snapshot_is_detected_before_restore(tmp_path):
     volume = tmp_path / "node"
     _seed_node(volume)
