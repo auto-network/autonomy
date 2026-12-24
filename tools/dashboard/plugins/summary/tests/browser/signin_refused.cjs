@@ -4,8 +4,8 @@ const shots = process.env.STOP_SHOTS || '';
 require('./closed_world.cjs').play('signin refused', async w => {
   const {out, t, open, text} = w, S = {kind: 'session', ref: 's1@a', label: 'The lending desk'}, at = '2026-12-24T21:21:00.000Z', href = '/welcome?assistant=1&renew=claude&account=a1';
   const one = (more = {}) => ({id: 'a1', harness: 'claude', name: 'Claude', account: '', shared: false, renewed: false, sessions: [{ref: 's1@a', title: 'Lending desk'}, {ref: 's2@b', title: 'Garden website'}], href, ...more});
-  let l = [], asks = [], start = true, extra = {}, stopped = null;
-  const world = s => { const o = s.orgs[0]; o.id = 'o'; o.name = 'Tool Library'; o.messages = []; o.overview = null; o.box = null; o.talk = null; delete o.sessions; s.look = {}; delete s.backup; delete s.disk; Object.assign(s, extra); s.selected = {org: 'o', topic: asks.length ? 'g' : 'quiet'};
+  let l = [], asks = [], start = true, extra = {}, stopped = null, org = {};
+  const world = s => { const o = s.orgs[0]; o.id = 'o'; o.name = 'Tool Library'; o.messages = []; o.overview = null; o.box = null; o.talk = null; delete o.sessions; delete o.trouble; Object.assign(o, org); s.look = {}; delete s.backup; delete s.disk; Object.assign(s, extra); s.selected = {org: 'o', topic: asks.length ? 'g' : 'quiet'};
     o.topics = asks.length ? [{id: 'g', label: 'Desk', title: 'Desk', now: '', source: S, working: 1, asks}] : [{id: 'quiet', label: 'All', title: 'Nothing waiting', now: '', source: {kind: 'session', ref: ''}, asks: []}];
     if (asks.length) delete o.quiet; else o.quiet = {lately: [], ...(start ? {start: {can: true, workspace: 'x'}} : {})}; delete o.stopped; if (stopped) o.stopped = stopped; if (l.length) s.signins = l; else delete s.signins; return s; };
   const pull = async () => { await t.js(`document.dispatchEvent(new Event('visibilitychange'))`); await t.wait(1300); }, all = async () => (await text('#sv')).replace(/\u2011/g, '-'), posts = () => w.tries.filter(x => x.path.endsWith('/restart')).map(x => decodeURIComponent(x.path));
@@ -48,6 +48,8 @@ require('./closed_world.cjs').play('signin refused', async w => {
   extra = {disk: {text: 'Attic has 12 GB left.', tight: true}}; await pull(); out['a full disk needs nothing of them, and is said'] = /^Nothing needs you Attic has 12 GB left\. One session/.test(await clear());
   extra = {}; l = [one()]; await t.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 860, deviceScaleFactor: 1, mobile: false}); await t.wait(900); await t.js(`(b=>b&&b.click())(document.querySelector('.topics [data-id=g]'))`); await pull(); await shot('refused-empty-wide');
   out['wide: nowhere either'] = !N.test(await all()) && /Claude signed you out/.test(await all());
+  org = {trouble: 'not set up'}; await pull(); const help = await t.js(`(e=>e?e.textContent:'')(document.querySelector('.big.first .low .why'))`); l = []; await pull();
+  out['wide: what to do with an organization that can\'t be read stays beside it'] = help.length > 10 && help === await t.js(`(e=>e?e.textContent:'')(document.querySelector('.big.first .low .why'))`) && !N.test(help); if (!out['wide: what to do with an organization that can\'t be read stays beside it']) console.log(help); org = {};
   start = false; await begin([one()]); out['where a new session would be refused too there is no box to begin one'] = !/Starts a session|What should happen next/.test(await all()) && same(await button(), ['Sign in to Claude', href, true]); await shot('refused-one'); start = true;
   await begin([one()], [{id: 'k:9', ask: 'Lend the drills?', why: 'w', default: 'y', detail: [], ref: S, asked_at: at, state: 'ask', updated_at: at, options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}, {id: 'n', label: 'No', then: {title: 'x', steps: []}}]}]);
   await t.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 860, deviceScaleFactor: 1, mobile: false}); await t.wait(900);
