@@ -815,7 +815,9 @@ bash quickstart.sh --source https://github.com/auto-network/autonomy.git --resto
 
 It never overwrites an Autonomy that is there, asks before it begins, and leaves
 nothing behind when the copy is refused. Sign in with your password or your recovery
-code; a passkey of the old computer does not work on the new one.
+code; a passkey of the old computer does not work on the new one. If a service
+you started inside a session kept its data in a workspace's folder, give that folder
+back to its user after a restore.
 
 Every SQLite store (including every `orgs/*.db`) is copied through SQLite's
 backup API; WAL sidecars are never copied. Every resulting file is recorded
