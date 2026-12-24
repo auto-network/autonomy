@@ -14,7 +14,7 @@ Left out of the tar, because a VM gets them another way or not at all:
   directory (the guest's own, streamed back to the dashboard);
 * the beads tracker mount and its ``/dev/null`` masks;
 * the platform snapshot at ``/workspace/repo`` (the repository arrives as a
-  git bundle, work breakdown E1) and the ``data/uploads`` view under it;
+  git bundle, work breakdown E1);
 * every secret: no session token is minted for a VM (§3.3), sign-ins and
   vault links arrive sealed through ``POST /api/session/{s}/secrets``, and a
   secret env value (from the vault, the dashboard's own environment, or a

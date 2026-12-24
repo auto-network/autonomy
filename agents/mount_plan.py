@@ -126,7 +126,7 @@ class MountPlan:
 
     ``specs()`` returns INSERTION order. There is no global depth sort: the
     launcher already inserts parents before children for the real nested cases
-    (.beads before its credential mask; /workspace/repo before its data/uploads),
+    (.beads before its credential mask),
     and a global sort would reorder unrelated defaults.
     """
 

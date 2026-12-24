@@ -3,7 +3,7 @@
 All four launch paths (dispatch, librarian, chatwith, terminal) go through
 launch_session(), which handles:
 - Credential resolution (one implementation)
-- Default volume mounts: platform snapshot (ro), data/uploads (ro),
+- Default volume mounts: platform snapshot (ro),
   .beads (rw, credential key masked), per-run sessions dir
 - Session directory creation
 - Writing .session_meta.json with type + metadata + timestamp
@@ -2420,18 +2420,6 @@ def build_mount_plan(
         if snapshot is not None:
             plan.set(own(snapshot, "/workspace/repo:ro"), replace=False)
 
-    # Nested data/uploads view — only where its mount point exists (a read-only
-    # /workspace/repo without data/uploads makes runc's mkdir an OCI failure).
-    repo_mount_host = next(
-        (s.source for s in plan.specs() if s.dest == "/workspace/repo"), None,
-    )
-    uploads_target = "/workspace/repo/data/uploads"
-    if (repo_mount_host is not None
-            and (Path(repo_mount_host) / "data" / "uploads").is_dir()
-            and not plan.has_dest("/workspace/repo/data")
-            and not plan.has_dest(uploads_target)):
-        plan.set(own(DATA_ROOT / "uploads", f"{uploads_target}:ro"), replace=False)
-
     # Capability mounts / shim / skills (launch_session only; fill-if-absent, so a
     # caller mount at the same dest still wins).
     shim_env: dict = {}
@@ -3043,14 +3031,8 @@ def prepare_launch(
     # decoration. Anything mounted is fully readable. That is why the platform
     # mount is a git snapshot (code only — a checkout reproduces no gitignored
     # key, org DB, or secret) and never the live host root (auto-j3oj3), and
-    # why host ``data/`` is exposed only as the single deliberate
-    # ``data/uploads`` read-only mount below (built in build_mount_plan).
-    try:
-        # Pre-create so docker binds the operator-owned directory instead of
-        # manufacturing a root-owned one inside the live repo.
-        (DATA_ROOT / "uploads").mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
+    # why nothing of the host's ``data/`` is shared by all sessions: a file
+    # sent to a session lies in its own run directory (``.uploads``).
     # One dest-keyed plan, built once through the shared builder and emitted once
     # (declare->resolve->emit, bead auto-vm8qh). Origins are DERIVED from source
     # paths, so platform-managed mounts under DATA_ROOT/REPO_ROOT resolve as NODE

@@ -2,7 +2,7 @@
 
 Database: data/auth.db
 Owned by the dashboard process. Session containers never see it: they get
-the repo snapshot and, of data/, only data/uploads read-only
+the repo snapshot and nothing that all sessions share of data/
 (agents/session_launcher.py). A host terminal mounts the whole data root
 writable, by design -- it also holds the host Docker socket, i.e. the
 operator's own machine authority.

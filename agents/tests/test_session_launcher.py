@@ -1901,37 +1901,16 @@ def test_sessions_get_no_secret_mount_at_launch(
     assert "autonomy-secrets" not in joined
     assert "dst=/run/secrets" not in joined
 
-def test_uploads_dir_mounted_read_only_for_file_handoff(
+def test_no_session_gets_the_folder_of_everybodys_uploads(
     tmp_path, fake_creds, fake_crosstalk, captured_run, platform_snapshot,
 ):
-    """POST /api/upload handoff path stays readable wherever its mount point
-    exists — the snapshot (tracked .gitkeep) and platform worktrees."""
-    _run(output_dir=str(tmp_path / "run"))
-    uploads = f"{session_launcher.REPO_ROOT / 'data' / 'uploads'}:/workspace/repo/data/uploads:ro"
-    assert uploads in _mount_specs(captured_run[0])
-
+    """What is sent to a session lies in its own run directory."""
     worktree = tmp_path / "wt2"
     (worktree / "data" / "uploads").mkdir(parents=True)
-    _run(output_dir=str(tmp_path / "run2"),
-         mounts={str(worktree): "/workspace/repo"})
-    assert uploads in _mount_specs(captured_run[1])
-
-
-def test_uploads_bind_skipped_when_mount_point_missing(
-    tmp_path, fake_creds, fake_crosstalk, captured_run, platform_snapshot,
-):
-    """A repo at /workspace/repo without data/uploads must lose the uploads
-    bind, not the launch: runc cannot mkdir a mount point under a read-only
-    parent, so a blind nested bind is a deterministic fleet-stopping OCI
-    failure (caught by the auto-j3oj3 pre-merge smoke)."""
-    worktree = tmp_path / "foreign-repo"
-    worktree.mkdir()
-    result = _run(output_dir=str(tmp_path / "run"),
-                  mounts={str(worktree): "/workspace/repo:ro"})
-    assert result is not None
-    specs = _mount_specs(captured_run[0])
-    assert f"{worktree}:/workspace/repo:ro" in specs
-    assert not any("/workspace/repo/data/uploads" in s for s in specs)
+    _run(output_dir=str(tmp_path / "run"))
+    _run(output_dir=str(tmp_path / "run2"), mounts={str(worktree): "/workspace/repo"})
+    for cmd in captured_run[:2]:
+        assert not any("data/uploads" in spec for spec in _mount_specs(cmd))
 
 
 def test_beads_credential_key_is_masked(
@@ -2434,7 +2413,6 @@ def test_golden_mount_argv_is_byte_identical(
         "-v", "{RUN}/sessions:/home/agent/.claude/projects",
         "-v", "{TMP}/wsmount:/opt/data:ro",
         "-v", "{SNAP}:/workspace/repo:ro",
-        "-v", "{DATA}/uploads:/workspace/repo/data/uploads:ro",
         "-v", "{RUN}/cap-bin:/etc/autonomy/cap-bin:ro",
         "-v", "{TMP}/codex-config.toml:/home/agent/.codex/config.toml:ro",
         "-v", "{TMP}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro",

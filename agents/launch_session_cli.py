@@ -317,7 +317,7 @@ def main() -> int:
         # read-only git snapshot, never the live host root (its data/ carries
         # org DBs and private keys, and container uid == host uid so a mount
         # is fully readable — auto-j3oj3). The .beads dolt credential is
-        # masked; data/uploads is the one deliberate host-data view.
+        # masked.
         # One dest-keyed plan, built through the SAME shared builder as
         # launch_session, so both entry points share one mount path (auto-vm8qh).
         # The CLI's --worktree/--git-dir are its caller mounts; origins are
