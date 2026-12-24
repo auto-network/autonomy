@@ -200,15 +200,23 @@ def give_back(*, only_ask: bool = False) -> str:
         name = _own_label()
         if name is None:
             return "none"
+        ticket = _tickets().get(name)
         args = {}
         if not only_ask:
-            # Kept here first: a ticket nobody holds would lock the name.
-            args["ticket"] = secrets.token_hex(32)
-            _keep_ticket(name, args["ticket"])
-        reply = _try("serve.name.give-back", name, FIRST_WAIT_S, **args)
-        if reply and reply.get("can") is True and (only_ask or reply.get("given_back") is True):
+            # Kept here first: a ticket nobody holds would lock the name. And
+            # one that is here is never replaced: after a try that broke off
+            # it may be the only one that fits.
+            if ticket is None:
+                ticket = secrets.token_hex(32)
+                _keep_ticket(name, ticket)
+            args["ticket"] = ticket
+        reply = _try("serve.name.give-back", name, FIRST_WAIT_S, **args) or {}
+        if only_ask and (reply.get("can") is True
+                         or reply.get("why") == "given_back" and ticket is not None):
             return "free"
-        logger.info("own name: stays taken (%s)", (reply or {}).get("why"))
+        if reply.get("given_back") is True:
+            return "free"
+        logger.info("own name: stays taken (%s)", reply.get("why"))
     except Exception:
         logger.warning("own name: could not be given back", exc_info=True)
     return "stays"

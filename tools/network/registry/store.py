@@ -1655,16 +1655,18 @@ class RegistryStore:
             raise
 
     @_locked
-    def names_given(self, *, ticket: Optional[str] = None,
+    def names_given(self, *, asked: str = "", ticket: Optional[str] = None,
                     kept_since: int = 0) -> list[tuple[str, str, str]]:
         """(name, owner's uuid, state) of every allocated domain. One that was
-        given back is left out for whoever has its *ticket* (names.ticket_mark),
-        and for everybody once it was given back before *kept_since*."""
+        given back is left out for everybody once that was before *kept_since*,
+        and until then only where it is the very domain *asked* for, with its
+        own *ticket* (names.ticket_mark)."""
         return [(row["zone"].split(".", 1)[0], row["org_uuid"], row["state"])
                 for row in self._conn.execute(
                     "SELECT zone, org_uuid, state FROM serve_zones WHERE binding_kind = 'registry'"
-                    " AND NOT (state = 'given-back' AND (binding_value IS ? OR updated_at < ?))",
-                    (ticket, kept_since))]
+                    " AND NOT (state = 'given-back' AND"
+                    "          (updated_at < ? OR (zone = ? AND binding_value IS ?)))",
+                    (kept_since, asked, ticket))]
 
     @_locked
     def claim_name(self, zone: str, *, org: str, now: int, refusal,
@@ -1675,16 +1677,20 @@ class RegistryStore:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             why = refusal(self.names_given.__wrapped__(
-                self, ticket=ticket, kept_since=kept_since))
+                self, asked=zone, ticket=ticket, kept_since=kept_since))
             if why is None:
-                # Left out above and so not refused: free for this one.
+                # Left out above and so not refused: free for this one. The one
+                # who gave it back and goes on after all keeps their row, so
+                # that its first week isn't begun anew.
                 self._conn.execute(
-                    "DELETE FROM serve_zones WHERE zone = ? AND state = 'given-back'", (zone,))
+                    "DELETE FROM serve_zones WHERE zone = ? AND state = 'given-back'"
+                    " AND org_uuid != ?", (zone, org))
                 self._conn.execute(
                     "INSERT INTO serve_zones (zone, org_uuid, binding_kind, binding_value,"
                     " state, verified_at, created_at, updated_at)"
                     " VALUES (?, ?, 'registry', ?, 'active', ?, ?, ?)"
                     " ON CONFLICT (zone) DO UPDATE SET state = 'active',"
+                    " binding_value = excluded.binding_value,"
                     " verified_at = excluded.verified_at, updated_at = excluded.updated_at"
                     " WHERE serve_zones.org_uuid = excluded.org_uuid",
                     (zone, org, org, now, now, now))
@@ -1699,13 +1705,19 @@ class RegistryStore:
                        claimed_after: int, now: int) -> tuple[Optional[str], list[str]]:
         """Give the name back that *org* claimed after *claimed_after*: why it
         can't be, or None and the reservations under it, which end with it.
-        Without a *ticket* it is only asked. A name in use stays: something
+        Once more with the same *ticket* gives the same yes, so that a lost
+        answer can be asked for again. Without a *ticket* it is only asked. A name in use stays: something
         shared, or more than the one address of a dashboard being set up."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             row = self._conn.execute(
-                "SELECT created_at FROM serve_zones WHERE zone = ? AND org_uuid = ?"
-                " AND binding_kind = 'registry' AND state = 'active'", (zone, org)).fetchone()
+                "SELECT created_at, state, binding_value FROM serve_zones WHERE zone = ?"
+                " AND org_uuid = ? AND binding_kind = 'registry'"
+                " AND state IN ('active', 'given-back')", (zone, org)).fetchone()
+            if row is not None and row["state"] == "given-back":
+                self._conn.rollback()
+                return (None if ticket is not None and ticket == row["binding_value"]
+                        else "given_back"), []
             under = [r["reservation_id"] for r in self._conn.execute(
                 "SELECT reservation_id, host FROM serve_hosts WHERE org_uuid = ?", (org,))]
             why = ("not_yours" if row is None

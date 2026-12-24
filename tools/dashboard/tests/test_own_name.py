@@ -250,3 +250,31 @@ def test_a_server_that_knows_no_tickets_still_answers_about_that_name(api, netwo
         {"ok": False, "error": "bad-request"} if "ticket" in args else ask(tunnel, op, args)))
     network.maya = network.ben
     assert own_name.check("maya12")["state"] == "taken"
+
+
+@pytest.mark.parametrize("first_answer", ["came", "was lost"])
+def test_starting_again_a_second_time_keeps_the_ticket_that_fits(api, network, first_answer, monkeypatch):
+    """The name was given back, then starting again broke off, or its answer
+    never came. The next tap must not make a ticket nobody at the network knows."""
+    own_name.claim("maya12")
+    if first_answer == "was lost":
+        with monkeypatch.context() as while_away:
+            while_away.setattr(own_name, "_ask", lambda op, name, **args: (
+                network.ask(network.maya, op, {"name": name, "ticket": args["ticket"]}),
+                (_ for _ in ()).throw(own_name.NameUnknown("the line is gone")))[0])
+            assert own_name.give_back() == "stays"
+    else:
+        assert own_name.give_back() == "free"
+    ticket = own_name._tickets()["maya12"]
+    assert own_name.give_back(only_ask=True) == "free"
+    assert own_name.give_back() == "free"
+    assert own_name._tickets() == {"maya12": ticket}
+    network.maya = network.ben
+    assert own_name.claim("maya12") == "maya12.serve.auto.network"
+
+
+def test_who_goes_on_after_all_takes_the_name_back(api, network):
+    own_name.claim("maya12")
+    assert own_name.give_back() == "free"
+    assert own_name.claim("maya12") == "maya12.serve.auto.network"
+    assert own_name.check("maya12")["state"] == "yours"

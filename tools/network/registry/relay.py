@@ -2205,8 +2205,10 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
         return {"name": name, "can": why is None, "why": why,
                 "given_back": why is None and ticket is not None}
     kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
-    given = store.names_given(**kept)
-    mine = next((n for n, owner, _state in given if owner == tunnel.org), None)
+    given = store.names_given(
+        asked=names.domain_of(name) if isinstance(name, str) else "", **kept)
+    mine = next((n for n, owner, state in given
+                 if owner == tunnel.org and state != names.GIVEN_BACK), None)
     if op == "serve.name.check":
         why = names.refusal(name, tunnel.org, given)
     else:

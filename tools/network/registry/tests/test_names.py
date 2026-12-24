@@ -249,6 +249,53 @@ def test_for_others_a_name_given_back_is_free_when_its_certificates_have_run_out
     assert app.state.store.names_given() == [("maya12", ben.org, "active")]
 
 
+def test_giving_back_twice_with_the_same_ticket_is_the_same_yes(app, clock, maya):
+    """The first answer was lost, or starting again broke off after it."""
+    with maya.connected() as mine:
+        claim(mine, "maya12")
+        assert give_back(mine, "maya12", ticket=TICKET)["given_back"] is True
+        assert give_back(mine, "maya12")["why"] == "given_back"
+        other = give_back(mine, "maya12", ticket=OTHER_TICKET)
+        assert (other["given_back"], other["why"]) == (False, "given_back")
+        clock.now += 8 * DAY
+        assert give_back(mine, "maya12", ticket=TICKET)["given_back"] is True
+    row = app.state.store.get_serve_zone("maya12.serve.auto.network")
+    assert (row["state"], row["updated_at"]) == ("given-back", NOW), "the 90 days begin once"
+
+
+def test_a_ticket_counts_for_its_own_name_only(app, maya, ben):
+    """Else one person could give back name after name, each locked for 90 days."""
+    def with_ticket(ws, op, name):
+        return _ctrl(ws, op, {"name": name, "ticket": TICKET})
+
+    with maya.connected() as mine, ben.connected() as his:
+        claim(mine, "maya12")
+        give_back(mine, "maya12", ticket=TICKET)
+        for op in ("serve.name.check", "serve.name.claim"):
+            assert with_ticket(mine, op, "garden-robin")["why"] == "have_one"
+        # Whoever begins anew on that computer may want another name.
+        assert with_ticket(his, "serve.name.claim", "garden-robin")["free"] is True
+    assert sorted(app.state.store.names_given()) == [
+        ("garden-robin", ben.org, "active"), ("maya12", maya.org, "given-back")]
+
+
+def test_who_gave_it_back_and_goes_on_after_all_takes_it_again(app, clock, maya):
+    with maya.connected() as mine:
+        zone = claim(mine, "maya12")["zone"]
+        clock.now += 3 * DAY
+        give_back(mine, "maya12", ticket=TICKET)
+        assert check(mine, "maya12")["mine"] is None
+        assert claim(mine, "maya12")["free"] is False                # not without the ticket
+        assert publish(mine, zone)["ok"] is False
+        got = _ctrl(mine, "serve.name.claim", {"name": "maya12", "ticket": TICKET})
+        assert (got["free"], got["mine"]) == (True, "maya12")
+        assert publish(mine, zone)["ok"] is True
+        clock.now += 5 * DAY
+        assert give_back(mine, "maya12")["why"] == "too_late", "its first week goes on"
+    row = app.state.store.get_serve_zone(zone)
+    assert (row["state"], row["binding_value"]) == ("active", maya.org)
+
+
 def test_a_name_older_than_a_week_or_somebody_elses_stays(app, clock, maya, ben):
     with maya.connected() as mine, ben.connected() as his:
         claim(mine, "maya12")
