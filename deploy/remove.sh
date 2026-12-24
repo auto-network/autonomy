@@ -101,3 +101,19 @@ echo "Done. Now restart the computer (with Docker Desktop: restart Docker). Unti
 echo "Autonomy worked with stay in its memory."
 echo "Still there, if you had them: Docker itself, the installer's file where you downloaded it, images of"
 echo "your own workspaces (docker images), and a folder of your own that you chose for the data."
+
+# What a build leaves behind carries no name of ours, so it is only told: it can be
+# another project's. "Up to", because images share parts and Docker counts them in each.
+unnamed="$(docker images --filter dangling=true --format '{{.Size}}' 2>/dev/null)"
+cache="$(docker system df --format '{{.Type}}={{.Size}}' 2>/dev/null | sed -n 's/^Build Cache=//p')"
+[[ "$cache" != 0B ]] || cache=""
+if [[ -n "$unnamed$cache" ]]; then
+    gb="$(printf '%s\n' "$unnamed" "$cache" | awk '
+        /[0-9]TB$/ { s += $1 * 1000 } /[0-9]GB$/ { s += $1 } /[0-9]MB$/ { s += $1 / 1000 }
+        END { if (s >= 0.5) printf " up to %.0f GB", s }')"
+    echo
+    echo "Docker still holds${gb:- something} from building. Some of it may belong to your other projects."
+    echo "To free it:"
+    [[ -z "$unnamed" ]] || echo "    docker image prune"
+    [[ -z "$cache" ]] || echo "    docker builder prune"
+fi

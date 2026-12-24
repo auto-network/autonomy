@@ -34,6 +34,8 @@ elif a[:2] == ["network", "ls"]: out("networks")
 elif a[1] == "inspect":
     if not any(o["name"] == a[-1] for o in state[a[0] + "s"]): print(); sys.exit(1)  # as the real one: an empty line
     print(a[-1])
+elif a[:3] == ["images", "--filter", "dangling=true"]: print(os.environ.get("T_UNNAMED", ""), end="")
+elif a[:2] == ["system", "df"]: print("Images=9GB\nBuild Cache=" + os.environ.get("T_CACHE", "0B"))
 elif a[0] == "images":
     for o in state["images"]: print(*o["name"].rsplit(":", 1), "<none>")
 else:
@@ -109,6 +111,22 @@ def test_what_something_else_uses_stays_and_is_named(tmp_path):
 def test_without_autonomy_it_says_so(tmp_path):
     result, left = _run(tmp_path, OTHERS)
     assert result.returncode == 0 and "Nothing of Autonomy's" in result.stdout and left == OTHERS
+
+
+@pytest.mark.parametrize("unnamed, cache, says, lines", [
+    ("1.2GB\n800MB\n", "3.7GB", "Docker still holds up to 6 GB from building.", ["docker image prune", "docker builder prune"]),
+    ("5.3GB\n", "0B", "Docker still holds up to 5 GB from building.", ["docker image prune"]),
+    ("", "12MB", "Docker still holds something from building.", ["docker builder prune"]),
+    ("", "0B", None, []),
+])
+def test_what_builds_left_without_a_name_is_told_and_not_deleted(tmp_path, monkeypatch, unnamed, cache, says, lines):
+    """SEEN on Windows: 'Done.', and 10 GB stayed. Another project's can be among it."""
+    monkeypatch.setenv("T_UNNAMED", unnamed)
+    monkeypatch.setenv("T_CACHE", cache)
+    result, left = _run(tmp_path, BOTH, answer="remove\n")        # the stand-in knows no prune: one would fail
+    assert result.returncode == 0 and "Done." in result.stdout and left == OTHERS, result.stderr
+    assert (says in result.stdout) if says else ("from building" not in result.stdout)
+    assert [line.strip() for line in result.stdout.splitlines() if line.endswith(" prune")] == lines
 
 
 def test_the_exact_names_are_those_the_code_gives():

@@ -222,11 +222,10 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
     [[ -n "$have" && "$(printf '%s\n%s\n' "$LOCAL_DOOR_API" "$have" | sort -V | head -1)" == "$LOCAL_DOOR_API" ]] \
         && echo checked || true
 }
-# How to open it the first time. Nothing about a code on a machine that is set up.
 unused_code() {  # unused_code <dashboard container>: said when a person's install code found somebody here
     docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
 }
-
+# How to open it the first time. Nothing about a code on a machine that is set up.
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.

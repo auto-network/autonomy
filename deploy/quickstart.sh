@@ -146,11 +146,10 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
     [[ -n "$have" && "$(printf '%s\n%s\n' "$LOCAL_DOOR_API" "$have" | sort -V | head -1)" == "$LOCAL_DOOR_API" ]] \
         && echo checked || true
 }
-# How to open it the first time. Nothing about a code on a machine that is set up.
 unused_code() {  # unused_code <dashboard container>: said when a person's install code found somebody here
     docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
 }
-
+# How to open it the first time. Nothing about a code on a machine that is set up.
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
@@ -323,7 +322,7 @@ choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; e
 }
 
 # ── 2. Build ─────────────────────────────────────────────────────────────────
-confirm "Build the node and start it as role '$ROLE_KIND'?" || exit 1
+confirm "Build Autonomy and start it now?" || exit 1
 # The build reads no setting; the two values Compose requires to load the file
 # are given here only so it loads.
 AUTONOMY_HOST_HOME="$HOME" AUTONOMY_SUBNET=172.31.255.0/24 \
@@ -462,7 +461,7 @@ print('fleet-direct row:', f.load())"
 fi
 
 echo
-echo "Node is up. Open it:"
+echo "Autonomy is running. Open it:"
 DASHBOARD="$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
     --filter label=com.docker.compose.service=dashboard)"
 first_visit "$DASHBOARD"
@@ -473,10 +472,8 @@ fi
 if [[ "$ROLE_KIND" == fleet ]] && UNUSED="$(unused_code "$DASHBOARD")"; then
     printf '\n%s\n' "$UNUSED"; exit 0
 fi
-echo "Next, in the operator's browser:"
 case "$ROLE_KIND" in
-    first-org) echo "  Create the identity for org '$ROLE_VALUE' (password) on the welcome page; the token in ~/.claude/.setup-token serves inference." ;;
-    fleet)     echo "  The page shows the machine comparison code; approve it from the parent dashboard's inbox. Settings, credentials, and inference config arrive by fleet sync." ;;
-    org)       echo "  Create this machine's own identity (password), then the org invitation completes; approval may be asynchronous." ;;
-    bare)      echo "  No role yet. Fleet: paste the fleet invitation at /network/join. Org: create an identity, then paste the org invitation." ;;
+    fleet) echo "Next: open the address above. When the page and your other computer show the same code, approve this one there." ;;
+    org)   echo "Next: open the address above and follow the page. Somebody in the organization may have to let you in." ;;
+    *)     echo "Next: open the address above and follow the page." ;;
 esac

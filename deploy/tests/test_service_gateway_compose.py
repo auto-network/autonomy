@@ -216,6 +216,8 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
 
     result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stderr
+    # Its last words are for a person, not about roles.
+    assert result.stdout.splitlines()[-1] == "Next: open the address above and follow the page."
 
     calls = log.read_text().splitlines()
     builds = [c for c in calls if " build " in f" {c} "]
