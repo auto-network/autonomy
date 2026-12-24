@@ -84,6 +84,12 @@ def test_deliver_script_heals_an_orphaned_bind_and_refuses_tmpfs():
     assert 'mv -f "/run/secrets/fleet-ssh-key.tmp" "/run/secrets/fleet-ssh-key"' in script
 
 
+def _no_users_of_its_own(monkeypatch):
+    """A session on Docker's ordinary runtime, without asking Docker."""
+    monkeypatch.setattr(secret_ramfs, "_enter_args",
+                        lambda c, pid, uid=None: ["-t", str(pid), "-m"])
+
+
 def test_deliver_pipes_plaintext_over_stdin_only(monkeypatch):
     """The value must transit stdin — never argv (docker persists argv in the
     helper's on-disk config, even transiently)."""
@@ -101,6 +107,7 @@ def test_deliver_pipes_plaintext_over_stdin_only(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 4242)
+    _no_users_of_its_own(monkeypatch)
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
 
     path = secret_ramfs.deliver_secret_file("auto-x", "key", b"SECRET-BYTES")
@@ -157,7 +164,7 @@ def test_deliver_files_writes_every_file_in_one_helper(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 7)
-    monkeypatch.setattr(secret_ramfs, "_enter_args", lambda c, pid, uid=None: ["-t", str(pid), "-m"])
+    _no_users_of_its_own(monkeypatch)
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
 
     paths = secret_ramfs.deliver_secret_files(
@@ -190,6 +197,7 @@ def test_deliver_fails_closed_on_helper_error(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 1)
+    _no_users_of_its_own(monkeypatch)
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
     with pytest.raises(secret_ramfs.ProvisionError, match="not ramfs"):
         secret_ramfs.deliver_secret_file("auto-x", "key", b"x")
@@ -209,6 +217,7 @@ def test_destroy_removes_the_exact_file_via_nsenter(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 77)
+    _no_users_of_its_own(monkeypatch)
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "img")
     secret_ramfs.destroy_secret_file("auto-x", "fleet-key")
     joined = " ".join(str(t) for t in seen["cmd"])
@@ -246,6 +255,7 @@ def test_helper_runs_as_root_or_nsenter_has_no_capabilities(monkeypatch):
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", fake_run)
     monkeypatch.setattr(secret_ramfs, "_container_pid", lambda c: 5)
+    _no_users_of_its_own(monkeypatch)
     monkeypatch.setattr(secret_ramfs, "_container_image", lambda c: "autonomy-session")
 
     secret_ramfs.deliver_secret_file("auto-x", "key", b"v")
