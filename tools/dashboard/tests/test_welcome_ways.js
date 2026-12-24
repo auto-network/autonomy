@@ -301,3 +301,9 @@ describe('when the page stands', () => {
     ['today’s order', { newOrder: false }, 3],
   ]) it(what, () => assert.equal(app(state).step, step));
 });
+
+it('the name field nobody sees stays inside its row, and there is one Show', () => {
+  const CSS = read('static/css/onboarding.css');
+  assert.match(CSS, /\.way-open \{[^}]*position: relative/, 'else it lengthens the page: two scroll bars');
+  assert.match(CSS, /\.way-field input::-ms-reveal[^{]*\{ display: none/);
+});

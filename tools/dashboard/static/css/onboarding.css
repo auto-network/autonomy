@@ -299,7 +299,8 @@
 .ob-theme .way h2 { font: 600 18px/1.35 var(--ob-sans); margin: 0; }
 .ob-theme .way-in { grid-column: 2; min-width: 0; padding-bottom: 16px; }
 .ob-theme .way-in p { margin: 0; font-size: 15.5px; line-height: 1.45; color: var(--ob-ink3); text-wrap: pretty; } .ob-theme .way-in p strong { color: var(--ob-ink); }
-.ob-theme .way-open { display: grid; gap: 14px; padding-top: 4px; }
+.ob-theme .way-open { display: grid; gap: 14px; padding-top: 4px; position: relative; }  /* holds the name field nobody sees; without it that lengthens the page */
+.ob-theme .way-field input::-ms-reveal, .ob-theme .way-field input::-ms-clear { display: none; }  /* Edge's own eye beside our Show */
 .ob-theme .way-code { display: flex; flex-wrap: wrap; gap: 4px 2px; font-size: 16px; } .ob-theme .way-code span { white-space: nowrap; }
 .ob-theme .way-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .welcome.ob-theme .way-line button { min-height: 48px; margin: 0; border-radius: 12px !important; font: 600 16px/1 var(--ob-sans); }
