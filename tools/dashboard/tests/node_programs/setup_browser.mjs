@@ -81,7 +81,6 @@ for (const [name, argument] of q.steps) {
 // The page somebody comes back to (pages/welcome-come-back.js), tapped as
 // `page` says: each [method, what stands in the code's field].
 if (q.page) {
-  w.setTimeout = (f) => setTimeout(f, 10);
   w.eval(fs.readFileSync(path.join(js, 'pages/welcome-come-back.js'), 'utf8'));
   const page = Object.assign({ hasIdentity: true, userName: '', reach: null, async refresh() {
     const person = (await (await fetchHere('/api/identity/status')).json()).personal_identity;

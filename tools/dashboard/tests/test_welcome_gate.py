@@ -354,9 +354,9 @@ def test_post_enrollment_sync_state_is_one_compact_binary_row(test_client):
     assert "Getting everything from your other computer" in r.text
     assert "Everything is here" in r.text
     assert "/api/fleet/enrollment/local-sync-status" in SCRIPT
-    assert 'ready && !fleetEnrollment && !fleetSync && step === 1' in r.text
-    assert 'ready && !fleetEnrollment && !fleetSync && step === 2' in r.text
-    assert 'ready && !fleetEnrollment && !fleetSync && step === 3' in r.text
+    assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1' in r.text
+    assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 2' in r.text
+    assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 3' in r.text
 
 
 def test_unlock_presents_fleet_ceremony_even_with_a_session(test_client, monkeypatch):
