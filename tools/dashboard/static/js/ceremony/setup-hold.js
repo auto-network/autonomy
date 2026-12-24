@@ -130,12 +130,15 @@ export function keptHold() { return holdIn('sessionStorage') || holdIn('localSto
 
 /** Whether something here opens *armor*; then that is the hold from now on. */
 export async function findHold(armor) {
+  // Read before the first wait: a second look at the same time may put the
+  // hold in the key's place meanwhile, and the hold is no key of a link.
+  const key = holdIn('sessionStorage');
   const fits = async (hold) => {
     if (!HOLD_RE.test(hold || '')) return false;
     try { (await openWithHold(armor, hold)).seed.fill(0); return true; }
     catch (e) { if (e && e.message === HOLD_ELSEWHERE) return false; throw e; }
   };
-  if (await fits(holdIn('sessionStorage'))) return true;
+  if (await fits(key)) return true;
   // This tab's may be an old one, and another tab has kept the right one since.
   if (await fits(holdIn('localStorage'))) { drop('sessionStorage'); return true; }
   const kept = tries().map((place) => storage('localStorage').getItem(place));
@@ -143,10 +146,11 @@ export async function findHold(armor) {
     if (await fits(hold)) { keepHold(hold); tries().forEach(dropTry); return true; }
   }
   // Else it is the key of a link, for one use.
-  const key = holdIn('sessionStorage');
   const carried = await (carrying[key] ||= takeCarried(key).catch((e) => { delete carrying[key]; throw e; }));
   if (carried && await fits(carried)) return keepHold(carried, 'sessionStorage');
-  if (holdIn('sessionStorage') === key) drop('sessionStorage');
+  const now = holdIn('sessionStorage');
+  if (now && now !== key) return findHold(armor);   // another one came meanwhile
+  drop('sessionStorage');
   return false;
 }
 

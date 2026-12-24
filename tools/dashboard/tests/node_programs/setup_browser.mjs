@@ -77,6 +77,19 @@ if (q.no_crypto) crypto.subtle.deriveKey = async () => { throw new Error('crypto
 const said = [];
 for (const [name, argument] of q.steps) {
   if (name === 'two looks at once') { said.push({ ok: await Promise.all([O.heldState(), O.heldState()]) }); continue; }
+  if (name === 'two looks, the disk slower for the second') {
+    const { open } = globalThis.indexedDB;
+    let first, opened = 0;
+    globalThis.indexedDB.open = (db) => {
+      const asked = {};
+      (opened++ ? first : Promise.resolve()).then(() => { const real = open(db); real.onsuccess = () => { asked.result = real.result; asked.onsuccess(); }; });
+      return asked;
+    };
+    first = O.heldState();
+    said.push({ ok: await Promise.all([first, O.heldState()]) });
+    globalThis.indexedDB.open = open;
+    continue;
+  }
   if (name === 'the sign-in runs out') { for (const k of Object.keys(cookies)) delete cookies[k]; continue; }
   try { said.push({ ok: await O[name](argument) }); }
   catch (e) { said.push({ error: (e && e.message) || String(e), where: q.trace ? e.stack : undefined }); }

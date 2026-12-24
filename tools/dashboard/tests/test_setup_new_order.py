@@ -890,6 +890,16 @@ def test_the_first_question_at_the_final_address_already_knows_the_hold(dashboar
     assert there.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True} and _opens(PASSWORD)
 
 
+def test_a_second_look_never_takes_the_hold_for_the_key_of_a_link(dashboard, monkeypatch):
+    """The first one has put the hold in the key's place by the time the second goes on."""
+    _begun(dashboard)
+    there = Browser(dashboard.base)
+    looks, after = there.open("two looks, the disk slower for the second", "heldState", url=_link(dashboard, monkeypatch))
+    assert [look["state"] for look in (*looks, after)] == ["here"] * 3
+    assert there.session == dashboard.local
+    assert sum("carry/take" in asked for asked in there.asked) == 1
+
+
 def test_a_link_never_carries_the_hold_and_opens_once(dashboard, monkeypatch):
     _begun(dashboard)
     url, hold = _link(dashboard, monkeypatch), dashboard.local[HOLD]
