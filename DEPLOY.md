@@ -81,8 +81,8 @@ dashboard instead.
 
 **Sovereign means:** the image builds from the source you chose
 (`deploy/Dockerfile`); no account, token, or login to any registry is
-required; there is no license check and no usage reporting. Building fetches
-anonymously: the base image (`python:3.12-slim`), PyPI wheels
+required; there is no license check, and Autonomy reports nothing about your use.
+Building fetches anonymously: the base image (`python:3.12-slim`), PyPI wheels
 (`deploy/requirements.txt`) and the tailwind binary, each overridable to
 mirrors you control via compose env (`AUTONOMY_BASE_IMAGE`,
 `AUTONOMY_TAILWIND_URL`), and what the session images install. A **running**

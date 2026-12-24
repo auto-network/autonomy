@@ -86,8 +86,8 @@ again by itself.
 
 ## What it contacts by itself
 
-There is no usage reporting and no licence check. These connections happen
-without your asking, as recorded on a new installation in December 2026:
+There is no licence check. These connections happen without your asking, as
+recorded on a new installation in December 2026:
 
 | To | When and why | Stop it |
 |---|---|---|
@@ -109,7 +109,9 @@ Off until you switch it on:
 - **Let's Encrypt and your browser maker's push service**, if you use an
   address of your own or notifications.
 
-Your assistants contact their makers, and whatever your work asks of them.
+Autonomy reports nothing about your use. Your assistants (Claude, Codex, Grok)
+come from their makers: they talk to them, may count your use there by the
+makers' own rules, and contact whatever your work asks of them.
 
 ## Removing it
 

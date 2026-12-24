@@ -24,7 +24,8 @@ vendor directory is the receipts in bytes.
 
 ## No account, no license check, and a short list of what it contacts
 
-**Claim:** nothing about you or your use is reported. By itself a running node
+**Claim:** Autonomy reports nothing about you or your use; your assistants come
+from their makers, and those may count it. By itself a running node
 contacts only what the table "What it contacts by itself" in the source's
 `README.md` names, and stops when you stop it there.
 

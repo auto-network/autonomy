@@ -134,8 +134,8 @@ Template:
 
 > I'll set up your system to run Autonomy — a sovereign, self-hosted
 > platform you own: your identity is a key you hold, your data stays in one
-> Docker volume on this machine, and nothing about you or your use is reported
-> to anyone. Concretely I
+> Docker volume on this machine, and Autonomy reports nothing about you or your
+> use. The assistants you sign in to talk to their own makers. Concretely I
 > will: fetch the signed release and check its signature (or build it from the
 > source), and start its containers; the machine then builds the images your
 > assistants run in, about ten minutes, longer on a slow connection. All of it
@@ -250,7 +250,7 @@ assigned machine key; no personal root seed is sent to either server.
 `AUTONOMY_FIRST_ORG` and `AUTONOMY_FLEET_INVITE` are mutually exclusive.
 
 **What will NOT happen, on either path:** no account creation, no license
-check, no telemetry, no CDN at runtime. Building fetches anonymously (base
+check, no report of your use by Autonomy, no CDN at runtime. Building fetches anonymously (base
 image, PyPI wheels, the tailwind binary), overridable to mirrors via
 `AUTONOMY_BASE_IMAGE` / `AUTONOMY_TAILWIND_URL`, and the session images fetch
 each assistant from its maker. What a running node contacts by itself, and how
