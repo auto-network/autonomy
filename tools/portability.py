@@ -291,8 +291,10 @@ def _resolved_store_path(volume_root: Path, key: str, relative: str) -> Path:
 
 
 #: True of this computer alone and wrong on any other, so it is in no snapshot,
-#: and not worth a word to the person: the boot id (dashboard/computer_restart.py).
-OF_THIS_COMPUTER = ("computer_boot.state",)
+#: and not worth a word to the person: the boot id (dashboard/computer_restart.py),
+#: and which workspaces its tasks wait for (agents/dispatcher.py), written anew at
+#: the dispatcher's next look.
+OF_THIS_COMPUTER = ("computer_boot.state", "workspace-reach-waits.json")
 
 
 def _left_out(root: Path) -> list[dict]:

@@ -498,12 +498,14 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
     (tmp_path / "old/logs/dashboard.log").write_bytes(b"x" * 2_500_000)
     (tmp_path / "old/personal.db-wal").write_bytes(b"")
     (tmp_path / "old/computer_boot.state").write_text("the old computer's\n")
+    (tmp_path / "old/workspace-reach-waits.json").write_text('["shed:tools"]')
     artifact = tmp_path / "copy.tar.gz"
     command = ["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced"]
     assert main(command) == 0
     assert capsys.readouterr().err == "Not in this copy: logs (2 MB)\n"
     assert main(["restore", str(artifact), str(tmp_path / "new")]) == 0
     assert not (tmp_path / "new/computer_boot.state").exists()          # it would call the new computer restarted
+    assert not (tmp_path / "new/workspace-reach-waits.json").exists()
     assert capsys.readouterr().err == ""
     for name, data in files.items():
         assert (tmp_path / "new" / name).read_bytes() == data, name
@@ -1388,3 +1390,11 @@ def test_an_empty_volume_for_workspace_files_asks_for_nothing(tmp_path):
     given.mkdir()
     create_snapshot(volume, tmp_path / "copy.tar.gz", running=True, org_files=given)
     restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+
+
+def test_the_file_a_copy_leaves_out_is_the_one_the_dispatcher_writes():
+    from agents import dispatcher
+    from tools.dashboard import workspace_reach_central
+    from tools.portability import OF_THIS_COMPUTER
+
+    assert dispatcher.REACH_WAITS_PATH.name == workspace_reach_central.WAITS_FILE and workspace_reach_central.WAITS_FILE in OF_THIS_COMPUTER
