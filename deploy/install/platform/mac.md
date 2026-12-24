@@ -1,7 +1,7 @@
 # Platform notes: macOS
 
-**Macs with an Apple processor:** the images are there, nobody has tried it to the
-end yet. Tell your user so before you start. Macs with an Intel processor, Colima
+**Macs with an Apple processor:** installing a release there has not been tried
+yet. Tell your user so before you start. Macs with an Intel processor, Colima
 and OrbStack haven't been tried either.
 
 - Docker Desktop provides the daemon and `docker compose`. The person opens it
