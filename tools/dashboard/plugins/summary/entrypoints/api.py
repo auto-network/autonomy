@@ -1334,6 +1334,25 @@ async def post_better(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
+async def post_stopped_away(request: Request) -> JSONResponse:
+    """``{org, stood: {name@machine: when it stopped}}``: the operator puts away what the page says of sessions that stopped."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        org, stood = str(body.get("org") or ""), body.get("stood")
+    except (ValueError, AttributeError):
+        org, stood = "", None
+    if not isinstance(stood, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in stood.items()) or len(stood) > 500:
+        return _err("stood required", 400)
+    rt = _asks()
+    if org not in await asyncio.to_thread(rt.shown_orgs):
+        return _err("that organization is not on the front page", 404)
+    done = await _act(rt, lambda: rt.put_stopped_away(org, stood))
+    return done if isinstance(done, JSONResponse) else JSONResponse({"ok": True, "put_away": done})
+
+
 async def post_dismiss(request: Request) -> JSONResponse:
     """The operator dismisses a card: an answered question, a status, or what
     they asked for in a section."""
@@ -2149,6 +2168,7 @@ routes: list[Route] = [
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/better", post_better, methods=["POST"]),
     Route("/api/summary/line", post_line, methods=["POST"]),
+    Route("/api/summary/stopped/away", post_stopped_away, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),

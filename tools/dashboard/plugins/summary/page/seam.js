@@ -91,6 +91,9 @@
     // {topic, org} -> {started, reason}: write this project's status now.
     status: function (m) { return post('/api/summary/project/run', { project: String(orgs.out(m).topic || '').replace(/^p-/, ''), org: m.org }); },
     // {org, text} -> {key}: a session of it, started with their sentence.
+    // {ref}: a session that stopped; and {org, stood: {ref: at}} of what they put away
+    resume: function (m) { return post('/api/session/' + encodeURIComponent(m.ref) + '/resume', {}); },
+    putStoppedAway: function (m) { return until('/api/summary/stopped/away', m, 'stopped:' + m.org, SOON); },
     start: function (m) { return until('/api/summary/start', m, 'start:' + m.org, SOON); },
     // {org} -> {started, reason}: write the organization's overview now.
     overview: function (m) { return post('/api/summary/project/run', { project: '@overview', org: (m || {}).org }); },
@@ -106,7 +109,7 @@
   // all the time; it is said only in an empty section, so only there does it draw the page anew.
   function shape(s) {
     return JSON.stringify([s.look || null, s.writer_needs || '', s.setup || null, !!s.sign_in, s.orgs.map(function (o) {
-      return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.quiet || null, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk ? [o.talk.to, o.talk.state, o.talk.seen_at || null, o.talk.lines.map(function (x) { return x.kind === 'comment' ? [x.id, x.state, x.started || null, x.who, (x.replies || []).length, x.seen_at || null, x.can_cancel, !(x.left_s > 0)] : x; })] : null, o.topics.map(function (t) {
+      return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.quiet || null, o.stopped || null, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk ? [o.talk.to, o.talk.state, o.talk.seen_at || null, o.talk.lines.map(function (x) { return x.kind === 'comment' ? [x.id, x.state, x.started || null, x.who, (x.replies || []).length, x.seen_at || null, x.can_cancel, !(x.left_s > 0)] : x; })] : null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,

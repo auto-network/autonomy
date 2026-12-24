@@ -41,6 +41,7 @@ from pathlib import Path
 
 from tools.dashboard import tmux_route
 from tools.dashboard import nag_density
+from tools.dashboard import computer_restart
 from typing import Any, Literal
 
 from tools.dashboard.session_lifecycle_worker import (
@@ -5369,6 +5370,7 @@ class SessionMonitor:
         misses required) are the contract this method owns.
         """
         changed = False
+        restart = await asyncio.to_thread(computer_restart.look)
         for row in sessions:
             tmux_name = row["tmux_name"]
             # Dispatch + librarian + agentic sessions are owned by
@@ -5450,6 +5452,7 @@ class SessionMonitor:
                 continue
             if alive:
                 self._liveness_misses.pop(tmux_name, None)
+                restart.decided(tmux_name)
                 continue
             misses = self._liveness_misses.get(tmux_name, 0) + 1
             self._liveness_misses[tmux_name] = misses

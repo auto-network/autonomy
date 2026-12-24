@@ -423,6 +423,13 @@ def _init_db(db_path: Path | None) -> None:
     except sqlite3.OperationalError:
         _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN blocked TEXT DEFAULT ''")
         _conn.commit()
+    # Migrate: add stopped: it was at work when it was found gone, and nobody
+    # closed it: {"at", "restart"} (_keep_stopped). '' again once it runs.
+    try:
+        _conn.execute("SELECT stopped FROM tmux_sessions LIMIT 0")
+    except sqlite3.OperationalError:
+        _conn.execute("ALTER TABLE tmux_sessions ADD COLUMN stopped TEXT DEFAULT ''")
+        _conn.commit()
     # Migrate: add todos column if missing (Phase 2 — drawer Todos tab)
     try:
         _conn.execute("SELECT todos FROM tmux_sessions LIMIT 0")
@@ -1845,6 +1852,7 @@ def mark_dead(tmux_name: str, *, end_reason: str | None = None) -> None:
     # projections, broadcast hook). Import deferred — the worker module
     # imports this one lazily inside methods, so this cannot cycle.
     from tools.dashboard.session_lifecycle_worker import STATE_AUTHORITY
+    _keep_stopped(tmux_name)
     changed = STATE_AUTHORITY.transition(
         tmux_name, "ENDED", cause=f"death-detected@{caller_loc}",
         end_reason=end_reason,
@@ -1884,6 +1892,27 @@ def update_activity_state(tmux_name: str, state: str) -> None:
         (state, tmux_name),
     )
     conn.commit()
+
+
+def _keep_stopped(tmux_name: str) -> None:
+    """Before a session is marked as gone: keep that it was at work, and whether
+    the computer restarted. One that is being closed is STOPPING by then, and
+    one that waited has lost nothing. It stays through a resume that fails, and
+    goes when the session runs (the lifecycle writer)."""
+    from tools.dashboard import computer_restart
+    try:
+        conn = get_conn()
+        row = conn.execute("SELECT type, attention, blocked FROM tmux_sessions WHERE tmux_name=? AND state='ACTIVE'", (tmux_name,)).fetchone()
+        if row is None:
+            return
+        restarted = computer_restart.look().ended(tmux_name)
+        if row[0] in ("dispatch", "librarian", "agentic") or row[1] not in ("tool_running", "thinking") or row[2]:
+            return
+        conn.execute("UPDATE tmux_sessions SET stopped=? WHERE tmux_name=? AND state='ACTIVE'",
+                     (json.dumps({"at": time.time(), "restart": restarted}), tmux_name))
+        conn.commit()
+    except Exception:  # noqa: BLE001 — a note less; the death itself is recorded all the same
+        logger.warning("dashboard_db: whether %s was at work can't be kept", tmux_name, exc_info=True)
 
 
 def update_blocked(tmux_name: str, blocked: str) -> None:

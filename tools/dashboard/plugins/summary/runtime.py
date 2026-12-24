@@ -1635,6 +1635,49 @@ async def _launch(org: str, workspace: str, launched_by: str, text: str | None =
     return ("", str(said.get("error") or "")) if response.status_code >= 300 else (said["tmux_name"], "")
 
 
+STOPPED_AWAY = "away:stopped:"          # + name@machine: when the session stopped that they put away
+
+
+def stopped_sessions(org: str, seen: dict[str, str] | None) -> list[dict]:
+    """The sessions of *org* on this computer that were at work when they were
+    found gone and run no more, newest first: {ref, title, at, restart, state}.
+    ``restart``: the computer restarted, where that is known. ``state``:
+    stopped, starting (a resume is under way), or failed (it didn't start). One
+    that somebody closed is none, nor one they put away."""
+    if MOCK:
+        return []
+    from datetime import datetime, timezone
+
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    out = []
+    try:
+        for r in map(dict, dashboard_db.get_conn().execute("SELECT * FROM tmux_sessions WHERE stopped != ''")):
+            state = {"ENDED": "stopped", "FAILED": "failed", "LAUNCHING": "starting", "STOPPING": "starting"}.get(derive_lifecycle_state(r))
+            if not state or (session_presence.session_org(r) or PERSONAL) != org:       # it runs, or somebody else's
+                continue
+            was = json.loads(r["stopped"])
+            ref, at = f"{r['tmux_name']}@{machine_label()}", datetime.fromtimestamp(was["at"], timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if (seen or {}).get(STOPPED_AWAY + ref, "") >= at:
+                continue
+            title = " ".join(str(r.get("label") or "").split())
+            out.append({"ref": ref, "title": title if title and not SESSION_ID.match(title) else "A session", "at": at, "restart": bool(was.get("restart")), "state": state})
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: which sessions of %s stopped can't be told", org, exc_info=True)
+        return []
+    return sorted(out, key=lambda x: x["at"], reverse=True)
+
+
+def put_stopped_away(org: str, stood: dict[str, str]) -> int:
+    """They put away what their page showed: {ref: at}. One that stopped again since stands."""
+    here = {x["ref"]: x["at"] for x in stopped_sessions(org, seen_book().all())}
+    marks = {STOPPED_AWAY + ref: at for ref, at in stood.items() if here.get(ref) == at}
+    for key, at in marks.items():
+        seen_book().mark(key, at)
+    return len(marks)
+
+
 def first_session(org: str) -> dict | None:
     """What stands on the page until the first session's first question is
     there (quiet.first_session), with who it is: {state, ref, why?, says?: the
@@ -3020,10 +3063,11 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     from tools.dashboard.plugins.summary import quiet
     calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
                                      **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
-    first = first_session(org) if calm and not over and not talk else None
+    stopped = stopped_sessions(org, seen)
+    first = first_session(org) if calm and not over and not talk and not stopped else None
     if first:                                                     # it stands alone: nobody else is at work yet, and nothing is done
         calm, box = {"quiet": {"lately": [], "first": first}}, {"box": None}
-    return ({"id": org, **_org_face(org), **calm, **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    return ({"id": org, **_org_face(org), **calm, **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",
@@ -3077,7 +3121,7 @@ def build_state(selected: dict | None = None) -> dict:
         if org != PERSONAL and org in without_keys(got.shown):
             one["joining"] = True
         # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
-        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
                 and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
@@ -3088,8 +3132,8 @@ def build_state(selected: dict | None = None) -> dict:
         orgs = [_only_a_line("", page_orgs.NO_LIST if not got.known else "No organization is shown here.", "unreadable" if not got.known else "none")]
     sel = selected or {}
     # It opens where something is: not on an organization without a session while there is one elsewhere.
-    # On the first day where the first session's question will stand, as long as nothing else needs them.
-    first = next((o for o in orgs if (o.get("quiet") or {}).get("first")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
+    # Where the first session's question will stand, or where one stopped at work, as long as nothing else needs them.
+    first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk = setup_left(orgs), disk_warning()

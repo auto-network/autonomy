@@ -361,7 +361,8 @@ class SessionLifecycleStateWriter:
             f" SET state=?, startup_state=?,"
             f" {last_activity_sql}, lifecycle_detail=?,"
             f" ended_at={ended_at_sql}, attention={attention_sql}"
-            " WHERE tmux_name=?",
+            + (", stopped=''" if to_state == "ACTIVE" else "")
+            + " WHERE tmux_name=?",
             params,
         )
         conn.commit()
