@@ -463,10 +463,15 @@
 
   // One secrets screen per organization that still asks for something;
   // "Continue" on the last one closes onboarding. Nothing to ask → close.
+  // Asked in the background once 'You' is done; whatever it ends in, it
+  // closes only the overlay it began with (O then), never one somebody has
+  // opened since (seen on a slow computer: the answer came after the tap on
+  // 'Secure your account', and closed that screen without a word).
   async function openSecrets(orgs) {
+    var mine = O;
     var mod = await _deps.load('./onboarding-secrets.js');
     var queue = await mod.loadOrgSecrets(orgs || (O && O.orgs) || []);
-    return _showSecrets(mod, queue);
+    return _showSecrets(mod, queue, mine);
   }
 
   // The step for one secret, named '<org>:<name>' as its vault entry is: the
@@ -478,10 +483,14 @@
     var mod = await _deps.load('./onboarding-secrets.js');
     var org = _orgList(await _fetchJson('/api/orgs')).find(function (o) { return o.slug === slug; });
     if (!org) throw new Error('This organization isn\u2019t on this computer.');
-    return _showSecrets(mod, [await mod.loadOneSecret(org, entry.slice(at + 1))]);
+    var mine = O;
+    return _showSecrets(mod, [await mod.loadOneSecret(org, entry.slice(at + 1))], mine);
   }
 
-  function _showSecrets(mod, queue) {
+  function _showSecrets(mod, queue, mine) {
+    // Another overlay was opened since this was asked: it stays; the
+    // secrets are asked another time (the organization's page has them).
+    if (O !== mine) return 0;
     if (!queue.length) { close(); return 0; }
     var index = 0;
     function show() {
@@ -498,7 +507,7 @@
     }
     _secretsDone = function () {
       index += 1;
-      if (index < queue.length) show(); else close();
+      if (index < queue.length) show(); else if (O === mine) close();
     };
     show();
     return queue.length;

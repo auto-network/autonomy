@@ -12,6 +12,7 @@ let page, opened;
 beforeEach(() => {
   page = welcome.welcomeApp(); opened = [];
   delete global.AutonomyOnboarding; delete global.AutonomyCreateOrg;
+  global.document = { getElementById: () => ({}) };   // the screen stands once opened
 });
 const later = (ms, f) => setTimeout(f, ms);
 
@@ -41,4 +42,17 @@ it('a script that never comes: the page says so, and the button is free again', 
   await page.secureAccount();
   assert.match(page.waitError, /didn’t load completely\. Reload it and try again\./);
   assert.equal(page.waiting, '');
+});
+it('an opening that ends without its screen is tried once more, then said', async () => {
+  let stands = false, calls = 0;
+  global.document = { getElementById: () => (stands ? {} : null) };
+  global.AutonomyOnboarding = { open: async () => { calls += 1; if (calls === 2) stands = true; } };
+  await page.secureAccount();
+  assert.equal(calls, 2);                       // once more by itself, and then it stood
+  assert.equal(page.waitError, '');
+  stands = false; calls = 0;
+  global.AutonomyOnboarding = { open: async () => { calls += 1; } };
+  await page.secureAccount();
+  assert.equal(calls, 2);
+  assert.match(page.waitError, /didn’t load completely\. Reload it and try again\./);
 });

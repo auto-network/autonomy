@@ -597,3 +597,23 @@ test('one secret is asked for by its vault entry, and the step closes when it is
   await assert.rejects(w.AutonomyOnboarding.openSecret('grokbot:nowhere'), /not described/);
   assert.equal(overlay(), null);
 });
+
+// Seen on a slow computer: after 'You' the page asks in the background whether
+// an organization wants secrets; that answer came after the tap on 'Secure
+// your account' and, with nothing to ask, closed that screen without a word.
+test('the background question after You closes only its own overlay, never one opened since', async () => {
+  const { w } = boot();
+  const deps = w.AutonomyOnboarding._internals.deps;
+  const before = deps.load;
+  let release; const held = new Promise(r => { release = r; });
+  deps.load = async (p) => {
+    if (p === './onboarding-secrets.js') { await held; return { loadOrgSecrets: async () => [] }; }
+    return before(p);
+  };
+  await createIdentity(w);                        // 'You' done: the question is on its way, held back
+  await w.AutonomyOnboarding.open({ step: 2 });   // the tap at Secure your account
+  const overlay = () => w.document.querySelector('#network-onboarding');
+  assert.equal(overlay() && overlay().getAttribute('data-step'), '2');
+  release(); for (let i = 0; i < 5; i++) await settle();   // the late answer: nothing to ask
+  assert.equal(overlay() && overlay().getAttribute('data-step'), '2', 'Secure your account still stands');
+});

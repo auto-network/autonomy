@@ -159,8 +159,11 @@ function welcomeApp() {
       } catch (e) { /* the gate also opens once an organization exists */ }
     },
     secureAccount() {
-      return this.withScript('AutonomyOnboarding', 'secure', function (ob) { return ob.open({ step: 2 }); });
+      return this.withScript('AutonomyOnboarding', 'secure', function (ob) { return ob.open({ step: 2 }); }, this.overlayStands);
     },
+    // The identity overlay stands on the page (its open() can end without
+    // one when something closed it meanwhile).
+    overlayStands() { return !!document.getElementById('network-onboarding'); },
     // A button that needs another script of the page (the identity overlay,
     // creating an organization, registering): a tap made before that script
     // is there is kept, the button says 'Opening…' until the screen stands,
@@ -168,7 +171,7 @@ function welcomeApp() {
     waiting: '',
     waitError: '',
     scriptWait: 30000,
-    async withScript(name, which, go) {
+    async withScript(name, which, go, stands) {
       if (this.waiting) return;
       this.waitError = '';
       this.waiting = which;
@@ -182,6 +185,12 @@ function welcomeApp() {
           return;
         }
         await go(window[name]);
+        // An opening that ends without its screen is no success: once more
+        // by itself, then the page says so; a tap never vanishes.
+        if (stands && !stands()) {
+          await go(window[name]);
+          if (!stands()) this.waitError = 'This page didn\u2019t load completely. Reload it and try again.';
+        }
       } finally {
         this.waiting = '';
       }
@@ -1127,7 +1136,7 @@ function welcomeApp() {
 
     // Step 1 → the delivered identity ceremony (network-onboarding.js).
     beginIdentity() {
-      return this.withScript('AutonomyOnboarding', 'begin', function (ob) { return ob.open({ step: 1 }); });
+      return this.withScript('AutonomyOnboarding', 'begin', function (ob) { return ob.open({ step: 1 }); }, this.overlayStands);
     },
     // Step 2 create → the delivered create-org screen (create-org.js).
     createOrg() {
