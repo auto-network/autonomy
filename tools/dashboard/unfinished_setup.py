@@ -69,6 +69,8 @@ ALLOWED: dict[str, str] = {
         GET /api/network/binding
         GET /api/network/org-key
         POST /api/network/register
+        POST /api/network/renew
+        GET /api/network/unlock-plan
         POST /api/network/serve-cert
         GET /api/network/remote-access/status
         GET /api/network/remote-access/name

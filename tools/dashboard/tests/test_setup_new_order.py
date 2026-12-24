@@ -249,6 +249,20 @@ def test_the_list_names_routes_that_are_there():
     assert [one for one in named if not any(one[0] == method and path.fullmatch(one[1]) for method, path in there)] == []
 
 
+def test_everything_a_sign_in_hands_over_is_let_through():
+    """After a restart the hold signs in, and what the address runs on is
+    handed over again. A refusal there is only a line in the report. One's own
+    second computer (local-completion) has no unfinished set-up."""
+    here = Path(server.__file__).parent / "static/js"
+    phases = (here / "ceremony/signon-phases.js").read_text()
+    signon = (here / "network-signon.mjs").read_text()
+    prepared = signon[signon.index("async function prepareRootMaintenance("):signon.index("async function _adoptRegistryCheckpoint(")]
+    posts = set(re.findall(r"url: '(/api/[^']+)'", phases + prepared)) | set(re.findall(r"\? '(/api/network/register)' : '(/api/network/renew)'", prepared)[0])
+    assert "/api/network/serve-cert" in posts and "/api/network/renew" in posts
+    left = {p for p in posts if not unfinished_setup.allows("POST", p)}
+    assert left == {"/api/fleet/enrollment/local-completion", "/api/network/membership-checkpoint"}   # an organization's
+
+
 def test_the_pages_switch_is_readable_and_no_other_setting(dashboard):
     """Unreadable reads as off: the set-up would change its order on the way."""
     import httpx
