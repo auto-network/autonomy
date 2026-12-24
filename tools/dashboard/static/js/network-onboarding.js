@@ -233,7 +233,9 @@
 
   function _hold() { return _deps.load('./ceremony/setup-hold.js'); }
 
-  // {state, name, recoverySaved, atComputer}. state: 'none' (nobody yet),
+  // {state, name, recoverySaved, atComputer, codePage}. codePage: not at the
+  // computer, but a set-up code from it can be typed at /first-setup and then
+  // counts as much (a server without a screen). state: 'none' (nobody yet),
   // 'here' (unfinished, and this browser can go on), 'elsewhere' (unfinished,
   // begun in another browser), 'finished'. Rejects when it can't be read:
   // that is none of the four.
@@ -243,7 +245,7 @@
     var person = status.personal_identity;
     var setup = status.setup || {};
     var said = { state: 'none', name: (person || {}).display_name || '',
-      recoverySaved: !!setup.recovery_saved, atComputer: !!setup.at_computer };
+      recoverySaved: !!setup.recovery_saved, atComputer: !!setup.at_computer, codePage: !!setup.code_page };
     if (!person) return said;
     if (!setup.unfinished) {
       H.forgetHold();              // it opens nothing any more; nothing stays
@@ -285,7 +287,7 @@
 
   async function _begin(opts) {
     var name = String(opts.name || '').trim();
-    if (!name) throw new Error('enter your name');
+    if (!name) throw new Error('Enter your name.');
     var H = await _hold();
     var now = await heldState();
     if (now.state === 'here') return { ok: true };         // a second tap, or the page came back
@@ -403,12 +405,27 @@
   }
 
   // Begin again from nothing: only at the computer, only while unfinished.
-  // The page has asked before.
+  // The page has asked before. Resolves once it is done AND another worker
+  // answers: the old one still knows the old key and ends itself.
   async function restartUnfinished() {
-    await _postJson('/api/identity/unfinished/start-again', { start_again: true });
+    var worker = function () { return _fetchJson('/api/vault/status').then(function (s) { return s.pid; }); };
+    var before = await worker();
+    try {
+      await _postJson('/api/identity/unfinished/start-again', { start_again: true });
+    } catch (e) {
+      // It may be done and only its answer lost.
+      var now = await _fetchJson('/api/identity/status').catch(function () { return null; });
+      if (now ? now.personal_identity : !(e && e.name === 'TypeError')) throw e;
+    }
     (await _hold()).forgetHold();
     _dropRecovery();
-    return { ok: true };
+    var until = Date.now() + _tuning.workerWaitMs;
+    while (Date.now() < until) {
+      var pid = await worker().catch(function () { return null; });
+      if (pid && pid !== before) return { ok: true };
+      await new Promise(function (go) { setTimeout(go, _tuning.workerLookMs); });
+    }
+    throw new Error('Autonomy takes long to come back. Reload this page in a minute.');
   }
 
   // Finish the personal domain locally, as a sign-in does but without the
@@ -448,7 +465,7 @@
   // round 4). Whatever comes back afterwards is ignored, and the attempt
   // never reaches the server's register call (ceremony/enrollment.js).
   var _passkeyAttempt = null;
-  var _tuning = { passkeyWaitMs: 60000 };
+  var _tuning = { passkeyWaitMs: 60000, workerWaitMs: 90000, workerLookMs: 500 };
   function _abandonPasskey() {
     var attempt = _passkeyAttempt;
     if (!attempt) return;

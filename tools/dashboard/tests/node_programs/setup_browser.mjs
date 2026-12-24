@@ -22,21 +22,25 @@ for (const [name, held] of [['localStorage', q.local], ['sessionStorage', q.sess
   if (held === null) Object.defineProperty(w, name, { get() { throw new Error('denied'); } });
   else for (const [k, v] of Object.entries(held || {})) w[name].setItem(k, v);
 }
+const native = globalThis.fetch;
 const cookies = { ...(q.cookies || {}) };
 const asked = [];
+let again = false;
 const lose = new Set(q.lose || []);          // answers that never arrive
 const fetchHere = async (url, options = {}) => {
   const where = String(url).startsWith('http') ? String(url) : q.base + url;
   const headers = { Origin: q.base, ...(options.headers || {}), Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') };
-  const answer = await fetch(where, { method: options.method || 'GET', headers, body: options.body, redirect: 'manual' });
+  // One process in the test: after start-again it stands for the next worker.
+  const answer = await native(where, { method: options.method || 'GET', headers, body: options.body, redirect: 'manual' });
   for (const line of answer.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); cookies[pair.slice(0, i)] = pair.slice(i + 1); }
   const route = `${options.method || 'GET'} ${String(url).split('?')[0]}`;
   asked.push(`${route} ${answer.status}`);
+  if (route.endsWith('POST /api/identity/unfinished/start-again') && answer.ok) again = true;
   if (lose.delete(route)) throw new TypeError('Failed to fetch');
+  if (again && route === 'GET /api/vault/status') return new Response(JSON.stringify({ ...(await answer.json()), pid: -1 }), { status: 200 });
   return answer;
 };
 w.fetch = fetchHere;
-const native = globalThis.fetch;
 globalThis.window = w;
 for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(globalThis, name, { configurable: true, get: () => w[name] });
 await import(path.join(js, 'network-signon.mjs'));
@@ -45,6 +49,8 @@ w.eval(fs.readFileSync(path.join(js, 'network-onboarding.js'), 'utf8'));
 const O = w.AutonomyOnboarding;
 O._internals.deps.load = (p) => import(path.join(js, p));
 globalThis.fetch = (url, options) => (String(url).startsWith('/') ? fetchHere(url, options) : native(url, options));
+
+Object.assign(O._internals.tuning, q.tuning || {});
 
 const said = [];
 for (const [name, argument] of q.steps) {

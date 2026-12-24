@@ -381,7 +381,7 @@ async def get_status(request: Request) -> JSONResponse:
     # Name and key are here, the password isn't yet (unfinished_setup.py).
     setup = None
     if identity is not None and await asyncio.to_thread(unfinished_setup.held, personal.payload["armored_private_key"]):
-        setup = {"unfinished": True, "at_computer": first_setup.at_the_computer(request.scope),
+        setup = {"unfinished": True, **await asyncio.to_thread(first_setup.where, request.scope),
                  "recovery_saved": _factor_policy_state(personal)["recovery"] is not None}
     return JSONResponse({
         **({"setup": setup} if setup else {}),
@@ -444,7 +444,17 @@ async def get_personal(request: Request) -> JSONResponse:
     })
 
 
+#: One new key at a time: the look whether somebody is here already, the copy
+#: of the stores and the write belong together, and the copy takes its time.
+_CREATING = asyncio.Lock()
+
+
 async def post_personal(request: Request) -> JSONResponse:
+    async with _CREATING:
+        return await _create_personal(request)
+
+
+async def _create_personal(request: Request) -> JSONResponse:
     """Store the personal root key's password-encrypted armor (step 1, 'You').
 
     Body: ``{label?, display_name, armored_private_key, root_pub?,
@@ -1298,8 +1308,11 @@ async def start_setup_again(request: Request) -> JSONResponse:
     from starlette.background import BackgroundTask
 
     from tools.dashboard import start_again
-    if not first_setup.at_the_computer(request.scope):
+    if not (await asyncio.to_thread(first_setup.where, request.scope))["at_computer"]:
         return JSONResponse({"ok": False, "error": "Go to the computer Autonomy runs on. It can begin again only there."}, status_code=403)
+    if await asyncio.to_thread(_personal_member) is None:
+        # Begun again already: a second tap, or the first one's answer was lost.
+        return JSONResponse({"ok": True, "name": "none"})
     if not await asyncio.to_thread(unfinished_setup.unfinished):
         return JSONResponse({"ok": False, "error": "This account is finished. There is nothing to begin again."}, status_code=409)
     if request.method == "GET":

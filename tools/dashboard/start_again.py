@@ -29,6 +29,9 @@ logger = logging.getLogger("uvicorn.error")
 
 STORES = ("machine", "personal")        # in this order, see start_again()
 TICKET_SET = "autonomy.network.own-name-ticket"
+IDENTITY_SET = "autonomy.identity.personal"
+#: The stores, held against any write until this worker has ended.
+_shut: list[sqlite3.Connection] = []
 _LOCK = threading.Lock()
 
 
@@ -57,6 +60,10 @@ def keep() -> None:
     for store in STORES:
         sqlite_snapshot.snapshot(_path(store), folder / f"{store}.db")
         os.chmod(folder / f"{store}.db", 0o600)
+    with closing(sqlite3.connect(folder / "personal.db")) as copy:
+        if copy.execute("SELECT 1 FROM settings WHERE set_id = ?", (IDENTITY_SET,)).fetchone():
+            forget()
+            raise RuntimeError("somebody is here already")
 
 
 def forget() -> None:
@@ -90,6 +97,38 @@ def _put_back(store: str) -> None:
             closing(sqlite3.connect(_path(store), timeout=15)) as live:
         copy.backup(live)
         live.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+#: What the store has and its copy doesn't, but for the ticket.
+_ONLY_IN_THE_STORE = ("SELECT 1 FROM (SELECT set_id, key, payload FROM main.settings WHERE set_id != ?"
+                      " EXCEPT SELECT set_id, key, payload FROM copy.settings)")
+
+
+def _shut_the_stores() -> None:
+    """Until the worker ends, whatever still runs in it knows the old key. So
+    both stores take no write from here on: this holds their write lock, and
+    then looks whether something slipped in after the copies were put back."""
+    for conn in _shut:
+        conn.close()
+    _shut.clear()
+    for store in STORES:
+        conn = sqlite3.connect(_path(store), timeout=15, check_same_thread=False, isolation_level=None)
+        _shut.append(conn)
+        conn.execute("ATTACH DATABASE ? AS copy", (str(_folder() / f"{store}.db"),))
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(_ONLY_IN_THE_STORE, (TICKET_SET,)).fetchone():
+            raise _SlippedIn(store)
+
+
+class _SlippedIn(Exception):
+    pass
+
+
+def open_again() -> None:
+    """For a caller whose worker goes on after all."""
+    for conn in _shut:
+        conn.close()
+    _shut.clear()
 
 
 def _forget_in_memory() -> None:
@@ -138,10 +177,20 @@ def start_again() -> str:
         link_serving_supervisor.get_supervisor().stop_all()
         # This computer's store first: a key without it can begin again once
         # more, while a computer's entry without its key could not.
-        for store in STORES:
-            _put_back(store)
-        for revision, key, payload in tickets:
-            settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
+        for attempt in range(3):
+            open_again()
+            for store in STORES:
+                _put_back(store)
+            for revision, key, payload in tickets:
+                settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
+            try:
+                _shut_the_stores()
+                break
+            except _SlippedIn:
+                if attempt == 2:
+                    open_again()
+                    raise
+        forget()
         identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
         _forget_in_memory()
         unlock_routes.bust_enforce_cache()

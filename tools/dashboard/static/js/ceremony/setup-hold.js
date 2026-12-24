@@ -51,9 +51,13 @@ export function newHold() {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** Keep *hold* in this browser. True only when it can be read back. */
+/**
+ * Keep *hold* in this browser, and no older one beside it: a tab may still
+ * have one that opens nothing any more. True only when it can be read back.
+ */
 export function keepHold(hold, where = 'localStorage') {
   if (!HOLD_RE.test(hold || '')) return false;
+  drop(where === 'localStorage' ? 'sessionStorage' : 'localStorage');
   try {
     storage(where).setItem(HOLD_KEY, hold);
     return storage(where).getItem(HOLD_KEY) === hold;
@@ -140,7 +144,7 @@ export async function storeRecovery({ hold, code, fetchImpl = globalThis.fetch }
     if (!/already has a recovery code/.test((e && e.message) || '')) throw e;
   }
   if (!await opensWith(openRootWithRecovery(await armorNow(fetchImpl), code))) {
-    throw new Error('Another recovery code is stored already. The one shown here doesn’t work.');
+    throw new Error('Another recovery code is stored already, so the one shown here doesn’t work. Use the one you saved first.');
   }
 }
 

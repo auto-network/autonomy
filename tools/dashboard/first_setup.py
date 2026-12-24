@@ -31,6 +31,7 @@ cannot be read counts as enrolled, so it stays closed.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import fcntl
 import hashlib
@@ -292,9 +293,16 @@ def _by_the_computer_itself(scope) -> bool:
         os.environ.get(BIND_ENV) in LOOPBACK and _host_name(_header(scope, b"host")) in LOCAL_NAMES)
 
 
-def at_the_computer(scope) -> bool:
-    """Whether the person sits at this computer, set up already or not."""
-    return not _other_site(scope) and _by_the_computer_itself(scope)
+def where(scope) -> dict:
+    """For a set-up without its password yet (unfinished_setup.py): whether
+    this browser is at the computer, or has shown a code from it, which counts
+    as much: a server has no screen. ``code_page``: a code can be typed at the
+    address it uses."""
+    if _other_site(scope):
+        return {"at_computer": False, "code_page": False}
+    here = _by_the_computer_itself(scope) or _browser_admitted(_cookie(scope))
+    passed_on = any(key.lower().startswith(PASSED_ON) for key, _value in scope.get("headers") or [])
+    return {"at_computer": here, "code_page": not here and not passed_on}
 
 
 def door(scope) -> str | None:
@@ -322,7 +330,13 @@ class FirstSetupMiddleware:
             return
         path = scope.get("path", "")
         if not applies():
-            if active and _seen_unenrolled:
+            from tools.dashboard import unfinished_setup
+            unfinished = active and (path == PAGE or _seen_unenrolled) and await asyncio.to_thread(unfinished_setup.unfinished)
+            if unfinished and path == PAGE and scope["type"] == "http" \
+                    and (await asyncio.to_thread(where, scope))["code_page"]:
+                await (await self._closed(scope, receive))(scope, receive, send)
+                return
+            if active and _seen_unenrolled and not unfinished:
                 _seen_unenrolled = False
                 self._forget_if_set_up()
             if path == PAGE and scope["type"] == "http":
@@ -493,7 +507,7 @@ def _forget_record_in(folder: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Print a new code; with ``--installer``, on the same line, the path to
     open on http://localhost. Exit 3, printing nothing on stdout, when this
-    dashboard is set up already. With ``--forget-record <data folder>``
+    dashboard is set up already; a set-up without its password isn't. With ``--forget-record <data folder>``
     (the installer's --restore, no dashboard running): forget_record() on the
     copy in that folder, silently, 0 also when there is nothing to forget."""
     args = sys.argv[1:] if argv is None else argv
@@ -502,7 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     if os.getuid() == 0:
         print(f"run it as the dashboard's own user:\n  {COMMAND}", file=sys.stderr)
         return 2
-    if not applies():
+    from tools.dashboard import unfinished_setup
+    if not applies() and not unfinished_setup.unfinished():
         print("This dashboard is already set up, or its sign-in is switched off: "
               "no code is needed.", file=sys.stderr)
         return 3

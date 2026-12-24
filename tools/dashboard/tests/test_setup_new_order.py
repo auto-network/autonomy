@@ -59,7 +59,7 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     dashboard_db.init_db(tmp_path / "dashboard.db")
     unfinished_setup.bust()
     ended = []
-    monkeypatch.setattr(start_again, "end_worker", lambda: ended.append(True))
+    monkeypatch.setattr(start_again, "end_worker", lambda: (start_again.open_again(), ended.append(True)))
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -110,3 +110,409 @@ def _opens(password: str) -> bool:
     except Exception:
         return False
     return True
+
+
+# ── closed in between ─────────────────────────────────────────────────
+
+
+def test_the_same_browser_goes_on_and_types_nothing(dashboard):
+    _begun(dashboard)
+    dashboard.close_tab()
+    dashboard.cookies = {}                      # its sign-in ended, too
+    state, saved = dashboard.open("heldState", ("savePassword", PASSWORD))
+    assert state["state"] == "here" and saved == {"ok": True}, dashboard.asked
+
+
+def test_a_code_shown_and_not_said_to_be_saved_is_never_stored(dashboard):
+    _begun(dashboard)
+    (first,) = dashboard.open("newRecovery")
+    dashboard.close_tab()
+    state, second = dashboard.open("heldState", "newRecovery")
+    assert state["recoverySaved"] is False
+    assert first["renewed"] is False and second["renewed"] is True and first["printable"] != second["printable"]
+
+
+def test_another_browser_can_do_nothing_without_the_code(dashboard):
+    _begun(dashboard)
+    other = Browser(dashboard.base)
+    state, link, saved, code = other.open(
+        "heldState", "handOverLink", ("savePassword", PASSWORD), ("resumeWithRecovery", "not a code"))
+    assert state["state"] == "elsewhere"
+    assert link == saved == "The set-up was begun in another browser. Go on there."
+    assert "recovery code" in code and unfinished_setup.held(_key())
+
+
+def test_the_saved_code_goes_on_in_another_browser_and_the_first_one_is_out(dashboard):
+    _begun(dashboard)
+    code, _ = dashboard.open("newRecovery", "storeRecovery")
+    other = Browser(dashboard.base)
+    resumed, state, again = other.open(("resumeWithRecovery", code["printable"]), "heldState", "newRecovery")
+    assert resumed == {"ok": True}, resumed
+    assert state["state"] == "here" and state["recoverySaved"] and again == {"saved": True}
+    assert dashboard.open("heldState")[0]["state"] == "elsewhere"
+    assert other.open(("savePassword", PASSWORD))[0] == {"ok": True} and _opens(PASSWORD)
+
+
+def test_a_browser_that_keeps_nothing_is_told_before_anything_is_made(dashboard):
+    (said,) = _denied(dashboard)
+    assert "can’t keep anything" in said and identity_routes._personal_member() is None
+
+
+def _denied(browser):
+    done = subprocess.run(["node", str(BROWSER)], capture_output=True, text=True, timeout=60, input=json.dumps(
+        {"base": browser.base, "local": None, "session": None, "steps": [["beginHeld", {"name": "Maya"}]]}))
+    assert done.returncode == 0, done.stderr[-2000:]
+    return [json.loads(done.stdout)["said"][0]["error"]]
+
+
+# ── answers that never arrive ─────────────────────────────────────────
+
+
+def test_a_lost_answer_leaves_no_key_that_nobody_opens(dashboard):
+    (began,) = dashboard.open(("beginHeld", {"name": "Maya"}), lose=["POST /api/identity/personal"])
+    assert began["ok"] is True and dashboard.open("heldState")[0]["state"] == "here"
+
+
+def test_a_password_stored_and_its_answer_lost_is_said_to_be_saved_at_the_next_try(dashboard):
+    _begun(dashboard)
+    lost, again = dashboard.open(("savePassword", PASSWORD), ("savePassword", PASSWORD),
+                                 lose=["POST /api/identity/factor-policy/commit"])
+    assert lost == "Failed to fetch" and again == {"ok": True} and _opens(PASSWORD)
+
+
+def test_a_code_stored_and_its_answer_lost_counts_as_saved_at_the_next_try(dashboard):
+    _begun(dashboard)
+    code, lost, again = dashboard.open("newRecovery", "storeRecovery", "storeRecovery",
+                                       lose=["POST /api/identity/factor-policy/commit"])
+    assert lost == "Failed to fetch" and again == {"saved": True}
+    assert Browser(dashboard.base).open(("resumeWithRecovery", code["printable"]))[0] == {"ok": True}
+
+
+@pytest.mark.parametrize("password", ["short", "password1234", ""])
+def test_a_refused_password_changes_nothing(dashboard, password):
+    _begun(dashboard)
+    (said,) = dashboard.open(("savePassword", password))
+    assert isinstance(said, str) and unfinished_setup.held(_key())
+    assert dashboard.open("heldState")[0]["state"] == "here"
+
+
+def test_a_second_tap_makes_one_key(dashboard):
+    _begun(dashboard)
+    key = _key()
+    assert dashboard.open(("beginHeld", {"name": "Maya"}))[0] == {"ok": True} and _key() == key
+
+
+# ── what is answered meanwhile ────────────────────────────────────────
+
+
+def test_every_route_not_named_is_refused(dashboard):
+    from starlette.testclient import TestClient
+
+    from tools.dashboard.tests.test_first_setup import ALL
+
+    _begun(dashboard)
+    client = TestClient(_local(server.app), base_url="http://localhost", follow_redirects=False)
+    reached, refused = [], 0
+    for path, methods in ALL:
+        for method in methods:
+            if method == "WEBSOCKET" or unfinished_setup.allows(method, path):
+                continue
+            unfinished_setup._seen.update(value=True, at=time.monotonic())
+            answer = client.request(method, path, cookies=dashboard.cookies)
+            if (answer.status_code == 409 and answer.json().get("code") == unfinished_setup.ERROR
+                    or answer.status_code == 303 and answer.headers["location"] == "/welcome"
+                    or method == "HEAD" and answer.status_code == 409):
+                refused += 1
+            else:
+                reached.append(f"{method} {path} {answer.status_code}")
+    assert reached == [] and refused > 700
+
+
+def test_the_list_names_routes_that_are_there():
+    from tools.dashboard.tests.test_first_setup import ALL
+
+    there = {(method, path) for path, methods in ALL for method in methods}
+    exact, shaped = unfinished_setup._allowed()
+    named = exact | {(method, re.sub(r"\[\^/\]\+", "x", shape.pattern)) for method, shape in shaped}
+    missing = {one for one in named if one not in there}
+    assert missing <= {("GET", "/api/feature-flags")}, missing
+
+
+def test_a_web_socket_and_a_finish_are_refused(dashboard):
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    _begun(dashboard)
+    client = TestClient(_local(server.app), base_url="http://localhost")
+    client.cookies.update(dashboard.cookies)
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/ws/terminal"):
+            pass
+    assert closed.value.code == 4403
+    for body in ({"finished": True}, {"org_step": "skipped"}):
+        assert client.post("/api/onboarding/state", json=body, headers={"origin": "http://localhost"}).status_code == 409
+
+
+# ── the key's own rule ────────────────────────────────────────────────
+
+
+def test_the_hold_stands_alone_or_not_at_all():
+    hold, other = {"factor_id": "hold"}, {"factor_id": "password-1"}
+    unfinished_setup.no_longer_a_hold([hold])
+    unfinished_setup.no_longer_a_hold([hold], before=[hold])
+    unfinished_setup.no_longer_a_hold([other], before=[hold])
+    for factors, before in (([hold, other], None), ([hold, other], [hold]), ([hold], [other])):
+        with pytest.raises(ValueError):
+            unfinished_setup.no_longer_a_hold(factors, before=before)
+
+
+def test_nobody_puts_a_hold_into_a_finished_key(dashboard):
+    from tools.network.idkit.root_factor_policy import create_password_factor, parse_armored_envelope
+
+    _begun(dashboard)
+    dashboard.open(("savePassword", PASSWORD))
+    envelope = parse_armored_envelope(_key())
+    factor, _seed = create_password_factor(envelope["root_pub"], "hold", "x" * 43, iterations=10000)
+    import httpx
+    said = httpx.post(dashboard.base + "/api/identity/factor-policy/preview", cookies=dashboard.cookies,
+                      headers={"origin": dashboard.base}, json={
+        "base_generation": envelope["generation"], "operations": [
+            {"op": "enroll_password", "factor": factor, "access": True}]})
+    assert said.status_code == 400 and "hold" in said.json()["error"], said.text
+
+
+# ── beginning again ───────────────────────────────────────────────────
+
+
+def test_begun_again_nobody_has_been_here(dashboard):
+    from tools.graph.db import _org_db_path
+    import sqlite3
+
+    def rows(store):
+        with sqlite3.connect(_org_db_path(store)) as conn:
+            return sorted(conn.execute("SELECT set_id, key, payload FROM settings").fetchall())
+    from tools.graph import settings_ops
+    settings_ops.read_owned_set("autonomy.identity.personal", org=None)       # both stores are there
+    settings_ops.read_owned_set("autonomy.machine.identity", org="machine")
+    before = {store: rows(store) for store in start_again.STORES}
+    _begun(dashboard)
+    assert {store: rows(store) for store in start_again.STORES} != before
+    other = Browser(dashboard.base)
+    assert other.open("restartUnfinished")[0] == {"ok": True}, other.asked
+    assert {store: rows(store) for store in start_again.STORES} == before
+    assert not start_again._folder().exists()
+    deadline = time.monotonic() + 5
+    while not dashboard.ended and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert dashboard.ended == [True]
+    assert dashboard.open("heldState")[0]["state"] == "none" and first_setup.applies()
+    assert other.open(("beginHeld", {"name": "Noor"}), "heldState")[1]["name"] == "Noor"
+
+
+def _again(browser, headers=None):
+    import httpx
+    return httpx.post(browser.base + "/api/identity/unfinished/start-again", json={"start_again": True},
+                      headers={"origin": browser.base, **(headers or {})}, cookies=browser.cookies, timeout=30)
+
+
+def test_a_finished_account_never_begins_again_also_from_an_old_page(dashboard):
+    _begun(dashboard)
+    old = Browser(dashboard.base)
+    old.cookies = dict(dashboard.cookies)
+    copies = start_again._folder()
+    assert (copies / "personal.db").stat().st_mode & 0o077 == 0 and copies.stat().st_mode & 0o077 == 0
+    dashboard.open(("savePassword", PASSWORD))
+    assert not copies.exists()
+    key = _key()
+    assert _again(old).status_code == 409 and _key() == key and _opens(PASSWORD)
+
+
+@pytest.mark.parametrize("made", ["session", "organization", "passkey"])
+def test_something_made_here_is_never_put_back(dashboard, monkeypatch, made):
+    from tools.dashboard.dao import auth_db
+
+    _begun(dashboard)
+    if made == "session":
+        monkeypatch.setattr(auth_db, "any_session_started", lambda: True)
+    elif made == "organization":
+        monkeypatch.setattr(server, "_has_collaborative_org", lambda: True)
+    else:
+        monkeypatch.setattr(identity_routes, "_passkey_rows", lambda: [object()])
+    key = _key()
+    with pytest.raises(start_again.Refused):
+        start_again.start_again()
+    assert _key() == key
+
+
+def test_it_begins_again_only_at_the_computer(dashboard):
+    _begun(dashboard)
+    assert _again(dashboard, {"x-forwarded-for": "10.0.0.9"}).status_code == 403
+    assert _again(dashboard, {"origin": "https://elsewhere.example"}).status_code == 403
+    assert unfinished_setup.held(_key())
+
+
+def test_the_ticket_for_a_name_given_back_stays_on_this_computer(dashboard, monkeypatch):
+    kept = [(1, "self", {"ticket": "t"})]
+    written = []
+    from tools.graph import settings_ops
+    real = settings_ops.upsert_by_key
+    _begun(dashboard)
+    monkeypatch.setattr(start_again, "_ticket", lambda: kept)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, *a, **k: written.append((set_id, *a)) if set_id == start_again.TICKET_SET else real(set_id, *a, **k))
+    start_again.start_again()
+    start_again.open_again()
+    assert written == [(start_again.TICKET_SET, 1, "self", {"ticket": "t"})]
+
+
+def test_until_the_worker_ends_nothing_of_the_old_key_can_be_written(dashboard):
+    """What still runs in the old worker holds the old key in memory."""
+    import sqlite3
+
+    from tools.graph.db import _org_db_path
+
+    _begun(dashboard)
+    key = _key()
+    start_again.start_again()
+    try:
+        for store in start_again.STORES:
+            late = sqlite3.connect(_org_db_path(store), timeout=0.1)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                late.execute("DELETE FROM settings")
+            assert not late.execute("SELECT 1 FROM settings WHERE payload LIKE ?", (f"%{key[60:120]}%",)).fetchone()
+            late.close()
+    finally:
+        start_again.open_again()
+
+
+def test_what_slipped_in_after_the_copies_were_put_back_goes_too(dashboard, monkeypatch):
+    from tools.graph import settings_ops
+
+    _begun(dashboard)
+    real, slipped = start_again._shut_the_stores, []
+
+    def late_write_first():
+        if not slipped:
+            slipped.append(True)
+            with settings_ops.identity_write_context():
+                settings_ops.upsert_by_key("autonomy.identity.personal", 1, "default", {
+                    "armored_private_key": before, "root_pub": "ab" * 32, "display_name": "Old"}, org=None)
+        real()
+    before = _key()
+    monkeypatch.setattr(start_again, "_shut_the_stores", late_write_first)
+    start_again.start_again()
+    start_again.open_again()
+    assert slipped and identity_routes._personal_member() is None
+
+
+# ── two at once, and what an old tab still has ────────────────────────
+
+
+def test_two_tabs_confirm_at_once_and_one_key_is_made(dashboard, monkeypatch):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+
+    keep = start_again.keep
+    monkeypatch.setattr(start_again, "keep", lambda: (keep(), time.sleep(0.3)))
+
+    bodies = [_sealed_with_hold("Maya"), _sealed_with_hold("Maya")]
+    with ThreadPoolExecutor(2) as pool:
+        said = list(pool.map(lambda b: httpx.post(dashboard.base + "/api/identity/personal", json=b, timeout=30,
+                                                  headers={"origin": dashboard.base}).status_code, bodies))
+    assert sorted(said) == [200, 409]
+    assert _key() == bodies[said.index(200)]["armored_private_key"]
+    with sqlite3.connect(start_again._folder() / "personal.db") as copy:
+        assert not copy.execute("SELECT 1 FROM settings WHERE set_id = ?", (start_again.IDENTITY_SET,)).fetchone()
+
+
+def _sealed_with_hold(name):
+    from tools.network.idkit import KeyPair
+    from tools.network.idkit.root_factor_policy import mint_password_armor
+
+    pair = KeyPair.generate()
+    return {"display_name": name, "root_pub": pair.public_hex, "delegate_audited_public_key": "ab" * 32,
+            "armored_private_key": mint_password_armor(pair, "h" * 43, factor_id="hold", iterations=10000)}
+
+
+def test_an_old_hold_in_the_tab_is_never_in_the_way(dashboard):
+    _begun(dashboard)
+    code, _ = dashboard.open("newRecovery", "storeRecovery")
+    tab = Browser(dashboard.base)
+    tab.session = {HOLD: "o" * 43}
+    resumed, state = tab.open(("resumeWithRecovery", code["printable"]), "heldState")
+    assert resumed == {"ok": True} and state["state"] == "here" and HOLD not in tab.session
+    tab.session = {HOLD: "o" * 43}
+    assert tab.open("restartUnfinished")[0] == {"ok": True}
+    tab.session = {HOLD: "o" * 43}
+    began, state = tab.open(("beginHeld", {"name": "Noor"}), "heldState")
+    assert began["ok"] is True and state["state"] == "here"
+
+
+# ── a server without a screen ─────────────────────────────────────────
+
+
+def test_a_code_from_the_server_counts_as_much_as_sitting_there(dashboard, capsys):
+    from starlette.testclient import TestClient
+
+    from tools.dashboard.tests.test_first_setup import LAN
+
+    _begun(dashboard)
+    laptop = TestClient(server.app, base_url=LAN, follow_redirects=False)
+    assert laptop.get("/api/identity/status").json()["setup"] == {
+        "unfinished": True, "at_computer": False, "code_page": True, "recovery_saved": False}
+    again = {"json": {"start_again": True}, "headers": {"origin": LAN}}
+    assert laptop.post("/api/identity/unfinished/start-again", **again).status_code == 403
+    assert laptop.get("/first-setup").status_code == 200
+    assert first_setup.main([]) == 0
+    code = capsys.readouterr().out.strip()
+    assert laptop.post("/first-setup", json={"code": code}, headers={"origin": LAN}).status_code == 200
+    setup = laptop.get("/api/identity/status").json()["setup"]
+    assert setup["at_computer"] is True and setup["code_page"] is False
+    assert laptop.post("/api/identity/unfinished/start-again", **again).status_code == 200
+
+
+def test_a_finished_account_takes_no_code(dashboard):
+    from starlette.testclient import TestClient
+
+    from tools.dashboard.tests.test_first_setup import LAN
+
+    _begun(dashboard)
+    dashboard.open(("savePassword", PASSWORD))
+    assert first_setup.main([]) == 3
+    laptop = TestClient(server.app, base_url=LAN, follow_redirects=False)
+    assert laptop.get("/first-setup").status_code == 303
+
+
+def test_begun_again_and_the_answer_lost_it_is_still_done(dashboard):
+    _begun(dashboard)
+    assert dashboard.open("restartUnfinished", lose=["POST /api/identity/unfinished/start-again"])[0] == {"ok": True}
+    assert identity_routes._personal_member() is None
+    assert _again(dashboard).json() == {"ok": True, "name": "none"}
+
+
+# ── "Your address is ready.": into the address, not signed in ─────────
+
+
+def test_that_link_is_made_for_who_is_signed_in_and_leads_to_the_password(dashboard, monkeypatch):
+    import httpx
+
+    from tools.dashboard import remote_access, session_handoff
+
+    _begun(dashboard)
+    dashboard.open(("savePassword", PASSWORD))
+    monkeypatch.setattr(remote_access, "current", lambda: {"mode": "autonomy", "origin": "https://home.maya.example"})
+    address = dashboard.base + "/api/network/remote-access/handoff"
+    ask = {"headers": {"origin": dashboard.base}, "timeout": 30}
+    assert httpx.post(address, json={"sign_in": False}, **ask).status_code == 401
+    assert httpx.post(address, json={"sign_in": True}, cookies=dashboard.cookies, **ask).status_code == 400
+    link = dashboard.open("openAddress")[0]
+    token = link.partition("#t=")[2]
+    assert link.startswith("https://home.maya.example/oauth2/handoff#t=") and "h=" not in link
+    assert session_handoff.redeem(token, "home.maya.example")["sign_in"] is False
+    # Behind the gate they stand as anybody without a sign-in does.
+    gate_only = {"autonomy_gate": "x"}
+    assert httpx.get(dashboard.base + "/api/sessions", cookies=gate_only, **ask).status_code == 401
+    assert httpx.get(dashboard.base + "/summary", cookies=gate_only, **ask).headers["location"].startswith("/unlock")
+    outside = Browser(dashboard.base)
+    assert outside.open("heldState")[0]["state"] == "finished" and "autonomy_dashboard_session" not in outside.cookies
