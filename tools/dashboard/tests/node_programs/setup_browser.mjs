@@ -45,7 +45,9 @@ const asked = [];
 let again = false;
 const lose = new Set(q.lose || []);          // answers that never arrive
 const drop = new Set(q.drop || []);          // requests that never leave
+const away = new Set(q.away || []);          // answered by something on the way, not by the dashboard
 const fetchHere = async (url, options = {}) => {
+  if (away.delete(`${options.method || 'GET'} ${String(url).split('?')[0]}`)) return new Response('<html>Bad Gateway</html>', { status: 502 });
   if (drop.delete(`${options.method || 'GET'} ${String(url).split('?')[0]}`)) throw new TypeError('Failed to fetch');
   const where = String(url).startsWith('http') ? String(url) : q.base + url;
   const headers = { Origin: q.base, ...(options.headers || {}), Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') };

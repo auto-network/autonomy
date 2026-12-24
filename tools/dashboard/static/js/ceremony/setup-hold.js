@@ -184,11 +184,17 @@ export async function linkWithHold(url, hold, fetchImpl = globalThis.fetch) {
 // It is handed out once, and a page may ask twice at the same time.
 const carrying = {};
 
-/** What the *key* of a link stands for, or null: used, late, or never there. */
+/**
+ * What the *key* of a link stands for, or null: used, late, or never there.
+ * Throws where the dashboard itself didn't answer, as in the first seconds of
+ * a new address: the piece still lies there, and the next look asks again.
+ */
 async function takeCarried(key, fetchImpl = globalThis.fetch) {
   if (!HOLD_RE.test(key || '')) return null;
   const { name, seal } = await linkKey(key);
-  const { sealed } = await postJson(fetchImpl, '/api/identity/unfinished/carry/take', { name });
+  const said = await postJson(fetchImpl, '/api/identity/unfinished/carry/take', { name });
+  if (!said.ok) throw new Error('Autonomy didn\u2019t answer. Try again in a moment.');
+  const { sealed } = said;
   if (!sealed) return null;
   try {
     const bytes = toBytes(sealed);

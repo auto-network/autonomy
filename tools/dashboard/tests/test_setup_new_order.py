@@ -908,11 +908,13 @@ def test_a_link_that_came_too_late_opens_nothing(dashboard, monkeypatch, what):
     assert state["state"] == ("finished" if what == "the password was saved" else "elsewhere")
 
 
-def test_a_line_that_breaks_while_a_link_is_opened_leaves_it_whole(dashboard, monkeypatch):
+@pytest.mark.parametrize("how", ["drop", "away"])
+def test_a_link_stays_whole_while_the_dashboard_did_not_answer(dashboard, monkeypatch, how):
+    """The line breaks, or something on the way answers in its place."""
     _begun(dashboard)
     there = Browser(dashboard.base)
     url = _link(dashboard, monkeypatch)
-    said, again = there.open("heldState", "heldState", url=url, drop=["POST /api/identity/unfinished/carry/take"])
+    said, again = there.open("heldState", "heldState", url=url, **{how: ["POST /api/identity/unfinished/carry/take"]})
     assert "state" not in said and again["state"] == "here"
 
 
