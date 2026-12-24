@@ -268,6 +268,20 @@ function welcomeApp() {
       if (this.handoffBusy) return;
       var st = this.reachStatus || this.reach || {};
       this.handoffError = '';
+      // New order, unfinished: the key's hold goes along to the final
+      // address (both ways, the network's and a Tailnet's).
+      var keyPart = window.AutonomyOnboarding;
+      if (this.newOrder && this.heldUnfinished && keyPart && keyPart.handOverLink) {
+        this.handoffBusy = true;
+        try {
+          location.assign(await keyPart.handOverLink());
+        } catch (e) {
+          this.handoffError = this.saidPlainly(e);
+        } finally {
+          this.handoffBusy = false;   // back with the browser's Back, "Open it" works again
+        }
+        return;
+      }
       if (st.mode === 'tailscale') {
         location.assign(st.origin.replace(/\/$/, '') + '/welcome');
         return;
@@ -433,6 +447,12 @@ function welcomeApp() {
       this.inviteName = '';
       this.inviteInitial = '?';
       if (this.comeBackHolds) this.comeBackHolds();
+      // New order: the hold a link brought is taken out of the address line
+      // before anything asks how the set-up stands.
+      var keyPart = window.AutonomyOnboarding;
+      if (this.newOrder && keyPart && keyPart.takeHold) {
+        try { await keyPart.takeHold(); } catch (e) { /* the come-back page says what is there */ }
+      }
       await this.refresh();
       if (this.lookWhetherBack) await this.lookWhetherBack();
       this.returnFrom = this.step;
@@ -506,9 +526,16 @@ function welcomeApp() {
           this.hasRecovery = recovery !== false;
           this.recoveryRead = recovery === true;
         }
-        // New order: unfinished while the key is still held in this browser.
-        if (this.newOrder && this.hasIdentity && ob && ob.heldState) {
-          try { this.heldUnfinished = (await ob.heldState()).state === 'here'; } catch (e) { /* the come-back page says so */ }
+        // A held key means the new order, whatever the switch says on this
+        // load; unfinished while the key is held in this browser. An answer
+        // that doesn't come is not "finished": the last one is kept (and the
+        // come-back page stands before every step until one comes).
+        if (this.hasIdentity && ob && ob.heldState) {
+          try {
+            var held = (await ob.heldState()).state;
+            if (held === 'here' || held === 'elsewhere') this.newOrder = true;
+            this.heldUnfinished = held === 'here';
+          } catch (e) { /* kept as it was */ }
         }
       } catch (e) { /* fresh install: no status yet → step 1 */ }
       try {
@@ -744,7 +771,7 @@ function welcomeApp() {
       // registered or published; one way for all three choices.
       if (this.newOrder && !this.hasIdentity) {
         try { await this.beginHeld(); } catch (e) {
-          this.reachError = (e && e.message) || 'That didn\u2019t work. Try again.';
+          this.reachError = this.saidPlainly(e);
           this.reachBusy = false;
           return;
         }
@@ -1218,6 +1245,18 @@ function welcomeApp() {
       } catch (e) { /* the compact row stays synchronizing */ }
     },
 
+    // The key's part rejects with a sentence to show; a broken connection
+    // (a TypeError from fetch) gets the pages' own.
+    saidPlainly(e) {
+      if (!e || e instanceof TypeError || !e.message) return 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.';
+      return e.message;
+    },
+    // New order: back from the choice to the name, while nothing is made.
+    backToName() {
+      if (this.hasIdentity) return;
+      this.nameDraft = this.heldName;
+      this.heldName = '';
+    },
     // New order, step 1: the name (and the picture) only; nothing is made yet.
     nameContinue() {
       var name = (this.nameDraft || '').trim();

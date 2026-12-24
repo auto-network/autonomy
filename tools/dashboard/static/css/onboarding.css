@@ -549,3 +549,5 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 .welcome.ob-theme .ip .ip-alt.ip-empty { background: var(--ob-bg2) !important; }
 .welcome.ob-theme .ip .ip-type { border-radius: 14px !important; }
 .welcome.ob-theme .ip .ip-swap { border-radius: 8px !important; padding: 0 8px !important; min-height: 44px; color: var(--ob-link) !important; font-size: 15px !important; }
+/* New order, the name page: the field keeps the distance the label gave it. */
+.welcome.ob-theme .ob-name { margin-top: 22px; }

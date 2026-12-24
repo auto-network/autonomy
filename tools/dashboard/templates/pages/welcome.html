@@ -251,12 +251,12 @@
   <!-- New order (onboarding.new_order): the name and the picture first, no
        password; the key is made at the next step's choice. -->
   <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && newOrder">
-    <div class="ob-two">
+    <div class="ob-two ob-tall">
       <div class="ob-left" data-testid="welcome-step-name">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">What’s your name?</h1>
         <form class="ob-name" @submit.prevent="nameContinue()" autocomplete="on">
-          <label class="ob-label" for="welcome-name">Your name</label>
+          <label class="ob-label ob-sr" for="welcome-name">Your name</label>
           <input id="welcome-name" data-testid="welcome-name" class="ob-field" autocomplete="name" maxlength="80" x-model="nameDraft">
           <div class="ob-picture" data-testid="welcome-picture" x-ref="pictureHost" x-init="$nextTick(() => mountPicture($refs.pictureHost))"></div>
           <p class="ob-note">You can change all of it later.</p>
@@ -297,6 +297,7 @@
       <div class="ob-left" data-testid="welcome-step-reach">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Reach your dashboard</h1>
+        <p x-show="newOrder && !hasIdentity" x-cloak><a href="#" class="link" role="button" data-testid="welcome-back-to-name" @click.prevent="backToName()">Back</a></p>
         <p class="reach-note" x-show="pictureNotKept" x-cloak data-testid="welcome-picture-not-kept" x-text="pictureNotKeptLine"></p>
         <template x-if="!reachChosen()"><div>
         <p class="ob-lede">Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p>
