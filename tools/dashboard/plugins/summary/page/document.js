@@ -38,6 +38,7 @@
     '.dv-b:before{content:"";position:absolute;left:-14px;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--good);transform:scaleY(0);transform-origin:top;transition:transform .45s cubic-bezier(.22,.9,.28,1)}.dv-b.kept:before{transform:none}',
     '.dv-s{cursor:pointer;border-radius:6px;padding:3px 0;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:opacity .25s,background-color .25s,box-shadow .25s}',
     '.dv-s w{display:inline-block;transition:opacity .28s,color .5s}.dv-s w b{font-weight:680}.dv-s w i{font-style:italic}.dv-s w code{font:.88em ui-monospace,Menlo,monospace}',
+    '.dv-was{display:block;cursor:pointer;margin-bottom:4px;font-size:16px;line-height:1.45;color:var(--sub);text-decoration-color:var(--mute);text-decoration-thickness:1.5px;transition:opacity .25s}.picked .dv-was{opacity:.36}.picked .dv-was:has(+ .dv-s.sel){opacity:1}',
     '.dv-s w.brk{display:block;height:.55em}',
     '.dv-s w.del{text-decoration:line-through;text-decoration-color:var(--sub);text-decoration-thickness:1.5px}.dv-s w.del.off{opacity:.34}.dv-s w.add{color:var(--tint);opacity:0}.dv-s w.add.on{opacity:1}',
     '.picked .dv-s,.picked .dv-n,.picked .dv-b.whole{opacity:.36}.picked .dv-s.sel{opacity:1;--pk:oklch(calc(var(--p,0) + var(--q,1)*.36) .055 var(--h));background:var(--pk);box-shadow:4px 0 0 var(--pk),-4px 0 0 var(--pk)}',
@@ -168,6 +169,7 @@
         b.sentences.forEach(function (s, i) {
           var g = waitingAt(s); if (g && last && last.sug === g) { last.end = Math.max(last.end, s.end); return; }
           var e = el('span', 'dv-s'); if (last) p.appendChild(document.createTextNode(' '));
+          if (g && !g.talk) { var was = el('del', 'dv-was'); put(was, wordsOf(g.before_spans).map(function (w) { return drawWord(w); })); was.dataset.u = units.length; p.appendChild(was); }      // proposed by a session: old and new stand together, without a tap
           last = { el: e, block: p, start: g ? g.at : s.start, end: g ? g.end : s.end, sug: g, nth: [n, i], lead: s.lead, words: wordsOf(g ? g.before_spans : s.spans) };
           e.dataset.u = units.length; units.push(last); p.appendChild(e);
           if (g) tint(last); else plain(last.el, last.words);
@@ -215,7 +217,7 @@
 
     /* ---- choosing: a tap takes a sentence, a tap on what is chosen lets it go; hold and sweep for several, the tray has the whole paragraph ---- */
     function at(x, y) {
-      var e = document.elementFromPoint(x, y); e = e && e.closest && e.closest('.dv-s'); if (e) return units[+e.dataset.u];
+      var e = document.elementFromPoint(x, y); e = e && e.closest && e.closest('.dv-s,.dv-was'); if (e) return units[+e.dataset.u];
       var best = null, near = 22; units.forEach(function (u) { [].forEach.call(u.el.getClientRects(), function (r) { var d = Math.hypot(x < r.left ? r.left - x : x > r.right ? x - r.right : 0, y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0); if (d < near) { near = d; best = u; } }); }); return best;
     }
     function mates(u) { return units.filter(function (v) { return v.block === u.block; }); }
@@ -330,6 +332,7 @@
       more.style.display = !g && all.length > 1 && !all.some(function (u) { return u.sug; }) ? '' : 'none'; more.textContent = sel.units.length > 1 ? 'One sentence' : 'Whole paragraph';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';
       other.style.display = now_.stuck ? '' : 'none';
+      old.style.display = g && !g.talk ? 'none' : '';
       old.textContent = g ? (showOld ? 'See the new wording' : 'See the old wording') : 'Undo the change you kept';
     }
     /* Somebody to talk to. attending: true while one is found, or why there is none. What is said goes out at once all the same: the server keeps it for who comes. */
@@ -462,6 +465,8 @@
     var busy = false;
     /* the next sentence after a place in the text; at the end there is none and the tray goes away */
     function goOn(from) { var n = units.filter(function (u) { return u.start >= from; })[0]; settle(); if (n) { paint([n]); start(); } else letGo(); }
+    /* one of a session's proposals is decided: on to the next one, then to those passed over further up; when none waits the text stands alone */
+    function goOnProposed(from) { var l = units.filter(function (u) { return u.sug && !u.sug.talk; }), n = l.filter(function (u) { return u.start >= from; })[0] || l[0]; settle(); if (n) { paint([n]); start(); } else letGo(); }
     keep.onclick = keepIt; back.onclick = putBack;
     /* Said about the wording *id*, perhaps while the last decision is still being saved: done right after it, about that wording and no other. */
     function spoken(id, yes) {
@@ -474,12 +479,12 @@
     function keepIt() {
       var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); var u = sel.units[0], at_ = sel; showOld = false; tint(u); u.el.classList.add('keep');
       var id = g.id; decide(g, true).then(function (r) { id = r.comment && r.comment.id || r.comment || g.id; return load(); }).then(function (d) {
-        kept++; forget(at_); setTimeout(function () { try { if (closed) return; justKept = { said: g.id, id: id }; var k = d.suggestions.filter(function (x) { return x.id === id; })[0], end = k && k.end != null ? k.end : at_.end; doc = d; hear(d); paint([]); render(); goOn(end); notice('Kept', 'Undo', function () { undo(id); }); } finally { busy = false; epoch++; } }, 420);
+        kept++; forget(at_); setTimeout(function () { try { if (closed) return; justKept = { said: g.id, id: id }; var k = d.suggestions.filter(function (x) { return x.id === id; })[0], end = k && k.end != null ? k.end : at_.end; doc = d; hear(d); paint([]); render(); (g.talk ? goOn : goOnProposed)(end); notice('Kept', 'Undo', function () { undo(id); }); } finally { busy = false; epoch++; } }, 420);
       }).catch(function (e) { u.el.classList.remove('keep'); busy = false; epoch++; sorry(e); });
     }
     function putBack() {
-      var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); showOld = false; forget(sel);
-      decide(g, false).then(load).then(function (d) { swap(function () { doc = d; hear(d); render(); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; epoch++; });
+      var g = sel && sel.sug; if (!g || busy) return; busy = true; epoch++; toast.classList.remove('on'); settle(); buzz(); showOld = false; forget(sel); var end = sel.end;
+      decide(g, false).then(load).then(function (d) { swap(function () { doc = d; hear(d); render(); if (!g.talk) goOnProposed(end); }); setTimeout(talk, 170); }).catch(sorry).then(function () { busy = false; epoch++; });
     }
     function undo(id) { if (busy) return; busy = true; epoch++; toast.classList.remove('on'); var again = null; call('/api/summary/document/' + encodeURIComponent(note) + '/undo', { comment: id, org: at_() || undefined }).then(function (r) { again = r.message; return load(); }).then(function (d) {
       kept--; doc = d; hear(d); render(); var u = again && units.filter(function (x) { return x.sug && x.sug.id === again; });
