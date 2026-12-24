@@ -102,40 +102,71 @@ it('back from the choice to the name only while nothing is made', async () => {
   assert.equal(p.heldName, 'Maya Chen');
 });
 
-it('an address that answers nothing for 20 s: "One moment" from the first second, never the choice; then the recorded way', async () => {
+// The address's status: what is recorded at once (?stored=1), the full answer
+// behind it. *quick* and *full* are 'hang', 'fail', or a status.
+function reachPage(quick, full) {
   const { p } = page({ held: 'none' });
   p.refreshReach = require('../static/js/pages/welcome.js').welcomeApp().refreshReach;
-  const again = [];
-  p.later = (f, ms) => again.push([f, ms]);              // the page's own asking again, counted, not waited for
-  p.startReachPolling = () => {};                         // its progress polling isn't this test's
-  let answers = 'nothing', asked = [];
-  global.fetch = async (url) => {
-    asked.push(url);
-    if (url.startsWith('/api/network/remote-access/status')) {
-      if (answers === 'nothing') throw new TypeError('Failed to fetch');
-      if (answers === 'stored' && url.endsWith('?stored=1')) return { ok: true, json: async () => ({ ok: true, status: { recorded: true, mode: 'autonomy', origin: 'https://maya.example.net' } }) };
-      return { ok: false, status: 503, json: async () => ({}) };
-    }
-    return { ok: true, json: async () => ({}) };
-  };
-  p.hasIdentity = true; p.newOrder = false;
-  await p.refreshReach();
+  const clocks = [], forgotten = [];
+  p.later = (f, ms) => { clocks.push({ f, ms }); return clocks.length; };
+  p.forget = (id) => forgotten.push(id);
+  p.startReachPolling = () => {};
+  const answer = (what) => what === 'hang' ? new Promise(() => {})
+    : what === 'fail' ? Promise.reject(new TypeError('Failed to fetch'))
+    : Promise.resolve({ ok: true, json: async () => ({ ok: true, status: what }) });
+  const said = { quick, full };
+  global.fetch = (url) => url === '/api/network/remote-access/status?stored=1' ? answer(said.quick)
+    : url === '/api/network/remote-access/status' ? answer(said.full)
+    : Promise.resolve({ ok: true, json: async () => (url === '/api/identity/status' ? { personal_identity: { display_name: 'Maya Chen' } } : {}) });
+  p.newOrder = false;
+  return { p, clocks, forgotten, said };
+}
+const RECORDED = { recorded: true, mode: 'autonomy', origin: 'https://maya.example.net' };
+const tick = () => new Promise((r) => setImmediate(r));
+
+it('recorded at once while the full answer hangs: the page is ready and the right step stands from the first second', async () => {
+  const { p } = reachPage(RECORDED, 'hang');
+  await p.refresh();
+  assert.equal(p.ready, true);
+  assert.notEqual(p.step, 'reach-wait');
+  assert.notEqual(p.step, 2, 'the recorded choice counts');
+});
+
+it('a new person on a first load: nothing recorded and the full answer hangs: ready, "One moment", never the empty choice', async () => {
+  const { p } = reachPage({ recorded: false }, 'hang');
+  await p.refresh();
+  assert.equal(p.ready, true);
   assert.equal(p.step, 'reach-wait');
   assert.equal(p.stepCount(), 'Step 2 of 6');
-  assert.deepEqual(again.map((a) => a[1]), [1000]);
-  await again[0][0]();
-  assert.deepEqual(again.map((a) => a[1]), [1000, 3000]);
-  assert.equal(p.step, 'reach-wait', 'still nothing: still One moment');
-  answers = 'stored';                                     // the recorded row answers, the full one still doesn't
-  asked = [];
-  await again[1][0]();
-  assert.equal(asked[0], '/api/network/remote-access/status?stored=1');
+});
+
+it('both hang: running out of time counts as no answer, asked again on one clock only', async () => {
+  const { p, clocks, forgotten, said } = reachPage('hang', 'hang');
+  const opening = p.refresh();
+  for (let i = 0; i < 20 && !clocks.length; i++) await tick();
+  assert.deepEqual(clocks.map((c) => c.ms), [5000]);            // a limit on the quick question
+  clocks[0].f();                                                // it runs out
+  await opening;
+  assert.equal(p.ready, true);
+  assert.equal(p.step, 'reach-wait');
+  assert.deepEqual(clocks.map((c) => c.ms), [5000, 20000]);    // and on the full one
+  clocks[1].f(); await tick(); await tick();                    // which runs out too
+  assert.equal(p.reachUnread, 1);
+  const again = clocks.filter((c) => c.ms === 1000);
+  assert.equal(again.length, 1, 'asked again after 1 s');
+  p.reachAnswered(false);                                       // a second chain (the page became visible)
+  assert.ok(forgotten.length >= 1, 'the older clock is cleared before a new one');
+  said.quick = RECORDED;
+  await again[0].f(); await tick();
   assert.notEqual(p.step, 'reach-wait');
-  assert.notEqual(p.step, 2, 'the recorded choice counts, without the slow answer');
-  assert.equal(again.length, 2, 'nothing more is asked once an answer came');
-  answers = 'full-says-no';                               // a later full answer whose own reading failed
-  global.fetch = async (url) => ({ ok: true, json: async () => (url.endsWith('?stored=1') ? {} : { status: { recorded: false } }) });
-  await p.refreshReach();
-  assert.equal(p.reach.recorded, true, 'the choice does not come back');
+  clocks.filter((c) => c.ms >= 5000).forEach((c) => c.f());     // nothing left waiting
+  await tick();
+});
+
+it('once recorded is known, a later full answer that says otherwise never brings the choice back', async () => {
+  const { p, said } = reachPage(RECORDED, { recorded: false });
+  await p.refresh(); for (let i = 0; i < 5; i++) await tick();
+  assert.equal(p.reach.recorded, true);
   assert.notEqual(p.step, 2);
+  said.full = 'fail';
 });

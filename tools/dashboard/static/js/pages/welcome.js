@@ -135,7 +135,7 @@ function welcomeApp() {
     // account there; 4 Create an organization; 5 Software updates, then Get started opens the assistant.
     get step() {
       if (!this.hasIdentity) return this.newOrder && this.heldName ? 2 : 1;
-      if (!this.reach && this.reachUnread) return 'reach-wait';
+      if (!this.reach) return 'reach-wait';
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
       // New order: the recovery code, the password and the passkey on one
@@ -395,7 +395,9 @@ function welcomeApp() {
       // (operator, on the Mac, 2026-12-23).
       var self = this;
       if (this.$watch) this.$watch('step', function () {
-        if (self.returnToFront && self.returnFrom !== null && self.step !== self.returnFrom) {
+        // 'One moment…' at Reach is Reach itself, not a step done.
+        var now = self.step === 'reach-wait' ? 2 : self.step;
+        if (self.returnToFront && self.returnFrom !== null && now !== self.returnFrom) {
           location.assign('/summary');
           return;
         }
@@ -459,7 +461,7 @@ function welcomeApp() {
       }
       await this.refresh();
       if (this.lookWhetherBack) await this.lookWhetherBack();
-      this.returnFrom = this.step;
+      this.returnFrom = this.step === 'reach-wait' ? 2 : this.step;
       this.loadUpdatePref();
       this.loadNamesIfRegistered();   // only after their yes to auto.network
       if (this.fleetEnrollment) {
@@ -560,44 +562,68 @@ function welcomeApp() {
     },
 
     // ── step 2: reach this dashboard from anywhere ───────────────────
+    // A question with a limit: one that hangs counts as not answered.
+    fetchWithin(url, ms) {
+      var abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var later = this.later || setTimeout, forget = this.forget || clearTimeout, clock = null;
+      var limit = new Promise(function (_, fail) {
+        clock = later(function () { if (abort) abort.abort(); fail(new TypeError('no answer in time')); }, ms);
+      });
+      var asked = fetch(url, abort ? { cache: 'no-store', signal: abort.signal } : { cache: 'no-store' });
+      asked.then(function () { forget(clock); }, function () { forget(clock); });
+      return Promise.race([asked, limit]);
+    },
+    // The full answer of the address's status (it also tries the address
+    // from outside, so it can take long); taken in whenever it comes. Once
+    // the choice is known as recorded, an answer that says otherwise (its
+    // own reading failed) never brings the choice back.
+    async readFullReach() {
+      try {
+        var response = await this.fetchWithin('/api/network/remote-access/status', 20000);
+        var body = await response.json().catch(function () { return {}; });
+        if (!(response.ok && body.status)) return false;
+        if (this.reach && this.reach.recorded && !body.status.recorded) {
+          this.reachStatus = Object.assign({}, body.status, { recorded: true, mode: this.reach.mode, origin: this.reach.origin });
+        } else {
+          this.reach = body.status;
+          this.reachStatus = body.status;
+        }
+        return true;
+      } catch (e) { return false; }
+    },
     async refreshReach() {
-      var read = false;
-      // What is recorded first, at once (?stored=1 asks nobody); the full
-      // answer, which also tries the address from outside, after it.
+      // What is recorded first, at once (?stored=1 asks nobody); the page goes
+      // on with whatever that said. The full answer runs behind it in every
+      // case and is taken in when it comes.
       if (!this.reach || !this.reach.recorded) {
         try {
-          var quick = await fetch('/api/network/remote-access/status?stored=1', { cache: 'no-store' });
+          var quick = await this.fetchWithin('/api/network/remote-access/status?stored=1', 5000);
           var known = await quick.json().catch(function () { return {}; });
           if (quick.ok && known.status && known.status.recorded) {
             this.reach = Object.assign({}, this.reach || {}, known.status);
-            read = true;
+            this.reachUnread = 0;
           }
         } catch (e) { /* the full answer, or asking again */ }
       }
-      try {
-        var response = await fetch('/api/network/remote-access/status', { cache: 'no-store' });
-        var body = await response.json().catch(function () { return {}; });
-        if (response.ok && body.status) {
-          // Once the choice is known as recorded, a full answer that says
-          // otherwise (its own reading failed) never brings the choice back.
-          if (this.reach && this.reach.recorded && !body.status.recorded) {
-            this.reachStatus = Object.assign({}, body.status, { recorded: true, mode: this.reach.mode, origin: this.reach.origin });
-          } else {
-            this.reach = body.status;
-            this.reachStatus = body.status;
-          }
-          read = true;
-        }
-      } catch (e) { /* not read: see below */ }
-      // An answer that didn't come is not "nothing chosen yet": with nothing
-      // known so far the page says "One moment…" and asks again by itself
-      // (after 1 s, then every 3 s), and after half a minute offers Try again;
-      // a known answer is kept.
+      this.reachSettle();
+      this.readFullReach().then((read) => this.reachAnswered(read));
+    },
+    // An answer that didn't come is not "nothing chosen yet": while nothing
+    // is known the step is "One moment…", asked again by itself (after 1 s,
+    // then every 3 s; one clock only), and after half a minute Try again; a
+    // known answer is kept.
+    reachAnswered(read) {
+      if (this.reachAgain) { (this.forget || clearTimeout)(this.reachAgain); this.reachAgain = null; }
       if (read) { this.reachUnread = 0; }
       else if (!this.reach) {
         this.reachUnread = (this.reachUnread || 0) + 1;
-        if (this.reachUnread < 10) (this.later || setTimeout)(() => this.refreshReach(), this.reachUnread === 1 ? 1000 : 3000);
+        if (this.reachUnread < 10) this.reachAgain = (this.later || setTimeout)(() => { this.reachAgain = null; this.refreshReach(); }, this.reachUnread === 1 ? 1000 : 3000);
       }
+      this.reachSettle();
+    },
+    // What the step needs once the status is known (the choice's defaults,
+    // the polling of a recorded address).
+    reachSettle() {
       if (this.reach && !this.reach.recorded) {
         // Not recorded yet: the status carries what the question needs.
         this.reachLabelBound = this.reach.bound_label || '';

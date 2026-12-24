@@ -30,6 +30,8 @@ async function main(){
         if(options.method==='POST'){const b=JSON.parse(options.body);if('address_waiting' in b){if(b.address_waiting)state.onboarding.address_waiting=b.address_waiting;else delete state.onboarding.address_waiting;}}
         return{ok:true,json:()=>json({ok:true,state:{...state.onboarding}})};
       }
+      // What is recorded, at once; the full answer below it.
+      if(url==='/api/network/remote-access/status?stored=1')return{ok:true,json:()=>json({ok:true,status:{recorded:!!(state.status&&state.status.recorded),mode:state.status&&state.status.mode,origin:state.status&&state.status.origin}})};
       if(url==='/api/network/remote-access/status')return{ok:true,json:()=>json({ok:true,status:state.status})};
       if(url.startsWith('/api/network/remote-access/label/check?app_label=')){
         const label=decodeURIComponent(url.split('=')[1]);
@@ -71,6 +73,7 @@ async function main(){
   const app=factory();
   app.$root={dataset:{}};
   await app.init();
+  await settle(); await settle();   // the full status answer comes behind the page, as in a browser
   // 1. identity done, nothing recorded: Reach your dashboard is current and
   //    NOTHING is preselected (the option that registers is chosen knowingly,
   //    graph://dcdba7fe-3f8); the status carried what the question needs.
