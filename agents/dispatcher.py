@@ -1140,8 +1140,10 @@ def _platform_named(workspace: WorkspaceV1) -> bool:
     """Whether *workspace* works on Autonomy's own code."""
     from agents import workspace_manager
     from tools.dashboard.push_signed import PUBLISH_REPO
-    said = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=str(REPO_ROOT), capture_output=True,
-                          text=True, timeout=15).stdout.strip()
+    try:
+        said = git_safe.read_setting(REPO_ROOT, "remote.origin.url") or ""
+    except (git_safe.RefusedCopy, OSError):
+        said = ""
     # A Compose node's checkout may have no remote at all: the address itself counts beside it.
     ours = {str(REPO_ROOT.resolve()), workspace_manager._github_folded_identity(f"https://github.com/{PUBLISH_REPO}.git"),
             workspace_manager._github_folded_identity(said)} - {None}
