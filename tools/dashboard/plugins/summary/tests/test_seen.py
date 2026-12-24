@@ -12,6 +12,7 @@ WORDS = updates.EXAMPLE["working"]
 
 @pytest.fixture
 def page(monkeypatch):
+    monkeypatch.setattr(runtime, "_FACES", {})                          # how an organization looked to a test before this one
     e = Env()
     e.book = seen.SeenBook(seen.MemorySeenStore())
     monkeypatch.setattr(runtime, "_ASKS", e.svc)
