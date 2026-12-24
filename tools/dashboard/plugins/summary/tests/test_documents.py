@@ -5,6 +5,7 @@ import time
 import pytest
 
 from tools.dashboard.plugins.summary import documents, messages, runtime
+from tools.dashboard.plugins.summary.entrypoints import api
 from tools.dashboard.plugins.summary.tests.test_authz import HOST, OPERATOR, SESSION, client
 from tools.graph import ops
 from tools.graph.db import GraphDB
@@ -724,3 +725,80 @@ def test_the_asker_is_the_one_whose_card_leads_to_this_note(d, monkeypatch):
     monkeypatch.setattr(runtime, "ask_service", Asks)
     monkeypatch.setattr(runtime, "message_service", lambda: d.messages)
     assert [runtime._asker("autonomy", d.note, k) for k in ("a", "b", "c", "r", "gone", "")] == [ASKER, "", "", "r@alpha", "", ""]
+
+
+def propose(d, before, after, why="Shorter.", who=W):
+    return d.docs.propose("autonomy", d.note, who, before=before, after=after, why=why)
+
+
+def waiting(d):
+    return [(s["at"], s["end"], "".join(x["t"] for x in s["after_spans"]), s["said"]) for s in d.view()["suggestions"] if s["state"] == "waiting"]
+
+
+def test_a_session_proposes_wording_and_it_shows_as_the_whole_sentence(d):
+    out = propose(d, "Both doors", "The doors", "There are three.")
+    here = d.at("Both doors stick.")
+    assert (out["status"], out["title"], out["waiting"]) == ("ok", "Closing up", 1)
+    assert waiting(d) == [(here["start"], here["end"], "The doors stick.", "There are three.")]
+    ops.keep_suggestion(out["id"], org="autonomy")
+    assert d.source() == TEXT.replace("Both doors", "The doors")
+
+
+def test_a_line_break_does_not_hide_a_proposal(orgs_root):  # noqa: F811
+    GraphDB.create_org_db("autonomy").close()
+    note = ops.create_note("**Doors**\nBoth stick.\n\n**Floor**\nSweep it.\n", org="autonomy")["id"]
+    for old, new in (("Both stick.", "One sticks."), ("**Floor**\nSweep it.", "**Floors**\nSweep them.")):
+        ops.suggest_wording(note, old, new, base_version=1, org="autonomy")
+    v = ops.note_document(note, org="autonomy")
+    assert [(s["at"], s["end"]) for s in v["suggestions"]] == [(b["sentences"][0]["start"], b["sentences"][-1]["end"]) for b in v["blocks"]]
+    assert [s["reads"] for s in v["suggestions"]] == ["**Doors**\nOne sticks.", "**Floors**\nSweep them."]
+
+
+@pytest.mark.parametrize("before, after, why, says", [
+    ("Nowhere.", "x", "w", "isn't in the note"), ("ck", "x", "w", "appears 2 times"), ("Push hard.", "Push hard.", "w", "same as the old"),
+    ("Push hard.", "Push.", "", "why"), ("Push hard.", "Push.", "See auto-1222-000000.", "a session id"), ("", "x", "w", "--before"),
+    ("Push hard.\n2. **Sweep.**", "x", "w", "one paragraph"), ("Push hard.", "Push.", "w" * 200, "160 characters")])
+def test_a_proposal_they_could_not_see_or_understand_is_refused(d, before, after, why, says):
+    out = propose(d, before, after, why)
+    assert out["status"] == "rejected" and says in out["error"] and waiting(d) == []
+
+
+def test_one_proposal_for_each_sentence(d):
+    first = propose(d, "Push hard.", "Push.")
+    again = propose(d, "Push hard.", "Push once.")
+    assert (again["replaced"], again["waiting"]) == (True, 1) and first["id"] != again["id"]
+    other = propose(d, "hard", "gently")
+    assert other["status"] == "rejected" and "Push hard." in other["error"]
+    assert propose(d, "Then rest.", "")["waiting"] == 2                      # words can also go
+    assert [w[2] for w in waiting(d)] == ["Push once.", ""]
+
+
+def test_talking_about_a_proposal_tells_it_and_the_new_answer_takes_its_place(d):
+    propose(d, "Both doors", "The doors")
+    mid = d.say("Both doors stick.", "Which ones?")["id"]
+    assert "haven't kept it:\n~~~\nThe doors stick.\n~~~" in d.out[-1][1]
+    d.answer(mid, wording="The side door sticks.")
+    assert [w[2] for w in [(0, 0, "".join(x["t"] for x in s["after_spans"])) for s in d.view()["suggestions"]]] == ["The side door sticks."]
+    d.decide(mid, False)
+    assert [w[2] for w in waiting(d)] == ["The doors stick."]                # put back: the proposal waits again
+    assert d.docs.writer("autonomy", d.note) == W
+
+
+def test_who_proposes_answers_unless_somebody_does_already(orgs_root):  # noqa: F811
+    GraphDB.create_org_db("autonomy").close()
+    desk = Desk()
+    propose(desk, "Push hard.", "Push.", who="new@alpha")
+    assert desk.docs.writer("autonomy", desk.note) == "new@alpha"
+    propose(desk, "Then rest.", "Rest.", who="other@alpha")
+    assert desk.docs.writer("autonomy", desk.note) == "new@alpha"
+
+
+def test_the_command_proposes_over_the_api(d, monkeypatch):
+    c, _e = client(SESSION, monkeypatch)
+    monkeypatch.setattr(runtime, "document_service", lambda: d.docs)
+    monkeypatch.setattr(api, "_caller_session", lambda _request: ("writer", "autonomy"))
+    url = f"/api/summary/document/{d.note}/propose"
+    r = c.post(url, json={"before": "Push hard.", "after": "Push.", "why": "Shorter."})
+    assert r.status_code == 200 and r.json()["waiting"] == 1
+    assert c.post(url, json={"before": "Nowhere.", "after": "x", "why": "w"}).status_code == 400
+    assert c.post(url, json={"before": "Push hard."}).status_code == 400

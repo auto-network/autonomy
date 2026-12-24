@@ -180,9 +180,20 @@ class DocumentService:
                            "before_spans": note_passages.shown(place["source"]), "after_spans": note_passages.shown(after)})
         ref = self.writer(org, document["note"])
         return {**{k: v for k, v in document.items() if k != "source"},
-                "suggestions": document["suggestions"] + talked,
+                "suggestions": [s for s in document["suggestions"] if not self._covered(s, talked)] + talked,
                 "writer": {"ref": ref, "label": label_of(ref), "ended": self.ended(ref),
                            **({"starting": True} if self.starting(ref) else {}), **({"fresh": True} if self.fresh(ref) else {})} if ref else None, "said": said[-SHOWN:]}
+
+    @staticmethod
+    def _covered(proposal: dict, others: list[dict]) -> bool:
+        """What was worded in the talk about these words is shown instead of a session's own proposal for them."""
+        return proposal["state"] == note_suggestions.WAITING and proposal["at"] is not None and any(
+            o["at"] is not None and o["at"] < proposal["end"] and proposal["at"] < o["end"] for o in others)
+
+    @staticmethod
+    def _proposed(document: dict, start: int, end: int) -> dict | None:
+        """The session's own proposal that waits in this place, as whole sentences."""
+        return next((s for s in document["suggestions"] if s["state"] == note_suggestions.WAITING and (s["at"], s["end"]) == (start, end)), None)
 
     @staticmethod
     def _where(document: dict, place: dict) -> tuple[int, int] | None:
@@ -232,8 +243,10 @@ class DocumentService:
         before, after = note_suggestions.context(document["source"], a, b)
         paragraph = {"source": around, "start": a, "prefix": before, "suffix": after} if (a, b) != (start, end) \
             and note_suggestions.units(around) <= note_suggestions.MAX_BEFORE else None
+        proposal = None if last else self._proposed(document, start, end)
         # A sentence of the wording that waits, which they pointed at. Only what stands there counts.
-        shown = "".join(" " if x.get("br") else x["t"] for x in note_passages.shown(last[1]["replies"][-1]["wording"])) if last else ""
+        shown = "".join(" " if x.get("br") else x["t"] for x in (
+            note_passages.shown(last[1]["replies"][-1]["wording"]) if last else proposal["after_spans"] if proposal else []))
         part = " ".join(part.split()) if part and " ".join(part.split()) in " ".join(shown.split()) else ""
         chosen = " ".join("".join(x["t"] for x in s["spans"]) for s in block["sentences"] if start <= s["start"] < end)
         return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
@@ -241,6 +254,7 @@ class DocumentService:
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),
             **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {}),
+            **({"waiting": proposal["reads"]} if proposal else {}),
             **({"part": part} if part else {}), **self._heard(), **self._first(org, document["note"], ref)})
 
     def _heard(self) -> dict:
@@ -311,6 +325,54 @@ class DocumentService:
             return {"status": "ok", "message": found[0].rpartition(":")[2] if found else None}
 
     # ---- the session ----------------------------------------------------
+    def propose(self, org: str, note: str, session_ref: str, *, before: str, after: str, why: str, session_id: str | None = None,
+                persona_id: str | None = None) -> dict:
+        """The session proposes other words for a passage: the operator sees
+        old and new in the text and keeps or puts back. Whatever they
+        couldn't see there is refused, with what to do instead."""
+        document = self._own(org, note)
+        if document is None:
+            return {"status": "missing", "error": "no such note in your organization"}
+        def no(error: str) -> dict:
+            return {"status": "rejected", "error": error}
+        before, after, why = before.strip(), after.strip(), " ".join(why.split())
+        if not before:
+            return no("--before is the wording that stands in the note now")
+        if not why:
+            return no("say in one sentence why (--why); they read it beside the old and the new wording")
+        if len(why) > SENTENCE_MAX:
+            return no(f"keep --why to {SENTENCE_MAX} characters")
+        said = next((what for pat, what in asks.INTERNAL if pat.search(why)), "")
+        if said:
+            return no(f"your --why contains {said}; say it plainly")
+        source, times = document["source"], document["source"].count(before)
+        if times != 1:
+            return no(f"that wording appears {times} times in the note; give more of the sentence" if times else
+                      "that wording isn't in the note; copy it from the note's markdown, stars and all (graph read NOTE-ID)")
+        if after == before:
+            return no("the new wording is the same as the old")
+        a = note_suggestions.units(source[:source.index(before)])
+        spot = (a, a + note_suggestions.units(before))
+        found = note_passages.whole(document["blocks"], source, spot, after)
+        if found is None:
+            return no("they couldn't see that in the text: one proposal changes words of one paragraph, heading or list item, "
+                      "not of a table or code, and not several paragraphs at once; make one proposal for each")
+        place, there, _new = found
+        if note_suggestions.units(there) > note_suggestions.MAX_BEFORE or note_suggestions.units(after) > note_suggestions.MAX_AFTER:
+            return no("that is too long for one proposal; make smaller ones")
+        waits = next((s for s in document["suggestions"] if s["state"] == note_suggestions.WAITING and s["at"] is not None
+                      and s["at"] < place[1] and place[0] < s["end"]), None)
+        if waits and waits["before"] != before:
+            return no("another proposal waits in the same sentence, and only one can be seen there. Make one of both: "
+                      f"give this --before again, with all the changes in --after:\n{waits['before']}")
+        comment = self.suggest(document["note"], before, after, base_version=document["version"], start=a, content=why,
+                               replaces=waits["id"] if waits else None, session_id=session_id, persona_id=persona_id, org=org)
+        me = self.me(org)
+        if me and not self.writer(org, document["note"]):               # what they say about it comes to who proposed it
+            self.writers.write(org, f"{me}:{document['note']}", {"session": session_ref, "at": asks.now_iso()})
+        return {"status": "ok", "note": document["note"], "title": document["title"], "id": comment["id"], "replaced": bool(waits),
+                "waiting": 1 + sum(s["state"] == note_suggestions.WAITING and s["at"] is not None and s is not waits for s in document["suggestions"])}
+
     def answer(self, org: str, mid: str, session_ref: str, *, sentence: str, sub: str = "", wording: str | None = None,
                paragraph: bool = False) -> dict:
         """The session answers a remark. Its words are checked once, by the

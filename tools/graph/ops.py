@@ -2239,7 +2239,9 @@ def _note_body(db, source_id: str, version: int | None = None) -> tuple[str, int
 def note_document(source_id: str, *, org: str | None = None) -> dict | None:
     """A plain note as something to read and point at: its sentences with
     their places in the source (:mod:`note_passages`), and the suggestions
-    that are waiting or kept, each with its place in the text as it is now.
+    that are waiting or kept, each with its place in the text as it is now:
+    a waiting one with the whole sentences it changes (``reads``: how they
+    would read, in markdown), since those are what a reader sees and taps.
     A note another organization publishes comes without suggestions. None
     when there is no such note; ValueError for a note with an HTML page."""
     source = get_source(source_id, org=org)
@@ -2270,11 +2272,12 @@ def note_document(source_id: str, *, org: str | None = None) -> dict | None:
             continue
         if record["suggestion"]["state"] not in (note_suggestions.WAITING, note_suggestions.KEPT):
             continue
-        spot = note_suggestions.place(record, body, version)
+        spot, before, after = note_suggestions.place(record, body, version), record["quote"]["exact"], record["suggestion"]["after"]
+        if spot and record["suggestion"]["state"] == note_suggestions.WAITING:
+            spot, before, after = note_passages.whole(blocks, body, spot, after) or (spot, before, after)
         suggestions.append({"id": row["id"], **note_suggestions.public(record), "said": row["content"],
                             "at": spot[0] if spot else None, "end": spot[1] if spot else None,
-                            "before_spans": note_passages.shown(record["quote"]["exact"]),
-                            "after_spans": note_passages.shown(record["suggestion"]["after"])})
+                            "before_spans": note_passages.shown(before), "after_spans": note_passages.shown(after), "reads": after})
     return {**({"from_others": source["from_others"]} if source.get("from_others") else {}),
             "note": source["id"], "org": home or "", "version": version,
             "title": heading or source.get("title") or "", "lines": prose[:3],

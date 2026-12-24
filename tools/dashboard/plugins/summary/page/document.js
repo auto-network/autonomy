@@ -257,7 +257,7 @@
       text.classList.toggle('picked', !!sel); units.forEach(function (u) { u.el.classList.toggle('sel', list.indexOf(u) >= 0); u.el.classList.remove('keep', 'aimed'); });
     }
     function start() { touched = true; attend(); toast.classList.remove('on'); showOld = false; talk(); showTray(true); text.classList.add('room'); setTimeout(bring, 30); }
-    function letGo() { if (!sel) return; hush(); settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
+    function letGo() { if (!sel && tray.inert) return; hush(); settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
     var gliding = 0;
     function bring() {
       if (!sel || press) return; var a = sel.units[0].el.getBoundingClientRect(), b = sel.units[sel.units.length - 1].el.getBoundingClientRect(), h = root.getBoundingClientRect(), bot = h.bottom - tray.offsetHeight - 24 - lift, d = 0;
@@ -320,6 +320,7 @@
     function talk() {
       talkAll(); if (!sel) return; var m = about(sel), g = sel.sug, heard = about(sel, true), r = heard && heard.reply, keptOne = keptAt(sel);
       if (!r && g) doc.said.forEach(function (x) { if (x.reply && g.talk && x.id === g.id) r = x.reply; });
+      if (!r && g && !g.talk && g.said && g.said !== 'Suggested wording') r = { text: g.said };      // a session's own proposal says why
       line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
       var now_ = how(m), starting = now_.starting; mode.className = 'dv-mode' + (now_.wait ? ' wait' : ''); mode.textContent = now_.text;
       var all = mates(sel.units[0]), w = doc.writer, on = w && !w.ended && !starting;

@@ -450,6 +450,12 @@ def cmd_document(args) -> None:
         if out.get("screen"):
             print("\n" + out["screen"])
         return
+    if args.document_verb == "propose":
+        out = call("POST", f"/api/summary/document/{urllib.parse.quote(args.note)}/propose",
+                   {"before": args.before, "after": args.after, "why": args.why})
+        print(f"{'in place of your last one there' if out['replaced'] else 'proposed'}; in \u201c{out['title']}\u201d now wait: {out['waiting']}. "
+              f"They see old and new in the text and keep it or put it back. To give it to them: --link \"Read it=/graph/{out['note']}\"")
+        return
     wording = None
     if args.wording is not None:
         wording = sys.stdin.read() if args.wording == "-" else open(args.wording, encoding="utf-8").read()
@@ -468,13 +474,18 @@ def register(sub) -> None:
     dv = d.add_subparsers(dest="document_verb", required=True)
     t = dv.add_parser("take", help="Answer for this note: what they say about it comes to you")
     t.add_argument("note")
+    p = dv.add_parser("propose", help="Propose other words for a passage of a note; they see before and after in the text")
+    p.add_argument("note")
+    p.add_argument("--before", required=True, help="the words as they stand in the note's markdown")
+    p.add_argument("--after", required=True, help="the words instead; '' takes them out")
+    p.add_argument("--why", required=True, help="one sentence they read beside it")
     y = dv.add_parser("say", help="Answer what they said about a passage: one sentence, and the new wording if it should change")
     y.add_argument("message", metavar="MESSAGE-ID")
     y.add_argument("sentence")
     y.add_argument("--sub", default="", help="a quieter second line")
     y.add_argument("--wording", metavar="FILE", help="the whole passage reworded, in markdown; - reads stdin")
     y.add_argument("--paragraph", action="store_true", help="the wording takes the place of the whole paragraph, not only of what they chose")
-    for v in (t, y):
+    for v in (t, p, y):
         v.set_defaults(func=cmd_document)
 
     y = sub.add_parser("say", help="Say one sentence to the operator on their front page")

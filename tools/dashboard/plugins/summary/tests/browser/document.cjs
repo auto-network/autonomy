@@ -34,6 +34,18 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await t.tap('.dv-x'); await t.wait(500); await t.js(`SPOKEN.length=0;(b=>{b.textContent='Who answers?';b.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.dv-any .send').click()})(document.querySelector('.dv-any .tx'))`); await until(`SPOKEN.join('|').includes('until ten')`); out['about the whole document as well, with its sign beside the X'] = await spoken() === ten && /^true/.test(await sign('.dv-all')); await t.js('HUSHED=0'); await t.tap('.dv-all .dv-x'); out['putting the answer away ends it'] = await t.js('HUSHED') === 1;
     await see('Its door'); await tap('Its door'); await t.wait(500); await t.tap('.dv-head .dv-v'); await t.wait(300); out['switched off again'] = await sign() === 'false,Voice off, words shown,false' && (await control('')).aloud === false; await t.js('SPOKEN.length=0'); await say('Who answers?'); await shown(); await t.wait(300); out['then nothing is said'] = await spoken() === '';
     await t.js(`VOICES.splice(1)`); await say('Next.'); await t.wait(200); await escape(); await t.wait(400); await t.js(`DocumentView.close()`); await until(`!document.querySelector('.dv')`); await t.tap('.card a[href*="document="]'); await until(s('Lock both')); await t.wait(500); await see('Its door'); await tap('Its door'); await t.wait(400); out['only a voice from somebody else\u2019s server: no sign, and silence'] = await t.js(`[...document.querySelectorAll('.dv-v')].every(b=>!b.offsetWidth)`);
+    } else if (process.env.DOCUMENT_PART === 'proposed') {
+    // a session proposes wording by itself: in its place, with its reason, kept or put back
+    const line = () => words('.dv-line'), button = w => t.js(`[...document.querySelectorAll('.dv-tray .dv-opt')].find(b=>b.textContent===${JSON.stringify(w)}).click()`);
+    const propose = async (...x) => (await control('propose=' + encodeURIComponent(x.join('|')))).proposed;
+    await t.go(url, 390, 844); await t.wait(300); out['part of a sentence can be proposed'] = (await propose('push until you hear the latch', 'push hard', 'It is shorter.')).status === 'ok';
+    out['and two others'] = (await propose('Try the handle after you turn the key.', 'Turn the key, then try the handle.', 'In the order they do it.')).waiting === 2 && (await propose('**Leave a note.**', '**Write it down.**', 'Some leave a voice message.')).waiting === 3;
+    out['what they couldn\u2019t see is refused'] = /one paragraph/.test((await propose('Friday', 'Monday', 'They swapped.')).error);
+    await t.tap('.card a[href*="document="]'); out['the whole sentence stands there in its new wording'] = await until(`${s('Its door sticks in winter, so push hard.')}.querySelector('w.add')`); await t.wait(480);
+    await see('Its door'); await tap('Its door'); await t.wait(500); out['a tap says why, with both answers'] = await line() === 'It is shorter.' && await t.js(`[...document.querySelectorAll('.dv-tray .dv-opt')].filter(b=>b.offsetHeight).length`) === 2;
+    await button('Keep it'); await until(`document.querySelector('.dv-toast.on')`); out['kept, it is in the note'] = /so push hard\. If it/.test(await source());
+    await see('Turn the key'); await tap('Turn the key'); await t.wait(500); await button('Put it back'); out['put back, the old words stand there'] = await until(s('Try the handle after you turn the key.')) && /Try the handle after you turn/.test(await source());
+    await escape(); await t.wait(400); await see('Write it down.'); await tap('Write it down.'); await t.wait(500); await say('Who answers?'); await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`); out['its session is told what is proposed there'] = /haven't kept it:\n~~~\n\*\*Write it down\.\*\*/.test((await control('')).heard) && await line() === 'The desk answers until ten.';
     } else if (process.env.DOCUMENT_PART !== 'answers') {
     // a card that leads to a note: its one link opens it as something to talk about
     const link = '.card a[href^="/graph/"]', begin = async k => { await fetch(url + '/control?card=' + k); await t.go(url, 390, 844); await t.wait(400); }; await begin('note');
@@ -168,6 +180,6 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     out['no errors'] = (await t.js('ERR')).length === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
-    console.log('PASS front page document' + ({answers: ', who answers', voice: ', read aloud'}[process.env.DOCUMENT_PART] || '') + ' (' + Object.keys(out).length + ' checks)');
+    console.log('PASS front page document' + ({answers: ', who answers', voice: ', read aloud', proposed: ', a session proposes'}[process.env.DOCUMENT_PART] || '') + ' (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); server.kill(); }
 })().catch(e => { console.error(e); process.exitCode = 1; server.kill(); });

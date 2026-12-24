@@ -156,7 +156,7 @@ def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, oth
 def test_every_route_is_a_sessions_the_operators_or_a_machines():
     """A new one has to be put into its place above."""
     known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "adopt", "handover", "say", "say/seen", "answers",
-             "took", "took/{request_id}", "took/{request_id}/checked", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/answer/{message_id}", "project/status",
+             "took", "took/{request_id}", "took/{request_id}/checked", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/{note}/propose", "document/answer/{message_id}", "project/status",
              "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session", "areas", "section"}
     paths = {r.path.removeprefix("/api/summary/") for r in api.routes if r.path.startswith("/api/summary/")}
     assert {p for p in paths if not p.startswith("session/")} == known | OPERATORS | MACHINES

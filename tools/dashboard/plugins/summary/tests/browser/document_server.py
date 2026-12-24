@@ -168,6 +168,12 @@ async def undo(request):
     return JSONResponse(await asyncio.to_thread(lambda: S["docs"].undo("autonomy", request.path_params["note"], body["comment"])))
 
 
+async def act(request):
+    """What the dashboard does with a session's own proposal (/api/graph/suggestion)."""
+    does = {"keep": ops.keep_suggestion, "put-back": ops.put_back_suggestion, "undo": ops.undo_suggestion}[request.path_params["action"]]
+    return JSONResponse(await asyncio.to_thread(lambda: does(request.path_params["id"], org="autonomy")))
+
+
 async def control(request):
     q = request.query_params
     if "live" in q:
@@ -189,10 +195,13 @@ async def control(request):
         S["refuse"] = q["refuse"] == "1"
     if "delay" in q:
         S["delay"] = float(q["delay"])
+    if "propose" in q:
+        old, new, why = q["propose"].split("|")
+        S["proposed"] = await asyncio.to_thread(lambda: S["docs"].propose("autonomy", S["note"], "w@a", before=old, after=new, why=why))
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"], "second": S["second"], "ask": S.get("ask")})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "proposed": S.get("proposed"), "note": S["note"], "second": S["second"], "ask": S.get("ask")})
 
 
 async def events(_request):
@@ -209,6 +218,7 @@ app = Starlette(routes=[
     Route("/api/summary/document/speech", speech, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", attend, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
+    Route("/api/graph/suggestion/{id}/{action}", act, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", undo, methods=["POST"])])
 
 if __name__ == "__main__":

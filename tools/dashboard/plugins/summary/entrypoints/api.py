@@ -1259,6 +1259,27 @@ async def post_document_take(request: Request) -> JSONResponse:
         return _err(str(exc), 400)
 
 
+async def post_document_propose(request: Request) -> JSONResponse:
+    """A session proposes other words for a passage (`graph document propose`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    try:
+        body = await request.json()
+        words = {k: body.get(k) for k in ("before", "after", "why")}
+    except (ValueError, AttributeError):
+        return _err("body must be JSON", 400)
+    if not all(isinstance(v, str) for v in words.values()):
+        return _err("before, after and why must be text", 400)
+    rt = _asks()
+    try:
+        return _document_reply(await asyncio.to_thread(
+            rt.document_service().propose, org, request.path_params["note"], f"{session}@{rt.machine_label()}", session_id=session, **words))
+    except (ValueError, LookupError, store_saves.NotSaved) as exc:
+        return _document_refused(exc)
+
+
 async def post_document_answer(request: Request) -> JSONResponse:
     """The session answers a remark (`graph document say`)."""
     who = _caller_session(request)
@@ -2241,6 +2262,7 @@ routes: list[Route] = [
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", post_document_undo, methods=["POST"]),
     Route("/api/summary/document/{note}/take", post_document_take, methods=["POST"]),
+    Route("/api/summary/document/{note}/propose", post_document_propose, methods=["POST"]),
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/better", post_better, methods=["POST"]),

@@ -60,6 +60,22 @@ def split(body: str) -> list[dict]:
     return out
 
 
+def whole(blocks: list[dict], body: str, spot: tuple[int, int], after: str) -> tuple[tuple[int, int], str, str] | None:
+    """New wording *after* for the place *spot* of *body*, as the whole
+    sentences it changes: ``(their place, how they read, how they would
+    read)``. None when it isn't prose or reaches over more than one block."""
+    from tools.graph.note_suggestions import cut
+    for block in blocks:
+        touched = [s for s in block["sentences"] if s["start"] < spot[1] and spot[0] < s["end"]]
+        if not touched:
+            continue
+        a, b = min(touched[0]["start"], spot[0]), max(touched[-1]["end"], spot[1])
+        if block["kind"] in ("code", "table", "other", "rule") or a < touched[0]["start"] or b > touched[-1]["end"]:
+            return None
+        return (a, b), cut(body, a, b), (cut(body, a, spot[0]) or "") + after + (cut(body, spot[1], b) or "")
+    return None
+
+
 def _to_show(kind: str, source: str) -> dict:
     if kind == "table":
         lines = [line for line in source.splitlines() if line.strip()]
