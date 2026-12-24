@@ -600,7 +600,11 @@ def test_the_host_stops_the_vm_when_its_harness_exits(keys, guest, tmp_path, mon
     vm = _wait_vm(app, lambda v: v["vm_state"] == "STOPPED")
     assert vm["reason"] == "harness exited with 4"
     assert life.stops == [SESSION] and life.vms == {}
-    assert ("STOPPED", "harness exited with 4") in published
+    # Said right after it can be read, so on a busy machine a moment later.
+    deadline = time.time() + 15
+    while ("STOPPED", "harness exited with 4") not in published:
+        assert time.time() < deadline, published
+        time.sleep(0.05)
     assert app.state.service.session(SESSION)["stopped"]["status"] == "killed"
 
 
