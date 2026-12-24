@@ -101,3 +101,20 @@ def test_a_reloading_dashboard_does_not_withdraw_the_request(tmp_path, monkeypat
         cli.cmd_session_auth(_args(tmp_path / "missing"))
     assert code.value.code == 2                    # the operator's decline, not a lost dashboard
     assert not any(url.endswith("/cancel") for _, url in seen)
+
+
+def test_a_refusal_is_said_as_the_dashboard_said_it(tmp_path, monkeypatch, capsys):
+    import urllib.error
+
+    monkeypatch.setattr(cli, "_resolve_crosstalk_token", lambda: "tok")
+    monkeypatch.setattr(cli, "_get_session_name", lambda: "auto-1")
+
+    def urlopen(req, timeout=None, context=None):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(
+            b'{"error": "invalid_request", "detail": "One request is open already."}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(SystemExit):
+        cli.cmd_session_auth(_args(tmp_path / "missing"))
+    said = capsys.readouterr().err
+    assert "One request is open already." in said and "cannot reach" not in said

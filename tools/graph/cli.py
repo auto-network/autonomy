@@ -6194,6 +6194,10 @@ def cmd_session_auth(args):
             "kind": ACCESS_KIND,
             "request": {"ephemeral_pub": keypair.public_hex},
         })
+    except urllib.error.HTTPError as exc:
+        from tools.graph.org_cmd import _refusal
+        print(f"session-auth: the dashboard refused the request: {_refusal(exc)}", file=sys.stderr)
+        sys.exit(1)
     except urllib.error.URLError as exc:
         print(f"session-auth: cannot reach dashboard: {exc}", file=sys.stderr)
         sys.exit(1)

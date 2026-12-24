@@ -62,3 +62,34 @@ def test_a_second_computer_is_not_invited_after_a_no(monkeypatch, choice, refuse
                              "target_uuid": "6b0f6c1e-3a50-4f0e-9d2f-0d2c4c1f8a11"})
     assert (stopped.value.code == ops.NOT_REGISTERED) is refused
     assert stopped.value.detail == (ops.SECOND_COMPUTER_NEEDS_IT if refused else "past the choice")
+
+
+@pytest.mark.parametrize("command", ["publish", "revoke"])
+def test_an_assistant_that_asks_for_a_link_reads_the_same_words(monkeypatch, capsys, command):
+    """From the planner's refusal, over the dashboard's answer, to what `graph link` prints."""
+    import io
+    import urllib.error
+    from types import SimpleNamespace
+
+    from tools.dashboard import approvals_routes
+    from tools.dashboard.approval_http_bridge import ApprovalHttpBridgeError
+    from tools.graph import link_cmd
+
+    monkeypatch.setattr(links, "_load_binding", lambda _org: (None, links.NO_BINDING))
+    monkeypatch.setattr(links, "_is_registerable_on_first_publish", lambda _org: True)
+    with pytest.raises(ops.LinkOperationError) as refused:
+        ops._binding_or_refuse("garden")
+    answer = approvals_routes._central_error(ApprovalHttpBridgeError("invalid_request", public_detail=refused.value.detail))
+
+    def refuse(method, path, **_kw):
+        raise urllib.error.HTTPError(path, answer.status_code, "Bad Request", {}, io.BytesIO(answer.body))
+
+    monkeypatch.setattr(link_cmd, "_api_request", refuse)
+    with pytest.raises(SystemExit):
+        link_cmd._post_approval(f"link_{command}", {"org": "garden"})
+    printed = capsys.readouterr()
+    assert refused.value.detail in printed.out + printed.err
+    answer = SimpleNamespace(status_code=502, body=b"<html>")          # not the dashboard's own answer
+    with pytest.raises(SystemExit):
+        link_cmd._post_approval(f"link_{command}", {"org": "garden"})
+    assert "HTTP 502" in capsys.readouterr().err

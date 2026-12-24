@@ -329,7 +329,10 @@ def _post_approval(kind: str, request: dict) -> str:
             "kind": kind, "request": body,
         })
     except urllib.error.HTTPError as e:
-        _fail(f"the dashboard rejected the approval request: HTTP {e.code}")
+        from tools.graph.org_cmd import _refusal
+
+        # The dashboard says what to do first, as with no registration yet.
+        _fail(f"the dashboard rejected the approval request: {_refusal(e)}")
     except urllib.error.URLError as e:
         _fail(f"cannot reach the dashboard at {_dash_base()}: {e.reason}")
     approval_id = created.get("id")
