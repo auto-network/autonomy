@@ -1033,6 +1033,10 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     refused = operator_mutation_guard(request)
     if refused is not None:
         return refused
+    # Joined inside the set-up: recorded here, as founding does.
+    from tools.dashboard import onboarding_state
+    from tools.dashboard.server import _welcome_gate_open
+    setup_was_open = await asyncio.to_thread(_welcome_gate_open)
     try:
         body = await request.json()
     except Exception:
@@ -1176,6 +1180,7 @@ async def post_join_outcome(request: Request) -> JSONResponse:
         await asyncio.to_thread(fleet_org_roster.publish_org, slug, stable_id)
     except Exception as exc:
         warnings.append(f"joined, but not added to the fleet org roster: {exc}")
+    await asyncio.to_thread(onboarding_state.note_org_made, setup_was_open)
     return JSONResponse({"ok": True, "org": slug, "org_id": stable_id,
                          "org_uuid": org_uuid, "genesis_id": genesis_id,
                          "events": len(events), "checkpoint": adoption,

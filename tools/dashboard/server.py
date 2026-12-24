@@ -26247,6 +26247,9 @@ async def api_orgs_create(request):
     if refused is not None:
         return refused
     from tools.graph import org_ops
+    # Whether this organization is made inside the set-up (the gate open
+    # before it); then the set-up records it here, not the page.
+    setup_was_open = await asyncio.to_thread(_welcome_gate_open)
     body = await request.json()
     slug = body.get("slug")
     if not slug:
@@ -26298,6 +26301,8 @@ async def api_orgs_create(request):
         _invalidate_setting_caches(
             workspace_settings.ORG_SET_ID, key=slug, org=slug,
         )
+    from tools.dashboard import onboarding_state
+    await asyncio.to_thread(onboarding_state.note_org_made, setup_was_open)
     from tools.dashboard.org_storage_delegate import TTL_MS, REMINT_BELOW_MS
     return JSONResponse({"org": ref.to_dict(), "founded": False,
                          "storage_delegate_policy": {

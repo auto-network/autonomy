@@ -119,6 +119,19 @@ def apply(body: dict) -> dict:
         return state
 
 
+def note_org_made(was_open: bool) -> None:
+    """Record that an organization was made or joined while the set-up was
+    open, on the server where that happens, so the set-up shows as under way
+    until its finish even when the page is read anew at that very moment.
+    Best effort: only the set-up's look after a reload depends on it."""
+    if not was_open:
+        return
+    try:
+        apply({"org_step": "created"})
+    except Exception:  # noqa: BLE001
+        logger.warning("could not record the organization step of the set-up", exc_info=True)
+
+
 def _setup_open() -> bool:
     # The set-up as the Welcome page shows it: after an organization was made
     # in it, its finish is still recorded.

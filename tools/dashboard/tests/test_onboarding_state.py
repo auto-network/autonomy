@@ -140,6 +140,16 @@ def test_a_generic_settings_write_is_refused(tmp_path, monkeypatch):
                                       org="machine")
 
 
+def test_an_organization_made_in_the_set_up_is_recorded_by_the_server(monkeypatch, store):
+    # Founding (POST /api/orgs) and joining (the join's outcome) record it
+    # where they happen, only while the set-up was open before; so a page read
+    # anew at that moment still shows the set-up as under way.
+    onboarding_state.note_org_made(False)
+    assert store == {}
+    onboarding_state.note_org_made(True)
+    assert onboarding_state.read_state()["org_step"] == "created"
+
+
 def test_schema_refuses_what_the_route_refuses():
     with pytest.raises(SchemaValidationError):
         OnboardingStateV1.validate({"vault_remote_unlock": "always"})
