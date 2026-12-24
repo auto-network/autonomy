@@ -53,7 +53,12 @@ from tools.dashboard.approval_kind_registry import (
     ApprovalPlanningContext,
     ApprovalRequestPlan,
 )
-from tools.dashboard.approval_service import ApprovalService, ApprovalServiceError, ApprovalStatus
+from tools.dashboard.approval_service import (
+    ApprovalRequestRefused,
+    ApprovalService,
+    ApprovalServiceError,
+    ApprovalStatus,
+)
 from tools.dashboard.dashboard_access_central import (
     DashboardAccessCoordinator,
     _bounded_approval_id,
@@ -212,14 +217,14 @@ def build_request_planner(
 ):
     def plan(context: ApprovalPlanningContext, body: Mapping[str, Any]) -> ApprovalRequestPlan:
         if not isinstance(body, Mapping) or not set(body) <= _REQUEST_FIELDS:
-            raise ValueError("vault_open accepts only set_id, key, ttl_seconds and deliver_to")
+            raise ApprovalRequestRefused("vault_open accepts only set_id, key, ttl_seconds and deliver_to")
         principal = _principal(context)
         request, staged = freeze(
             principal, dict(body),
             **({"operator_org": context.operator_org} if context.operator_org else {}))
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
-            raise ValueError("this Dashboard cannot deliver a vault release right now")
+            raise ApprovalRequestRefused("this Dashboard cannot deliver a vault release right now")
         click = vault.is_click(staged)
         if not click:
             # Only a factor release can be approved on another machine and

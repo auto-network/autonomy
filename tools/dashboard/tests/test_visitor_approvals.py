@@ -153,17 +153,18 @@ def test_a_person_with_no_photo_is_still_decidable(env):
     assert env.stored == []
 
 
-@pytest.mark.parametrize("request_body", [
-    {"display_name": "  "},
-    {"display_name": "x" * 121},
-    {"display_name": "Leon", "avatar": "https://example.test/face.png"},
-    {"display_name": "Leon", "avatar": "data:image/png;base64,broken"},
-    {"display_name": "Leon", "admin": True},
-    {"display_name": "Leon", "reason": 7},
+@pytest.mark.parametrize("request_body, why", [
+    ({"display_name": "  "}, "display_name is required"),
+    ({"display_name": "x" * 121}, "at most"),
+    ({"display_name": "Leon", "avatar": "https://example.test/face.png"}, "avatar must be"),
+    ({"display_name": "Leon", "avatar": "data:image/png;base64,broken"}, None),
+    ({"display_name": "Leon", "admin": True}, "got also: admin"),
+    ({"display_name": "Leon", "reason": 7}, "reason is text"),
 ])
-def test_a_request_that_could_never_be_minted_never_reaches_the_operator(env, request_body):
-    with pytest.raises(ApprovalHttpBridgeError):
+def test_a_request_that_could_never_be_minted_never_reaches_the_operator(env, request_body, why):
+    with pytest.raises(ApprovalHttpBridgeError) as refused:
         _create(env, request_body)
+    assert why is None or why in refused.value.public_detail       # and whoever asked reads why
     assert env.approvals.store._requests == {}
 
 

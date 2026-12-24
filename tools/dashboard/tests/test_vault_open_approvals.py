@@ -38,6 +38,7 @@ from tools.dashboard import (
 from tools.dashboard.approval_kind_registry import build_production_registry
 from tools.dashboard.approval_service import (
     ApprovalService,
+    ApprovalServiceError,
     HumanApprovalActor,
     InMemoryApprovalStore,
 )
@@ -332,18 +333,21 @@ def test_the_generation_named_by_an_older_setting_is_the_one_served(env):
 
 def test_the_request_names_nothing_the_bearer_does_not_prove(env):
     _seal(env)
-    with pytest.raises(Exception):  # a server-derived prefix cannot be injected
+    with pytest.raises(ApprovalServiceError) as foreign:  # a server-derived prefix cannot be injected
         env.approvals.create_from_principal(
             central.KIND, _agent(),
             {"set_id": VAULT_SECURED_SET_ID, "key": "other-org:test.disposable"})
+    assert foreign.value.public_detail is None             # nothing is said of what is there
     with pytest.raises(Exception):  # the same suffix under another org cannot cross
         env.approvals.create_from_principal(
             central.KIND, _agent(org="other-org"),
             {"set_id": VAULT_SECURED_SET_ID, "key": "test.disposable"})
-    with pytest.raises(Exception):  # no field outside set_id / key / ttl_seconds
-        env.approvals.create_from_principal(
-            central.KIND, _agent(),
-            {"set_id": VAULT_SECURED_SET_ID, "key": "test.disposable", "session": "x"})
+    for field, said in (("session", None), ("color", "accepts only")):  # no field outside set_id / key / ttl_seconds
+        with pytest.raises(ApprovalServiceError) as form:
+            env.approvals.create_from_principal(
+                central.KIND, _agent(),
+                {"set_id": VAULT_SECURED_SET_ID, "key": "test.disposable", field: "x"})
+        assert said is None or said in form.value.public_detail
     with pytest.raises(Exception):  # a session without a launcher record
         env.approvals.create_from_principal(
             central.KIND, _agent(subject="auto-stranger"),

@@ -48,6 +48,7 @@ from tools.dashboard.approval_kind_registry import (
     ApprovalRequestPlan,
 )
 from tools.dashboard.approval_service import (
+    ApprovalRequestRefused,
     ApprovalService,
     ApprovalStatus,
     _ApprovalLocks,
@@ -96,31 +97,31 @@ def result_destination_id(secret: bytes | None = None) -> str:
 def _check_request(body: Any) -> tuple[str, str | None, str]:
     """Refuse at creation what could never be minted, with its reason."""
     if not isinstance(body, Mapping):
-        raise ValueError("a visitor request is an object")
+        raise ApprovalRequestRefused("a visitor request is an object")
     unknown = set(body) - _REQUEST_FIELDS
     if unknown:
-        raise ValueError(
+        raise ApprovalRequestRefused(
             "a visitor request carries display_name, an optional avatar and an "
             f"optional reason; got also: {', '.join(sorted(unknown))}"
         )
     raw_name = body.get("display_name")
     name = raw_name.strip() if isinstance(raw_name, str) else ""
     if not name:
-        raise ValueError("display_name is required: it is how this person is "
-                         "named beside everything they ask")
+        raise ApprovalRequestRefused("display_name is required: it is how this person is "
+                                     "named beside everything they ask")
     if len(name) > _MAX_NAME:
-        raise ValueError(f"display_name must be at most {_MAX_NAME} characters")
+        raise ApprovalRequestRefused(f"display_name must be at most {_MAX_NAME} characters")
     avatar = body.get("avatar")
     if avatar in (None, ""):
         avatar = None
     elif not isinstance(avatar, str) or not _AVATAR_RE.match(avatar):
-        raise ValueError("avatar must be a data:image/<png|jpeg|gif|webp>;base64 URL")
+        raise ApprovalRequestRefused("avatar must be a data:image/<png|jpeg|gif|webp>;base64 URL")
     raw_reason = body.get("reason")
     if raw_reason is not None and not isinstance(raw_reason, str):
-        raise ValueError("reason is text")
+        raise ApprovalRequestRefused("reason is text")
     reason = (raw_reason or "").strip()
     if len(reason) > _MAX_REASON:
-        raise ValueError(f"reason must be at most {_MAX_REASON} characters")
+        raise ApprovalRequestRefused(f"reason must be at most {_MAX_REASON} characters")
     return name, avatar, reason
 
 
@@ -143,7 +144,7 @@ def build_request_planner(
         session = _requesting_session(context)
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
-            raise ValueError("this Dashboard cannot let anyone in right now")
+            raise ApprovalRequestRefused("this Dashboard cannot let anyone in right now")
         machine = machine_label()
         # The photo goes into the content-addressed attachment store HERE, so
         # the operator decides looking at a face. A declined request leaves
