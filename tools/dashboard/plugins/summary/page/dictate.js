@@ -35,6 +35,8 @@
     + '#sv .row_ .pic,#sv .row_ .name_,#sv .row_ .keys,#sv .row_ .mic,#sv .row_ .send{grid-row:5;margin:0}#sv .row_ .pic{grid-column:1}#sv .row_ .name_{grid-column:2;display:block;padding:12px 6px;font-size:16px;line-height:24px;color:var(--sub,var(--soft));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none;user-select:none;-webkit-user-select:none}'
     + '#sv .row_ .keys{grid-column:3;display:grid;width:48px;height:48px;place-items:center;touch-action:manipulation}#sv .row_ .mic{grid-column:4}#sv .row_ .send{grid-column:5}#sv .keys i{width:36px;height:36px;border-radius:36px;display:grid;place-items:center;color:var(--soft)}#sv .keys svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}#sv .typing .keys i{background:var(--ink);color:var(--bg)}'
     + '#sv .row_.waiting:not(.trouble) .mic i{background:none;color:oklch(.72 .17 25);box-shadow:inset 0 0 0 2px oklch(.68 .19 25)}#sv .row_.trouble .mic i{background:oklch(.8 .15 75);color:#1b1406;position:relative;animation:none}#sv .row_.trouble .mic i:after{content:"!";position:absolute;right:-3px;top:-4px;width:16px;height:16px;border-radius:16px;background:#1b1406;color:oklch(.86 .15 75);font:700 12px/16px system-ui;text-align:center}'
+    + '#sv .ed.wide_:not(.row_){flex-wrap:wrap;row-gap:0;justify-content:flex-end}#sv .ed.wide_:not(.row_) .pic{margin-right:auto}#sv .ed.wide_:not(.row_) .clip_{order:-1;flex:1 0 100%}'
+    + '#sv .ed.wide_:not(.row_) .tx{order:-1;flex:1 0 100%;box-sizing:border-box;min-height:24px;margin-top:12px;padding:0 18px}'
     + '#sv .row_.tapped_ .send i{animation:sv-mic .8s ease-in-out infinite;transform:scale(.92)}'
     + '@media(max-width:899px){#sv:has(.say .row_) .sheet:not(.open)~.toast{bottom:calc(var(--bar,74px) + 4px)}}'
     + '@media(prefers-reduced-motion:reduce){#sv .talking.waiting .mic i{animation:none;opacity:.6}}';
@@ -372,6 +374,50 @@
     // Else the browser takes a quick pull for a scroll that runs on, and swallows the next tap, on the microphone say, to stop it.
     el.addEventListener('touchmove', function (e) { if (id !== null && e.cancelable) e.preventDefault(); }, { passive: false });
   }
+  /* ---- the words over the full width once they need a second line. The buttons stand under them, each where it was: the box grows upwards, so nothing
+     moves under a thumb. Looks alone: no element is made, moved or taken out, so the cursor and a phone's own dictation stay as they are. Back to one line when
+     the words have room beside the buttons again, with a word's width to spare, so that it doesn't go to and fro. The row (above) has its own way,
+     and with it this stands aside. Behind a flag until it was tried on a phone. */
+  var WIDE = 'front_page.words_wide', SPARE = 24;
+  function wideFlag() { try { var c = context(), f = c && c.root.Alpine.store('flags'); return !!(f && f.get(WIDE) === true); } catch (e) { return false; } }
+  function wideUse(box, on, o) {
+    if (on === !!box.wide) { if (on) lay(box); return; }
+    if (on) { if (o.made) o.made(); box.before = [box.fit, box.full]; box.room = o.room; box.still = o.still; box.most = o.most; box.full = function () { return box.offsetHeight; }; box.fit = function () { lay(box); }; box.wide = true; lay(box); return; }
+    box.wide = false; box.classList.remove('wide_'); box.box.style.maxHeight = ''; box.laid = null; box.fit = box.before[0]; box.full = box.before[1]; o.room(box);
+  }
+  function lay(box) {
+    var tx = box.box, was = box.laid, w = box.clientWidth, tall = box.classList.contains('wide_'), r, n;
+    if (!box.wide || box.row || !w || box.still()) return;                              // under a finger on an answer nothing moves; it comes when that is lifted
+    var end = tx.scrollHeight - tx.scrollTop - tx.clientHeight < 4;
+    if (tall) {
+      r = document.createRange(); r.selectNodeContents(tx);
+      if (!tx.textContent || tx.scrollHeight < LINE * 1.5 && r.getBoundingClientRect().width < box.beside + w - box.besideOf - SPARE) box.classList.remove('wide_');
+    } else {
+      var c = getComputedStyle(tx); box.beside = tx.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); box.besideOf = w;
+      if (tx.textContent && tx.scrollHeight >= LINE * 2.5) box.classList.add('wide_');       // one line is 48 high, with the air above and below
+    }
+    tall = box.classList.contains('wide_');
+    // As high as it may be today, the row of buttons counted in; always whole lines, so the uppermost one is never cut.
+    n = tall ? Math.max(2, Math.min(Math.floor((Math.min(innerHeight * .38, 260) - 60) / LINE), box.most(box))) : 0;
+    tx.style.maxHeight = n ? n * LINE + 'px' : '';
+    if (end) tx.scrollTop = tx.scrollHeight;
+    var now = { h: box.offsetHeight, y: tx.offsetTop - box.offsetTop + (tall ? 0 : 12), x: tall ? 18 : tx.offsetLeft - box.offsetLeft + parseFloat(getComputedStyle(tx).paddingLeft), key: box.key, w: w, wide: tall }; box.laid = now;
+    if (!was || was.h === now.h) return;
+    var glides = tx.textContent && was.key === now.key && was.w === now.w && !matchMedia('(prefers-reduced-motion:reduce)').matches;
+    box.room(box, glides ? 'glide' : ''); if (glides) grow(box, was, now); else (box.moves || []).splice(0).forEach(function (a) { a.cancel(); });
+  }
+  /* The box has its new size at once; only what is seen glides there. In "All quiet." it stands in the page and grows downwards, elsewhere upwards. */
+  function grow(box, was, now) {
+    var tx = box.box, d = now.h - was.h, down = !!box.closest('.start_'), t = { duration: 180, easing: 'cubic-bezier(.2,.7,.3,1)' }, m = (box.moves || []).splice(0), e;
+    m.forEach(function (a) { a.cancel(); }); box.moves = m;
+    if (d > 0) m.push(box.animate([{ clipPath: 'inset(' + (down ? '0 0 ' + d + 'px' : d + 'px 0 0') + ' round 24px)' }, { clipPath: 'inset(0 round 24px)' }], t));
+    var y = was.y - now.y + (down ? 0 : d), x = was.x - now.x, k = [{ transform: 'translate(' + x + 'px,' + y + 'px)' }, { transform: 'none' }];
+    if (was.wide === now.wide && y > 0) { k[0].clipPath = 'inset(0 0 ' + y + 'px)'; k[1].clipPath = 'inset(0)'; }       // the new line comes up from the buttons, not over them
+    if (x || y) m.push(tx.animate(k, t));
+    if (!down) for (e = box.previousElementSibling; e; e = e.previousElementSibling) if (e.offsetHeight && box.parentNode.classList.contains('say')) m.push(e.animate([{ transform: 'translateY(' + d + 'px)' }, { transform: 'none' }], t));
+  }
+  addEventListener('resize', function () { document.querySelectorAll('#sv .ed').forEach(function (b) { if (b.wide) { b.laid = null; lay(b); } }); });
+
   /* A card drawn anew has a new box for the same words. It takes over the size they were pulled to, also in the middle of a pull,
      and goes on typing where the old one was. */
   var latest = {};
@@ -428,6 +474,7 @@
     box.draft = function (key) {
       if (capture && capture.box === box && capture.key !== key) stop(true);       // another section: these words stay with theirs
       draft(key); box.key = key; taken(box, key);
+      if (box.wide) Promise.resolve().then(function () { lay(box); });               // a card drawn anew: in the page by then, and before it is seen
       if (capture && capture.key === key && capture.box !== box) {                 // the same question, drawn again
         if (box.row) { taking(box); return; }
         capture.box = box; if (box.value !== capture.expected) box.value = capture.expected; capture.expected = box.value;
@@ -439,14 +486,16 @@
     o.send.addEventListener('click', function (e) { if (capture && capture.box === box) { if (box.row) tapped(box, e); else stop(true); } }, true);
     o.tx.addEventListener('keydown', function (e) { if (e.key !== 'Enter' || !capture || capture.box !== box) return; if (box.row && !e.isComposing && (e.metaKey || e.ctrlKey || !e.shiftKey && matchMedia('(hover:hover) and (pointer:fine)').matches)) tapped(box, e); else stop(true); }, true);
     box.make = function () { box.make = null; rowMake(box, o); };
-    box.classList.toggle('can-talk', available()); rowUse(box, available() && flagged()); paint(box);
+    o.tx.addEventListener('input', function () { if (box.wide) lay(box); });
+    box.widen = function (on) { wideUse(box, on, o); };
+    box.classList.toggle('can-talk', available()); rowUse(box, available() && flagged()); box.widen(!box.row && wideFlag()); paint(box);
   }
 
   var style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
   setInterval(function () {
     save();
-    var can = available(), row = can && flagged();
-    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.mic) { x.classList.toggle('can-talk', can); rowUse(x, row); } });
+    var can = available(), row = can && flagged(), wide = wideFlag();
+    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.mic) { x.classList.toggle('can-talk', can); if (row) x.widen(false); rowUse(x, row); if (!row) x.widen(wide && !x.row); } });
   }, 1000);
   document.addEventListener('visibilitychange', function () { if (document.hidden) { stop(true); save(); } });
   addEventListener('pagehide', save);

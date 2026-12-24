@@ -776,9 +776,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     its type get a little smaller. */
  /* What the bar below takes from the pile. What was said stands under the cards, never over them, so it always counts. The text box counts as
     it is at rest: while they type or talk the card stands still behind it, and once they stop, no button is left under it. With the row of
-    buttons (dictate.js) it always counts as it is: the card ends above the words, also while they talk. */
+    buttons, or with several lines over the full width (dictate.js), it always counts as it is: the card ends above the words, also while they talk. */
  var box_=0;
- function barHeight(){if(sayBox.row&&!sayBox.hidden){box_=sayBox.full();return Math.ceil($('.say').getBoundingClientRect().height-sayBox.getBoundingClientRect().height+box_)||74}var on=sayBox.contains(document.activeElement)||sayBox.classList.contains('talking'),h=sayBox.getBoundingClientRect().height;box_=on&&box_||h;return Math.ceil($('.say').getBoundingClientRect().height-h+box_)||74}
+ function barHeight(){if((sayBox.row||sayBox.wide)&&!sayBox.hidden){box_=sayBox.full();return Math.ceil($('.say').getBoundingClientRect().height-sayBox.getBoundingClientRect().height+box_)||74}var on=sayBox.contains(document.activeElement)||sayBox.classList.contains('talking'),h=sayBox.getBoundingClientRect().height;box_=on&&box_||h;return Math.ceil($('.say').getBoundingClientRect().height-h+box_)||74}
  /* and what was said leaves the card its title and its buttons: beyond that it scrolls in itself */
  function talkRoom(){var c=pile[0],k=c&&c.querySelector('.acts'),h=c&&c.querySelector('h2');return Math.max(132,Math.round(innerHeight-stack.getBoundingClientRect().top-(box_||48)-26-28-10-52-(h?Math.min(96,h.offsetHeight):0)-(k?k.offsetHeight:0)))}
  /* ---- what stands under a card glides, it doesn't jump ----
@@ -816,7 +816,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* The box of the row has another size: a line more or less glides, a pull is followed. The card's own type and picture change only at rest,
     so that its text doesn't run anew while they talk. */
  var press=false,glideT=0;
- function busyBox(){return !!sayBox.row&&(sayBox.classList.contains('talking')||sayBox.classList.contains('typing')||!!sayBox.held)}
+ function busyBox(){return !!sayBox.row&&(sayBox.classList.contains('talking')||sayBox.classList.contains('typing')||!!sayBox.held)||!!sayBox.wide&&(sayBox.classList.contains('talking')||sayBox.contains(document.activeElement))}
  function room(b,how){if(!wide||!sayBox||wide.matches)return;      /* the first box is made before the page is: nothing to make room in yet */
    if(b!==sayBox){if(foot.contains(b))footRoom_();return}
    if(how==='glide'&&!calm.matches){root.classList.add('glide');void root.offsetHeight;clearTimeout(glideT);glideT=setTimeout(function(){root.classList.remove('glide');fit()},190);Glide.end();root.style.setProperty('--talk',talkRoom()+'px');Glide.set(barHeight())}
@@ -832,9 +832,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function rowMade(){if(rowMade.done)return;rowMade.done=true;root.addEventListener('pointerdown',function(e){press=!!e.target.closest('.acts,.foot .opt')},true);
    ['pointerup','pointercancel'].forEach(function(n){addEventListener(n,function(){if(!press)return;setTimeout(function(){press=false;[sayBox,$('.foot .ed')].forEach(function(b){if(b&&b.fit)b.fit()})},60)},true)})}
  function fit_(){if(wide.matches)return;root.style.setProperty('--talk',talkRoom()+'px');Glide.bar(barHeight());if(!pile.length)return;root.style.setProperty('--edges',14*Math.min(2,pile.length-1+left_)+'px');
-   pile.forEach(function(c){var i=c.querySelector('.in'),k=c.querySelector('.acts'),im=i.querySelector('.pv .im'),over=function(){return i.scrollHeight-i.clientHeight},same=busyBox()&&c.classList.contains('fitted');c.classList.remove('low');i.classList.add('long');if(!same){c.classList.remove('snug','snugger');if(im)im.style.height=im.style.aspectRatio=''}
+   pile.forEach(function(c){var i=c.querySelector('.in'),k=c.querySelector('.acts'),im=i.querySelector('.pv .im'),over=function(){return i.scrollHeight-i.clientHeight},same=busyBox()&&c.classList.contains('fitted')&&(!!sayBox.row||c.at_===innerHeight);c.classList.remove('low');i.classList.add('long');if(!same){c.classList.remove('snug','snugger');if(im)im.style.height=im.style.aspectRatio=''}
      function shrink(){if(!im)return;im.style.height=im.style.aspectRatio='';var o=over();if(o>0){im.style.aspectRatio='auto';im.style.height=Math.max(96,im.offsetHeight-o)+'px'}}
-     if(!same){shrink();['snug','snugger'].forEach(function(n){if(over()>0){c.classList.add(n);shrink()}});if(sayBox.row)c.classList.add('fitted')}c.classList.toggle('low',!!k&&c.clientHeight-k.offsetHeight<130);i.classList.toggle('long',over()>1);i.scrollTop=kept_[c.dataset.id]||0;fade(i)})}
+     if(!same){shrink();['snug','snugger'].forEach(function(n){if(over()>0){c.classList.add(n);shrink()}});if(sayBox.row||sayBox.wide){c.classList.add('fitted');c.at_=innerHeight}}c.classList.toggle('low',!!k&&c.clientHeight-k.offsetHeight<130);i.classList.toggle('long',over()>1);i.scrollTop=kept_[c.dataset.id]||0;fade(i)})}
  addEventListener('resize',fit);
  function toss(c,dir,v){if(pile.length<2)return;if(calm.matches){under_(c);paint();return}var m=body_(c);m.dir=dir;m.v=dir*Math.abs(v||0);m.go='out';run()}
  /* ---- left goes on, right goes back (OD-152). Going on, the top card leaves to the left and slides under the pile. Going back, the card before
