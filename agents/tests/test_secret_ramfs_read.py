@@ -16,7 +16,9 @@ from agents import secret_ramfs
 def _helper(monkeypatch, *, returncode=0, stdout=b"", stderr=b""):
     seen = {}
 
-    def fake_run(cmd, *, capture_output=None, timeout=None):
+    def fake_run(cmd, *, capture_output=None, text=None, timeout=None):
+        if cmd[:2] == ["docker", "inspect"]:                    # on which runtime it is
+            return subprocess.CompletedProcess(cmd, 0, "runc\n", "")
         seen.update(cmd=cmd, timeout=timeout)
 
         class R:
@@ -81,12 +83,16 @@ def test_refusals_return_no_bytes_and_name_no_content(monkeypatch, returncode, s
     assert "SECRET" not in str(exc.value) and "SSSS" not in str(exc.value)
 
 
-def test_a_hung_read_is_a_refusal(monkeypatch):
+@pytest.mark.parametrize("hangs", ["inspect", "run"])
+def test_a_hung_read_is_a_refusal(monkeypatch, hangs):
     _helper(monkeypatch)
+    answers = secret_ramfs.subprocess.run
 
-    def hung(cmd, *, capture_output=None, timeout=None):
-        raise subprocess.TimeoutExpired(cmd, timeout)
+    def hung(cmd, **kwargs):
+        if cmd[1] == hangs:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return answers(cmd, **kwargs)
 
     monkeypatch.setattr(secret_ramfs.subprocess, "run", hung)
-    with pytest.raises(secret_ramfs.ProvisionError):
+    with pytest.raises(secret_ramfs.ProvisionError, match="timed out"):
         secret_ramfs.read_secret_file("auto-x", "env.GH_TOKEN")

@@ -3490,7 +3490,7 @@ def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_cred
 @pytest.mark.parametrize("kw, reach", [
     ({}, set()), ({"harness": "codex"}, set()), ({"detach": False}, set()), ({"prompt": "do it"}, set()),
     ({"network_host": False, "needs_nested_docker": False}, set()),
-    ({"needs_nested_docker": True}, {"all-rights"}), ({"runtime": "privileged"}, {"all-rights"}), ({"runtime": "sysbox"}, {"runtime:sysbox-runc"}),
+    ({"needs_nested_docker": True}, {"all-rights"}), ({"runtime": "privileged"}, {"all-rights"}), ({"runtime": "sysbox"}, set()),
     ({"network_host": True}, {"network"}), ({"mounts": {"/": "/host:ro"}}, {"folders", "all-rights"})])
 def test_only_what_reaches_past_the_container_is_asked(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, kw, reach):
     """Of the command that runs, with everything the launcher adds by itself."""

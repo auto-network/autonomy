@@ -90,21 +90,37 @@ def test_a_start_asks_once_and_goes_on_after_the_yes(world):
     assert _held_back(world, name="swan") != asked
 
 
-@pytest.mark.parametrize("change", ["image", "recipe", "script", "rights"])
-def test_another_image_recipe_script_or_right_asks_again_and_nothing_else_does(world, change):
+@pytest.mark.parametrize("change", ["image", "recipe", "script"])
+def test_another_image_recipe_or_script_asks_again_and_nothing_else_does(world, change):
     world.answer(_held_back(world), "acme:goose")
     w = world.spaces["acme", "goose"]
     w.name, w.model = "Another name", "another"
     _start(world)
     if change == "image":
         w.image = "acme/other"
-    elif change == "rights":
-        w.session_runtime = "sysbox"
     else:
         world.recipe["dockerfile" if change == "recipe" else "startup_script"] = "changed"
     assert machine_reach.stands(w) is None                                  # that is no "no" to it
     again = _held_back(world, script=world.recipe["startup_script"])
     assert again is not None and len(world.open()) == 1
+
+
+def test_more_rights_ask_and_fewer_ask_nothing(world):
+    """Under Sysbox a session has no more rights over the computer than an ordinary one."""
+    w = world.spaces["acme", "goose"]
+    for less in ("standard", "sysbox"):
+        w.session_runtime = less
+        assert machine_reach.stands(w) is True
+        _start(world)
+    assert world.open() == []
+    w.session_runtime = "privileged"                                        # from either to all rights: asked
+    assert machine_reach.stands(w) is None
+    world.answer(_held_back(world), "acme:goose")
+    _start(world)
+    w.session_runtime = "sysbox"                                            # and back: nothing to ask
+    assert machine_reach.stands(w) is True
+    _start(world)
+    assert world.open() == []
 
 
 def test_after_a_no_only_a_person_asks_again(world):
