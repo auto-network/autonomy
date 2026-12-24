@@ -11,7 +11,7 @@ async function main(){
   const state={scan:null,importUsable:null};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
-    document:{addEventListener(){},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
+    document:{addEventListener(){},getElementById:(id)=>state.overlay&&id==='network-onboarding'?{}:null,visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
     location:{search:'',hash:'',hostname:'localhost',host:'localhost',assign(url){navigated=url;},replace(){}},
     localStorage:(()=>{const m=new Map();return{getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),clear:()=>m.clear()};})(),
     navigator:{clipboard:null},
@@ -197,7 +197,7 @@ async function main(){
   //     straight to step 1 (the identity overlay).
   const app9=factory();
   assert.equal(app9.splashSeen,false);
-  let opened=0;sandbox.window.AutonomyOnboarding={open:()=>{opened+=1;}};
+  let opened=0;sandbox.window.AutonomyOnboarding={open:()=>{opened+=1;state.overlay=true;}};
   app9.getStarted();
   assert.equal(app9.splashSeen,true);
   assert.equal(opened,1);

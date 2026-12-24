@@ -67,11 +67,13 @@ export interface BackupRunV1 {
   beads_databases?: number;
   /** Sum of captured store bytes */
   total_bytes?: number;
-  /** Outcome of the offsite push for this run; skipped = not configured, unknown = report predates the offsite step or the run failed before it */
-  offsite?: 'complete' | 'failed' | 'skipped' | 'unknown';
+  /** Outcome of the offsite push for this run; incomplete = done, but without files it could not read (offsite_unread), skipped = not configured, unknown = report predates the offsite step or the run failed before it */
+  offsite?: 'complete' | 'incomplete' | 'failed' | 'skipped' | 'unknown';
+  /** What the offsite copy went without: files (how many) and folders ([{folder, files}], at most 20). Never a file's own name */
+  offsite_unread?: Record<string, unknown>;
   /** Failure reasons, verbatim from the engine */
   failures?: string[];
-  /** Engine exit code: 0 complete, 1 capture failed, 2 capture ok but offsite failed */
+  /** Engine exit code: 0 complete, 1 capture failed, 2 capture ok but offsite failed, 3 capture ok and offsite incomplete */
   exit_code?: number;
 }
 
