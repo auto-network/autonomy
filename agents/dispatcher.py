@@ -515,8 +515,10 @@ def _retry_bd(args: list[str], max_retries: int = 2, timeout: int = 15) -> str:
 # ── Failure classification ────────────────────────────────────────
 
 _AUTH_ERROR_PATTERNS = re.compile(
+    # The number alone also stands in ids, times and token counts.
     r"authentication_error|OAuth token has expired|Invalid authentication credentials|"
-    r'"type"\s*:\s*"authentication_error"|401',
+    r"(?:API Error|HTTP(?:/[0-9.]+)?|status(?:[ _]?code)?)[^0-9A-Za-z]{1,4}401(?![0-9A-Za-z])|"
+    r"(?<![0-9A-Za-z.:-])401 Unauthorized",
     re.IGNORECASE,
 )
 
