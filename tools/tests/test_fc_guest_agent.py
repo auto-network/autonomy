@@ -950,9 +950,12 @@ def _git(cwd, *args):
 
 
 @pytest.fixture
-def clone(tmp_path):
+def clone(tmp_path, monkeypatch):
     """A managed clone as Home has it: master with history, and work on a
     side branch that is not the base."""
+    from agents import workspace_manager
+
+    monkeypatch.setattr(workspace_manager, "REPOS_DIR", tmp_path / "managed")
     repo = tmp_path / "managed" / "autonomy.git"
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "master")
@@ -2057,6 +2060,7 @@ def test_git_locate_tree_names_the_one_clone_holding_the_tree_with_the_container
     doc = json.loads(data)
     monkeypatch.setattr(workspace_manager, "_session_worktree_path",
                         lambda session, repo, worktrees_dir=None: mount)
+    monkeypatch.setattr(workspace_manager, "REPOS_DIR", mount.parent)
     container = workspace_manager.sign_request_diff("auto-vm-1", "repo", parent, tree)
     assert doc == {"path": str(mount), "tree": tree, **container}
     assert [f["path"] for f in doc["files"]] == ["added.txt", "file.txt"]
