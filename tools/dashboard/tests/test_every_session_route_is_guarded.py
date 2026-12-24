@@ -242,3 +242,45 @@ def test_the_helper_that_names_the_caller_reads_the_request_only_in_the_mock(mon
     monkeypatch.setattr(api, "MOCK", False)
     monkeypatch.setattr(srv, "authenticate_session_request", lambda request: (("auto-1", "alpha"), None))
     assert api._caller_session(SimpleNamespace(query_params={"session": "auto-b"})) == ("auto-1", "alpha")
+
+
+KINDS = api_auth.ApiPrincipalKind
+#: Who names a path on this machine to be taken in. Every other kind of caller is refused, one added later too.
+MAY_NAME_A_PATH = {KINDS.OPERATOR_COOKIE, KINDS.LOCAL_SESSION, KINDS.REMOTE_MACHINE}      # the operator, on this machine or another of theirs
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+def test_only_the_operator_and_a_host_terminal_name_a_path_to_take_in(monkeypatch, kind):
+    """By the routes as they are served, on a dashboard that has been set up."""
+    taken = []
+
+    async def take(**kw):
+        taken.append(kw)
+        return "", "", 0
+    monkeypatch.setattr(srv, "_run_graph_docs_ingest_cli", take)
+    monkeypatch.setattr(srv, "_run_graph_sessions_ingest_cli", take)
+    monkeypatch.setattr("tools.dashboard.unlock_routes.gate_enforced", lambda: True)
+    routes = [r for r in srv.routes if getattr(r, "path", "") in ("/api/graph/docs", "/api/graph/sessions")]
+    assert len(routes) == 2
+    for org in ("alpha", "personal") if kind in (KINDS.ORG_SESSION, KINDS.REMOTE_MEMBER) else (None,):
+        who = api_auth.ApiPrincipal(kind, subject="auto-1", org=org)
+        for path, body in (("/api/graph/docs", {"path": "/x"}), ("/api/graph/docs", {"path": "/x", "org": "beta"}),
+                           ("/api/graph/sessions", {"project": "/x"}), ("/api/graph/sessions", {"project": "/x", "all": True}),
+                           ("/api/graph/sessions", {"project": ["/x"]}), ("/api/graph/sessions", {"project": ""})):
+            said = _client(who, routes).post(path, json=body).status_code
+            if kind in MAY_NAME_A_PATH:
+                assert said == 200 and taken.pop()
+            else:
+                assert said == (403 if who.org_bound else 401) and taken == [], (org, path, body)
+
+
+def test_a_session_still_has_the_machines_sessions_taken_in(world, monkeypatch):
+    taken = []
+
+    async def take(**kw):
+        taken.append(kw)
+        return "", "", 0
+    monkeypatch.setattr(srv, "_run_graph_sessions_ingest_cli", take)
+    routes = [r for r in srv.routes if getattr(r, "path", "") == "/api/graph/sessions"]
+    assert _client(ALPHA, routes).post("/api/graph/sessions", json={"all": True}).status_code == 200
+    assert taken == [{"all_projects": True, "project": None, "force": False}]

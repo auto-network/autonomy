@@ -22588,11 +22588,15 @@ async def api_graph_sessions(request):
     graph CLI in a subprocess so CPU-bound parsing/FTS work cannot stall
     the event loop.
     """
+    body = await request.json()
+    if "project" in body:                       # a path on this machine
+        refusal = api_auth.require_global_api_authority(request)
+        if refusal is not None:
+            return refusal
     if _ingest_lock.locked():
         return JSONResponse({"ok": True, "output": "ingest already in progress", "skipped": True})
 
     async with _ingest_lock:
-        body = await request.json()
         session = str(body["session"]) if body.get("session") else None
 
         if session:
@@ -22694,7 +22698,11 @@ async def api_graph_docs(request):
     Body: ``{"path": <file-or-dir>, "org": <slug?>, "force": <bool?>}``.
     The path is resolved on the host filesystem — it must be visible to the
     dashboard process (shared bind mount / worktree), not container-only.
+    So only the operator and a host terminal name one.
     """
+    refusal = api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
     body = await request.json()
     path = body.get("path")
     if not path:
