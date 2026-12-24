@@ -291,8 +291,19 @@ function backupPage() {
     pick: '', own: '', error: '', checking: false, looking: false, running: false, at: 0,
     steps: ['Copying', 'Checking the copy', 'Saving it'], _timer: null,
 
-    async init() { await this.load(); },
-    destroy() { clearTimeout(this._timer); },
+    async init() {
+      this._seen = () => { if (!document.hidden && this.view !== 'choose') this.load(); };
+      document.addEventListener('visibilitychange', this._seen);
+      await this.load();
+    },
+    destroy() { clearTimeout(this._timer); document.removeEventListener('visibilitychange', this._seen); this._gone = true; },
+    // One a day begins by itself: a page left open says so too. Nothing is asked
+    // while nobody sees it, or while somebody is choosing.
+    again(ms) {
+      clearTimeout(this._timer);
+      if (this._gone) return;
+      this._timer = setTimeout(() => (document.hidden || this.view === 'choose' ? this.again(ms) : this.load()), ms);
+    },
 
     async ask(path, body) {
       const r = await fetch('/api/backup/node' + path, {
@@ -306,13 +317,12 @@ function backupPage() {
     take(s) {
       this.dest = s.destination; this.made = s.backups; this.problem = s.problem; this.restore = s.restore; this.releases = s.releases || ''; this.tracker = !!s.tracker;
       this.running = s.running; this.at = Math.max(0, ['copy', 'check', 'save'].indexOf(s.step));
-      clearTimeout(this._timer);
-      if (this.running) this._timer = setTimeout(() => this.load(), 2000);
+      this.again(this.running ? 2000 : window.BACKUP_LOOK_MS || 60000);
     },
     async load() {
       let s;
       try { s = await this.ask(''); } catch (_e) {
-        if (this.running) this._timer = setTimeout(() => this.load(), 5000);     // the app may be updating itself
+        if (this.view) this.again(5000);        // the app may be updating itself
         else document.querySelector('[data-backup-arranged]').hidden = false;
         return;
       }

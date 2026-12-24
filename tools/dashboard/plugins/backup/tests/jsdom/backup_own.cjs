@@ -78,6 +78,38 @@ const tap = async (words) => { const b = button(words); check("there is a button
   check("a failure names its reason and the last good one", heading() === "Your last backup failed"
     && says("The chosen place isn’t connected.") && says("Your last good backup is from today"));
   check("and can be tried again", !!button("Try again"));
+  // Nobody touches the page any more: the next one begins and fails by itself.
+  const states = () => asked.filter((x) => x[0] === "/api/backup/node").length;
+  let hidden = false;
+  Object.defineProperty(d, "hidden", { get: () => hidden, configurable: true });
+  const back = () => d.dispatchEvent(new window.Event("visibilitychange"));
+  node = { ...node, problem: "", backups: [{ at, ok: true, bytes: 384e6, unread: 0, names: [] }] };
+  window.BACKUP_LOOK_MS = 100;
+  back();
+  await wait(150);
+  check("coming back shows what is true now", heading() === "Your work is backed up" && says("384 MB"));
+  node = { ...node, problem: "the chosen place isn’t connected", backups: [{ at, ok: false, bytes: 0, unread: 0, names: [] }, ...node.backups] };
+  await wait(400);
+  check("a page left open says that one failed by itself", heading() === "Your last backup failed");
+  hidden = true;
+  await wait(200);
+  let before = states();
+  await wait(400);
+  check("nothing is asked while nobody sees it", states() === before);
+  hidden = false;
+  back();
+  await wait(100);
+  check("and at once when somebody comes back", states() > before);
+  await tap("Choose another place");
+  own().querySelector('input[value="home"]').click();
+  before = states();
+  back();
+  await wait(400);
+  check("somebody who is choosing isn't disturbed", states() === before && heading() === "Where should backups go?"
+    && own().querySelector('input[value="home"]').checked);
+  await tap("Cancel");
+  await wait(400);
+  check("afterwards it looks again", states() > before);
   if (!failures) console.log("PASS backup_own");
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR: " + (e && e.stack || e)); process.exit(1); });
