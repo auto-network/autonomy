@@ -9,7 +9,7 @@ from tools.dashboard.plugins.summary import addresses, librarian, messages, runt
 from tools.dashboard.plugins.summary.tests.test_asks import GOOD
 from tools.dashboard.plugins.summary.tests.test_projects import ask_env
 
-ORG, PUB, ID, OTHER, OTHER_ID = "autonomy", "9c76e3ce" + "a1" * 28, "2b" * 32, "9c76e3ce" + "b7" * 28, "3c" * 32
+ORG, PUB, ID, OTHER, OTHER_ID = "autonomy", "cc33cc33" + "a1" * 28, "2b" * 32, "cc33cc33" + "b7" * 28, "3c" * 32
 OLD = "5bf1714937d4"            # what its system calls itself, in Docker the container's id
 
 
@@ -77,9 +77,9 @@ def test_the_other_computer_finds_it_by_the_session_s_own_name(f):
 
 
 def test_never_the_first_that_fits(f):
-    third, third_id = "9c76e3ce" + "c9" * 28, "4d" * 32
+    third, third_id = "cc33cc33" + "c9" * 28, "4d" * 32
     f.change(roster={PUB: ID, OTHER: OTHER_ID, third: third_id}, names={OTHER_ID: "Attic", third_id: "attic"}, elsewhere=[(OTHER, "s7"), (third, "s7")])
-    for ref in (f"s7@{OLD}", "s7@Attic", "s7@9c76e3ce"):              # both have one of that name; both are called so; both begin so
+    for ref in (f"s7@{OLD}", "s7@Attic", "s7@cc33cc33"):              # both have one of that name; both are called so; both begin so
         assert addresses.now(ref) == ref and runtime.deliver(ref, "x", "c") is False
     f.change(elsewhere=[(OTHER, "s1")])                                # here and there: nobody, not this one
     assert addresses.now(f"s1@{OLD}") == f"s1@{OLD}" and runtime.deliver(f"s1@{OLD}", "x", "c") is False
