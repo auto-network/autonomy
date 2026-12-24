@@ -23,7 +23,7 @@
     '.ct-card{flex:none;display:flex;flex-direction:column;min-height:0;border-radius:20px;background:var(--card);padding:4px 14px 12px 4px}.ct-card.done{--h:152;--card:oklch(calc(var(--p) + var(--q)*.36) .075 152)}.ct-card.told{background:oklch(calc(var(--p) + var(--q)*.25) .02 var(--h))}',
     '.ct-top{display:flex;align-items:flex-start}#sv .ct-name{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:9px 0 5px;text-align:left}.ct-name b{flex:1;min-width:0;font-size:17px;line-height:1.27;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ct-name svg{flex:none;width:16px;height:16px;fill:none;stroke:var(--sub);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}',
     '.ct-whole{display:none;overflow-y:auto;overscroll-behavior:contain;min-height:0}.ct-whole>h2:first-of-type{display:none}.ct-whole .back{margin-top:24px}.ct-whole .asker{margin-top:2px!important}',
-    '.ct-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 0 0 10px}.ct-acts .opt:nth-child(odd):last-child{grid-column:1/-1}#sv .ct-acts .opt{min-height:48px;padding:6px 10px;font-size:15.5px}.ct-acts:empty{display:none}#sv .ct-acts a.opt{display:flex;align-items:center;justify-content:center;text-align:center;text-decoration:none;color:var(--ink)}.ct-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:44px;margin:0 2px -8px 10px}.ct-foot:empty{display:none}#sv .ct-foot .link_{flex:none;min-height:44px;margin:0}#sv .ct-foot .better_{margin:0;padding:0;align-self:center}.ct-foot span.better_{font-size:15px;line-height:1.3;color:var(--sub);text-align:right}',
+    '.ct-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 0 0 10px}.ct-acts .opt:nth-child(odd):last-child{grid-column:1/-1}#sv .ct-acts .opt{min-height:48px;padding:6px 10px;font-size:15.5px}.ct-acts:empty{display:none}#sv .ct-open{display:flex;align-items:center;width:fit-content;max-width:100%;margin:4px 0 0 10px}.ct-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:44px;margin:0 2px -8px 10px}.ct-foot:empty{display:none}#sv .ct-foot .link_{flex:none;min-height:44px;margin:0}#sv .ct-foot .better_{margin:0;padding:0;align-self:center}.ct-foot span.better_{font-size:15px;line-height:1.3;color:var(--sub);text-align:right}',
     /* the conversation stands on the box */
     '.ct-talk{flex:1;min-height:0;display:flex;flex-direction:column}.ct-lines{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;-webkit-mask:linear-gradient(transparent,#000 22px);mask:linear-gradient(transparent,#000 22px)}.ct-lines::-webkit-scrollbar{display:none}',
     '.ct-in_{min-height:100%;display:flex;flex-direction:column;justify-content:flex-end;padding:26px 8px 14px}',
@@ -139,12 +139,12 @@
     var c = v.cardEl, y = v.whole_ ? v.whole_.scrollTop : 0, done = !!w && w.state === 'done' && !w.quiet, top = el('div', 'ct-top'), name = el('button', 'ct-name'), whole = v.whole_ = el('div', 'ct-whole'), acts = el('div', 'ct-acts'), foot = el('div', 'ct-foot');
     /* the page's own card, whole, without its text box and its messages: those are beside it now */
     var full = V().big(a); [].slice.call(full.querySelectorAll('.ed,.th,.talk-w,.talk-in,.bub')).forEach(function (e) { e.remove(); });
-    /* The buttons are what does something for them here: the answers, and on a phone, where the card is folded, what there is to open. Putting
-       the card away is a small link in every case, always in the same place and in reach and never what the eye falls on: here they talk. */
-    var bye = [], open = wide ? null : full.querySelector('.news a[href],a.peek[href],a.pv[href]');
+    /* The buttons are the answers, and nothing else. On a phone, where the card is folded, what there is to open stands below them on a line of its
+       own, as the link it is on the card: among the choices it read as one of them. Putting the card away is a small link in every case, always in the same place and in reach and never what the eye falls on: here they talk. */
+    var bye = [], o = null, open = wide ? null : full.querySelector('.news a[href],a.peek[href],a.pv[href]');
     var fits = full.querySelector('.low > .better_');       // what does something for them, in the page's own words: better choices, or editing an answer
     [].slice.call(full.querySelectorAll('.low > .opt,.low > .link_')).forEach(function (b) { if (b === fits) return; if (b.classList.contains('opt') && !a.answer) acts.appendChild(b); else bye.push(quiet(b)); });
-    if (open) { var o = el('a', 'opt', open.classList.contains('pv') ? 'Open ' + clipped((open.getAttribute('aria-label') || '').replace(/^Open /, ''), 34) : open.textContent); o.setAttribute('href', open.getAttribute('href')); o.target = '_top'; o.onclick = function (e) { e.preventDefault(); open.click(); }; acts.appendChild(o); }
+    if (open) { o = el('a', 'peek ct-open', open.classList.contains('pv') ? 'Open ' + clipped((open.getAttribute('aria-label') || '').replace(/^Open /, ''), 34) : open.textContent); o.setAttribute('href', open.getAttribute('href')); o.target = '_top'; o.onclick = function (e) { e.preventDefault(); open.click(); }; }
     [].forEach.call(full.querySelectorAll('.back .opt'), quiet);
     var low = full.querySelector('.low > .to_'); if (low) low.remove();
     [].slice.call(full.querySelectorAll('.l,.r')).forEach(function (s) { while (s.firstChild) { if (s.firstChild.classList && s.firstChild.classList.contains('low')) s.firstChild.remove(); else whole.appendChild(s.firstChild); } });
@@ -160,7 +160,7 @@
     /* one row under them: putting the card away always at the left, also alone; at the right what does something for them, better answers for a
        question whose own don't fit, or editing an answer the session hasn't begun on (better_, the page's link in each of its states). */
     bye.forEach(function (b) { foot.appendChild(b); }); if (fits) foot.appendChild(fits.classList.contains('asked_') ? fits : quiet(fits));
-    add(c, add(top, name), line && !wide ? whole.querySelector('.stands') : null, whole, acts, foot);
+    add(c, add(top, name), line && !wide ? whole.querySelector('.stands') : null, whole, acts, o, foot);
     v.root.setAttribute('aria-label', 'About: ' + (a.ask || title && title.textContent || 'where it stands')); whole.scrollTop = y;
     /* changed while it was read: it says so, as the page does */
     if (v.words && v.words.id === a.id && v.words.text !== words && !calm()) [name.firstChild, title].forEach(function (e) { if (e) e.classList.add('glow'); });
