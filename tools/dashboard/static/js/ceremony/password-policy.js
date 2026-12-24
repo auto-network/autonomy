@@ -134,22 +134,24 @@ function onceOnly(text) {
 }
 
 // Random signs, as a password manager proposes them: at least 14, three of
-// the four kinds, ten different ones, and the kinds alternate. A word with a
-// capital, a year and a ! has the kinds, too, but in a row.
+// the four kinds, ten different ones, and the kinds alternate. Words with
+// capitals, a year and a ! have the kinds, too, but all that isn't a letter
+// stands in one heap at the end.
 const KINDS = [/\p{Ll}/u, /\p{Lu}/u, /\p{N}/u, /[^\p{L}\p{N}\s]/u];
 function asProposed(once) {
   const signs = Array.from(once);
   const kinds = signs.map((c) => KINDS.findIndex((k) => k.test(c)));
   const changes = kinds.filter((k, i) => i && k !== kinds[i - 1]).length;
-  return signs.length >= 14 && new Set(kinds).size >= 3 && new Set(signs).size >= 10 && changes >= 6;
+  return signs.length >= 14 && new Set(kinds).size >= 3 && new Set(signs).size >= 10 && changes >= 5
+    && !/[^\p{L}]{3,}$/u.test(once);
 }
 
 /**
  * What the meter beside the field shows; checkNewPassword() decides, this
  * only says it: { level, word, fill, may }. level is 'none', 'short',
  * 'easy', 'ok' or 'strong'; fill runs from 0 to 1; may is whether it can be
- * chosen. Strong: 20 characters or four different words, or what a password
- * manager proposes. Nothing is kept, logged or sent.
+ * chosen. Strong: 20 characters, or four different words with 16, or what a
+ * password manager proposes. Nothing is kept, logged or sent.
  */
 export function passwordStrength(password, { name = '' } = {}) {
   const says = (level, word, fill, may) => ({ level, word, fill, may });
@@ -158,6 +160,7 @@ export function passwordStrength(password, { name = '' } = {}) {
   if (length < PASSWORD_MIN) return says('short', 'Too short', 0.3 * length / PASSWORD_MIN, false);
   if (checkNewPassword(password, { name })) return says('easy', 'Too easy to guess', 0.3, false);
   const { words, once } = onceOnly(String(password).normalize('NFC').trim());
-  const strong = passwordLength(once) >= 20 || words.filter((w) => passwordLength(w) >= 3).length >= 4 || asProposed(once);
+  const long = passwordLength(once);
+  const strong = long >= 20 || (long >= 16 && words.filter((w) => passwordLength(w) >= 3).length >= 4) || asProposed(once);
   return strong && new Set(once).size >= 8 ? says('strong', 'Strong', 1, true) : says('ok', 'OK', 0.65, true);
 }

@@ -117,7 +117,7 @@ test('the meter says what the rule decides, in one word', () => {
   for (const p of ['', '   ']) says(p, 'none', '');
   for (const p of ['a', 'elevenchars', '  elevenchars  ']) says(p, 'short', 'Too short');     // spaces at the ends don't make twelve
   for (const p of ['Password1234', 'qwertyuiop123456', 'aaaaaaaaaaaaaaaa', 'Maya Maya Maya!', '1234567890123']) says(p, 'easy', 'Too easy to guess');
-  for (const p of ['kitchentable', 'lamp river stone', 'summerholiday2024', 'Sunflowerfield2024!', 'MayaBerlin1987!!',
+  for (const p of ['kitchentable', 'lamp river stone', 'summerholiday2024', 'Sunflowerfield2024!', 'MayaBerlin1987!!', 'MyDogRex2024!!', 'the and for you',
     'kitchenkitchenkitchen', 'lamp stone lamp stone lamp stone']) says(p, 'ok', 'OK');          // said again adds nothing
   for (const p of ['purple lamp river stone', 'Straßenbahn im Regen heute', 'дом река лампа стол',
     'x7KpQ2mVz9RtWb4', 'dokvyt-6bysxy-wIkqof', 'q8Rt2ZvB5nXw1Lk']) says(p, 'strong', 'Strong');  // the last three as browsers propose them
