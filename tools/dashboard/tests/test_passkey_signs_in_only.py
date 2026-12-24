@@ -41,7 +41,7 @@ def _commit(client, root, operations):  # noqa: F811
     assert seen["ok"], seen
     armor = policy.emit_armored_envelope(policy.build_envelope(
         root, generation=seen["generation"], factors=seen["factors"], access=seen["access"], policy=seen["root_policy"],
-        **({"recovery": now["recovery"]} if now.get("recovery") else {})))
+        **({"recovery": seen["recovery"]} if seen.get("recovery") else {})))
     return client.post("/api/identity/factor-policy/commit", json={
         "base_generation": now["generation"], "operations": operations, "candidate_armor": armor,
         "root_signature": root.sign_hex(identity_routes._transition_message(now["generation"], operations, armor))})
