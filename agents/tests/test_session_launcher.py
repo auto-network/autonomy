@@ -2554,6 +2554,15 @@ def test_build_mount_plan_routes_org_beads_dir(tmp_path, monkeypatch):
     assert beads_source("anchore") == str(org_dir)
     assert beads_source("autonomy") == str(tmp_path / ".beads")
     assert beads_source(None) == str(tmp_path / ".beads")
+    # What the mask lies on is there before Docker is asked: two first starts
+    # at once both made it, and one failed with "file exists" (2026-12-24).
+    key = tmp_path / ".beads" / ".beads-credential-key"
+    assert key.read_bytes() == b"" and (org_dir / ".beads-credential-key").is_file()
+    # The host's own key is never touched.
+    key.write_bytes(b"the host's")
+    key.chmod(0o400)
+    assert beads_source(None) == str(tmp_path / ".beads")
+    assert key.read_bytes() == b"the host's" and key.stat().st_mode & 0o777 == 0o400
 
 
 def test_beads_credential_env_args_follow_the_org_dir(tmp_path, monkeypatch):

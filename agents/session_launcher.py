@@ -2434,6 +2434,15 @@ def build_mount_plan(
             "beads: could not ensure mount source %s exists (%s); the launch "
             "may refuse the .beads mount", beads_src, exc,
         )
+    # The mask below needs a file to lie on. Left to Docker, two first starts
+    # at once both make it, and one ends in "file exists" (seen 2026-12-24).
+    try:
+        os.close(os.open(Path(beads_src) / ".beads-credential-key",
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        logger.warning("beads: could not make the masked file in %s (%s)", beads_src, exc)
     plan.set(mount_spec(beads_src, "/data/.beads"), replace=False)
     # ``.beads`` is rw for bd, but its dolt-remote credential is host-only
     # material no session reads; mask it with an empty ro device bind (auto-j3oj3).
