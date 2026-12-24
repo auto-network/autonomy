@@ -400,7 +400,7 @@ restore_unfinished() {  # restore_unfinished <node image> [<data root>] ; stops 
     done
     # The mark, in either; or a restore's volume with nothing in it yet, not even the mark.
     # The label alone says nothing: a restore that ended well leaves it too.
-    if [[ -n "$names" ]] && docker run --rm --network none --user 0:0 "${mounts[@]}" --entrypoint sh "$1" -c '
+    if [[ -n "$names" ]] && docker run --rm --network none --user 0:0 ${mounts[@]+"${mounts[@]}"} --entrypoint sh "$1" -c '
             ls /v/*/.restore-unfinished || { [ -n "$1" ] && [ -z "$(ls -A "/v/$2")" ]; }' sh "$first" ${names} >/dev/null 2>&1; then left=1; fi
     [[ -z "${2:-}" || ! ( -e "$2/data/.restore-unfinished" || -e "$2/orgs/.restore-unfinished" ) ]] || left=1
     [[ -n "$left" ]] || return 0
