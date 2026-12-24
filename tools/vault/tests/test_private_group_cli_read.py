@@ -12,10 +12,12 @@ told exactly what it is told of an absent name.
 from __future__ import annotations
 
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
 from tools.graph import settings_ops, vault_cmd
+from tools.graph.client import GraphHttpError
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
     ORG_VAULT_SECURED_SET_ID,
@@ -94,6 +96,10 @@ def _cli_client(kind=None):
     client = HttpClient("https://dashboard.test")
 
     def request(method, path, *, body=None, headers=None, **_kw):
+        if path == "/api/approvals":
+            # What the approvals route answers any request that vault_open's
+            # planner refuses; the planner itself is tested below.
+            raise GraphHttpError("invalid_request", 400)
         response = routes.request(method, path, json=body)
         if response.status_code >= 400:
             raise RuntimeError(response.json().get("error"))
@@ -268,3 +274,61 @@ def _kind(name):
     from tools.dashboard.api_auth import ApiPrincipalKind
 
     return ApiPrincipalKind[name]
+
+
+class _SessionClient:
+    """An organization session's client: no list shows it the group's secret.
+    The dashboard takes a request for a name in *asks_for* and refuses every
+    other with the one answer it has."""
+
+    def __init__(self, asks_for=()):
+        self.asks_for, self.asked = asks_for, []
+
+    def read_set(self, set_id, *, org, **_kw):
+        return SimpleNamespace(members=[])
+
+    def org_audiences(self, org):
+        raise GraphHttpError("forbidden", 403)
+
+    def deliver_vault_credential(self, *_a, **_kw):
+        raise AssertionError("an audited secret of a group is never asked for by name")
+
+    def request_vault_open(self, set_id, key, *, org, ttl_seconds=0, wait_seconds=None):
+        self.asked.append((set_id, key, org))
+        if key not in self.asks_for:
+            raise GraphHttpError("invalid_request", 400)
+        return {"pending": True, "approval_id": "ap-1", "name": key, "path": f"/run/secrets/{key}"}
+
+
+def test_a_session_in_the_group_asks_for_its_secured_secret_by_name(monkeypatch, capsys):
+    client = _SessionClient(asks_for=("cosign-key",))
+    _read(monkeypatch, client, "cosign-key")
+    out = capsys.readouterr()
+    assert "ap-1" in out.out and "/run/secrets/cosign-key" in out.out and out.err == ""
+    assert client.asked == [(ORG_VAULT_SECURED_SET_ID, "cosign-key", ORG)]
+
+
+def test_every_other_session_is_told_the_same_as_of_a_name_nobody_holds(org, monkeypatch, capsys):
+    """The dashboard's own refusal and the command's words are letter for
+    letter the same, whether a group holds the name or nobody does."""
+    from tools.dashboard import api_auth, vault_open_approvals
+    from tools.dashboard.dao import dashboard_db
+
+    _a, _b, charter = _crew(org)
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"type": "container", "project": "outside"})
+    monkeypatch.setattr(api_auth, "workspace_group",
+                        lambda workspace: charter.group_id if workspace == "inside" else None)
+    held = []
+    monkeypatch.setattr(vault_open_approvals, "_private_secured",
+                        lambda _org, _set, key, *_group: held.append(key))
+    session = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=_SESSION, org=ORG)
+    said = []
+    for name in ("cosign-key", "nobodys-key"):
+        with pytest.raises(ValueError) as refused:
+            vault_open_approvals.freeze_request(session, {"set_id": ORG_VAULT_SECURED_SET_ID, "key": name})
+        said.append(str(refused.value).replace(name, "X"))
+        with pytest.raises(SystemExit):
+            _read(monkeypatch, _SessionClient(), name)
+        said.append(capsys.readouterr().err.replace(name, "X"))
+    assert said[:2] == said[2:] and held == []                       # the group was not even looked into
+    assert said[1] == "Error: no vault secret named 'X' in the --org vault\n"

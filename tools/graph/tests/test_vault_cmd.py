@@ -6,6 +6,7 @@ import argparse
 
 import pytest
 
+from tools.graph.client import GraphHttpError
 from tools.graph import vault_cmd
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID as ORG_AUDITED,
@@ -358,7 +359,12 @@ def test_explicit_personal_read_does_not_search_the_org_vault(monkeypatch, capsy
 
 
 def test_unscoped_miss_names_both_vaults(monkeypatch, capsys):
-    _use(monkeypatch, ScopedClient({}))
+    client = ScopedClient({})
+
+    def refused(*_a, **_kw):
+        raise GraphHttpError("invalid_request", 400)
+    monkeypatch.setattr(client, "request_vault_open", refused, raising=False)
+    _use(monkeypatch, client)
     with pytest.raises(SystemExit):
         vault_cmd.cmd_vault_read(_args(name="k", org=vault_cmd._UNSCOPED))
     assert "this organization's vault or your personal vault" in capsys.readouterr().err

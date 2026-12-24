@@ -354,6 +354,24 @@ def cmd_vault_request(args) -> None:
     sys.exit(2)
 
 
+def _asked_by_name(client, args, org):
+    """The receipt of a secured secret that no list shows this caller, asked
+    of the dashboard by its exact name, or None when it refuses. A session's
+    lists hide every private group; the dashboard takes this request only
+    from a session whose own workspace lives in the secret's group, and tells
+    every other what it tells of a name nobody holds (ruling Q3)."""
+    if org in ("personal", "machine") or not hasattr(client, "request_vault_open"):
+        return None
+    try:
+        return release(client, ORG_VAULT_SECURED_SET_ID, args.name, org=org,
+                       wait_seconds=getattr(args, "wait", 0) or 0)
+    except GraphHttpError as exc:
+        if exc.status == 400:
+            return None
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_vault_read(args) -> None:
     client = get_client()
     if getattr(args, "org", None) is _UNSCOPED:
@@ -367,8 +385,12 @@ def cmd_vault_read(args) -> None:
         if member is not None:
             break
     else:
-        print(f"Error: no vault secret named {args.name!r} {where}", file=sys.stderr)
-        sys.exit(1)
+        receipt = _asked_by_name(client, args, scopes[0])
+        if receipt is None:
+            print(f"Error: no vault secret named {args.name!r} {where}", file=sys.stderr)
+            sys.exit(1)
+        print_release(receipt, args.name)
+        return
     if member.vault_error is not None:
         print(f"Error: {member.vault_error.message}", file=sys.stderr)
         sys.exit(1)
