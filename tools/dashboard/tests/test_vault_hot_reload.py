@@ -243,6 +243,8 @@ def test_one_org_store_failure_does_not_block_another_org_restore(tmp_path, monk
         states = {descriptor.state_id: descriptor}
         def accepted_grants(self): return (grant,)
     monkeypatch.setattr('tools.network.ledger.LedgerStore', Ledger)
+    # Loaded now for the first time, this one would keep the stand-in for good.
+    import tools.vault.private_domain  # noqa: F401
     monkeypatch.setattr('tools.network.storagekit.keycontrol.KeyControlStore', Store)
     # The placeholder grant has no ledger; acceptance has its own tests (N10).
     from tools.vault import unlock as vault_unlock
