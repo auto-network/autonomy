@@ -3058,6 +3058,29 @@ def refused_signins() -> list[dict]:
         return []
 
 
+def _no_start_on_a_refused_one(orgs: list[dict], signins: list[dict]) -> None:
+    """The box that begins a session goes where the new one would be refused as
+    well (refused_signin.new_ones_too); its workspace says with which assistant."""
+    refused: dict[str, set[str]] = {}
+    for x in signins:
+        if not x["renewed"] and not x["shared"]:
+            refused.setdefault(x["harness"], set()).add(x["id"])
+    if not refused:
+        return
+    try:
+        from agents import workspace_settings
+        from tools.dashboard import refused_signin
+        taken = {harness for harness, ids in refused.items() if refused_signin.new_ones_too(harness, ids)}
+        for one in orgs if taken else ():
+            start = (one.get("quiet") or {}).get("start") or {}
+            if start.get("can"):
+                workspace = workspace_settings._workspaces_in_org(one["id"]).get(start.get("workspace") or "")
+                if (getattr(workspace, "harness", "") or "claude") in taken:
+                    one["quiet"].pop("start")
+    except Exception:  # noqa: BLE001 — the box then stays, and the start itself says what is wrong
+        logger.warning("summary: whether a new session would be refused can't be told", exc_info=True)
+
+
 def page_look() -> dict:
     try:
         return look_book().for_page()
@@ -3350,6 +3373,7 @@ def build_state(selected: dict | None = None) -> dict:
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()
+    _no_start_on_a_refused_one(orgs, signins)
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
     waiting = address_waiting()
     return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),

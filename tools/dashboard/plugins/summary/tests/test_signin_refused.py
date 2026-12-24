@@ -54,10 +54,44 @@ def test_signed_in_anew_and_started_again(signed):
     assert runtime.refused_signins() == []
 
 
+def test_one_account_is_one_line_and_refused_while_any_computer_has_it_so():
+    x = {"id": "a1", "harness": "claude", "name": "Claude", "account": "Work", "shared": False}
+    old, new = {**x, "renewed": False, "sessions": [{"session": "s1", "title": "One"}]}, {**x, "renewed": True, "sessions": [{"session": "s2", "title": "Two"}]}
+    (one,) = refused_signin.joined([("Here", [new]), ("Away", [old])])
+    assert (one["renewed"], [s["ref"] for s in one["sessions"]], one["account"]) == (False, ["s1@Away"], "") and "href" in one
+    (one,) = refused_signin.joined([("Here", [new]), ("Away", [{**new, "sessions": [{"session": "s1", "title": "One"}]}])])
+    assert (one["renewed"], [s["ref"] for s in one["sessions"]]) == (True, ["s2@Here", "s1@Away"]) and "href" not in one
+    two = refused_signin.joined([("Here", [new, {**old, "id": "a2", "account": "Private"}])])
+    assert [(y["account"], y["renewed"]) for y in two] == [("Private", False), ("Work", True)]
+
+
 def test_a_shared_one_is_not_theirs_to_renew(signed):
     signed("s1", shared="acorn")
     (one,) = runtime.refused_signins()
     assert one["shared"] is True and "href" not in one
+
+
+def test_no_box_to_begin_a_session_that_would_be_refused_too(signed, monkeypatch):
+    from agents import session_launcher, workspace_settings
+    taken = {"id": "a1", "method": "headroom"}
+    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: True)
+    monkeypatch.setattr(session_launcher, "choose", lambda harness: (SimpleNamespace(id=taken["id"]), {"method": taken["method"]}))
+    monkeypatch.setattr(workspace_settings, "_workspaces_in_org", lambda org: {"w": SimpleNamespace(harness="codex" if org == "birch" else "claude")})
+
+    def box(**kw):
+        orgs = [{"id": o, "quiet": {"lately": [], "start": {"can": True, "workspace": "w"}}} for o in ("acorn", "birch")]
+        runtime._no_start_on_a_refused_one(orgs, [{"id": "a1", "harness": "claude", "renewed": False, "shared": False, **kw}])
+        return ["start" in o["quiet"] for o in orgs]
+    assert box() == [False, True]                                           # the next one would take it; Codex isn't concerned
+    assert box(renewed=True) == box(shared=True) == [True, True]
+    taken["method"] = "random"
+    assert box() == [True, True]                                            # another good one may be picked
+    taken.update(id="a2", method="headroom")
+    assert box() == [True, True]
+    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: a.id == "a1")
+    assert box() == [False, True]                                           # there is no other
+    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: 1 / 0)
+    assert box() == [True, True]
 
 
 def test_another_computer_answers_for_its_own_and_only_when_a_session_there_is_refused(signed, monkeypatch):

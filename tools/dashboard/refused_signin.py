@@ -86,16 +86,33 @@ def here() -> list[dict]:
     return list(found.values())
 
 
+def new_ones_too(harness: str, refused: set[str]) -> bool:
+    """Whether a session started now with *harness* would run on one of the
+    *refused* accounts: there is no other, or the next start takes one of them.
+    A pick at random among several isn't told beforehand, so it is no yes."""
+    from agents import session_launcher
+    from tools.graph import harness_credentials as hv
+
+    if not refused:
+        return False
+    if not any(a.id not in refused and session_launcher._selectable(harness, a) for a in hv.list_public(harness)):
+        return True
+    chosen, why = session_launcher.choose(harness)
+    return chosen is not None and chosen.id in refused and not str((why or {}).get("method") or "").startswith("random")
+
+
 def joined(parts: list[tuple[str, list[dict]]]) -> list[dict]:
     """The same of several computers, ``[(its name in an address, here())]``:
     once for each account, with ``ref`` for each session and the way to the
-    sign-in where the person can renew it."""
-    found: dict[tuple, dict] = {}
+    sign-in where the person can renew it.
+
+    An account is refused while any computer has it so, and then only the
+    sessions it is refused to are named: those that have to be started again
+    come when the new sign-in has reached every computer."""
+    found: dict[tuple, dict[bool, dict]] = {}
     for machine, accounts in parts:
         for x in accounts:
-            # One signed in anew on one computer and refused on another is refused: the newer sign-in reaches the other in a moment.
-            one = found.setdefault((x["harness"], x["id"], x["shared"], x["renewed"]), {**x, "sessions": []})
+            one = found.setdefault((x["harness"], x["id"], x["shared"]), {}).setdefault(x["renewed"], {**x, "sessions": []})
             one["sessions"] += [{"ref": f"{s['session']}@{machine}" if machine else s["session"], "title": s["title"]} for s in x["sessions"]]
-    out = sorted(found.values(), key=lambda x: (x["renewed"], x["name"], x["account"], x["id"]))
-    named = len({(x["harness"], x["id"], x["shared"]) for x in out}) > 1
-    return [{**x, "account": x["account"] if named else "", **({} if x["renewed"] or x["shared"] else {"href": way(x["harness"], x["id"])})} for x in out]
+    out = sorted((of.get(False) or of[True] for of in found.values()), key=lambda x: (x["renewed"], x["name"], x["account"], x["id"]))
+    return [{**x, "account": x["account"] if len(out) > 1 else "", **({} if x["renewed"] or x["shared"] else {"href": way(x["harness"], x["id"])})} for x in out]

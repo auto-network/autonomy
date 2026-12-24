@@ -1159,7 +1159,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function whose_(x){return x.name+(x.account?' ('+x.account+')':'')}
  function refusedTold_(){var l=refused_();return l?refusedList_(l,true):null}
  function howMany_(n){return ['No','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten'][n]||String(n)}
- function refusedSay_(l){return l.every(function(x){return x.renewed})?(l.length===1?'You\u2019re signed in to '+whose_(l[0])+' again.':'You\u2019re signed in again.'):l.length===1?whose_(l[0])+' no longer accepts '+(l[0].shared?'a shared':'your')+' sign-in.':howMany_(l.length)+' sign-ins are no longer accepted.'}
+ /* only those still refused count and are named; "again" only when none is */
+ function refusedSay_(l){var no=l.filter(function(x){return !x.renewed});if(!no.length)return l.length===1?'You\u2019re signed in to '+whose_(l[0])+' again.':'You\u2019re signed in again.';
+   return no.length===1?whose_(no[0])+' no longer accepts '+(no[0].shared?'a shared':'your')+' sign-in.':howMany_(no.length)+' sign-ins are no longer accepted.'}
  function refusedList_(l,told){var s=el('section','stops_ refused_'+(told?' told_':''));if(told)s.appendChild(el('h3',null,refusedSay_(l)));
    l.forEach(function(x){var n=x.sessions.length,names=x.sessions.slice(0,3).map(function(y){return y.title}),r=el('div','stop_ one_'),b=el('a','opt go','Sign in to '+x.name+' again');
      if(n>3)names.push((n-3)+' more');if(l.length>1)r.appendChild(el('h3',null,whose_(x)));
