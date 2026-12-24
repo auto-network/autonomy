@@ -253,3 +253,18 @@ def test_a_tasks_own_files_all_stay(screen):
     for me in (OWN, NEXT):
         (screen.folder / f"{me}.jsonl").write_text("\n".join(_program(me)) + "\n")
     assert [stem for stem, _ in server._session_chain_files({"session_uuids": json.dumps([OWN, NEXT])}, screen.folder / f"{NEXT}.jsonl")] == [OWN, NEXT]
+
+
+def test_a_session_that_ended_on_an_inner_run_is_resumed_with_its_own(screen, monkeypatch):
+    from tools.dashboard import server, session_monitor
+
+    inner = screen.folder / f"{INNER}.jsonl"
+    inner.write_text("\n".join(_program(INNER)) + "\n")
+    for me, path in ((OWN, screen.own), (INNER, inner)):
+        screen.db.update_jsonl_link(NAME, session_uuid=me, jsonl_path=str(path), file_offset=0)
+    row = {**screen.db.get_session(NAME), "project": ""}
+    config, refused = server._build_session_relaunch_config(row, attempt=1, event_loop=None)
+    assert refused is None and (config["resume_uuid"], config["jsonl_path"]) == (OWN, str(screen.own))
+    assert screen.at() == str(screen.own)
+    again = screen.db.get_session(NAME)
+    assert session_monitor.back_to_its_own(again) is again                  # nothing to do a second time

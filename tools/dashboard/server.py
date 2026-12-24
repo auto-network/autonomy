@@ -14581,6 +14581,7 @@ def _build_session_relaunch_config(
             f"session '{tmux_name}' was launched by an organization member with "
             "credentials carried in the request; launch it again from the "
             "member's machine")
+    row = session_monitor_mod.back_to_its_own(row)
     harness = row.get("harness") or "claude"
     model = row.get("model") or None
     session_uuid = row.get("session_uuid") or ""
@@ -15115,6 +15116,13 @@ async def _resume_session(request, body: dict):
             {"error": f"Session is already active as '{live_session['tmux_name']}'"},
             status_code=409,
         )
+
+    if dead_session:
+        its_own = await asyncio.to_thread(session_monitor_mod.back_to_its_own, dead_session)
+        if its_own is not dead_session:
+            dead_session = its_own
+            session_uuid, file_path = its_own["session_uuid"], its_own["jsonl_path"]
+            jsonl_path = Path(file_path)
 
     if _is_vm_row(dead_session):
         # Its transcript copy is here, but the session is a VM's: it resumes

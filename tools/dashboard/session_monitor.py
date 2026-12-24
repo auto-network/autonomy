@@ -425,6 +425,20 @@ def is_inner_run(session: str, beside: Path, own: Iterable[str]) -> bool:
     return found is not None and _claude_own_file(found, own) is not None
 
 
+def back_to_its_own(row: dict) -> dict:
+    """*row*, linked to the session's own transcript again if it ended while it
+    was linked to an inner run: that one is not what a resume goes on with."""
+    from tools.dashboard.dao.dashboard_db import update_jsonl_link
+
+    linked = row.get("jsonl_path")
+    own = _claude_own_file(Path(linked), json.loads(row.get("session_uuids") or "[]")) if linked else None
+    if own is None:
+        return row
+    logger.info("session_monitor: %s ended on an inner run; back to its own transcript %s", row["tmux_name"], own.name)
+    update_jsonl_link(row["tmux_name"], session_uuid=own.stem, jsonl_path=str(own), file_offset=0)
+    return {**row, "session_uuid": own.stem, "jsonl_path": str(own)}
+
+
 def _written_before(path: Path, moment: str) -> int:
     """Bytes of the complete lines before the first record stamped *moment* or later."""
     offset = 0

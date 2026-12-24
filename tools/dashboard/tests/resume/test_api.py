@@ -1122,6 +1122,14 @@ class TestWhichConversation:
     def test_claude_and_codex_as_before(self, test_client, resume_env, harness):
         assert self._asked_for(test_client, resume_env, harness, "abc123-def456") == "abc123-def456"
 
+    def test_one_that_ended_on_an_inner_run_goes_on_with_its_own(self, test_client, resume_env, monkeypatch):
+        from tools.dashboard import server
+        own = str(Path(resume_env["jsonl_file"]).with_name("own.jsonl"))
+        monkeypatch.setattr(server.session_monitor_mod, "back_to_its_own",
+                            lambda row: {**row, "session_uuid": "own", "jsonl_path": own})
+        assert self._asked_for(test_client, resume_env, "claude", "abc123-def456") == "own"
+        assert test_client._queued_jobs[-1].config["jsonl_path"] == own
+
     def test_grok_by_its_folder_also_when_the_source_says_updates(self, test_client, resume_env, monkeypatch):
         from tools.dashboard import server
         real = server.graph_ops.get_source
