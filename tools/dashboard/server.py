@@ -28138,6 +28138,11 @@ async def _on_startup():
         _startup_last[0] = now
 
     if not os.environ.get("DASHBOARD_MOCK"):
+        from agents import platform_checkout
+        try:  # before anything here runs git
+            await asyncio.to_thread(platform_checkout.set_anew_once)
+        except Exception:
+            logger.exception("the platform's git settings could not be set anew; the next start tries again")
         dao_beads.look_for_tracker()
 
     # A send from a thread to a microvm session forwards on this loop.
