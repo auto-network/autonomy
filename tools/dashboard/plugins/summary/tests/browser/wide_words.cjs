@@ -44,6 +44,8 @@ const LONG = (THREE + ' Tell the volunteers at the desk as well, so nobody is su
     const edge = []; for (const x of ['Block them from Monday', 'Block them from Monday on', TWO, 'Block them from Monday on', TWO, 'Block them from Monday on']) { await hears(x, 260); edge.push((await box()).wide); }
     out['at the edge it changes at most once'] = edge.slice(1).filter((x, i) => x !== edge[i]).length <= 1 || edge;
     await hears(LONG); b = await box(); full('long', b, rest); out['long: not higher than today'] = b.box.h <= 262 && b.gap >= 0 || b; await shot('3-long');
+    await js(`say.files([{name:'list.pdf',file:null,image:false,meta:{}}]);await wait(400)`); b = await box(); const strip = await js(`const s=say.querySelector('.strip').getBoundingClientRect();return {t:s.top,b:s.bottom,h:s.height}`);
+    out['with a photo or a file over the words: no higher, and nothing over anything'] = strip.h > 40 && b.box.h <= 262 && strip.t >= b.box.t - .6 && b.words.t >= strip.b - .6 && b.cut === 0 && b.rest < 2 && b.gap >= 0 && stays(rest, b) || {strip, b}; await shot('8-photo'); await js(`say.files([]);await wait(400)`);
     // sent in the middle of it: the arrow is where the thumb is, every word goes, and the box is one line at once
     const [sx, sy] = await mid('.say .send'); await js(`v.setBufferText(${JSON.stringify(THREE)});return 1`); await t.touch('touchStart', sx, sy); await t.wait(40); await t.touch('touchEnd'); await t.wait(60); b = await box();
     out['sent while words came in: one line at once'] = !b.wide && b.box.h === 48 && b.text === '' && stays(rest, b) || b; await t.wait(300);

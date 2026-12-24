@@ -385,6 +385,7 @@
     if (on) { if (o.made) o.made(); box.before = [box.fit, box.full]; box.room = o.room; box.still = o.still; box.most = o.most; box.full = function () { return box.offsetHeight; }; box.fit = function () { lay(box); }; box.wide = true; lay(box); return; }
     box.wide = false; box.classList.remove('wide_'); box.box.style.maxHeight = ''; box.laid = null; box.fit = box.before[0]; box.full = box.before[1]; o.room(box);
   }
+  function over(box) { return [].reduce.call(box.querySelectorAll('.strip,.lost_'), function (n, e) { return n + e.offsetHeight; }, 0); }
   function lay(box) {
     var tx = box.box, was = box.laid, w = box.clientWidth, tall = box.classList.contains('wide_'), r, n;
     if (!box.wide || box.row || !w || box.still()) return;                              // under a finger on an answer nothing moves; it comes when that is lifted
@@ -397,8 +398,8 @@
       if (tx.textContent && tx.scrollHeight >= LINE * 2.5) box.classList.add('wide_');       // one line is 48 high, with the air above and below
     }
     tall = box.classList.contains('wide_');
-    // As high as it may be today, the row of buttons counted in; always whole lines, so the uppermost one is never cut.
-    n = tall ? Math.max(2, Math.min(Math.floor((Math.min(innerHeight * .38, 260) - 60) / LINE), box.most(box))) : 0;
+    // As high as it may be today, with the row of buttons, a photo's and a line over the words counted in; always whole lines, so the uppermost one is never cut.
+    n = tall ? Math.max(2, Math.min(Math.floor((Math.min(innerHeight * .38, 260) - 60 - over(box)) / LINE), box.most(box))) : 0;
     tx.style.maxHeight = n ? n * LINE + 'px' : '';
     if (end) tx.scrollTop = tx.scrollHeight;
     var now = { h: box.offsetHeight, y: tx.offsetTop - box.offsetTop + (tall ? 0 : 12), x: tall ? 18 : tx.offsetLeft - box.offsetLeft + parseFloat(getComputedStyle(tx).paddingLeft), key: box.key, w: w, wide: tall }; box.laid = now;
