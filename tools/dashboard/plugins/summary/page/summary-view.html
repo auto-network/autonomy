@@ -1404,9 +1404,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* while nobody has it, it can be taken back; from then on it is dismissed like every message */
  function overButton_(x,m,all){var c=m.comment,o=org();if(!c.can_cancel){if(/^local:/.test(c.id))x.hidden=true;return x.onclick=function(e){e.stopPropagation();commentsAway_(o,m,all)}}
    x.textContent='Cancel';x.onclick=function(e){e.stopPropagation();if(x.disabled)return;x.disabled=true;wire('cancel',{id:m.id,org:o.id,n:window.SummaryAgain?SummaryAgain.number(Date.now()):undefined}).then(function(z){lose_(o,c);var k_='talk:'+o.id,p=z&&z.files&&z.files.length?z.files.map(function(f){return {name:f.name,image:/^image\//.test(f.mime),url:seenAs([f])[0].href,kept:true,meta:f}}):comPics_[c.id],lost=!p&&(c.files||[]).length;if(p)p.forEach(function(f){if(f.file&&f.image)f.url=URL.createObjectURL(f.file)});delete comPics_[c.id];
-     /* it lies with a session; one that can't be shown any more isn't sent again either */
-     (p||[]).forEach(function(f){goneToo_(k_,f)});
-     var waits=giveBack('talk:'+o.id,c.text,addr_(ALL_),p);say('Taken back.'+(waits?' Your words come back when this box is free.':'')+(lost?' The photo isn\u2019t here any more, please add it again.':''))},
+     var waits=giveBack('talk:'+o.id,c.text,addr_(ALL_),p);
+     /* it lies with a session; one that can't be shown any more isn't sent again either. Asked once it is in the box, or the answer finds nothing to take out */
+     (p||[]).forEach(function(f){goneToo_(k_,f)});say('Taken back.'+(waits?' Your words come back when this box is free.':'')+(lost?' The photo isn\u2019t here any more, please add it again.':''))},
      function(z){var d=z&&z.data||{};x.disabled=false;if(d.comment){hasComment_(o.id,d.comment);drawTalk();say(short((d.comment.who||{}).label||'A session',30)+' was quicker and has it.')}else say(d.status==='undecided'?'That can\u2019t be decided right now. Your comment stands.':sorry_(z,'That didn\u2019t work. Your comment stands.'))})}}
 /* as for every message: what is older goes along, one that is still looking or waiting stays. Only a whole card says that it was dismissed, and offers an Undo (OD-201) */
  function commentsAway_(o,m,all){var l=all.filter(function(k){return k===m||/^msg:/.test(k.id)&&moved_(k)<=moved_(m)&&k.state!=='looking'&&k.state!=='waiting'}),ids=l.map(function(k){return k.id}),t=talkOf(o),went_=t.lines.filter(function(x){return ids.indexOf(x.id)>=0}),with_={},what_;

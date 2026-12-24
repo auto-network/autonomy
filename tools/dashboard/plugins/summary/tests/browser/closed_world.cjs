@@ -23,7 +23,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (mode === 'signed out' && q.url.startsWith('/api/')) return json({error: 'authentication required'}, 401);
   if (q.url.split('?')[0] === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
   if (/there\.png$/.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/png'}); return r.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')); }
-  if (/^\/api\/session\/[^/]+\/output\//.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/svg+xml'}); return r.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }       // what was uploaded lies with its session
+  if (/^\/api\/session\/[^/]+\/output\//.test(q.url) && !/\/gone\./.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/svg+xml'}); return r.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }       // what was uploaded lies with its session, except a file called "gone"
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
   const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|putback|better|cancel|start|resume|stopped\/away|backup\/away)$/.test(path_)) return json({});
