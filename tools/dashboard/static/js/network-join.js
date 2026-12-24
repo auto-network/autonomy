@@ -134,12 +134,11 @@
   var inviterName = '';   // who invited, for the waiting words
 
   function renderPresentation(presentation, joiningProfile) {
-    renderProfile("joining", {
-      display_name: joiningProfile.display_name,
-      byline: joiningProfile.biography,
-      avatar: joiningProfile.avatar_url,
-      initials: joiningProfile.initials,
-    });
+    // The joiner's own profile goes with the claim; the page no longer shows
+    // it (design 946b0cec), but a request without a name is never sent.
+    if (!joiningProfile || typeof joiningProfile.display_name !== "string" || !joiningProfile.display_name.trim()) {
+      throw new Error("profile presentation unavailable");
+    }
     if (!presentation || !presentation.sponsorName) {
       throw new Error("inviter profile presentation unavailable");
     }
@@ -253,6 +252,7 @@
           loadJoiningProfile().then(function (profile) {
             session.joiningProfile = profile;
             renderPresentation(session.context.presentation, profile);
+            inviteRefNow = inputs.inviteRef;
             offerAccept(state);
             wireAccept(inputs);
           }).catch(function (error) { reportTerminal({
@@ -292,8 +292,56 @@
   function offerAccept(context) {
     var role = context && context.grantedRole;
     if (!role) return;
-    say("joins-line", "You would join as " + article(role) + " " + role + ".");
+    var line = $("joins-line");
+    if (line) {
+      line.replaceChildren(document.createTextNode("Role: "));
+      var b = document.createElement("b");
+      b.textContent = String(role).charAt(0).toUpperCase() + String(role).slice(1);
+      line.appendChild(b);
+    }
+    var name = ($("org-name") && $("org-name").textContent) || "";
+    Array.prototype.forEach.call(document.querySelectorAll(".njoin .org-name-here"), function (n) { n.textContent = name; });
+    readWorkspaceAccess();
     show("accept-block", true);
+  }
+
+  // How far this organization's workspaces may reach on the person's
+  // computers: chosen here, kept on this computer with the invitation until
+  // the joining is through (the join's own finish reads it). Sandboxed until
+  // somebody chooses otherwise.
+  var inviteRefNow = "";
+
+  function accessAddress() {
+    return "/api/network/join/workspace-access?invite_ref=" + encodeURIComponent(inviteRefNow || "");
+  }
+
+  function chosenFull() {
+    var full = document.querySelector('.njoin input[name="workspace-access"][value="full"]');
+    return !!(full && full.checked);
+  }
+
+  function readWorkspaceAccess() {
+    if (!inviteRefNow) return;
+    fetch(accessAddress(), { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (body) {
+        if (!body || body.full === null || body.full === undefined) return;
+        var pick = document.querySelector('.njoin input[name="workspace-access"][value="' + (body.full ? "full" : "sandboxed") + '"]');
+        if (pick) pick.checked = true;
+      })
+      .catch(function () { /* Sandboxed stands */ });
+  }
+
+  async function keepWorkspaceAccess() {
+    var response = await fetch(accessAddress(), {
+      method: "PUT", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full: chosenFull() }),
+    });
+    var body = await response.json().catch(function () { return {}; });
+    if (!response.ok || body.full !== chosenFull()) {
+      throw new Error(body.error || "Your choice couldn’t be kept. Try again.");
+    }
   }
 
   function showWaiting(orgName) {
@@ -577,12 +625,15 @@
   function wireAccept(inputs) {
     var button = $("accept");
     if (!button) return;
+    var cancel = $("invite-cancel");
+    if (cancel) cancel.addEventListener("click", function () { window.location.assign("/"); });
     button.addEventListener("click", function () {
       button.disabled = true;
       say("accept-hint", "");
       var brandName = ($("org-name") && $("org-name").textContent) || "";
       var role = (session && session.brand && session.grantedRole) || null;
-      session.accept()
+      // The choice is kept first; without it no request goes out.
+      keepWorkspaceAccess().then(function () { return session.accept(); })
         .then(function (result) {
           // Cancelled ceremony: nothing was signed and nothing was sent.
           if (result === null) { zeroHeld(); button.disabled = false; return null; }

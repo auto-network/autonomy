@@ -87,19 +87,26 @@ class TestI1Constraints:
         # field on its own screen. Nothing password-shaped can ever
         # appear here.
         lowered = TEMPLATE.lower()
-        assert lowered.count("<input") == 1
+        # Besides it, only the one decision on the organization step: two
+        # radio buttons for workspace access (design 946b0cec).
+        assert lowered.count("<input") == 3
         assert 'type="url"' in lowered
+        assert lowered.count('type="radio" name="workspace-access"') == 2
         for forbidden in ("<form", 'type="password"', "password"):
             assert forbidden not in lowered, forbidden
 
     def test_page_resolves_public_routing_on_own_origin(self):
-        # Exactly four same-origin calls: the routing envelope for a pasted
-        # link, this person's own Personal profile for the Joining-as tile,
+        # Exactly six same-origin calls: the routing envelope for a pasted
+        # link, this person's own Personal profile (what the claim carries),
         # the install of the organization on THIS machine once the org's
-        # ledger has admitted it, and the one-shot registry re-adoption when
-        # the bundle's record did not fold. Nothing else leaves the page.
+        # ledger has admitted it, the one-shot registry re-adoption when
+        # the bundle's record did not fold, and the workspace-access choice
+        # read and kept by the invitation (design 946b0cec). Nothing else
+        # leaves the page.
         lowered = PAGE_JS.lower()
-        assert lowered.count("fetch(") == 4
+        assert lowered.count("fetch(") == 6
+        assert lowered.count("fetch(accessaddress()") == 2
+        assert '"/api/network/join/workspace-access?invite_ref="' in lowered
         assert 'fetch("/api/network/invite/resolve"' in lowered
         assert 'fetch("/api/identity/profile"' in lowered
         assert 'fetch("/api/network/join/outcome"' in lowered
@@ -182,8 +189,11 @@ class TestI1Constraints:
         # was unimplemented — it is superseded, not loosened.
         org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):
                             TEMPLATE.index('id="step-broken"')]
-        assert org_step.lower().count("<button") == 1
-        assert 'id="accept"' in org_step
+        # Two controls now (design 946b0cec): asking to join, and Cancel,
+        # which leaves the page; both do what they say.
+        assert org_step.lower().count("<button") == 2
+        assert 'id="accept"' in org_step and 'id="invite-cancel"' in org_step
+        assert 'window.location.assign("/")' in PAGE_JS
         # The control's function: a session is connected, the action is
         # bound, and the invitee signs ONCE; under an approval role the
         # approver's admission event carries that signed claim, so there is
@@ -266,7 +276,7 @@ def test_a_used_invitation_can_be_finished_by_the_member_it_admitted():
                                                CONTROLLER_JS.index("async pollOnce()")]
     org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):
                         TEMPLATE.index('id="step-broken"')]
-    assert org_step.lower().count("<button") == 1
+    assert org_step.lower().count("<button") == 2      # Ask to join, and Cancel
 
 
 import pytest as _pytest
@@ -316,3 +326,20 @@ def test_a_closed_finish_dialog_leaves_finish_now_on_the_page():
     assert 'show("finish-now-row", false);' in body   # gone only once it is done
     assert 'id="finish-now" data-testid="invite-finish-now">Finish now</a>' in TEMPLATE
     assert 'class="done-actions hidden" id="finish-now-row"' in TEMPLATE
+
+
+def test_the_workspace_access_choice_is_kept_before_the_request_and_read_back():
+    """Design 946b0cec: Sandboxed is chosen until the person chooses
+    otherwise; 'Ask to join' keeps the choice first (PUT, by the invitation)
+    and sends no request when it can't; the page reads it back on opening."""
+    org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):TEMPLATE.index('id="step-broken"')]
+    assert 'value="sandboxed" checked' in org_step
+    assert "Workspace access" in org_step
+    for words in ("Sandboxed", "Full trust", "Run sessions in", "Share notes with", "Use skills the members publish",
+                  "separate from the rest of your computer.",
+                  "admins can define workspaces with full access to your computer, including Docker in Docker and your keys."):
+        assert words in org_step, words
+    assert "/api/network/join/workspace-access?invite_ref=" in PAGE_JS
+    assert 'method: "PUT"' in PAGE_JS
+    assert "keepWorkspaceAccess().then(function () { return session.accept(); })" in PAGE_JS
+    assert "readWorkspaceAccess();" in PAGE_JS

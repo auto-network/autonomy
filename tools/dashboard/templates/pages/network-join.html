@@ -47,6 +47,34 @@
   .njoin .profile-tile .profile-label { margin:0; color:var(--accent-ink); font-size:.74rem;
           text-transform:uppercase; letter-spacing:.06em; }
   .njoin .hidden { display:none; }
+  /* The invitation as drawn (design 946b0cec). */
+  .njoin .invite-head { text-align:center; margin:0 0 1.2rem; }
+  .njoin .invite-mark { width:64px; height:64px; border-radius:16px; margin:0 auto 1rem;
+          display:flex; align-items:center; justify-content:center; font-size:2rem; font-weight:600;
+          color:#fff; background:#20202a; border-bottom:3px solid var(--accent-hover); }
+  .njoin img.invite-mark { object-fit:cover; }
+  .njoin .invite-mark.hidden { display:none; }
+  .njoin .invite-kicker { margin:0; text-transform:uppercase; letter-spacing:.12em; font-size:.75rem;
+          font-weight:700; color:var(--dim); }
+  .njoin .invite-head h1 { font-size:1.9rem; font-weight:700; margin:.35rem 0 .2rem; }
+  .njoin .invite-byline { margin:0 0 .9rem; color:var(--dim); }
+  .njoin .invite-by { display:flex; justify-content:center; align-items:center; gap:.6rem; color:var(--dim); }
+  .njoin .invite-by .profile-avatar { width:30px; height:30px; flex:0 0 30px; font-size:.75rem; }
+  .njoin .invite-role { margin:0 0 1rem; padding-bottom:.9rem; border-bottom:1px solid var(--line); color:var(--dim); font-size:.9rem; }
+  .njoin .invite-role b { color:var(--ink); }
+  .njoin .invite-gets { list-style:none; margin:0 0 1.1rem; padding:0; display:grid; gap:.75rem; }
+  .njoin .invite-gets li { display:flex; gap:.75rem; align-items:center; }
+  .njoin .invite-gets svg { flex:none; width:22px; height:22px; color:var(--accent-ink); }
+  .njoin .invite-access { border:0; padding:0; margin:0 0 1rem; }
+  .njoin .invite-access legend { font-weight:700; margin:0 0 .6rem; padding:0; }
+  .njoin .access-opt { display:flex; gap:.7rem; align-items:flex-start; border:1px solid var(--line); border-radius:12px;
+          padding:.8rem; margin:0 0 .6rem; cursor:pointer; color:var(--ink); }
+  .njoin .access-opt:has(input:checked) { border-color:var(--accent-hover); }
+  .njoin .access-opt input { margin-top:.25rem; width:18px; height:18px; accent-color:var(--accent-hover); }
+  .njoin .access-opt b { display:block; }
+  .njoin .access-opt > span > span { color:var(--dim); font-size:.9rem; }
+  .njoin #accept, .njoin #invite-cancel { width:100%; min-height:48px; margin-top:.6rem; }
+  .njoin button.secondary { background:transparent; color:var(--ink); box-shadow:inset 0 0 0 1.5px var(--line-strong); }
   .njoin .joins { margin:1.1rem 0 0; font-size:.98rem; }
   .njoin .unlock-note { margin:.7rem 0 0; color:var(--dim); font-size:.82rem; line-height:1.45; }
   .njoin .waiting { display:flex; align-items:center; gap:.7rem; color:var(--dim);
@@ -97,37 +125,42 @@
        factors this identity has — this page renders no secret-entry field
        of any kind (I1), and never asks for one. -->
   <section id="step-org" class="hidden">
-    <h1>You're invited</h1>
-    <div class="card" id="org-header">
-      <div class="org-head">
-        <img id="org-icon" class="hidden" alt="">
-        <div id="org-fallback">?</div>
-        <div>
-          <h2 id="org-name">Organization</h2>
-          <p id="org-byline"></p>
-        </div>
-      </div>
-      <div class="profile-tile hidden" id="inviter-profile" data-testid="inviter-profile">
+    <!-- The invitation as drawn (design 946b0cec): who invites, the role, what
+         joining gives, and the one decision, how far this organization's
+         workspaces may reach on the person's computers. -->
+    <div class="invite-head" id="org-header">
+      <img id="org-icon" class="hidden invite-mark" alt="">
+      <div id="org-fallback" class="invite-mark">?</div>
+      <p class="invite-kicker">You’re invited to join</p>
+      <h1 id="org-name">Organization</h1>
+      <p id="org-byline" class="invite-byline"></p>
+      <div class="invite-by hidden" id="inviter-profile" data-testid="inviter-profile">
         <div class="profile-avatar" id="inviter-avatar"></div>
-        <div><p class="profile-label">Invited by</p>
-          <strong id="inviter-name"></strong><p id="inviter-byline"></p></div>
+        <span>Invited by <strong id="inviter-name"></strong></span><p id="inviter-byline" class="hidden"></p>
       </div>
-      <div class="profile-tile hidden" id="joining-profile" data-testid="joining-profile">
-        <div class="profile-avatar" id="joining-avatar"></div>
-        <div><p class="profile-label">Joining as</p>
-          <strong id="joining-name"></strong><p id="joining-byline"></p></div>
-      </div>
-
+    </div>
+    <div class="card">
       <!-- The accept action. Hidden until the organization answers over its
            own tunnel, because until then we cannot say what you would be
            joining as, and a control whose function is unknown should not be
            offered. -->
       <div id="accept-block" class="hidden">
-        <p class="joins" id="joins-line"></p>
-        <p class="hint" id="accept-hint"></p>
+        <p class="invite-role" id="joins-line"></p>
+        <ul class="invite-gets">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span data-testid="invite-gets-sessions">Run sessions in <span class="org-name-here"></span>’s workspaces</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg><span data-testid="invite-gets-notes">Share notes with <span class="org-name-here"></span>’s members</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.2l1-5.9L3.5 9.2l5.9-.8z"/></svg><span data-testid="invite-gets-skills">Use skills the members publish</span></li>
+        </ul>
+        <fieldset class="invite-access" data-testid="invite-access">
+          <legend>Workspace access</legend>
+          <label class="access-opt"><input type="radio" name="workspace-access" value="sandboxed" checked data-testid="invite-access-sandboxed">
+            <span><b>Sandboxed</b><span>Your sessions run in <span class="org-name-here"></span>’s workspaces, separate from the rest of your computer.</span></span></label>
+          <label class="access-opt"><input type="radio" name="workspace-access" value="full" data-testid="invite-access-full">
+            <span><b>Full trust</b><span><span class="org-name-here"></span>’s admins can define workspaces with full access to your computer, including Docker in Docker and your keys.</span></span></label>
+        </fieldset>
+        <p class="hint" id="accept-hint" role="alert"></p>
         <button id="accept" data-testid="invite-accept">Ask to join</button>
-        <p class="unlock-note">Asking to join signs a request with your
-          identity, so your usual unlock appears — whichever factor you use.</p>
+        <button id="invite-cancel" class="secondary" data-testid="invite-cancel">Cancel</button>
       </div>
 
       <!-- Sent, and waiting on a human. Returnable: the page can be closed
