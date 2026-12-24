@@ -238,7 +238,10 @@ def test_an_image_is_made_once_for_all_who_wait_for_it(images):
     (RuntimeError(f"workspace image library/desk could not be built: {image_build_worker.image_builder.NO_SPACE} 2 GB"),
      "workspace-image-no-space"),
     (RuntimeError("workspace image library/desk could not be built: exit code 1"), "workspace-image-not-built"),
-    (__import__("subprocess").TimeoutExpired("docker build", 1800), "workspace-image-too-slow"),
+    (RuntimeError(f"workspace image library/desk could not be built: timeout\n"
+                  f"{image_build_worker.image_builder.image_build_run.STOOD_STILL} 15 minutes."),
+     "workspace-image-stands-still"),
+    (__import__("subprocess").TimeoutExpired("docker image inspect", 60), "workspace-image-not-built"),
 ])
 def test_a_build_that_fails_says_why_and_the_next_start_begins_a_new_one(images, fails, kind):
     images.fails = fails

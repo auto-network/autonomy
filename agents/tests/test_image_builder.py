@@ -8,6 +8,8 @@ silent precedence; and every outcome writes exactly one of digest/error.
 
 from __future__ import annotations
 
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1302,3 +1304,29 @@ def test_a_workspace_build_is_tried_again_by_itself_only_after_a_store_fault(sto
     why[0] = None
     assert build(starting=True).action == "built"
     assert not {"tries", "next_try_at", "error"} & set(stores.status["anchore:ng"])
+
+
+def test_a_start_takes_the_failure_of_the_build_it_waited_for(stores, tmp_path):
+    """Seen 2026-12-24 on a trial: a build that stood still was awaited, and
+    then made a second time for the same start."""
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM a"}
+    docker, began, go, got = FakeDocker(fail_build=True, image_missing=True), threading.Event(), threading.Event(), []
+
+    def slow(cmd, **kw):
+        if cmd[1] == "build" and "--help" not in cmd:
+            began.set()
+            assert go.wait(5)
+        return docker(cmd, **kw)
+    build = lambda **kw: got.append(image_builder.build_workspace("anchore", "ng", repo_root=tmp_path, runner=slow, **kw))
+    first = threading.Thread(target=build)
+    first.start()
+    assert began.wait(5)
+    second = threading.Thread(target=build, kwargs={"starting": True})
+    second.start()
+    time.sleep(0.2)
+    go.set()
+    first.join(5), second.join(5)
+    assert [r.action for r in got] == ["failed", "failed"] and "pull access denied" in got[1].detail
+    assert len([c for c in docker.calls if c[1] == "build"]) == 1
+    build(starting=True)  # started again, it is built again
+    assert len([c for c in docker.calls if c[1] == "build"]) == 2

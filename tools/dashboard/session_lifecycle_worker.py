@@ -90,8 +90,8 @@ STEP_TIMEOUTS_S: dict[str, float] = {
     # made, waiting_starts.)
     # A docker build of the workspace's Settings-sourced image, entered
     # ONLY when the resolved dockerfile is stale or the image is absent —
-    # the common path never visits it. Budget = the builder's own 1800s
-    # docker timeout plus margin, so the builder's failure fires first.
+    # the common path never visits it, and a start that waits for a build
+    # doesn't either (waiting_image).
     "building_image": 1860.0,
     "launching_container": 60.0,
     "setup_running": 600.0,

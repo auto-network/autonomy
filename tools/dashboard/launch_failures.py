@@ -32,8 +32,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
     "workspace-image-no-space": ("This workspace could not be prepared: this computer has too little free "
                                  "disk space.", None),
     "workspace-image-not-built": ("This workspace could not be prepared: building its image failed.", None),
-    "workspace-image-too-slow": ("This workspace could not be prepared within half an hour. What is done is "
-                                 "kept; started again, it goes on from there.", None),
+    "workspace-image-stands-still": ("This workspace could not be prepared: building its image stood still. "
+                                     "What is done is kept; started again, it goes on from there.", None),
     "wait-not-kept": ("It was still being prepared when the dashboard started anew.", None),
     "image-not-here": ("The image this workspace starts from isn't on this computer, and nothing here "
                        "builds it. Somebody who manages the workspace has to set that right.", None),

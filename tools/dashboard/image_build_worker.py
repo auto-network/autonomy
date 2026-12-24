@@ -170,7 +170,8 @@ def look(image: str, org: str, *, begins: bool = False) -> bool:
         return True  # or it goes on with the present one (renew_for_start)
     logger.warning("the image %s could not be made for a start: %s", image, str(failed)[-600:])
     raise launch_failures.LaunchFailure(
-        "workspace-image-too-slow" if isinstance(failed, subprocess.TimeoutExpired)
+        "workspace-image-stands-still" if image_builder.image_build_run.STOOD_STILL in str(failed)
+        else "workspace-image-not-built" if isinstance(failed, subprocess.TimeoutExpired)
         else _OWN_KIND[image_builder._why(str(failed))]) from failed
 
 

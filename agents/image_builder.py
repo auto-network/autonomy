@@ -47,7 +47,8 @@ ones that renew an image that is there, also run at low priority, with a pause
 between two, and not beside a full test pass, for a day at most. ``waiting``
 is a renewal that has not happened while the present image is there: sessions
 start on that one meanwhile. A workspace build killed at its limit is tried
-once more with half of the machine's memory.
+once more with half of the machine's memory. No build ends for taking long,
+only for standing still (:mod:`agents.image_build_run`).
 
 Runs host-side only (the dashboard worker, the update helper, or
 ``agents/build.sh --from-settings`` → ``python -m agents.image_builder``).
@@ -73,11 +74,11 @@ from pathlib import Path
 
 from tools.graph import cross_org, ops
 
+from agents import image_build_run
 from agents.workspace_settings import PROVISION_SET_ID, image_here, resolve_provision
 
 IMAGE_BUILD_SET_ID = "autonomy.workspace.image-build"
 IMAGE_BUILD_REVISION = 1
-BUILD_TIMEOUT_S = 1800
 
 BASE_BUILD_SET_ID = "autonomy.session.base-image-build"
 BASE_BUILD_REVISION = 1
@@ -489,7 +490,7 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False, a
     else:
         logger.info("session image build begins: %s, because %s: %s", image,
                     f"{reason}; {_OVERDUE}" if overdue else reason, " ".join(command))
-        proc = runner(command, cwd=str(repo_root), capture_output=True, text=True)
+        proc = _build(command, runner=runner, cwd=str(repo_root))
     identity = base_identity(runner=runner) if proc.returncode == 0 else None
     if identity is None:
         detail = _failure(proc, 2000)
@@ -521,7 +522,15 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False, a
 BUILD_NOFILE = "nofile=1048576:1048576"
 
 
-def _docker(args: list[str], *, runner, timeout: int = BUILD_TIMEOUT_S):
+def _build(command: list[str], *, runner, cwd: str | None = None):
+    """Run a build until it ends or stands still (:mod:`agents.image_build_run`);
+    a *runner* of somebody else's is asked as it is."""
+    if runner is subprocess.run:
+        return image_build_run.run(command, cwd=cwd)
+    return runner(command, capture_output=True, text=True, **({"cwd": cwd} if cwd else {}))
+
+
+def _docker(args: list[str], *, runner, timeout: int):
     return runner(
         ["docker", *args],
         capture_output=True, text=True, timeout=timeout,
@@ -591,18 +600,20 @@ def build_workspace(
     *background*: nobody waits for it, see the module's text; *pause*: how
     long to wait before a build begins; *starting*: a session starts on it,
     so a failed build is tried again, but not one its memory limit killed
-    while the present image is there; *beside_tests*: do not wait for them.
+    while the present image is there, nor one that failed while the start
+    waited for it; *beside_tests*: do not wait for them.
     """
     dockerfile = resolve_provision(workspace_id, org=org).get("dockerfile")
     if not dockerfile:
         return None
     image = derive_image_name(org, workspace_id)
+    asked_at = datetime.now(timezone.utc)
     while True:
         with _lock_for(image):
             result = _build_locked(
                 org, workspace_id, image, dockerfile,
                 repo_root=repo_root, force=force, runner=runner,
-                background=background, pause=bool(pause), starting=starting,
+                background=background, pause=bool(pause), starting=starting, asked_at=asked_at,
                 beside_tests=beside_tests,
             )
         if result is not None:
@@ -624,6 +635,7 @@ def _build_locked(
     background: bool,
     pause: bool,
     starting: bool,
+    asked_at: datetime,
     beside_tests: bool,
 ) -> BuildResult | None:
     """None: a build would begin, after the *pause* asked for."""
@@ -656,6 +668,8 @@ def _build_locked(
         if last.get("digest") and not (starting and is_absent()):
             _waits_no_more(last, lambda row: _write_status(org, workspace_id, row))
             return BuildResult(org, workspace_id, image, "skipped", "unchanged")
+        if starting and last.get("error") and datetime.fromisoformat(last["built_at"]) >= asked_at:
+            return BuildResult(org, workspace_id, image, "failed", last["error"])
         if last.get("error") and last.get("build_flags") == BUILD_NOFILE and not starting:
             # A failed build of the same recipe on the same base is not
             # retried: every attempt rebuilt the whole recipe and failed
@@ -693,10 +707,10 @@ def _build_locked(
             # --force-rm: a failed step's container is removed too. The legacy
             # builder keeps it otherwise, and each kept a recipe's whole layer
             # (12.5 GB each on SJC-2, which filled its disk).
-            proc = _docker(
-                ["build", "--force-rm", "--ulimit", BUILD_NOFILE, *limits,
+            proc = _build(
+                ["docker", "build", "--force-rm", "--ulimit", BUILD_NOFILE, *limits,
                  "-t", image, "-f", str(Path(ctx) / "Dockerfile"), ctx],
-                runner=runner, timeout=BUILD_TIMEOUT_S * (2 if low else 1),
+                runner=runner,
             )
         killed = proc.returncode != 0 and KILLED in _failure(proc, 4000)
         if not (killed and limits and memory < half):
