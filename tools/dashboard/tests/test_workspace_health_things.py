@@ -241,19 +241,20 @@ def _enable(workspace, contract):
 
 def test_a_capability_with_two_broken_edges_is_one_thing_with_both_reasons(org):
     """No installation AND no contract row: two kinds, two subjects
-    (``browser``, ``browser@1``). It is one thing to install, and a
-    workspace that needs it has one unresolved thing, not two."""
+    (``spreadsheets``, ``spreadsheets@1``; nobody ships one). It is one
+    thing to install, and a workspace that needs it has one unresolved
+    thing, not two."""
     from tools.dashboard.server import _workspace_unresolved
 
     for ws in ("alpha", "beta"):
         _workspace(ws)
-        _enable(ws, "browser")
+        _enable(ws, "spreadsheets")
 
-    things = [t for t in _things() if t["thing"] == "capability:browser"]
+    things = [t for t in _things() if t["thing"] == "capability:spreadsheets"]
 
     assert len(things) == 1, things
     thing = things[0]
-    assert thing["name"] == "browser"
+    assert thing["name"] == "spreadsheets"
     assert sorted(thing["needed_by"]) == ["Alpha", "Beta"]
     assert {r["kind"] for r in thing["reasons"]} == {
         "missing_capability_install", "missing_capability_contract"}

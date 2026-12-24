@@ -129,6 +129,13 @@ def shipped_implementations() -> dict[str, dict]:
     return _shipped("manifest.json", "autonomy.capability.impl")
 
 
+def ships(set_id: str, key: str) -> bool:
+    """Whether *key* of *set_id* comes with this software and needs no row."""
+    shipped = {"autonomy.capability.contract": shipped_contracts,
+               "autonomy.capability.impl": shipped_implementations}.get(set_id)
+    return shipped is not None and key in shipped()
+
+
 def _package_file(filename: str, name: Any, version: Any) -> str | None:
     for path, data in _package_files(filename):
         if (data.get("name"), data.get("version")) == (name, version):

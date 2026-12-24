@@ -2417,6 +2417,9 @@ def check_setting(
             field=_via_field, field_description=_via_description,
             frame="settings-store", **via_remediation)]
     if row is None:
+        from tools.graph.capability_chain import ships
+        if ships(set_id, key):
+            return []
         elsewhere = _owned_but_unreadable(set_id, key, read_org)
         if elsewhere is not None:
             owner, state = elsewhere

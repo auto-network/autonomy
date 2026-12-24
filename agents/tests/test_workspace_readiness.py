@@ -183,12 +183,30 @@ def test_absent_pinned_capability_implementation_version_blocks_workspace(org):
     assert [finding.subject for finding in broken] == ["autonomy/agent-test@3"]
 
 
+def test_what_ships_with_the_software_needs_no_row(org):
+    """Its contract and implementation are here: only the organization's
+    installation can be missing, and with that nothing is."""
+    _workspace("eng")
+    settings_ops.add_setting(
+        "autonomy.workspace.capability.enable", 1, "eng:video_tooling",
+        {"contract": "video_tooling", "contract_version": 1}, org="anchore")
+    assert [f.kind for f in workspace_readiness("eng", org="anchore").blocking] == [
+        "missing_capability_install"]
+    settings_ops.add_setting(
+        "autonomy.org.capability.install", 1, "video_tooling",
+        {"contract": "video_tooling", "contract_version": 1,
+         "implementation": "autonomy/video", "implementation_version": 2}, org="anchore")
+    result = workspace_readiness("eng", org="anchore")
+    assert not result.blocking, result.blocking
+    assert result.ready
+
+
 def test_missing_capability_contract_is_one_specialized_factor(org):
     _workspace("eng")
     settings_ops.add_setting(
         "autonomy.workspace.capability.enable", 1,
-        "eng:video_tooling",
-        {"contract": "video_tooling", "contract_version": 1},
+        "eng:spreadsheets",             # nobody ships one
+        {"contract": "spreadsheets", "contract_version": 1},
         org="anchore",
     )
 
