@@ -1,7 +1,7 @@
 /* Onboarding in the merged design's look (Present design ab56bcb8, the
  * Editorial base; bead auto-4cjye): the identity overlay (#network-onboarding)
  * and the Welcome page (.welcome). One token set, day by default and night
- * when the device prefers dark (operator: "Yes, both"). The typefaces are
+ * when the device prefers dark. The typefaces are
  * the front page's own files, served by this dashboard. */
 
 @font-face { font-family: "FP News"; src: url(/static/plugins/summary/page/fonts/newsreader-latin.woff2) format("woff2"); font-weight: 300 600; font-style: normal; font-display: swap; }

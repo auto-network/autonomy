@@ -324,7 +324,7 @@ async function main(){
     r.destroy?.();
   }
   sandbox.location.search='';
-  // A name of one's own (operator, 2026-12-23): asked only once registered;
+  // A name of one's own: asked only once registered;
   // chosen before publishing; refused -> today's kind of address in one tap.
   {
     // Before registering the server can't be asked: 'unknown'.
