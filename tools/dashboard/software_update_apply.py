@@ -63,6 +63,30 @@ def fetch_image(image: str, *, runner=subprocess.run) -> None:
             + (result.stderr or result.stdout).strip()[-1500:])
 
 
+#: Which Python: its version, and whether it is the free-threaded build.
+_WHICH_PYTHON = "import sys, sysconfig; print('%d.%d' % sys.version_info[:2] + ('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))"
+
+
+def check_base(base: str, *, runner=subprocess.run) -> None:
+    """Refuse to build the node's image on another Python than the running
+    one: what is installed for one doesn't load in the other, and the node
+    would not start. SoftwareUpdateError, before anything is touched."""
+    def python_of(*where: str) -> str:
+        said = runner(["docker", *where, "-c", _WHICH_PYTHON], capture_output=True, text=True)
+        return said.stdout.strip() if said.returncode == 0 else ""
+
+    runs = python_of("exec", su._DASHBOARD_CONTAINER, "python3")
+    would = python_of("run", "--rm", "--network", "none", "--entrypoint", "python3", base) if base else ""
+    if not runs or not would:
+        raise su.SoftwareUpdateError(
+            f"The update builds the node's image, and which Python it would have can't be told ({base or 'no base image'}). "
+            "Nothing was changed.")
+    if runs != would:
+        raise su.SoftwareUpdateError(
+            f"The update would build the node's image with Python {would}, and it runs {runs}. Nothing was changed. "
+            "Set AUTONOMY_BASE_IMAGE in .env to an image with the Python it runs.")
+
+
 def _answers(*, runner, sleep=time.sleep, clock=time.monotonic) -> bool:
     """Wait until the new dashboard is healthy."""
     end = clock() + ANSWERS_WITHIN_S
@@ -137,7 +161,8 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             result = su.apply_update(update_id, automatic=automatic,
-                                     fetch_image=lambda image: fetch_image(image, runner=runner))
+                                     fetch_image=lambda image: fetch_image(image, runner=runner),
+                                     check_base=lambda base: check_base(base, runner=runner))
         except su.SoftwareUpdateError:
             return False
         if not result["updated"]:

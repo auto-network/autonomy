@@ -425,7 +425,8 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
 
 
 def apply_update(update_id: str, *, automatic: bool = False,
-                 fetch_image: Callable[[str], None] | None = None) -> dict[str, Any]:
+                 fetch_image: Callable[[str], None] | None = None,
+                 check_base: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Move this checkout onto its branch's tip, under the update lock (run by
     the update helper, tools/dashboard/software_update_apply). Re-verifies the
     guards under a fresh fetch, then ``reset --hard``. Refuses anything that is
@@ -480,7 +481,14 @@ def apply_update(update_id: str, *, automatic: bool = False,
         except SoftwareUpdateError as exc:
             record_phase("failed", step=FETCH_IMAGE, error=str(exc)[-2000:], **began)
             raise
-    _git("reset", "--hard", released.get("target", status["origin_ref"]))
+    target = released.get("target", status["origin_ref"])
+    if check_base is not None and release is None and REBUILD_NODE_IMAGE in actions_for(change_set(before, target)):
+        try:
+            check_base(_base_image(target))
+        except SoftwareUpdateError as exc:
+            record_phase("failed", step=REBUILD_NODE_IMAGE, error=str(exc)[-2000:], **began)
+            raise
+    _git("reset", "--hard", target)
     after = _git("rev-parse", "HEAD").strip()
     actions, images_before = actions_for(change_set(before, after)), {}
     if release is not None:
@@ -509,6 +517,16 @@ def apply_update(update_id: str, *, automatic: bool = False,
         "images_before": images_before,
         "before": before,
     }
+
+
+def _base_image(commit: str) -> str:
+    """The image *commit*'s node image is built on here: ``.env`` names it, or
+    the Dockerfile does."""
+    named = software_release.env_values(_REPO_ROOT).get("AUTONOMY_BASE_IMAGE")
+    if named:
+        return named
+    recipe = _git("show", f"{commit}:deploy/Dockerfile", check=False)
+    return next((line.split("=", 1)[1].strip() for line in recipe.splitlines() if line.startswith("ARG BASE_IMAGE=")), "")
 
 
 def _guard(status: dict[str, Any]) -> None:

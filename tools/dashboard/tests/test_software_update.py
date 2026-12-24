@@ -995,3 +995,33 @@ def test_serve_sh_watches_every_reload_directory():
     serve = (Path(__file__).resolve().parents[3] / "deploy" / "serve.sh").read_text()
     for d in su._RELOAD_DIRS:
         assert f"--reload-dir {d.rstrip('/')}" in serve, d
+
+
+# ── The Python a node's image is built with ────────────────────────────────
+
+@pytest.mark.parametrize("env, asked, runs, would, moves", [
+    ("", "python:3.12-slim", "3.12", "3.12", True),
+    ("AUTONOMY_BASE_IMAGE=mine:3.14t\n", "mine:3.14t", "3.14t", "3.14t", True),
+    ("", "python:3.12-slim", "3.14t", "3.12", False),       # .env lost its line: it would not start
+    ("", "python:3.12-slim", "3.12", "", False),            # it can't be told
+])
+def test_the_node_is_not_rebuilt_on_another_python(fleet, env, asked, runs, would, moves):
+    (fleet["seed"] / "deploy").mkdir()
+    _push(fleet, "deploy/Dockerfile", "ARG BASE_IMAGE=python:3.12-slim\nFROM ${BASE_IMAGE}\n")
+    (fleet["checkout"] / ".env").write_text(env)
+    before, ran = _git(fleet["checkout"], "rev-parse", "HEAD"), []
+
+    def runner(cmd, **_kw):
+        ran.append(cmd)
+        if cmd[1] == "exec":
+            return _Proc(stdout=runs + "\n")
+        if cmd[1] == "run":
+            assert cmd[cmd.index("--entrypoint") + 2] == asked
+            return _Proc(stdout=would + "\n") if would else _Proc(1)
+        return _Proc()
+
+    assert apply_mod.update("t", runner=runner, sync_clones=lambda: None) is moves
+    assert (_git(fleet["checkout"], "rev-parse", "HEAD") != before) is moves
+    assert (["docker", "compose", "build", "dashboard"] in ran) is moves
+    if not moves:
+        assert su.phase()["step"] == su.REBUILD_NODE_IMAGE and "Nothing was changed" in su.phase()["error"]
