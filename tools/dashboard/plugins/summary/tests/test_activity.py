@@ -108,7 +108,7 @@ def test_past_the_daily_limit_asks_are_judged_on_fixed_checks_and_say_so():
     e.svc.tick("autonomy")
     assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
     assert seen[-1]["limited"] is True and seen[-1]["org"] == "autonomy"
-    assert "daily review limit reached (100/100)" in seen[-1]["notes"][0]
+    assert "daily limit is reached (100 of 100 readings)" in seen[-1]["notes"][0]
 
 
 def test_the_limit_fails_closed_when_recording_or_reading_fails():
@@ -126,7 +126,7 @@ def test_the_limit_fails_closed_when_recording_or_reading_fails():
     assert activity.ReviewBudget(5, stored=lambda org: 0).reserve("other")[0] is True    # per organization
 
 
-def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatch):
+def test_each_review_is_one_entry_and_the_limit_is_noted_once_a_day(tmp_path, monkeypatch):
     from agents import dispatch_db
     db = tmp_path / "dispatch.db"
     monkeypatch.setattr(dispatch_db, "DB_PATH", db)
@@ -140,7 +140,6 @@ def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatc
     activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown")
     activity.record_review(org="other", row=row, verdict="ok", notes=[], by="librarian", calls=[call],
                            state="shown")
-    assert activity.reviews_today("autonomy") == 1
     activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown",
                            limited=True)
     activity.record_review(org="autonomy", row=row, verdict="ok", notes=[], by="fixed checks", state="shown",
@@ -154,6 +153,35 @@ def test_reviews_today_counts_only_model_reviews_of_the_org(tmp_path, monkeypatc
     import pytest
     with pytest.raises(activity.CountUnreadable):
         activity.reviews_today("autonomy")
+
+
+def test_the_daily_limit_holds_over_a_restart(tmp_path, monkeypatch):
+    """2026-12-24: the limit was reached, the dashboard restarted, and the
+    model was asked once more for each question that had been read twice."""
+    from agents import dispatch_db, use_gate
+    from tools.dashboard.plugins.summary import runtime
+    monkeypatch.setattr(dispatch_db, "DB_PATH", tmp_path / "dispatch.db")
+    dispatch_db.init_db(tmp_path / "dispatch.db")
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setattr(use_gate, "_setting", lambda set_id, org, use: None)
+    noon = 1_800_000_000 - 1_800_000_000 % 86400 + 12 * 3600
+    monkeypatch.setattr(time, "time", lambda: float(noon))
+
+    def started():
+        return runtime._reserve_review(activity.ReviewBudget(10))
+    reserve, call = started(), {"model": "m", "provider": "p", "cost_usd": 0.0}
+    for n in range(4):                                       # read twice, one entry
+        assert reserve("autonomy")[0] and reserve("autonomy")[0]
+        activity.record_review(org="autonomy", row={"ask": f"q{n}?", "session_ref": "s1@alpha"}, verdict="decided", notes=[],
+                               by="librarian", calls=[{**call, "call_id": f"a{n}"}, {**call, "call_id": f"b{n}"}], state="decided")
+    assert reserve("autonomy")[0] and reserve("autonomy")[0]  # changed while they were read: no entry
+    assert reserve("autonomy")[0] is False
+    reserve = started()
+    ok, why = reserve("autonomy")
+    assert not ok and "10 of 10 readings" in why
+    assert reserve("other")[0] is True                       # an organization has its own
+    monkeypatch.setattr(time, "time", lambda: float(noon + 86400))
+    assert started()("autonomy")[0] is True                  # and so has the next day
 
 
 def test_reviews_from_other_machines_are_merged_and_labelled(monkeypatch):

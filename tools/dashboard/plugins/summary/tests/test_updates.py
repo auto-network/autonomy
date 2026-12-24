@@ -231,7 +231,7 @@ def test_an_update_review_is_one_activity_row_with_its_own_use(tmp_path, monkeyp
                            notes=["say what"], by="librarian", state="returned", update="Working on it",
                            calls=[{"model": "m", "cost_usd": 0.0, "input_tokens": 1}], key=KEY)
     run = activity._today_runs()[0]
-    assert run["use"] == "summary.update-review" and activity.reviews_today("autonomy") == 1
+    assert run["use"] == "summary.update-review"
     assert "Update on \u201cShip it?\u201d: \u201cWorking on it\u201d \u2014 sent back" in run["reason"]
 
 
