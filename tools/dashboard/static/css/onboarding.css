@@ -537,4 +537,7 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 .ip-types { display: flex; gap: 9px; }
 .ip-type { flex: 1 1 0; max-width: 46px; aspect-ratio: 1; padding: 0; border: 0; border-radius: 14px; overflow: hidden; cursor: pointer; outline: 2px solid transparent; outline-offset: 2px; }
 .ip-type[aria-pressed="true"] { outline-color: var(--ob-act, #5B52F0); }
+/* In the profile sheet: its own ground and typeface, no box of its own. */
+.ip-sheet { margin-top: 4px; }
+.ip-sheet .ip-label, .ip-sheet .ip-slide > span, .ip-sheet .ip-typed > span { font-size: 14px; font-weight: 400; color: #9ca3af; }
 

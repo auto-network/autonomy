@@ -296,10 +296,11 @@
               <div class="max-w-lg mt-6">
                 <!-- ---- form column ---- -->
                 <div class="space-y-5">
-                  <!-- photo -->
+                  <!-- photo (while the initials chooser is open, it takes this row's place) -->
                   <div>
-                    <label class="block text-sm text-gray-400 mb-2">Photo</label>
-                    <div class="flex items-center gap-4">
+                    <label x-show="!initialsOpen" class="block text-sm text-gray-400 mb-2">Photo</label>
+                    <p x-show="!initialsOpen && !hasPhoto && pictureNotKept" x-cloak class="text-xs text-amber-300 mb-2" data-testid="profile-picture-not-kept" x-text="pictureNotKeptLine"></p>
+                    <div x-show="!initialsOpen" class="flex items-center gap-4">
                       <div class="w-20 h-20 rounded-full overflow-hidden flex items-center justify-center bg-teal-600 flex-shrink-0 ring-1 ring-gray-700">
                         <img x-show="hasPhoto" x-cloak :src="photoSrc" :alt="altText" class="w-full h-full object-cover">
                         <template x-if="!hasPhoto && profileInitials"><span class="text-2xl font-bold" x-text="profileInitials"></span></template>
@@ -311,6 +312,15 @@
                         <button x-show="!hasPhoto" x-cloak @click="addPhoto()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg px-3.5 py-2">Add photo</button>
                         <button x-show="hasPhoto" x-cloak @click="addPhoto()" class="border border-gray-600 text-gray-200 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-gray-800">Replace</button>
                         <button x-show="hasPhoto" x-cloak @click="askRemove()" class="text-red-300 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-red-500/10">Remove</button>
+                        <button x-show="editTarget === 'personal' && !initialsOpen" x-cloak @click="openInitials()" data-testid="profile-use-initials" class="text-indigo-300 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-indigo-500/10">Use your initials</button>
+                      </div>
+                    </div>
+                    <div x-show="initialsOpen" x-cloak class="ip-sheet" data-testid="profile-initials">
+                      <div x-ref="initialsHost"></div>
+                      <p x-show="initialsError" x-cloak class="text-xs text-red-400 mt-2" x-text="initialsError"></p>
+                      <div class="flex gap-2 mt-3">
+                        <button @click="useInitials()" :disabled="initialsBusy" data-testid="profile-initials-save" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg px-3.5 py-2" x-text="initialsBusy ? 'Saving…' : 'Use this picture'"></button>
+                        <button @click="initialsOpen = false" class="text-gray-300 text-sm font-semibold rounded-lg px-3.5 py-2 hover:bg-gray-800">Cancel</button>
                       </div>
                     </div>
                   </div>

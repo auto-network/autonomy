@@ -115,6 +115,50 @@
         this._clamp();
       },
       addPhoto() { this.photoError = ''; this.pickFile(); },
+      // Your initials on a colour as the picture (initials-picture.js), made
+      // here and stored as a photo is. Personal only.
+      get pictureNotKept() { const IP = window.AutonomyInitialsPicture; return !!(IP && this.editTarget === 'personal' && IP.notKept()); },
+      get pictureNotKeptLine() { const IP = window.AutonomyInitialsPicture; return IP ? IP.NOT_KEPT_LINE : ''; },
+      initialsOpen: false, initialsBusy: false, initialsError: '', _initials: null, _drawn: null, _initialsWatched: false,
+      openInitials() {
+        const P = window.AutonomyInitialsPicture;
+        if (!P) return;
+        this.initialsError = ''; this.initialsOpen = true;
+        this._initials = P.defaults(this.name || this.userName);
+        this._initials.initials = this.initialsOverride;
+        this.$nextTick(() => {
+          if (!this.$refs.initialsHost) return;
+          const drawn = P.mount(this.$refs.initialsHost, this._initials);
+          // A changed name or initials redraw it while it is open, as in the step.
+          if (!this._initialsWatched) {
+            this._initialsWatched = true;
+            const redraw = () => {
+              if (!this.initialsOpen || !this._initials) return;
+              this._initials.name = this.name || this.userName;
+              this._initials.initials = this.initialsOverride;
+              if (this._drawn) this._drawn.show();
+            };
+            this.$watch('name', redraw);
+            this.$watch('initialsOverride', redraw);
+          }
+          this._drawn = drawn;
+        });
+      },
+      async useInitials() {
+        const P = window.AutonomyInitialsPicture;
+        if (!P || !this._initials || this.initialsBusy) return;
+        this.initialsBusy = true; this.initialsError = '';
+        try {
+          this._initials.name = this.name || this.userName;
+          this._initials.initials = this.initialsOverride;
+          const result = await P.save(this._initials);
+          this.photo = result.avatar_url;
+          this.hasProfile = true;
+          if (this.saved) Object.assign(this.saved, {avatar_url: result.avatar_url}, {persisted: true});
+          this.initialsOpen = false; this.changed();
+        } catch (error) { this.initialsError = 'The picture could not be saved. Try again.'; }
+        finally { this.initialsBusy = false; }
+      },
       pickFile() { this.$refs.file.value = ''; this.$refs.file.click(); },
       async onFile(e) {
         const file = e.target.files && e.target.files[0];
@@ -171,6 +215,7 @@
             xhr.send(form);
           });
           this.photo = result.avatar_url;
+          if (window.AutonomyInitialsPicture) window.AutonomyInitialsPicture.noteNotKept(false);
           this.hasProfile = true;
           if (this.saved) Object.assign(this.saved, result, {persisted: true});
           this.cancelPhoto(); this.changed();
