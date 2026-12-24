@@ -21,9 +21,9 @@
   // The page's own question for the state may take long on a busy evening while all is well, so it
   // counts only after STATE_MS, or when it failed twice in a row.
   var WAIT_MS = 5000, STATE_MS = 20000, HOLD_MS = 2000, asked = [], since = Date.now(), said = 0, failed = 0;
-  function answered(request, ms) {
-    var at = { at: Date.now(), ms: ms || WAIT_MS }; asked.push(at);
-    function over() { asked.splice(asked.indexOf(at), 1); }
+  function answered(request, ms, n) {
+    var at = { at: Date.now(), ms: ms || WAIT_MS, state: n }; asked.push(at);
+    function over() { asked = asked.filter(function (x) { return x !== at; }); }
     request.then(over, over); return request;
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) since = Date.now(); });
@@ -149,10 +149,17 @@
     if (asked || now - last >= 6e4) app.location.href = '/unlock?next=' + encodeURIComponent(app.location.pathname + app.location.search);
   }
 
-  var lastShape = null, lastWork = {}, timer = null, inflight = false;
+  // One question for the state at a time. One without an answer is not waited for for ever: a connection can die without a word, above all
+  // while the app was away. After AGAIN_MS the page asks once more beside it, then after twice as long. A slow answer is never cut off:
+  // whichever comes first counts, and an older one that comes after a newer is left out.
+  // "no-store": else the browser holds the second back while the first is open, for its cache.
+  var AGAIN_MS = 30000, lastShape = null, lastWork = {}, timer = null, inflight = 0, began = 0, tries = 0, number = 0, taken = 0;
+  function patience() { return AGAIN_MS * Math.pow(2, Math.max(0, Math.min(tries - 1, 3))); }
   function load() {
-    if (inflight) return; inflight = true; var asked = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
-    answered(fetch('/api/summary/state?comments=1', { credentials: 'same-origin' }), STATE_MS).then(function (r) {
+    if (inflight && Date.now() - began < patience()) return;
+    var mine = inflight = ++number; began = Date.now(); tries++; setTimeout(function () { if (inflight === mine && !document.hidden) load(); }, patience() + 50);
+    var asked_ = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
+    answered(fetch('/api/summary/state?comments=1', { credentials: 'same-origin', cache: 'no-store' }), STATE_MS, mine).then(function (r) {
       if (r.status === 401) {              // with words in a box the page says so there, and they go when they want
         window.SUMMARY_SIGNED_OUT = true;    // the app header says that, not that the server is away
         if (!(window.SUMMARY_VIEW && SUMMARY_VIEW.signedOut && SUMMARY_VIEW.signedOut(function () { signIn(true); }))) signIn();
@@ -161,6 +168,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (s) {
+      if (mine < taken) return; taken = mine; asked = asked.filter(function (x) { return !(x.state < mine); });      // what died before it is waited for no more
       s = orgs.take(s); failed = 0; if (window.SUMMARY_SIGNED_OUT) said = window.SUMMARY_SIGNED_OUT = 0; if (window.SUMMARY_VIEW && SUMMARY_VIEW.signedOut) SUMMARY_VIEW.signedOut(null); window.SUMMARY_OK_AT = Date.now();       // the app header shows a lost connection from this
       var V = window.SUMMARY_VIEW;
       if (!window.FIXTURE) { window.FIXTURE = s; lastShape = shape(s); lastWork = works(s); return; }
@@ -179,10 +187,10 @@
       var sh = shape(s);
       Object.keys(live).forEach(function (id) { if (w[id]) w[id].live = live[id]; });   // a full redraw keeps the ring
       // While something of theirs is under way the page is handed every state: the first one asked for after it is settled frees the card.
-      if (sh !== lastShape || needReplace || V.held && V.held()) { lastShape = sh; V.replace(s, asked); }
+      if (sh !== lastShape || needReplace || V.held && V.held()) { lastShape = sh; V.replace(s, asked_); }
       else if (V.box) V.box(s);            // who is at work changes all the time: only the line over the box follows it
     }).catch(function () { failed++; /* keep showing what we have */ })
-      .then(function () { inflight = false; });
+      .then(function () { if (inflight === mine) inflight = tries = 0; });      // an old one that ends takes no time from the newer
   }
   function schedule(ms) { clearTimeout(timer); timer = setTimeout(load, ms); }
 
