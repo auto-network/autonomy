@@ -61,7 +61,7 @@ def test_a_device_login_returns_its_auth_file_framed():
 
 def test_the_container_is_throwaway_and_mounts_nothing():
     argv = hs.docker_argv("claude")
-    assert argv[:3] == ["docker", "run", "--rm"] and "-v" not in argv and "--volume" not in argv
+    assert argv[:2] == ["docker", "run"] and "--rm" in argv and "-v" not in argv and "--volume" not in argv
     assert argv[-1] == "claude setup-token" and hs.IMAGE in argv
 
 
