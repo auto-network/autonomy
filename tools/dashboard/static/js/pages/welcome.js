@@ -300,7 +300,7 @@ function welcomeApp() {
           return;
         }
         setTimeout(function () {
-          var el = document.querySelector('[data-testid="welcome"] .step.current');
+          var el = document.querySelector('[data-testid="welcome"] .ob-left');
           if (!el || !el.scrollIntoView) return;
           var top = el.getBoundingClientRect().top;
           if (top >= 0 && top <= window.innerHeight * 0.6) return;
