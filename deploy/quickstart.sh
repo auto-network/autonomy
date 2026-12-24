@@ -26,12 +26,14 @@
 #   --install-docker         install Docker Engine + Compose from docker.com (apt; needs sudo)
 #   --yes                    do not pause for confirmation before the mutating steps
 #
-# It builds the node and service-gateway images from the source, seeds the autonomy-code
-# volume from the node image, writes the node's settings (.env, and with --direct-advertise
-# docker-compose.override.yml) into that volume, and starts the node with the volume's
-# deploy/recreate.sh: the volume is the node's only Compose project directory, and no
-# checkout or compose file is left behind as one. Identity ceremonies stay in the
-# operator's browser; this script never handles a passphrase, recovery code, or root key.
+# On a computer that has Autonomy already, it keeps the version there is: updates come from
+# the menu. On a new one it builds the node and service-gateway images from the source,
+# seeds the autonomy-code volume from the node image, writes the node's settings (.env, and
+# with --direct-advertise docker-compose.override.yml) into that volume, and starts the
+# node with the volume's deploy/recreate.sh: the volume is the node's only Compose project
+# directory, and no checkout or compose file is left behind as one. Identity ceremonies stay
+# in the operator's browser; this script never handles a passphrase, recovery code, or root
+# key.
 set -euo pipefail
 
 ARGS=("$@")
@@ -55,7 +57,7 @@ while [[ $# -gt 0 ]]; do
         --open-to-network) OPEN=1; shift ;;
         --only-this-computer) OPEN=0; shift ;;
         --restore) RESTORE="$2"; shift 2 ;;
-        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -478,6 +480,25 @@ restore_fill() {  # restore_fill <node image> [<data root>]
         --entrypoint rm "$image" /o/.restore-unfinished /v/.restore-unfinished
 }
 [[ -z "$RESTORE" ]] || restore_ask "$RESTORE"
+# Run again on a computer that has Autonomy, this keeps the version it has: the code volume
+# is moved by the menu's update only. So the image is built from that version as well, not
+# from the source's newest, which it might not fit.
+kept_version() {  # the commit in the code volume; nothing on a computer without one
+    local image
+    docker volume inspect autonomy-code >/dev/null 2>&1 || return 0
+    image="$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1 2>/dev/null)" || image=autonomy-node:local
+    docker run --rm --network none --user 1000:1000 -v autonomy-code:/app --entrypoint git "$image" \
+        -C /app rev-parse HEAD 2>/dev/null || true
+}
+KEEPS="$(kept_version)" NEWER=""
+if [[ -n "$KEEPS" && "$KEEPS" != "$(git -C "$SRC" rev-parse HEAD)" ]]; then
+    NEWER=1
+    if git -C "$SRC" checkout -q --detach "$KEEPS" 2>/dev/null; then
+        echo "==> this computer has Autonomy already: building the version it has, ${KEEPS:0:9}"
+    else
+        echo "WARNING: this source doesn't have the version this computer runs, ${KEEPS:0:9}. The image is built from another one." >&2
+    fi
+fi
 INVITED_WORDS='Set Autonomy up first. In the set-up, choose "I have an invitation" and paste the link there.'
 [[ -z "$INVITED" ]] || echo "$INVITED_WORDS"
 # Who has typed "restore" has said yes to this too.
@@ -657,6 +678,7 @@ fi
 if [[ "$ROLE_KIND" == fleet ]] && UNUSED="$(unused_code "$DASHBOARD")"; then
     printf '\n%s\n' "$UNUSED"; exit 0
 fi
+[[ -z "$NEWER" ]] || { echo "This computer keeps the version it has. Update from the menu."; exit 0; }
 [[ -z "$RESTORE" ]] || { echo "Your Autonomy is back. Sign in with your password or your recovery code; a passkey of the old computer doesn't work here."; exit 0; }
 case "$ROLE_KIND" in
     fleet) echo "Next: open the address above. When the page and your other computer show the same code, approve this one there." ;;

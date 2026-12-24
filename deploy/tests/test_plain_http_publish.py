@@ -683,3 +683,37 @@ def test_a_restore_into_the_persons_own_folders(script, tmp_path):
     for name in ("data", "orgs"):
         made = next(call for call in calls if call.startswith("docker volume create") and call.endswith(f" autonomy-{name}"))
         assert f"device={root}/{name} " in made
+
+
+@pytest.mark.parametrize("have", ["old", "newest", "foreign", ""])
+def test_run_again_it_builds_the_version_the_computer_keeps(tmp_path, have):
+    """SEEN on Windows: with a newer source the image was new and the code stayed old,
+    without a word. The code volume is moved by the menu's update only."""
+    source = tmp_path / "src"
+    git = lambda *a: subprocess.run(["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    source.mkdir()
+    git("init", "-q")
+    commits = {}
+    for name in ("old", "newest"):
+        git("commit", "-q", "--allow-empty", "-m", name)
+        commits[name] = git("rev-parse", "HEAD")
+    kept = {**commits, "foreign": "f" * 40, "": ""}[have]
+    text = QUICKSTART.read_text()
+    block = text[text.index("kept_version() {"):text.index("INVITED_WORDS='Set")]
+    fake = """docker() { case "$1 $2" in
+        "volume inspect") [[ -n "$KEPT" ]] ;;
+        "inspect -f") echo autonomy-node:local ;;
+        "run --rm") [[ "$*" == *"-v autonomy-code:/app --entrypoint git autonomy-node:local"* ]] && echo "$KEPT" ;;
+    esac; }
+"""
+    run = subprocess.run(["bash", "-euo", "pipefail", "-c", fake + block + '\necho "last word: ${NEWER:-none}"'], capture_output=True, text=True,
+                         timeout=30, env={**os.environ, "KEPT": kept, "SRC": str(source)})
+    assert run.returncode == 0, run.stderr
+    assert git("rev-parse", "HEAD") == (commits["old"] if have == "old" else commits["newest"])
+    assert ("has Autonomy already: building the version it has, " + kept[:9] in run.stdout) is (have == "old")
+    assert ("this source doesn't have the version" in run.stderr) is (have == "foreign")
+    assert f"last word: {'1' if have in ('old', 'foreign') else 'none'}" in run.stdout
+    # Looked at before the build, and said once more at the end.
+    assert text.index('KEEPS="$(kept_version)"') < text.index("build dashboard service-gateway")
+    assert text.index('echo "Autonomy is running') < text.index("This computer keeps the version it has. Update from the menu.")
