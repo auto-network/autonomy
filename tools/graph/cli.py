@@ -7481,8 +7481,8 @@ def main():
     _register_landing(sub)
 
     # set — Settings primitive (graph://0d3f750f-f9c)
-    from .set_cmd import attach_set_subparser
-    attach_set_subparser(sub)
+    from . import set_cmd
+    set_cmd.attach_set_subparser(sub)
 
     # vault — credential tiers, one verb layer (graph://83c92d72-0ed)
     from .vault_cmd import attach_vault_subparser
@@ -7584,7 +7584,18 @@ def main():
     from . import ops as _ops
 
     with _ops.agent_reading():
-        args.func(args)
+        if hasattr(args, "set_subcmd"):
+            set_cmd.run(args)
+            return
+        try:
+            args.func(args)
+        except (GraphHttpError, PermissionError) as e:
+            # Not allowed: the sentence says why. A file this process may not
+            # open (errno) is a fault and keeps its traceback, as all else.
+            if e.status not in (401, 403) if isinstance(e, GraphHttpError) else e.errno is not None:
+                raise
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":

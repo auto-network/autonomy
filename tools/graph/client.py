@@ -262,7 +262,9 @@ class HttpClient:
                 # Every dashboard handler answers in JSON; a body that is not
                 # JSON came from the router itself (no route matched).
                 err_body = {"error": str(e), UNROUTED: True}
-            raise _translate_http_error(e.code, err_body) from None
+            refusal = _translate_http_error(e.code, err_body)
+            refusal.from_server = True      # its text is the server's answer, not a fault in this process
+            raise refusal from None
         except urllib.error.URLError as e:
             raise GraphHttpError(
                 f"Cannot reach graph API at {self.base_url}: {e.reason}", 0,

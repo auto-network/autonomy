@@ -10,7 +10,6 @@ The argparse setup lives in cli.py; per-subcommand handlers live here.
 from __future__ import annotations
 
 import argparse
-
 import getpass
 import json
 import os
@@ -18,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .client import get_client
+from .client import GraphHttpError, get_client
 from .schemas.registry import SchemaValidationError
 
 
@@ -27,6 +26,30 @@ _MAX_SECRET_BYTES = 1024 * 1024
 
 
 # ── helpers ──────────────────────────────────────────────────
+
+
+def _is_refusal(e: Exception) -> bool:
+    """Whether *e* is an answer to what was asked, whose text says all there
+    is to say: the server's, or the same rule applied in this process."""
+    from . import ops, settings_ops
+    from .db import FollowedOrgReadOnly
+    return getattr(e, "from_server", False) or type(e) is LookupError or (
+        isinstance(e, PermissionError) and e.errno is None) or isinstance(e, (
+        GraphHttpError, SchemaValidationError, ops.CrossOrgWriteError, FollowedOrgReadOnly,
+        settings_ops.SettingExists, settings_ops.VaultNameInOtherTier, settings_ops.VaultSealerMissing,
+        settings_ops.WorkspaceAudienceRefused))
+
+
+def run(args) -> None:
+    """Run the parsed ``graph set`` command. A refusal is said as its sentence,
+    with exit code 1. Anything else is a fault and keeps its traceback."""
+    try:
+        args.func(args)
+    except Exception as e:
+        if not _is_refusal(e):
+            raise
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def _read_payload_file(path: str) -> dict:

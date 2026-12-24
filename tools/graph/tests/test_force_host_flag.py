@@ -112,14 +112,12 @@ def test_cli_without_force_host_attempts_http_and_surfaces_error(
     graph_db_env, example_schema, tmp_path, monkeypatch,
 ):
     """Without the flag, ``get_client()`` returns HttpClient and the
-    connection error propagates rather than the CLI silently writing to
+    connection error is said rather than the CLI silently writing to
     SQLite.
 
     This is the inverse of ``--force-host``: the contract relies on the
     user seeing a connection error so they know to add ``--force-host``
-    (or fix the dashboard). The current CLI lets the exception surface
-    unwrapped — we don't catch it here, just verify that nothing landed in
-    the local DB.
+    (or fix the dashboard), and nothing landing in the local DB.
     """
     monkeypatch.setattr(_client_mod, "_FORCE_HOST_DIRECT", False)
 
@@ -136,11 +134,11 @@ def test_cli_without_force_host_attempts_http_and_surfaces_error(
     payload = tmp_path / "p.json"
     payload.write_text(json.dumps({"v": 1}))
 
-    with pytest.raises(GraphHttpError, match="Cannot reach graph API"):
-        _run_cli([
-            "set", "add", "autonomy.test.example#1",
-            "--key", "k_unreached", "--from", str(payload),
-        ])
+    rc, _out, err = _run_cli([
+        "set", "add", "autonomy.test.example#1",
+        "--key", "k_unreached", "--from", str(payload),
+    ])
+    assert rc == 1 and "Cannot reach graph API" in err
 
     # Nothing landed in the local DB — the CLI did not silently fall back to ops.
     assert ops.read_set("autonomy.test.example", org=ops.CALLER_ORG).members == []

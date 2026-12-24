@@ -120,7 +120,28 @@ def test_org_session_conflicting_header_is_refused():
             "X-Graph-Org": "org-b",
         })
     assert resp.status_code == 403
-    assert "mismatch" in resp.json()["error"].lower()
+    assert resp.json()["refusal"] == "organization-mismatch"
+    assert "not to org-b" in resp.json()["error"]
+
+
+def test_the_refusal_says_whose_session_it_is_and_what_to_do(monkeypatch):
+    """One's own organization by its name; the other only as it was typed,
+    never by a name that would say it is on this computer."""
+    from tools.dashboard import api_auth, org_identity
+    monkeypatch.setattr(org_identity, "resolve_org_identity", lambda slug: {"name": f"The {slug.title()} House"})
+    said = api_auth._not_this_sessions
+    assert said("personal", "harbour") == (
+        "This session belongs to your own space, not to harbour. Start a session in harbour for this.")
+    assert said("harbour", "personal") == (
+        "This session belongs to The Harbour House, not to your own space. Start a session in your own space for this.")
+    assert said("harbour", "light") == (
+        "This session belongs to The Harbour House, not to light. Start a session in light for this.")
+    assert "<b>" not in said("harbour", "<b>x</b>") and "that organization" in said("harbour", "a b")
+
+    def broken(_slug):
+        raise OSError("busy")
+    monkeypatch.setattr(org_identity, "resolve_org_identity", broken)
+    assert said("harbour", "light").startswith("This session belongs to harbour, not to light.")
 
 
 def test_org_session_matching_header_is_served():

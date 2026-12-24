@@ -19,9 +19,11 @@ and trusted-scope representation.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import Enum
 import logging
+import re
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -473,6 +475,26 @@ def _needs_own_address(scope, headers) -> bool:
         and (headers.get("sec-fetch-mode") or "").strip().lower() != "navigate"
 
 
+def _not_this_sessions(own: str | None, asked: str) -> str:
+    """What a caller bound to *own* is told when it asks for *asked*. Its own
+    organization by its name; the other only as it was asked for, since a name
+    would say that it is on this computer."""
+    from tools.dashboard.org_identity import PERSONAL_SLUG, resolve_org_identity
+
+    def space(slug: str | None, name: str) -> str:
+        return "your own space" if slug == PERSONAL_SLUG else name
+
+    name = own or "another organization"
+    if own and own != PERSONAL_SLUG:
+        try:
+            name = str(resolve_org_identity(own).get("name") or own)
+        except Exception:  # noqa: BLE001 — the refusal stands without the name
+            pass
+    here = space(own, name)
+    there = space(asked, asked if re.fullmatch(r"[\w.-]{1,64}", asked) else "that organization")
+    return f"This session belongs to {here}, not to {there}. Start a session in {there} for this."
+
+
 class ApiIdentityMiddleware:
     """Classify API callers and bind their trusted graph scope.
 
@@ -549,8 +571,8 @@ class ApiIdentityMiddleware:
             # caller selects via the header and has no bearer org to conflict
             # with, so this never reaches it.
             refusal = JSONResponse(
-                {"error": "organization mismatch: the request's bearer and "
-                          "X-Graph-Org name different organizations"},
+                {"error": await asyncio.to_thread(_not_this_sessions, principal.org, header_org),
+                 "refusal": "organization-mismatch"},
                 status_code=403,
             )
             await refusal(scope, receive, send)
