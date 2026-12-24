@@ -3102,9 +3102,17 @@
         return false;
       },
 
+      // The session started anew after the last refused line, so it has the
+      // sign-in as it is now. "ready" alone can come before the refusal is noted.
+      signinReady() {
+        var r = this.refusedSignin;
+        if (!this.signinRefused() || !r || r.state !== 'ready' || !r.since) return false;
+        for (var i = this.entries.length - 1; i >= 0; i--) if (this.isRefusedSignin(this.entries[i])) return r.since * 1000 > Date.parse(this.entries[i].timestamp || '');
+        return false;
+      },
       // Under the last message that got no answer, once one is possible again.
       canSendAgain(entry) {
-        if (!this.isLive || !this.refusedSignin || this.refusedSignin.state !== 'ready' || !this.signinRefused()) return false;
+        if (!this.isLive || !this.signinReady()) return false;
         for (var i = this.entries.length - 1; i >= 0; i--) if (this.isRefusedSignin(this.entries[i])) return this.entries[i] === entry && this._refusedWords(i) !== '';
         return false;
       },

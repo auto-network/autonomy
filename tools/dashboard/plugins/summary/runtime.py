@@ -3018,6 +3018,46 @@ def backup_warning() -> dict | None:
         return None
 
 
+SIGNINS_S = 20.0                    # what another computer said of its refused sign-ins is asked anew after this
+_SIGNINS: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _signins_of(machine_pub: str) -> list[dict]:
+    """The refused sign-ins of another of the operator's computers, by itself:
+    session rows are seen by an organization's members too, so they say only
+    that a sign-in was refused and not whose."""
+    import time as _time
+    from tools.dashboard import remote_api
+    at, said = _SIGNINS.get(machine_pub, (float("-inf"), []))
+    if _time.monotonic() - at >= SIGNINS_S:
+        try:
+            status, data, _record = _run(remote_api.call_json((remote_api.FLEET, machine_pub), "GET", "/api/summary/signins/local", timeout=3.0), 4.0)
+            if status == 200 and isinstance((data or {}).get("signins"), list):
+                said = data["signins"]
+        except Exception:  # noqa: BLE001 — what it said last stands
+            logger.warning("summary: the refused sign-ins of another computer are unreadable", exc_info=True)
+        _SIGNINS[machine_pub] = (_time.monotonic(), said)
+    return said
+
+
+def refused_signins() -> list[dict]:
+    """Every account whose sign-in is refused to a running session, on all
+    their computers (refused_signin.joined); the page stands without it."""
+    if MOCK:
+        return []
+    try:
+        from tools.dashboard import refused_signin, server
+        from tools.dashboard.plugins.summary import addresses
+        streams = server._remote_subscriptions
+        away = {a.partition("@")[2] for a, d in (streams.latest() if streams else {}).items() if d.get("blocked") == refused_signin.SIGNED_OUT}
+        for pub in set(_SIGNINS) - away:
+            _SIGNINS.pop(pub, None)
+        return refused_signin.joined([(machine_label(), refused_signin.here()), *((addresses.called(pub), _signins_of(pub)) for pub in sorted(away))])
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the refused sign-ins are unreadable", exc_info=True)
+        return []
+
+
 def page_look() -> dict:
     try:
         return look_book().for_page()
@@ -3309,10 +3349,10 @@ def build_state(selected: dict | None = None) -> dict:
     first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    left, disk, backup = setup_left(orgs), disk_warning(), backup_warning()
+    left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
     waiting = address_waiting()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

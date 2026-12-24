@@ -2065,6 +2065,19 @@ async def get_live_local(request: Request) -> JSONResponse:
 
 # FLEET only, as get_reviews_local.
 @remote_api.remote(remote_api.FLEET)
+async def get_signins_local(request: Request) -> JSONResponse:
+    """The accounts whose sign-in was refused to sessions on this machine, with
+    those sessions, for another of the operator's machines (refused_signin.here)."""
+    principal = api_auth.principal_from_request(request)
+    if not MOCK and principal.kind not in (api_auth.ApiPrincipalKind.OPERATOR_COOKIE,
+                                           api_auth.ApiPrincipalKind.REMOTE_MACHINE):
+        return _err("operator authority required", 403)
+    from tools.dashboard import refused_signin
+    return JSONResponse({"signins": await asyncio.to_thread(refused_signin.here)})
+
+
+# FLEET only, as get_reviews_local.
+@remote_api.remote(remote_api.FLEET)
 async def get_tasks_local(request: Request) -> JSONResponse:
     """The status of tasks named by another of the operator's machines, from
     the tracker on this one: ids and one word each, nothing of what they say."""
@@ -2314,6 +2327,7 @@ routes: list[Route] = [
     Route("/api/summary/project/reset", post_project_reset, methods=["POST"]),
     Route("/api/summary/unattended", post_unattended, methods=["POST"]),
     Route("/api/summary/tasks/local", get_tasks_local, methods=["GET"]),
+    Route("/api/summary/signins/local", get_signins_local, methods=["GET"]),
     Route("/api/summary/live/local", get_live_local, methods=["GET"]),
     Route("/api/summary/live", get_live, methods=["GET"]),
     Route("/api/summary/look", post_look, methods=["POST"]),

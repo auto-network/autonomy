@@ -463,10 +463,10 @@
            x-show="(machineDown || machineSlow) && !showTerminal" x-cloak
            x-text="machineText()" data-testid="sv-machine-state"></div>
       <!-- Its assistant's company no longer accepts the sign-in (refused_signin.told). -->
-      <template x-if="signinRefused() && !machineDown && !(refusedSignin && refusedSignin.state === 'ready')">
+      <template x-if="signinRefused() && !machineDown && !signinReady()">
         <div class="flex flex-wrap items-center gap-x-4 px-3 text-sm text-gray-300 border-b border-gray-800" role="status" style="min-height:44px"
              data-testid="sv-refused-signin" x-effect="signinRefused() && !refusedSignin && _loadMissingKeys()">
-          <span style="overflow-wrap:anywhere;padding:.6rem 0" x-text="refusedSignin ? refusedSignin.text : 'The sign-in of this session is no longer accepted, so it can\u2019t answer.'"></span>
+          <span style="overflow-wrap:anywhere;padding:.6rem 0" x-text="refusedSignin && refusedSignin.text ? refusedSignin.text : 'The sign-in of this session is no longer accepted, so it can\u2019t answer.'"></span>
           <a x-show="refusedSignin && refusedSignin.href" :href="refusedSignin && refusedSignin.href" x-text="refusedSignin && refusedSignin.label"
              class="text-indigo-400 underline" style="display:inline-flex;align-items:center;min-height:44px" data-testid="sv-refused-signin-way"></a>
           <button type="button" x-show="refusedSignin && refusedSignin.state === 'restart' && _mode === 'page' && String(sessionId).indexOf('@') === -1" :disabled="missingBusy"

@@ -45,11 +45,14 @@ def way(harness: str, account: str) -> str:
 
 def told(row: dict) -> dict:
     """``{state, text?, label?, href?}`` for the page of the session *row*.
-    ``ready``: nothing stands in the way of an answer. ``refused``: with the
+    ``ready``: nothing is known to stand in the way of an answer, for a session
+    that started at ``since``. ``refused``: with the
     way to the sign-in, and none for a shared account, which whoever shared it
     renews. ``restart``: signed in again, but this session still has the old one."""
     if row.get("blocked") != SIGNED_OUT:
-        return {"state": "ready"}
+        from tools.dashboard.dao import dashboard_db
+        # The page may ask before the monitor has noted a refusal: only a start after the refused line makes an answer possible again.
+        return {"state": "ready", "since": dashboard_db.last_launch(row.get("tmux_name") or "")}
     try:
         a = _account(row)
     except Exception:  # noqa: BLE001 — a session's page never fails for a notice
@@ -63,3 +66,36 @@ def told(row: dict) -> dict:
                                             "Only whoever shared it can renew it."}
     return {"state": "refused", "text": f"{a['name']} no longer accepts your sign-in, so this session can’t answer.",
             "label": f"Sign in to {a['name']} again", "href": way(a["harness"], a["account"])}
+
+
+def here() -> list[dict]:
+    """The accounts whose sign-in was refused to sessions that run on this
+    computer: ``[{id, name, account, shared, renewed, sessions: [{session,
+    title}]}]``. ``account`` is the name its owner gave it."""
+    from tools.dashboard.dao import dashboard_db
+
+    found: dict[tuple, dict] = {}
+    for row in dashboard_db.get_live_sessions():
+        if row.get("blocked") != SIGNED_OUT or row.get("state") != "ACTIVE":
+            continue
+        a = _account(row)
+        one = found.setdefault((a["harness"], a["account"], a["org"], a["renewed"]), {
+            "id": a["account"], "harness": a["harness"], "name": a["name"], "account": a["alias"], "shared": bool(a["org"]),
+            "renewed": a["renewed"], "sessions": []})
+        one["sessions"].append({"session": row["tmux_name"], "title": " ".join(str(row.get("label") or "").split())[:120] or row["tmux_name"]})
+    return list(found.values())
+
+
+def joined(parts: list[tuple[str, list[dict]]]) -> list[dict]:
+    """The same of several computers, ``[(its name in an address, here())]``:
+    once for each account, with ``ref`` for each session and the way to the
+    sign-in where the person can renew it."""
+    found: dict[tuple, dict] = {}
+    for machine, accounts in parts:
+        for x in accounts:
+            # One signed in anew on one computer and refused on another is refused: the newer sign-in reaches the other in a moment.
+            one = found.setdefault((x["harness"], x["id"], x["shared"], x["renewed"]), {**x, "sessions": []})
+            one["sessions"] += [{"ref": f"{s['session']}@{machine}" if machine else s["session"], "title": s["title"]} for s in x["sessions"]]
+    out = sorted(found.values(), key=lambda x: (x["renewed"], x["name"], x["account"], x["id"]))
+    named = len({(x["harness"], x["id"], x["shared"]) for x in out}) > 1
+    return [{**x, "account": x["account"] if named else "", **({} if x["renewed"] or x["shared"] else {"href": way(x["harness"], x["id"])})} for x in out]

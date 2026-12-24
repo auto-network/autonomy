@@ -312,13 +312,13 @@ describe('a refused sign-in (auto-gq26e)', () => {
     assert.equal(says(), false);
   });
   it('the last message can go out once more when an answer is possible again, never by itself', async () => {
-    const first = { ...refused }, last = { ...refused }, { v, sent } = page(user, first, { type: 'user', content: 'A short note?' }, last);
-    for (const [state, may] of [[null, false], ['refused', false], ['restart', false], ['ready', true]]) {
-      v.refusedSignin = state && { state }; assert.deepEqual([v.canSendAgain(first), v.canSendAgain(last)], [false, may]);
+    const at = '2026-12-24T21:20:00Z', first = { ...refused, timestamp: at }, last = { ...refused, timestamp: at }, before = Date.parse(at) / 1000 - 9, after = before + 60, { v, sent } = page(user, first, { type: 'user', content: 'A short note?' }, last);
+    for (const [state, may, since] of [[null, false], ['refused', false], ['restart', false], ['ready', false], ['ready', false, before], ['ready', true, after]]) {   // ready, but not started since: not noted yet
+      v.refusedSignin = state && { state, since }; assert.deepEqual([v.canSendAgain(first), v.canSendAgain(last)], [false, may]);
     }
     assert.deepEqual(sent, []);
     await v.sendAgain(last); assert.deepEqual(sent, ['A short note?']);
-    const other = page({ type: 'crosstalk', content: 'x' }, last); other.v.refusedSignin = { state: 'ready' };
+    const other = page({ type: 'crosstalk', content: 'x' }, last); other.v.refusedSignin = { state: 'ready', since: after };
     assert.equal(other.v.canSendAgain(last), false);
   });
 });

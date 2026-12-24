@@ -100,10 +100,10 @@ def test_what_a_person_reads_of_a_refused_sign_in(db, monkeypatch):
     again = refused_signin.told(row)
     assert (again["state"], again["label"]) == ("restart", "Start the session again") and "href" not in again and "still uses the old" in again["text"]
     db.note_session_account("s1", "a/1", since=4_000.0)                     # started again
-    assert db.get_session("s1")["blocked"] == "" and refused_signin.told(db.get_session("s1")) == {"state": "ready"}
+    assert db.get_session("s1")["blocked"] == "" and refused_signin.told(db.get_session("s1")) == {"state": "ready", "since": 4_000.0}
     db.update_blocked("s1", "full")
     db.note_session_account("s1", "a/1", since=5_000.0)
-    assert db.get_session("s1")["blocked"] == "full" and refused_signin.told(db.get_session("s1")) == {"state": "ready"}
+    assert db.get_session("s1")["blocked"] == "full" and refused_signin.told(db.get_session("s1")) == {"state": "ready", "since": 5_000.0}
 
     def broken(*a, **k):
         raise OSError("locked")

@@ -1,0 +1,103 @@
+"""The front page's line about a sign-in that is no longer accepted: once for
+each account, over all of the operator's computers."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard import api_auth, refused_signin
+from tools.dashboard.dao import dashboard_db
+from tools.dashboard.plugins.summary import runtime
+from tools.dashboard.plugins.summary.entrypoints import api
+from tools.dashboard.tests.test_liveness_sweep import db  # noqa: F401
+from tools.graph import harness_credentials as hv
+
+B = "b2" * 32
+
+
+@pytest.fixture
+def signed(db, monkeypatch):  # noqa: F811
+    """Two accounts of the operator's, signed in at 1,000; sessions that began at 2,000."""
+    made = {"a1": 1_000.0, "a2": 1_000.0}
+    monkeypatch.setattr(hv, "list_public", lambda harness, org=None: [
+        SimpleNamespace(id=k, public={"alias": n, "setup_expires_at": (made[k] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000}) for k, n in (("a1", "Work"), ("a2", "Private"))])
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "machine_label", lambda: "Here")
+    monkeypatch.setattr(runtime, "_SIGNINS", {})
+
+    def put(name, account="a1", blocked="signed_out", state="ACTIVE", label="", shared=None):
+        dashboard_db.insert_session(tmux_name=name, session_type="container", project="acorn")
+        dashboard_db.note_session_account(name, account, since=2_000.0)
+        dashboard_db.get_conn().execute("UPDATE tmux_sessions SET state=?, blocked=?, label=?, harness='claude', account_selection=? WHERE tmux_name=?",
+                                        (state, blocked, label, json.dumps({"source": shared}) if shared else None, name))
+        dashboard_db.get_conn().commit()
+    put.made = made
+    return put
+
+
+def test_once_for_each_account_with_the_sessions_that_cannot_answer(signed):
+    signed("s1", label="Lending desk"), signed("s2"), signed("s3", blocked=""), signed("s4", blocked="full"), signed("s5", state="ENDED")
+    (one,) = runtime.refused_signins()
+    assert (one["name"], one["account"], one["shared"], one["renewed"], one["href"]) == ("Claude", "", False, False, "/welcome?assistant=1&renew=claude&account=a1")
+    assert sorted((s["ref"], s["title"]) for s in one["sessions"]) == [("s1@Here", "Lending desk"), ("s2@Here", "s2")]
+    signed("s6", account="a2")
+    assert [(x["account"], len(x["sessions"])) for x in runtime.refused_signins()] == [("Private", 1), ("Work", 2)]        # by name once there are two
+
+
+def test_signed_in_anew_and_started_again(signed):
+    signed("s1")
+    signed.made["a1"] = 3_000.0
+    (one,) = runtime.refused_signins()
+    assert one["renewed"] is True and "href" not in one
+    dashboard_db.note_session_account("s1", "a1", since=4_000.0)
+    assert runtime.refused_signins() == []
+
+
+def test_a_shared_one_is_not_theirs_to_renew(signed):
+    signed("s1", shared="acorn")
+    (one,) = runtime.refused_signins()
+    assert one["shared"] is True and "href" not in one
+
+
+def test_another_computer_answers_for_its_own_and_only_when_a_session_there_is_refused(signed, monkeypatch):
+    from tools.dashboard import remote_api, server
+    from tools.dashboard.plugins.summary import addresses
+    signed("s1", label="Lending desk")
+    asked, latest = [], {f"s9@{B}": {"blocked": ""}}
+
+    async def call(target, method, path, **kw):
+        asked.append((target, path))
+        return 200, {"signins": [{"id": "a1", "harness": "claude", "name": "Claude", "account": "Work", "shared": False, "renewed": False, "sessions": [{"session": "s9", "title": "Phone app"}]}]}, None
+    monkeypatch.setattr(remote_api, "call_json", call)
+    monkeypatch.setattr(runtime, "_run", lambda coro, timeout: asyncio.run(coro))
+    monkeypatch.setattr(addresses, "called", lambda pub: "Away")
+    monkeypatch.setattr(server, "_remote_subscriptions", SimpleNamespace(latest=lambda: latest))
+    assert [s["ref"] for s in runtime.refused_signins()[0]["sessions"]] == ["s1@Here"] and asked == []
+    latest[f"s9@{B}"] = {"blocked": "signed_out"}
+    for _ in range(3):
+        (one,) = runtime.refused_signins()
+    assert [s["ref"] for s in one["sessions"]] == ["s1@Here", "s9@Away"] and asked == [((remote_api.FLEET, B), "/api/summary/signins/local")]
+
+    async def broken(*a, **k):
+        raise OSError("away")
+    monkeypatch.setattr(remote_api, "call_json", broken)
+    monkeypatch.setattr(runtime, "SIGNINS_S", 0.0)
+    assert len(runtime.refused_signins()[0]["sessions"]) == 2               # what it said last stands
+    latest.clear()
+    assert [s["ref"] for s in runtime.refused_signins()[0]["sessions"]] == ["s1@Here"]
+
+
+def test_the_page_stands_without_it(signed, monkeypatch):
+    signed("s1")
+    monkeypatch.setattr(refused_signin, "here", lambda: 1 / 0)
+    assert runtime.refused_signins() == []
+
+
+@pytest.mark.parametrize("kind, status", [("OPERATOR_COOKIE", 200), ("REMOTE_MACHINE", 200), ("ORG_SESSION", 403)])
+def test_whose_accounts_they_are_is_told_to_the_operators_computers_only(signed, monkeypatch, kind, status):
+    signed("s1")
+    monkeypatch.setattr(api, "MOCK", False)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda request: SimpleNamespace(kind=api_auth.ApiPrincipalKind[kind], org="acorn", org_bound=kind == "ORG_SESSION"))
+    got = asyncio.run(getattr(api.get_signins_local, "__wrapped__", api.get_signins_local)(None))
+    assert got.status_code == status and (b"s1" in got.body) == (status == 200)

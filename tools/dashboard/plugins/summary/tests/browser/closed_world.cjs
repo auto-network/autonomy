@@ -26,7 +26,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (/^\/api\/session\/[^/]+\/output\//.test(q.url) && !/\/gone\./.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/svg+xml'}); return r.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }       // what was uploaded lies with its session, except a file called "gone"
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
-  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|good|putback|better|cancel|start|resume|stopped\/away|backup\/away)$/.test(path_)) return json({});
+  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|good|putback|better|cancel|start|resume|restart|stopped\/away|backup\/away)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
   if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply
