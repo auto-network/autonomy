@@ -31,6 +31,20 @@ Modes (one per argv[1], TAB-separated rows on stdout):
     voice-traces, chatgpt, claude). Off-manifest rows are best-effort:
     absent ones are simply omitted.
 
+``daily-folders``
+    ``name  path`` of the folders that go whole into the DAILY local copy:
+    what people attached and uploaded, which the databases only name.
+
+``unread``
+    From the ``error:`` lines of restic on stdin: how many files could not be
+    read, and in which folders, as one line of JSON. Never a file's own name:
+    one that is closed to the backup may be a key.
+
+``copied EXIT_CODE``
+    From cp's messages on stdin and its exit code: ``unread  fault``, the
+    number of files it could not read or that were gone, and what else went
+    wrong (empty: nothing), such as a full disk. Never a file's name.
+
 ``extra-dbs``
     Absolute paths of ``*.db`` directly under the data root that no
     manifest row covers (e.g. ``experiments.db``, which is a live store
@@ -80,8 +94,10 @@ store keys) extends the optional set without a code change.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -163,6 +179,57 @@ def cmd_offsite_data() -> None:
             print(path)
 
 
+#: Whole into the daily local copy.
+_DAILY_FOLDERS = ("attachments", "uploads")
+#: So many folders are named; the number of files is always the whole.
+_FOLDERS_NAMED = 20
+_UNREAD = re.compile(
+    r"^error: (?P<item>/.+?): (?:open|openfile|lstat|stat|read|readdir\w*|Lchown|NodeFromFileInfo)\b"  # restic, a file
+    r"|^error: .*?(?:open|openfile|lstat|stat|read|readdir\w*) (?P<folder>/.+): [^:]+$")                # restic, a folder
+_CP_UNREAD = re.compile(
+    r"^cp: (?:cannot (?:open|access|stat) '.+'(?: for reading)?: (?:Permission denied|No such file or directory)$"
+    r"|error reading ')")
+
+
+def cmd_daily_folders() -> None:
+    for name in _DAILY_FOLDERS:
+        path = DATA_ROOT / name
+        if path.is_dir():
+            print(f"{name}\t{path}")
+
+
+def cmd_unread() -> None:
+    """What restic could not read, by folder."""
+    items, untold = set(), 0
+    for line in sys.stdin:
+        line = line.rstrip("\n")
+        found = _UNREAD.match(line)
+        if found:
+            items.add(found["item"] or found["folder"])
+        elif line.startswith("error: "):
+            untold += 1
+    folders: dict[str, int] = {}
+    for item in items:
+        folder = os.path.dirname(item)
+        with contextlib.suppress(ValueError):
+            folder = str(Path(folder).relative_to(DATA_ROOT))
+        folders[folder] = folders.get(folder, 0) + 1
+    files = len(items) + untold
+    named = sorted(folders.items(), key=lambda f: (-f[1], f[0]))[:_FOLDERS_NAMED]
+    print(json.dumps({"files": files, "folders": [{"folder": name, "files": n} for name, n in named]}))
+
+
+def cmd_copied(code: str) -> None:
+    lines = [line.rstrip("\n") for line in sys.stdin if line.startswith("cp: ")]
+    others = [line for line in lines if not _CP_UNREAD.match(line)]
+    fault = ""
+    if code != "0" and others:
+        fault = others[0].rpartition(": ")[2]
+    elif code != "0" and not lines:
+        fault = f"cp ended with {code}"
+    print(f"{len(lines) - len(others)}\t{fault}")
+
+
 def cmd_extra_dbs() -> None:
     covered = {resolve_store(s.key) for s in STORE_MANIFEST if s.kind == "db"}
     for path in sorted(DATA_ROOT.glob("*.db")):
@@ -222,6 +289,7 @@ def cmd_report_offsite(verdict: str, exit_code: str,
                        paths: list[str]) -> int:
     repo_bytes = None
     skip_reason = None
+    unread = None
     while paths and paths[0].startswith("--"):
         option, _, value = paths[0].partition("=")
         if option == "--repo-bytes":
@@ -233,6 +301,9 @@ def cmd_report_offsite(verdict: str, exit_code: str,
             # Why offsite was skipped (e.g. vault-cold): visible in the
             # report, not only in the cron log (auto-5gdao).
             skip_reason = value or None
+        elif option == "--unread":
+            with contextlib.suppress(ValueError):
+                unread = json.loads(value)
         paths = paths[1:]
     status = 0
     for raw in paths:
@@ -247,6 +318,10 @@ def cmd_report_offsite(verdict: str, exit_code: str,
                 report["skip_reason"] = skip_reason
             else:
                 report.pop("skip_reason", None)
+            if unread:
+                report["offsite_unread"] = unread
+            else:
+                report.pop("offsite_unread", None)
             path.write_text(json.dumps(report, indent=1) + "\n")
         except (OSError, ValueError) as exc:
             print(f"report-offsite: {path}: {exc}", file=sys.stderr)
@@ -412,6 +487,12 @@ def main() -> int:
         return cmd_integrity(sys.argv[2:])
     if mode == "report":
         return cmd_report()
+    if mode == "unread":
+        cmd_unread()
+        return 0
+    if mode == "copied" and len(sys.argv) > 2:
+        cmd_copied(sys.argv[2])
+        return 0
     if mode == "report-offsite":
         if len(sys.argv) < 5:
             print("usage: backup_stores.py report-offsite VERDICT EXIT_CODE "
@@ -424,11 +505,12 @@ def main() -> int:
     commands = {
         "stores": cmd_stores,
         "offsite-data": cmd_offsite_data,
+        "daily-folders": cmd_daily_folders,
         "extra-dbs": cmd_extra_dbs,
     }
     if mode not in commands:
         print(f"usage: backup_stores.py {{{'|'.join(commands)}|integrity"
-              f"|report|report-offsite}}", file=sys.stderr)
+              f"|unread|copied EXIT_CODE|report|report-offsite}}", file=sys.stderr)
         return 2
     commands[mode]()
     return 0

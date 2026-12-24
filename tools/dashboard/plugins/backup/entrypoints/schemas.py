@@ -39,7 +39,8 @@ SCHEMA_REVISION = 1
 
 TIERS = ("hourly", "daily")
 RUN_VERDICTS = ("complete", "failed")
-OFFSITE_VERDICTS = ("complete", "failed", "skipped", "unknown")
+#: incomplete: it went out, but without some files that could not be read.
+OFFSITE_VERDICTS = ("complete", "incomplete", "failed", "skipped", "unknown")
 DRILL_VERDICTS = ("pass", "fail", "timeout")
 ORIGINS = ("host", "node")
 
@@ -51,7 +52,7 @@ _STORE_ELEMENT = {
                "description": "How it was captured: sqlite | copy | "
                               "verify | dump | exclude"},
     "status": {"type": "string", "required": True,
-               "description": "ok | missing | error | absent-optional | excluded"},
+               "description": "ok | incomplete | missing | error | absent-optional | excluded"},
     "bytes": {"type": "integer",
               "description": "Captured size; 0 for verify-only stores"},
     "reason": {"type": "string",
@@ -196,16 +197,24 @@ class BackupRunV1(SettingSchema):
         description="Sum of captured store bytes")
     offsite: str = field(
         default="unknown", enum=list(OFFSITE_VERDICTS),
-        description="Outcome of the offsite push for this run; skipped "
-                    "= not configured, unknown = report predates the "
-                    "offsite step or the run failed before it")
+        description="Outcome of the offsite push for this run; incomplete "
+                    "= done, but without files it could not read "
+                    "(offsite_unread), skipped = not configured, unknown = "
+                    "report predates the offsite step or the run failed "
+                    "before it")
+    offsite_unread: dict = field(
+        default_factory=dict,
+        description="What the offsite copy went without: files (how many) "
+                    "and folders ([{folder, files}], at most 20). Never a "
+                    "file's own name")
     failures: list = field(
         default_factory=list, element=str,
         description="Failure reasons, verbatim from the engine")
     exit_code: int = field(
         default=0,
         description="Engine exit code: 0 complete, 1 capture failed, "
-                    "2 capture ok but offsite failed")
+                    "2 capture ok but offsite failed, 3 capture ok and "
+                    "offsite incomplete")
 
     @classmethod
     def validate(cls, payload: dict) -> None:

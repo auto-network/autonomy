@@ -144,3 +144,141 @@ def test_browser_profiles_are_excluded_from_every_tier(synthetic):
     shutil.rmtree(root / "browser-profiles")
     proc = _run(root, backups, fakebin)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# ── the copy outside: one unreadable file must not end it ─────────────────
+# A file only root may read used to end every run before the later parts.
+
+#: What restic 0.16.4 and 0.18.1 wrote for a file and a folder it couldn't read.
+RESTIC_SAYS = """error: {root}/agent-runs/one/private/id: open {root}/agent-runs/one/private/id: permission denied
+error: {root}/agent-runs/one/private/token: open {root}/agent-runs/one/private/token: permission denied
+error: openfile for readdirnames failed: open {root}/session-traces/locked: permission denied
+Warning: at least one source file could not be read
+"""
+
+
+@pytest.fixture
+def outside(synthetic, tmp_path, monkeypatch):
+    """The released credentials, and a restic that writes down how it is
+    called and can't read what ``says`` names. ``run`` runs a whole backup."""
+    from types import SimpleNamespace
+
+    root, backups, fakebin = synthetic
+    released = tmp_path / "keycache" / "backup"
+    released.mkdir(parents=True)
+    (released / "offsite.env").write_text("BACKUP_PROVIDER=b2\nBACKUP_BUCKET=somewhere\n")
+    for name in ("restic-password", "b2-key-id", "b2-application-key"):
+        (released / name).write_text("x")
+    calls, says = tmp_path / "calls", tmp_path / "says"
+    calls.touch()
+    (fakebin / "restic").write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {calls}
+[[ "$*" == *--stdin* ]] && cat > /dev/null
+[[ "$1" == stats ]] && echo '{{"total_size": 4096}}'
+if [[ "$*" == *kind=data* && -s {says} ]]; then tail -n +2 {says} >&2; exit "$(head -1 {says})"; fi
+exit 0
+""")
+    for name, body in (("rclone", ""), ("crontab", "echo '0 * * * * x'")):
+        (fakebin / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+    for name in ("restic", "rclone", "crontab"):
+        (fakebin / name).chmod(0o755)
+    monkeypatch.setenv("AUTONOMY_KEYCACHE_MOUNT", str(released.parent))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def run(code=0, text=""):
+        says.write_text(f"{code}\n{text}" if code or text else "")
+        calls.write_text("")
+        proc = _run(root, backups, fakebin)
+        report = json.loads((root / "backup-reports" / "hourly-latest.json").read_text())
+        return proc, report, calls.read_text()
+    return SimpleNamespace(root=root, run=run)
+
+
+def test_a_file_that_cant_be_read_leaves_the_copy_incomplete_and_the_rest_goes_on(outside):
+    proc, report, calls = outside.run(3, RESTIC_SAYS.format(root=outside.root))
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert (report["verdict"], report["offsite"], report["exit_code"]) == ("complete", "incomplete", 3)
+    assert report["offsite_unread"] == {"files": 3, "folders": [
+        {"folder": "agent-runs/one/private", "files": 2}, {"folder": "session-traces", "files": 1}]}
+    # the later parts, the thinning out and the size
+    for later in ("kind=claude", "kind=git", "kind=crontab", "forget --prune", "stats --json"):
+        assert later in calls, later
+    assert report["offsite_repo_bytes"] == 4096
+    # by folder and number only: what is closed to a backup may be a key
+    assert "private/id" not in proc.stdout + proc.stderr + json.dumps(report) and "token" not in proc.stderr
+    from tools.dashboard.plugins.backup.entrypoints import schemas as backup
+    from tools.graph import schemas
+    schemas.validate_payload(backup.RUN_SET_ID, backup.SCHEMA_REVISION,
+                             {k: v for k, v in report.items() if k not in ("tier", "stamp")})
+    # the next good run is a good run
+    proc, report, _ = outside.run()
+    assert (proc.returncode, report["offsite"], report["exit_code"]) == (0, "complete", 0)
+    assert "offsite_unread" not in report
+
+
+def test_every_other_error_still_fails(outside):
+    for code in (1, 10, 11, 12, 130):
+        proc, report, calls = outside.run(code, "Fatal: unable to open repository\n")
+        assert (proc.returncode, report["offsite"], report["exit_code"]) == (2, "failed", 2), code
+        assert "forget" not in calls and "Fatal: unable to open repository" in proc.stdout
+
+
+def test_a_word_in_the_log_is_no_skip(outside):
+    _, report, _ = outside.run(0, "warning: skipping a socket\n")
+    assert report["offsite"] == "complete"
+
+
+
+@pytest.mark.parametrize("said, reason", [
+    ("cp: error writing '/b/attachments/private-name.png': No space left on device", "No space left on device"),
+    ("", "cp ended with 1"),
+])
+def test_a_full_disk_during_the_daily_copy_fails_the_run(synthetic, monkeypatch, said, reason):
+    root, backups, fakebin = synthetic
+    (root / "attachments").mkdir()
+    cp = fakebin / "cp"
+    cp.write_text(f"""#!/bin/bash
+/bin/cp "$@"
+case "$*" in *attachments*) printf '%s' "{said}{chr(10) if said else ''}" >&2; exit 1;; esac
+""")
+    cp.chmod(0o755)
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: real([*argv[:-1], "daily"], **kw))
+    proc = _run(root, backups, fakebin)
+    report = json.loads((root / "backup-reports" / "daily-latest.json").read_text())
+    row = next(row for row in report["stores"] if row["name"] == "attachments")
+    assert (proc.returncode, report["verdict"], row["status"]) == (1, "failed", "error")
+    assert row["reason"].endswith(reason) and "private-name" not in proc.stdout + proc.stderr
+
+
+def test_what_people_attached_goes_whole_into_the_daily_copy_only(synthetic, monkeypatch):
+    root, backups, fakebin = synthetic
+    for name in ("attachments", "uploads"):
+        (root / name / "ab").mkdir(parents=True)
+        (root / name / "ab" / "picture.png").write_text(name)
+    closed = root / "attachments" / "ab" / "closed.png"
+    closed.write_text("x")
+    closed.chmod(0)
+
+    def run(tier):
+        real = subprocess.run
+        monkeypatch.setattr(subprocess, "run", lambda argv, **kw: real([*argv[:-1], tier], **kw))
+        proc = _run(root, backups, fakebin)
+        monkeypatch.undo()
+        newest = max((d for d in (backups / tier).iterdir() if d.is_dir()), key=lambda d: d.name)
+        return proc, json.loads((root / "backup-reports" / f"{tier}-latest.json").read_text()), newest
+    try:
+        proc, report, capture = run("daily")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert [(capture / name / "ab" / "picture.png").read_text() for name in ("attachments", "uploads")] == [
+            "attachments", "uploads"]
+        rows = {row["name"]: row for row in report["stores"]}
+        assert rows["uploads"]["status"] == "ok" and rows["uploads"]["bytes"] > 0
+        if os.getuid():  # root reads everything
+            assert (rows["attachments"]["status"], rows["attachments"]["reason"]) == (
+                "incomplete", "1 file(s) could not be read")
+        assert report["verdict"] == "complete"
+        proc, report, capture = run("hourly")
+        assert not (capture / "attachments").exists() and not (capture / "uploads").exists()
+    finally:
+        closed.chmod(0o600)

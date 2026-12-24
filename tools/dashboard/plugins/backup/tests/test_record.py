@@ -133,3 +133,12 @@ def test_retention_prunes_oldest_of_the_tier(store, tmp_path):
     assert len(hourly) == 3  # retention monkeypatched to 3
     assert hourly[-1] == "hourly:20260906-050000"
     assert "daily:20260901-030000" in store
+
+
+def test_a_copy_that_went_without_files_is_recorded_as_incomplete(store, tmp_path):
+    unread = {"files": 9, "folders": [{"folder": "agent-runs/x", "files": 9}]}
+    _write(tmp_path, "daily", _report(
+        tier="daily", offsite="incomplete", offsite_unread=unread, exit_code=3))
+    row = store[R.record("daily", tmp_path)]["payload"]
+    assert (row["verdict"], row["offsite"], row["offsite_unread"]) == (
+        "complete", "incomplete", unread)

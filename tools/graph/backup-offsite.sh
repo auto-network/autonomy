@@ -19,6 +19,9 @@
 # Provider and bucket come from the released offsite.env (the dashboard's
 # backup config). rclone config is injected via RCLONE_CONFIG_<REMOTE>_*
 # env vars — no config file needed.
+#
+# Exit: 0 = everything is outside (or skipped, with the reason); 3 = done, but
+# some files could not be read and are not in it; anything else = failed.
 
 set -euo pipefail
 
@@ -80,20 +83,41 @@ HOST="$(hostname -s)"
 
 echo "offsite: snapshot start ${STAMP} tier=${TIER} provider=${BACKUP_PROVIDER}"
 
+# One file that can't be read must not end the whole copy: restic then keeps
+# the snapshot without it and exits 3. What was left out is gathered here, and everything after it still
+# runs. Every other error ends the script.
+UNREAD="$(mktemp)"
+INCOMPLETE=0
+trap 'rm -f "$UNREAD"' EXIT
+
+push() {  # $1 kind, then what restic backup is given
+    local kind="$1" code=0 said
+    shift
+    said="$(mktemp)"
+    restic backup \
+        --quiet \
+        --tag "tier=${TIER}" --tag "kind=${kind}" \
+        --host "${HOST}" \
+        "$@" 2>"$said" || code=$?
+    if [[ $code -eq 3 ]]; then
+        INCOMPLETE=1
+        grep '^error: ' "$said" >> "$UNREAD" || true
+        # The files' names stay out of the log: folder and number are said below.
+        sed -i '/^error: /d; /^Warning: at least one source file/d' "$said"
+        code=0
+    fi
+    cat "$said" >&2
+    rm -f "$said"
+    return "$code"
+}
+
 # ── DB dumps + key material (the marker-verified tier dir) ────────────
-restic backup \
-    --quiet \
-    --tag "tier=${TIER}" --tag "kind=db" \
-    --host "${HOST}" \
-    "${LATEST_TIER_DIR%/}"
+push db "${LATEST_TIER_DIR%/}"
 
 # ── Loose-file data dirs (manifest verify-dirs + legacy extras) ───────
 mapfile -t DATA_PATHS < <("$PYTHON" "${SCRIPT_DIR}/backup_stores.py" offsite-data)
 if [[ ${#DATA_PATHS[@]} -gt 0 ]]; then
-    restic backup \
-        --quiet \
-        --tag "tier=${TIER}" --tag "kind=data" \
-        --host "${HOST}" \
+    push data \
         --exclude "*.log" --exclude "*.pid" --exclude "*-wal" --exclude "*-shm" \
         --exclude "${BACKUP_ROOT}" \
         "${DATA_PATHS[@]}"
@@ -121,20 +145,12 @@ restic backup \
 # the pack so consecutive bundles cost near-zero.  Restore: `git clone bundle`.
 BUNDLE_TMP="$(mktemp -t autonomy-XXXXXX.bundle)"
 if git -C "$REPO_ROOT" bundle create "$BUNDLE_TMP" --all 2>/dev/null; then
-    restic backup \
-        --quiet \
-        --tag "tier=${TIER}" --tag "kind=git" \
-        --host "${HOST}" \
-        --stdin --stdin-filename "autonomy.bundle" < "$BUNDLE_TMP"
+    push git --stdin --stdin-filename "autonomy.bundle" < "$BUNDLE_TMP"
 fi
 rm -f "$BUNDLE_TMP"
 
 # ── Crontab ───────────────────────────────────────────────────────────
-crontab -l 2>/dev/null | restic backup \
-    --quiet \
-    --tag "tier=${TIER}" --tag "kind=crontab" \
-    --host "${HOST}" \
-    --stdin --stdin-filename "crontab.txt" || true
+crontab -l 2>/dev/null | push crontab --stdin --stdin-filename "crontab.txt" || true
 
 # ── Retention ─────────────────────────────────────────────────────────
 # Group by tags, NOT the default host,paths. The db snapshot's path carries a
@@ -162,4 +178,10 @@ REPO_BYTES="$(restic stats --json --mode raw-data 2>/dev/null \
     2>/dev/null || echo 0)"
 echo "offsite: repository raw size ${REPO_BYTES} bytes"
 
+if [[ $INCOMPLETE -eq 1 ]]; then
+    # One line, read again by backup-all.sh.
+    echo "offsite: not copied: $("$PYTHON" "${SCRIPT_DIR}/backup_stores.py" unread < "$UNREAD")"
+    echo "offsite: snapshot INCOMPLETE ${STAMP} tier=${TIER}"
+    exit 3
+fi
 echo "offsite: snapshot complete ${STAMP} tier=${TIER}"

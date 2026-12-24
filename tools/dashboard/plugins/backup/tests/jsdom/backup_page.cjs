@@ -176,6 +176,17 @@ setTimeout(() => {
     check("config save button",
       !!d.querySelector('[data-testid="backup-config-save"]'));
 
+    // An outside copy that went without files says how many and where.
+    const daily = comp.summary.tiers[1];
+    daily.offsite = "incomplete";
+    daily.last_run = { verdict: "complete", offsite: "incomplete",
+      offsite_unread: { files: 9, folders: [{ folder: "agent-runs/x", files: 9 }] } };
+    check("incomplete copy explained", comp.overallExplanation()
+      .includes("missing 9 files it could not read (in agent-runs/x)"));
+    check("incomplete copy is a warning",
+      comp.offsiteLabel("incomplete", 10) === "⚠ incomplete"
+      && comp.statusClass("⚠ incomplete") === "bk-warn");
+
     if (failures === 0) console.log("PASS backup_page");
     process.exit(failures === 0 ? 0 : 1);
   } catch (err) {

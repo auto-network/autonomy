@@ -156,6 +156,7 @@ function backupPage() {
 
     offsiteLabel(verdict, ageSeconds) {
       if (verdict === 'complete') return '✓ pushed';
+      if (verdict === 'incomplete') return '⚠ incomplete';
       if (verdict === 'failed') return '✗ failed';
       if (verdict === 'skipped') return 'off';
       if (ageSeconds !== null && ageSeconds !== undefined
@@ -206,10 +207,23 @@ function backupPage() {
       if (hourly && hourly.offsite === '✗ failed') {
         problems.push('the last offsite push failed');
       }
+      const missing = this.offsiteMissing();
+      if (missing) problems.push(missing);
       if (!problems.length) {
         return 'Both tiers are backing up on schedule.';
       }
       return problems.join(' · ');
+    },
+
+    // What the newest offsite copy went without: by number and folder only.
+    offsiteMissing() {
+      const tier = ((this.summary || {}).tiers || []).find((t) => t.offsite === 'incomplete');
+      if (!tier) return '';
+      const unread = (tier.last_run || {}).offsite_unread || {};
+      const files = unread.files === 1 ? 'one file' : `${unread.files || 'some'} files`;
+      const folders = (unread.folders || []).map((f) => f.folder);
+      return `the offsite copy is missing ${files} it could not read`
+        + (folders.length ? ` (in ${folders.slice(0, 3).join(', ')}${folders.length > 3 ? ' and others' : ''})` : '');
     },
 
     credentialsLabel() {
@@ -249,6 +263,7 @@ function backupPage() {
       return {
         ok: 'bk-ok', complete: 'bk-ok', pass: 'bk-ok',
         '✓ pushed': 'bk-ok',
+        '⚠ incomplete': 'bk-warn', incomplete: 'bk-warn',
         stale: 'bk-warn', skipped: 'bk-warn', unknown: 'bk-warn',
         running: 'bk-warn', 'pushing…': 'bk-warn', unverified: 'bk-warn',
         off: 'bk-muted',
