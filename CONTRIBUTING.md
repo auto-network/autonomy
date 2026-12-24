@@ -1,9 +1,8 @@
 # Taking part
 
 **Reports and ideas are welcome.** Open an issue: what you did, what you
-expected, what happened, which version. If you found a
-weakness that could harm people, write only that you found one, not what it is,
-and we answer there with a way to tell us in private.
+expected, what happened, which version. A weakness that could harm people
+doesn't belong in an issue: [`SECURITY.md`](SECURITY.md) says how to report it.
 
 **Code from outside is not accepted yet.** Nobody is to own Autonomy's code, so
 whoever adds to it has to give up their claim to it first, and there is no way

@@ -5,7 +5,7 @@ body:
     attributes:
       value: |
         This page is public. Please leave out keys, passwords, names and addresses, also from copied output.
-        A weakness that could harm people: write only that you found one, not what it is. We answer with a way to tell us in private.
+        A weakness that could harm people: use "Report a vulnerability" under Security instead.
   - type: textarea
     id: what
     attributes:
