@@ -663,6 +663,24 @@ def address_preview() -> dict | None:
             "zone": RELAY_BASE}
 
 
+_vault_open_since: str | None = None
+
+
+def _working_since(published_at: str | None) -> str | None:
+    """Since when the address can be worked on: chosen, and the vault open in
+    this process, for the tunnel's and the certificate's keys lie in it. None
+    while it is locked, as after a restart of the computer."""
+    global _vault_open_since
+    from tools.graph import settings_ops
+
+    if not settings_ops.personal_delegate_audited_is_warm():
+        _vault_open_since = None
+        return None
+    if _vault_open_since is None:
+        _vault_open_since = _utc_now()
+    return max(published_at or "", _vault_open_since)
+
+
 async def _status_uncached() -> dict:
     row = current()
     if row is None:
@@ -685,6 +703,7 @@ async def _status_uncached() -> dict:
             result["relay_publication"] = "paused"
             result["relay_origin"] = paused.get("origin")
         return result
+    result["working_since"] = _working_since(row.get("published_at"))
     from tools.dashboard import service_publication, service_status, web_gateway_supervisor
     from tools.dashboard import service_certificate_manager
 

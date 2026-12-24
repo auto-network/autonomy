@@ -113,6 +113,13 @@
     },
 
     // ── 2 · the password ──
+    // Finished here while the address is still coming: a browser keeps a
+    // password for the address it was typed at.
+    waysKeeps() {
+      var st = this.reachStatus || this.reach || {}, elsewhere = false;
+      try { elsewhere = this.staying() && new URL(st.origin).origin !== location.origin; } catch (e) { /* no other address */ }
+      return elsewhere ? 'Your browser saves the password for this address only.' : 'Let your browser keep it for you.';
+    },
     waysPasswordReady() { return Array.from(this.waysPassword || '').length >= 12; },
     async waysSavePassword() {
       if (!this.waysPasswordReady()) return;

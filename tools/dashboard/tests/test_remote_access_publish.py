@@ -319,6 +319,25 @@ def test_status_is_single_flight_and_cached_briefly(remote_api, monkeypatch):
     assert probes["n"] == 1
 
 
+def test_since_when_the_address_is_worked_on_begins_anew_once_the_vault_is_open(remote_api, monkeypatch):
+    """After a restart of the computer the vault is locked until somebody signs
+    in, and nothing works on the address: it isn't slow."""
+    from tools.graph import settings_ops
+
+    warm, clock = [True], ["2026-01-01T00:00:00Z"]
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: warm[0])
+    monkeypatch.setattr(remote_api.remote_access, "_vault_open_since", None)
+    monkeypatch.setattr(remote_api.remote_access, "_utc_now", lambda: clock[0])
+    since = remote_api.remote_access._working_since
+    assert since("2026-01-01T00:00:05Z") == "2026-01-01T00:00:05Z"        # open before the choice
+    clock[0] = "2026-01-02T00:00:00Z"
+    assert since("2026-01-01T00:00:05Z") == "2026-01-01T00:00:05Z"        # and a day later still from then
+    warm[0] = False
+    assert since("2026-01-01T00:00:05Z") is None
+    warm[0] = True
+    assert since("2026-01-01T00:00:05Z") == "2026-01-02T00:00:00Z"
+
+
 def test_what_is_recorded_is_said_without_trying_the_address(remote_api, monkeypatch):
     """Just arrived at the address, the try from outside can take many
     seconds; that a choice was made is known at once."""

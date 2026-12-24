@@ -50,7 +50,7 @@
             <button type="button" class="way-show" @click="waysShown = !waysShown" x-text="waysShown ? 'Hide' : 'Show'" :aria-pressed="waysShown" data-testid="ways-password-show">Show</button>
           </div>
           {{ wrong }}
-          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. Let your browser keep it for you.</p>
+          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. <span x-text="waysKeeps()" data-testid="ways-password-keeps"></span></p>
           <div class="way-line"><button type="submit" data-testid="ways-password-save" :disabled="!waysPasswordReady() || !!waysBusy" x-text="waysBusy === 'password' ? 'Saving…' : 'Save password'">Save password</button></div>
         </form></template>
       </div>

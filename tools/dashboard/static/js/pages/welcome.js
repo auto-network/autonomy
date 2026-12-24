@@ -343,15 +343,24 @@ function welcomeApp() {
       return this.stayHere || (!!this.stayOrigin && this.stayOrigin === st.origin);
     },
     reachCanGoOnHere() {
-      return this.reachAwayFromFinal() && !this.reachLive() && (this.reachWeeklyLimit() || this.reachSlow());
+      return this.reachAwayFromFinal() && !this.reachLive() && !this.reachShut() && (this.reachWeeklyLimit() || this.reachSlow());
+    },
+    // Nothing works on the address while the vault is locked. In a set-up
+    // that isn't finished the browser opens it by itself; until then the
+    // address isn't slow, and nobody is asked to finish elsewhere.
+    reachShut() {
+      var st = this.reachStatus || this.reach || {};
+      return this.heldUnfinished && st.working_since === null;
     },
     // Go on here shows only once the address has taken a minute, counted from
-    // when the server recorded the choice (published_at), so a reload keeps it;
-    // at the weekly limit at once. The status is asked every 2 s while it
-    // works, which redraws this.
+    // when the server could begin (working_since: chosen, and the vault open;
+    // after a restart of the computer that is anew), so a reload keeps it; at
+    // the weekly limit at once. The status is asked every 2 s while it works,
+    // which redraws this.
     reachSlow() {
       var st = this.reachStatus || this.reach || {};
-      var at = st.published_at ? Date.parse(st.published_at) : NaN;
+      var since = 'working_since' in st ? st.working_since : st.published_at;
+      var at = since ? Date.parse(since) : NaN;
       // Without the server's time: from when this page first saw it working,
       // so nobody is left without the way on.
       if (isNaN(at)) at = this.reachSeenAt || (this.reachSeenAt = Date.now());

@@ -17,7 +17,7 @@ function realHeldState(what, { local = true, saved = false, name = 'Maya Chen' }
   const source = KEY.slice(at, KEY.indexOf('\n  }\n', at) + 5);
   const status = { signed_in: true, personal_identity: what === 'none' ? null : { display_name: name },
     setup: { unfinished: what === 'here' || what === 'elsewhere', recovery_saved: saved, at_computer: local } };
-  const fn = new Function('_hold', '_fetchJson', '_signInUnfinished', '_takeHoldFromAddress', source + ';return heldState;');
+  const fn = new Function('_hold', '_fetchJson', '_signInIfNeeded', '_takeHoldFromAddress', source + ';return heldState;');
   return fn(async () => ({ takeHold() {}, forgetHold() {}, findHold: async () => (what === 'here' ? 'the hold' : null) }),
     async () => status, async () => {}, () => {});
 }
@@ -328,4 +328,25 @@ it('coming back while the address is ready: nobody is carried off behind the pag
   assert.equal(p.handoffSeconds, 5);
   t.mock.timers.tick(5000);
   assert.deepEqual(went, ['']);
+});
+
+it('after a restart of the computer the address is not called slow before the server could begin', () => {
+  const ago = (s) => new Date(Date.now() - s * 1000).toISOString();
+  const { p } = page({});
+  p.reachAwayFromFinal = () => true;
+  for (const [what, held, more, offered] of [
+    ['chosen long ago, the vault still locked', true, { working_since: null }, false],
+    ['the vault open since a moment', true, { working_since: ago(5) }, false],
+    ['a minute later', true, { working_since: ago(61) }, true],
+    ['locked and at the weekly limit', true, { working_since: null, certificate: 'pending', certificate_waiting_for: 'weekly_limit' }, false],
+    ['a finished account, locked: from when the page saw it', false, { working_since: null }, false],
+    ['a server that does not say it', true, {}, true],
+  ]) {
+    p.heldUnfinished = held; p.reachSeenAt = 0;
+    p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), ...more };
+    assert.equal(!!p.reachCanGoOnHere(), offered, what);
+  }
+  p.reachSeenAt = Date.now() - 61000;
+  p.heldUnfinished = false; p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), working_since: null };
+  assert.equal(p.reachCanGoOnHere(), true, 'nobody is left without the way on');
 });

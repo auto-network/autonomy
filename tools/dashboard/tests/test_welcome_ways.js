@@ -22,7 +22,7 @@ function page({ held = {}, recovery = { printable: CODE, renewed: false }, store
   };
   const window = { AutonomyOnboarding: ob, AutonomyRecoveryPdf: pdf && { save: answer('pdf', pdf) },
     dispatchEvent: (e) => events.push(e.type), getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
-  vm.runInNewContext(SRC, { window, Event, console, location: { hostname: 'maya.example.net' },
+  vm.runInNewContext(SRC, { window, Event, console, URL, location: { hostname: 'maya.example.net', origin: 'https://maya.example.net' },
     navigator: { clipboard: clipboard && { writeText: answer('clipboard', clipboard) } },
     document: { createRange: () => ({ selectNodeContents() {} }) } });
   const p = Object.assign({ passkeysForHost: 0, userName: 'Maya Chen', onItsComputer: () => local }, window.AutonomyWelcomeWays);
@@ -118,6 +118,15 @@ describe('the password', () => {
   it('is not left on the page’s state', async () => {
     const { p } = await toPasskey();
     assert.ok(!JSON.stringify(p).includes(PASSWORD));
+  });
+  it('says for which address the browser keeps it, where another one is still coming', async () => {
+    const { p } = await toPassword();
+    const usual = 'Let your browser keep it for you.';
+    for (const [stays, origin, says] of [[false, 'https://studio.example.net', usual], [true, 'https://studio.example.net', 'Your browser saves the password for this address only.'],
+      [true, 'https://maya.example.net', usual], [false, null, usual]]) {       // the third: arrived there after all
+      p.staying = () => stays; p.reach = { origin };
+      assert.equal(p.waysKeeps(), says);
+    }
   });
   it('the browser is told whose it is and that it is new; the hint is the rule’s own', () => {
     assert.match(HTML, /name="username" autocomplete="username" :value="userName"/);
