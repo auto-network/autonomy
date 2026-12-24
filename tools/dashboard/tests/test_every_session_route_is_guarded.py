@@ -301,6 +301,7 @@ _NO_FILE = "no file: "
 #: here; the tests above ask for it.
 PATHS_FROM_A_CALLER = {
     ("server.py", "api_graph_sessions", "home"): _OPERATORS,
+    ("plugins/backup/entrypoints/api.py", "post_place", "folder"): _OPERATORS,
     ("server.py", "_resume_session", "file_path"): _OPERATORS + "; else it is this machine's own record",
     ("server.py", "api_monitor_register", "jsonl_path"): "the dispatcher's route",
     ("server.py", "api_monitor_register", "run_dir"): "the dispatcher's route",
