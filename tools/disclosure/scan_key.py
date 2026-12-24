@@ -27,9 +27,17 @@ def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
 def scan_key(repo: Path, sha: str) -> str:
     """``<patch id>.<sha-256 of the message>`` of commit *sha* in *repo*."""
     # The user's diff settings must not change the key from machine to machine.
-    patch = _git(repo, "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
-                 "show", "--no-ext-diff", "--no-textconv", "--no-color", "--format=",
-                 "--patch", sha, "--")
-    ids = _git(repo, "patch-id", "--stable", stdin=patch).split()
+    show = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+            "show", "--no-ext-diff", "--no-textconv", "--no-color", "--format=")
+    if len(_git(repo, "rev-list", "--parents", "-1", sha, "--").split()) > 2:
+        # A joining commit is named by its own lines, those neither parent has,
+        # and by the file they make: of a binary one git shows nothing else. A
+        # patch id reads none of this and would be the same for any text.
+        own = b"\n".join(b"index " + line.rpartition(b"..")[2] if line.startswith(b"index ") else line
+                         for line in _git(repo, *show, "--cc", "--full-index", sha, "--").split(b"\n")
+                         if not line.startswith(b"@@@"))
+        ids = [hashlib.sha1(own).hexdigest().encode()] if own.strip() else []
+    else:
+        ids = _git(repo, "patch-id", "--stable", stdin=_git(repo, *show, "--patch", sha, "--")).split()
     message = _git(repo, "log", "-1", "--format=%B", sha, "--")
     return f"{ids[0].decode() if ids else EMPTY_DIFF}.{hashlib.sha256(message).hexdigest()}"
