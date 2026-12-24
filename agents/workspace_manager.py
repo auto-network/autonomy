@@ -64,7 +64,7 @@ from agents.workspace_settings import (
     WorkspaceMountFrameError,
     WorkspaceMountMissingError,
 )
-from agents import git_safe, kept_work, mount_plan, tasks_rest
+from agents import commit_author, git_safe, kept_work, mount_plan, tasks_rest
 from agents.machine_reach import Ours
 
 #: The org-partitioned volume workspace mounts resolve inside (auto-m7vh7).
@@ -1451,8 +1451,8 @@ def commit_repo_slug(url: str) -> str:
 def commit_identity(org: str | None) -> tuple[str, str] | None:
     """``(name, email)`` the operator declared for *org*'s session commits
     (``autonomy.commit.identity``, keyed by org slug), or None when there is
-    no row: nothing is guessed (a commit then fails "Author identity
-    unknown" rather than going out under a wrong name, as 102 did)."""
+    no row: nothing is guessed (102 commits went out under a wrong name).
+    agents/commit_author.py says who it is then."""
     if not org:
         return None
     try:
@@ -1521,6 +1521,7 @@ def configure_commit_signing(
     org: str | None = None,
     workspace_id: str | None = None,
     shim_path: str = COMMIT_SIGN_SHIM,
+    url: str | None = None,
 ) -> bool:
     """Configure a worktree to sign commits via the operator when its policy says so
     (:func:`commit_policy_git_config`). No session or worktree identity is
@@ -1545,6 +1546,8 @@ def configure_commit_signing(
         # identity (below) still wins.
         named = {e[0] for e in entries}
         ident = commit_identity(org)
+        if ident is None and url and git_safe.read_setting(copy, "user.email") in (None, "", commit_author.STAND_IN):
+            ident = commit_author.of(org, url)
         for key, value in zip(("user.name", "user.email"), ident or ()):
             if key not in named:
                 _set(copy, key, value, worktree=worktree)
@@ -1573,6 +1576,7 @@ def session_commit_setup(
     repo_name: str,
     org: str | None = None,
     workspace_id: str | None = None,
+    url: str | None = None,
 ) -> dict:
     """What a container's worktree setup writes into a writable checkout
     (:func:`configure_commit_signing`, :func:`_install_commit_msg_hook`,
@@ -1594,7 +1598,7 @@ def session_commit_setup(
     # standalone, so without it the first commit fails "Author identity
     # unknown". A signed policy that names the identity still wins.
     set_keys = {e[0] for e in entries}
-    ident = commit_identity(org)
+    ident = commit_identity(org) or (commit_author.of(org, url) if url else None)
     if ident:
         entries = [*entries, *((k, v) for k, v in
                                (("user.name", ident[0]), ("user.email", ident[1]))
@@ -1922,6 +1926,7 @@ def prepare_session_mounts(
                 org=getattr(workspace, "graph_project", None),
                 workspace_id=getattr(workspace, "workspace_id", None)
                 or getattr(workspace, "id", None),
+                url=repo.url,
             )
             # Every session commit gets an Autonomy-Provenance trailer so the
             # fast-forward merge carries persona/session/turn to master.

@@ -8,8 +8,8 @@ so neither the managed clone's shared config nor anything a session writes
 there decides the author (2026-12-01: sessions had written their own
 identities into shared clones, and 102 commits went out under one).
 
-An organization with no row gets no identity written: a commit then fails
-"Author identity unknown" instead of going out under a guessed name.
+An organization with no row gets the person's own name and an address that
+gives nothing away (agents/commit_author.py); a row always comes first.
 
 Lives in the operator's own database: it is the operator's identity per
 organization, as their signing key is.

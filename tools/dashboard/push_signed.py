@@ -113,6 +113,23 @@ def _new_commits(clone: Path, head: str, there: Iterable[str]) -> list[str]:
     return out.split()
 
 
+def _have_an_address(clone: Path, shas: list[str], org: str) -> None:
+    """A commit made before anybody said under which address (agents/commit_author.py)
+    stays here: what is pushed keeps its address for good."""
+    from agents import commit_author
+    for first in range(0, len(shas), 200):
+        rc, out, err = _git(clone, "log", "--no-walk=unsorted", "--format=%H%n%ae%n%ce", *shas[first:first + 200])
+        if rc:
+            raise Refused(f"could not read who the commits are by: {err}")
+        lines = out.splitlines()
+        for sha, *whose in zip(lines[::3], lines[1::3], lines[2::3]):
+            if any(map(commit_author.is_none, whose)):
+                raise Refused(f"commit {sha[:12]} has no mail address yet, only one that ends in {commit_author.NO_ADDRESS}, and a "
+                              f"pushed commit keeps it for good. Ask the person which name and address their commits for {org} "
+                              f"shall carry; it is kept as autonomy.commit.identity, key {org}, in their own settings. Then give "
+                              "the commits that author before pushing again")
+
+
 def _workspace_policy(session: str, slug: str, org: str) -> dict:
     """The resolved commit policy of *session*'s workspace for *slug*."""
     from tools.dashboard.dao import dashboard_db
@@ -285,6 +302,7 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(f"{target} has moved on to {before[:12]}, which {head[:12]} does not contain; "
                       f"rebase onto it, or say --replace to put {head[:12]} in its place")
     shas = _new_commits(clone, head, heads.values())
+    _have_an_address(clone, shas, org)
     if slug == PUBLISH_REPO and _disclosure_gate_on():
         from tools.disclosure import verdicts
 

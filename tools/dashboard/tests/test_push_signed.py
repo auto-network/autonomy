@@ -404,3 +404,13 @@ def test_a_vm_session_pushes_from_the_managed_clone_its_commits_were_imported_in
     with pytest.raises(ps.Refused, match="unsigned"):
         ps.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=none, clone=w.clone,
                        org_for=lambda s: "acme-org", token_for=w.token_for, policy_for=w.policy_for)
+
+
+def test_a_commit_without_a_mail_address_stays_here(w):
+    w.branch("topic", "good")
+    name = {**ENV, "GIT_COMMITTER_EMAIL": "maya@localhost.invalid"}
+    sha = commit(w.wt, "work", env=name)
+    commit(w.wt, "more")
+    with pytest.raises(ps.Refused, match=f"{sha[:12]} has no mail address yet"):
+        w.push("topic")
+    assert w.remote_sha("topic") is None
