@@ -192,8 +192,18 @@
 {#- While the person stays here and the address is still coming, the later
     steps keep saying how it stands, and offer the new dashboard once it is
     there. -#}
+{#- Whoever went on here is told at the top of every later step once the
+    address is there. -#}
+{% macro address_ready() -%}
+<div class="ob-ready" x-show="staying() && reachLiveElsewhere()" role="status" data-testid="welcome-address-ready">
+          <p class="ob-ready-title">Your address is ready</p>
+          <p class="reach-origin" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
+          <button :disabled="handoffBusy" data-testid="welcome-address-ready-open" @click="goToFinal()">Open it</button>
+          <p class="reach-error" x-show="handoffError" x-text="handoffError"></p>
+        </div>
+{%- endmacro %}
 {% macro reach_status() -%}
-<div class="ob-reach-status" x-show="staying() && (reachSummary() && (!reachLive() || reachLiveElsewhere()))" data-testid="welcome-reach-done">
+<div class="ob-reach-status" x-show="staying() && reachSummary() && !reachLive()" data-testid="welcome-reach-done">
           <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
           <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
             <template x-for="row in reachPhases()" :key="row.id">
@@ -351,6 +361,12 @@
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
+            <template x-if="!reachWeeklyLimit()">
+              <div>
+                <p class="reach-slow" data-testid="welcome-reach-slow">This is taking longer than usual.</p>
+                <p class="reach-note">You can go on with the set-up here. Your address keeps getting ready, and you’ll be told as soon as it’s there.</p>
+              </div>
+            </template>
             <p class="reach-works" x-show="reachWeeklyLimit()" data-testid="welcome-reach-works">On this computer everything already works.</p>
             <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
           </div>
@@ -382,6 +398,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 'vault'">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-vault">
+        {{ address_ready() }}
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Your vault</h1>
         <p class="vt-intro">The Autonomy Vault encrypts all your secrets at rest, cryptographically protected by your password, passkey, and recovery code.</p>
@@ -427,6 +444,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-secure">
+        {{ address_ready() }}
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Secure your account</h1>
         <p class="ob-lede" x-text="hasRecovery ? 'A passkey for this address.' : 'A recovery code, and a passkey for this address.'"></p>
@@ -442,6 +460,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 4">
     <div class="ob-two">
       <div class="ob-left">
+        {{ address_ready() }}
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Create an organization</h1>
         <template x-if="invited">
@@ -480,6 +499,7 @@
   <template x-if="ready && !fleetEnrollment && !fleetSync && step === 5">
     <div class="ob-two">
       <div class="ob-left">
+        {{ address_ready() }}
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Software updates</h1>
         <div data-testid="welcome-step-workspace" :class="assistantReady ? 'done' : 'current'">

@@ -61,6 +61,7 @@ function welcomeApp() {
     invited: false,
     inviteBroken: false,
     secondOpen: false,
+    reachSeenAt: 0,
     inviteName: '',
     inviteInitial: '?',
     fleetEnrollment: null,
@@ -295,7 +296,19 @@ function welcomeApp() {
       return this.stayHere || (!!this.stayOrigin && this.stayOrigin === st.origin);
     },
     reachCanGoOnHere() {
-      return this.reachAwayFromFinal() && !this.reachLive();
+      return this.reachAwayFromFinal() && !this.reachLive() && (this.reachWeeklyLimit() || this.reachSlow());
+    },
+    // Go on here shows only once the address has taken a minute, counted from
+    // when the server recorded the choice (published_at), so a reload keeps it;
+    // at the weekly limit at once. The status is asked every 2 s while it
+    // works, which redraws this.
+    reachSlow() {
+      var st = this.reachStatus || this.reach || {};
+      var at = st.published_at ? Date.parse(st.published_at) : NaN;
+      // Without the server's time: from when this page first saw it working,
+      // so nobody is left without the way on.
+      if (isNaN(at)) at = this.reachSeenAt || (this.reachSeenAt = Date.now());
+      return Date.now() - at >= 60000;
     },
     // The certificate waits for the limit all new addresses share (the
     // manager's own flag, never the authority's text).

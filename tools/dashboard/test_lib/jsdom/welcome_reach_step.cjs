@@ -261,12 +261,24 @@ async function main(){
     const g=factory();g.$root={dataset:{}};
     g.reach={mode:'autonomy',origin:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network',recorded:true};
     g.hasIdentity=true;
-    g.reachStatus={...g.reach,certificate:'pending',advertised:false,gate:'pending'};
+    // Go on here only once the address has taken a minute (from the
+    // server's published_at, so a reload keeps it), at the weekly limit at once.
+    g.reachStatus={...g.reach,certificate:'pending',advertised:false,gate:'pending',published_at:new Date(Date.now()-20000).toISOString()};
     assert.equal(g.step,2);
-    assert.equal(g.reachCanGoOnHere(),true);
+    assert.equal(g.reachCanGoOnHere(),false);                       // 20 s in: only the steps
+    g.reachStatus={...g.reachStatus,published_at:null};
+    assert.equal(g.reachCanGoOnHere(),false);                       // unknown start: counted from now
+    g.reachSeenAt=Date.now()-61000;
+    assert.equal(g.reachCanGoOnHere(),true);                        // a minute after this page saw it: offered
+    g.reachSeenAt=0;
+    g.reachStatus={...g.reachStatus,published_at:new Date(Date.now()-61000).toISOString()};
+    assert.equal(g.reachCanGoOnHere(),true);                        // past the minute
     assert.equal(g.reachWaitLine(),'');
     const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,30,0,0);
     g.reachStatus={...g.reachStatus,certificate:'retrying',certificate_attempts:3,certificate_waiting_for:'weekly_limit',certificate_next_attempt_at:tomorrow.getTime()/1000};
+    const pub=g.reachStatus.published_at;g.reachStatus={...g.reachStatus,published_at:new Date().toISOString()};
+    assert.equal(g.reachCanGoOnHere(),true);                        // the weekly limit: at once
+    g.reachStatus={...g.reachStatus,published_at:pub};
     assert.equal(g.reachRetryLine(g.reachStatus),'');                 // the weekly limit says it in full
     // No time of a next try: with many waiting it isn't theirs.
     assert.equal(g.reachWaitLine(),'Many people are starting this week. Your address comes by itself; that can take hours, or days.');

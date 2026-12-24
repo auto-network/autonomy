@@ -466,3 +466,10 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 #create-org .ob-iconup { position: relative; }
 .welcome.ob-theme .pref.nested.dim { opacity: .45; }
 #create-org .ob-iconpick [data-testid=create-org-swatch][aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ob-bg), 0 0 0 4px var(--ob-ink); }
+/* The address took a while: said once the minute is up, with the way on. */
+.welcome.ob-theme .reach-slow { margin: 14px 0 4px; font: 400 22px/1.25 var(--ob-serif); color: var(--ob-ink); }
+/* Whoever went on is told at the top of the later steps. */
+.welcome.ob-theme .ob-ready { margin: 40px 0 0; padding: 16px; border-radius: 16px; background: var(--ob-in); box-shadow: inset 0 0 0 1px var(--ob-ok); }
+.welcome.ob-theme .ob-ready-title { margin: 0 0 4px; font-weight: 600; font-size: 17px; color: var(--ob-ink); }
+.welcome.ob-theme .ob-ready button { margin-top: 10px; }
+.welcome.ob-theme [data-testid="welcome-reach-go-on"] .reach-note { margin: 4px 0 16px; }
