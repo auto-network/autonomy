@@ -2545,6 +2545,30 @@ def cmd_session(args):
             sys.exit(2)
 
 
+#: What offering a computer opens, said before it is offered.
+RUNNER_OFFER_NOTICE = ("Members can then start sessions on this computer. Their sessions could read "
+                       "the conversations of your organization that are on this computer.")
+
+
+def _confirm_runner_offer(args) -> None:
+    """Say what the offer opens, and go on only with a clear yes."""
+    print(RUNNER_OFFER_NOTICE)
+    print(f"To take it back later: graph runner withdraw {args.org}", flush=True)
+    if args.yes:
+        return
+    if not sys.stdin.isatty():
+        print("Not offered. To offer it, add --yes.", file=sys.stderr)
+        sys.exit(1)
+    try:
+        answer = input(f"Offer this computer to {args.org}? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+        print()
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Not offered.")
+        sys.exit(1)
+
+
 def cmd_runner(args):
     """graph runner offer|withdraw|list <org> (auto-a51qv)."""
     client = get_client()
@@ -2555,6 +2579,8 @@ def cmd_runner(args):
         if args.runner_subcmd == "list":
             reply = client.org_runners(args.org)
         else:
+            if args.runner_subcmd == "offer":
+                _confirm_runner_offer(args)
             reply = client.org_runner_set(
                 args.org, args.runner_subcmd == "offer",
                 getattr(args, "capacity", None))
@@ -7060,9 +7086,12 @@ def main():
     # runner — offer this machine to an organization's members (auto-a51qv)
     p_runner = sub.add_parser("runner", help="Offer this machine to an organization as a session runner")
     runner_sub = p_runner.add_subparsers(dest="runner_subcmd", required=True)
-    p_runner_offer = runner_sub.add_parser("offer", help="Offer this machine to <org>")
+    p_runner_offer = runner_sub.add_parser("offer", help="Offer this machine to <org>",
+                                           description=RUNNER_OFFER_NOTICE
+                                           + " To take it back: graph runner withdraw <org>.")
     p_runner_offer.add_argument("org", help="Organization slug")
     p_runner_offer.add_argument("--capacity", type=int, help="Concurrent member sessions")
+    p_runner_offer.add_argument("--yes", action="store_true", help="Offer it without being asked")
     p_runner_offer.set_defaults(func=cmd_runner)
     for name, help_text in (("withdraw", "Withdraw this machine's offer from <org>"),
                             ("list", "List <org>'s runners and whether each is live")):
