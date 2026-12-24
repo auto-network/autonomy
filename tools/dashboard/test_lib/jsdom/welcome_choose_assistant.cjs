@@ -90,7 +90,7 @@ async function main(){
   assert.equal(navigated,null);
   await app.launchFirstSession();
   assert.deepEqual(calls.find(c=>c.url==='/api/session/create').body,{project:'getting-started',harness:'claude'});
-  assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(navigated,'/summary');                // the first question comes on the front page
 
   // 3. A pick the import cannot use stays on the sheet with the reason.
   navigated=null;state.importUsable=[];
@@ -144,7 +144,7 @@ async function main(){
   await app4.launchFirstSession();
   assert.equal(calls.filter(c=>c.url.endsWith('/import')).length,importsBefore);   // already imported
   assert.deepEqual(calls.filter(c=>c.url==='/api/session/create').pop().body,{project:'getting-started',harness:'claude'});
-  assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(navigated,'/summary');                // the first question comes on the front page
   // 7. Back during a sign-in cancels it; nothing is left half-connected.
   const app5=factory();
   await app5.goToWorkspace();
@@ -338,7 +338,7 @@ async function main(){
   const createsSt=calls.filter(c=>c.url==='/api/session/create').length;navigated=null;
   appSt.assistantConnected('claude');await new Promise(r=>setTimeout(r,30));
   assert.equal(calls.filter(c=>c.url==='/api/session/create').length,createsSt+1);
-  assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(navigated,'/summary');                // the first question comes on the front page
   navigated=null;const appSt2=factory();appSt2.$root={dataset:{setup:'done'}};appSt2.refresh=async function(){this.hasIdentity=true;};
   await appSt2.init();await new Promise(r=>setTimeout(r,20));appSt2.assistantBack();
   assert.equal(navigated,'/summary');
@@ -390,7 +390,7 @@ async function main(){
   assert.equal(appS.firstSlow,true);
   state.sessionView={state:'ACTIVE',start_failure:null};
   await appS.watchFirstSession('auto-1203-000001');
-  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/summary');                // the first question comes on the front page
   assert.equal(sandbox.localStorage.getItem('autonomy.welcome.firstSession:localhost'),null);
   // a reload while starting: the same session, on step 6, with its assistant;
   // then it fails and Try again starts exactly one with that assistant
@@ -433,7 +433,7 @@ async function main(){
   state.sessionView={start_failure:null};fb=finishes();navigated=null;
   const appP=fresh();
   await appP.launchFirstSession();
-  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');   // an older dashboard: its page says whether it started
   // failed for want of a sign-in: the sheet again, its sentence, no finish
   state.sessionView={state:'FAILED',start_failure:{reason:'No assistant is signed in on this computer yet.',needs:'assistant-sign-in'}};
   fb=finishes();navigated=null;const appF2=fresh();
@@ -456,7 +456,7 @@ async function main(){
   state.sessionView={};fb=finishes();navigated=null;
   const appOld=fresh();
   await appOld.launchFirstSession();
-  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');
+  assert.equal(finishes(),fb+1);assert.equal(navigated,'/session/auto-1203-000001');   // an older dashboard: its page says whether it started
   state.sessionView=null;
   console.log('PASS: choose your assistant: scan without import, pick, import only the pick, in-dashboard sign-in, back cancels');
 }

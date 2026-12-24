@@ -1529,9 +1529,11 @@ function welcomeApp() {
         return;
       }
       if (info && info.state === 'ACTIVE') {
+        // The first session puts its first question on the front page, so
+        // that is where the person goes, not the session's own view.
         this.forgetFirstSession();
         await this.recordFinished();
-        location.assign('/session/' + encodeURIComponent(name));
+        location.assign('/summary');
         return;
       }
       if (info && info.state === 'FAILED' && info.start_failure) {
