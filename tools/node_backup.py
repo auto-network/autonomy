@@ -120,8 +120,13 @@ def inside(mountinfo: str, to: str, ours: tuple[str, ...], sub: str = "") -> boo
     return False
 
 
-def try_place(to: Path, mount: Path | None = None, sub: str = "") -> dict:
-    """Whether a folder can be written to, by writing: ``{free, total}``. The
+def _size_of(copies: list[Path]) -> int:
+    return sum(p.stat().st_size for p in copies)
+
+
+def try_place(to: Path, mount: Path | None = None, sub: str = "", node: str = "") -> dict:
+    """Whether a folder can be written to, by writing: ``{free, total, mine}``,
+    *mine* being what *node*'s copies take there already. The
     copies will lie in *sub* of what is mounted at *mount*."""
     mounts = Path("/proc/self/mountinfo")
     if mounts.is_file() and inside(mounts.read_text(errors="surrogateescape"), str(mount or to), ("/from", "/from-orgs", "/app"), sub):
@@ -138,8 +143,8 @@ def try_place(to: Path, mount: Path | None = None, sub: str = "") -> dict:
         raise NoBackup("full" if exc.errno == errno.ENOSPC else "not-writable", str(exc)) from exc
     finally:
         probe.unlink(missing_ok=True)
-    disk = shutil.disk_usage(to)
-    return {"free": disk.free, "total": disk.total}
+    disk, ours = shutil.disk_usage(to), to / sub if mount == to else to
+    return {"free": disk.free, "total": disk.total, "mine": _size_of(_own(ours, node)) if node and ours.is_dir() else 0}
 
 
 #: Our own folder on a disk or in a home folder. Without the disk there is no
@@ -147,9 +152,9 @@ def try_place(to: Path, mount: Path | None = None, sub: str = "") -> dict:
 FOLDER = "Autonomy backups"
 
 
-def choose(to: Path, *, own_folder: bool = False) -> dict:
+def choose(to: Path, *, own_folder: bool = False, node: str = "") -> dict:
     """Make *to*, or our folder in it, a place, or take over the mark another
-    computer of the person left there: ``{place, free, total}``."""
+    computer of the person left there: ``{place, free, total, mine, same_disk}``."""
     mount, sub = to, FOLDER if own_folder else ""
     if own_folder:
         ours = to / FOLDER
@@ -161,7 +166,10 @@ def choose(to: Path, *, own_folder: bool = False) -> dict:
             raise NoBackup("not-writable", str(exc)) from exc
         _hand_over(ours, to)
         to = ours
-    found = try_place(to, mount, sub)
+    found = try_place(to, mount, sub, node)
+    mounts = _mounts(Path("/proc/self/mountinfo").read_text(errors="surrogateescape")) if Path("/proc/self/mountinfo").is_file() else {}
+    there, ours_ = mounts.get(str(mount)), mounts.get("/from")
+    found["same_disk"] = same_disk(there, ours_) if there and ours_ else True
     mark = to / PLACE
     try:
         place = _read_mark(to)
@@ -177,37 +185,85 @@ def choose(to: Path, *, own_folder: bool = False) -> dict:
 
 
 #: Where systems put a person's other disks: Linux desktops, Windows drives
-#: under WSL. A Mac's are not looked for until this was tried on one: its person
-#: names the folder.
+#: under WSL, and a folder of its own at the top, as on a server. A Mac's are
+#: not looked for until this was tried on one: its person names the folder.
 DISKS = re.compile(r"(?:/run)?/media/[^/]+/[^/]+|/media/[^/]+|/mnt/[^/]+")
+AT_THE_TOP = re.compile(r"/(?!(?:bin|boot|dev|efi|etc|gnu|home|lib\w*|lost[+]found|media|mnt|nix|opt|proc|recovery|root|run|"
+                        r"s?bin|snap|srv|sys|tmp|usr|var|host_mnt|private|Users|Volumes)$)[^/]+")
 NOT_DISKS = {"/mnt/wsl", "/mnt/wslg", "/mnt/host"}
+NETWORK = {"nfs", "nfs4", "cifs", "smb3"}
 FILE_SYSTEMS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "exfat", "vfat", "ntfs", "ntfs3", "fuseblk",
-                "hfsplus", "apfs", "9p", "drvfs", "virtiofs", "fuse.grpcfuse", "nfs", "nfs4", "cifs", "smb3"}
+                "hfsplus", "apfs", "9p", "drvfs", *NETWORK}
+SYS = Path("/sys")
 
 
-def _whole_disk(device: str) -> str:
-    """The disk a partition (``major:minor``) lies on, as far as this can tell."""
-    try:
-        path = os.path.realpath(f"/sys/dev/block/{device}")
-        return os.path.basename(os.path.dirname(path) if os.path.exists(path + "/partition") else path)
-    except OSError:
-        return device
+def _whole_disks(device: str) -> set[str]:
+    """The disks a device (``major:minor``) lies on, through partitions, LVM
+    and encryption, as far as this can tell."""
+    path = Path(os.path.realpath(SYS / "dev" / "block" / device))
+    if not path.exists():
+        return {device}
+    below = sorted((path / "slaves").glob("*"))
+    if below:
+        return set().union(*(_whole_disks((b / "dev").read_text().strip()) for b in below))
+    return {path.parent.name if (path / "partition").exists() else path.name}
 
 
-def find_disks(mountinfo: str, data_device: str) -> list[dict]:
-    """The other disks in a computer's list of mounts: ``[{path, same_disk}]``."""
-    ours, found = _whole_disk(data_device), {}
+def _mounts(mountinfo: str) -> dict[str, tuple[str, str, str, str]]:
+    """Of each place where something is mounted: device, options, kind, source."""
+    found = {}
     for line in mountinfo.splitlines():
         left, _, right = line.partition(" - ")
-        fields, kind = left.split(), right.split(" ", 1)[0]
-        if len(fields) < 6 or kind not in FILE_SYSTEMS or "ro" in fields[5].split(","):
+        fields, what = left.split(), right.split()
+        if len(fields) > 5 and len(what) > 1:
+            path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+            found[path] = (fields[2], fields[5], what[0], what[1])
+    return found
+
+
+def _lies_on(mount: tuple[str, str, str, str]) -> set[str] | None:
+    """What a mount lies on, in names two mounts can be compared by; None when
+    that can't be told."""
+    device, _options, kind, source = mount
+    if kind in ("9p", "drvfs"):                           # Windows' own drive holds WSL's disk file too
+        drive = re.match(r"([A-Za-z]):", source.replace("\\134", ""))
+        return {f"drive {drive[1].upper()}"} if drive else None
+    if kind == "zfs":
+        return {f"pool {source.partition('/')[0]}"}
+    if kind in NETWORK:
+        return {source}
+    if not device.startswith("0:"):
+        return _whole_disks(device)
+    known = SYS / "class" / "block" / source.rsplit("/", 1)[-1] / "dev"      # btrfs
+    return _whole_disks(known.read_text().strip()) if source.startswith("/dev/") and known.is_file() else None
+
+
+def same_disk(place: tuple[str, str, str, str], ours: tuple[str, str, str, str]) -> bool:
+    """Whether a place lies on the disk Autonomy lies on. Who can't be told
+    that it doesn't is told that it does."""
+    there, here = _lies_on(place), _lies_on(ours)
+    if there is None or there == {"drive C"}:
+        return True
+    if place[2] in ("9p", "drvfs", *NETWORK):
+        return False
+    return here is None or bool(there & here)
+
+
+def find_disks(mountinfo: str, ours: tuple[str, str, str, str]) -> list[dict]:
+    """The other disks in a computer's list of mounts: ``[{path, same_disk}]``."""
+    found = {}
+    for path, mount in _mounts(mountinfo).items():
+        if mount[2] not in FILE_SYSTEMS or "ro" in mount[1].split(",") or path in NOT_DISKS or "," in path:
             continue
-        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
-        if DISKS.fullmatch(path) and path not in NOT_DISKS and "," not in path:
-            # Windows' own drive holds WSL's disk file too.
-            found[path] = path == "/mnt/c" or (kind not in ("9p", "drvfs", "virtiofs", "nfs", "nfs4", "cifs", "smb3")
-                                               and _whole_disk(fields[2]) == ours)
+        if DISKS.fullmatch(path) or (AT_THE_TOP.fullmatch(path) and not same_disk(mount, ours)):
+            found[path] = same_disk(mount, ours)
     return [{"path": path, "same_disk": same} for path, same in sorted(found.items())]
+
+
+def reserve(total: int, same: bool) -> int:
+    """What stays free. The computer's own disk needs room: a full one stops
+    Docker and every session."""
+    return max(10 * SPARE, total // 10) if same else SPARE
 
 
 def _check_place(to: Path, place: str) -> None:
@@ -221,8 +277,9 @@ def _check_place(to: Path, place: str) -> None:
         raise NoBackup("no-place", "this is another place than the chosen one")
 
 
-def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: Path | None = None) -> dict:
-    """Make one copy, read it back, and only then let the oldest go."""
+def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: Path | None = None, same: bool = True) -> dict:
+    """Make one copy, read it back, and only then let the oldest go. *same*:
+    the place lies on the computer's own disk."""
     if not NODE.fullmatch(node):
         raise ValueError(f"not a computer's name here: {node!r}")
     _check_place(to, place)
@@ -233,8 +290,10 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     # A copy is about half the data; the first one has nothing to go by.
     taken, largest = portability.taken_sizes(volume, org_files)
     need = min(taken, 2 * before[-1].stat().st_size) if before else taken
-    if shutil.disk_usage(to).free < need + SPARE:
-        raise NoBackup("full", f"{need + SPARE} bytes needed there")
+    disk = shutil.disk_usage(to)
+    spare = reserve(disk.total, same)
+    if disk.free < need + spare:
+        raise NoBackup("full", f"{need} bytes needed there, and {spare} stay free")
     # One database at a time lies in the container, so on the computer's disk.
     if shutil.disk_usage(tempfile.gettempdir()).free < largest + SPARE:
         raise NoBackup("own-disk-full", f"{largest + SPARE} bytes needed here")
@@ -258,8 +317,11 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     say(step="save")
     _hand_over(target, to)
     copies = _own(to, node)
-    for old in copies[:max(0, len(copies) - max(1, keep))]:
-        old.unlink(missing_ok=True)
+    # Room for the next one is made now that this one is whole. Two are left in
+    # any case, where there was room for two: better no new one, which is said.
+    need = min(taken, 2 * target.stat().st_size)
+    while len(copies) > max(1, keep) or (len(copies) > min(2, keep) and shutil.disk_usage(to).free < need + spare):
+        copies.pop(0).unlink(missing_ok=True)
     return {"file": target.name, "bytes": target.stat().st_size, "kept": len(_own(to, node)),
             "skipped": manifest["skipped"], "left_out": manifest["left_out"], "links": manifest["links_left_out"],
             "free": shutil.disk_usage(to).free}
@@ -282,29 +344,35 @@ def main(argv: list[str] | None = None) -> int:
     _step_back()
     parser = argparse.ArgumentParser(prog="python -m tools.node_backup", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="verb", required=True)
-    for verb in ("try", "choose", "run", "disks"):
+    for verb in ("try", "choose", "run", "disks", "size"):
         p = sub.add_parser(verb)
         p.add_argument("--to", type=Path, default=Path("/to"))
         if verb == "choose":
             p.add_argument("--own-folder", action="store_true")
-        if verb == "run":
-            p.add_argument("--place", required=True)
+        if verb in ("try", "choose"):
+            p.add_argument("--node", default="")
+        if verb in ("run", "size"):
             p.add_argument("--from", dest="volume", type=Path, default=Path("/from"))
             p.add_argument("--org-files", type=Path, default=Path("/from-orgs"))
+        if verb == "run":
+            p.add_argument("--place", required=True)
+            p.add_argument("--other-disk", action="store_true")
             p.add_argument("--node", required=True)
             p.add_argument("--keep", type=int, required=True)
     args = parser.parse_args(argv)
     try:
         if args.verb == "try":
-            done = try_place(args.to, args.to, FOLDER)      # a disk; ours will be a folder on it
+            done = try_place(args.to, args.to, FOLDER, args.node)      # a disk; ours will be a folder on it
         elif args.verb == "choose":
-            done = choose(args.to, own_folder=args.own_folder)
+            done = choose(args.to, own_folder=args.own_folder, node=args.node)
         elif args.verb == "disks":                      # --to is the computer's root, read-only
-            device = os.stat("/from").st_dev
-            done = {"disks": find_disks((args.to / "proc/1/mountinfo").read_text(),
-                                        f"{os.major(device)}:{os.minor(device)}")}
+            done = {"disks": find_disks((args.to / "proc/1/mountinfo").read_text(errors="surrogateescape"),
+                                        _mounts(Path("/proc/self/mountinfo").read_text(errors="surrogateescape"))["/from"])}
+        elif args.verb == "size":
+            done = {"taken": portability.taken_sizes(args.volume, args.org_files)[0]}
         else:
-            done = run(args.volume, args.to, node=args.node, place=args.place, keep=args.keep, org_files=args.org_files)
+            done = run(args.volume, args.to, node=args.node, place=args.place, keep=args.keep, org_files=args.org_files,
+                       same=not args.other_disk)
     except NoBackup as exc:
         say(ok=False, why=exc.why, detail=str(exc)[:300])
         return 1

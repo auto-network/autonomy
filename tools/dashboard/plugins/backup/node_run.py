@@ -116,9 +116,9 @@ def _own_image() -> str:
     return done.stdout.strip()
 
 
-def call(verb: list[str], source: str, *, look_only: bool = False) -> dict:
+def call(verb: list[str], source: str, *, look_only: bool = False, timeout: float = 60) -> dict:
     """Ask the small container something short (try, choose, disks); its last line."""
-    done = subprocess.run(node_argv(verb, source, look_only=look_only), capture_output=True, text=True, timeout=60)
+    done = subprocess.run(node_argv(verb, source, look_only=look_only), capture_output=True, text=True, timeout=timeout)
     return _last(done.stdout) or {"ok": False, "why": _docker_why(done.stderr)}
 
 
@@ -145,7 +145,8 @@ def start(place: dict, now: float | None = None) -> bool:
         return False
     started = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
     done = subprocess.run(node_argv(
-        ["run", "--node", place["node"], "--place", place["place"], "--keep", str(place["keep"])], place["source"],
+        ["run", "--node", place["node"], "--place", place["place"], "--keep", str(place["keep"]),
+         *([] if place.get("same_disk", True) else ["--other-disk"])], place["source"],
         detached=True, started=started.isoformat()), capture_output=True, text=True, timeout=120)
     if done.returncode:
         if "is already in use" in done.stderr:
@@ -236,10 +237,34 @@ def _shown(path: str) -> str:
     return path.removeprefix("/host_mnt")
 
 
+#: What every place keeps, where there is room.
+KEEP = 7
+
+
+def room_for(place: dict, taken: int) -> int:
+    """How many copies a place can keep, 7 at most: one more has to fit there,
+    because the oldest goes only when the newest is whole. 0: not enough room."""
+    from tools.node_backup import reserve
+    room = place["free"] + place.get("mine", 0) - reserve(place["total"], place["same_disk"])
+    return max(0, min(KEEP, room // max(1, taken) - 1))
+
+
+def _taken() -> int:
+    """What a copy takes at most; it is about half of that where the data is text."""
+    try:
+        return int(call(["size"], "/", look_only=True, timeout=180).get("taken") or 0)
+    except (subprocess.TimeoutExpired, RuntimeError):
+        return 0
+
+
+def _node() -> str:
+    return (_place() or {}).get("node") or _node_name()
+
+
 def places() -> list[dict]:
     """What can be written to right now, other disks first. Each was tried by
-    writing; what fails isn't offered."""
-    found = []
+    writing; what fails isn't offered. ``keeps``: how many copies there is room for."""
+    found, taken, node = [], _taken(), _node()
     try:
         disks = call(["disks"], "/", look_only=True).get("disks") or []
     except (subprocess.TimeoutExpired, RuntimeError):
@@ -254,11 +279,12 @@ def places() -> list[dict]:
     out = []
     for one in found:
         try:
-            tried = call(["try"], one["path"])
+            tried = call(["try", "--node", node], one["path"])
         except subprocess.TimeoutExpired:               # a network disk that hangs
             continue
         if tried.get("ok"):
-            out.append({**one, "free": tried["free"], "path": f"{_shown(one['path'])}/{FOLDER}"})
+            keeps = room_for({**tried, "same_disk": one["same_disk"]}, taken) if taken else KEEP
+            out.append({**one, "free": tried["free"], "keeps": keeps, "path": f"{_shown(one['path'])}/{FOLDER}"})
     return sorted(out, key=lambda p: (p["same_disk"], p["kind"] == "home", p["name"]))
 
 
@@ -280,16 +306,19 @@ def choose(which: str, folder: str = "") -> dict:
             raise CantUse("no-place")
         parent, own_folder = (_home() if which == "home" else which), True
         kind, label = one["kind"], one["name"]
-    said = call(["choose", *(["--own-folder"] if own_folder else [])], parent)
+    node = _node()
+    said = call(["choose", "--node", node, *(["--own-folder"] if own_folder else [])], parent)
     if not said.get("ok"):
         raise CantUse(said.get("why") or "error")
+    same = said.get("same_disk", True)
+    taken = _taken()
+    keeps = room_for({**said, "same_disk": same}, taken) if taken else KEEP
+    if not keeps:
+        raise CantUse("full")
     before = _place() or {}
     row = {"place": said["place"], "source": f"{parent}/{FOLDER}" if own_folder else parent, "label": label,
-           "kind": kind, "node": before.get("node") or _node_name(), "every_s": before.get("every_s", 86400),
-           "keep": before.get("keep", 7), "on": True,
-           "same_disk": one["same_disk"] if own_folder else not any(
-               parent == d["path"] or parent.startswith(d["path"] + "/")
-               for d in (call(["disks"], "/", look_only=True).get("disks") or []) if not d["same_disk"])}
+           "kind": kind, "node": node, "every_s": before.get("every_s", 86400),
+           "keep": keeps, "on": True, "same_disk": same}
     settings_ops.upsert_by_key(PLACE_SET_ID, SCHEMA_REVISION, "default", row, org="machine")
     return row
 
@@ -338,7 +367,7 @@ def view() -> dict:
     shown = ([newest] if newest and newest["verdict"] == "failed" else []) + [p for _k, p in runs if p["verdict"] == "complete"][:7]
     return {
         "destination": {"id": place["source"], "name": place["label"], "path": _shown(place["source"]),
-                        "same_disk": place.get("same_disk", True)} if place else None,
+                        "same_disk": place.get("same_disk", True), "keeps": place["keep"]} if place else None,
         "running": _step is not None, "step": _step,
         "problem": newest["failures"][0] if newest and newest["verdict"] == "failed" else "",
         "backups": [{"at": p["finished_at"], "ok": p["verdict"] == "complete", "bytes": p["total_bytes"],

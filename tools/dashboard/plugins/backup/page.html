@@ -81,16 +81,16 @@
  <p class="lede" x-show="looking" role="status">Looking for disks…</p>
  <fieldset class="places">
   <template x-for="p in places" :key="p.id"><label class="place" :class="{on:pick===p.id}">
-   <input type="radio" name="place" :value="p.id" x-model="pick" @change="error=''">
+   <input type="radio" name="place" :value="p.id" :disabled="p.keeps===0" x-model="pick" @change="error=''">
    <b x-text="p.name"></b><span class="free" x-text="gb(p.free)+' free'"></span>
-   <span class="more"><small x-text="p.path"></small><small x-show="p.same_disk">This protects you from mistakes, not if this disk fails.</small></span></label></template>
+   <span class="more"><small x-text="p.path"></small><small x-show="p.keeps===0">There isn’t enough room here for your backups.</small><small x-show="p.same_disk&&p.keeps!==0">This protects you from mistakes, not if this disk fails.</small></span></label></template>
   <label class="place" :class="{on:pick==='own'}"><input type="radio" name="place" value="own" x-model="pick" @change="error=''"><span><b>Another folder</b></span><span></span>
    <span class="own" x-show="pick==='own'"><input type="text" x-model="own" aria-label="Folder" autocapitalize="off" autocorrect="off" spellcheck="false" :placeholder="places.length?places[0].path:''"></span></label>
  </fieldset>
  <p class="bad" role="alert" x-show="error" x-text="error"></p>
  <p class="note">Backups aren’t encrypted. Whoever finds one can read your sessions, notes and files. Your saved secrets are locked with your password, so a strong one matters.</p>
  <details class="note more_"><summary>What’s in a backup</summary><p>Sessions, notes, settings, attachments, designs and your sessions’ code, except files a session never committed. Open sign-ins and signed-in websites are left out: you sign in again after restoring.</p><p><span x-show="tracker">Tasks in the tracker aren’t in it yet. </span>A password you typed to an assistant is in there as you typed it. Text you deleted may still be in it.</p></details>
- <p class="note">One is made every day. The last 7 are kept.</p>
+ <p class="note" x-text="'One is made every day. '+kept((places.find((p)=>p.id===pick)||{}).keeps)"></p>
  <button class="main" :disabled="checking||looking||!pick||(pick==='own'&&!own.trim())" @click="start()" x-text="checking?'Checking the folder…':'Start backups'"></button>
  <div class="row" x-show="dest||!looking"><button class="quiet" @click="view=dest?'home':'none'">Cancel</button></div>
 </section>
@@ -101,7 +101,7 @@
  <ol class="steps" x-show="running"><template x-for="(s,i) in steps" :key="i"><li :class="i<at?'done':i===at?'now':''"><i class="dot"></i><span x-text="s"></span></li></template></ol>
  <button class="main" x-show="!running" @click="run()" x-text="problem?'Try again':'Back up now'"></button>
  <dl x-show="dest"><div><dt>Where</dt><dd><span x-text="dest&&dest.name"></span><small x-text="dest&&dest.path"></small><small x-show="dest&&dest.same_disk">This protects you from mistakes, not if this disk fails.</small></dd></div>
-  <div><dt>When</dt><dd>Every day. The last 7 are kept.</dd></div></dl>
+  <div><dt>When</dt><dd x-text="'Every day. '+kept(dest&&dest.keeps)"></dd></div></dl>
  <div class="row"><button class="quiet" x-show="!running" @click="choose()">Choose another place</button></div>
  <template x-if="made.length"><div><h2>Your backups</h2><ul class="made"><template x-for="m in made" :key="m.at"><li><b x-text="when(m.at)" style="font-weight:500"></b><span :class="{no:!m.ok}" x-text="m.ok?mb(m.bytes):'Failed'"></span>
    <template x-if="m.unread"><details class="unread"><summary x-text="m.unread===1?'1 file couldn’t be read':m.unread+' files couldn’t be read'"></summary><ul><template x-for="n in m.names" :key="n"><li x-text="n"></li></template></ul><p x-show="m.unread>m.names.length" x-text="'and '+(m.unread-m.names.length)+' more'"></p></details></template></li></template></ul>

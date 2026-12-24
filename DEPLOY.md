@@ -767,8 +767,10 @@ the volume is not.
 #### Portable snapshot and restore
 
 **By itself, every day.** Open **Backup** in the menu and choose where the copies
-go: another disk, if there is one. The first is made at once, then one a day, and the
-last seven are kept, in a folder called "Autonomy backups". Nothing is stopped for it.
+go: another disk, if there is one. The first is made at once, then one a day, each of
+them whole, in a folder called "Autonomy backups". The last seven are kept, or fewer
+where there is less room: the page says how many. On the computer's own disk 10 GB and
+a tenth of it always stay free. Nothing is stopped for it.
 Each is one file that holds everything named below, and it is read again from the disk
 before an older one goes. When two in a row fail, the front page says so. The copy is
 made by a small container that has no network and sees only the data, the code and

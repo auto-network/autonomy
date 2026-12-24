@@ -33,7 +33,7 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(nb, "datetime", Clock)
 
     def run(**how):
-        return nb.run(volume, to, **{"node": ATTIC, "place": place, "keep": 3, **how})
+        return nb.run(volume, to, **{"node": ATTIC, "place": place, "keep": 3, "same": False, **how})
     run.volume, run.to, run.place = volume, to, place
     return run
 
@@ -94,6 +94,35 @@ def test_a_disk_is_never_filled_up(node, monkeypatch):
     with pytest.raises(nb.NoBackup) as said:
         node()
     assert said.value.why == "full" and _copies(node.to) == [first]
+
+
+def test_the_computers_own_disk_keeps_more_room(node, monkeypatch):
+    """A full one stops Docker and every session."""
+    left = 80 * nb.SPARE                                     # of 885, a tenth has to stay
+    monkeypatch.setattr(nb.shutil, "disk_usage", lambda _p: Disk(885 * nb.SPARE, 0, left))
+    assert node(same=False)
+    with pytest.raises(nb.NoBackup) as said:
+        node(same=True)
+    assert said.value.why == "full" and len(_copies(node.to)) == 1
+
+
+def test_fewer_are_kept_where_there_is_little_room(node, monkeypatch):
+    first = node()["bytes"]
+    need = min(portability.taken_sizes(node.volume, None)[0], 2 * first)
+    room = [nb.SPARE + need + first * 5 // 2]
+
+    def usage(path):
+        if Path(path) != node.to:
+            return Disk(10 ** 12, 0, 10 ** 12)
+        used = sum(p.stat().st_size for p in node.to.iterdir())
+        return Disk(10 ** 12, 0, room[0] - used)
+    monkeypatch.setattr(nb.shutil, "disk_usage", usage)
+    names = [node(keep=7)["file"] for _ in range(4)]
+    assert _copies(node.to) == names[-2:]                    # and there is room for the next one
+    room[0] = nb.SPARE + need + first // 2                   # somebody else fills the disk
+    with pytest.raises(nb.NoBackup) as said:
+        node(keep=7)
+    assert said.value.why == "full" and _copies(node.to) == names[-2:]
 
 
 def test_what_a_run_left_that_died_with_the_computer_goes_with_the_next(node):
@@ -222,21 +251,66 @@ def test_links_named_like_our_files_hurt_nothing(node):
 MOUNTS = r"""36 1 8:2 / / rw - ext4 /dev/sda2 rw
 40 36 8:17 / /media/ann/T7 rw - exfat /dev/sdb1 rw
 41 36 8:33 / /run/media/ann/My\040Stick rw - vfat /dev/sdc1 rw
-42 36 0:50 / /mnt/c rw - 9p C: rw
-43 36 0:51 / /mnt/d rw - 9p D: rw
+42 36 0:50 / /mnt/c rw - 9p C:\134 rw
+43 36 0:51 / /mnt/d rw - 9p D:\134 rw
 44 36 0:52 / /mnt/wslg rw - tmpfs none rw
 45 36 7:1 / /media/cdrom ro - iso9660 /dev/sr0 ro
 46 36 0:60 / /host_mnt/c rw - virtiofs x rw
 47 36 0:61 / /var/lib/docker/overlay2/x rw - overlay x rw"""
 
 
-def test_a_persons_other_disks_on_linux_and_windows(monkeypatch):
-    monkeypatch.setattr(nb, "_whole_disk", lambda device: device.split(":")[0] + ":" + str(int(device.split(":")[1]) // 16))
-    assert nb.find_disks(MOUNTS, "8:2") == [
+@pytest.fixture
+def disks(tmp_path, monkeypatch):
+    """A computer whose main disk sda is split by LVM and encryption."""
+    sys, block = tmp_path / "sys", tmp_path / "sys/devices/block"
+    for disk, parts in {"sda": {"8:1": "sda1", "8:3": "sda3"}, "sdb": {"8:17": "sdb1"}, "sdc": {"8:33": "sdc1"}}.items():
+        for number, part in parts.items():
+            (block / disk / part).mkdir(parents=True)
+            (block / disk / part / "partition").write_text("1")
+            (block / disk / part / "dev").write_text(number + "\n")
+    for name, number, below in (("dm-0", "253:0", "sda/sda3"), ("dm-1", "253:1", "dm-0"), ("dm-2", "253:2", "sda/sda3"), ("dm-3", "253:3", "sdb/sdb1")):
+        (block / name / "slaves").mkdir(parents=True)
+        (block / name / "dev").write_text(number + "\n")
+        (block / name / "slaves" / Path(below).name).symlink_to(block / below)
+    numbers = sys / "dev/block"
+    numbers.mkdir(parents=True)
+    for dev in block.rglob("dev"):
+        (numbers / dev.read_text().strip()).symlink_to(dev.parent)
+    monkeypatch.setattr(nb, "SYS", sys)
+
+
+MAIN = ("253:1", "rw", "ext4", "/dev/mapper/main")
+
+
+def test_a_persons_other_disks_on_linux_and_windows(disks):
+    found = MOUNTS + r"""
+48 36 253:2 / /mnt/archive rw - ext4 /dev/mapper/archive rw
+49 36 253:3 / /data rw - xfs /dev/mapper/big rw
+50 36 0:70 / /pool rw - zfs pool/files rw
+51 36 253:2 / /space rw - ext4 /dev/mapper/space rw
+52 36 8:17 / /boot rw - ext4 /dev/sdb1 rw
+53 36 0:71 / /mnt/nas rw - nfs4 nas:/x rw"""
+    assert nb.find_disks(found, MAIN) == [
+        {"path": "/data", "same_disk": False},               # below LVM another disk
         {"path": "/media/ann/T7", "same_disk": False},
-        {"path": "/mnt/c", "same_disk": True}, {"path": "/mnt/d", "same_disk": False},
-        {"path": "/run/media/ann/My Stick", "same_disk": False}]
-    assert [d["same_disk"] for d in nb.find_disks("40 36 8:3 / /mnt/data rw - ext4 /dev/sda3 rw", "8:2")] == [True]
+        {"path": "/mnt/archive", "same_disk": True},         # looks like another one, and is a part of the main one
+        {"path": "/mnt/c", "same_disk": True}, {"path": "/mnt/d", "same_disk": False}, {"path": "/mnt/nas", "same_disk": False},
+        {"path": "/pool", "same_disk": False}, {"path": "/run/media/ann/My Stick", "same_disk": False}]
+    pool = ("0:40", "rw", "zfs", "pool/root")
+    assert not [d for d in nb.find_disks(found, pool) if d["path"] == "/pool"]
+
+
+@pytest.mark.parametrize("place,same", [
+    (("8:1", "rw", "ext4", "/dev/sda1"), True), (("8:17", "rw", "ext4", "/dev/sdb1"), False),
+    (("0:9", "rw", "9p", "C:\\134"), True), (("0:9", "rw", "9p", "D:\\134"), False),
+    (("0:9", "rw", "virtiofs", "x"), True), (("0:9", "rw", "overlay", "overlay"), True)])
+def test_who_cannot_be_told_that_it_is_another_disk_is_told_that_it_is_not(disks, place, same):
+    assert nb.same_disk(place, MAIN) is same
+
+
+def test_what_stays_free():
+    gb = 2 ** 30
+    assert (nb.reserve(50 * gb, True), nb.reserve(885 * gb, True), nb.reserve(885 * gb, False)) == (10 * gb, 885 * gb // 10, gb)
 
 
 def test_our_own_folder_on_a_disk(tmp_path):

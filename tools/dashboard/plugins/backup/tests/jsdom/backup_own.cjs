@@ -10,8 +10,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const none = { destination: null, running: false, step: null, problem: "", backups: [], tracker: true, restore: "bash install" };
 const at = new Date().toISOString();
-const T7 = { id: "/media/T7", name: "T7", path: "/media/T7/Autonomy backups", same_disk: false, free: 2e12 };
-let node = none, refuse = "", asked = [];
+const T7 = { id: "/media/T7", name: "T7", path: "/media/T7/Autonomy backups", same_disk: false, free: 2e12, keeps: 7 };
+let homeKeeps = 3, node = none, refuse = "", asked = [];
 
 const dom = new JSDOM(`<!doctype html><html><body><header><div id="app-topbar-slot"></div></header><main>${read(ROOT, "page.html")}</main></body></html>`,
   { runScripts: "dangerously", url: "https://localhost:8080/backup", pretendToBeVisual: true });
@@ -21,7 +21,7 @@ window.fetch = (url, init) => {
   asked.push([key, init && init.body ? JSON.parse(init.body) : null]);
   let ok = true, body = {};
   if (key === "/api/backup/node") body = node;
-  else if (key === "/api/backup/node/places") body = { places: [T7, { id: "home", name: "Home folder", path: "/home/ann/Autonomy backups", same_disk: true, free: 4e10 }] };
+  else if (key === "/api/backup/node/places") body = { places: [T7, { id: "home", name: "Home folder", path: "/home/ann/Autonomy backups", same_disk: true, free: 4e10, keeps: homeKeeps }] };
   else if (key === "/api/backup/node/place") { ok = !refuse; body = ok ? node : { error: refuse }; }
   else if (key === "/api/backup/node/run") body = node;
   return wait(20).then(() => ({ ok, status: ok ? 200 : 409, json: () => Promise.resolve(body) }));
@@ -44,6 +44,15 @@ const tap = async (words) => { const b = button(words); check("there is a button
   await tap("Set up backups");
   check("the other disk is chosen beforehand", own().querySelector(`input[value="${T7.id}"]`).checked);
   check("only the same disk carries the warning", [...own().querySelectorAll(".place small")].filter((x) => seen(x) && x.textContent.includes("not if this disk fails")).length === 1);
+  check("seven are kept where there is room", says("One is made every day. The last 7 are kept."));
+  own().querySelector('input[value="home"]').click();
+  await wait(40);
+  check("and it says when there is room for fewer", says("One is made every day. There is room to keep the last 3 here."));
+  await tap("Cancel");
+  homeKeeps = 0;
+  await tap("Set up backups");
+  check("a place without room can't be chosen, and says why", own().querySelector('input[value="home"]').disabled && says("There isn’t enough room here for your backups."));
+  homeKeeps = 3;
   check("it says that copies aren't locked", says("Backups aren’t encrypted"));
 
   refuse = "not-writable";

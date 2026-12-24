@@ -121,17 +121,47 @@ def test_a_reason_stays_a_reason_on_the_way_to_the_page(monkeypatch):
 
 def test_only_places_that_took_a_test_write_are_offered_other_disks_first(monkeypatch):
     monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
-    disks = [{"path": "/host_mnt/Volumes/T7", "same_disk": False}, {"path": "/mnt/locked", "same_disk": False}, {"path": "/mnt/c", "same_disk": True}]
+    disks = [{"path": "/mnt/T7", "same_disk": False}, {"path": "/mnt/locked", "same_disk": False}, {"path": "/mnt/c", "same_disk": True}]
+    monkeypatch.setattr(nr, "_place", lambda: PLACE)
 
-    def call(verb, source, look_only=False):
-        if verb == ["disks"]:
+    def call(verb, source, look_only=False, timeout=60):
+        if verb[0] in ("disks", "size"):
             assert look_only
-            return {"ok": True, "disks": disks}
-        return {"ok": source != "/mnt/locked", "free": 5, "why": "not-writable"}
+            return {"ok": True, "disks": disks, "taken": 100 * GB}
+        assert verb == ["try", "--node", PLACE["node"]]
+        return {"ok": source != "/mnt/locked", "free": 900 * GB, "total": 1000 * GB, "mine": 0, "why": "not-writable"}
     monkeypatch.setattr(nr, "call", call)
-    assert [(p["id"], p["path"], p["same_disk"]) for p in nr.places()] == [
-        ("/host_mnt/Volumes/T7", "/Volumes/T7/Autonomy backups", False),
-        ("/mnt/c", "/mnt/c/Autonomy backups", True), ("home", "/home/ann/Autonomy backups", True)]
+    assert [(p["id"], p["path"], p["same_disk"], p["keeps"]) for p in nr.places()] == [
+        ("/mnt/T7", "/mnt/T7/Autonomy backups", False, 7),
+        ("/mnt/c", "/mnt/c/Autonomy backups", True, 7), ("home", "/home/ann/Autonomy backups", True, 7)]
+
+
+GB = 2 ** 30
+
+
+@pytest.mark.parametrize("same,free,total,mine,taken,keeps", [
+    (True, 133, 885, 0, 131, 0),                             # it would fit once, and leave the computer without room
+    (False, 1450, 1450, 0, 131, 7),
+    (True, 100, 200, 0, 20, 3),                              # 20 stay free, and one more has to fit beside those kept
+    (False, 3, 4, 0, 1, 1), (False, 2, 4, 0, 1, 0),          # a stick
+    (True, 20, 885, 700, 100, 5),                            # chosen again: its own copies count as room
+])
+def test_as_many_as_there_is_room_for(same, free, total, mine, taken, keeps):
+    assert nr.room_for({"free": free * GB, "total": total * GB, "mine": mine * GB, "same_disk": same}, taken * GB) == keeps
+
+
+def test_a_place_without_room_is_refused_and_one_with_little_keeps_fewer(monkeypatch):
+    from tools.graph import settings_ops
+    rows, free = [], [15]
+    monkeypatch.setattr(nr, "_place", lambda: None)
+    monkeypatch.setattr(nr, "_node_name", lambda: PLACE["node"])
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, row, *, org: rows.append(row))
+    monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60: {"ok": True, "taken": 10 * GB} if verb == ["size"] else
+                        {"ok": True, "place": "0" * 32, "free": free[0] * GB, "total": 100 * GB, "mine": 0, "same_disk": True})
+    with pytest.raises(nr.CantUse, match="full"):
+        nr.choose("own", "/srv/x")
+    free[0] = 55
+    assert nr.choose("own", "/srv/x")["keep"] == 3 and len(rows) == 1 and rows[0]["same_disk"] is True
 
 
 @pytest.mark.parametrize("folder", ["", "relative", "/a/../../etc", "/with,comma"])

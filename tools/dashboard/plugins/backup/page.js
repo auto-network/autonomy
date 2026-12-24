@@ -332,6 +332,9 @@ function backupPage() {
       if (!this.view || this.view === 'home') this.view = this.dest ? 'home' : 'none';
     },
 
+    // As many as there is room for, 7 at most; for a folder somebody types that isn't known yet.
+    kept: (n) => (n === 1 ? 'There is only room to keep the newest here.' : n && n < 7 ? 'There is room to keep the last ' + n + ' here.'
+      : n ? 'The last 7 are kept.' : 'Up to 7 are kept.'),
     get last() { return this.made.find((m) => m.ok); },
     gb: (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / 1e9) + ' GB'),
     mb: (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB'),
@@ -357,7 +360,7 @@ function backupPage() {
       this.error = ''; this.pick = ''; this.view = 'choose'; this.looking = true;
       try { this.places = (await this.ask('/places')).places; } catch (_e) { this.places = []; }
       this.looking = false;
-      const first = this.places.find((p) => this.dest && p.path === this.dest.path) || this.places.find((p) => !p.same_disk) || this.places[0];
+      const first = this.places.find((p) => this.dest && p.keeps !== 0 && p.path === this.dest.path) || this.places.find((p) => p.keeps !== 0 && !p.same_disk) || this.places.find((p) => p.keeps !== 0);
       if (!this.pick) this.pick = first ? first.id : 'own';
     },
     async start() {
