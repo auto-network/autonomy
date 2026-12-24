@@ -793,6 +793,40 @@ def test_on_a_tailnet_the_link_leads_to_the_page_with_the_hold(dashboard, monkey
     assert not [route for route in dashboard.asked if "handoff" in route]
 
 
+@pytest.mark.parametrize("asked", ["looks", "goes to the address", "saves the code", "saves the password", "types the code"])
+def test_after_the_computer_was_restarted_the_vault_opens_too(dashboard, monkeypatch, asked):
+    """The browser's sign-in outlives it, the open vault doesn't."""
+    from tools.dashboard import remote_access
+    from tools.graph import settings_ops
+
+    def restart():
+        settings_ops.set_personal_delegate_audited_key(None)
+        assert _signed_in(dashboard) and not settings_ops.personal_delegate_audited_is_warm()
+    monkeypatch.setattr(settings_ops, "_personal_delegate_audited_key", None)
+    monkeypatch.setattr(remote_access, "stored", lambda: {"mode": "tailscale", "origin": "https://maya.example-net.ts.net", "recorded": True})
+    _begun(dashboard)
+    code, _saved = dashboard.open("newRecovery", "storeRecovery") if asked == "types the code" else (None, None)
+    restart()
+    browser = dashboard
+    if asked == "types the code":
+        browser = Browser(dashboard.base)
+        browser.cookies = dict(dashboard.cookies)       # signed in once, without the hold
+        assert browser.open("heldState")[0]["state"] == "elsewhere" and not settings_ops.personal_delegate_audited_is_warm()
+    said = browser.open(*{"looks": ["heldState"], "goes to the address": ["handOverLink"], "saves the code": ["newRecovery", "storeRecovery"],
+                          "saves the password": [("savePassword", PASSWORD)],
+                          "types the code": [("resumeWithRecovery", (code or {}).get("printable"))]}[asked])
+    assert "request failed" not in str(said) and settings_ops.personal_delegate_audited_is_warm(), (said, browser.asked)
+
+
+def test_a_vault_that_stays_shut_is_not_asked_at_every_look(dashboard, monkeypatch):
+    from tools.graph import settings_ops
+
+    _begun(dashboard)
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: False)
+    dashboard.open("heldState", "heldState", "heldState")
+    assert dashboard.asked.count("POST /api/identity/unlock/password 200") == 1
+
+
 def test_a_page_left_open_overnight_goes_on(dashboard, monkeypatch):
     from tools.dashboard import remote_access
 

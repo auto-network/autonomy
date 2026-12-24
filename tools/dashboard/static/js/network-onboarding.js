@@ -255,7 +255,7 @@
     }
     said.state = await H.findHold((await _fetchJson('/api/identity/personal')).armored_private_key) ? 'here' : 'elsewhere';
     // No sign-in came along (My Tailnet), or it ended: the hold signs in.
-    if (said.state === 'here' && !status.signed_in) await _signInUnfinished();
+    if (said.state === 'here') await _signInIfNeeded(status);
     return said;
   }
 
@@ -360,8 +360,18 @@
   // A page left open overnight: the sign-in may have run out meanwhile.
   async function _stillSignedIn() {
     var status = await _fetchJson('/api/identity/status');
-    if (!status.signed_in && (status.setup || {}).unfinished) await _signInUnfinished();
+    if ((status.setup || {}).unfinished) await _signInIfNeeded(status);
     return status;
+  }
+
+  // Nobody is signed in, or the vault is shut: a sign-in outlives a restart of
+  // the computer, the open vault doesn't, and without it the address never
+  // comes. A vault that stays shut is asked once in a while, not each time.
+  var _openedAt = -Infinity;
+  async function _signInIfNeeded(status, open) {
+    if (status.signed_in && !((status.setup || {}).locked && Date.now() - _openedAt > _tuning.openAgainMs)) return;
+    await _signInUnfinished(open);
+    _openedAt = Date.now();
   }
 
   // Three ways back in, 1: a new code is made and shown; it is stored, and
@@ -404,7 +414,7 @@
       throw new Error('That isn\u2019t the recovery code of this set-up.');
     }
     try {
-      if (!(await _fetchJson('/api/identity/status')).signed_in) await _signInUnfinished(open);
+      await _signInIfNeeded(await _fetchJson('/api/identity/status'), open);
       await H.takeOver({ opened: opened });
     } finally { opened.seed.fill(0); code.fill(0); }
     return { ok: true };
@@ -482,7 +492,7 @@
   // round 4). Whatever comes back afterwards is ignored, and the attempt
   // never reaches the server's register call (ceremony/enrollment.js).
   var _passkeyAttempt = null;
-  var _tuning = { passkeyWaitMs: 60000, workerWaitMs: 90000, workerLookMs: 500 };
+  var _tuning = { passkeyWaitMs: 60000, workerWaitMs: 90000, workerLookMs: 500, openAgainMs: 30000 };
   function _abandonPasskey() {
     var attempt = _passkeyAttempt;
     if (!attempt) return;

@@ -382,7 +382,10 @@ async def get_status(request: Request) -> JSONResponse:
     setup = None
     if identity is not None and await asyncio.to_thread(unfinished_setup.held, personal.payload["armored_private_key"]):
         setup = {"unfinished": True, **await asyncio.to_thread(first_setup.where, request.scope),
-                 "recovery_saved": _factor_policy_state(personal)["recovery"] is not None}
+                 "recovery_saved": _factor_policy_state(personal)["recovery"] is not None,
+                 # A sign-in outlives a restart of the computer, the open vault
+                 # doesn't; without it the address can't come.
+                 "locked": not settings_ops.personal_delegate_audited_is_warm()}
     return JSONResponse({
         **({"setup": setup} if setup else {}),
         # Removing a passkey ends the gate's sessions: Credentials says so.
