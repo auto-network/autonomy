@@ -18,7 +18,7 @@ function realHeldState(what, { local = true, saved = false, name = 'Maya Chen' }
   const status = { signed_in: true, personal_identity: what === 'none' ? null : { display_name: name },
     setup: { unfinished: what === 'here' || what === 'elsewhere', recovery_saved: saved, at_computer: local } };
   const fn = new Function('_hold', '_fetchJson', '_signInUnfinished', '_takeHoldFromAddress', source + ';return heldState;');
-  return fn(async () => ({ forgetHold() {}, findHold: async () => (what === 'here' ? 'the hold' : null) }),
+  return fn(async () => ({ takeHold() {}, forgetHold() {}, findHold: async () => (what === 'here' ? 'the hold' : null) }),
     async () => status, async () => {}, () => {});
 }
 

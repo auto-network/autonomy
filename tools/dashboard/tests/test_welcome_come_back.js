@@ -16,8 +16,8 @@ function realHeldState(what, { local, saved, name, codePage }) {
   const source = KEY.slice(at, KEY.indexOf('\n  }\n', at) + 5);
   const status = { signed_in: true, personal_identity: what === 'none' ? null : { display_name: name },
     setup: { unfinished: what === 'here' || what === 'elsewhere', recovery_saved: saved, at_computer: local, code_page: codePage } };
-  return new Function('_hold', '_fetchJson', '_signInUnfinished', source + ';return heldState;')(
-    async () => ({ forgetHold() {}, findHold: async () => (what === 'here' ? 'the hold' : null) }), async () => status, async () => {});
+  return new Function('_hold', '_fetchJson', '_signInUnfinished', 'window', source + ';return heldState;')(
+    async () => ({ takeHold() {}, forgetHold() {}, findHold: async () => (what === 'here' ? 'the hold' : null) }), async () => status, async () => {}, {});
 }
 
 function page(held, { codePage = false, local = true, name = 'Maya Chen', saved = false, reach = AT, key = {}, givesBack = async () => ({ ok: true, json: async () => ({ name: 'stays' }) }) } = {}) {
