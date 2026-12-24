@@ -222,7 +222,16 @@ wsl_powershell() {
     return 1
 }
 port_is_free() {
-    ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || return 1
+    # Somebody who holds the port and doesn't take the call counts too, after three
+    # seconds (macOS has no `timeout`).
+    local call n=0
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") >/dev/null 2>&1 &
+    call=$!
+    while kill -0 "$call" 2>/dev/null; do
+        [[ $n -lt 30 ]] || { kill "$call" 2>/dev/null; wait "$call" 2>/dev/null; return 1; }
+        n=$((n + 1)); sleep 0.1
+    done
+    ! wait "$call" 2>/dev/null || return 1
     # Under WSL the distro's localhost is relayed from Windows, and a port Windows
     # itself holds (HTTP.sys on 80) is busy there while nothing answers in here.
     local ps win

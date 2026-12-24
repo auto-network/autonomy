@@ -201,7 +201,7 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     bin_dir.mkdir()
     (bin_dir / "docker").write_text(_FAKE_DOCKER.replace("PYTHON", sys.executable))
     (bin_dir / "curl").write_text("#!/bin/sh\nexit ${T_CURL:-0}\n")
-    (bin_dir / "sleep").write_text("#!/bin/sh\n")
+    (bin_dir / "sleep").write_text('#!/bin/sh\ncase "$1" in 0.*) exec /bin/sleep "$1" ;; esac\n')
     for tool in ("docker", "curl", "sleep"):
         (bin_dir / tool).chmod(0o755)
     log = tmp_path / "calls.log"

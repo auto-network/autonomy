@@ -256,7 +256,8 @@ def test_a_first_install_writes_its_settings_into_the_seeded_code_volume(tmp_pat
     assert "--user 1000:1000" in lines[write]
     assert _env_file(tmp_path)["DASHBOARD_PORT"] == "8080"
     assert _env_file(tmp_path)["DASHBOARD_BIND"] == "127.0.0.1"
-    assert "docker cp" not in calls
+    # Nothing is copied into the node, and out of it only the settings an earlier run left.
+    assert {line for line in calls.splitlines() if "docker cp" in line} <= {"docker cp autonomy-dashboard-1:/app/.env -"}
     written = {p for p in tmp_path.rglob("*")} - before
     outside = [p for p in written
                if _code_volume(tmp_path) not in (p, *p.parents)

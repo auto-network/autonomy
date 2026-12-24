@@ -113,7 +113,7 @@ def _busy_and_free_ports():
     holder = socket.socket()
     holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     holder.bind(("127.0.0.1", 0))
-    holder.listen(1)
+    holder.listen(64)  # nobody accepts here: with 1 the third caller hangs
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         free = probe.getsockname()[1]
@@ -497,6 +497,20 @@ def test_the_dashboards_port_is_looked_at_first(script):
         assert check("", f"127.0.0.1:{busy}")[0] is False
     finally:
         holder.close()
+    # One who holds the port and takes no call: in use as well, and soon.
+    with socket.socket() as stuck:
+        stuck.bind(("127.0.0.1", 0))
+        stuck.listen(0)
+        callers = [socket.socket() for _ in range(4)]
+        for caller in callers:
+            caller.setblocking(False)
+            caller.connect_ex(stuck.getsockname())
+        try:
+            goes_on, said = check(stuck.getsockname()[1], "")
+        finally:
+            for caller in callers:
+                caller.close()
+    assert not goes_on and "is in use on this computer" in said
     text = script.read_text()
     first = text.index('check_port "$PORT" "$(recorded_port)" || exit 1')
     work = "docker compose --project-directory" if script is QUICKSTART else "# ── 4. Verify every signature"
