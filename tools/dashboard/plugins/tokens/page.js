@@ -5,7 +5,7 @@
 
 /* Every fixed word on the screen; everything else is the view state. */
 window.TOKENS_WORDS = {
-  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits', estimated: 'Estimated from what each plan reports', uncounted: function (n, of) { return n.toLocaleString() + ' of ' + of.toLocaleString() + ' calls are missing here: their plan or their model can\u2019t be measured yet.'; },
+  sessions: 'Your sessions', background: 'Background', unknown: 'Not recorded which', yours: 'Sessions', unit: 'of your weekly limits', estimated: 'Estimated', notMeasured: 'Not measured', calls: function (n, of) { return n.toLocaleString() + ' of ' + of.toLocaleString() + ' calls'; },
   aboutTitle: 'How this is counted',
   about: ['Each plan says how much of its week is used. That is divided among everything that ran, by how heavy its calls were. So it is an estimate.',
     'Calls you pay for one by one, and work on your own computer, are not in it.'],
@@ -96,6 +96,13 @@ window.tokensPage = function () {
         : [new Date(b[0].at * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' }), W.yesterday];
     },
     dayName: function (i) { return i === 6 ? W.today : i === 5 ? W.yesterday : new Date(this.days[i].at * 1000).toLocaleDateString([], { weekday: 'long' }); },
+    whole: function (d) { return d.sessions === null || d.sessions === undefined ? null : d.sessions + d.background + d.unknown; },
+    /* the round number the bars are drawn against; an hour can be a small part of a percent */
+    scale: function () {
+      var self = this, top = Math.max.apply(null, this.bars().map(function (d) { return self.whole(d) || 0; }).concat(this.zoom === 'day' ? .1 : 1)), ten = Math.pow(10, Math.floor(Math.log10(top)));
+      return +[1, 2, 3, 4, 5, 6, 8, 10].map(function (n) { return n * ten; }).filter(function (n) { return n >= top - 1e-9; })[0].toFixed(3);
+    },
+    mostlyMissing: function (d) { return d.uncounted > d.calls / 2; },
     bar: function (d, k, list) {
       var top = Math.max.apply(null, list.map(function (x) { return (x.sessions || 0) + (x.background || 0) + (x.unknown || 0); }));
       return d[k.f] > 0 ? 'height:' + 100 * d[k.f] / top + '%;background:var(' + k.c + ')' : 'display:none';
