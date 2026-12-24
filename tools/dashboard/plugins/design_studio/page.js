@@ -65,6 +65,17 @@
     'window.dispatchEvent(new CustomEvent("fixture-state-change",{detail:{state:key,data:s}}));' +
     'return true};<\/script>';
 
+  // Every element with words of its own, and those words.
+  function _ownWords(doc) {
+    var out = [];
+    [].forEach.call(doc.body ? doc.body.querySelectorAll('*') : [], function (el) {
+      if (/^(SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName)) return;
+      var words = [].map.call(el.childNodes, function (n) { return n.nodeType === 3 ? n.data : ''; }).join(' ').replace(/\s+/g, ' ').trim();
+      if (words) out.push({ el: el, words: words });
+    });
+    return out;
+  }
+
   function _registerDesignPage() {
     if (!window.Alpine || window.__designStudioDesignPageRegistered) return;
     window.__designStudioDesignPageRegistered = true;
@@ -185,6 +196,7 @@
         init: function () {
           window._designPage = this;
           this._destroyed = false;
+          this._drawn = null;   // the revision that stands in the iframe
           this._loadGen = 0;   // invalidates in-flight fetches on nav/destroy
           this.linkedSessionId = _linkedSessionFromQuery();
           document.body.classList.toggle('route-design-linked', this.linkedSessionMode);
@@ -440,10 +452,41 @@
             '},{passive:true});<\/script>' +
             '</body></html>');
           doc.close();
+          this._drawn = data;
 
           // Auto-capture after render
           var revisionId = this.revisionId;
           setTimeout(function () { captureTabScreenshot(revisionId); }, 1500);
+        },
+
+        // The same design with other states: nothing is written anew. The design
+        // that stands there gets the new states and shows the chosen one again,
+        // so it keeps its place, and what now reads differently glows once.
+        // False when that can't be done; then the revision is drawn whole.
+        _otherWords: function (data) {
+          var before = this._drawn;                                          // what stands there, not what was last fetched
+          function states(d) {
+            try { var f = JSON.parse(d.fixture || '{}'); return f && f.states && typeof f.states === 'object' && Object.keys(f.states).length ? f.states : null; } catch (e) { return null; }
+          }
+          function html(d) { var l = (d && d.variants) || []; return l.length ? l[l.length - 1].html || '' : null; }
+          var now = before && data && html(before) !== null && html(before) === html(data) && states(before) && states(data);
+          var iframe = document.getElementById('design-iframe'), win = iframe && iframe.contentWindow;
+          if (!now || !win || typeof win.__applyFixtureState !== 'function' || !win.FIXTURE_STATES) return false;
+          var keys = Object.keys(now), key = keys.indexOf(this.fixtureState) >= 0 ? this.fixtureState : keys[0];
+          var read = _ownWords(win.document).reduce(function (m, x) { m[x.words] = 1; return m; }, {});
+          win.FIXTURE_STATES = win.JSON.parse(JSON.stringify(now));       // its own objects, as when it was written
+          if (!win.__applyFixtureState(key)) return false;
+          this.fixtureStates = keys;
+          this.fixtureState = key;
+          win.requestAnimationFrame(function () {                          // Alpine writes the words a moment later
+            _ownWords(win.document).forEach(function (x) {
+              if (!read[x.words] && x.el.animate) x.el.animate([{ backgroundColor: 'rgba(255,205,90,.42)' }, { backgroundColor: 'rgba(255,205,90,0)' }], { duration: 1800, easing: 'ease-out' });
+            });
+          });
+          this._drawn = data;
+          var revisionId = this.revisionId;
+          setTimeout(function () { captureTabScreenshot(revisionId); }, 1500);
+          return true;
         },
 
         // Toolbar strip → the iframe's hook. The design keeps its own data;
@@ -641,7 +684,7 @@
             // writes into the global #design-iframe.
             this.$nextTick(function () {
               if (this._destroyed || gen !== this._loadGen) return;
-              this._injectIframe(data);
+              if (!this._otherWords(data)) this._injectIframe(data);
             }.bind(this));
 
             // Update URL without navigation
