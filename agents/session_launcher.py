@@ -2248,6 +2248,13 @@ DIND_VOLUME_PREFIX = "autonomy-dind-"
 DIND_VOLUME_LABEL = "autonomy.session"
 
 
+def keeps_dind_volume(runtime: str, needs_nested_docker: bool) -> bool:
+    """Whether a session under *runtime* gets that volume. Sysbox would give a
+    nested dockerd a store by itself, but removes it with the container, so a
+    resumed session would have lost its images and volumes."""
+    return runtime == "privileged" or (runtime == "sysbox" and needs_nested_docker)
+
+
 def dind_volume_name(session: str) -> str:
     return f"{DIND_VOLUME_PREFIX}{session}"
 
@@ -3657,7 +3664,7 @@ def launch_session(
 
     _lap("preflight")
     dind_args: list[str] = []
-    if resolved_runtime == "privileged":
+    if keeps_dind_volume(resolved_runtime, needs_nested_docker):
         dind_volume = _ensure_dind_volume(name, (metadata or {}).get("org"))
         if dind_volume is None:
             return None

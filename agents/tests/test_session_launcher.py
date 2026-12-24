@@ -2840,10 +2840,11 @@ def docker_volumes(monkeypatch):
     return calls
 
 
-def test_privileged_session_mounts_its_labelled_dind_volume(
-    tmp_path, fake_creds, fake_crosstalk, docker_volumes,
+@pytest.mark.parametrize("runtime", [None, "sysbox"])
+def test_nested_docker_session_mounts_its_labelled_dind_volume(
+    tmp_path, fake_creds, fake_crosstalk, docker_volumes, runtime,
 ):
-    _run(name="auto-dind", needs_nested_docker=True,
+    _run(name="auto-dind", needs_nested_docker=True, runtime=runtime,
          output_dir=str(tmp_path / "a"))
     create = [c for c in docker_volumes if c[:3] == ["docker", "volume", "create"]]
     assert create == [["docker", "volume", "create",
@@ -2857,18 +2858,18 @@ def test_privileged_session_mounts_its_labelled_dind_volume(
     assert i < run.index("session-widgets")
 
     # A resume/restart reuses the same volume: no second create.
-    _run(name="auto-dind", needs_nested_docker=True,
+    _run(name="auto-dind", needs_nested_docker=True, runtime=runtime,
          output_dir=str(tmp_path / "b"))
     assert len([c for c in docker_volumes
                 if c[:3] == ["docker", "volume", "create"]]) == 1
     assert len([c for c in docker_volumes if c[:2] == ["docker", "run"]]) == 2
 
 
-@pytest.mark.parametrize("runtime", ["standard", "sysbox"])
-def test_unprivileged_session_gets_no_dind_volume(
-    tmp_path, fake_creds, fake_crosstalk, docker_volumes, runtime,
+@pytest.mark.parametrize("runtime,nested", [("standard", True), ("sysbox", False)])
+def test_session_without_nested_docker_gets_no_dind_volume(
+    tmp_path, fake_creds, fake_crosstalk, docker_volumes, runtime, nested,
 ):
-    _run(needs_nested_docker=True, runtime=runtime,
+    _run(needs_nested_docker=nested, runtime=runtime,
          output_dir=str(tmp_path / "a"))
     assert not any(c[:2] == ["docker", "volume"] for c in docker_volumes)
     run = [c for c in docker_volumes if c[:2] == ["docker", "run"]][0]

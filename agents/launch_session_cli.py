@@ -387,13 +387,6 @@ def main() -> int:
         ]
         if session_runtime == "privileged":
             cmd.insert(2, "--privileged")
-            # Same per-session nested-Docker volume as launch_session.
-            from agents.session_launcher import _ensure_dind_volume
-            dind_volume = _ensure_dind_volume(args.name, org)
-            if dind_volume is None:
-                return 1
-            cmd.extend(["--mount",
-                        f"type=volume,src={dind_volume},dst=/var/lib/docker"])
         elif session_runtime != "standard":
             docker_runtime = (
                 "sysbox-runc"
@@ -401,6 +394,14 @@ def main() -> int:
                 else session_runtime
             )
             cmd.insert(2, f"--runtime={docker_runtime}")
+        # Same per-session nested-Docker volume as launch_session.
+        from agents.session_launcher import _ensure_dind_volume, keeps_dind_volume
+        if keeps_dind_volume(session_runtime, needs_nested_docker):
+            dind_volume = _ensure_dind_volume(args.name, org)
+            if dind_volume is None:
+                return 1
+            cmd.extend(["--mount",
+                        f"type=volume,src={dind_volume},dst=/var/lib/docker"])
         # The container carries no scope variable: its org is stamped on
         # the session token and enforced server-side (auto-nuupw's misfiling
         # class is closed by the token, not by an env export).
