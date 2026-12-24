@@ -551,12 +551,28 @@ def test_a_tab_that_came_second_goes_on_with_the_first_ones_key(dashboard):
     assert began["ok"] is True and state["state"] == "here" and _key() == key
 
 
-@pytest.mark.parametrize("what", ["nobody waits for the answer", "sessions can't be ended", "always something slips in",
+def _signed_in(browser) -> bool:
+    import httpx
+    return httpx.get(browser.base + "/api/identity/session", cookies=browser.cookies, timeout=30).json()["unlocked"] is True
+
+
+def test_sign_ins_that_cannot_be_ended_leave_everything_as_it_was(dashboard, monkeypatch):
+    from tools.dashboard.dao import identity_sessions
+
+    def broken(**_kw):
+        raise identity_sessions.SessionStoreError("broken")
+    _begun(dashboard)
+    key = _key()
+    monkeypatch.setattr(identity_sessions, "revoke_all", broken)
+    assert _again(dashboard).status_code == 500
+    time.sleep(0.6)
+    assert _key() == key and dashboard.ended == [] and dashboard.open("heldState")[0]["state"] == "here"
+
+
+@pytest.mark.parametrize("what", ["nobody waits for the answer", "memory can't be cleared", "always something slips in",
                                   "a copy can't be put back"])
 def test_once_begun_the_worker_ends_whatever_happens(dashboard, monkeypatch, what):
     import sqlite3
-
-    from tools.dashboard.dao import identity_sessions
 
     def broken(*_a, **_kw):
         raise sqlite3.OperationalError("broken")
@@ -564,9 +580,13 @@ def test_once_begun_the_worker_ends_whatever_happens(dashboard, monkeypatch, wha
     def slips():
         raise start_again._SlippedIn("personal")
     _begun(dashboard)
+    assert _signed_in(dashboard)
+    cleared = []
+    forget_in_memory = start_again._forget_in_memory
+    monkeypatch.setattr(start_again, "_forget_in_memory", lambda: (cleared.append(True), forget_in_memory()))
     raises = None
-    if what == "sessions can't be ended":
-        monkeypatch.setattr(identity_sessions, "revoke_all", broken)
+    if what == "memory can't be cleared":
+        monkeypatch.setattr(start_again, "_forget_in_memory", lambda: (cleared.append(True), broken()))
     elif what == "always something slips in":
         monkeypatch.setattr(start_again, "_shut_the_stores", slips)
         raises = start_again._SlippedIn
@@ -579,6 +599,7 @@ def test_once_begun_the_worker_ends_whatever_happens(dashboard, monkeypatch, wha
     else:
         start_again.start_again()               # called by itself: no answer, no task after it
     _wait_for_the_end(dashboard)
+    assert not _signed_in(dashboard) and cleared
     there = identity_routes._personal_member()
     if what == "a copy can't be put back":
         assert there is not None and start_again._folder().is_dir()      # it can be tried again
@@ -592,3 +613,10 @@ def test_a_tab_with_an_old_hold_finds_the_one_another_tab_has_kept(dashboard):
     dashboard.session = {HOLD: "o" * 43}
     state, saved = dashboard.open("heldState", ("savePassword", PASSWORD))
     assert state["state"] == "here" and saved == {"ok": True} and dashboard.session == {}
+
+
+def test_a_try_stays_as_long_as_its_key_may_still_come(dashboard):
+    """The answer never came, and nobody is here yet: the store may be under way."""
+    said = dashboard.open(("beginHeld", {"name": "Maya"}), drop=["POST /api/identity/personal"])[0]
+    assert said == "Failed to fetch"
+    assert [name for name in dashboard.local if name.startswith(HOLD + ".try.")]

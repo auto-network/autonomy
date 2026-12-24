@@ -294,7 +294,9 @@
       // Kept when it can't be told whether the key was stored. 'here': it
       // was, this one or another tab's of this browser; that one goes on.
       var after = await heldState().catch(function () { return null; });
-      if (after && after.state !== 'here') H.forgetTry(place);
+      // An answer that never came may belong to a store still under way: then
+      // the try stays, and harms nobody. A refusal is certain.
+      if (after && after.state !== 'here' && !(e && e.name === 'TypeError')) H.forgetTry(place);
       if (!after || after.state !== 'here') throw e;
     }
     armor = armor || (await _fetchJson('/api/identity/personal')).armored_private_key;

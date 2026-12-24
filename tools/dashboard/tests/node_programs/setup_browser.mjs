@@ -27,7 +27,9 @@ const cookies = { ...(q.cookies || {}) };
 const asked = [];
 let again = false;
 const lose = new Set(q.lose || []);          // answers that never arrive
+const drop = new Set(q.drop || []);          // requests that never leave
 const fetchHere = async (url, options = {}) => {
+  if (drop.delete(`${options.method || 'GET'} ${String(url).split('?')[0]}`)) throw new TypeError('Failed to fetch');
   const where = String(url).startsWith('http') ? String(url) : q.base + url;
   const headers = { Origin: q.base, ...(options.headers || {}), Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') };
   // One process in the test: after start-again it stands for the next worker.

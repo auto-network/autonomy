@@ -176,6 +176,10 @@ def start_again() -> str:
             name = "stays"
         tickets = _ticket()
         link_serving_supervisor.get_supervisor().stop_all()
+        # The sign-ins lie in a store of their own, which isn't put back: none
+        # of the old key's may be there for the next person. First, while
+        # nothing is changed yet; whoever still has the hold signs in again.
+        identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
         # From here on there is one way out: this worker ends, whatever is
         # raised and whoever has gone away before the answer. Its memory
         # belongs to the old key, and the stores stay shut as long as it lives.
@@ -195,16 +199,22 @@ def start_again() -> str:
                 except _SlippedIn:
                     if attempt == 2:
                         raise
-            for last in (lambda: identity_sessions.revoke_all(reason="set-up begun again", now=time.time()),
-                         _forget_in_memory, unlock_routes.bust_enforce_cache, forget):
-                try:
-                    last()
-                except Exception:       # noqa: BLE001 - done all the same; the next worker starts without it
-                    logger.exception("start again: something of the old set-up was left lying")
+            _left_lying(forget)
         finally:
+            # Also when it broke off: the key may be gone by then.
+            _left_lying(_forget_in_memory)
+            _left_lying(unlock_routes.bust_enforce_cache)
             _end_in(ANSWER_WITHIN_S)
         logger.warning("start again: the unfinished set-up is gone (name: %s)", name)
         return name
+
+
+def _left_lying(clear) -> None:
+    """Clear something away that the next worker can do without."""
+    try:
+        clear()
+    except Exception:       # noqa: BLE001 - said, and the rest goes on
+        logger.exception("start again: something of the old set-up was left lying")
 
 
 #: How long putting the copies back may take at most, and how long the answer
