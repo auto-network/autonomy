@@ -21,7 +21,7 @@ def dashboard(port: int, terms: str) -> None:
 
     import uvicorn
 
-    from agents import dispatch_db, librarian_db
+    from agents import dispatch_db, librarian_db, organization_trust
     from tools.dashboard import server
     from tools.dashboard.dao import auth_db
     from tools.graph import harness_credentials as hv, settings_ops
@@ -51,6 +51,7 @@ def dashboard(port: int, terms: str) -> None:
         "name": "shop", "image": "autonomy-session", "dispatch_labels": ["shop"],
         "env": {"TOKEN": f"credential:{ORG}:{NAME}", "MODE": "fast"},
         "vault_links": [{"vault": NAME, "path": "/home/agent/license"}]}, org=ORG)
+    organization_trust.look_once()                          # as when the dashboard starts: this organization was here
     token = "dispatcher-token"
     auth_db.insert_scoped_service_token(
         hashlib.sha256(token.encode()).hexdigest(), "dispatcher-monitor",
