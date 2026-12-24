@@ -203,7 +203,30 @@ def ask(items: list[dict], *, by_person: bool = False, first: bool = False) -> s
             "workspaces": [item for item, asked in zip(items, waiting) if not asked][:MAX_WORKSPACES],
             "first": first, "machine": here, "machines": others})
         logger.info("workspace reach: %s asks for %s", record.approval_id, [key_of(i) for i in items])
+        _take_back_the_outdated(statuses, items, here)
         return record.approval_id
+
+
+def _take_back_the_outdated(statuses, items: list[dict], here: str) -> None:
+    """The open requests of this machine that one for *items* leaves nothing
+    of. Another machine's stay: it has its own folders, and maybe the
+    workspace as it was."""
+    new = {key_of(item): item for item in items}
+
+    def outdated(old: dict) -> bool:
+        now = new.get(key_of(old))
+        return now is not None and (old["runs"] != now["runs"] or old["workspace"] == machine_reach.MAILBOX
+                                    or set(old["has"]) <= set(now["has"]))
+    for status in statuses:
+        payload = status.request.payload
+        request = payload.get("request") or {}
+        if payload.get("kind") != KIND or status.state != "open" or request.get("machine") != here:
+            continue
+        if all(map(outdated, request["workspaces"])):
+            try:
+                _approvals().cancel_from_producer(status.request.approval_id, PRODUCER)
+            except ApprovalServiceError as exc:         # answered or expired by now
+                logger.info("workspace reach: %s isn't taken back: %s", status.request.approval_id, exc)
 
 
 def ask_for(needs: machine_reach.NeedsTheOperator, *, by_person: bool) -> str | None:

@@ -393,3 +393,53 @@ def test_one_that_cant_be_shown_doesnt_keep_the_others_from_being_asked(world, m
     if odd.id:
         with pytest.raises(machine_reach.NotGiven, match="can't be shown"):
             machine_reach.foreseen(odd)
+
+
+# ── a request that can't be right any more ──
+
+def _open_ids(world):
+    return {s.request.approval_id for s in world.open()}
+
+
+def test_a_newer_request_takes_the_outdated_one_back(world):
+    old = _held_back(world)
+    world.recipe["dockerfile"] = "FROM another"
+    new = _held_back(world)
+    assert _open_ids(world) == {new} and new != old
+    world.answer(new, "acme:goose")
+    _start(world)
+
+
+def test_one_that_asks_for_more_takes_the_lesser_back_and_not_the_other_way_round(world):
+    from tools.dashboard.workspace_reach_central import ask, item_for
+    goose = world.spaces["acme", "goose"]
+    _, runs = machine_reach.foreseen(goose)
+    less = ask([item_for(goose, {"network"}, runs)])
+    more = ask([item_for(goose, {"network", "all-rights"}, runs)])
+    assert _open_ids(world) == {more} != {less}
+    other = ask([item_for(goose, {"network"}, runs)])
+    assert _open_ids(world) == {more, other}
+
+
+def test_a_list_stays_while_anything_in_it_is_still_open(world):
+    reach.ask_for_the_waiting()
+    (first,) = _open_ids(world)
+    world.spaces["acme", "goose"].image = "acme/another"
+    new = _held_back(world)
+    assert _open_ids(world) == {first, new}                                 # the other workspace waits for it
+
+
+def test_another_computers_request_stays(world, monkeypatch):
+    old = _held_back(world)
+    world.machine("home")
+    monkeypatch.setattr(reach, "_machines", lambda: ("Home", ["SJC"]))
+    world.recipe["dockerfile"] = "FROM another"
+    new = _held_back(world)
+    assert _open_ids(world) == {old, new}
+
+
+def test_changed_mail_servers_take_the_old_question_back(world, mailbox):
+    old = reach.ask_for_mailbox("acme")
+    mailbox["acme"] = {"mailbox:mail.password@imap.example.org:993"}
+    new = reach.ask_for_mailbox("acme")
+    assert _open_ids(world) == {new} != {old}
