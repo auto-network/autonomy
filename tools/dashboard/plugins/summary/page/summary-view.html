@@ -252,7 +252,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 <script>
 (function boot(n){
  var root=document.getElementById('sv');
- if(!window.FIXTURE||!window.FIXTURE.orgs){if(n<60)setTimeout(boot,100,n+1);return}
+ if(!window.FIXTURE||!window.FIXTURE.orgs){setTimeout(boot,n<60?100:500,n+1);return}        /* a busy computer may take long for the first state; the page starts whenever it comes */
  if(root.dataset.init)return;root.dataset.init=1;
 
  /* the seam: production supplies SUMMARY_TRANSPORT and calls SUMMARY_VIEW.replace(state) */
