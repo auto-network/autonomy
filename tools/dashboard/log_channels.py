@@ -21,6 +21,13 @@ duplicated; buckets for the spammers". So:
 * rotation: size-based, ``DASHBOARD_LOG_MAX_BYTES`` × ``DASHBOARD_LOG_BACKUPS``
   per channel (default 50 MB × 5 — days at post-hygiene rates).
 
+The files are written by a thread of its own (:class:`_Writer`), never by the
+one that logs: a write waits for the disk, and on the event loop everybody
+waited with it (seen 2026-12-24: 32 s, once, while images were being built).
+What waits to be written has a limit; beyond it lines are left out, and one
+line says how many. WARNING and above also go to stdout at once, so whatever
+ends the process leaves its reason there.
+
 Installed programmatically and idempotently (handlers are tagged and replaced
 on re-configure) rather than through ``dictConfig``: ``dictConfig`` closes
 every existing handler, which under pytest kills the capture handlers of the
@@ -37,10 +44,14 @@ Environment:
 
 from __future__ import annotations
 
+import copy
 import logging
 import logging.handlers
 import os
 import sys
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
@@ -77,6 +88,14 @@ CHANNELS: dict[str, tuple[str, ...]] = {
 _TAG = "_dashboard_log_channel"
 _DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 _DEFAULT_BACKUPS = 5
+#: What may wait to be written: lines, and characters in all of them.
+MAX_WAITING, MAX_WAITING_CHARS = 20_000, 8 * 1024 * 1024
+#: How long the end of the process waits for the disk.
+DRAIN_S = 5.0
+#: Uvicorn's last lines. After them it raises the signal that ended it once
+#: more, and the process is gone without ``logging.shutdown``: with these,
+#: everything that waits is written before it goes on.
+_LAST_LINES = ("Application shutdown complete", "Finished server process")
 
 logger = logging.getLogger(__name__)
 
@@ -142,14 +161,175 @@ def _remove_tagged(target: logging.Logger) -> None:
                 pass
 
 
+def _say(text: str) -> None:
+    """One line to stdout, past the channels."""
+    try:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {__name__} WARNING {text}", flush=True)
+    except Exception:
+        pass
+
+
+class _NoLock:
+    """Only the one thread writes a file; whoever ends the process must not
+    wait for it (``logging.shutdown`` takes every handler's lock)."""
+
+    def acquire(self, *_args) -> bool:
+        return True
+
+    def release(self) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        pass
+
+
+class _File(logging.handlers.RotatingFileHandler):
+    """A channel's file. One that can't be written to is said once, until a
+    line goes through again."""
+
+    failing = False
+
+    def createLock(self) -> None:
+        self.lock = _NoLock()
+
+    def flush(self) -> None:
+        if not _writer.stuck():
+            super().flush()
+
+    def close(self) -> None:
+        if not _writer.stuck():
+            super().close()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._failed = False
+        super().emit(record)
+        if self.failing and not self._failed:
+            self.failing = False
+            _say(f"{self.baseFilename} is written to again")
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        self._failed = True
+        if not self.failing:
+            self.failing = True
+            _say(f"{self.baseFilename} can't be written to; its lines are lost: {sys.exc_info()[1]}")
+
+
+class _Writer:
+    """The one thread that writes the channels' files, in the order in which
+    the lines came."""
+
+    def __init__(self) -> None:
+        self._waiting: deque[tuple[logging.Handler, logging.LogRecord, int]] = deque()
+        self._chars = 0
+        self._writing = False
+        self._left_out = 0
+        self._written = 0
+        #: What had been written when somebody last waited in vain.
+        self._stood_at: int | None = None
+        self._thread: threading.Thread | None = None
+        # Reentrant: a signal handler may log while its own thread is in here.
+        self._change = threading.Condition(threading.RLock())
+
+    def put(self, file: logging.Handler, record: logging.LogRecord) -> None:
+        size = len(record.msg)
+        with self._change:
+            if len(self._waiting) >= MAX_WAITING or self._chars + size > MAX_WAITING_CHARS:
+                self._left_out += 1
+                if self._left_out > 1:
+                    return
+            else:
+                self._waiting.append((file, record, size))
+                self._chars += size
+                size = -1
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True, name="log-writer")
+                self._thread.start()
+            self._change.notify_all()
+        if size >= 0:
+            _say("the disk is too slow for the logs; lines are left out until it has caught up")
+
+    def _run(self) -> None:
+        while True:
+            with self._change:
+                while not self._waiting:
+                    self._change.wait()
+                file, record, size = self._waiting.popleft()
+                self._chars -= size
+                self._writing = True
+                left_out = 0
+                if self._left_out and len(self._waiting) < MAX_WAITING // 2:
+                    left_out, self._left_out = self._left_out, 0
+            try:
+                file.handle(record)
+                if left_out:
+                    file.handle(logging.LogRecord(__name__, logging.WARNING, __file__, 0, f"{left_out} log lines "
+                                                  "(of all files) are missing here: the disk was too slow", None, None))
+            except Exception:  # noqa: BLE001 — this thread must not end
+                pass
+            finally:
+                with self._change:
+                    self._writing = False
+                    self._written += 1
+                    self._change.notify_all()
+
+    def stuck(self) -> bool:
+        """Whether somebody waited in vain and nothing has been written since.
+        Never to the writing thread itself."""
+        return self._stood_at == self._written and threading.current_thread() is not self._thread
+
+    def drain(self, seconds: float) -> None:
+        """Wait until everything is written. When the disk is stuck: once, not
+        for every file, and one line says what is lost with the process."""
+        with self._change:
+            if self.stuck() or self._change.wait_for(lambda: not self._waiting and not self._writing, seconds):
+                return
+            self._stood_at, left = self._written, len(self._waiting) + self._writing
+        _say(f"the disk doesn't take the logs: {left} lines are not written yet")
+
+
+_writer = _Writer()
+
+
+class _Beside(logging.Handler):
+    """Hands a channel's lines to :data:`_writer`. ``logging.shutdown``, which
+    runs when the process ends, flushes it as any other handler."""
+
+    def __init__(self, file: _File) -> None:
+        super().__init__(file.level)
+        self.file = file
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            # As logging.handlers.QueueHandler.prepare: the text is made now,
+            # its arguments may be something else by the time it is written.
+            text = self.format(record)
+            record = copy.copy(record)
+            record.msg = record.message = text
+            record.args = record.exc_info = record.exc_text = record.stack_info = None
+            _writer.put(self.file, record)
+            if record.name == "uvicorn.error" and text.startswith(_LAST_LINES):
+                self.flush()
+        except Exception:
+            self.handleError(record)
+
+    def flush(self) -> None:
+        _writer.drain(DRAIN_S)
+
+    def close(self) -> None:
+        self.flush()
+        self.file.close()
+        super().close()
+
+
 def _file_handler(path: Path, channel: str, max_bytes: int, backups: int,
                   formatter: logging.Formatter) -> logging.Handler:
-    handler = logging.handlers.RotatingFileHandler(
-        path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8",
-    )
-    handler.setLevel(logging.INFO)
-    handler.setFormatter(formatter)
-    return _tag(handler, channel)
+    file = _File(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
+    file.setLevel(logging.INFO)
+    file.setFormatter(formatter)
+    return _tag(_Beside(file), channel)
 
 
 class _StdoutHandler(logging.StreamHandler):
