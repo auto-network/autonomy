@@ -773,6 +773,8 @@ services:
     logging:
       driver: json-file
       options: { max-size: "20m", max-file: "5" }
+    environment:
+      DOLT_DISABLE_EVENT_FLUSH: "1"  # sends its maker nothing about its use
     volumes:
       - dolt-data:/var/lib/dolt
 

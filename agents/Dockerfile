@@ -262,6 +262,9 @@ RUN codex --version > /dev/null 2>&1 || echo "WARN: codex not functional" \
     && grok --version > /dev/null 2>&1 || echo "WARN: grok not functional" \
     && agent-browser --version > /dev/null 2>&1 || echo "WARN: agent-browser not functional"
 
+# bd, gh and dolt send their makers what commands are run unless told not to.
+ENV BD_DISABLE_METRICS=1 GH_TELEMETRY=false DOLT_DISABLE_EVENT_FLUSH=1
+
 # Every program fetched above is for this image's own processor: under a
 # translation a wrong one may answer here and fail on somebody's machine.
 RUN own="$(od -An -tu2 -j18 -N2 /bin/sh)"; for program in bd dolt desync; do \
