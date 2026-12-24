@@ -232,6 +232,23 @@ def test_an_unmapped_owner_is_refused(w):
     assert ("other", "acme-org") in w.tokens_asked and not (w.repos / "github.com" / "other").exists()
 
 
+@pytest.mark.parametrize("problem", ["absent", "locked"])
+def test_without_a_token_nothing_is_served_from_the_copy_here(w, monkeypatch, problem):
+    """The copies are one per repository for the whole computer: one that is
+    here says nothing about what this organization may read."""
+    conf = w.write_config("acme")
+    w.client(conf, "ls-remote", "https://github.com/acme/app.git")   # fetched with a token
+    assert w.clone.is_dir()
+
+    def token_for(owner, *, org):
+        raise GithubCredentialError("no token", owner=owner, credential="acme-org:github.token", problem=problem)
+
+    for refresh in (True, False):
+        with pytest.raises(git_fetch.Refused):
+            git_fetch.clone_for.func("acme", "app", "acme-org", refresh=refresh, token_for=token_for,
+                                     repos_dir=w.repos)
+
+
 def test_a_request_without_the_bearer_is_refused(w):
     conf = w.write_config("acme")
     conf.write_text("\n".join(l for l in conf.read_text().splitlines() if "extraHeader" not in l))

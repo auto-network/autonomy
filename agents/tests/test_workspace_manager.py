@@ -508,8 +508,11 @@ def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
 DEFINED = {"title": "GitHub token", "scope": "member", "tier": "audited", "onboard": False}
 
 
-def _needs(monkeypatch, tmp_path, *, rows, definition=DEFINED, git_says=None):
-    """The real fetch for library/widgets over a store of *rows*; the failure."""
+PRIVATE = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+
+
+def _library(monkeypatch, *, rows, definition=DEFINED, git_says=None):
+    """An organization over a store of *rows*, and a git that says *git_says*."""
     from tools.graph import org_ops, settings_ops
     from tools.graph.schemas import vault_definition
 
@@ -523,6 +526,11 @@ def _needs(monkeypatch, tmp_path, *, rows, definition=DEFINED, git_says=None):
             return ""
         raise wm.WorkspaceError(f"git {' '.join(args)} failed (rc=128): {git_says}")
     monkeypatch.setattr(wm, "_run_git", git)
+
+
+def _needs(monkeypatch, tmp_path, **kw):
+    """The real fetch for library/widgets; the failure."""
+    _library(monkeypatch, **kw)
     with pytest.raises(wm.WorkspaceError) as err:
         wm.ensure_managed_clone("git@github.com:library/widgets.git", repos_dir=tmp_path, org="library")
     return err.value
@@ -533,7 +541,7 @@ NAMES = {"org": "Lending Library", "secret": "GitHub token", "entry": "library:g
 
 
 def test_a_missing_token_is_named_with_its_organization(monkeypatch, tmp_path):
-    failed = _needs(monkeypatch, tmp_path, rows=MAPPED)
+    failed = _needs(monkeypatch, tmp_path, rows=MAPPED, git_says=PRIVATE)
     assert (failed.kind, failed.about) == ("secret-missing", NAMES)
     assert "library:github.token" in str(failed)  # the log keeps the detail
 
@@ -541,19 +549,89 @@ def test_a_missing_token_is_named_with_its_organization(monkeypatch, tmp_path):
 def test_it_is_named_as_this_computer_calls_the_organization(monkeypatch, tmp_path):
     """So its button opens the step of an organization that is here."""
     elsewhere = {"autonomy.github.credential": {"payload": {"credential": "harbor:github.token"}}}
-    failed = _needs(monkeypatch, tmp_path, rows=elsewhere)
+    failed = _needs(monkeypatch, tmp_path, rows=elsewhere, git_says=PRIVATE)
     assert (failed.kind, failed.about) == ("secret-missing", NAMES)
 
 
 @pytest.mark.parametrize("definition", [None, {**DEFINED, "scope": "organization"}])
 def test_a_token_no_member_can_add_offers_no_step(monkeypatch, tmp_path, definition):
-    assert _needs(monkeypatch, tmp_path, rows=MAPPED, definition=definition).kind == "secret-not-described"
+    assert _needs(monkeypatch, tmp_path, rows=MAPPED, definition=definition, git_says=PRIVATE).kind == "secret-not-described"
 
 
 def test_a_locked_vault_is_not_a_missing_token(monkeypatch, tmp_path):
     locked = {"autonomy.vault.audited": {"payload": None, "vault_error": {"reason": "no_key_holder"}}}
-    failed = _needs(monkeypatch, tmp_path, rows={**MAPPED, **locked})
+    failed = _needs(monkeypatch, tmp_path, rows={**MAPPED, **locked}, git_says=PRIVATE)
     assert (failed.kind, failed.about) == ("secret-locked", NAMES)
+
+
+LOCKED = {"autonomy.vault.audited": {"payload": None, "vault_error": {"reason": "no_key_holder"}}}
+
+
+@pytest.mark.parametrize("rows", [MAPPED, {**MAPPED, **LOCKED}], ids=["missing", "locked"])
+def test_a_public_repository_is_fetched_without_its_token(monkeypatch, tmp_path, rows):
+    """Seen 2026-12-24: a new computer's first session stopped for a token,
+    though the organization's repository is public."""
+    _library(monkeypatch, rows=rows)
+    calls = _record_git(monkeypatch)
+    url = "git@github-library:library/widgets.git"
+
+    wm.ensure_managed_clone(url, repos_dir=tmp_path, org="library")
+
+    args, kw = calls[0]
+    assert args[:2] == ["clone", url] and not kw["secrets"]
+    env = kw["env"]
+    pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert not any(v for k, v in pairs.items() if k.endswith("extraHeader"))
+    out = subprocess.run(["git", "ls-remote", "--get-url", url], env=env, cwd="/",
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert out == "https://github.com/library/widgets.git"
+
+
+def test_no_other_sign_in_of_the_computer_slips_in(monkeypatch, tmp_path):
+    """The real git against a server that wants a sign-in: a ~/.netrc and an
+    askpass program are there, and neither is used."""
+    import http.server
+    import threading
+
+    sent = []
+
+    class Wants(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            sent.append(self.headers.get("Authorization"))
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="x"')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Wants)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (tmp_path / ".netrc").write_text("machine 127.0.0.1 login somebody password else\n")
+    (tmp_path / ".netrc").chmod(0o600)
+    ask = tmp_path / "ask"
+    ask.write_text("#!/bin/sh\necho somebody\n")
+    ask.chmod(0o755)
+    (tmp_path / ".gitconfig").write_text(f'[url "http://127.0.0.1:{server.server_port}/"]\n'
+                                         "\tinsteadOf = https://github.com/library/\n"
+                                         f"[core]\n\taskPass = {ask}\n[credential]\n\thelper = store\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.setenv(name, str(ask))
+    try:
+        with pytest.raises(wm.WorkspaceError, match="could not read Username"):
+            wm._run_git(["ls-remote", "https://github.com/library/widgets.git"], timeout=30,
+                        **wm._token_git_auth("github.com", None))
+    finally:
+        server.shutdown()
+    assert sent and set(sent) == {None}
+
+
+def test_a_fetch_that_fails_otherwise_does_not_ask_for_the_token(monkeypatch, tmp_path):
+    failed = _needs(monkeypatch, tmp_path, rows=MAPPED,
+                    git_says="fatal: unable to access 'https://github.com/': Could not resolve host: github.com")
+    assert getattr(failed, "kind", None) is None and "Could not resolve host" in str(failed)
 
 
 def test_a_damaged_token_keeps_the_general_sentence(monkeypatch, tmp_path):

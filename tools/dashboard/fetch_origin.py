@@ -66,7 +66,7 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
     try:
-        token = token_for(slug.split("/", 1)[0], org=org)
+        token, missing = wm.token_or_none(token_for, slug.split("/", 1)[0], org)
     except GithubCredentialError as exc:
         raise Refused(str(exc)) from exc
 
@@ -75,6 +75,8 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
             wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S,
                                             auth=wm._token_git_auth(host, token))
         except wm.WorkspaceError as exc:
+            if missing is not None and wm.sign_in_wanted(exc):
+                raise Refused(str(missing)) from exc
             raise FetchError(str(exc)) from exc
         after = _tracking(clone)
     logger.info("fetch-origin: %s/%s from %s: %d branches (org %s)",

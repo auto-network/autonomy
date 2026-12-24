@@ -56,7 +56,7 @@ class World:
         def spy(argv, *a, **kw):
             self.calls.append((list(argv), dict(kw.get("env") or {})))
             env = {**(kw.get("env") or ENV), "GIT_CONFIG_GLOBAL": "/dev/null"}
-            if env.get("GIT_CONFIG_KEY_0", "").endswith(".extraHeader"):
+            if env.get("GIT_CONFIG_KEY_0", "").endswith((".extraHeader", "credential.helper")):
                 # the dashboard's authenticated git, not a session's
                 n = int(env["GIT_CONFIG_COUNT"])
                 env[f"GIT_CONFIG_KEY_{n}"] = f"url.{self.github}.insteadOf"
@@ -190,6 +190,32 @@ def test_refusals_fetch_nothing(w, case):
     assert e.value.reasons and w.fetches() == []
     if case == "no-credential":
         assert "acme" in e.value.reasons[0]
+
+
+def _absent(owner, *, org):
+    raise GithubCredentialError(f"no token for {owner!r}", owner=owner, credential="acme-org:github.token",
+                                problem="absent")
+
+
+def test_a_public_repository_is_fetched_without_a_token(w):
+    w.on_github("branch", "fresh")
+    assert w.fetch(token_for=_absent)["fetched"]
+    assert "origin/fresh" in w.remote_branches_seen_by_session()
+    [(_argv, env)] = w.fetches()
+    assert not any("Authorization" in v for v in env.values())
+
+
+@pytest.mark.parametrize("git_says, error, words", [
+    ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "Refused", "no token for"),
+    ("fatal: unable to access 'https://github.com/': Could not resolve host: github.com", "FetchError", "resolve host"),
+])
+def test_without_a_token_only_a_wanted_sign_in_names_it(w, monkeypatch, git_says, error, words):
+    def git_fails(*a, **kw):
+        raise fo.wm.WorkspaceError(git_says)
+    monkeypatch.setattr(fo.wm, "_ensure_managed_clone_locked", git_fails)
+    with pytest.raises(getattr(fo, error)) as e:
+        w.fetch(token_for=_absent)
+    assert words in str(getattr(e.value, "reasons", None) or e.value)
 
 
 REDIRECT = github_redirect_env(("acme/app",))

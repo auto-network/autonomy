@@ -344,7 +344,8 @@ def _owner_git_auth(url: str, org: str | None) -> dict:
     The token reaches git only through the subprocess environment, as for
     fetch-origin and push-signed; the origin URL stays as configured and is
     rewritten to https for this one process. A mapped owner whose entry does
-    not open fails the launch naming the entry.
+    not open raises naming the entry; as :class:`SecretNeeded` when it is
+    absent or locked, which matters only for a private repository.
     """
     if not org or _is_local_url(url):
         return {}
@@ -403,12 +404,32 @@ _SIGN_IN_WANTED = ("could not read Username for 'https://github.com'", "Permissi
                    "Host key verification failed")
 
 
+def sign_in_wanted(exc: Exception) -> bool:
+    """Whether git failed because GitHub wants a sign-in it wasn't given."""
+    return any(said in str(exc) for said in _SIGN_IN_WANTED)
+
+
+def token_or_none(token_for, owner: str, org: str | None):
+    """``(token, None)``, or ``(None, error)`` when the token for *owner* isn't in
+    the vault or the vault is locked: a public repository is read without one, so
+    the error counts only once GitHub wants a sign-in (:func:`sign_in_wanted`).
+    Every other GithubCredentialError is raised."""
+    from agents.capabilities.github.service import GithubCredentialError
+
+    try:
+        return token_for(owner, org=org), None
+    except GithubCredentialError as exc:
+        if exc.problem not in ("absent", "locked"):
+            raise
+        return None, exc
+
+
 def _without_a_named_token(url: str, org: str | None, exc: WorkspaceError) -> WorkspaceError:
     """*exc*, or what a person can do about it: GitHub asked for a sign-in, and
     *org* names no token for the repository's owner."""
     from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
 
-    if not org or _is_local_url(url) or not any(said in str(exc) for said in _SIGN_IN_WANTED):
+    if not org or _is_local_url(url) or not sign_in_wanted(exc):
         return exc
     host, slug = parse_repo_url(url)
     if not github_host(host) or "/" not in slug:
@@ -421,14 +442,29 @@ def _without_a_named_token(url: str, org: str | None, exc: WorkspaceError) -> Wo
     return exc
 
 
-def _token_git_auth(host: str, token: str) -> dict:
+def _no_sign_in_env() -> dict:
+    """An environment in which git signs in nowhere: no helper, header or
+    question, and no ``~/.netrc``, which git's https reads by itself; the
+    account's own git configuration stays."""
+    own = Path(os.environ.get("GIT_CONFIG_GLOBAL") or Path.home() / ".gitconfig")
+    return {**os.environ, "HOME": os.devnull, "GIT_CONFIG_GLOBAL": str(own if own.is_file() else os.devnull),
+            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "",  # empty: SSH_ASKPASS isn't asked either
+            "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": "http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_1": ""}
+
+
+def _token_git_auth(host: str, token: str | None) -> dict:
     """``_run_git`` keyword arguments that reach https://github.com/ with
-    ``token`` in the subprocess environment only (push_signed._auth), with the
+    ``token`` in the subprocess environment only (push_signed._auth), or with
+    no sign-in at all when there is none, with the
     SSH forms of an origin on github.com, or on the ssh-config alias ``host``,
     rewritten to https://github.com/ for that one process."""
     from tools.dashboard.push_signed import _auth
 
-    env, secrets = _auth(token)
+    if token:
+        env, secrets = _auth(token)
+    else:
+        env, secrets = _no_sign_in_env(), ()
     base = int(env["GIT_CONFIG_COUNT"])
     hosts = ["github.com"] + ([host] if host != "github.com" else [])
     rewrites = [p for h in hosts for p in (f"git@{h}:", f"ssh://git@{h}/")]
@@ -456,12 +492,19 @@ def ensure_managed_clone(
     (:func:`_owner_git_auth`).
     """
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
-    auth = _owner_git_auth(url, org)
+    needed = None
+    try:
+        auth = _owner_git_auth(url, org)
+    except SecretNeeded as exc:
+        # A public repository needs no token: only GitHub knows which it is.
+        needed, auth = exc, _token_git_auth(parse_repo_url(url)[0], None)
     try:
         with _clone_lock(clone_path):
             return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
                                                 auth=auth)
     except WorkspaceError as exc:
+        if needed is not None and sign_in_wanted(exc):
+            raise needed from exc
         raise (exc if auth else _without_a_named_token(url, org, exc))
 
 
@@ -5467,10 +5510,15 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
         raise WorkspaceError(f"{repo_name!r}: origin is on {host!r}, not a GitHub repository")
     if not org:
         raise WorkspaceError(f"{repo_name!r}: the session's organization is not known")
-    token = github_token_for_owner(slug.split("/", 1)[0], org=org)
-    with _clone_lock(clone):
-        _ensure_managed_clone_locked(url, clone, git_timeout=300,
-                                     auth=_token_git_auth(host, token))
+    token, missing = token_or_none(github_token_for_owner, slug.split("/", 1)[0], org)
+    try:
+        with _clone_lock(clone):
+            _ensure_managed_clone_locked(url, clone, git_timeout=300,
+                                         auth=_token_git_auth(host, token))
+    except WorkspaceError as exc:
+        if missing is not None and sign_in_wanted(exc):
+            raise missing from exc
+        raise
     return _repo_default_branch(clone)
 
 
