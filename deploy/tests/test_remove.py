@@ -28,7 +28,15 @@ def fits(o):
     return all(any(v) for v in by.values())  # one kind: OR; different kinds: AND
 def out(kind): print("\n".join(o["name"] for o in state[kind] if fits(o)))
 if a[0] == "info": sys.exit(0)
-if a[0] == "ps" and "{{.Names}} {{.Image}}" in a: print("\n".join(o["name"] + " " + o.get("image", "x") for o in state["containers"]))
+if a[0] == "ps" and "-aq" in a:
+    going = "status=running" in filters
+    print("\n".join(o["name"] for o in state["containers"] if not going or o.get("running")))
+elif a[0] == "inspect":
+    o = next(o for o in state["containers"] if o["name"] == a[-1])
+    print("/" + o["name"] + "|" + o.get("kind", "json-file /bin/sh -c") + "|" + o.get("image", "x"))
+elif a[:2] == ["image", "inspect"]: print(0 if a[-1].startswith("sha256:") else 1)
+elif a[0] == "history": print("\n".join(os.environ.get("T_HISTORY_" + a[-1].partition(":")[2], "").split("|")))
+elif a[0] == "ps" and "{{.Names}} {{.Image}}" in a: print("\n".join(o["name"] + " " + o.get("image", "x") for o in state["containers"]))
 elif a[0] == "ps": out("containers")
 elif a[:2] == ["volume", "ls"]: out("volumes")
 elif a[:2] == ["network", "ls"]: out("networks")
@@ -42,8 +50,11 @@ elif a[0] == "images":
 else:
     kind = {"rm": "containers", "volume": "volumes", "network": "networks", "rmi": "images"}[a[0]]
     assert kind == "containers" or "-f" not in a, a
+    if a[0] == "rm" and "-f" not in a and any(o["name"] == a[-1] and o.get("running") for o in state[kind]): sys.exit("is running")
     if a[-1] == os.environ.get("T_IN_USE"): sys.exit("in use")
     state[kind] = [o for o in state[kind] if o["name"] != a[-1]]
+    if a[-1] == "autonomy-dashboard-1":                            # the build it was making ends with it
+        for o in state[kind]: o.pop("running", None)
     json.dump(state, open(os.environ["T_STATE"], "w"))
 """
 
@@ -204,3 +215,55 @@ def test_the_entry_is_the_one_the_installers_write():
     line = 'conhost.exe --headless wsl.exe -d $distro --exec sleep infinity"'
     for script in ("remove.sh", "quickstart.sh", "install-published.sh"):
         assert line in (REMOVE.parent / script).read_text(), script
+
+
+# ── what a build that was cut off leaves ──────────────────────────────────
+
+STEP = "none /bin/sh -c"                       # as Docker's builder makes them; seen on Windows and here
+
+
+def _steps(monkeypatch):
+    monkeypatch.setenv("T_HISTORY_ours", "/bin/sh -c apt-get update|/bin/sh -c #(nop)  ARG BD_SHA256_AMD64=81|/bin/sh -c #(nop)  ARG X=1")
+    monkeypatch.setenv("T_HISTORY_first", "/bin/sh -c #(nop)  LABEL autonomy.recipe=session")
+    monkeypatch.setenv("T_HISTORY_early", "/bin/sh -c #(nop)  ENV DEBIAN_FRONTEND=noninteractive")
+    ours = [_o("cut_at_once", kind=STEP, image="sha256:first"), _o("distracted_chatterjee", kind=STEP, image="sha256:ours"), _o("fervent_kirch", kind=STEP, image="sha256:ours", running=True)]
+    unknown = [_o("bold_torvalds", kind=STEP, image="sha256:early")]
+    others = [_o("somebodys", image="sha256:ours"), _o("their-shell", kind=STEP, image="ubuntu:24.04"),
+              _o("their-tool", kind="none /tool --run", image="sha256:ours")]
+    return ours, unknown, others
+
+
+def test_our_cut_off_build_steps_go_and_nothing_that_only_looks_like_one(tmp_path, monkeypatch):
+    """SEEN on Windows: "Done", and three of them stayed and held 5 GB. One was at
+    work and ended with the dashboard: it is looked for again after that."""
+    ours, unknown, others = _steps(monkeypatch)
+    state = {**BOTH, "containers": BOTH["containers"] + ours + unknown + others}
+    listed, left = _run(tmp_path, state, "--list")
+    assert "building the assistants' images:\n  cut_at_once\n  distracted_chatterjee\n  fervent_kirch\n\n" in listed.stdout and left == state
+    assert "bold_torvalds" not in listed.stdout
+    result, left = _run(tmp_path, state, answer="remove\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert left == {**OTHERS, "containers": OTHERS["containers"] + unknown + others}
+
+
+def test_a_step_that_may_be_anothers_is_told_before_the_prune_it_blocks(tmp_path, monkeypatch):
+    _ours, unknown, others = _steps(monkeypatch)
+    monkeypatch.setenv("T_UNNAMED", "2.5GB\n")
+    result, left = _run(tmp_path, {**BOTH, "containers": BOTH["containers"] + unknown + others}, answer="remove\n")
+    assert left["containers"] == OTHERS["containers"] + unknown + others
+    assert [line.strip() for line in result.stdout.splitlines() if line.startswith("    docker")] == ["docker rm bold_torvalds", "docker image prune"]
+    assert "container prune" not in REMOVE.read_text()
+
+
+def test_a_step_still_at_work_is_not_forced(tmp_path, monkeypatch):
+    """Another build of ours, not the dashboard's: it stays, and is named."""
+    ours, _unknown, _others = _steps(monkeypatch)
+    state = {**NOTHING, "containers": [ours[2]]}
+    result, left = _run(tmp_path, state, answer="remove\n")
+    assert result.returncode == 1 and "stays: fervent_kirch" in result.stdout and left == state
+
+
+def test_the_line_our_build_steps_are_known_by_stands_early_in_the_recipe():
+    recipe = (REMOVE.parents[1] / "agents" / "Dockerfile").read_text()
+    known = "LABEL autonomy.recipe=" if "LABEL autonomy.recipe=" in recipe else "ARG BD_SHA256_AMD64="
+    assert recipe[:recipe.index(known)].count("\nRUN ") <= 2 and known in REMOVE.read_text()

@@ -36,6 +36,21 @@ containers() {  # a session carries no project label: it is known by the volumes
           | sed -nE 's/^(autonomy-signin-[0-9a-f]{8,12}) autonomy-session(:latest)?$/\1/p'
       docker ps -a --format '{{.Names}}' --filter "network=$LEASES"; } | sed "/^$/d" | sort -u
 }
+steps() {  # steps ours|unknown [running] ; the containers of an image's build that was cut off, or is at work
+    # The builder gives each step a container without a name of ours: a shell's command, no
+    # log, on an image without a name. Ours is known by a line only our recipe has in it: the
+    # label at its top, or, in recipes from before the label, one from the third step on. What
+    # was cut before that is only told, never deleted.
+    local id name kind image whose
+    for id in $(docker ps -aq ${2:+--filter status=running}); do
+        IFS='|' read -r name kind image < <(docker inspect --format \
+            '{{.Name}}|{{.HostConfig.LogConfig.Type}} {{.Path}} {{range $i, $a := .Args}}{{if eq $i 0}}{{$a}}{{end}}{{end}}|{{.Image}}' "$id" 2>/dev/null)
+        [[ "$kind" == "none /bin/sh -c" && "$(docker image inspect --format '{{len .RepoTags}}' "$image" 2>/dev/null)" == 0 ]] || continue
+        whose=unknown
+        ! docker history --no-trunc --format '{{.CreatedBy}}' "$image" 2>/dev/null | grep -E 'LABEL autonomy.recipe=|ARG BD_SHA256_AMD64=' >/dev/null || whose=ours
+        [[ "$whose" != "$1" ]] || echo "${name#/}"
+    done | sort -u
+}
 volumes() {
     local v
     { docker volume ls -q --filter "$PROJECT"
@@ -71,10 +86,11 @@ remove_startup() {  # remove_startup <name>; Windows has to say that it is gone,
 }
 
 show() { echo; echo "$1"; if [[ -n "$2" ]]; then printf '%s\n' "$2" | sed 's/^/  /'; else echo "  none"; fi; }
-C="$(containers)" V="$(volumes)" N="$(networks)" I="$(images)" S="$(startup)"
-if [[ -z "$C$V$N$I$S" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
+C="$(containers)" B="$(steps ours)" V="$(volumes)" N="$(networks)" I="$(images)" S="$(startup)"
+if [[ -z "$C$B$V$N$I$S" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
 echo "This is what belongs to Autonomy in this Docker:"
 show "Containers, running assistants included:" "$C"
+[[ -z "$B" ]] || show "Unfinished steps of building the assistants' images:" "$B"
 show "Volumes, with all notes, sessions and keys:" "$V"
 show "Networks:" "$N"
 show "Images:" "$I"
@@ -93,7 +109,12 @@ gone() {  # gone <docker command...> <names, one per line> ; deletes each, says 
         [[ -z "$name" ]] || "$@" "$name" >/dev/null || echo "  stays: $name"
     done
 }
-stays="$(gone "$C" docker rm -f; gone "$V" docker volume rm; gone "$N" docker network rm; gone "$I" docker rmi; gone "$S" remove_startup)"
+build_steps() {  # a build at work ends with the dashboard, and leaves the step it was at
+    local n
+    for n in 1 2 3 4 5 6 7 8 9 10; do [[ -n "$(steps ours running)" ]] || break; sleep 1; done
+    gone "$(steps ours)" docker rm
+}
+stays="$(gone "$C" docker rm -f; build_steps; gone "$V" docker volume rm; gone "$N" docker network rm; gone "$I" docker rmi; gone "$S" remove_startup)"
 if [[ -n "$stays" ]]; then
     echo "Not everything could be removed:"
     printf '%s\n' "$stays"
@@ -117,6 +138,13 @@ if [[ -n "$unnamed$cache" ]]; then
     echo
     echo "Docker still holds${gb:- something} from building. Some of it may belong to your other projects."
     echo "To free it:"
+    # They hold the images they were built on: without them the next line frees nothing.
+    others="$(steps unknown)"
+    if [[ -n "$others" ]]; then
+        echo "  first the steps of a build that was cut off, where they aren't another project's:"
+        printf '%s\n' "$others" | sed 's/^/    docker rm /'
+        echo "  then:"
+    fi
     [[ -z "$unnamed" ]] || echo "    docker image prune"
     [[ -z "$cache" ]] || echo "    docker builder prune"
 fi
