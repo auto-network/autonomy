@@ -133,12 +133,12 @@ def test_settings_that_land_early_in_a_long_sweep_are_known_before_it_ends(tmp_p
     heard: list[tuple[int, dict | None]] = []
     apply = fss.SQLiteFleetSyncStore.apply_swept_page
 
-    def watched(self, items) -> None:
+    def watched(self, items, **how) -> None:
         if any(item.mutation.table == "thoughts" for item in items):
             conn = GraphDB(b_path).conn
             heard.append((sum(1 for c in calls if c.get("gap")), first_copy_counts(conn)))
             conn.close()
-        apply(self, items)
+        apply(self, items, **how)
 
     monkeypatch.setattr(fss.SQLiteFleetSyncStore, "apply_swept_page", watched)
 

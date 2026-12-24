@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Iterable, Iterator, Sequence
+from typing import Collection, Iterable, Iterator, Mapping, Sequence
 from uuid import uuid4
 import zlib
 
@@ -258,11 +258,12 @@ def ensure_origin_cursor_schema(conn: sqlite3.Connection) -> bool:
     return created
 
 
-def seed_origin_cursors_from_newest(conn: sqlite3.Connection) -> int:
+def seed_origin_cursors_from_newest(conn: sqlite3.Connection, *, but: Collection[str] = ()) -> int:
     """Set every origin's cursor to its newest recorded transaction. The
     upgrade seed, and the seed a sweep-built store takes at bootstrap
     completion, where pages arrive in address order across many transactions
-    by design and the advert gate has held the claim back until now."""
+    by design and the advert gate has held the claim back until now. *but*:
+    origins whose rows came from a computer that may not have them all."""
     rows = conn.execute(
         "SELECT t.origin_id, t.timestamp_ns, t.transaction_id "
         "FROM fleet_sync_transactions t JOIN ("
@@ -271,7 +272,9 @@ def seed_origin_cursors_from_newest(conn: sqlite3.Connection) -> int:
         ") m ON m.origin_id=t.origin_id AND m.newest=t.timestamp_ns "
         "ORDER BY t.origin_id, t.transaction_id DESC"
     ).fetchall()
-    seen: set[int] = set()
+    seen: set[int] = {
+        int(row[0]) for row in conn.execute("SELECT id, incarnation FROM fleet_sync_origins")
+        if str(row[1]) in but}
     count = 0
     for origin_id, timestamp_ns, transaction_id in rows:
         if origin_id in seen:
@@ -2202,7 +2205,30 @@ class MutationCatalog:
             if int(row[1]) > 0
         }
 
-    def seed_cursors_from_newest(self) -> int:
+    def record_from_members(self, member: str, reached: Mapping[str, int]) -> None:
+        """How far *member*, another person's computer, has given us the
+        entries written by our own computers. Kept beside the cursor, which it
+        doesn't move, since that computer may not have them all; and for each
+        such computer by itself, since another may have what this one lacks."""
+        if not reached:
+            return
+        with self.conn:
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS fleet_sync_from_members("
+                "member TEXT NOT NULL, origin TEXT NOT NULL, timestamp_ns INTEGER NOT NULL, "
+                "PRIMARY KEY(member, origin)) WITHOUT ROWID")
+            self.conn.executemany(
+                "INSERT INTO fleet_sync_from_members(member,origin,timestamp_ns) VALUES(?,?,?) "
+                "ON CONFLICT(member,origin) DO UPDATE SET timestamp_ns=MAX(timestamp_ns,excluded.timestamp_ns)",
+                [(member, origin, int(at)) for origin, at in reached.items()])
+
+    def from_member(self, member: str) -> dict[str, int]:
+        if not self._table_exists(self.conn, "fleet_sync_from_members"):
+            return {}
+        return {str(row[0]): int(row[1]) for row in self.conn.execute(
+            "SELECT origin,timestamp_ns FROM fleet_sync_from_members WHERE member=?", (member,))}
+
+    def seed_cursors_from_newest(self, *, but: Collection[str] = ()) -> int:
         """Bootstrap completion: the sweep built this store out of order by
         design and the advert gate held its claim; seed every cursor at the
         newest recorded transaction. Own transaction."""
@@ -2211,7 +2237,7 @@ class MutationCatalog:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             ensure_origin_cursor_schema(self.conn)
-            count = seed_origin_cursors_from_newest(self.conn)
+            count = seed_origin_cursors_from_newest(self.conn, but=but)
             self.conn.execute("COMMIT")
         except BaseException:
             self.conn.execute("ROLLBACK")

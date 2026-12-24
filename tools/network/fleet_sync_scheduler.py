@@ -1852,13 +1852,27 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
-    def seed_cursors_from_newest(self) -> int:
+    def from_member(self, member: str) -> dict[str, int]:
+        conn, catalog = self._open()
+        try:
+            return catalog.from_member(member)
+        finally:
+            conn.close()
+
+    def record_from_members(self, member: str, reached: Mapping[str, int]) -> None:
+        conn, catalog = self._open()
+        try:
+            catalog.record_from_members(member, reached)
+        finally:
+            conn.close()
+
+    def seed_cursors_from_newest(self, *, but: Sequence[str] = ()) -> int:
         """Bootstrap completion: seed every origin's cursor at its newest
         recorded transaction (graph://d9153c5a-76e O-G migration rule for
         sweep-built stores)."""
         conn, catalog = self._open()
         try:
-            return catalog.seed_cursors_from_newest()
+            return catalog.seed_cursors_from_newest(but=but)
         finally:
             conn.close()
 
@@ -1931,13 +1945,13 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
-    def apply_swept_page(self, items) -> None:
+    def apply_swept_page(self, items, *, complete: bool = True) -> None:
         """Apply one swept run through the sweep's own apply path."""
         from tools.network.fleet_sync.sweep_receive import apply_live_page
 
         conn, catalog = self._open()
         try:
-            apply_live_page(catalog, items)
+            apply_live_page(catalog, items, complete=complete)
         finally:
             conn.close()
 
@@ -3576,6 +3590,18 @@ class FleetSyncScheduler:
         if admitted_org is not None and self._host_admission(admitted_org, peer_pub):
             return Projection.HOST
         return Projection.FULL
+
+    def _own_person(self, genesis: str, peer_pub: str) -> bool:
+        """Whether the org peer *peer_pub* speaks for the same person as this
+        computer. Anything unknown is another person."""
+        channel = self._org_channel_for_genesis(genesis)
+        admitted = channel.admitted(peer_pub) if channel is not None else None
+        return admitted is not None and admitted.persona_pub == channel.persona_pub
+
+    def _own_computers(self) -> frozenset[str]:
+        """The keys of this person's computers, each of which writes under its
+        own (an entry's origin), those no longer in use included."""
+        return frozenset({self.authenticator.machine_pub, *(e.machine_pub for e in self._roster_snapshot)})
 
     def _host_admission(self, genesis: str, peer_pub: str) -> bool:
         """Whether the org peer *peer_pub* (its serving key) was admitted as
@@ -5922,10 +5948,27 @@ class FleetSyncScheduler:
             )
             if resweep:
                 watermarks, resume_trail = {}, ()
+            # ONE'S OWN COMPUTERS' ENTRIES, ASKED OF ANOTHER PERSON'S. Every
+            # computer passes on what it holds, but another member's may not
+            # have been given all we wrote, and a gap leaves no mark. So what
+            # comes from there is taken in and our position stays: our own
+            # computer is asked for the whole stretch as if nothing had come.
+            # How far each member's computer has given it is kept beside the
+            # position and claimed to that one alone, so that it doesn't send
+            # it again in every round.
+            own_origins = (
+                self._own_computers()
+                if org_channel is not None and not self._own_person(org_channel.org, machine_pub)
+                else frozenset())
+            given_to: dict[str, int] = {}
             # A pull from no position at all: whatever the server answers
             # with, a sweep or a delta from zero, carries every row of the
             # sets it serves, so it covers them (host_coverage below).
             from_zero = not watermarks
+            if own_origins and not bootstrap:
+                for origin, at in (await asyncio.to_thread(store.from_member, machine_pub)).items():
+                    if origin in own_origins and at > watermarks.get(origin, 0):
+                        watermarks = {**watermarks, origin: at}
             known_personas = (
                 await asyncio.to_thread(store.persona_frontiers)
                 if scope != "personal" else {}
@@ -6026,7 +6069,8 @@ class FleetSyncScheduler:
                 the cursor steps straight over and never revisits.
                 """
                 nonlocal settings_unsaid, settings_said_at
-                await asyncio.to_thread(store.apply_swept_page, items)
+                await asyncio.to_thread(
+                    store.apply_swept_page, items, complete=items[0].origin_incarnation not in own_origins)
                 say_it_moves(received)
                 # Settings come long before a first copy ends. Said while it
                 # runs, spaced out, so that a workspace is known once it is
@@ -6054,6 +6098,10 @@ class FleetSyncScheduler:
                         items[0].mutation.timestamp_ns,
                     ))
                 if items:
+                    if items[0].origin_incarnation in own_origins:
+                        complete = False
+                        given_to[items[0].origin_incarnation] = max(
+                            given_to.get(items[0].origin_incarnation, 0), items[0].mutation.timestamp_ns)
                     named = (items[0].origin_incarnation, items[0].transaction_id)
                     if complete:
                         left_open.discard(named)
@@ -6251,6 +6299,9 @@ class FleetSyncScheduler:
                             store.record_sweep_begin, control, asked_scope, machine_pub,
                         )
                         sweeping = True
+                        given_to.update({
+                            origin: int(at) for origin, at in (control.get("frontier") or {}).items()
+                            if origin in own_origins})
                         served_host_sets = parse_host_sets(control)
                         # A re-sweep a host asked for is now carried by this
                         # sweep's own bootstrap row (host_coverage).
@@ -6272,6 +6323,11 @@ class FleetSyncScheduler:
                             pending = []
                         transaction_group = None
                         await flush_batch()
+                        if control.get("origin") in own_origins:
+                            # That computer's word on how far it got, not ours.
+                            given_to[control["origin"]] = max(
+                                given_to.get(control["origin"], 0), int(control.get("write_floor_ns") or 0))
+                            continue
                         try:
                             if kind == MACHINE_WRITE_FLOOR_KIND:
                                 # Stored, and in the same transaction claimed
@@ -6365,7 +6421,8 @@ class FleetSyncScheduler:
             # corrected write floor rules, whose watermark is the cursor).
             swept = await asyncio.to_thread(store.record_bootstrap_complete)
             if swept:
-                await asyncio.to_thread(store.seed_cursors_from_newest)
+                await asyncio.to_thread(store.seed_cursors_from_newest, but=tuple(own_origins))
+            await asyncio.to_thread(store.record_from_members, machine_pub, given_to)
             if served_host_sets is not None:
                 # A set this host's sweeps never covered (one made
                 # host-readable after its watermark passed the set's rows)

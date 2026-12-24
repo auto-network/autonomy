@@ -414,11 +414,11 @@ def test_crash_mid_page_leaves_a_resumable_prefix(tmp_path: Path) -> None:
         real_apply = target_catalog.apply_remote_batch
         calls = {"n": 0}
 
-        def failing(batch):
+        def failing(batch, **how):
             calls["n"] += 1
             if calls["n"] == 2:
                 raise RuntimeError("simulated crash after the first commit")
-            return real_apply(batch)
+            return real_apply(batch, **how)
 
         target_catalog.apply_remote_batch = failing
         with pytest.raises(RuntimeError, match="simulated crash"):
