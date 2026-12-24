@@ -707,6 +707,19 @@ def _credential_keys_in_env(env_mapping) -> set:
 # ── Credential Resolution ─────────────────────────────────────────────────────
 
 
+def _tell_assistant_of_missing(missing: list[dict], global_claude_md, run_dir) -> None:
+    """Name the keys this session goes without in its own instructions, when
+    they were written for this one session: it need not search for them."""
+    if global_claude_md is None or Path(global_claude_md).parent != Path(run_dir):
+        return
+    names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in missing)
+    with open(global_claude_md, "a") as told:
+        told.write("\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
+                   f"have them when the session started, so these variables are not set:\n\n{names}\n\n"
+                   "Don't search for them. The person is told on the session's page. If the work needs one, "
+                   "say so and go on with what doesn't.\n")
+
+
 def _credentials_org() -> str:
     """Return the substrate org for Claude credential/usage rows: ``personal``.
 
@@ -2771,6 +2784,7 @@ def prepare_launch(
     vault_links: tuple = (),
     credential_group: str | None = None,
     selection_out: dict | None = None,
+    missing_out: list | None = None,
     account_id: str | None = None,
     account_org: str | None = None,
     initial_message: str | None = None,
@@ -3212,6 +3226,7 @@ def prepare_launch(
     # secret value came from the vault (a ``credential:`` binding); a
     # container takes it as an env var, a microVM bundle never carries it.
     env: list[tuple[str, str, bool]] = []
+    missing: list[dict] = []
     if extra_env:
         for k, v in extra_env.items():
             # Workspace env resolves ONLY the credential: scheme through the
@@ -3236,10 +3251,17 @@ def prepare_launch(
                         "workspace env %s: credential %r unavailable; binding dropped",
                         k, key,
                     )
+                    if k in own_credential_env:
+                        missing.append({"name": k, "entry": key})
                     continue
                 env.append((k, resolved, True))
             else:
                 env.append((k, v, k in host_env_names))
+
+    if missing:
+        if missing_out is not None:
+            missing_out.extend(missing)
+        _tell_assistant_of_missing(missing, global_claude_md, run_dir)
 
     # Capability env bindings: non-secret env vars declared by org installs.
     # Secret values stay file-mounted (see _capability_mounts) and never
@@ -3421,6 +3443,7 @@ def launch_session(
     vault_links: tuple = (),
     credential_group: str | None = None,
     selection_out: dict | None = None,
+    missing_out: list | None = None,
     account_id: str | None = None,
     account_org: str | None = None,
     initial_message: str | None = None,
@@ -3524,6 +3547,8 @@ def launch_session(
         account_id: Launch on exactly this account of the session's harness
                     (the launch chooser's choice). Strict: an account that is
                     not a launchable one in this vault refuses the launch.
+        missing_out: When given, receives ``{"name", "entry"}`` of each key
+                    the workspace names that couldn't be read here.
         selection_out: When given, receives the full account-selection record
                     (candidates, excluded accounts and their readings) for the
                     caller to store where the session cannot read it; the
@@ -3601,6 +3626,7 @@ def launch_session(
             vault_links=vault_links,
             credential_group=credential_group,
             selection_out=selection_out,
+            missing_out=missing_out,
             account_id=account_id,
             account_org=account_org,
             initial_message=initial_message,

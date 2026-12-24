@@ -154,7 +154,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import session_harness
-from tools.dashboard import first_setup, plain_listener, waiting_starts, worker_handoff
+from tools.dashboard import first_setup, missing_keys, plain_listener, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -9374,6 +9374,9 @@ async def api_session_get(request):
         "state": derive_lifecycle_state(session),
         # Why it did not start, for the page of a session that has nothing else.
         "start_failure": _start_failure(session),
+        # The keys it started without, in one line, while it runs.
+        "missing_keys": await asyncio.to_thread(missing_keys.told, session)
+        if derive_lifecycle_state(session) in ("LAUNCHING", "ACTIVE") else None,
         "dispatch_nag_enabled": bool(session.get("dispatch_nag")),
         "nag_enabled": bool(session.get("nag_enabled")),
         "nag_interval": session.get("nag_interval"),
@@ -10625,6 +10628,13 @@ def _remaining_step_timeout(deadline: float, phase: str) -> int:
     if remaining <= 0:
         raise TimeoutError(f"{phase} timed out")
     return max(1, int(remaining))
+
+
+def _keep_missing_keys(tmux_name: str, proj, missing: list) -> None:
+    """What this start went without, for the session's page (missing_keys)."""
+    dashboard_db.set_missing_keys(tmux_name, {
+        "org": proj.graph_project, "workspace": proj.id, "group": getattr(proj, "audience", None),
+        "keys": missing} if missing else None)
 
 
 class _TakenBack(Exception):
@@ -11910,6 +11920,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         extra_env.update(_machine_env(where))
         extra_env = extra_env or None
         selection: dict = {}
+        missing: list = []
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
@@ -11957,6 +11968,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             credential_group=getattr(proj, "audience", None),
             carried=carried,
             selection_out=selection,
+            missing_out=missing,
             github_repos=fetch_origin_repos(getattr(proj, "repos", ()),
                                             getattr(proj, "graph_project", None)),
             github_alias_hosts=tuple({
@@ -11964,6 +11976,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
                 if github_host(r.host or "") and r.host.lower() != "github.com"}),
         )
         carried = None
+        _keep_missing_keys(tmux_name, proj, missing)
         if selection:
             dashboard_db.set_account_selection(tmux_name, selection)
         _remaining_step_timeout(launch_deadline, "launching")
@@ -12237,6 +12250,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             primer_path.write_text(render_workspace_primer(proj, where=where))
             startup_script = workspace_settings.materialize_startup_script(
                 proj, run_dir)
+            missing: list = []
             cmd_str = launch_session(
                 session_type="terminal",
                 name=tmux_name,
@@ -12255,6 +12269,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 output_dir=str(run_dir),
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
+                missing_out=missing,
                 initial_message=launch_message,
                 network_host=proj.network_host,
                 memory_limit_mib=getattr(proj, "memory_limit_mib", None),
@@ -12262,6 +12277,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 vault_links=getattr(proj, "vault_links", ()),
                 credential_group=getattr(proj, "audience", None),
             )
+            _keep_missing_keys(tmux_name, proj, missing)
         else:
             cmd_str = launch_session(
                 session_type="terminal",
@@ -14560,6 +14576,20 @@ def _host_start_refused(request, config: dict) -> JSONResponse | None:
             return refused
         config["by_operator"] = True
     return None
+
+
+async def api_session_missing_keys_put_away(request):
+    """POST /api/session/{tmux_name}/missing-keys/put-away: say no more of the
+    keys this session is missing, in any session of its workspace here. The
+    person's to do, never a session's."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    row = await asyncio.to_thread(dashboard_db.get_session, request.path_params["tmux_name"])
+    if not row or not await asyncio.to_thread(api_auth.may_start_again, request, row):
+        return JSONResponse({"error": "unknown session"}, status_code=404)
+    await asyncio.to_thread(missing_keys.put_away, row)
+    return JSONResponse({"ok": True})
 
 
 async def api_session_retry(request):
@@ -27243,6 +27273,7 @@ routes = [
     Route("/api/session/create", api_session_create, methods=["POST"]),
     Route("/api/session/resume", api_session_resume, methods=["POST"]),
     Route("/api/session/{tmux_name}/retry", api_session_retry, methods=["POST"]),
+    Route("/api/session/{tmux_name}/missing-keys/put-away", api_session_missing_keys_put_away, methods=["POST"]),
     Route("/api/session/{tmux_name}/restart", api_session_restart, methods=["POST"]),
     Route("/api/session/{tmux_name}/resume", api_session_resume_named, methods=["POST"]),
     Route("/api/session/notify", api_session_notify, methods=["POST"]),

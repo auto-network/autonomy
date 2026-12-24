@@ -601,7 +601,9 @@ def _init_db(db_path: Path | None) -> None:
                    # readable inside its container.
                    "account_selection",
                    # What was chosen for this start (set_launch_choices).
-                   "launch_choices"):
+                   "launch_choices",
+                   # The keys it started without (set_missing_keys).
+                   "missing_keys"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
@@ -757,6 +759,24 @@ def set_launch_choices(tmux_name: str, choices: dict) -> None:
     conn.execute("UPDATE tmux_sessions SET launch_choices = ? WHERE tmux_name = ?",
                  (json.dumps(choices, sort_keys=True), tmux_name))
     conn.commit()
+
+
+def set_missing_keys(tmux_name: str, missing: dict | None) -> None:
+    """Keep which keys this start went without: ``{"org", "workspace",
+    "group", "keys": [{"name", "entry"}]}``, or None for none. Names only."""
+    conn = get_conn()
+    conn.execute("UPDATE tmux_sessions SET missing_keys = ? WHERE tmux_name = ?",
+                 (json.dumps(missing, sort_keys=True) if missing else None, tmux_name))
+    conn.commit()
+
+
+def missing_keys(row: dict | None) -> dict | None:
+    """What set_missing_keys kept for *row*."""
+    try:
+        kept = json.loads((row or {}).get("missing_keys") or "null")
+    except (TypeError, ValueError):
+        return None
+    return kept if isinstance(kept, dict) and kept.get("keys") else None
 
 
 def waiting_for_image() -> list[dict]:
@@ -1953,7 +1973,8 @@ def get_sessions_overlay() -> list[dict]:
 def get_session_status_rows(*, live_only: bool, since_cutoff: float | None = None) -> list[dict]:
     """Return rows for ``graph sessions --status`` directly from SQL: whole
     rows, which every session may ask for, so without what was chosen for a
-    start: a person's first words are in there (set_launch_choices)."""
+    start: a person's first words are in there (set_launch_choices), and the
+    names of a private group's keys in missing_keys."""
     conn = get_conn()
     if since_cutoff is None:
         if live_only:
@@ -1980,7 +2001,7 @@ def get_session_status_rows(*, live_only: bool, since_cutoff: float | None = Non
                 " ORDER BY COALESCE(last_activity, created_at) DESC",
                 (since_cutoff,),
             ).fetchall()
-    return [{k: r[k] for k in r.keys() if k != "launch_choices"} for r in rows]
+    return [{k: r[k] for k in r.keys() if k not in ("launch_choices", "missing_keys")} for r in rows]
 
 
 def session_names() -> set[str]:

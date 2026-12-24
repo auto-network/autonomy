@@ -119,6 +119,7 @@ from . import shared_folder  # noqa: F401 — autonomy.org.shared-folder{,-head}
 from . import shared_folder_lease  # noqa: F401 — autonomy.org.shared-folder-lease#1
 from . import machine_shared_folder_suspension  # noqa: F401 — autonomy.machine.shared-folder-suspension#1
 from . import machine_shared_folder_disabled  # noqa: F401 — autonomy.machine.shared-folder-disabled#1
+from . import missing_keys_put_away  # noqa: F401 — dashboard.session.missing-keys-put-away#1
 from . import agent_actions  # noqa: F401 — dashboard.agent-actions#1
 from . import capability_contract  # noqa: F401 — autonomy.capability.contract#1
 from . import host_usage  # noqa: F401 — autonomy.host.usage#1

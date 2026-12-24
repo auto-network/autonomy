@@ -9,8 +9,8 @@ const vm = require('vm');
 const JS = path.resolve(__dirname, '../static/js');
 const FAILED = { state: 'FAILED', start_failure: { reason: 'Its code is missing.', needs: 'secret:library:door.code', start_again: true } };
 
-function page({ answers = [FAILED], live = false, entries = [], refusal = '' } = {}) {
-  const made = {}, listeners = {}, asked = [];
+function page({ answers = [FAILED], live = false, entries = [], refusal = '', ok = true } = {}) {
+  const made = {}, listeners = {}, asked = [], posted = [];
   const window = {
     SessionRenderer: {}, addEventListener() {}, removeEventListener() {},
     location: { reloaded: 0, reload() { this.reloaded += 1; } },
@@ -18,7 +18,7 @@ function page({ answers = [FAILED], live = false, entries = [], refusal = '' } =
   };
   const document = { addEventListener(n, cb) { (listeners[n] ||= []).push(cb); }, removeEventListener() {} };
   const Alpine = { data(n, f) { made[n] = f; }, store: () => ({ 'auto-1': { isLive: live, entries } }) };
-  const fetch = async () => ({ ok: true, json: async () => (answers.length > 1 ? answers.shift() : answers[0]) });
+  const fetch = async (url, how) => (how && posted.push(url), { ok, json: async () => (answers.length > 1 ? answers.shift() : answers[0]) });
   const box = { window, document, Alpine, fetch, console, setTimeout: (f) => setTimeout(f, 0), clearTimeout, setInterval, clearInterval };
   Object.assign(window, { document, Alpine, fetch });
   vm.createContext(box);
@@ -27,7 +27,7 @@ function page({ answers = [FAILED], live = false, entries = [], refusal = '' } =
   const v = made.sessionViewerPage({});
   Object.assign(v, { sessionKey: 'auto-1', sessionId: 'auto-1', state: 'loading', _mode: 'page',
     _rebuildDisplay() {}, _scrollToBottom() {} });
-  return { v, window, asked };
+  return { v, window, asked, posted };
 }
 
 it('a start that fails while the page waits shows its reason, after the clean-up', async () => {
@@ -72,4 +72,33 @@ it('once the secret is stored the page says so, and only for that one', () => {
   assert.deepEqual([v.errorMsg, v.errorSecret], ['Its code is missing.', 'library:door.code']);
   v.secretStored('library:door.code');
   assert.deepEqual([v.errorMsg, v.errorSecret, v.errorAgain], ['It’s added. Start the session again.', '', true]);
+});
+
+// The keys a running session started without (missing_keys.told).
+const LACKS = { text: 'Door code is missing here.', add: [{ entry: 'library:door.code', secret: 'Door code', label: 'Add it now' }], again: false };
+
+it('a session that runs says which keys it lacks, and by itself when one has arrived', async () => {
+  const lacks = (more) => ({ state: 'ACTIVE', missing_keys: more && { ...LACKS, ...more } });
+  const { v } = page({ live: true, answers: [lacks(null), lacks({}), lacks({ again: true }), lacks(null)] });
+  const said = [];
+  let now = null;
+  Object.defineProperty(v, 'missingKeys', { get: () => now, set: (k) => { now = k; said.push(k && k.again); } });
+  v._lcSetState('ready', 'test');  // nothing is missing: it doesn't go on asking
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(said, [null]);
+  await v._launchChanged(false);  // started again
+  for (let i = 0; i < 50 && said.length < 4; i++) await new Promise((r) => setTimeout(r, 2));
+  assert.deepEqual(said, [null, false, true, null]);
+});
+
+it('put away it goes; a refusal is said and it stays', async () => {
+  let { v } = page({ ok: false, answers: [{ error: 'It is already stopping.' }] });
+  v.missingKeys = LACKS;
+  await v.restartForKeys();
+  assert.deepEqual([v.missingKeys, v.missingSaid, v.missingBusy], [LACKS, 'It is already stopping.', false]);
+  let posted;
+  ({ v, posted } = page({ answers: [{}] }));
+  v.missingKeys = LACKS;
+  await v.putMissingKeysAway();
+  assert.deepEqual([v.missingKeys, posted.join()], [null, '/api/session/auto-1/missing-keys/put-away']);
 });

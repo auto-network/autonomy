@@ -414,6 +414,29 @@ def test_workspace_env_credential_dropped_when_unavailable(
     assert "GH_TOKEN" not in joined
 
 
+def test_what_a_session_goes_without_is_told_to_the_launch_and_to_the_assistant(
+    tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch,
+):
+    """Seen 2026-12-24: it started without the key and nobody knew."""
+    monkeypatch.setattr(session_launcher, "_resolve_credential",
+                        lambda key, **_: "v-SECRET" if key == "library:door.code" else None)
+    run, ours, shared = tmp_path / "run", tmp_path / "run" / ".claude_md", tmp_path / "shared.md"
+    run.mkdir()
+    missing: list = []
+    env = {"DOOR": "credential:library:door.code", "TILL": "credential:library:till.code", "PLAIN": "x"}
+    for primer in (ours, shared):
+        primer.write_text("# Books")
+        _run(output_dir=str(run), extra_env=env, global_claude_md=primer, missing_out=missing)
+    assert missing == [{"name": "TILL", "entry": "library:till.code"}] * 2
+    told = ours.read_text()
+    assert told.startswith("# Books\n") and "- `TILL` (vault entry `library:till.code`)" in told
+    assert "DOOR" not in told and "v-SECRET" not in told
+    assert shared.read_text() == "# Books"  # not this session's own file
+    ours.write_text("# Books")
+    _run(output_dir=str(run), extra_env={"DOOR": env["DOOR"]}, global_claude_md=ours)
+    assert ours.read_text() == "# Books"
+
+
 def test_codex_interactive_does_not_require_claude_credentials(
     tmp_path, fake_crosstalk, captured_run, monkeypatch,
 ):

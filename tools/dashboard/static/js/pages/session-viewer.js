@@ -62,6 +62,8 @@
       errorTitle: '',     // a session that never started says so above its reason
       errorSignIn: false, // …and leads to the assistants' sign-in
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
+      missingKeys: null,  // the keys it runs without: { text, add, again } (missing_keys.told)
+      missingSaid: '', missingBusy: false,
       errorAgain: false,  // …and can be started again with what was chosen for it
       againBusy: false,
       endingWait: false,  // a start that waits for its image is being taken back
@@ -263,6 +265,7 @@
         var prev = this.state;
         if (prev === next) return;
         this.state = next;
+        if (next === 'ready' && this._loadMissingKeys) this._loadMissingKeys();
         var L = window.Autonomy && window.Autonomy.lifecycle;
         if (L && L.emit) {
           L.emit({
@@ -315,6 +318,7 @@
         var prev = this.state;
         if (prev === next) return;
         this.state = next;
+        if (next === 'ready' && this._loadMissingKeys) this._loadMissingKeys();
         var L = window.Autonomy && window.Autonomy.lifecycle;
         if (L && L.emit) {
           L.emit({
@@ -3055,7 +3059,56 @@
         else window.location.reload();
       },
 
+      // The keys it started without: asked once it runs, when a secret was
+      // added, and now and then while the line stands, because one may have
+      // arrived meanwhile. No answer: what stood there stays.
+      async _loadMissingKeys() {
+        var key = this.sessionKey, self = this;
+        clearTimeout(this._missingTimer);
+        try {
+          var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || key));
+          var info = res.ok ? await res.json() : null;
+          if (this.sessionKey !== key) return;
+          if (info) { this.missingKeys = info.missing_keys || null; this.missingSaid = ''; }
+        } catch (e) { /* as above */ }
+        clearTimeout(this._missingTimer);
+        if (this.missingKeys && this.sessionKey === key) {
+          this._missingTimer = setTimeout(function again() {
+            if (document.hidden) self._missingTimer = setTimeout(again, 20000);
+            else self._loadMissingKeys();
+          }, 20000);
+        }
+      },
+
+      addMissingKey(entry) {
+        this.missingSaid = '';
+        var self = this;
+        return window.AutonomyOnboarding.openSecret(entry).catch(function (e) { self.missingSaid = e.message + ' Try again.'; });
+      },
+
+      async _missingPost(path) {
+        this.missingBusy = true;
+        this.missingSaid = '';
+        try {
+          var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || this.sessionKey) + path, { method: 'POST' });
+          if (res.ok) return true;
+          var body = await res.json().catch(function () { return {}; });
+          this.missingSaid = body.error || 'That didn’t work. Try again.';
+        } catch (e) { this.missingSaid = 'That didn’t work. Try again.'; }
+        this.missingBusy = false;
+        return false;
+      },
+
+      async putMissingKeysAway() {
+        if (await this._missingPost('/missing-keys/put-away')) { this.missingKeys = null; this.missingBusy = false; clearTimeout(this._missingTimer); }
+      },
+
+      async restartForKeys() {
+        if (await this._missingPost('/restart')) { this.missingKeys = null; clearTimeout(this._missingTimer); }
+      },
+
       async _launchChanged(stillLaunching) {
+        if (!stillLaunching && this.state === 'ready') this._loadMissingKeys();
         if (!stillLaunching && this.state === 'loading') {
           // It may have failed while the page waited: the reason then, not an
           // empty session. The store can't say: a failed start still counts as
@@ -3287,6 +3340,10 @@
         this._disposeTerminal();
         // Reset view state
         this._lcSetState('loading', '_reset: viewer dismounted/recycled');
+        clearTimeout(this._missingTimer);
+        this.missingKeys = null;
+        this.missingSaid = '';
+        this.missingBusy = false;
         this.sessionKey = '';
         this.displayEntries = [];
         this._displayedRev = 0;

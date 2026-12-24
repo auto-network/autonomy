@@ -458,6 +458,23 @@
       <div class="sv-machine-state" :class="{ 'sv-machine-state--slow': machineSlow }"
            x-show="(machineDown || machineSlow) && !showTerminal" x-cloak
            x-text="machineText()" data-testid="sv-machine-state"></div>
+      <!-- The keys its workspace names and this computer doesn't have (missing_keys.told). -->
+      <template x-if="missingKeys && !machineDown">
+        <div class="flex items-start px-3 text-sm text-gray-300 border-b border-gray-800" role="status" data-testid="sv-missing-keys"
+             @onboarding-secrets:done.window="_loadMissingKeys()">
+          <div class="flex-1 flex flex-wrap items-center gap-x-4" style="min-width:0;min-height:44px">
+            <span style="overflow-wrap:anywhere;padding:.6rem 0" x-text="missingSaid || missingKeys.text" data-testid="sv-missing-text"></span>
+            <template x-for="key in missingKeys.add" :key="key.entry">
+              <button type="button" class="text-indigo-400 underline" style="min-height:44px" data-testid="sv-missing-add"
+                      x-text="key.label" @click="addMissingKey(key.entry)"></button>
+            </template>
+            <button type="button" x-show="missingKeys.again && _mode === 'page' && String(sessionId).indexOf('@') === -1" :disabled="missingBusy"
+                    class="text-indigo-400 underline disabled:opacity-50" style="min-height:44px" data-testid="sv-missing-again" @click="restartForKeys()">Start the session again</button>
+          </div>
+          <button type="button" class="text-gray-400" style="width:44px;height:44px;flex:none;margin-right:-.75rem" aria-label="Don’t show this again" title="Don’t show this again"
+                  data-testid="sv-missing-away" @click="putMissingKeysAway()">✕</button>
+        </div>
+      </template>
       <div class="sv-entries" x-show="!showTerminal && !machineDown" x-ref="entriesContainer"
            @scroll="onScroll()"
            onclick="var el = document.querySelector('.sv-editable'); if (el) el.blur()">
