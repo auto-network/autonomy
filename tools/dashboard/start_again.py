@@ -53,11 +53,14 @@ def keep() -> None:
     """Copy both stores as they are before the key. Raises when it can't:
     then no unfinished key is stored either."""
     from tools import sqlite_snapshot
+    from tools.graph.db import GraphDB
 
     folder = _folder()
     forget()
     folder.mkdir(mode=0o700, parents=True)
     for store in STORES:
+        if not _path(store).exists():       # nobody has needed it on this computer yet
+            GraphDB(_path(store), create=True).close()
         sqlite_snapshot.snapshot(_path(store), folder / f"{store}.db")
         os.chmod(folder / f"{store}.db", 0o600)
     with closing(sqlite3.connect(folder / "personal.db")) as copy:
@@ -204,6 +207,9 @@ def start_again() -> str:
         finally:
             # Also when it broke off: the key may be gone by then.
             _left_lying(_forget_in_memory)
+            # Once more: a page with the hold signs in by itself, also in the
+            # seconds since.
+            _left_lying(lambda: identity_sessions.revoke_all(reason="set-up begun again", now=time.time()))
             _left_lying(unlock_routes.bust_enforce_cache)
             _end_in(ANSWER_WITHIN_S)
         logger.warning("start again: the unfinished set-up is gone (name: %s)", name)

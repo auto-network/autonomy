@@ -30,22 +30,24 @@ class Browser:
 
     def __init__(self, base: str):
         self.base, self.local, self.session, self.cookies, self.asked, self.url = base, {}, {}, {}, [], None
+        self.disk = {}
 
     def open(self, *steps, **more):
         """Run *steps* on one page and return their answers."""
         steps = [step if isinstance(step, tuple) else (step, None) for step in steps]
         done = subprocess.run(["node", str(BROWSER)], capture_output=True, text=True, timeout=60, input=json.dumps(
-            {"base": self.base, "local": self.local, "session": self.session, "cookies": self.cookies, "steps": steps, **more}))
+            {"base": self.base, "local": self.local, "session": self.session, "disk": self.disk, "cookies": self.cookies, "steps": steps, **more}))
         assert done.returncode == 0, done.stderr[-3000:]
         out = json.loads(done.stdout)
-        self.local, self.session, self.cookies, self.asked, self.url = (out[k] for k in ("local", "session", "cookies", "asked", "url"))
+        self.local, self.session, self.cookies, self.asked, self.url, self.disk = (
+            out[k] for k in ("local", "session", "cookies", "asked", "url", "disk"))
         return [said.get("ok", said.get("error")) if "ok" in said or "error" in said else None for said in out["said"]]
 
     def close_tab(self):
         self.session = {}
 
     def forget_everything(self):
-        self.local, self.session, self.cookies = {}, {}, {}
+        self.local, self.session, self.cookies, self.disk = {}, {}, {}, {}
 
 
 @pytest.fixture
@@ -74,6 +76,9 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     yield browser
     run.should_exit = True
     thread.join(10)
+    if start_again._clock is not None:
+        start_again._clock.cancel()             # it would end this process
+    start_again.open_again()
     unfinished_setup.bust()
 
 
@@ -91,7 +96,7 @@ def test_from_the_name_to_the_password(dashboard):
     assert unfinished_setup.unfinished() and unfinished_setup.held(_key())
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", dashboard.local[HOLD]) and dashboard.session == {}
     state, code, stored, again = dashboard.open("heldState", "newRecovery", "storeRecovery", "newRecovery")
-    assert state == {"state": "here", "name": "Maya", "recoverySaved": False, "atComputer": True}
+    assert state == {"state": "here", "name": "Maya", "recoverySaved": False, "atComputer": True, "codePage": False}
     assert code["printable"] and stored == again == {"saved": True}
     hold = dashboard.local[HOLD]
     saved, after = dashboard.open(("savePassword", PASSWORD), "heldState")
@@ -220,9 +225,8 @@ def test_every_route_not_named_is_refused(dashboard):
                 continue
             unfinished_setup._seen.update(value=True, at=time.monotonic())
             answer = client.request(method, path, cookies=dashboard.cookies)
-            if (answer.status_code == 409 and answer.json().get("code") == unfinished_setup.ERROR
-                    or answer.status_code == 303 and answer.headers["location"] == "/welcome"
-                    or method == "HEAD" and answer.status_code == 409):
+            if (answer.status_code == 303 and answer.headers["location"] == "/welcome"
+                    or answer.status_code == 409 and (method == "HEAD" or answer.json().get("code") == unfinished_setup.ERROR)):
                 refused += 1
             else:
                 reached.append(f"{method} {path} {answer.status_code}")
@@ -232,11 +236,23 @@ def test_every_route_not_named_is_refused(dashboard):
 def test_the_list_names_routes_that_are_there():
     from tools.dashboard.tests.test_first_setup import ALL
 
-    there = {(method, path) for path, methods in ALL for method in methods}
+    there = [(method, re.compile(re.escape(path).replace("x", "[^/]+") if path.endswith("/x") or "/x/" in path else re.escape(path)))
+             for path, methods in ALL for method in methods]
     exact, shaped = unfinished_setup._allowed()
-    named = exact | {(method, re.sub(r"\[\^/\]\+", "x", shape.pattern)) for method, shape in shaped}
-    missing = {one for one in named if one not in there}
-    assert missing <= {("GET", "/api/feature-flags")}, missing
+    named = exact | {(method, shape.pattern.replace("[^/]+", "x")) for method, shape in shaped}
+    assert [one for one in named if not any(one[0] == method and path.fullmatch(one[1]) for method, path in there)] == []
+
+
+def test_the_pages_switch_is_readable_and_no_other_setting(dashboard):
+    """Unreadable reads as off: the set-up would change its order on the way."""
+    import httpx
+
+    _begun(dashboard)
+    ask = {"cookies": dashboard.cookies, "timeout": 30}
+    read = lambda set_id, key: httpx.get(f"{dashboard.base}/api/graph/settings-key/{set_id}", params={"key": key}, **ask).status_code  # noqa: E731
+    assert read("dashboard.feature_flags", "onboarding.new_order") in (200, 404)
+    assert read("autonomy.schema", "dashboard.feature_flags#1") in (200, 404)
+    assert read("autonomy.workspace", "x") == read("autonomy.identity.personal", "default") == 409
 
 
 def test_a_web_socket_and_a_finish_are_refused(dashboard):
@@ -409,9 +425,9 @@ def test_what_slipped_in_after_the_copies_were_put_back_goes_too(dashboard, monk
             slipped.append(True)
             with settings_ops.identity_write_context():
                 settings_ops.upsert_by_key("autonomy.identity.personal", 1, "default", {
-                    "armored_private_key": before, "root_pub": "ab" * 32, "display_name": "Old"}, org=None)
+                    **before, "display_name": "Old"}, org=None)
         real()
-    before = _key()
+    before = dict(identity_routes._personal_member().payload)
     monkeypatch.setattr(start_again, "_shut_the_stores", late_write_first)
     start_again.start_again()
     start_again.open_again()
@@ -433,8 +449,9 @@ def test_two_tabs_confirm_at_once_and_one_key_is_made(dashboard, monkeypatch):
     bodies = [_sealed_with_hold("Maya"), _sealed_with_hold("Maya")]
     with ThreadPoolExecutor(2) as pool:
         said = list(pool.map(lambda b: httpx.post(dashboard.base + "/api/identity/personal", json=b, timeout=30,
-                                                  headers={"origin": dashboard.base}).status_code, bodies))
-    assert sorted(said) == [200, 409]
+                                                  headers={"origin": dashboard.base}), bodies))
+    assert sorted(r.status_code for r in said) == [200, 409], [r.text for r in said]
+    said = [r.status_code for r in said]
     assert _key() == bodies[said.index(200)]["armored_private_key"]
     with sqlite3.connect(start_again._folder() / "personal.db") as copy:
         assert not copy.execute("SELECT 1 FROM settings WHERE set_id = ?", (start_again.IDENTITY_SET,)).fetchone()
@@ -526,10 +543,62 @@ def test_that_link_is_made_for_who_is_signed_in_and_leads_to_the_password(dashbo
     assert session_handoff.redeem(token, "home.maya.example")["sign_in"] is False
     # Behind the gate they stand as anybody without a sign-in does.
     gate_only = {"autonomy_gate": "x"}
-    assert httpx.get(dashboard.base + "/api/sessions", cookies=gate_only, **ask).status_code == 401
+    assert httpx.get(dashboard.base + "/api/orgs", cookies=gate_only, **ask).status_code == 401
     assert httpx.get(dashboard.base + "/summary", cookies=gate_only, **ask).headers["location"].startswith("/unlock")
     outside = Browser(dashboard.base)
     assert outside.open("heldState")[0]["state"] == "finished" and "autonomy_dashboard_session" not in outside.cookies
+
+
+def test_the_hold_is_on_the_disk_before_the_key_is_stored(dashboard):
+    """The computer is switched off right after the choice: a browser has not
+    written its localStorage by then."""
+    (lost,) = dashboard.open(("beginHeld", {"name": "Maya"}), drop=["POST /api/identity/personal"])
+    assert "ok" not in lost and len(dashboard.disk) == 1 and identity_routes._personal_member() is None
+    _begun(dashboard)
+    dashboard.local, dashboard.session, dashboard.cookies = {}, {}, {}
+    (state,) = dashboard.open("heldState")
+    assert state["state"] == "here" and dashboard.local[HOLD] in dashboard.disk
+    assert dashboard.open(("savePassword", PASSWORD)) == [{"ok": True}]
+    assert dashboard.local == dashboard.disk == {}
+
+
+def test_a_browser_without_a_database_goes_on_as_it_can(dashboard):
+    dashboard.disk = None
+    _begun(dashboard)
+    assert dashboard.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True} and _opens(PASSWORD)
+
+
+def test_only_a_hold_that_does_not_fit_means_another_browser(dashboard):
+    _begun(dashboard)
+    assert dashboard.open("heldState", no_crypto=True)[0] == "crypto is away"
+    assert dashboard.open("heldState")[0]["state"] == "here"
+
+
+def test_a_page_left_open_overnight_goes_on(dashboard, monkeypatch):
+    from tools.dashboard import remote_access
+
+    _begun(dashboard)
+    monkeypatch.setattr(remote_access, "current", lambda: {"mode": "autonomy", "origin": "https://home.maya.example"})
+    night, hold = "the sign-in runs out", dashboard.local[HOLD]
+    _code, link, stored, saved = dashboard.open(
+        "newRecovery", night, "handOverLink", night, "storeRecovery", night, ("savePassword", PASSWORD))
+    assert link.startswith("https://home.maya.example/") and link.endswith("&h=" + hold)
+    assert stored == {"saved": True} and saved == {"ok": True} and _opens(PASSWORD), dashboard.asked
+
+
+def test_the_first_question_at_the_final_address_already_knows_the_hold(dashboard):
+    """At a Tailnet the link leads straight to the page, and no sign-in comes along."""
+    _begun(dashboard)
+    there = Browser(dashboard.base)
+    url = f"{dashboard.base}/welcome?a=1#step&h={dashboard.local[HOLD]}"
+    (state,) = there.open("heldState", url=url)
+    assert state["state"] == "here" and there.session == dashboard.local and there.local == {}
+    assert there.url == f"{dashboard.base}/welcome?a=1#step" and "autonomy_dashboard_session" in there.cookies
+    # Opened in the browser that has it for good, the link doesn't make it the tab's.
+    kept = dict(dashboard.local)
+    assert dashboard.open("heldState", url=url)[0]["state"] == "here"
+    assert (dashboard.local, dashboard.session) == (kept, {})
+    assert there.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True} and _opens(PASSWORD)
 
 
 def test_two_tabs_of_one_browser_never_lose_the_hold_of_the_key_that_was_made(dashboard):
@@ -623,3 +692,19 @@ def test_a_try_stays_as_long_as_its_key_may_still_come(dashboard):
     said = dashboard.open(("beginHeld", {"name": "Maya"}), drop=["POST /api/identity/personal"])[0]
     assert said == "Failed to fetch"
     assert [name for name in dashboard.local if name.startswith(HOLD + ".try.")]
+
+
+def test_a_sign_in_while_the_name_is_given_back_does_not_outlive_the_key(dashboard, monkeypatch):
+    from tools.dashboard import own_name
+
+    _begun(dashboard)
+    late = Browser(dashboard.base)
+    late.local = dict(dashboard.local)
+
+    def give_back(**_kw):
+        assert late.open("heldState")[0]["state"] == "here" and _signed_in(late)
+        return "free"
+    monkeypatch.setattr(own_name, "give_back", give_back, raising=False)
+    assert start_again.start_again() == "free"
+    _wait_for_the_end(dashboard)
+    assert identity_routes._personal_member() is None and not _signed_in(late)

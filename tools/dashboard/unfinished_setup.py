@@ -67,12 +67,8 @@ ALLOWED: dict[str, str] = {
         GET /api/network/registration-choice
         POST /api/network/registration-choice
         GET /api/network/binding
-        POST /api/network/binding
         GET /api/network/org-key
-        GET /api/network/unlock-plan
-        POST /api/network/unlock-plan
         POST /api/network/register
-        POST /api/network/renew
         POST /api/network/serve-cert
         GET /api/network/remote-access/status
         GET /api/network/remote-access/name
@@ -85,7 +81,8 @@ ALLOWED: dict[str, str] = {
         GET /api/onboarding/state
         POST /api/onboarding/state
         GET /api/orgs
-        GET /api/feature-flags
+        GET /api/graph/settings-key/dashboard.feature_flags
+        GET /api/graph/settings-key/autonomy.schema
         GET /api/events
         GET /api/identity/unfinished/start-again
         POST /api/identity/unfinished/start-again

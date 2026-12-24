@@ -68,7 +68,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.graph import settings_ops
-from tools.dashboard import api_auth, first_setup, unfinished_setup
+from tools.dashboard import api_auth, first_setup, store_saves, unfinished_setup
 from tools.dashboard.network_routes import _mock_mode
 from tools.dashboard import personal_profile
 from tools.dashboard.personal_profile import personal_identity_member
@@ -563,7 +563,8 @@ async def _create_personal(request: Request) -> JSONResponse:
         except (ValueError, TypeError, machine_boot.MachineBootError) as exc:
             return JSONResponse({"ok": False, "error": f"invalid first-machine enrollment: {exc}"},
                                 status_code=400)
-    try:
+
+    def store_it() -> None:              # once more from the start does no harm
         from tools.graph.schemas.vault_policy_class import VAULT_POLICY_CLASS_SET_ID
         from tools.vault.key_holder import _scoped_db
         from tools.vault.store import VaultStore
@@ -582,6 +583,9 @@ async def _create_personal(request: Request) -> JSONResponse:
             )
         if local_entry is not None:
             machine_boot.accept_local_bootstrap(local_entry, anchor_root_pub=root_pub)
+
+    try:
+        await store_saves.save(None, store_it)
     except Exception as e:
         return JSONResponse({"ok": False,
                              "error": f"could not store the personal identity: {e}"},

@@ -70,16 +70,55 @@ export function keepHold(hold, where = 'localStorage') {
 const TRY = HOLD_KEY + '.try.';
 const tries = () => { try { return Object.keys(storage('localStorage')).filter((k) => k.startsWith(TRY)); } catch (e) { return []; } };
 
+// A browser writes localStorage to the disk some seconds later. A key must not
+// be stored whose hold is only in memory: the computer may be switched off. So
+// each hold also goes into a database of this address, written through to the
+// disk first. Where there is none (some private windows), or it doesn't
+// answer, localStorage stands alone.
+const DISK_WAIT_MS = 3000;
+
+function onDisk(mode, act) {
+  const work = new Promise((resolve, reject) => {
+    const asked = globalThis.indexedDB.open(HOLD_KEY, 1);
+    asked.onupgradeneeded = () => asked.result.createObjectStore('holds');
+    asked.onerror = () => reject(asked.error);
+    asked.onsuccess = () => {
+      const db = asked.result;
+      const end = (how, what) => { db.close(); how(what); };
+      try {
+        const all = db.transaction('holds', mode, { durability: 'strict' });
+        const request = act(all.objectStore('holds'));
+        all.oncomplete = () => end(resolve, request.result);
+        all.onabort = all.onerror = () => end(reject, all.error);
+      } catch (e) { end(reject, e); }
+    };
+  });
+  let clock;
+  const late = new Promise((resolve, reject) => { clock = setTimeout(() => reject(new Error('no answer')), DISK_WAIT_MS); });
+  return Promise.race([work, late]).catch(() => null).finally(() => clearTimeout(clock));
+}
+const keepOnDisk = (hold) => onDisk('readwrite', (holds) => holds.put(hold, hold));
+
 /** Keep *hold* for a key about to be stored: its place, or null when nothing is kept. */
-export function keepTry(hold) {
+export async function keepTry(hold) {
   const place = TRY + newHold().slice(0, 12);
   try {
     storage('localStorage').setItem(place, hold);
-    return storage('localStorage').getItem(place) === hold ? place : null;
+    if (storage('localStorage').getItem(place) !== hold) return null;
   } catch (e) { return null; }
+  await keepOnDisk(hold);
+  return place;
 }
 
-export function forgetTry(place) { try { storage('localStorage').removeItem(place); } catch (e) { /* not there */ } }
+const dropTry = (place) => { try { storage('localStorage').removeItem(place); } catch (e) { /* not there */ } };
+
+/** The key of this try was refused: its hold goes, from the disk too. */
+export async function forgetTry(place) {
+  let hold = null;
+  try { hold = storage('localStorage').getItem(place); } catch (e) { /* not there */ }
+  dropTry(place);
+  if (hold) await onDisk('readwrite', (holds) => holds.delete(hold));
+}
 
 const holdIn = (where) => {
   try { const hold = storage(where).getItem(HOLD_KEY); return HOLD_RE.test(hold || '') ? hold : null; }
@@ -99,14 +138,18 @@ export async function findHold(armor) {
   if (await fits(holdIn('sessionStorage'))) return true;
   // This tab's may be an old one, and another tab has kept the right one since.
   if (await fits(holdIn('localStorage'))) { drop('sessionStorage'); return true; }
-  for (const place of tries()) {
-    const hold = storage('localStorage').getItem(place);
-    if (await fits(hold)) { keepHold(hold); tries().forEach(forgetTry); return true; }
+  const kept = tries().map((place) => storage('localStorage').getItem(place));
+  for (const hold of [...kept, ...(await onDisk('readonly', (holds) => holds.getAll()) || [])]) {
+    if (await fits(hold)) { keepHold(hold); tries().forEach(dropTry); return true; }
   }
   return false;
 }
 
-export function forgetHold() { drop('sessionStorage'); drop('localStorage'); tries().forEach(forgetTry); }
+/** Everything this browser has of the set-up, at once; the promise is for the disk. */
+export async function forgetHold() {
+  drop('sessionStorage'); drop('localStorage'); tries().forEach(dropTry);
+  await onDisk('readwrite', (holds) => holds.clear());
+}
 
 /** *url* with the hold behind the #, beside what stands there. */
 export function linkWithHold(url, hold) {
@@ -121,6 +164,8 @@ export function takeHold(win = globalThis.window) {
   if (mine === undefined) return false;
   const rest = parts.filter((part) => part !== mine).join('&');
   win.history.replaceState(null, '', win.location.pathname + win.location.search + (rest ? '#' + rest : ''));
+  // Kept here for longer than this tab already: then it stays there.
+  if (holdIn('localStorage') === mine.slice(2)) return true;
   return keepHold(mine.slice(2), 'sessionStorage');
 }
 
@@ -139,7 +184,11 @@ export async function openWithHold(armor, hold) {
   if (!hold) throw new Error(HOLD_ELSEWHERE);
   let seed;
   try { seed = await openPasswordFactor(envelope.root_pub, factor, hold); }
-  catch (e) { throw new Error(HOLD_ELSEWHERE); }
+  catch (e) {
+    // Only a hold that doesn't fit says so; anything else is not known.
+    if (e && e.message === 'password factor did not open') throw new Error(HOLD_ELSEWHERE);
+    throw e;
+  }
   try {
     const opened = await openFactorPolicyArmor(armor, { [HOLD_FACTOR]: seed });
     return { seed: opened.seed, signingKey: opened.signingKey, rootPub: envelope.root_pub };
@@ -248,6 +297,7 @@ export async function takeOver({ opened, fetchImpl = globalThis.fetch }) {
   const envelope = await parseFactorPolicyArmor(await armorNow(fetchImpl));
   const hold = newHold();
   if (!keepHold(hold)) throw new Error(NOT_KEPT);
+  await keepOnDisk(hold);
   const { factor, seed } = await createPasswordFactor(envelope.root_pub, HOLD_FACTOR, hold, HOLD_ITERATIONS);
   seed.fill(0);
   await change(fetchImpl, envelope, opened, [{ op: 'change_password', factor_id: HOLD_FACTOR, factor }],

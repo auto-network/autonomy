@@ -241,6 +241,7 @@
   // that is none of the four.
   async function heldState() {
     var H = await _hold();
+    H.takeHold(window);            // came along in the address: whoever asks first, asks with it
     var status = await _fetchJson('/api/identity/status');
     var person = status.personal_identity;
     var setup = status.setup || {};
@@ -248,7 +249,7 @@
       recoverySaved: !!setup.recovery_saved, atComputer: !!setup.at_computer, codePage: !!setup.code_page };
     if (!person) return said;
     if (!setup.unfinished) {
-      H.forgetHold();              // it opens nothing any more; nothing stays
+      await H.forgetHold();        // it opens nothing any more; nothing stays
       said.state = 'finished';
       return said;
     }
@@ -283,7 +284,7 @@
     if (now.state === 'elsewhere') throw new Error(H.HOLD_ELSEWHERE);
     if (now.state === 'finished') throw new Error('Autonomy is set up here already.');
     var hold = H.newHold();
-    var place = H.keepTry(hold);
+    var place = await H.keepTry(hold);
     if (!place) throw new Error(H.NOT_KEPT);
     var armor;
     try {
@@ -296,7 +297,7 @@
       var after = await heldState().catch(function () { return null; });
       // An answer that never came may belong to a store still under way: then
       // the try stays, and harms nobody. A refusal is certain.
-      if (after && after.state !== 'here' && !(e && e.name === 'TypeError')) H.forgetTry(place);
+      if (after && after.state !== 'here' && !(e && e.name === 'TypeError')) await H.forgetTry(place);
       if (!after || after.state !== 'here') throw e;
     }
     armor = armor || (await _fetchJson('/api/identity/personal')).armored_private_key;
@@ -313,6 +314,7 @@
     var H = await _hold();
     var hold = H.keptHold();
     if (!hold) throw new Error(H.HOLD_ELSEWHERE);
+    await _stillSignedIn();
     var st = await _fetchJson('/api/network/remote-access/status');
     if (st.mode === 'tailscale' && st.origin) return H.linkWithHold(st.origin.replace(/\/$/, '') + '/welcome', hold);
     var link = await _postJson('/api/network/remote-access/handoff', {});
@@ -345,6 +347,13 @@
     await phases.submitSignon(prepared, window.fetch.bind(window));
   }
 
+  // A page left open overnight: the sign-in may have run out meanwhile.
+  async function _stillSignedIn() {
+    var status = await _fetchJson('/api/identity/status');
+    if (!status.signed_in && (status.setup || {}).unfinished) await _signInUnfinished();
+    return status;
+  }
+
   // Three ways back in, 1: a new code is made and shown; it is stored, and
   // tried, only when the person says it is saved.
   async function newRecovery() {
@@ -361,6 +370,7 @@
   async function storeRecovery() {
     if (!_pendingRecovery) return { saved: true };
     var H = await _hold();
+    await _stillSignedIn();
     await H.storeRecovery({ hold: H.keptHold(), code: _pendingRecovery.code });
     try { localStorage.removeItem(_shownKey()); } catch (e) { /* a stale notice at worst */ }
     _dropRecovery();
@@ -393,9 +403,9 @@
   // 2: the password comes in, the hold goes out, in one signed change.
   async function savePassword(password) {
     var H = await _hold();
-    var status = await _fetchJson('/api/identity/status');
+    var status = await _stillSignedIn();
     await H.savePassword({ hold: H.keptHold(), password: password, name: (status.personal_identity || {}).display_name || '' });
-    H.forgetHold();
+    await H.forgetHold();
     return { ok: true };
   }
 
@@ -414,7 +424,7 @@
       var status = await _fetchJson('/api/identity/status').catch(function () { return null; });
       if (status ? status.personal_identity : !(e && e.name === 'TypeError')) throw e;
     }
-    (await _hold()).forgetHold();
+    await (await _hold()).forgetHold();
     _dropRecovery();
     var until = Date.now() + _tuning.workerWaitMs;
     while (Date.now() < until) {

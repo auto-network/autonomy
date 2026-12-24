@@ -22,6 +22,23 @@ for (const [name, held] of [['localStorage', q.local], ['sessionStorage', q.sess
   if (held === null) Object.defineProperty(w, name, { get() { throw new Error('denied'); } });
   else for (const [k, v] of Object.entries(held || {})) w[name].setItem(k, v);
 }
+// The browser's database, as much of it as the set-up uses: what a
+// transaction wrote is there once it has completed. `disk: null`: none.
+const disk = q.disk === null ? null : { ...(q.disk || {}) };
+if (disk) {
+  const later = (target, name, more = {}) => { setTimeout(() => { Object.assign(target, more); if (target[name]) target[name](); }, 0); return target; };
+  globalThis.indexedDB = { open: (name) => {
+    if (name !== 'autonomy.setup.hold') throw new Error('not in this test');
+    return later({}, 'onsuccess', { result: { close() {}, transaction: (store, mode, how) => {
+      if (mode === 'readwrite' && how.durability !== 'strict') throw new Error('not written through');
+      const all = later({}, 'oncomplete');
+      all.objectStore = () => ({
+        put: (value, key) => { disk[key] = value; return {}; }, delete: (key) => { delete disk[key]; return {}; },
+        clear: () => { for (const key of Object.keys(disk)) delete disk[key]; return {}; }, getAll: () => ({ result: Object.values(disk) }) });
+      return all;
+    } } });
+  } };
+}
 const native = globalThis.fetch;
 const cookies = { ...(q.cookies || {}) };
 const asked = [];
@@ -54,12 +71,14 @@ globalThis.fetch = (url, options) => (String(url).startsWith('/') ? fetchHere(ur
 
 Object.assign(O._internals.tuning, q.tuning || {});
 
+if (q.no_crypto) crypto.subtle.deriveKey = async () => { throw new Error('crypto is away'); };
 const said = [];
 for (const [name, argument] of q.steps) {
+  if (name === 'the sign-in runs out') { for (const k of Object.keys(cookies)) delete cookies[k]; continue; }
   try { said.push({ ok: await O[name](argument) }); }
   catch (e) { said.push({ error: (e && e.message) || String(e), where: q.trace ? e.stack : undefined }); }
 }
 const dump = (name) => { try { return { ...w[name] }; } catch (e) { return null; } };
-process.stdout.write(JSON.stringify({ said, asked, cookies, local: dump('localStorage'), session: dump('sessionStorage'),
+process.stdout.write(JSON.stringify({ said, asked, cookies, local: dump('localStorage'), session: dump('sessionStorage'), disk,
   url: w.location.href }));
 process.exit(0);
