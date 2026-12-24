@@ -304,10 +304,7 @@ def test_authorized_client_mints_exact_expiry_join_link_without_bearer_leak(
         assert approval_requests == []
 
         # A request that bypasses the CLI is refused by the Central planner
-        # before any approval exists. Over HTTP the requester gets only the
-        # code: the link planner raises plain ValueError, which Central keeps
-        # opaque (only ApprovalRequestRefused carries a detail, auto-gf08k).
-        # The planner's own reason is pinned at its seam.
+        # before any approval exists, with the reason for the requester.
         missing_request = {
             "target_uuid": ORG_UUID,
             "target_type": "org:join",
@@ -321,7 +318,8 @@ def test_authorized_client_mints_exact_expiry_join_link_without_bearer_leak(
                   "request": {"org_slug": ORG, **missing_request}},
         )
         assert missing_dashboard.status_code == 400
-        assert missing_dashboard.json() == {"error": "invalid_request"}
+        assert missing_dashboard.json() == {
+            "error": "invalid_request", "detail": "invite_ref is not in the organization ledger"}
         with pytest.raises(LinkOperationError) as missing_plan:
             link_ops.plan(link_ops.PUBLISH, {"org": ORG, **missing_request})
         assert missing_plan.value.detail == "invite_ref is not in the organization ledger"
@@ -413,7 +411,7 @@ def test_authorized_client_mints_exact_expiry_join_link_without_bearer_leak(
             },
         )
         assert short.status_code == 400
-        assert short.json() == {"error": "invalid_request"}
+        assert "must equal the invitation expiry" in short.json()["detail"]
         with pytest.raises(LinkOperationError) as short_plan:
             link_ops.plan(link_ops.PUBLISH, {
                 "org": ORG, "target_uuid": ORG_UUID, "target_type": "org:join",

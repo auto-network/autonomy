@@ -113,8 +113,11 @@ def _snapshot(binding: dict) -> dict:
 def _plan_publish(request: dict) -> dict:
     try:
         request, _ = links.prepare_create("", request)
-    except ValueError as exc:
+    except links.RequestRefused as exc:
         raise LinkOperationError("invalid_request", str(exc)) from None
+    except ValueError:
+        logger.warning("a link request could not be checked", exc_info=True)
+        raise LinkOperationError("invalid_request", "the request could not be checked") from None
     org = request.get("org")
     binding = _binding_or_refuse(org)
     if request.get("target_type") == "fleet:join":

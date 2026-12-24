@@ -99,7 +99,8 @@ def _load_binding(org: str | None) -> tuple[dict | None, str | None]:
             key=lambda m: m.key,
         )
     except Exception as e:
-        return None, f"could not read the org's network binding: {e}"
+        logger.warning("the network binding of %s can't be read: %s", org, e)
+        return None, "could not read the org's network binding"
     if not members:
         return None, NO_BINDING
     payload = members[0].payload
@@ -149,6 +150,11 @@ def _is_registerable_on_first_publish(org: str | None) -> bool:
     return _org_has_key(org)
 
 
+class RequestRefused(ValueError):
+    """Why a link can't be asked for, in words written for whoever asks. The
+    text of any other error is not for them (link_operations._plan_publish)."""
+
+
 def _org_join_request(request: dict) -> dict:
     """Validate an org:join mint against the org's own invitation ledger."""
     from tools.network.ledger import (
@@ -168,7 +174,7 @@ def _org_join_request(request: dict) -> dict:
     }
     unknown = set(request) - allowed
     if unknown:
-        raise ValueError(
+        raise RequestRefused(
             f"org:join publish carries unknown fields: {sorted(unknown)}"
         )
     org = request.get("org")
@@ -177,56 +183,56 @@ def _org_join_request(request: dict) -> dict:
     expires_at = request.get("expires_at")
     meta = request.get("meta") or {}
     if not isinstance(org, str) or not org:
-        raise ValueError("org:join publish requires the local org slug")
+        raise RequestRefused("org:join publish requires the local org slug")
     if (
         not isinstance(invite_ref, str)
         or not re.fullmatch(r"[0-9a-f]{64}", invite_ref)
     ):
-        raise ValueError("org:join publish requires a lowercase invite_ref")
+        raise RequestRefused("org:join publish requires a lowercase invite_ref")
     try:
         uuid.UUID(str(target_uuid))
     except (ValueError, AttributeError):
-        raise ValueError("org:join target_uuid must be the organization UUID")
+        raise RequestRefused("org:join target_uuid must be the organization UUID")
     if type(expires_at) is not int or expires_at < 0:
-        raise ValueError("org:join expires_at must be a unix-ms integer")
+        raise RequestRefused("org:join expires_at must be a unix-ms integer")
     if not isinstance(meta, dict) or "ttl" in meta:
-        raise ValueError(
+        raise RequestRefused(
             "org:join lifetime is fixed to the invite; meta.ttl is forbidden"
         )
     if set(meta) - {"label"}:
-        raise ValueError("org:join meta may carry only label")
+        raise RequestRefused("org:join meta may carry only label")
 
     path = org_ledger_db_path(org)
     if not path.exists():
-        raise ValueError("organization authority ledger is not founded")
+        raise RequestRefused("organization authority ledger is not founded")
     try:
         with LedgerStore(path) as store:
             invite = store.get(invite_ref)
             if invite.type != "invite":
-                raise ValueError("invite_ref does not name an invitation")
+                raise RequestRefused("invite_ref does not name an invitation")
             state = store.fold(now=int(time.time() * 1000))
             if state.invites.get(invite_ref) != INVITE_LIVE:
-                raise ValueError("the invitation is no longer live")
+                raise RequestRefused("the invitation is no longer live")
             org_uuid = store.get(store.ledger.genesis_id).payload["org"]
             if target_uuid != org_uuid:
-                raise ValueError(
+                raise RequestRefused(
                     "org:join target_uuid does not match the founded organization"
                 )
             if expires_at != invite.payload["expiry"]:
-                raise ValueError(
+                raise RequestRefused(
                     "org:join expires_at must equal the invitation expiry"
                 )
             if "token_hash" not in invite.payload and "invite_pub" not in invite.payload:
                 # A bearer invitation, or one bound to its invitee's key
                 # (whose code carries no bearer, auto-yhsbs.10).
-                raise ValueError("org:join links require a bearer or key-bound invitation")
+                raise RequestRefused("org:join links require a bearer or key-bound invitation")
             return {
                 "title": f"Invitation to {invite.payload['granted_role']}",
                 "expiry": expires_at,
                 "org_uuid": org_uuid,
             }
     except (KeyError, LedgerError):
-        raise ValueError("invite_ref is not in the organization ledger")
+        raise RequestRefused("invite_ref is not in the organization ledger")
 
 
 def _follow_publish_request(request: dict) -> dict:
@@ -243,30 +249,30 @@ def _follow_publish_request(request: dict) -> dict:
     # publish never reaches the operator (auto-eky23).
     extra = set(request) - {"org", "target_type", "meta"}
     if extra & {"ttl", "expires_at", "duration"}:
-        raise ValueError(
+        raise RequestRefused(
             "an org:follow link never expires unless revoked; it takes no duration"
         )
     if extra:
-        raise ValueError(
+        raise RequestRefused(
             "org:follow publish accepts only org, target_type and meta, not "
             + ", ".join(sorted(extra))
         )
     org = request.get("org")
     if not isinstance(org, str) or not org:
-        raise ValueError("org:follow publish requires the local org slug")
+        raise RequestRefused("org:follow publish requires the local org slug")
     meta = request.get("meta") or {}
     if not isinstance(meta, dict):
-        raise ValueError("org:follow meta is malformed")
+        raise RequestRefused("org:follow meta is malformed")
     if "ttl" in meta:
-        raise ValueError(
+        raise RequestRefused(
             "an org:follow link never expires unless revoked (TTL class "
             "indefinite); meta.ttl is forbidden"
         )
     if set(meta) - {"label"}:
-        raise ValueError("org:follow meta may carry only label")
+        raise RequestRefused("org:follow meta may carry only label")
     binding, err = _load_binding(org)
     if not binding or not binding.get("org_uuid"):
-        raise ValueError(
+        raise RequestRefused(
             f"no registry binding for {org}: {err or 'org is not registered'}"
         )
     org_uuid = binding["org_uuid"]
@@ -291,7 +297,7 @@ def _require_startable_serving(org: str | None) -> None:
 
     if ((serve_cert_state(org) or {}).get("status") == "missing"
             and not _is_registerable_on_first_publish(org)):
-        raise ValueError(
+        raise RequestRefused(
             "this organization has no serving credential yet — unlock the "
             "organization root once to provision serving, then publish the "
             "invitation link"
@@ -314,7 +320,7 @@ def prepare_create(_session: str, request: dict) -> tuple[dict, None]:
         _follow_publish_request(request)
         _require_startable_serving(request.get("org"))
     elif (_d := _resolve_target(request.get("target_type"), request.get("target_uuid"), request.get("org"), request))["error"]:
-        raise ValueError(_d["error"])
+        raise RequestRefused(_d["error"])
     return copy.deepcopy(request), None
 
 
@@ -399,8 +405,9 @@ def _resolve_target(
             if isinstance(att, dict):
                 return {"title": att.get("filename") or target_uuid, "error": None}
             return {"title": target_uuid, "error": None}  # best-effort: id shown as-is
-    except Exception as e:
-        return {"title": None, "error": f"target resolution failed: {e}"}
+    except Exception:
+        logger.warning("a link's target can't be looked up", exc_info=True)
+        return {"title": None, "error": "the target could not be looked up"}
     return {"title": None, "error": f"unknown target type {target_type!r}"}
 
 

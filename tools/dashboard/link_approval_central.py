@@ -47,7 +47,12 @@ from tools.dashboard.approval_kind_registry import (
     ApprovalPlanningContext,
     ApprovalRequestPlan,
 )
-from tools.dashboard.approval_service import ApprovalService, ApprovalServiceError, ApprovalStatus
+from tools.dashboard.approval_service import (
+    ApprovalRequestRefused,
+    ApprovalService,
+    ApprovalServiceError,
+    ApprovalStatus,
+)
 from tools.dashboard.dashboard_access_central import (
     _bounded_approval_id,
 )
@@ -112,20 +117,21 @@ def build_request_planner(
         named = body.pop("org_slug", None)
         if context.requester_principal_kind == "org_session":
             if named not in (None, context.requester_org):
-                raise ValueError("an organization session publishes only in its own organization")
+                raise ApprovalRequestRefused("an organization session publishes only in its own organization")
             org = context.requester_org
         else:
             org = named
         if not isinstance(org, str) or not org:
-            raise ValueError("a link request names its organization as org_slug")
+            raise ApprovalRequestRefused("a link request names its organization as org_slug")
         request = {"org": org, **body}
         try:
             planned = planner(op, request)
         except ops.LinkOperationError as exc:
-            raise ValueError(exc.detail or exc.code) from None
+            # Server-authored for whoever asks (link_operations.plan).
+            raise ApprovalRequestRefused(exc.detail or exc.code) from None
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:
-            raise ValueError("this Dashboard cannot operate links right now")
+            raise ApprovalRequestRefused("this Dashboard cannot operate links right now")
         machine = machine_label()
         label = context.requester_ref.get("label") or "A session"
         review = planned["review"]
