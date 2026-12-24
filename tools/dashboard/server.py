@@ -25017,9 +25017,10 @@ def _operator_allows(workspace) -> bool | None:
 
 
 async def _end_declined_run(run_id: str) -> None:
-    from agents.dispatch_db import record_dispatch_failure
+    from agents.dispatch_db import forget_waiting_launch, record_dispatch_failure
 
     _pending_agentic_launches.pop(run_id, None)
+    await asyncio.to_thread(forget_waiting_launch, run_id)
     await asyncio.to_thread(record_dispatch_failure, run_id, failure_class="declined",
                             reason="Not started: you declined the rights of its workspace on this computer.")
 

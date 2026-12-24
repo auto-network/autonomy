@@ -2192,6 +2192,32 @@ def test_a_run_that_waits_for_a_place_goes_on_after_a_restart_once(client, note_
     assert dispatch_db.waiting_launches() == {} and _restart(server_mod) == 0
 
 
+def test_a_run_that_waits_for_the_yes_goes_on_after_a_restart(client, note_dispatch, patch_launch_session, monkeypatch, full):
+    from tools.dashboard import server as server_mod
+    says = {"allowed": None}
+    monkeypatch.setattr(server_mod, "_operator_allows", lambda _w: says["allowed"])
+    run_id = note_dispatch().json()["run_id"]
+    server_mod._pending_agentic_launches[run_id]["explicit_workspace"] = True
+    from agents.dispatch_db import keep_waiting_launch
+    keep_waiting_launch(run_id, server_mod._needs_of_launch(server_mod._pending_agentic_launches[run_id]))
+    monkeypatch.setattr(server_mod, "_prepare_agent_action_workspace", lambda *_a: (None, {}))
+    full["agentic_max_concurrent"] = 5
+    assert _restart(server_mod) == 0 and _drain(server_mod) == 0 and patch_launch_session == []
+    says["allowed"] = True
+    assert _drain(server_mod) == 1 and len(patch_launch_session) == 1
+
+
+def test_one_that_was_declined_leaves_nothing_behind(client, note_dispatch, patch_launch_session, monkeypatch, full):
+    from agents.dispatch_db import waiting_launches
+    from tools.dashboard import server as server_mod
+    monkeypatch.setattr(server_mod, "_operator_allows", lambda _w: False)
+    run_id = note_dispatch().json()["run_id"]
+    server_mod._pending_agentic_launches[run_id]["explicit_workspace"] = True
+    full["agentic_max_concurrent"] = 5
+    assert _drain(server_mod) == 0 and patch_launch_session == []
+    assert _run(run_id)["status"] == "FAILED" and waiting_launches() == {} and _restart(server_mod) == 0
+
+
 def test_two_processes_that_both_hold_it_start_it_once(client, note_dispatch, patch_launch_session, full):
     """The new one takes it up before the old one is gone."""
     from tools.dashboard import server as server_mod
