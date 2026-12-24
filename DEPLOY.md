@@ -826,8 +826,15 @@ Each mounted volume carries `.autonomy-volume.json`. Container startup runs
 `migrate-on-mount` before the dashboard: legacy/unversioned volumes migrate
 forward through the existing idempotent store initializers, while a volume
 written by a newer node is rejected before any mutation. Restoring preserves
-the personal/org root material, ledgers, memberships, configuration, and TLS
-keys byte-for-byte. On a new machine, use the existing personal password or
+the personal/org root material, ledgers, memberships and configuration
+byte-for-byte. Not in the copy, because whoever finds it could sign in with them:
+the dashboard's sign-in key and sessions, its TLS pair, and the browser profiles
+with their signed-in websites; nor what sessions had never saved (`kept_out` in
+`tools/data_paths.py`). The node makes its own at the start, and `restore` says
+what is to be done again. Not in it either: `repos/`, your sessions' code. Commits
+that were never pushed are only on the old computer: push them before you give it
+up. The rest
+is not encrypted: keep the copy where nobody else reads it. On a new machine, use the existing personal password or
 recovery path when a machine-bound passkey factor is unavailable; plaintext
 roots still never leave the client. Relay re-announcement is a serving-layer
 startup concern and is exercised by the workflow simulation.

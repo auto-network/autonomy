@@ -68,6 +68,11 @@ class Store:
     #: the vault"). Every other node-generated secret is a vault row or a
     #: ramfs file re-minted at start, and is not a store here.
     pre_sign_in: Optional[str] = None
+    #: Why no copy of a node carries it, in a few words: mostly, whoever finds
+    #: the copy could sign in with it. A restored node starts without it.
+    kept_out: Optional[str] = None
+    #: What the person does again after a restore because of that.
+    again: Optional[str] = None
 
     def default(self, root: Optional[Path] = None) -> Path:
         base = Path(root) if root is not None else DEFAULT_DATA_ROOT
@@ -113,12 +118,16 @@ STORE_MANIFEST: tuple = (
           "MCP-relay peer store (per-openai-session org bindings + crosstalk grants)"),
     Store("identity_sessions", "dashboard_identity_sessions.db",
           "DASHBOARD_IDENTITY_SESSION_DB", "db",
-          "identity unlock-session store"),
+          "identity unlock-session store",
+          kept_out="open sign-ins",
+          again="Sign in once on each device."),
     Store("dashboard_session_secret", "dashboard-session.secret", None, "file",
           "mode-0600 Dashboard session-token and local access-result destination key; "
           "moves with the identity-session realm",
           roots_with="identity_sessions",
-          pre_sign_in="HMAC-signs the sign-in cookie itself (unlock_routes._session_secret)"),
+          pre_sign_in="HMAC-signs the sign-in cookie itself (unlock_routes._session_secret)",
+          kept_out="signs the sign-in cookie",
+          again="Sign in once on each device."),
     Store("pending_joins", "pending_joins.db", "AUTONOMY_PENDING_JOINS_DB", "db",
           "restart-safe invite-join progress (identifiers and counts only)"),
     Store("serving_keys", "network", "AUTONOMY_NETWORK_KEY_DIR", "dir",
@@ -130,10 +139,14 @@ STORE_MANIFEST: tuple = (
           pre_sign_in="the push worker signs pending-approval pushes from dashboard "
                       "start, before sign-in; every subscription is pinned to the key"),
     Store("tls_cert", "tls.crt", "AUTONOMY_TLS_CERT", "file",
-          "TLS certificate (self-signed by default)"),
+          "TLS certificate (self-signed by default)",
+          kept_out="goes with its key",
+          again="Accept the new certificate once in each browser."),
     Store("tls_key", "tls.key", "AUTONOMY_TLS_KEY", "file",
           "TLS private key",
-          pre_sign_in="uvicorn serves the unlock page over HTTPS with it"),
+          pre_sign_in="uvicorn serves the unlock page over HTTPS with it",
+          kept_out="the dashboard's private TLS key",
+          again="Accept the new certificate once in each browser."),
     # The shared tracker and each org's (`orgs/<slug>/`): credentials.env (the
     # per-org Dolt SQL user and password), config.yaml, metadata.json. The Dolt
     # data lives in the dolt container's own volume, not here. BEADS_DIR is the
@@ -152,10 +165,13 @@ STORE_MANIFEST: tuple = (
           "machine-global operator dropbox objects and receipt metadata"),
     Store("browser_profiles", "browser-profiles", "BROWSER_PROFILES_DIR", "dir",
           "persistent browser profiles by organization and workspace "
-          "(`<org>/<workspace>/<name>`) — site sign-in state; not backed up"),
+          "(`<org>/<workspace>/<name>`) — site sign-in state; not backed up",
+          kept_out="cookies of signed-in websites",
+          again="Sign in again to the websites your assistants use."),
     Store("kept_work", "kept-work", "AUTONOMY_KEPT_WORK_DIR", "dir",
           "files nobody had added to git, kept for 30 days when a session's worktree is removed "
-          "(`<session>/<repo>-<time>.tar.gz`, mode 0600); may hold secrets, so not backed up"),
+          "(`<session>/<repo>-<time>.tar.gz`, mode 0600); may hold secrets, so not backed up",
+          kept_out="what sessions never saved, often secrets, for 30 days only"),
     Store("shared_folders", "shared-folders", "AUTONOMY_SHARED_FOLDERS_DIR", "dir",
           "organization-shared folders: this machine's one copy of each kept folder (`<org>/<folder-id>/current`, the read path), its retained manifests, cached deltas and per-session working directories"),
 )

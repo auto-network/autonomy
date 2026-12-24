@@ -275,12 +275,14 @@ def create_snapshot(
         for store in STORE_MANIFEST:
             source = _resolved_store_path(root, store.key, store.relative)
             destination = payload / store.relative
-            present = source.exists()
+            kept_out = source.exists() and store.kept_out is not None
+            present = source.exists() and not kept_out
             stores.append({
                 "key": store.key,
                 "relative": store.relative,
                 "kind": store.kind,
                 "present": present,
+                **({"kept_out": True} if kept_out else {}),
             })
             if not present:
                 continue
@@ -673,6 +675,12 @@ def restore_snapshot(
                 raise
 
         restored_payload = stage / VOLUME_PAYLOAD
+        # A copy from before may still carry what none carries now: not taken over.
+        for store in STORE_MANIFEST:
+            place = restored_payload / store.relative
+            if store.kept_out is not None and place.exists():
+                shutil.rmtree(place) if place.is_dir() else place.unlink()
+                next(row for row in manifest["stores"] if row["key"] == store.key)["kept_out"] = True
         try:
             if target_preexists:
                 # An existing EMPTY target is a mounted volume (e.g. the
@@ -892,13 +900,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"portability: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
-    if args.command == "snapshot" and result["left_out"]:
-        print("Not in this copy: " + ", ".join(
-            f"{row['name']} ({_size(row['size'])})" for row in result["left_out"]), file=sys.stderr)
+    if args.command == "snapshot":
+        left = {row["name"]: _size(row["size"]) for row in result["left_out"]}
+        if "repos" in left:
+            print(f"NOT in this copy: your sessions' code (repos, {left.pop('repos')}). Commits that were never "
+                  "pushed are only on this computer.", file=sys.stderr)
+        if left:
+            print("Not in this copy: " + ", ".join(f"{name} ({size})" for name, size in left.items()), file=sys.stderr)
     if args.command == "snapshot" and result["links_left_out"]:
         print("Links are not copied: " + ", ".join(
             f"{count} in {name}" for name, count in result["links_left_out"].items()), file=sys.stderr)
     if args.command == "restore":
+        had = {row["key"] for row in result["stores"] if row.get("kept_out")}
+        for what in dict.fromkeys(store.again for store in STORE_MANIFEST if store.key in had and store.again):
+            print(what, file=sys.stderr)
         for what in lacking(result):
             print(f"This copy did not have {what}.", file=sys.stderr)
     return 0

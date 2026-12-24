@@ -3,6 +3,7 @@
 from __future__ import annotations
 from tools.network.idkit.root_factor_policy import mint_password_armor, open_armor_with_password
 
+import dataclasses
 import io
 import json
 import os
@@ -353,8 +354,7 @@ def _assert_same_node(volume: Path, expected: dict) -> None:
             "SELECT state FROM tmux_sessions WHERE tmux_name='portable-session'"
         ).fetchone()
     assert row == ("ENDED",)
-    assert (volume / "tls.key").read_bytes() == b"same-private-tls-key"
-    assert (volume / "tls.crt").read_bytes() == b"same-public-tls-cert"
+    assert not (volume / "tls.key").exists() and not (volume / "tls.crt").exists()
     # The serving key is a sealed machine-vault row, not a file: nothing
     # under network/ carries key material on either node any more.
     assert not list((volume / "network").glob("*.key"))
@@ -390,6 +390,8 @@ def test_snapshot_restore_to_fresh_node_preserves_identity_membership_and_data(
     assert report["from_version"] == report["to_version"] == VOLUME_SCHEMA_VERSION
     assert (node_b / VOLUME_STAMP).read_bytes() == stamp_before
     _assert_same_node(node_b, expected)
+    migrate_on_mount(node_b, tls=True)      # and makes the TLS pair the copy went without
+    assert "PRIVATE KEY" in (node_b / "tls.key").read_text()
 
     # The row resolves under C, not A, and its inline cert still matches the
     # byte-identical restored delegate key.
@@ -578,6 +580,48 @@ def test_a_shared_folder_comes_back_with_its_links(tmp_path, capsys):
         wrong.unlink()
 
 
+def test_what_a_finder_could_sign_in_with_is_in_no_copy(tmp_path, capsys, monkeypatch):
+    """SEEN 2026-12-24: the cookie's signing key, the TLS key and signed-in browser
+    profiles were in every copy. And unpushed code is not, which has to be said."""
+    from tools import portability
+
+    old = tmp_path / "old"
+    _small_node(old)
+    sqlite3.connect(old / "dashboard_identity_sessions.db").close()
+    kept = ("dashboard-session.secret", "tls.key", "tls.crt", "dashboard_identity_sessions.db",
+            "browser-profiles/shed/w/Default/Cookies", "kept-work/s/x.tar.gz")
+    for name in (*kept, "repos/shed/tool.git/HEAD"):
+        path = old / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not name.endswith(".db"):
+            path.write_text("planted: " + name)
+    artifact = tmp_path / "copy.tar.gz"
+    assert portability.main(["snapshot", str(old), str(artifact), "--quiesced"]) == 0
+    said = capsys.readouterr().err
+    assert "NOT in this copy: your sessions' code (repos, " in said and "never pushed" in said
+    assert "browser-profiles" not in said and said.count("repos") == 1
+    with tarfile.open(artifact) as archive:
+        assert not [m.name for m in archive if any(m.name == f"volume/{k}" or k.startswith(m.name.removeprefix("volume/") + "/")
+                                                   and m.name not in ("volume", SNAPSHOT_MANIFEST) for k in kept)]
+        assert b"planted" not in b"".join(archive.extractfile(m).read() for m in archive if m.isfile())
+
+    assert portability.main(["restore", str(artifact), str(tmp_path / "new")]) == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "Sign in once on each device.",
+        "Accept the new certificate once in each browser.",
+        "Sign in again to the websites your assistants use."]
+
+    # A copy from before that still has them: they are not taken over.
+    monkeypatch.setattr(portability, "STORE_MANIFEST", tuple(
+        dataclasses.replace(store, kept_out=None) for store in STORE_MANIFEST))
+    create_snapshot(old, tmp_path / "before.tar.gz", quiesced=True)
+    monkeypatch.undo()
+    assert portability.main(["restore", str(tmp_path / "before.tar.gz"), str(tmp_path / "third")]) == 0
+    assert "Sign in once on each device." in capsys.readouterr().err
+    assert not [name for name in kept if (tmp_path / "third" / name).exists()]
+    assert (tmp_path / "third/personal.db").is_file()
+
+
 def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
     from tools.portability import main
 
@@ -623,7 +667,7 @@ def test_torn_snapshot_is_detected_before_restore(tmp_path):
     unpacked.mkdir()
     with tarfile.open(artifact, "r:gz") as archive:
         archive.extractall(unpacked, filter="data")
-    (unpacked / "volume" / "tls.key").write_bytes(b"torn")
+    (unpacked / "volume" / "personal.db").write_bytes(b"torn")
     torn = tmp_path / "torn.tar.gz"
     with tarfile.open(torn, "w:gz") as archive:
         archive.add(unpacked / SNAPSHOT_MANIFEST, arcname=SNAPSHOT_MANIFEST)
