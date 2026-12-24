@@ -140,6 +140,8 @@ OPERATORS_OWN = frozenset({
     ("DELETE", "/api/identity/passkey/{credential_id}"),
     ("POST", "/api/identity/factor-policy/preview"),
     ("POST", "/api/identity/factor-policy/commit"),
+    ("POST", "/api/identity/unfinished/carry"),
+    ("POST", "/api/identity/unfinished/carry/take"),
     ("PATCH", "/api/identity/factors/{factor_id}/metadata"),
     ("PATCH", "/api/identity/factors/{factor_id}/recipients/{recipient_public_key}/metadata"),
     ("POST", "/api/operator/active"),
