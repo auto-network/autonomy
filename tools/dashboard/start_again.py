@@ -124,7 +124,7 @@ def _put_back(store: str) -> None:
 def _files_since() -> list[str]:
     """The files stored since the key, a photo chosen for the person. Their
     rows go with the store, so nobody would find them again. One that another
-    store names too stays."""
+    store names too stays, and so do all of them when one can't be asked."""
     from tools.graph.cross_org import all_store_slugs
 
     def named(path: Path) -> set[str]:
@@ -273,8 +273,11 @@ def _begin_again() -> str:
     except Exception:       # noqa: BLE001 - the name stays taken; that stops nothing
         logger.warning("start again: the name was not given back", exc_info=True)
         name = "stays"
-    tickets, files = _ticket(), _files_since()
-    _stop_the_connections()
+    # Nothing here may keep the person from beginning again: tried once more,
+    # it would only stop at the same thing.
+    tickets = _left_lying(_ticket) or []
+    files = _left_lying(_files_since) or []
+    _left_lying(_stop_the_connections)
     # This computer's store first: a key without it can begin again once more,
     # while a computer's entry without its key could not.
     for attempt in range(3):
@@ -301,10 +304,10 @@ def _stop_the_connections() -> None:
     link_serving_supervisor.get_supervisor().stop_all()
 
 
-def _left_lying(clear) -> None:
-    """Clear something away that the next worker can do without."""
+def _left_lying(clear):
+    """Clear something away, or look for it, that the next worker can do without."""
     try:
-        clear()
+        return clear()
     except Exception:       # noqa: BLE001 - said, and the rest goes on
         logger.exception("start again: something of the old set-up was left lying")
 

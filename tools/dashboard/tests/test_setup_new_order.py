@@ -424,6 +424,29 @@ def test_a_photo_goes_with_the_set_up_it_was_chosen_in(dashboard, tmp_path):
     assert not photo.exists() and before.is_file()
 
 
+@pytest.mark.parametrize("what", ["the photos", "the ticket", "the connections"])
+def test_what_cannot_be_looked_for_keeps_nobody_from_beginning_again(dashboard, monkeypatch, what):
+    import sqlite3
+
+    from tools.dashboard import link_serving_supervisor
+    from tools.graph.db import _org_db_path
+
+    _begun(dashboard)
+
+    def broken(*_a, **_kw):
+        raise sqlite3.OperationalError("broken")
+    if what == "the photos":
+        with sqlite3.connect(_org_db_path("personal")) as conn:
+            conn.execute("DROP TABLE attachments")
+    elif what == "the ticket":
+        monkeypatch.setattr(start_again, "_ticket", broken)
+    else:
+        monkeypatch.setattr(link_serving_supervisor, "get_supervisor", broken)
+    start_again.start_again()
+    _wait_for_the_end(dashboard)
+    assert identity_routes._personal_member() is None
+
+
 def test_while_it_begins_again_only_the_waiting_page_is_answered(dashboard):
     import httpx
 
