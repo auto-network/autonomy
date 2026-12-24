@@ -350,6 +350,7 @@
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
           <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
+            <p class="reach-works" x-show="reachWeeklyLimit()" data-testid="welcome-reach-works">On this computer everything already works.</p>
             <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
           </div>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>

@@ -268,21 +268,12 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       return st.mode === 'autonomy' && st.certificate !== 'ok' && st.certificate_waiting_for === 'weekly_limit';
     },
+    // Many waiting for a certificate: no time of a next try, since with many
+    // waiting it isn't theirs; 'On this computer everything already works.'
+    // stands under it, large, with Go on here.
     reachWaitLine() {
       if (!this.reachWeeklyLimit()) return '';
-      var st = this.reachStatus || this.reach || {};
-      var line = 'Many people are starting this week, so your address is still waiting for its certificate. It comes by itself';
-      var next = st.certificate_next_attempt_at;
-      if (next) {
-        var at = new Date(next * 1000), now = new Date();
-        var day = function (d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
-        var days = Math.round((day(at) - day(now)) / 86400000);
-        var when = days <= 0 ? 'today' : days === 1 ? 'tomorrow'
-          : at.toLocaleDateString([], { weekday: 'long' });
-        line += '; the next try is ' + when + ' around ' + at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) +
-          '. That can take a few hours, on busy days longer';
-      }
-      return line + '. On this computer everything already works.';
+      return 'Many people are starting this week. Your address comes by itself; that can take hours, or days.';
     },
     handoffReady() {
       return !this.staying() && this.reachLiveElsewhere();

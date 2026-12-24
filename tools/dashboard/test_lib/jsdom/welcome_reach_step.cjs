@@ -264,9 +264,10 @@ async function main(){
     const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,30,0,0);
     g.reachStatus={...g.reachStatus,certificate:'retrying',certificate_attempts:3,certificate_waiting_for:'weekly_limit',certificate_next_attempt_at:tomorrow.getTime()/1000};
     assert.equal(g.reachRetryLine(g.reachStatus),'');                 // the weekly limit says it in full
-    assert.match(g.reachWaitLine(),/^Many people are starting this week, so your address is still waiting for its certificate\. It comes by itself; the next try is tomorrow around .+\. That can take a few hours, on busy days longer\. On this computer everything already works\.$/);
+    // No time of a next try: with many waiting it isn't theirs.
+    assert.equal(g.reachWaitLine(),'Many people are starting this week. Your address comes by itself; that can take hours, or days.');
     g.reachStatus={...g.reachStatus,certificate_next_attempt_at:null};
-    assert.equal(g.reachWaitLine(),'Many people are starting this week, so your address is still waiting for its certificate. It comes by itself. On this computer everything already works.');
+    assert.equal(g.reachWaitLine(),'Many people are starting this week. Your address comes by itself; that can take hours, or days.');
     g.reachStatus={...g.reachStatus,certificate_waiting_for:'tunnel'};
     assert.equal(g.reachWaitLine(),'');   // another wait keeps the general line
     g.stayOnThisAddress();
