@@ -56,6 +56,18 @@ takes code and images as this repository names them, without checking a
 signature. To have the images' signature checked, download
 `install-published.sh` again and run it with the newer release instead.
 
+**If the page doesn't come back after an update,** give a slow computer ten
+minutes first. If you installed from a release, you can then go back to the one
+you had. Its file is still on your computer:
+
+```bash
+docker run --rm -v autonomy-data:/data alpine cat /data/release/installed.env > before.env
+curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/install-published.sh
+bash install-published.sh --lock before.env --allow-downgrade
+```
+
+Your data stays, and assistants at work go on.
+
 **Remove:** see [Removing it](#removing-it).
 
 ## What it contacts by itself
