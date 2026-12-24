@@ -1507,7 +1507,7 @@ async def api_bead_approve(request):
     org, refused = _beads_request_org(request)
     if refused is not None:
         return refused
-    if tasks_rest.resting():
+    if await asyncio.to_thread(tasks_rest.resting):
         return JSONResponse({"error": tasks_rest.SENTENCE, "ok": False}, status_code=409)
     if os.environ.get("DASHBOARD_MOCK"):
         return JSONResponse({"ok": True, "bead_id": bead_id})
@@ -1750,7 +1750,7 @@ async def api_dispatch_pause_post(request):
 async def api_dispatch_limits_get(request):
     """GET /api/dispatch/limits — effective dispatch concurrency limits."""
     limits = await asyncio.to_thread(_resolved_dispatch_limits)
-    return JSONResponse(limits)
+    return JSONResponse({**limits, "tasks_rest": await asyncio.to_thread(tasks_rest.resting)})
 
 
 async def api_dispatch_limits_post(request):

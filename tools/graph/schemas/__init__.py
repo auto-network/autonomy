@@ -184,6 +184,7 @@ from . import github_gh_rule  # noqa: F401 — autonomy.github.gh-rule#1
 from . import github_ci_source  # noqa: F401 — autonomy.github.ci-source#1
 from . import fleet_roster  # noqa: F401 — autonomy.fleet.roster#2
 from . import fleet_org_roster  # noqa: F401 — autonomy.fleet.org-roster#1
+from . import tasks_run  # noqa: F401 — autonomy.machine.tasks-run#1
 from . import machine_identity  # noqa: F401 — autonomy.machine.identity#1
 from . import service_target  # noqa: F401 — autonomy.network.service-target#1
 from . import dashboard_remote_access  # noqa: F401 — autonomy.dashboard.remote-access#1

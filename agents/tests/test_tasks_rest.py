@@ -9,8 +9,63 @@ from agents import dispatcher, tasks_rest
 SAYS = "Tasks can't run by themselves in this version. Start a session for it."
 
 
-def test_the_sentence():
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    from tools.graph.db import GraphDB
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
+        monkeypatch.delenv(name, raising=False)
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db("machine").close()
+
+    def say(run):
+        from tools.graph import settings_ops
+        settings_ops.upsert_by_key("autonomy.machine.tasks-run", 1, "default", {"run": run}, org="machine")
+    yield say
+    GraphDB.close_all_pooled()
+
+
+def test_they_rest_until_this_computer_says_otherwise(machine):
     assert tasks_rest.resting() and tasks_rest.SENTENCE == SAYS
+    machine(True)
+    assert not tasks_rest.resting()
+    machine(False)
+    assert tasks_rest.resting()
+
+
+def test_they_rest_when_nobody_can_tell(monkeypatch):
+    from tools.graph import settings_ops
+    monkeypatch.setattr(settings_ops, "read_set_member", lambda *_a, **_k: (_ for _ in ()).throw(OSError("gone")))
+    assert tasks_rest.resting()
+
+
+def test_the_platforms_git_folder_goes_only_where_they_dont_rest(machine):
+    from agents import machine_reach
+    platforms = str(dispatcher.REPO_ROOT / ".git")
+    with pytest.raises(machine_reach.NotGiven, match="Start a session"):
+        machine_reach.a_copys(platforms)
+    machine(True)
+    assert machine_reach.a_copys(platforms) == platforms
+    with pytest.raises(machine_reach.NotGiven):
+        machine_reach.a_copys(str(dispatcher.REPO_ROOT / "data" / "orgs"))
+
+
+@pytest.mark.parametrize("answer, goes_on", [({"tasks_rest": False}, True), ({"tasks_rest": True}, False), ({}, False), (OSError("no"), False)])
+def test_the_command_in_a_session_asks_the_dashboard(monkeypatch, capsys, answer, goes_on):
+    from tools.graph import dispatch_cmd
+
+    def api(*_a, **_k):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setenv("GRAPH_API", "https://x")
+    monkeypatch.setattr(dispatch_cmd, "_api_call", api)
+    if goes_on:
+        dispatch_cmd._not_while_tasks_rest()
+    else:
+        with pytest.raises(SystemExit):
+            dispatch_cmd._not_while_tasks_rest()
+        assert SAYS in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["cmd_dispatch_approve", "cmd_dispatch_reset"])

@@ -144,9 +144,12 @@ def _shipped() -> frozenset[str]:
 
 def a_copys(git_dir: str) -> Ours:
     """*git_dir*, which a session writes into, as the launcher's own choice:
-    a managed copy's, never the platform's own checkout's."""
+    a managed copy's. The platform's own checkout's only where tasks don't rest."""
     from tools.data_paths import DATA_ROOT
 
+    platforms = Path(__file__).resolve().parent.parent / ".git"
+    if Path(git_dir).resolve() == platforms and not tasks_rest.resting():
+        return Ours(git_dir)
     if not Path(git_dir).resolve().is_relative_to((DATA_ROOT / "repos").resolve()):
         raise NotGiven(tasks_rest.SENTENCE)
     return Ours(git_dir)

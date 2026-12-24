@@ -447,7 +447,14 @@ def cmd_dispatch_watch(args):
 def _not_while_tasks_rest() -> None:
     from agents import tasks_rest
 
-    if tasks_rest.resting():
+    if os.environ.get("GRAPH_API"):  # a session's own store doesn't know it
+        try:
+            rest = _api_call(_get_dashboard_url(), "/api/dispatch/limits", _make_ssl_ctx()).get("tasks_rest") is not False
+        except (urllib.error.URLError, OSError, ValueError, AttributeError):
+            rest = True
+    else:
+        rest = tasks_rest.resting()
+    if rest:
         print(tasks_rest.SENTENCE, file=sys.stderr)
         sys.exit(1)
 

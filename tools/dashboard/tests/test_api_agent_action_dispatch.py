@@ -1700,7 +1700,7 @@ def test_dispatch_limits_settings_round_trip(client, per_org_universe):
     store and GET reflects it; out-of-range values 400 without persisting."""
     r = client.get("/api/dispatch/limits")
     assert r.status_code == 200
-    assert r.json() == {"bead_max_concurrent": 2, "agentic_max_concurrent": 10}
+    assert r.json() == {"bead_max_concurrent": 2, "agentic_max_concurrent": 10, "tasks_rest": True}
 
     r = client.post("/api/dispatch/limits", json={"agentic_max_concurrent": 3})
     assert r.status_code == 200, r.json()

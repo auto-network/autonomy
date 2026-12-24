@@ -3830,8 +3830,9 @@ def dispatch_cycle(
             print(f"  Queue '{config.label_filter}' is paused — skipping dispatch")
             slots = 0
     if slots > 0:
-        ready = [] if tasks_rest.resting() else get_ready_beads(config.label_filter)
-        if tasks_rest.resting():
+        rest = tasks_rest.resting()
+        ready = [] if rest else get_ready_beads(config.label_filter)
+        if rest:
             print(f"  {tasks_rest.SENTENCE}")
         elif not ready:
             print("  No approved beads found")
