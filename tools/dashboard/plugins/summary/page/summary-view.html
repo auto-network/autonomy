@@ -1324,8 +1324,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    return null}
  /* what is only said makes room when a message appears where it lies; a line with an Undo never moves */
  function moveUp_(){says_.forEach(function(l){if(l._undo||!l.classList.contains('on'))return;l._up=above_(l)||0;l.style.marginBottom=l._up?l._up+'px':''})}
- /* but the stacks of open questions move under it, by a finger or by a tab: once they rest it keeps clear of what is there now, and stays where it is if it does */
- var restT_=0;decksEl.addEventListener('scroll',function(){clearTimeout(restT_);restT_=setTimeout(function(){if(!mode_)return;says_.forEach(function(l){if(!l._undo||!l.classList.contains('on'))return;var m=above_(l,true,true);if(m===null||m===l._up)return;l._up=m;l.style.marginBottom=m?m+'px':''})},140)},{passive:true});
+ /* but the stacks of open questions move under it, by a finger or by a tab: once they rest it keeps clear of what is there now, and stays where it is if it does.
+    Never from under a finger: one that is down may be on its Undo */
+ var restT_=0;decksEl.addEventListener('scroll',function(){clearTimeout(restT_);restT_=setTimeout(function rests_(){if(!mode_)return;if(down>0){restT_=setTimeout(rests_,140);return}says_.forEach(function(l){if(!l._undo||!l.classList.contains('on'))return;var m=above_(l,true,true);if(m===null||m===l._up)return;l._up=m;l.style.marginBottom=m?m+'px':''})},140)},{passive:true});
  function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
    if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
    if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
