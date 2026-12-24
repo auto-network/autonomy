@@ -232,6 +232,7 @@
   // its relay host, the verified header lights up over this origin too.
   function showOrgStep(inputs) {
     heldBearer = inputs.bearer;
+    inviteRefNow = inputs.inviteRef;      // the workspace-access choice is kept by it
     fillOrgStep({ org: inputs.org, inviteRef: inputs.inviteRef });
     // Open the org's own channel to learn what this invitation grants. The
     // accept control appears only if that answer arrives; an organization we
@@ -252,7 +253,6 @@
           loadJoiningProfile().then(function (profile) {
             session.joiningProfile = profile;
             renderPresentation(session.context.presentation, profile);
-            inviteRefNow = inputs.inviteRef;
             offerAccept(state);
             wireAccept(inputs);
           }).catch(function (error) { reportTerminal({
@@ -320,12 +320,20 @@
     return !!(full && full.checked);
   }
 
+  // Once the person has tapped a choice, what comes back late changes nothing.
+  var accessTouched = false;
+  if (typeof document !== "undefined") {
+    document.addEventListener("change", function (event) {
+      if (event.target && event.target.name === "workspace-access") accessTouched = true;
+    });
+  }
+
   function readWorkspaceAccess() {
-    if (!inviteRefNow) return;
-    fetch(accessAddress(), { credentials: "same-origin", cache: "no-store" })
+    if (!inviteRefNow) return Promise.resolve();
+    return fetch(accessAddress(), { credentials: "same-origin", cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (body) {
-        if (!body || body.full === null || body.full === undefined) return;
+        if (accessTouched || !body || body.full === null || body.full === undefined) return;
         var pick = document.querySelector('.njoin input[name="workspace-access"][value="' + (body.full ? "full" : "sandboxed") + '"]');
         if (pick) pick.checked = true;
       })
@@ -333,13 +341,14 @@
   }
 
   async function keepWorkspaceAccess() {
+    var full = chosenFull();             // read once: a tap meanwhile is the next keep's
     var response = await fetch(accessAddress(), {
       method: "PUT", credentials: "same-origin", cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ full: chosenFull() }),
+      body: JSON.stringify({ full: full }),
     });
     var body = await response.json().catch(function () { return {}; });
-    if (!response.ok || body.full !== chosenFull()) {
+    if (!response.ok || body.full !== full) {
       throw new Error(body.error || "Your choice couldn’t be kept. Try again.");
     }
   }
@@ -607,7 +616,8 @@
       button.disabled = true;
       say("accept-hint", "");
       var brandName = ($("org-name") && $("org-name").textContent) || "";
-      session.resume()
+      // Finishing shows the same choice: it is kept first here too.
+      keepWorkspaceAccess().then(function () { return session.resume(); })
         .then(function (result) {
           if (result === null) { button.disabled = false; return null; }
           if (result.state === "pending") { zeroHeld(); showWaiting(brandName); return poll(brandName, null); }
@@ -679,10 +689,18 @@
     showOrgStep(inputs);
   }
 
+  // The workspace-access choice, for its tests.
+  var accessForTests = {
+    read: function () { return readWorkspaceAccess(); },
+    keep: function () { return keepWorkspaceAccess(); },
+    setInvite: function (ref) { inviteRefNow = ref; },
+  };
+
   if (typeof module === "object" && module.exports) {
     module.exports = {
       safeIcon: safeIcon, safeColor: safeColor, looksComplete: looksComplete,
       endingLine: endingLine,
+      _access: accessForTests,
     };
   }
 
@@ -690,7 +708,7 @@
     // The dashboard shell injects the /pages/network-join fragment and then
     // calls render(); a document that already carries the markup (tests,
     // fixtures) renders itself.
-    window.AutonomyNetworkJoin = { render: render };
+    window.AutonomyNetworkJoin = { render: render, _access: accessForTests };
     if (typeof document !== "undefined" && document.getElementById("step-paste")) {
       if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", render);

@@ -343,3 +343,10 @@ def test_the_workspace_access_choice_is_kept_before_the_request_and_read_back():
     assert 'method: "PUT"' in PAGE_JS
     assert "keepWorkspaceAccess().then(function () { return session.accept(); })" in PAGE_JS
     assert "readWorkspaceAccess();" in PAGE_JS
+
+
+def test_finishing_joining_keeps_the_choice_first_too():
+    """'Finish joining' shows the same choice; it is kept before the resume,
+    as before a request."""
+    resume = PAGE_JS[PAGE_JS.index("function offerResume"):PAGE_JS.index("function wireAccept")]
+    assert "keepWorkspaceAccess().then(function () { return session.resume(); })" in resume
