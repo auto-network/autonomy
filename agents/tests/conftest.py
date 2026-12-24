@@ -56,6 +56,14 @@ def populate_workspaces_from_yaml(
 
 
 @pytest.fixture(autouse=True)
+def nobody_is_set_up(monkeypatch):
+    """Whose name a commit carries is read from the operator's profile
+    (agents/commit_author.py); no test reads this checkout's."""
+    from tools.dashboard import personal_profile
+    monkeypatch.setattr(personal_profile, "get_effective_profile", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def copies_lie_in_tmp_path(request, monkeypatch):
     """A repository is a copy of ours by its place (workspace_manager.REPOS_DIR);
     here that is the test's own folder, unless the test says otherwise."""

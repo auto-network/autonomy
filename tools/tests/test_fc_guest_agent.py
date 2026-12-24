@@ -2096,8 +2096,10 @@ def test_the_commit_setup_is_applied_to_the_clone_as_a_container_writes_it(monke
     from types import SimpleNamespace
 
     from agents import workspace_manager
+    from tools.dashboard import personal_profile
     from tools.graph import commit_policy
 
+    monkeypatch.setattr(personal_profile, "get_effective_profile", lambda: None)
     monkeypatch.setattr(commit_policy, "resolve_commit_policy", lambda **kw: SimpleNamespace(
         payload={"signature_requirement": "signoff", "author_policy": {
             "required_identity": {"name": "Autonomy Bot", "email": "bot@autonomy.network"}}}))

@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import unicodedata
 import urllib.request
 
@@ -23,7 +24,11 @@ NO_ADDRESS = "@localhost.invalid"
 #: What a repository made here was given before; it names nobody.
 STAND_IN = "workspace@local"
 _ASKS_S = 5.0
+#: How long a token that got no answer isn't asked about again: every start of
+#: a session waits for the answer, for each repository.
+_NO_ANSWER_S = 300.0
 _known: dict[str, str] = {}
+_asked_in_vain: dict[str, float] = {}
 
 
 def is_none(email: str) -> bool:
@@ -69,7 +74,13 @@ def _githubs_own(org: str | None, url: str) -> str | None:
         token = github_token_for_owner(path.split("/", 1)[0], org=org)
         key = hashlib.sha256(token.encode()).hexdigest()
         if key not in _known:
-            _known[key] = _ask(token)
+            if time.monotonic() - _asked_in_vain.get(key, -_NO_ANSWER_S) < _NO_ANSWER_S:
+                return None
+            try:
+                _known[key] = _ask(token)
+            except Exception:
+                _asked_in_vain[key] = time.monotonic()
+                raise
         return _known[key]
     except Exception as exc:  # noqa: BLE001 -- said, and the made-up address says it is none
         logger.info("commit author: GitHub's address for %s isn't known (%s)", org, type(exc).__name__)

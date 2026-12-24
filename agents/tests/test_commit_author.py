@@ -25,6 +25,7 @@ def maya(monkeypatch):
         asked.append(request.full_url)
         return io.BytesIO(json.dumps({"id": 4711, "login": "maya-j", "email": "maya@private.example"}).encode())
     monkeypatch.setattr(commit_author, "_known", {})
+    monkeypatch.setattr(commit_author, "_asked_in_vain", {})
     monkeypatch.setattr(commit_author.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(personal_profile, "get_effective_profile", lambda: {"display_name": "Maya Johnson"})
     monkeypatch.setattr(service, "github_token_for_owner", lambda owner, *, org: f"token-{owner}-{org}")
@@ -53,6 +54,22 @@ def test_no_token_and_no_sensible_answer_are_no_address(maya, monkeypatch, answe
         raise service.GithubCredentialError("no token", owner=owner)
     monkeypatch.setattr(service, "github_token_for_owner", none)
     assert commit_author.is_none(commit_author.of("shed", GITHUB)[1])
+
+
+def test_a_github_that_gives_no_answer_is_waited_for_once_in_five_minutes(maya, monkeypatch):
+    tried, now, answers = [], [1000.0], commit_author.urllib.request.urlopen
+
+    def silent(*_a, **_k):
+        tried.append(1)
+        raise TimeoutError
+    monkeypatch.setattr(commit_author.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(commit_author.urllib.request, "urlopen", silent)
+    for _ in range(3):
+        assert commit_author.is_none(commit_author.of("shed", GITHUB)[1])
+    assert len(tried) == 1
+    monkeypatch.setattr(commit_author.urllib.request, "urlopen", answers)
+    now[0] += 301
+    assert commit_author.of("shed", GITHUB)[1] == "4711+maya-j@users.noreply.github.com"
 
 
 @pytest.mark.parametrize("shown,name,address", [
