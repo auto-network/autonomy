@@ -16,6 +16,7 @@ const proxy = port => http.createServer((q, a) => {
     up.on('error', () => a.destroy()); a.on('close', () => up.destroy()); q.pipe(up);
   };
   const url = decodeURIComponent(q.url);
+  if (url.startsWith('/api/feature-flags')) return json(a, {flags: {'front_page.words_above': set.on}});       // the operator's own page asks here; anybody else reads the list below
   if (url.startsWith('/api/graph/settings-key/autonomy.schema?key=dashboard.feature_flags#')) return json(a, {payload: {set_id: 'dashboard.feature_flags', schema_revision: 1}});
   if (url.startsWith('/api/graph/settings/dashboard.feature_flags')) return json(a, {members: [{key: 'front_page.words_above', payload: {enabled: set.on}}]});
   if (/\/alpine-[\d.]+\.min\.js/.test(q.url)) { if (set.held) set.held.push(pass); else pass(); } else pass();
