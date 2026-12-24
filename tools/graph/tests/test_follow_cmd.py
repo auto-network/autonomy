@@ -229,3 +229,37 @@ def test_follow_add_names_the_mirror_with_as_when_the_envelope_has_no_slug(
         follow_cmd.cmd_follow_add(
             argparse.Namespace(target=url, for_orgs=["all"], as_slug="Not A Slug"))
     assert "not a valid org slug" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("words", [["publish"], ["publish", "--org", "acme"], ["add", "https://relay.example/l/t#k", "--for", "acme"]])
+def test_what_would_give_nobody_anything_is_said_before_anything_is_asked_or_made(orgs_env, monkeypatch, capsys, words):
+    from tools.graph import cli, link_cmd
+
+    for module, name in ((link_cmd, "cmd_follow_publish"), (follow_cmd, "cmd_follow_add")):
+        monkeypatch.setattr(module, name, lambda args: pytest.fail("it must end before this"))
+    monkeypatch.setattr("sys.argv", ["graph", "follow", *words])
+    with pytest.raises(SystemExit) as ended:
+        cli.main()
+    assert ended.value.code == 1 and follow_cmd.SWITCHED_OFF in capsys.readouterr().err
+    assert list(orgs_env.iterdir()) == []
+
+
+def test_what_is_followed_already_can_still_be_seen_and_removed(orgs_env, monkeypatch):
+    from tools.graph import cli
+
+    done = []
+    for name in ("list", "status", "remove"):
+        monkeypatch.setattr(follow_cmd, f"cmd_follow_{name}", lambda args, name=name: done.append(name))
+    for words in (["list"], ["status"], ["remove", "acme"]):
+        monkeypatch.setattr("sys.argv", ["graph", "follow", *words])
+        cli.main()
+    assert done == ["list", "status", "remove"]
+
+
+def test_the_words_the_guide_and_the_serving_agree():
+    """Whoever switches following on takes the words away with it."""
+    from tools.dashboard import link_serving
+    from tools.graph import platform_guides
+
+    guide = next(g for g in platform_guides.load() if g.id.startswith("8cf067e3-ca3"))
+    assert bool(follow_cmd.SWITCHED_OFF) is link_serving.FOLLOWS_PAUSED is (follow_cmd.SWITCHED_OFF in guide.text)

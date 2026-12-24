@@ -25,6 +25,13 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 
+#: While nobody who follows is answered (link_serving.FOLLOWS_PAUSED), what
+#: ``publish`` and ``add`` say instead of asking for or making anything; the
+#: guide 8cf067e3-ca3 says it too. Empty again once following is switched on.
+SWITCHED_OFF = ("Following another organization isn't switched on in this version. "
+                "It comes with a later update.")
+
+
 def _fail(msg: str):
     print(f"✗ {msg}", file=sys.stderr)
     sys.exit(1)

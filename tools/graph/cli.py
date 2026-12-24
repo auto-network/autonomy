@@ -3286,6 +3286,10 @@ def cmd_follow_router(args):
     pos = args.args_pos or []
     verb = pos[0] if pos else None
     rest = pos[1:]
+    from .follow_cmd import SWITCHED_OFF
+    if SWITCHED_OFF and verb in ("publish", "add"):
+        print(SWITCHED_OFF, file=sys.stderr)
+        sys.exit(1)
     if verb == "publish" and not rest:
         from .link_cmd import cmd_follow_publish
         cmd_follow_publish(args)
@@ -6715,8 +6719,10 @@ def main():
     # follow — publish (org side) + add/list/status/remove (follower side)
     p = sub.add_parser(
         "follow",
-        help="Follow an org's public surface, or publish the follow link",
-        epilog="Follower side (design of record graph://5f2f5a49-00d §10.4):\n"
+        help="Follow another organization (not switched on in this version)",
+        epilog="Following another organization isn't switched on in this version. It comes with\n"
+               "a later update. Until then publish and add end at once.\n\n"
+               "Follower side (design of record graph://5f2f5a49-00d §10.4):\n"
                "  graph follow add <url> --for <org>   follow an org from its link\n"
                "  graph follow for <slug> --for <org>  change who sees it\n"
                "    --for                         one of your organizations, personal,\n"
