@@ -57,8 +57,17 @@ class _SubscriberMeta:
     """Per-subscriber tracking for /api/diag visibility into backpressure."""
     subscribed_at: float  # wall-clock seconds (Unix epoch)
     dropped_count: int = 0
+    #: The event loop its queue belongs to; None when there was none.
+    loop: Any = None
     client_id: str | None = None  # set by the SSE handler if known
     connection_id: str | None = None  # opaque id derived from queue identity
+
+
+def _running_loop():
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 class EventBus:
@@ -89,6 +98,9 @@ class EventBus:
         # Last RESTORE_HISTORY_MAX restore() calls — circular buffer.
         # Each entry: {ts, success, seq_after, epoch_after}.
         self._restore_history: deque[dict] = deque(maxlen=_RESTORE_HISTORY_MAX)
+        # Per subscribers' event loop: what its queues are still to get, in the
+        # order of seq (filled under the lock that gives the seq).
+        self._outbox: dict[Any, deque] = {}
         # Guards every traversal and every mutation of the shared cache state
         # (_seq, _last, _last_seq, _buffer, _buffer_bytes).
         #
@@ -121,29 +133,32 @@ class EventBus:
         SSE subscriptions back to the diag client_id of a given tab.
         """
         q: asyncio.Queue = asyncio.Queue()
-        self._subscribers.append(q)
         meta = _SubscriberMeta(
             subscribed_at=time.time(),
             client_id=client_id,
             connection_id=f"sub-{id(q):x}",
+            loop=_running_loop(),
         )
-        self._subscriber_meta[id(q)] = meta
         # Replay cached state for all known topics.
         # seq=0 signals "cached state, not a live event" — prevents the client's
         # gap detector from seeing non-contiguous seqs and firing a false alarm.
+        # In one step with becoming a subscriber: a broadcast from a thread is
+        # in the replay or comes after it, never both and never neither.
         with self._lock:
-            cached = list(self._last.items())
-        for topic, serialised in cached:
-            q.put_nowait((topic, json.loads(serialised), 0))
+            for topic, serialised in self._last.items():
+                q.put_nowait((topic, json.loads(serialised), 0))
+            self._subscriber_meta[id(q)] = meta
+            self._subscribers.append(q)
         return q
 
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         """Remove a subscriber queue (call on client disconnect)."""
-        try:
-            self._subscribers.remove(queue)
-        except ValueError:
-            pass
-        self._subscriber_meta.pop(id(queue), None)
+        with self._lock:
+            try:
+                self._subscribers.remove(queue)
+            except ValueError:
+                pass
+            self._subscriber_meta.pop(id(queue), None)
 
     def set_subscriber_client_id(self, queue: asyncio.Queue, client_id: str) -> None:
         """Associate an SSE subscription queue with the tab's diag client_id.
@@ -188,8 +203,10 @@ class EventBus:
         ``put_nowait`` is functionally equivalent to ``await put`` —
         nothing ever blocks. Exposed so callers running in a sync context
         (e.g. ``settings_ops`` mutator commit-then-emit hooks) can publish
-        without hopping back to the event loop, which is what makes
-        commit-then-emit ordering observable to subscribers.
+        from any thread. A queue belongs to its subscriber's loop: from
+        elsewhere that loop is asked to fill it, which also wakes it (from a
+        thread ``put_nowait`` does neither, and a page heard of a save
+        seconds late). Every subscriber gets the events in the order of seq.
         """
         serialised = json.dumps(data, separators=(",", ":"), sort_keys=True)
         with self._lock:
@@ -215,6 +232,11 @@ class EventBus:
             self._buffer.append(entry)
             self._buffer_bytes += entry.size
             self._trim_buffer()
+            reached, loops = len(self._subscribers), set()
+            for q in self._subscribers:
+                meta = self._subscriber_meta[id(q)]
+                self._outbox.setdefault(meta.loop, deque()).append((q, meta, (topic, data, seq)))
+                loops.add(meta.loop)
 
         # Track wall-clock broadcast time for /api/diag rate stats.
         self._broadcast_log.append(time.time())
@@ -223,16 +245,36 @@ class EventBus:
             topic=topic, seq=seq, size=len(serialised), dedup_skipped=False,
         )
 
-        # Push 3-tuple to all subscribers (unbounded queues never block).
-        for q in list(self._subscribers):  # snapshot
+        here = _running_loop()
+        for loop in loops:
+            if loop is None or loop is here:
+                self._deliver(loop)
+                continue
             try:
-                q.put_nowait((topic, data, seq))
-            except asyncio.QueueFull:
-                # Defensive: a subscriber must use an unbounded queue.
-                meta = self._subscriber_meta.get(id(q))
-                if meta is not None:
-                    meta.dropped_count += 1
-        return len(self._subscribers)
+                loop.call_soon_threadsafe(self._deliver, loop)
+            except RuntimeError:  # closed: nobody waits there any more
+                self._deliver(loop)
+        return reached
+
+    def _deliver(self, loop) -> None:
+        """Push what is in *loop*'s outbox, on that loop: 3-tuples to
+        unbounded queues, so nothing blocks."""
+        while True:
+            with self._lock:
+                waiting = self._outbox.get(loop)
+                if not waiting:
+                    self._outbox.pop(loop, None)
+                    return
+                q, meta, event = waiting.popleft()
+                if loop is None:  # subscribed outside any loop: its owner's to read
+                    q.put_nowait(event)
+                    continue
+            try:
+                q.put_nowait(event)
+            except (asyncio.QueueFull, RuntimeError):
+                # Defensive: a subscriber must use an unbounded queue, and one
+                # left waiting on a closed loop must not break a save.
+                meta.dropped_count += 1
 
     def _record_recent_broadcast(
         self, *, topic: str, seq: int, size: int, dedup_skipped: bool,

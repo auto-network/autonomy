@@ -46,6 +46,8 @@ def on_a_loop() -> bool:
 async def save(store: str | None, call: Callable[[], Any]) -> Any:
     """``call()``, which writes into *store*, in a thread, with the caller's
     context. Saves into one store keep the order in which they were asked for.
+    (None and the organization's own name can be one store with two turns:
+    SQLite's own wait keeps those two apart.)
     One that has begun ends, also when whoever asked has gone meanwhile.
     :class:`NotSaved` when the store was busy for too long."""
     async def in_turn():
