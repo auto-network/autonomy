@@ -42,6 +42,7 @@ describe('which page stands', () => {
       const { p } = page(held, { local });
       await p.lookWhetherBack();
       assert.equal(p.comeBack, stands);
+      assert.equal(p.heldUnfinished, held === 'here');
     });
   }
   it('begun in another browser, on a server without a screen: its code leads on', async () => {

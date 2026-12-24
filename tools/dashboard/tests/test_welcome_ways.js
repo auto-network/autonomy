@@ -25,11 +25,11 @@ function page({ held = {}, recovery = { printable: CODE, renewed: false }, store
   vm.runInNewContext(SRC, { window, Event, console, location: { hostname: 'maya.example.net' },
     navigator: { clipboard: clipboard && { writeText: answer('clipboard', clipboard) } },
     document: { createRange: () => ({ selectNodeContents() {} }) } });
-  const p = Object.assign({ userName: 'Maya Chen', onItsComputer: () => local }, window.AutonomyWelcomeWays);
+  const p = Object.assign({ passkeysForHost: 0, userName: 'Maya Chen', onItsComputer: () => local }, window.AutonomyWelcomeWays);
   return { p, asked, events, names: () => asked.map((a) => a[0]) };
 }
 async function toPassword(o) { const x = page(o); await x.p.openWays(); x.p.waysCodeTick = true; await x.p.waysSavedIt(); return x; }
-async function toPasskey(o) { const x = await toPassword(o); x.p.waysPassword = PASSWORD; await x.p.waysSavePassword(); return x; }
+async function toPasskey(o) { const x = await toPassword(o); x.p.waysPassword = PASSWORD; await x.p.waysSavePassword(); x.p.waysTooSoon = () => false; return x; }
 
 it('one after the other, to the end', async () => {
   const { p, asked, events } = await toPasskey();
@@ -139,7 +139,7 @@ describe('the passkey', () => {
     const { p } = await toPasskey({ passkey: new Error('enrollment was cancelled or timed out — try again') });
     await p.waysCreatePasskey();
     assert.deepEqual([p.waysRow(), p.waysBusy], [2, '']);
-    assert.ok(p.waysError);
+    assert.equal(p.waysError, 'No passkey was made. Try again, or choose Not now.');
     p.waysNotNow();
     assert.deepEqual([p.waysRow(), p.waysError], [3, '']);
   });
@@ -153,6 +153,33 @@ describe('the passkey', () => {
     p.waysPassword = PASSWORD;
     await p.waysCreatePasskey();
     assert.deepEqual(asked.at(-1), ['passkey', PASSWORD]);
+  });
+  it('never the browser’s own words; a wrong password and no answer are told as what they are', async () => {
+    for (const [e, said] of [[Object.assign(new Error('The operation is insecure.'), { name: 'SecurityError' }), 'No passkey was made. Try again, or choose Not now.'],
+      [new Error('that password does not open your identity — check it and try again'), 'That password isn’t right. Try again.'],
+      [new TypeError('Failed to fetch'), 'Autonomy didn’t answer. Try again in a moment.']]) {
+      const { p } = await toPasskey({ passkey: e });
+      await p.waysCreatePasskey();
+      assert.deepEqual([p.waysRow(), p.waysError], [2, said]);
+    }
+  });
+  it('one that is there already is ticked, not an error', async () => {
+    const { p } = await toPasskey({ passkey: new Error('this device is already enrolled') });
+    await p.waysCreatePasskey();
+    assert.deepEqual([p.waysRow(), p.waysMark(2), p.waysError], [3, 'ok', '']);
+    const again = page({ held: { state: 'finished', recoverySaved: true } });
+    again.p.passkeysForHost = 1;
+    await again.p.openWays();
+    assert.equal(again.p.waysRow(), 3);
+  });
+  it('a second tap meant for Save password does nothing here', async () => {
+    const { p, names } = await toPassword();
+    p.waysPassword = PASSWORD;
+    await p.waysSavePassword();
+    p.waysNotNow();
+    await p.waysCreatePasskey();
+    assert.equal(p.waysRow(), 2);
+    assert.ok(!names().includes('passkey'));
   });
   it('a browser without passkeys is told, not asked', async () => {
     const { p } = await toPasskey({ can: false });
@@ -175,8 +202,37 @@ describe('the line under the title', () => {
   });
 });
 
+it('what went wrong stands in the row that is open', () => {
+  assert.equal(HTML.match(/{{ wrong }}/g).length, 4);         // while it opens, and once in each row
+});
+
 it('no answer when it opens: the page can look again', async () => {
   const { p } = page({ held: new TypeError('Failed to fetch') });
   await p.openWays();
   assert.deepEqual([p.waysRead, p.waysError], [false, 'Autonomy didn’t answer. Try again in a moment.']);
+});
+
+describe('when the page stands', () => {
+  function app(state) {
+    global.window = { AutonomyOnboarding: { canCreatePasskey: () => true } };
+    global.location = { origin: 'https://maya.example.net', host: 'maya.example.net', hostname: 'maya.example.net' };
+    vm.runInThisContext(SRC);
+    const at = require.resolve('../static/js/pages/welcome.js');
+    delete require.cache[at];
+    const a = require(at).welcomeApp();
+    delete global.window.AutonomyWelcomeWays;
+    return Object.assign(a, { newOrder: true, hasIdentity: true, hasRecovery: true, reach: { recorded: true, mode: 'local' },
+      reachAwayFromFinal: () => false, showVault: () => false }, state);
+  }
+  for (const [what, state, step] of [
+    ['the key is held', { heldUnfinished: true, hasRecovery: false }, 'ways'],
+    ['the password is saved and the page looks again: the passkey is still to come', { waysRead: true }, 'ways'],
+    ['the passkey is made, before Continue', { waysRead: true, passkeysForHost: 1 }, 'ways'],
+    ['reloaded after the password', {}, 'ways'],
+    ['Continue', { waysRead: true, waysDone: true, passkeysForHost: 1 }, 4],
+    ['finished, reloaded', { passkeysForHost: 1 }, 4],
+    ['no passkey wanted, reloaded', { passkeySkipped: true }, 4],
+    ['set up in the old order without a recovery code', { hasRecovery: false }, 3],
+    ['today’s order', { newOrder: false }, 3],
+  ]) it(what, () => assert.equal(app(state).step, step));
 });

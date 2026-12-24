@@ -53,6 +53,8 @@
       this.comeBackError = '';
       this.comeBackSaved = held && held.recoverySaved;
       var state = held && held.state;
+      // Asked before the link's hold was taken, the page said 'elsewhere'.
+      this.heldUnfinished = state === 'here';
       if (state === 'here') this.comeBack = held.atComputer ? 'here' : '';
       else if (state === 'elsewhere') this.comeBack = held.atComputer ? 'elsewhere' : held.codePage ? 'by-code' : 'at-computer';
       else this.comeBack = '';

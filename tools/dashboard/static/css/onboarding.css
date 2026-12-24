@@ -290,6 +290,8 @@
 .welcome.ob-theme .splash .ob-go { margin-top: auto; }
 /* Three ways back in (partials/welcome-ways.html; design 9634b2aa). */
 .ob-theme .ways { margin-top: 26px; }
+@media (min-width: 900px) { .welcome.ob-theme .ob-tall { padding-top: clamp(30px, 6.5svh, 72px); } }  /* a tall step would stand right under the name */
+.welcome.ob-theme .way-in .ob-error { margin: 0; color: var(--ob-al); }
 .ob-theme .way { border-top: 1px solid var(--ob-rule); padding: 18px 0 2px; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 4px 12px; }
 .ob-theme .way-n { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--ob-mark); }
 .ob-theme .way-n i { display: block; } .ob-theme .way-n svg { width: 21px; height: 21px; display: block; margin-top: 1px; }

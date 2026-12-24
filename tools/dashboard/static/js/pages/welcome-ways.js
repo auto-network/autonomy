@@ -13,6 +13,9 @@
   // more. Here and not on the page's state, which the page draws from; gone
   // with Continue or the tab.
   var typed = '';
+  // When the passkey's row opened: a second tap meant for "Save password"
+  // isn't one on what stands there now.
+  var opened = 0;
 
   window.AutonomyWelcomeWays = {
     waysRead: false,          // whether what is there already is known
@@ -38,6 +41,7 @@
       try {
         var held = await ob.heldState();
         this.waysPasswordSet = held.state === 'finished';
+        if (this.waysPasswordSet && this.passkeysForHost) this.waysPasskey = 'made';
         this.waysCodeSaved = held.recoverySaved || this.waysPasswordSet;
         if (!this.waysCodeSaved) {
           var made = await ob.newRecovery();
@@ -119,8 +123,22 @@
         this.waysPassword = '';
         this.waysShown = false;
         this.waysPasswordSet = true;
+        opened = Date.now();
+        this.waysToPasskey();
       });
     },
+    // The page stays where it is, and "Create a passkey" is what Enter presses.
+    waysToPasskey() {
+      var self = this;
+      if (!this.$nextTick) return;
+      var at = window.scrollY;
+      this.$nextTick(function () {
+        var button = self.$refs.waysCreate;
+        if (button) button.focus({ preventScroll: true });
+        window.scrollTo(0, at);
+      });
+    },
+    waysTooSoon() { return Date.now() - opened < 600; },
 
     // ── 3 · the passkey ──
     waysPasskeyPossible() {
@@ -130,15 +148,29 @@
     // Come back after the password was made: it is asked for once more.
     waysPasskeyNeedsPassword() { return this.waysPasswordSet && !typed; },
     async waysCreatePasskey() {
+      if (this.waysTooSoon()) return;
       if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Type your password.'; return; }
       await this.waysDo('passkey', async function () {
-        var made = await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
+        var made = { opens: false };
+        try {
+          made = await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
+        } catch (e) {
+          // This device has one for this address already: then it is there.
+          if (!/already enrolled/.test((e && e.message) || '')) throw this.waysPasskeySays(e);
+        }
         this.waysPassword = '';
         this.waysPasskeyOpens = made.opens === true;
         this.waysPasskey = 'made';
       });
     },
-    waysNotNow() { this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later'; },
+    // Never the browser's own words. A wrong password and a dashboard that
+    // doesn't answer are something else than a passkey that wasn't made.
+    waysPasskeySays(e) {
+      if (e && e.name === 'TypeError') return e;
+      if (/password/.test((e && e.message) || '')) return new Error('That password isn’t right. Try again.');
+      return new Error('No passkey was made. Try again, or choose Not now.');
+    },
+    waysNotNow() { if (this.waysTooSoon()) return; this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later'; },
 
     waysContinue() {
       typed = '';

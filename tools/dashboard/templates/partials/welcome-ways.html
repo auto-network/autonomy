@@ -4,11 +4,15 @@
 {%- set ok -%}
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
 {%- endset %}
+{%- set wrong -%}
+<p class="ob-error" role="alert" x-show="waysError" x-text="waysError" data-testid="ways-error"></p>
+{%- endset %}
 <div data-testid="welcome-ways" x-init="openWays()">
   <h1 class="ob-h1">Three ways back in</h1>
   <p class="ob-lede" x-show="waysLede()" x-text="waysLede()" data-testid="ways-lede"></p>
   <template x-if="!waysRead"><div>
     <p class="ob-p" x-show="!waysError">One moment&hellip;</p>
+    {{ wrong }}
     <div class="ob-go" x-show="waysError"><button type="button" data-testid="ways-look-again" @click="openWays()">Try again</button></div>
   </div></template>
 
@@ -28,6 +32,7 @@
           </div>
           <p role="status" x-show="waysSaid" x-text="waysSaid" data-testid="ways-code-said"></p>
           <label class="ob-check"><input type="checkbox" x-model="waysCodeTick" @change="waysSavedIt()" :disabled="!!waysBusy" data-testid="ways-code-saved"><span x-text="waysBusy === 'code' ? 'One moment…' : 'I’ve saved it'"></span></label>
+          {{ wrong }}
         </div></template>
       </div>
     </section>
@@ -44,7 +49,8 @@
                    aria-label="Choose a password" placeholder="Choose a password" x-model="waysPassword" :readonly="!!waysBusy" data-testid="ways-password-field">
             <button type="button" class="way-show" @click="waysShown = !waysShown" x-text="waysShown ? 'Hide' : 'Show'" :aria-pressed="waysShown" data-testid="ways-password-show">Show</button>
           </div>
-          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. Your browser offers to keep it for you.</p>
+          {{ wrong }}
+          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. Let your browser keep it for you.</p>
           <div class="way-line"><button type="submit" data-testid="ways-password-save" :disabled="!waysPasswordReady() || !!waysBusy" x-text="waysBusy === 'password' ? 'Saving…' : 'Save password'">Save password</button></div>
         </form></template>
       </div>
@@ -58,7 +64,7 @@
         <p x-show="waysPasskey === 'later'" data-testid="ways-passkey-later">Not now. You can add one in your profile.</p>
         <template x-if="waysRow() === 2 && !waysPasskeyPossible()"><div class="way-open">
           <p>This browser can’t make one here. You sign in with your password.</p>
-          <div class="way-line"><button type="button" data-testid="ways-passkey-none" @click="waysNotNow(); waysContinue()">Continue</button></div>
+          <div class="way-line"><button type="button" data-testid="ways-passkey-none" @click="waysNotNow(); waysPasskey && waysContinue()">Continue</button></div>
         </div></template>
         <template x-if="waysRow() === 2 && waysPasskeyPossible()"><form class="way-open" method="post" @submit.prevent="waysCreatePasskey()">
           <p>Your face, your fingerprint or this device’s lock. Nothing to type or remember.</p>
@@ -67,13 +73,13 @@
             <input type="password" class="ob-field" name="password" autocomplete="current-password" aria-label="Your password" placeholder="Your password" x-model="waysPassword" data-testid="ways-passkey-password">
           </div></template>
           <div class="way-line">
-            <button type="submit" data-testid="ways-passkey-create" :disabled="!!waysBusy" x-text="waysBusy === 'passkey' ? 'Waiting for your device…' : 'Create a passkey'">Create a passkey</button>
+            <button type="submit" x-ref="waysCreate" data-testid="ways-passkey-create" :disabled="!!waysBusy" x-text="waysBusy === 'passkey' ? 'Waiting for your device…' : 'Create a passkey'">Create a passkey</button>
             <button type="button" class="way-text" data-testid="ways-passkey-later-button" x-show="waysBusy !== 'passkey'" @click="waysNotNow()">Not now</button>
           </div>
+          {{ wrong }}
         </form></template>
       </div>
     </section>
   </div></template>
-  <p class="ob-error" role="alert" x-show="waysError" x-text="waysError" data-testid="ways-error"></p>
   <div class="ob-go" x-show="waysRead && waysRow() === 3"><button type="button" data-testid="ways-continue" @click="waysContinue()">Continue</button></div>
 </div>

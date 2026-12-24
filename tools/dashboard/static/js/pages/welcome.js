@@ -136,8 +136,12 @@ function welcomeApp() {
       if (this.reachAwayFromFinal()) return 2;
       // New order: the recovery code, the password and the passkey on one
       // page at the final address (partials/welcome-ways.html).
-      if (this.newOrder) { if (this.heldUnfinished && !this.waysDone) return 'ways'; }
-      else if (this.needsSecure()) return 3;
+      // It stands until its own Continue: with the password saved nothing is
+      // held any more, and the passkey is still to come. Somebody set up in
+      // the old order without a recovery code gets one where it is made.
+      if (this.newOrder && (this.heldUnfinished || this.waysRead || (this.hasRecovery && this.reachNeedsPasskeyHere()))) {
+        if (!this.waysDone) return 'ways';
+      } else if (this.needsSecure()) return 3;
       // Your vault follows Secure your account (operator, 2026-12-04).
       if (this.showVault() && !this.vaultRemote) return 'vault';
       if (!this.hasOrg && !this.orgSkipped) return 4;
@@ -947,7 +951,7 @@ function welcomeApp() {
     // The list beside each step: every step by its name, the ones before
     // the current one ticked, in the order they come.
     railRows() {
-      var order = this.newOrder ? [1, 2, 'ways', 'vault', 4, 5] : [1, 2, 3, 'vault', 4, 5];
+      var order = this.newOrder && this.step !== 3 ? [1, 2, 'ways', 'vault', 4, 5] : [1, 2, 3, 'vault', 4, 5];
       var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
                      vault: 'Your vault', 4: 'Create an organization', 5: 'Software updates' };
       var self = this, now = order.indexOf(this.step);
