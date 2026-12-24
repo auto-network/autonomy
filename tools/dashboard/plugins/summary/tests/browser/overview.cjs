@@ -35,7 +35,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     out.opensItsQuestion = await t.js(`document.querySelector('.big.at').dataset.id`) === 'q2';
     out.shapesTellThemApart = await t.js(`(()=>{const m=h=>[...document.querySelectorAll('.first .grp')].find(g=>g.querySelector('h3').textContent===h).querySelector('.pips svg').innerHTML,n=m('Under way'),w=m('Waiting for you'),x=m('Next');
       return /stroke-dasharray/.test(n)&&!/spin/.test(n)&&/fill="var\\(--needs/.test(w)&&!/<circle/.test(x)&&/<path/.test(x)})()`);
-    out.asTodayWithoutAPressingOne = await t.js(`document.querySelector('.first .low').innerText`).then(x => /See the 2 questions for you/.test(x));
+    out.asTodayWithoutAPressingOne = await t.js(`document.querySelector('.first .low').innerText`).then(x => /Answer 2 questions/.test(x));
     await t.go(url + 'press', 1440, 900); const low = await t.js(`document.querySelector('.first .low').innerText`);
     out.buttonIsTheQuestion = low.startsWith('Question q2?') && /and 1 more/.test(low) && !/See the/.test(low);
     out.button = await t.js(`(b=>b.offsetHeight>=48&&b.scrollWidth<=b.clientWidth)(document.querySelector('.first .ask_'))`);

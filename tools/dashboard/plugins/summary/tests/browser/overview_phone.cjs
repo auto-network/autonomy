@@ -22,7 +22,7 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}; let s_;
   const t = await require('./touch.cjs').open('front-page-first-' + process.pid);
-  const see = () => t.js(`(()=>{const q=s=>document.querySelector(s),c=[...document.querySelectorAll('.stack .card')].sort((a,b)=>b.style.zIndex-a.style.zIndex)[0];return {top:c&&c.dataset.id,tab:(q('.topics [aria-selected=true]')||{}).textContent,need:!!q('.need')&&!q('.need').hidden,box:!q('.say .ed').hidden&&!q('.say').hidden,open:q('.sheet').classList.contains('show'),title:(q('.body h2')||{}).textContent,place:SUMMARY_VIEW.place()}})()`);
+  const see = () => t.js(`(()=>{const q=s=>document.querySelector(s),c=[...document.querySelectorAll(document.querySelector('.decks').hidden?'.stack .card':'.decks .stack .card')].sort((a,b)=>b.style.zIndex-a.style.zIndex)[0];return {top:c&&c.dataset.id,tab:(q('.topics [aria-selected=true]')||{}).textContent,need:!!q('.need')&&!q('.need').hidden,box:!q('.say .ed').hidden&&!q('.say').hidden,open:q('.sheet').classList.contains('show'),title:(q('.body h2')||{}).textContent,place:SUMMARY_VIEW.place()}})()`);
   const card = '.stack .card.over', text = (...l) => l.join('|');
   try {
     for (const [w, h] of [[402, 874], [375, 667], [375, 602]]) {
