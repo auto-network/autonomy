@@ -250,6 +250,24 @@ test('without a password no passkey is made; an old key makes none and removes n
   assert.deepEqual([calls.enrolled, removed], [[], []]);
 });
 
+test('given up while the key is still being opened, the device is never asked', async () => {
+  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => ({ holds: true }) } });
+  const I = w.AutonomyOnboarding._internals, load = I.deps.load;
+  let opens;
+  I.deps.load = async (p) => (/root-factor-policy/.test(p)
+    ? { openArmorWithPassword: () => new Promise((done) => { opens = () => done({ seed: new Uint8Array(32) }); }) } : load(p));
+  const made = w.AutonomyOnboarding.createPasskey('correct-horse-battery');
+  for (let i = 0; i < 20 && !opens; i++) await settle();
+  w.AutonomyOnboarding.abandonPasskey();
+  opens();
+  await assert.rejects(made, (e) => e.abandoned === true);
+  assert.deepEqual(calls.enrolled, []);
+  // And once more, not given up.
+  I.deps.load = load;
+  assert.deepEqual({ ...(await w.AutonomyOnboarding.createPasskey('correct-horse-battery')) }, { opens: true });
+  assert.deepEqual(calls.enrolled, ['This device']);
+});
+
 // Safari's "Use Strong Password" fills only fields in a real form with a
 // username beside them (Mac run 5): the name step is that form, its hidden
 // username mirrors the name, and submitting it (Enter) is Continue.

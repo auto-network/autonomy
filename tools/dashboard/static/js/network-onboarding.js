@@ -511,6 +511,11 @@
     var S = _signI();
     var root = _ceremonyRoot;
     var ephemeral = false;
+    // From the tap on: it can be given up while the key is still being opened.
+    var attempt = { controller: new AbortController(), abandoned: false, timedOut: false };
+    var stopped = new Promise(function (resolve, reject) { attempt.reject = reject; });
+    stopped.catch(function () { /* said below, by whoever waits */ });
+    _passkeyAttempt = attempt;
     if (!root) {
       // Existing identity (adding a device): re-derive the root from the
       // password to sign this passkey's statement, then drop it. The password
@@ -537,9 +542,11 @@
         opened.seed = null;
       }
     }
-    var attempt = { controller: new AbortController(), abandoned: false, timedOut: false };
-    var stopped = new Promise(function (resolve, reject) { attempt.reject = reject; });
-    _passkeyAttempt = attempt;
+    if (attempt.abandoned) {
+      _ceremonyRoot = null;
+      if (ephemeral) root.signingKey = null;
+      throw Object.assign(new Error('abandoned'), { abandoned: true });
+    }
     var timer = setTimeout(function () {
       if (_passkeyAttempt !== attempt) return;
       _passkeyAttempt = null;
