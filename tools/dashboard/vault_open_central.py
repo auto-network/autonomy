@@ -121,19 +121,44 @@ def result_destination_id(secret: bytes | None = None) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def this_machine_label() -> str:
-    """The name the review shows for the machine that can deliver."""
+#: What a request says of a computer nobody has named. It may be read on
+#: another one, so never "this computer".
+UNNAMED = "an unnamed computer"
+
+
+def _given_name() -> str:
+    """The name its person gave this machine, or ''."""
     try:
         from tools.network import fleet_machine_profile, machine_boot
         machine = machine_boot.machine_id(org="machine")
         if machine:
-            name = fleet_machine_profile.names().get(machine)
-            if name:
-                return str(name)[:80]
+            return str(fleet_machine_profile.names().get(machine) or "")[:80]
     except Exception:
         logger.debug("vault_open: machine name unavailable", exc_info=True)
+    return ""
+
+
+def _host_name() -> str:
     import socket
     return (socket.gethostname() or "this machine")[:80]
+
+
+def this_machine_label() -> str:
+    """The name the review shows for the machine that can deliver. For people
+    only: two unnamed machines say the same."""
+    return _given_name() or UNNAMED
+
+
+def this_machine_itself() -> str:
+    """What tells this machine from another, in an address or a comparison:
+    its given name, else its host name. In a container that is the container's
+    id, so nothing to show (:func:`as_shown`)."""
+    return _given_name() or _host_name()
+
+
+def as_shown(itself: str) -> str:
+    """:func:`this_machine_itself` for people."""
+    return UNNAMED if itself == _host_name() and itself != _given_name() else itself
 
 
 #: Each approval's title, a fixed string per action (operator, 2026-11-02).
@@ -608,4 +633,5 @@ __all__ = [
     "APPLICATION_SCOPE", "CONSUMER_ID", "KIND", "RENDERER_ID",
     "VaultOpenCoordinator", "VaultOpenDelivery", "VaultOpenDeliveryError",
     "build_approval_runtime", "inbox_text", "build_http_adapter",
-    "result_destination_id", "this_machine_label", ]
+    "result_destination_id", "this_machine_label",
+    "this_machine_itself", "as_shown", ]

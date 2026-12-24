@@ -79,11 +79,12 @@ def _mailbox_item(org: str) -> dict | None:
 
 
 def _machines() -> tuple[str, list[str]]:
-    """This machine's name, and the operator's others."""
+    """What tells this machine from another, and the names of the operator's
+    others."""
     from tools.dashboard import session_presence
-    from tools.dashboard.vault_open_central import this_machine_label
+    from tools.dashboard.vault_open_central import this_machine_itself
 
-    here = this_machine_label() or "this computer"
+    here = this_machine_itself()
     try:
         local = session_presence.local_machine()
         roster, names = session_presence._active_roster() or {}, session_presence._machine_names()
@@ -99,6 +100,8 @@ def _can_be_asked(item: Any) -> bool:
 
 
 def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
+    from tools.dashboard.vault_open_central import as_shown
+
     if context.producer_id != PRODUCER.producer_id:
         raise ValueError("what a workspace gets of the machine is asked by the launcher alone")
     if not isinstance(body, dict) or set(body) != {"workspaces", "first", "machine", "machines"}:
@@ -113,7 +116,7 @@ def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
     review = {
         "title": "Rights on this computer",
         "workspaces": [{k: item[k] for k in ("org", "org_name", "workspace", "name", "has")} for item in items],
-        "first": body["first"], "machine": body["machine"], "machines": list(body["machines"]),
+        "first": body["first"], "machine": as_shown(body["machine"]), "machines": list(body["machines"]),
     }
     return ApprovalRequestPlan(subject_ref=f"workspace-reach:{context.approval_id}", safe_review=review, request=dict(body))
 

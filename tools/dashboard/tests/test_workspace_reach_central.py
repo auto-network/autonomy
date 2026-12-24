@@ -438,6 +438,29 @@ def test_another_computers_request_stays(world, monkeypatch):
     assert _open_ids(world) == {old, new}
 
 
+def test_two_computers_nobody_has_named_are_two_and_say_no_id(world, monkeypatch):
+    """The request says "an unnamed computer"; which one it came from is still told apart."""
+    import socket
+    from tools.dashboard import vault_open_central
+    monkeypatch.setattr(vault_open_central, "_given_name", lambda: "")
+    host = ["41d36c6fc256"]
+    monkeypatch.setattr(socket, "gethostname", lambda: host[0])
+    monkeypatch.setattr(reach, "_machines", lambda: (vault_open_central.this_machine_itself(), []))
+    old = _held_back(world)
+    world.machine("home")
+    host[0] = "9f02845b64ca"
+    world.recipe["dockerfile"] = "FROM another"
+    second = _held_back(world)
+    assert _open_ids(world) == {old, second}                                # the other computer's stays
+    world.recipe["dockerfile"] = "FROM a-third"
+    third = _held_back(world)
+    assert _open_ids(world) == {old, third}                                 # its own outdated one goes
+    for status in world.open():
+        review = status.request.payload["safe_review"]
+        assert review["machine"] == "an unnamed computer"
+        assert "41d36c6fc256" not in str(review) and "9f02845b64ca" not in str(review)
+
+
 def test_changed_mail_servers_take_the_old_question_back(world, mailbox):
     old = reach.ask_for_mailbox("acme")
     mailbox["acme"] = {"mailbox:mail.password@imap.example.org:993"}

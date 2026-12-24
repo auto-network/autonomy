@@ -155,7 +155,7 @@ def test_nobody_signed_in_yet(f, monkeypatch):
     monkeypatch.setattr(session_presence, "local_machine", lambda: None)
     f.change(roster={})
     from tools.dashboard import vault_open_central
-    monkeypatch.setattr(vault_open_central, "this_machine_label", lambda: OLD)
+    monkeypatch.setattr(vault_open_central, "this_machine_itself", lambda: OLD)
     assert runtime.machine_label() == OLD and runtime.deliver(f"s1@{OLD}", "x", "c") is True
 
 

@@ -651,8 +651,8 @@ def machine_label() -> str:
     vault_open_central.this_machine_label is what an approval shows."""
     try:
         from tools.dashboard.plugins.summary import addresses
-        from tools.dashboard.vault_open_central import this_machine_label
-        return addresses.here() or this_machine_label()
+        from tools.dashboard.vault_open_central import this_machine_itself
+        return addresses.here() or this_machine_itself()
     except Exception:  # noqa: BLE001
         return "local"
 

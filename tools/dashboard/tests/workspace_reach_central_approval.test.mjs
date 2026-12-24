@@ -95,3 +95,9 @@ test('a list longer than the screen says how many are below',async()=>{
   edge=500;q('.sheet').onscroll();assert.equal(q('.below').hidden,true);
   window.Element.prototype.getBoundingClientRect=rect;
 });
+
+test('a computer nobody has named is said to be that, at the start of a line and within one',async()=>{
+  await openWorkspaceReachCentralApproval(item({...single,machine:'an unnamed computer'}));
+  assert.match(q('.sheet').textContent,/An unnamed computer/);
+  assert.match(q('#effect').textContent,/It counts for an unnamed computer and Home/);
+});

@@ -46,6 +46,11 @@ export function getsOf(w) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** At the start of a line. A name someone gave stands as they wrote it. */
+function requester(machine) {
+  return machine === 'an unnamed computer' ? 'An unnamed computer' : machine || 'This computer';
+}
+
 function computers(review) {
   const names = [review.machine, ...(review.machines || [])];
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : '';
@@ -121,7 +126,7 @@ export async function openWorkspaceReachCentralApproval(item, {onResolved = () =
     review: {
       kind: 'operation', title: words.title, intro: words.intro, linkifyIntro: true,
       organization: one ? {name: one.org_name} : undefined,
-      requester: {kind: 'Requested by', name: review.machine || 'This computer', byline: 'This dashboard'},
+      requester: {kind: 'Requested by', name: requester(review.machine), byline: 'This dashboard'},
       fields: one ? [{label: mail(one) ? 'Servers' : 'It gets', value: getsOf(one)}] : listRows(all, words.lead, key),
       effect: words.effect, consequence: '',
       primaryLabel: one ? 'Allow' : 'Allow the ticked ones',

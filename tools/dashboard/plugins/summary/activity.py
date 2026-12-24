@@ -32,8 +32,8 @@ UPDATE_USE = "summary.update-review"        # the words of a progress report; sa
 
 def _machine() -> str:
     try:
-        from tools.dashboard.vault_open_central import this_machine_label
-        return this_machine_label()
+        from tools.dashboard.vault_open_central import this_machine_itself
+        return this_machine_itself()
     except Exception:  # noqa: BLE001
         return ""
 
