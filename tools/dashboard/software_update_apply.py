@@ -25,13 +25,18 @@ from __future__ import annotations
 import fcntl
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 
 from agents import image_builder
 from agents import workspace_manager as wm
+from tools.dashboard import software_release
 from tools.dashboard import software_update as su
 
 #: The phase in which the platform's managed clones move to the deployed commit.
 MANAGED_CLONE = "managed_clone"
+#: The phase in which a new release's dashboard starts.
+STARTING = "starting"
 
 COMMANDS: dict[str, list[str]] = {
     su.REBUILD_NODE_IMAGE: ["docker", "compose", "build", "dashboard"],
@@ -42,12 +47,63 @@ COMMANDS: dict[str, list[str]] = {
 }
 
 
-def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
+#: How long a dashboard on a new release's image may take until it answers.
+ANSWERS_WITHIN_S = 300
+NOT_ANSWERING = (
+    "The new version was installed, but it doesn't answer. To go back to {was}, run "
+    "install-published.sh again with that release's file and --allow-downgrade.")
+
+
+def fetch_image(image: str, *, runner=subprocess.run) -> None:
+    """Fetch a release's *image*; SoftwareUpdateError when it can't be had."""
+    result = runner(["docker", "pull", "--quiet", image], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise su.SoftwareUpdateError(
+            "The new version's image could not be fetched; nothing was changed. "
+            + (result.stderr or result.stdout).strip()[-1500:])
+
+
+def _answers(*, runner, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """Wait until the new dashboard is healthy."""
+    end = clock() + ANSWERS_WITHIN_S
+    while clock() < end:
+        state = runner(["docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                        su._DASHBOARD_CONTAINER], capture_output=True, text=True)
+        if state.returncode == 0 and state.stdout.strip() == "healthy":
+            return True
+        sleep(5)
+    return False
+
+
+def _go_back(result: dict, span: dict, *, runner) -> None:
+    """The services could not be made with the new images: the ones before,
+    and their code. Says in the phase whether that worked."""
+    why = (su.phase() or {}).get("error", "")
+    software_release.set_images(su._REPO_ROOT, result["images_before"])
+    su._git("reset", "--hard", result["before"])
+    back = runner(COMMANDS[su.RECREATE], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
+    said = ("The version from before runs again." if back.returncode == 0
+            else "Going back failed as well: " + (back.stderr or back.stdout).strip()[-800:])
+    su.record_phase("failed", step=su.RECREATE, went_back=back.returncode == 0,
+                    error=f"The new version could not be started. {said} {why}"[-2000:], **span)
+
+
+def _installed_tag() -> str:
+    """The release this node says it runs, for whoever wants it back."""
+    try:
+        text = (su._last_update_path().parent.parent / "release" / "installed.env").read_text(encoding="utf-8")
+    except OSError:
+        return "the release you had"
+    return next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("AUTONOMY_RELEASE_TAG=")),
+                "the release you had")
+
+
+def run(actions: list[str], span: dict, *, runner=subprocess.run, last: str = "done") -> bool:
     """Run *actions* in order from /app, recording each phase; stop at the
     first that fails, recording ``failed`` with its step. Then, every time,
     the session images' refresh (auto-eamj8), its two phases recorded; a
     failed base or workspace build is ``failed`` at its phase. True when all
-    ran."""
+    ran, and then the phase is *last*."""
     for action in actions:
         su.record_phase(action, **span)
         result = runner(COMMANDS[action], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
@@ -66,12 +122,12 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run) -> bool:
         su.record_phase("failed", step=step,
                         error="; ".join(f"{r.image}: {r.detail}" for r in failed)[-2000:], **span)
         return False
-    su.record_phase("done", **span)
+    su.record_phase(last, **span)
     return True
 
 
 def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
-           sync_clones=None) -> bool:
+           sync_clones=None, sleep=time.sleep) -> bool:
     """One update under the lock: fetch, move to the tip, run the actions."""
     if sync_clones is None:
         sync_clones = wm.sync_platform_clones_to_checkout
@@ -80,7 +136,8 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
     with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            result = su.apply_update(update_id, automatic=automatic)
+            result = su.apply_update(update_id, automatic=automatic,
+                                     fetch_image=lambda image: fetch_image(image, runner=runner))
         except su.SoftwareUpdateError:
             return False
         if not result["updated"]:
@@ -94,7 +151,23 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         except wm.WorkspaceError as exc:
             su.record_phase("failed", step=MANAGED_CLONE, error=str(exc)[-2000:], **span)
             return False
-        return run(result["actions"], span, runner=runner)
+        release = result.get("release")
+        if release is None:
+            return run(result["actions"], span, runner=runner)
+        was = _installed_tag()
+        ran = run(result["actions"], span, runner=runner, last=STARTING)
+        if not ran and (su.phase() or {}).get("step") == su.RECREATE:
+            _go_back(result, span, runner=runner)
+            return False
+        # A session image that failed is told as such; the node is the new one all the same.
+        if not _answers(runner=runner, sleep=sleep):
+            su.record_phase("failed", step=STARTING, error=NOT_ANSWERING.format(was=was), **span)
+            return False
+        software_release.record_installed(su._last_update_path().parent.parent, release,
+                                          datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if ran:
+            su.record_phase("done", **span)
+        return ran
 
 
 def main(argv: list[str]) -> int:

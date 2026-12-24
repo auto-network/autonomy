@@ -249,7 +249,7 @@
                   </span>
                   <span x-show="profUpdate.role === 'update' && !profBusy" class="h-8 px-3 flex items-center rounded-lg bg-indigo-600 text-white text-xs font-semibold">Update</span>
                 </button>
-                <div x-show="profResult" class="px-3.5 py-2 border-t border-gray-800 text-xs text-emerald-400" x-text="profResult"></div>
+                <div x-show="profResult || profWentWrong" class="px-3.5 py-2 border-t border-gray-800 text-xs" :class="profWentWrong ? 'text-amber-300' : 'text-emerald-400'" x-text="profResult || profWentWrong"></div>
               </div>
             </div>
           </div>

@@ -27,9 +27,11 @@ line (§3.3 step 1). The refusal of a dirty tree applies on every branch.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -37,6 +39,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+
+from tools.dashboard import software_release
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +192,57 @@ def record_phase(name: str, **fields: Any) -> None:
     tmp.replace(path)
 
 
+_SOME_MINUTES = "This can take some minutes; you can go on working."
+_AWAY = "Starting the new version. This page may be away for a moment."
+#: What a person reads while an update runs, by its phase.
+_DOING = {
+    "fetching": "Looking for the new version…",
+    "fetching_image": f"Getting the new version. {_SOME_MINUTES}",
+    "managed_clone": "Installing the new version…",
+    "rebuild_node_image": f"Building the new version. {_SOME_MINUTES}",
+    "rebuild_base_images": f"Preparing new sessions. {_SOME_MINUTES}",
+    "rebuild_workspace_images": f"Preparing new sessions. {_SOME_MINUTES}",
+}
+
+
+def _update_runs() -> bool:
+    """Whether an update holds the lock now. One that was killed doesn't."""
+    try:
+        with open(lock_path()) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
+    """``doing``, what the update under way does, and ``went_wrong``, why the
+    last one ended without the new version; both None when neither is so."""
+    name = (record or {}).get("phase")
+    if name in (None, "done"):
+        return {"doing": None, "went_wrong": None}
+    if name == "failed":
+        return {"doing": None, "went_wrong": str(record.get("error") or "")[:400] or None}
+    if not _update_runs():
+        return {"doing": None, "went_wrong": "It was cut off before it was through. You can start it again."}
+    return {"doing": _DOING.get(name, _AWAY), "went_wrong": None}
+
+
+def _still_true(status: dict[str, Any]) -> bool:
+    """Whether the last update's bad end still says something about this node:
+    the code is where that update began and there is something to get, or
+    where it went, and its image or its services weren't made. Not once the
+    node was updated in another way."""
+    record = status["phase"] or {}
+    here = status.get("current")
+    if here and here == record.get("from") != record.get("to"):
+        return bool(status.get("can_update"))
+    step = record.get("step") or record.get("phase")
+    return bool(here) and here == record.get("to") and step in (REBUILD_NODE_IMAGE, RECREATE)
+
+
 def _short(sha: str) -> str:
     return sha[:10]
 
@@ -204,6 +259,53 @@ def _commit_list(rev_range: str, limit: int = 25) -> list[dict[str, str]]:
             sha, subject = line.split("\x00", 1)
             commits.append({"sha": sha, "subject": subject})
     return commits
+
+
+#: Why an installation from a release can't be updated now, as its owner reads it.
+NOT_FOR_THIS_PROCESSOR = "A new version is out, but not for this computer's processor yet."
+WAITS_FOR_A_RELEASE = "A new version is on its way. You can get it when its release is out."
+
+
+def _this_platform() -> str:
+    """This computer's, as a release's file names it (``linux/amd64``)."""
+    machine = platform.machine().lower()
+    return "linux/" + {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+
+
+def _running_image() -> str | None:
+    """The image the running dashboard was made from; None when Docker doesn't say."""
+    try:
+        said = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", _DASHBOARD_CONTAINER],
+                              capture_output=True, text=True, timeout=_LOCAL_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return said.stdout.strip() or None if said.returncode == 0 else None
+
+
+def _release_status(current: str, tip: str, moving: bool, origin_ref: str) -> dict[str, Any]:
+    """What an installation from a release is offered: ``target``, the commit
+    to go to, ``release`` with its images, ``image_due`` when the node isn't set to
+    those yet, and ``refusal``, why it can't have them. Empty for a node that
+    builds its own image.
+
+    On master it goes from release to release. On a moving branch it follows
+    the tip like every node, as long as no new image is needed."""
+    if not software_release.from_a_release(_REPO_ROOT):
+        return {}
+    found = software_release.newest(origin_ref, _git)
+    due = found is not None and not software_release.fits(_REPO_ROOT, found, _running_image())
+    # With its images there is nothing more to get: right after an installation
+    # the code is the images' own commit, one before the file's.
+    target = tip if moving else found.commit if due else current
+    if not moving and target != current and not _git("rev-list", "--max-count=1", f"{current}..{target}").strip():
+        target = current                        # already past it: never back
+    refusal = None
+    if due and _this_platform() not in found.platforms:
+        refusal = NOT_FOR_THIS_PROCESSOR
+    # The code to go to, or the code that is here, needs an image no release has.
+    elif _NODE_IMAGE_FILES & set(change_set(found.commit if found else current, target)):
+        refusal = WAITS_FOR_A_RELEASE
+    return {"target": target, "release": found, "image_due": due, "refusal": refusal}
 
 
 def update_status(*, fetch: bool = True) -> dict[str, Any]:
@@ -238,6 +340,8 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
     status["checked_at"] = _checked_at()
     status["last_update"] = last_update()
     status["phase"] = phase()
+    words = _in_words(status["phase"])
+    status.update(doing=words["doing"], went_wrong=None)
     try:
         current = _git("rev-parse", "HEAD").strip()
         current_subject = _git("log", "-1", "--format=%s").strip()
@@ -264,33 +368,43 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
                       origin_commit=None)
         return status
 
+    moving = branch in _MOVING_BRANCHES
+    released = _release_status(current, origin_present, moving, origin_ref)
+    target = released.get("target", origin_present)
     ahead = int(_git("rev-list", "--count", f"{origin_ref}..HEAD").strip() or "0")
-    behind = int(_git("rev-list", "--count", f"HEAD..{origin_ref}").strip() or "0")
+    behind = int(_git("rev-list", "--count", f"HEAD..{target}").strip() or "0")
     # Does the update touch deploy/ (entrypoint, compose, Dockerfile)? Those
     # need a container recreate, not just a code hot-reload — surface it so the
     # UI can tell the operator a plain update won't fully apply.
     deploy_changed = bool(_git(
-        "diff", "--name-only", f"HEAD..{origin_ref}", "--", "deploy/",
+        "diff", "--name-only", f"HEAD..{target}", "--", "deploy/",
         check=False,
     ).strip())
 
-    moving = branch in _MOVING_BRANCHES
-    at_tip = current == origin_present
+    image_due, refusal = released.get("image_due", False), released.get("refusal")
+    # At its place, and with the image that belongs there.
+    at_tip = current == target and not image_due
     status.update(
-        origin_commit=_short(origin_present),
-        origin_subject=(_commit_list(f"HEAD..{origin_ref}", limit=1)[:1] or
+        origin_commit=_short(target),
+        origin_subject=(_commit_list(f"HEAD..{target}", limit=1)[:1] or
                         [{"subject": ""}])[0].get("subject", ""),
         ahead=ahead,
         behind=behind,
         # A pure fast-forward: behind, not ahead, clean tree. An author machine
         # (ahead > 0) never qualifies — the guardrail is git history itself.
         # On a moving branch: any tip other than this commit, clean tree.
-        can_update=bool((not at_tip if moving else behind > 0 and ahead == 0) and not dirty),
+        # From a release: also when only its image is still to come.
+        can_update=bool((not at_tip if moving else (behind > 0 or image_due) and ahead == 0)
+                        and not dirty and not refusal),
+        release=released["release"].tag if released.get("release") else None,
+        refusal=refusal,
         mode="author" if ahead > 0 and not moving else "follower",
         at_tip=at_tip,
-        incoming=_commit_list(f"HEAD..{origin_ref}"),
+        incoming=_commit_list(f"HEAD..{target}"),
         deploy_changed=deploy_changed,
     )
+    if _still_true(status):
+        status["went_wrong"] = words["went_wrong"]
     return status
 
 
@@ -310,7 +424,8 @@ def perform_update(*, automatic: bool = False) -> dict[str, Any]:
             "reason": "Update started; its progress shows as the update phase."}
 
 
-def apply_update(update_id: str, *, automatic: bool = False) -> dict[str, Any]:
+def apply_update(update_id: str, *, automatic: bool = False,
+                 fetch_image: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Move this checkout onto its branch's tip, under the update lock (run by
     the update helper, tools/dashboard/software_update_apply). Re-verifies the
     guards under a fresh fetch, then ``reset --hard``. Refuses anything that is
@@ -321,15 +436,21 @@ def apply_update(update_id: str, *, automatic: bool = False) -> dict[str, Any]:
     (:func:`actions_for`); ``deploy_changed`` and ``recreate_command`` as
     before. Records ``fetching``, ``failed`` at ``fetching`` on a refusal, and
     ``done`` when already at the tip, each with *update_id*.
+
+    An installation from a release gets its images from the release's file:
+    *fetch_image* fetches each BEFORE the code moves, raising
+    SoftwareUpdateError when it can't. ``images_before`` is what ``.env`` said
+    until now, for the way back.
     """
-    record_phase("fetching", id=update_id)
+    began = {"id": update_id, "from": _short(_git("rev-parse", "HEAD").strip())}
+    record_phase("fetching", **began)
     try:
         status = update_status(fetch=True)
         if status.get("error") and not status.get("fetched"):
             raise SoftwareUpdateError(status["error"])
         _guard(status)
     except SoftwareUpdateError as exc:
-        record_phase("failed", id=update_id, step="fetching", error=str(exc))
+        record_phase("failed", step="fetching", error=str(exc), **began)
         raise
     if status.get("at_tip", True):
         record_phase("done", id=update_id,
@@ -348,8 +469,26 @@ def apply_update(update_id: str, *, automatic: bool = False) -> dict[str, Any]:
     before = _git("rev-parse", "HEAD").strip()
     incoming = status.get("incoming", [])
     deploy_changed = status.get("deploy_changed", False)
-    _git("reset", "--hard", status["origin_ref"])
+    moving = status["track_branch"] in _MOVING_BRANCHES
+    released = _release_status(before, _git("rev-parse", status["origin_ref"]).strip(), moving, status["origin_ref"])
+    release = released["release"] if released.get("image_due") else None
+    if release is not None:
+        record_phase(FETCH_IMAGE, **began)
+        try:
+            for image in release.images.values():
+                fetch_image(image)
+        except SoftwareUpdateError as exc:
+            record_phase("failed", step=FETCH_IMAGE, error=str(exc)[-2000:], **began)
+            raise
+    _git("reset", "--hard", released.get("target", status["origin_ref"]))
     after = _git("rev-parse", "HEAD").strip()
+    actions, images_before = actions_for(change_set(before, after)), {}
+    if release is not None:
+        runs = _running_image()
+        images_before = software_release.set_images(_REPO_ROOT, release.images)
+        if runs and "@sha256:" in runs:         # .env may name the new one since an update that was cut off
+            images_before[software_release.NODE_IMAGE] = runs
+        actions = [RECREATE]                    # with the new image every service is new
     _record_update({
         "automatic": automatic,
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -365,12 +504,17 @@ def apply_update(update_id: str, *, automatic: bool = False) -> dict[str, Any]:
         "commits": incoming,
         "deploy_changed": deploy_changed,
         "recreate_command": RECREATE_COMMAND if deploy_changed else None,
-        "actions": actions_for(change_set(before, after)),
+        "actions": actions,
+        "release": release,
+        "images_before": images_before,
+        "before": before,
     }
 
 
 def _guard(status: dict[str, Any]) -> None:
     """Raise SoftwareUpdateError where *status* must not be reset."""
+    if status.get("refusal"):
+        raise SoftwareUpdateError(status["refusal"])
     if status.get("dirty"):
         raise SoftwareUpdateError(
             "working tree has uncommitted changes; refusing to reset")
@@ -432,6 +576,8 @@ def start_apply(update_id: str, *, automatic: bool = False) -> None:
 # A fixed table, no judgement (R11, R12). Each action is one of these names,
 # returned in the order they run.
 
+#: The phase in which a release's images come, before anything is touched.
+FETCH_IMAGE = "fetching_image"
 REBUILD_NODE_IMAGE = "rebuild_node_image"
 RECREATE = "recreate"
 HAND_OVER = "hand_over"

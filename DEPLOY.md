@@ -425,7 +425,20 @@ see `deploy/harness/README.md`.
 
 #### Upgrading a node to a new release
 
-Download the installer again for each update and run it with the newer
+**From the menu.** Such a node's image is named by digest and is never built
+here, so its update goes from release to release (`tools/dashboard/software_release.py`):
+the newest `deploy/releases/<tag>.env` on its branch, by when it came. It pulls
+that file's images first, moves the code to the commit that brought the file,
+writes both digests into `.env`, recreates the services, waits for the
+dashboard and writes `release/installed.env`. A pull that fails changes
+nothing. Services that can't be made bring the images and the code from before
+back. The code's HEAD is then one commit after the one in the image's
+`/app/VERSION`, because a release's file is written after its images. No
+signature is checked on this way: the digests come with the code, which isn't
+signed either. A file without `AUTONOMY_PLATFORMS`, or without this
+computer's processor, is not taken.
+
+**With the installer,** which checks the signatures. Download it again and run it with the newer
 release's lock:
 
 ```bash
@@ -474,10 +487,11 @@ docker exec -u autonomy autonomy-dashboard-1 git -C /app rev-parse HEAD
 docker exec -u autonomy autonomy-dashboard-1 cat /app/data/release/installed.env
 ```
 
-A node that follows `origin/master` through the dashboard's software update
-will usually be ahead of the newest release, so the ancestry check refuses it
-as a downgrade. Stay on the update channel the node already uses, or pass
-`--allow-downgrade` once on purpose.
+A node that was updated from the menu is ahead of the commit in its release's
+image, so the installer refuses the SAME release there as a downgrade; the next
+one it takes. A node that builds its own image and follows `origin/master` is
+usually ahead of the newest release as well. Stay on the update channel the
+node already uses, or pass `--allow-downgrade` once on purpose.
 
 ##### Moving an existing node's settings into the code volume
 

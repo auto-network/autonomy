@@ -73,6 +73,44 @@ describe('software update tile', () => {
       'panel open must not issue the fetching update-status request');
   });
 
+  it('while an update runs: what it does, nothing to press, and asked again', async () => {
+    const running = Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true,
+      doing: 'Getting the new version. This can take some minutes; you can go on working.' });
+    const { dom, ind, requests } = boot(running);
+    await openPanel(dom, ind);
+    const t = tile(dom);
+    assert.match(t.textContent, /Updating….*Getting the new version/);
+    assert.equal(t.disabled, true);
+    const asked = requests.filter((r) => r.includes('update-status')).length;
+    await new Promise((resolve) => setTimeout(resolve, 4300));
+    assert.ok(requests.filter((r) => r.includes('update-status')).length > asked);
+    dom.window.document.querySelector('#identity-indicator button').click();   // closed: it stops asking
+    const closed = requests.length;
+    await new Promise((resolve) => setTimeout(resolve, 4300));
+    assert.equal(requests.length, closed);
+  });
+
+  it('why the last update did not work', async () => {
+    const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true, went_wrong: 'Nothing was changed.' }));
+    await openPanel(dom, ind);
+    assert.match(panel(dom).textContent, /The last update didn't work\. Nothing was changed\./);
+  });
+
+  it('from a release: the version by its name, no commits', async () => {
+    const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, behind: 40, can_update: true, release: '2026.12.29-two' }));
+    await openPanel(dom, ind);
+    assert.match(tile(dom).textContent, /Version 2026\.12\.29-two — click to update/);
+    assert.doesNotMatch(tile(dom).textContent, /commit/);
+  });
+
+  it('what can\'t be had yet is said, also with auto_check on, and never "up to date"', async () => {
+    const why = 'A new version is on its way. You can get it when its release is out.';
+    const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, fetched: true, behind: 0, can_update: false, refusal: why }));
+    await openPanel(dom, ind);
+    assert.ok(tile(dom).textContent.includes(why));
+    assert.doesNotMatch(panel(dom).textContent, /Up to date/);
+  });
+
   it('auto_check on and behind: the update tile', async () => {
     const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, behind: 3, can_update: true }));
     await openPanel(dom, ind);

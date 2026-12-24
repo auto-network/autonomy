@@ -480,7 +480,17 @@
         if (panelOpen) render();
       })
       .catch(function () { /* no tile is fine — never block the panel */ })
-      .then(function () { updateLoading = false; });
+      .then(function () { updateLoading = false; followUpdate(); });
+  }
+
+  // While an update runs, an open panel says where it stands. The dashboard
+  // goes away and comes back in between, so a failed read is asked again.
+  var updateFollow = null;
+  function followUpdate() {
+    clearTimeout(updateFollow);
+    updateFollow = panelOpen && updateStatus && updateStatus.doing ? setTimeout(function () {
+      if (panelOpen) loadUpdateStatus();
+    }, 4000) : null;
   }
 
   function onSoftwareUpdateEvent() {
@@ -532,7 +542,7 @@
               ? 'Deploy files changed — recreate the containers from the host to fully apply: '
                 + body.recreate_command
               : 'Reloading…');
-      } else {
+      } else if (!body.started) {
         updateResult = body.reason || 'Already up to date.';
       }
       updateBusy = null;
@@ -547,8 +557,9 @@
 
   function updateTileRole() {
     if (!updateStatus) return null;
+    if (updateStatus.doing) return 'doing';
     if (updateStatus.can_update) return 'update';
-    if (updateStatus.auto_check === false) return 'check';
+    if (updateStatus.auto_check === false || updateStatus.refusal) return 'check';
     return null;
   }
 
@@ -565,9 +576,13 @@
   function softwareTile(role) {
     var s = updateStatus;
     var label, detail, detailClass = '';
-    if (role === 'update') {
+    if (role === 'doing') {
+      label = 'Updating…';
+      detail = s.doing;
+    } else if (role === 'update') {
       label = updateBusy === 'update' ? 'Updating…' : 'Software update available';
       detail = updateBusy === 'update' ? 'Pulling the latest code'
+        : s.release ? 'Version ' + s.release + ' — click to update'
         : (s.behind + ' commit' + (s.behind === 1 ? '' : 's') + ' behind — click to update');
     } else {
       label = updateBusy === 'check' ? 'Checking for updates…' : 'Check for updates';
@@ -575,6 +590,8 @@
       else if (updateCheckError) {
         detail = 'Could not reach GitHub — click to try again';
         detailClass = ' identity-panel-action-detail--error';
+      } else if (s.refusal) {
+        detail = s.refusal;                     // never "up to date" while it isn't
       } else if (s.fetched && s.checked_at) {
         detail = 'Up to date as of ' + updateTime(s.checked_at);
         detailClass = ' identity-panel-action-detail--ok';
@@ -585,7 +602,7 @@
     var button = el('button', 'identity-panel-action'
       + (role === 'update' ? ' identity-panel-action--update' : ''));
     button.type = 'button';
-    button.disabled = !!updateBusy;
+    button.disabled = !!updateBusy || role === 'doing';
     button.setAttribute('data-testid', 'identity-action-software');
     var iconHost = el('span', 'identity-panel-action-icon');
     iconHost.appendChild(icon(role === 'update' ? 'download' : 'retry'));
@@ -593,7 +610,7 @@
     var copy = el('span', 'identity-panel-action-copy');
     copy.appendChild(el('span', 'identity-panel-action-label', label));
     var detailEl = el('span', 'identity-panel-action-detail' + detailClass);
-    if (updateBusy) detailEl.appendChild(el('span', 'identity-update-spinner'));
+    if (updateBusy || role === 'doing') detailEl.appendChild(el('span', 'identity-update-spinner'));
     detailEl.appendChild(el('span', '', detail));
     copy.appendChild(detailEl);
     button.appendChild(copy);
@@ -1015,6 +1032,11 @@
     if (actions.childNodes.length) panel.appendChild(actions);
     var notice = autoUpdateNotice();
     if (notice) panel.appendChild(notice);
+    if (!updateResult && updateStatus && updateStatus.went_wrong) {
+      var wrong = el('div', 'identity-panel-error', "The last update didn't work. " + updateStatus.went_wrong);
+      wrong.setAttribute('data-testid', 'identity-software-went-wrong');
+      panel.appendChild(wrong);
+    }
     if (updateResult) {
       var result = el('div', 'identity-panel-error', updateResult);
       result.setAttribute('data-testid', 'identity-software-result');

@@ -215,7 +215,11 @@
           if (!r.ok) return;
           var s = r.body;
           self.profUpdate = { status: s, behind: s.behind || 0, checked: s.checked_at || '',
-            role: s.can_update ? 'update' : 'check', fetched: !!s.fetched };
+            role: s.doing ? 'doing' : s.can_update ? 'update' : 'check', fetched: !!s.fetched };
+        }).catch(function () { /* the dashboard is starting anew */ }).then(function () {
+          // While an update runs, the open sheet says where it stands.
+          clearTimeout(self._profFollow);
+          if (self.menuOpen && self.profUpdate.role === 'doing') self._profFollow = setTimeout(function () { self.loadUpdate(); }, 4000);
         });
       },
 
@@ -484,14 +488,22 @@
       get profUpdateLabel() {
         if (this.profBusy === 'update') return 'Updating…';
         if (this.profBusy === 'check') return 'Checking for updates…';
+        if (this.profUpdate.role === 'doing') return 'Updating…';
         return this.profUpdate.role === 'update' ? 'Software update available' : 'Check for updates';
+      },
+      get profWentWrong() {
+        var s = this.profUpdate.status;
+        return !this.profResult && s && s.went_wrong ? "The last update didn't work. " + s.went_wrong : '';
       },
       get profUpdateDetail() {
         var u = this.profUpdate;
         if (this.profBusy === 'update') return 'Pulling the latest code';
         if (this.profBusy === 'check') return 'Asking GitHub';
-        if (u.role === 'update') return u.behind + ' commit' + (u.behind === 1 ? '' : 's') + ' behind';
+        if (u.role === 'doing') return u.status.doing;
+        if (u.role === 'update') return u.status && u.status.release ? 'Version ' + u.status.release
+          : u.behind + ' commit' + (u.behind === 1 ? '' : 's') + ' behind';
         if (u.checkError) return 'Could not reach GitHub — tap to try again';
+        if (u.status && u.status.refusal) return u.status.refusal;   // never "up to date" while it isn't
         if (!u.checked) return 'Not checked yet';
         var d = new Date(u.checked);
         var when = isNaN(d.getTime()) ? u.checked : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -499,13 +511,13 @@
       },
       profRunUpdate: function () {
         var self = this;
-        if (this.profBusy) return;
+        if (this.profBusy || this.profUpdate.role === 'doing') return;
         if (this.profUpdate.role === 'update') {
           this.profBusy = 'update'; this.profResult = '';
           json('/api/software/update', { method: 'POST' }).then(function (r) {
             var b = r.body || {};
             if (!r.ok) throw new Error(b.error || ('Update failed (HTTP ' + r.status + ')'));
-            self.profResult = b.updated ? 'Updated ' + b.count + ' commit' + (b.count === 1 ? '' : 's') + '. Reloading…'
+            self.profResult = b.started ? '' : b.updated ? 'Updated ' + b.count + ' commit' + (b.count === 1 ? '' : 's') + '. Reloading…'
               : (b.reason || 'Already up to date.');
           }).catch(function (e) { self.profResult = (e && e.message) || String(e); })
             .finally(function () { self.profBusy = null; self.loadUpdate(); });

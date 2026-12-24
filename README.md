@@ -50,10 +50,11 @@ ready, the page says so, and the session starts by itself once they are.
 
 An assistant can do the installation for you: give it [`deploy/install/INSTALL.md`](deploy/install/INSTALL.md).
 
-**Update:** from the menu; or, if you installed from a release, download
-`install-published.sh` again and run it with the newer release. It keeps your
-data and settings. The signature covers a release's images; an update from the
-menu takes the newest code from this repository, unsigned.
+**Update:** from the menu. If you installed from a release, it offers the next
+release and fetches its finished images. Your data and settings stay. The menu
+takes code and images as this repository names them, without checking a
+signature. To have the images' signature checked, download
+`install-published.sh` again and run it with the newer release instead.
 
 **Remove:** see [Removing it](#removing-it).
 
