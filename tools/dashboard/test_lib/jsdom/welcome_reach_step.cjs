@@ -108,28 +108,32 @@ async function main(){
   assert.equal(app.step,2);
   assert.equal(app.reachSummary(),'https://dashboard.alice-0123456789abcdef0123.serve.auto.network');
   assert.deepEqual(app.reachOriginParts(),['https://dashboard.','alice-0123\u20260123.','serve.','auto.','network']);
-  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate');   // no tunnel field: reads as up
+  assert.equal(app.reachStateLine(),'Getting a security certificate');   // no tunnel field: reads as up
   state.status={...state.status,tunnel:'connecting'};app.reachStatus=state.status;
-  assert.equal(app.reachStateLine(),'Connecting to the Autonomy Network');
+  assert.equal(app.reachStateLine(),'Opening the encrypted tunnel');
   state.status={...state.status,tunnel:'up',certificate_waiting_for:'tunnel'};app.reachStatus=state.status;
-  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate (waiting for the tunnel)');
+  assert.equal(app.reachStateLine(),'Getting a security certificate');   // the step above shows the tunnel
   state.status={...state.status,certificate_waiting_for:null,certificate_attempts:3,certificate_next_attempt_at:null};app.reachStatus=state.status;
-  assert.equal(app.reachStateLine(),'Obtaining Let\u2019s Encrypt TLS certificate (attempt 3)');
+  assert.equal(app.reachStateLine(),'Getting a security certificate');   // no counting
   state.status={...state.status,certificate_next_attempt_at:Date.UTC(2026,11,3,18,41)/1000};app.reachStatus=state.status;
-  assert.match(app.reachStateLine(),/^Obtaining Let\u2019s Encrypt TLS certificate \(attempt 3, next try at .+\)$/);
+  assert.equal(app.reachStateLine(),'Getting a security certificate');
   assert.equal(app.reachWorking(),true);
-  assert.match(app.reachEta(),/about two minutes/);
   // The checklist keeps every step (Mac run 5): finished steps stay, the
   // active one is last, and the next appears only when it starts.
   state.status={...state.status,tunnel:'connecting',certificate:'pending',certificate_attempts:0,certificate_next_attempt_at:null,certificate_waiting_for:null};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','active']]);
   state.status={...state.status,tunnel:'up',certificate:'retrying',certificate_attempts:3};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','active']]);
-  assert.equal(app.reachPhases()[1].detail,'attempt 3');
-  assert.equal(app.reachPhases()[1].label,'Requesting a Let\u2019s Encrypt certificate');
+  assert.equal(app.reachPhases()[1].detail,'Trying again');             // a try running: no time, no count
+  const later=new Date(Date.now()+600000);
+  state.status={...state.status,certificate_next_attempt_at:later.getTime()/1000};app.reachStatus=state.status;
+  assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','retry']]);   // the ring stands still
+  assert.match(app.reachPhases()[1].detail,/^Trying again at \d/);
+  state.status={...state.status,certificate_next_attempt_at:null};app.reachStatus=state.status;
+  assert.equal(app.reachPhases()[1].label,'Getting a security certificate');
   state.status={...state.status,certificate:'ok',advertised:false};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','done'],['publish','active']]);
-  assert.equal(app.reachPhases()[2].label,'Publishing your address');
+  assert.equal(app.reachPhases()[2].label,'Putting your address online');
   // The status's own phases list wins when present.
   state.status={...state.status,phases:[{id:'tunnel',state:'done'},{id:'certificate',state:'done'},{id:'publish',state:'done'},{id:'gate',state:'active',detail:'starting'}]};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state,r.detail]),[['tunnel','done',''],['certificate','done',''],['publish','done',''],['gate','active','starting']]);
@@ -149,7 +153,7 @@ async function main(){
   const retry={...state.status,certificate:'retrying',advertised:false};
   app.reachStatus=retry;
   assert.equal(app.reachErrorLine(),'');
-  assert.match(app.reachStateLine(),/^Obtaining Let\u2019s Encrypt TLS certificate/);
+  assert.match(app.reachStateLine(),/^Getting a security certificate/);
   app.reachStatus=state.status;
   // 5. Gate up, but the gateway still loading: nothing is offered yet
   //    (Windows run 10). Once live, the move is ANNOUNCED in a dialog with a
@@ -257,11 +261,9 @@ async function main(){
     assert.equal(g.step,2);
     assert.equal(g.reachCanGoOnHere(),true);
     assert.equal(g.reachWaitLine(),'');
-    assert.equal(g.reachEta(),'This usually takes about two minutes.');
     const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,30,0,0);
     g.reachStatus={...g.reachStatus,certificate:'retrying',certificate_attempts:3,certificate_waiting_for:'weekly_limit',certificate_next_attempt_at:tomorrow.getTime()/1000};
-    assert.equal(g.reachEta(),'');
-    assert.equal(g.reachCertDetail(g.reachStatus),'');
+    assert.equal(g.reachRetryLine(g.reachStatus),'');                 // the weekly limit says it in full
     assert.match(g.reachWaitLine(),/^Many people are starting this week, so your address is still waiting for its certificate\. It comes by itself; the next try is tomorrow around .+\. That can take a few hours, on busy days longer\. On this computer everything already works\.$/);
     g.reachStatus={...g.reachStatus,certificate_next_attempt_at:null};
     assert.equal(g.reachWaitLine(),'Many people are starting this week, so your address is still waiting for its certificate. It comes by itself. On this computer everything already works.');

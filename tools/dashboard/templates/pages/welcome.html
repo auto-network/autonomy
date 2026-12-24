@@ -170,11 +170,10 @@
           <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
           <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
             <template x-for="row in reachPhases()" :key="row.id">
-              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="' (' + row.detail + ')'"></span></span></li>
+              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="row.detail"></span></span></li>
             </template>
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
-          <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
           <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
           <button class="secondary" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
@@ -306,7 +305,6 @@
                 <li :class="row.tone"><span x-text="row.mark"></span><span x-text="row.label"></span></li>
               </template>
             </ul>
-            <p data-testid="welcome-reach-handoff" x-show="reachHandoffText()" x-text="reachHandoffText()"></p>
           </div>
         </template>
         <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
@@ -319,14 +317,12 @@
           <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
           <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
             <template x-for="row in reachPhases()" :key="row.id">
-              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="' (' + row.detail + ')'"></span></span></li>
+              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="row.detail"></span></span></li>
             </template>
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
-          <p class="reach-eta" x-show="reachEta()" x-text="reachEta()" data-testid="welcome-reach-eta"></p>
           <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
-            <p class="reach-note" x-show="!reachWeeklyLimit()">You don’t have to wait: go on here, and your address comes by itself.</p>
             <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
           </div>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
@@ -340,10 +336,8 @@
       <template x-if="handoffReady()">
         <div class="handoff-dialog" role="dialog" aria-modal="true" aria-labelledby="welcome-handoff-title" data-testid="welcome-handoff">
           <div class="handoff-card">
-            <h2 id="welcome-handoff-title">Your new dashboard is ready</h2>
-            <p>Redirecting you to your new dashboard at</p>
+            <h2 id="welcome-handoff-title">Ready</h2>
             <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
-            <p>You’ll secure your account there.</p>
             <p class="reach-error" x-show="handoffError" x-text="handoffError" data-testid="welcome-handoff-error"></p>
             <div class="actions">
               <button data-testid="welcome-handoff-go" :disabled="handoffBusy" @click="goToFinal()" x-text="handoffBusy ? 'Opening…' : handoffSeconds > 0 ? ('Go now (' + handoffSeconds + ')') : 'Go now'"></button>

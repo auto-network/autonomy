@@ -245,7 +245,9 @@
 .welcome .reach-phases li.active .mark { border: 2px solid var(--ob-rule, #4b5563); border-top-color: var(--ob-act, #6366f1); box-sizing: border-box; animation: fleet-spin .85s linear infinite; }
 .welcome .reach-phases li.failed { color: var(--ob-al, #fca5a5); }
 .welcome .reach-phases li.failed .mark { background: var(--ob-al, #fca5a5); }
-.welcome .reach-phases li .detail { color: var(--ob-ink3, #9ca3af); }
+.welcome .reach-phases li .detail { display: block; margin-top: 2px; font-size: 13px; color: var(--ob-ink3, #9ca3af); }
+/* Waiting for the next try: the ring stands still, dashed. */
+.welcome .reach-phases li.retry .mark { border: 2px dashed var(--ob-rule, #4b5563); box-sizing: border-box; }
 /* Create an organization: what one can do, before creating it (Mac run 5). */
 #create-org .co-feats { border-top: 1px solid var(--ob-rule); margin: 4px 0 8px; }
 #create-org .co-feat { display: flex; gap: 14px; align-items: flex-start; padding: 13px 0; border-bottom: 1px solid var(--ob-rule); }

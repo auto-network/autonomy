@@ -875,9 +875,6 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       return st.mode === 'autonomy' && !this.reachLive() && st.certificate !== 'failed';
     },
-    reachEta() {
-      return this.reachWorking() && !this.reachWeeklyLimit() ? 'This usually takes about two minutes.' : '';
-    },
     reachProgress() {
       var st = this.reachStatus || {};
       var failed = st.failed_stage || '';
@@ -899,11 +896,6 @@ function welcomeApp() {
     // (Windows run 10: the local tab left with no word).
     // Said while the address is being set up, so the hand-off is announced
     // before the button appears.
-    reachHandoffText() {
-      var st = this.reachStatus || this.reach || {};
-      if (!st.origin || this.reachLive()) return '';
-      return 'When it\u2019s ready, you\u2019ll go there to secure your account.';
-    },
     // The address alone, on its own line; what is happening and what went
     // wrong each get their own line below it (Mac run 2026-12-03, U10).
     reachSummary() {
@@ -921,9 +913,9 @@ function welcomeApp() {
       if (this.reachLive()) return '';   // the tick and the address say it
       if (st.certificate === 'failed') return '';
       // A status without the tunnel field (an older dashboard) reads as up.
-      if (st.tunnel === 'connecting') return 'Connecting to the Autonomy Network';
-      if (st.certificate !== 'ok') return 'Obtaining Let’s Encrypt TLS certificate' + this.reachCertDetail(st);
-      if (!st.advertised) return 'Connecting your address';
+      if (st.tunnel === 'connecting') return 'Opening the encrypted tunnel';
+      if (st.certificate !== 'ok') return 'Getting a security certificate';
+      if (!st.advertised) return 'Putting your address online';
       if (st.gate !== 'up') return 'Starting the passkey check';
       return 'Almost ready';
     },
@@ -933,9 +925,10 @@ function welcomeApp() {
     // used when present; otherwise the same four are derived from its
     // fields.
     reachPhaseLabels: {
-      tunnel: 'Connecting to the Autonomy Network',
-      certificate: 'Requesting a Let\u2019s Encrypt certificate',
-      publish: 'Publishing your address',
+      // Short lines that say what the system does in that moment.
+      tunnel: 'Opening the encrypted tunnel',
+      certificate: 'Getting a security certificate',
+      publish: 'Putting your address online',
       gate: 'Starting the passkey check',
     },
     reachPhases() {
@@ -953,8 +946,9 @@ function welcomeApp() {
         var live = this.reachLive();
         rows = [
           { id: 'tunnel', state: tunnelUp ? 'done' : 'active', detail: '' },
-          { id: 'certificate', state: certOk ? 'done' : st.certificate === 'failed' ? 'failed' : tunnelUp ? 'active' : 'waiting',
-            detail: certOk ? '' : this.reachCertDetail(st).replace(/^ \(|\)$/g, '') },
+          { id: 'certificate', state: certOk ? 'done' : st.certificate === 'failed' ? 'failed'
+              : !tunnelUp ? 'waiting' : this.reachRetryWaiting(st) ? 'retry' : 'active',
+            detail: certOk ? '' : this.reachRetryLine(st) },
           { id: 'publish', state: st.advertised ? 'done' : certOk ? 'active' : 'waiting', detail: '' },
           { id: 'gate', state: (st.gate === 'up' && live) ? 'done' : st.advertised ? 'active' : 'waiting', detail: '' },
         ];
@@ -969,17 +963,17 @@ function welcomeApp() {
       }
       return shown;
     },
-    reachCertDetail(st) {
-      if (st.certificate_waiting_for === 'tunnel') return ' (waiting for the tunnel)';
-      if (st.certificate_waiting_for === 'weekly_limit') return '';   // said in full by reachWaitLine
-      var n = st.certificate_attempts || 0;
-      if (n < 2) return '';
+    // A retried certificate: no counting, no brackets; on its own quiet line
+    // under the step, when the next try is (the ring stands still meanwhile).
+    reachRetryWaiting(st) {
       var next = st.certificate_next_attempt_at;
-      if (next) {
-        var at = new Date(next * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        return ' (attempt ' + n + ', next try at ' + at + ')';
-      }
-      return ' (attempt ' + n + ')';
+      return st.certificate === 'retrying' && st.certificate_waiting_for !== 'weekly_limit'
+        && !!next && next * 1000 > Date.now();
+    },
+    reachRetryLine(st) {
+      if (st.certificate !== 'retrying' || st.certificate_waiting_for === 'weekly_limit') return '';
+      if (!this.reachRetryWaiting(st)) return 'Trying again';
+      return 'Trying again at ' + new Date(st.certificate_next_attempt_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     },
     reachErrorLine() {
       var st = this.reachStatus || this.reach || {};
