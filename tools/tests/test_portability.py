@@ -1154,6 +1154,7 @@ def test_attached_files_and_odd_names_in_the_new_copy_too(tmp_path, how):
     shared = _share(volume) / "current"
     for folder in (volume / "agent-runs" / "odd", shared):
         _odd_names(folder)
+    (volume / "computer_boot.state").write_text("the old computer's\n")
     os.symlink(b"caf\xe9.txt", os.path.join(os.fsencode(shared), b"li\xf1k"))
     manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", **{how: True})
     assert manifest["skipped"]["count"] == 0
@@ -1162,6 +1163,7 @@ def test_attached_files_and_odd_names_in_the_new_copy_too(tmp_path, how):
     assert (tmp_path / "restored/orgs/attachments/sheet-wal").exists()
     for where in ("agent-runs/odd", "shared-folders"):
         assert _all_names(tmp_path / "restored" / where) == _all_names(volume / where) != {}
+    assert "computer_boot.state" not in str(manifest) and not (tmp_path / "restored/computer_boot.state").exists()
 
 
 def test_a_shared_folder_and_the_generation_its_database_names_belong_together(tmp_path, monkeypatch):
