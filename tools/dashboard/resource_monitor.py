@@ -53,6 +53,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agents.secret_ramfs import SYSBOX_RUNTIME
 from tools.dashboard import tmux_route
 from tools.dashboard.cgroup_sample import (
     DISK_FAST_CADENCE, DISK_YOUNG_AGE_S,
@@ -307,8 +308,8 @@ class _SessionState:
     container_id: str = ""
     upper_dir: Path | None = None
     pane_pid: int = 0
-    # privileged container: runs a nested dockerd whose store is measured
-    privileged: bool = False
+    # privileged or Sysbox container: a nested dockerd's store is measured
+    nested_docker: bool = False
     reader: _CgroupReader | None = None
     next_resolve_at: float = 0.0
     resolve_backoff: float = 5.0
@@ -795,7 +796,9 @@ class ResourceMonitor:
                 state.backend = reader.backend
                 state.container_id = cid
                 state.upper_dir = Path(upper) if upper else None
-                state.privileged = bool((info.get("HostConfig") or {}).get("Privileged"))
+                host = info.get("HostConfig") or {}
+                state.nested_docker = bool(host.get("Privileged")
+                                           or host.get("Runtime") == SYSBOX_RUNTIME)
                 state.reader = reader
                 logger.info("resource_monitor: %s → container cgroup %s",
                             name, reader.backend)
@@ -987,7 +990,7 @@ class ResourceMonitor:
                     key, val, ms = layer
                     components[key] = val
                     timings[key] = ms
-                if state.privileged:
+                if state.nested_docker:
                     self._measure_nested_docker(name, state)
 
         if not components:
@@ -1051,7 +1054,7 @@ class ResourceMonitor:
         self._docker_sizes_at = started
 
     def _measure_nested_docker(self, name: str, state: _SessionState) -> None:
-        """Measure a privileged session's nested Docker store in the
+        """Measure a session's nested Docker store in the
         background and merge it as the ``nested_docker`` component.
 
         The dashboard cannot read the store from outside (the volume and the

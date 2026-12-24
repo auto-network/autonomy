@@ -441,10 +441,10 @@ class _Done:
         self.stdout, self.returncode, self.stderr = stdout, returncode, ""
 
 
-def _container_state(tmp_path, privileged=False):
+def _container_state(tmp_path, nested_docker=False):
     return _SessionState(kind="container", backend="v2",
                          upper_dir=tmp_path / "no-such-upper",
-                         privileged=privileged)
+                         nested_docker=nested_docker)
 
 
 def test_missing_upper_dir_falls_back_to_docker_ps_size(monitor, tmp_path,
@@ -479,7 +479,7 @@ def test_privileged_container_reports_nested_docker(monitor, tmp_path,
                         fake_run)
     monkeypatch.setattr(monitor, "_in_background", lambda key, fn: fn())
     name = "auto-dind"
-    state = _container_state(tmp_path, privileged=True)
+    state = _container_state(tmp_path, nested_docker=True)
     monitor._states[name] = state
     row = {"tmux_name": name, "entry_count": 1, "created_at": time.time()}
     monitor._scan_disk(row, state, time.time(), force=True)
@@ -508,7 +508,11 @@ def test_unprivileged_container_is_not_exec_measured(monitor, tmp_path,
     assert not any(c[:2] == ["docker", "exec"] for c in execs)
 
 
-def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch):
+@pytest.mark.parametrize("host,nested", [
+    ({"Privileged": True, "Runtime": "runc"}, True), ({"Privileged": False, "Runtime": "sysbox-runc"}, True),
+    ({"Privileged": False, "Runtime": "runc"}, False),
+])
+def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch, host, nested):
     """Docker's containerd image store reports no GraphDriver; the session
     must still bind to its container cgroup, not fall back to the tmux pane."""
     _make_v2_tree(tmp_path / "cg", f"system.slice/docker-{CID}.scope")
@@ -516,7 +520,7 @@ def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch):
 
     class R:
         returncode = 0
-        stdout = json.dumps([{"Id": CID, "HostConfig": {"Privileged": True}}])
+        stdout = json.dumps([{"Id": CID, "HostConfig": host}])
         stderr = ""
 
     monkeypatch.setattr("tools.dashboard.resource_monitor.subprocess.run",
@@ -525,7 +529,7 @@ def test_resolve_container_without_graphdriver(monitor, tmp_path, monkeypatch):
     monitor._resolve("auto-x", state)
     assert state.kind == "container"
     assert state.container_id == CID
-    assert state.privileged is True
+    assert state.nested_docker is nested
     assert state.upper_dir is None
 
 
