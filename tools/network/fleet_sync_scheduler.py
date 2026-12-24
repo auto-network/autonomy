@@ -2955,6 +2955,9 @@ class FleetSyncScheduler:
         #: scope -> (rows in all, count again from then on): a peer that stays
         #: without one author asks every round, and a large store reads much.
         self._row_totals: dict[str, tuple[int, float]] = {}
+        #: scope -> (organization, operation) of a relay pull still running in
+        #: the connector after this scheduler went on with its round.
+        self._left_running: dict[str, tuple[str, str]] = {}
         self._bootstrap_wait_logged: set[tuple[str, str]] = set()
         self.server = FleetDirectServer(
             self.authenticator,
@@ -4731,6 +4734,8 @@ class FleetSyncScheduler:
         self._relay_hold.pop(machine_pub, None)
         if not isinstance(outcome, Mapping):
             return None
+        if outcome.get("outcome") == "running":
+            self._left_running[scope] = (delegate_kwargs.get("org", "personal"), outcome["operation_id"])
         return dict(outcome)
 
     @staticmethod
@@ -5585,6 +5590,13 @@ class FleetSyncScheduler:
         """
         from tools.network.fleet_sync.sweep_receive import BootstrapPhaseError
 
+        # A copy over the relay that this scheduler left running: one pull of an
+        # organization at a time, so none is started beside it from anywhere.
+        left = self._left_running.get(scope)
+        if left is not None:
+            if await self.config.relay_pull.running(*left):
+                return "ok"
+            self._left_running.pop(scope, None)
         wait_key = (scope, machine_pub)
         if self._bootstrap_waits.get(wait_key, 0.0) > time.monotonic():
             # This source cannot complete the bootstrap this store started:
@@ -5651,8 +5663,12 @@ class FleetSyncScheduler:
         relay_slot: "tuple[str, str] | None" = None,
         relay_connector=None,
         relay_operation_id: "str | None" = None,
+        on_progress: "Callable[[int], None] | None" = None,
     ) -> None:
-        """``org_channel``: pull *scope* from a co-member's machine through
+        """``on_progress`` is called with the bytes received so far on every
+        frame and whenever something was applied: a pull that calls it moves.
+
+        ``org_channel``: pull *scope* from a co-member's machine through
         the org hello (auto-coea3) instead of the personal roster's; the
         request, the stream and the apply are otherwise identical.
 
@@ -5695,6 +5711,7 @@ class FleetSyncScheduler:
         batch: list[list[AuthoredMutation]] = []
         batch_bytes = 0
         flush_batch = None
+        moved = on_progress or (lambda _received: None)
         #: The candidate that actually connected -- the tier-used readout.
         connected_address: str | None = None
         #: Harness-only trace of (origin[:8], transaction_id, timestamp) per
@@ -5949,6 +5966,7 @@ class FleetSyncScheduler:
                 results = (
                     await asyncio.to_thread(store.apply_many, groups) if groups else []
                 )
+                moved(received)
                 if not groups:
                     return
                 applied = 0
@@ -5992,6 +6010,7 @@ class FleetSyncScheduler:
                 """
                 nonlocal settings_unsaid, settings_said_at
                 await asyncio.to_thread(store.apply_swept_page, items)
+                moved(received)
                 # Settings come long before a first copy ends. Said while it
                 # runs, spaced out, so that a workspace is known once it is
                 # here; whatever is left over is said when the sweep ends.
@@ -6062,6 +6081,7 @@ class FleetSyncScheduler:
                 # before another application message is accepted.
                 authenticator.authorize(machine_pub)
                 received += len(message)
+                moved(received)
                 if message.startswith(_REFUSAL_MAGIC):
                     # Capture — do NOT discard — the peer's digest and build
                     # timestamp, so the fleet view can name WHICH build the

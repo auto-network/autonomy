@@ -392,7 +392,7 @@ def _reachability_peer_addresses(credential, root_pub, *, pull_direct=True):
     return peers
 
 
-def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
+def _relay_pull_delegate(poll_interval: float = 2.0, **bounds):
     """The dashboard's half of the relay fallback (auto-ew9wf):
     ``fleet_relay_carrier.relay_pull_delegate`` over this dashboard's
     connector control socket, with peers' verified relay locators from the
@@ -409,7 +409,7 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
         return _reachability_cache.relay_locators().get(peer_machine_pub)
 
     delegate = relay_pull_delegate(control, locator_for=locator_for,
-                                   poll_interval=poll_interval, deadline=deadline)
+                                   poll_interval=poll_interval, **bounds)
 
     async def personal_relay_follows_choice(**kwargs):
         # The personal relay is the registry's: a person who declined
@@ -423,6 +423,7 @@ def _relay_pull_delegate(poll_interval: float = 2.0, deadline: float = 900.0):
             return None
         return await delegate(**kwargs)
 
+    personal_relay_follows_choice.running = delegate.running
     return personal_relay_follows_choice
 
 

@@ -403,20 +403,19 @@ def test_a_first_copy_longer_than_the_wait_is_loaded_once(tmp_path, monkeypatch)
                     puller.connector, mine, peer_machine_pub=args["peer_machine_pub"], scope=args["scope"],
                     operation_id=args["operation_id"], persona_pub=PERSONA, machine=server.slot), loop).result(timeout)
 
-            ask = carrier.relay_pull_delegate(control, poll_interval=0.02, deadline=0.3)
-            gave_up = 0
+            ask = carrier.relay_pull_delegate(control, poll_interval=0.02, follow_for=0.3)
+            left_running = 0
             try:
                 for n in range(20):
-                    try:
-                        await ask(peer_machine_pub=right_key.public_hex, scope="personal", operation_id=f"{n:032x}")
+                    told = await ask(peer_machine_pub=right_key.public_hex, scope="personal", operation_id=f"{n:032x}")
+                    if told["outcome"] == "ok":
                         break
-                    except Exception as exc:
-                        assert "did not finish within" in str(exc)
-                        gave_up += 1
+                    left_running += 1
+                assert carrier.relay_pull_status(f"{0:032x}")["progress"]["done"] > 0     # the real pull says that it moves
             finally:
                 await puller.stop()
                 await server.stop()
-        assert gave_up >= 3, "the copy outlasted several waits"
+        assert left_running >= 3, "the copy outlasted several waits"
         assert len(served) == 1, f"the other computer was asked {len(served)} times for the same copy"
         assert {f"row-{n}" for n in range(5)} <= set(_titles(left_path))
     asyncio.run(scenario())

@@ -156,5 +156,101 @@ def test_an_unknown_operation_is_not_retried_under_the_same_id(control):
 
 def test_it_gives_up_at_the_deadline_rather_than_polling_forever(control):
     control["statuses"] = [{"ok": True, "state": "running"}] * 50
-    with pytest.raises(Exception, match="did not finish"):
+    with pytest.raises(Exception, match="made no progress"):
         _run(fer._relay_pull_delegate(poll_interval=0.01, deadline=0.02))
+
+
+class _Connector:
+    """The connector's real half with a pull the test moves by hand."""
+
+    def __init__(self, monkeypatch, *, every=0.0, frames=0, stands=0.0):
+        from tools.network import fleet_relay_carrier as carrier
+
+        self.carrier, self.pulls, self.unanswered = carrier, [], 0
+
+        async def pull(peer, addresses, scope, *, on_progress=lambda received: None, **_kw):
+            self.pulls.append((peer, scope))
+            for n in range(frames):
+                await asyncio.sleep(every)
+                on_progress((n + 1) * 1000)
+            await asyncio.sleep(stands)
+
+        async def resolve(*_args, **_kw):
+            return ("cd" * 32, "ef" * 32), "org-slots"
+
+        monkeypatch.setattr(carrier, "resolve_peer_slot", resolve)
+        monkeypatch.setattr(carrier, "_RELAY_PULLS", {})
+        self.runtime = type("R", (), {"scheduler": type("S", (), {"_pull_scope": staticmethod(pull)})()})()
+
+    def drive(self, monkeypatch, scenario):
+        async def run():
+            loop = asyncio.get_running_loop()
+
+            def control(org, op, args, timeout=30.0):
+                if op == "fleet-relay-pull-status":
+                    if self.unanswered:
+                        self.unanswered -= 1
+                        raise TimeoutError("busy")
+                    return self.carrier.relay_pull_status(args["operation_id"])
+                return asyncio.run_coroutine_threadsafe(
+                    self.carrier.start_relay_pull(object(), self.runtime, **args), loop).result(5)
+
+            monkeypatch.setattr(sup, "control", control)
+            return await scenario()
+        return asyncio.run(run())
+
+
+def _ask(delegate, operation_id="op-1", peer=PEER):
+    return delegate(peer_machine_pub=peer, scope="personal", operation_id=operation_id)
+
+
+def test_a_copy_that_moves_is_not_given_up_however_long_it_takes(monkeypatch):
+    """The operator, 2026-12-24: a time-out only because it is stalled, never
+    because it is fully running and making progress."""
+    connector = _Connector(monkeypatch, every=0.05, frames=20)
+    out = connector.drive(monkeypatch, lambda: _ask(
+        fer._relay_pull_delegate(poll_interval=0.01, deadline=0.3)))
+    assert out["outcome"] == "ok" and connector.pulls == [(PEER, "personal")]
+
+
+def test_a_copy_that_stands_still_is_given_up(monkeypatch):
+    connector = _Connector(monkeypatch, every=0.05, frames=4, stands=30)
+    with pytest.raises(Exception, match="stood still"):
+        connector.drive(monkeypatch, lambda: _ask(
+            fer._relay_pull_delegate(poll_interval=0.01, deadline=0.3)))
+
+
+def test_a_long_copy_is_left_running_and_looked_in_on(monkeypatch):
+    connector = _Connector(monkeypatch, every=0.05, frames=20)
+
+    async def scenario():
+        delegate = fer._relay_pull_delegate(poll_interval=0.01, follow_for=0.2)
+        out = await _ask(delegate)
+        assert (out["outcome"], out["operation_id"]) == ("running", "op-1")
+        assert await delegate.running("personal", "op-1")
+        await connector.carrier._RELAY_PULLS["op-1"]["task"]
+        assert not await delegate.running("personal", "op-1")
+        assert not await delegate.running("personal", "never-was")
+    connector.drive(monkeypatch, scenario)
+
+
+def test_a_busy_connector_that_answers_late_ends_nothing(monkeypatch):
+    connector = _Connector(monkeypatch, every=0.05, frames=6)
+    connector.unanswered = 3
+    out = connector.drive(monkeypatch, lambda: _ask(fer._relay_pull_delegate(poll_interval=0.01)))
+    assert out["outcome"] == "ok"
+
+
+def test_who_asks_after_a_standstill_gets_a_new_pull_not_the_dead_one(monkeypatch):
+    connector = _Connector(monkeypatch, stands=30)
+
+    async def scenario():
+        delegate = fer._relay_pull_delegate(poll_interval=0.01, follow_for=0.05)
+        assert (await _ask(delegate))["operation_id"] == "op-1"
+        assert (await _ask(delegate, "op-2"))["operation_id"] == "op-1"          # it is joined while it moves
+        monkeypatch.setattr(connector.carrier, "PULL_STALLED_S", 0.01)
+        assert (await _ask(delegate, "op-3"))["operation_id"] == "op-3"
+        first = connector.carrier._RELAY_PULLS["op-1"]
+        assert first["state"] == "failed" and len(connector.pulls) == 2
+        connector.carrier._RELAY_PULLS["op-3"]["task"].cancel()
+    connector.drive(monkeypatch, scenario)

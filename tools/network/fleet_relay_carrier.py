@@ -341,6 +341,18 @@ async def resolve_peer_slot(connector, runtime, peer_machine_pub: str, *,
         f"the relay reports no serving slot for peer {peer_machine_pub[:12]}")
 
 
+#: A pull is given up only when it stands still: no frame arrived and nothing
+#: was applied for this long. Above the longest silence its own stream allows
+#: (FleetSyncRuntimeConfig.pull_first_frame_allowance_s), which ends it first.
+#: How long it has run says nothing: a first copy may take hours.
+PULL_STALLED_S = 960.0
+#: The dashboard follows a pull this long, then leaves it running and goes on
+#: with its other organizations; it looks in on it every round.
+PULL_FOLLOW_S = 60.0
+#: How long the connector may leave the question how a pull stands unanswered.
+STATUS_UNANSWERED_S = 120.0
+
+
 async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
                            scope: str, operation_id: str,
                            persona_pub: str | None = None,
@@ -406,22 +418,29 @@ async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
         return {"ok": False, "error_kind": "invalid-args",
                 "error": f"unknown relay job body {body!r}"}
     # ONE PULL PER COMPUTER AND ORGANIZATION. A first copy runs for hours, and
-    # the dashboard that asked stops waiting long before (relay_pull_delegate's
-    # deadline) and asks again under a new id. A second pull would load the
-    # same stretch beside the first, so the caller is given the running one to
-    # follow. One that is dead ends itself, by the bound on its stream's
-    # silence, and leaves the place. Nothing waits between this and the job below.
+    # a dashboard that restarts asks again under a new id. A second pull would
+    # load the same stretch beside the first, so the caller is given the
+    # running one to follow. One that is dead ends itself, by the bound on its
+    # stream's silence; one that stands still in any other way is ended here
+    # and leaves the place. Nothing waits between this and the job below.
     asked_for = (peer_machine_pub, scope, org_scope)
     if body == "pull-scope":
         for running_id, running in _RELAY_PULLS.items():
             if running["done_at"] is None and running.get("asked_for") == asked_for:
+                if now - running["moved_at"] > PULL_STALLED_S:
+                    running["task"].cancel()
+                    continue
                 return {"ok": True, "operation_id": running_id,
                         "state": "running", "duplicate": True}
-    job: dict = {"state": "running", "started_at": now, "done_at": None,
+    job: dict = {"state": "running", "started_at": now, "done_at": None, "moved_at": now,
                  "scope": scope, "peer": peer_machine_pub,
                  "slot_source": slot_source, "body": body,
                  "asked_for": asked_for if body == "pull-scope" else None}
     _RELAY_PULLS[operation_id] = job
+
+    def moved(received: int) -> None:
+        job["moved_at"] = time.monotonic()
+        job["progress"] = {"done": received}
 
     async def _run() -> None:
         try:
@@ -442,7 +461,11 @@ async def start_relay_pull(connector, runtime, *, peer_machine_pub: str,
                     relay_slot=(persona_pub, machine),
                     relay_connector=connector,
                     relay_operation_id=operation_id,
+                    on_progress=moved,
                 )
+        except asyncio.CancelledError:
+            job["state"], job["error"] = "failed", "the pull was ended"
+            raise
         except Exception as exc:
             job["state"] = "failed"
             job["error"] = f"{type(exc).__name__}: {exc}"[:400]
@@ -477,11 +500,13 @@ def relay_pull_status(operation_id: str) -> dict:
     for field in ("error", "reason", "pair_id", "code", "progress", "result"):
         if field in job:
             reply[field] = job[field]
+    if job["state"] == "running" and job["body"] == "pull-scope":
+        reply["idle_s"] = time.monotonic() - job["moved_at"]
     return reply
 
 
 def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0,
-                        deadline: float = 900.0):
+                        deadline: float = PULL_STALLED_S, follow_for: float = PULL_FOLLOW_S):
     """The dashboard's half of the relay fallback (auto-ew9wf).
 
     Returns an async callable the scheduler invokes when every direct address
@@ -496,6 +521,11 @@ def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0
     A failure is RAISED with the carrier's own fields attached rather than
     returned flat, because the caller maps reason/pair_id/code onto three
     different decisions. Flattening would turn losing a race into a retry.
+
+    *deadline* is how long a pull may stand still, never how long it may run.
+    One that still moves after *follow_for* is left to the connector:
+    ``{"outcome": "running", "operation_id": …}``, and ``delegate.running``
+    says later whether it still does.
 
     *control* ``(org, op, args, timeout=) -> reply`` reaches the process that
     holds the connector: the dashboard's connector control socket
@@ -557,14 +587,24 @@ def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0
 
         loop = asyncio.get_running_loop()
         stop_at = loop.time() + deadline
+        leave_at = loop.time() + follow_for
         seen_done = None
+        answered_at = loop.time()
         while True:
             await asyncio.sleep(poll_interval if job is None
                                 else min(poll_interval, 0.5))
-            status = await asyncio.to_thread(
-                _control, "fleet-relay-pull-status",
-                {"operation_id": operation_id},
-            )
+            try:
+                status = await asyncio.to_thread(
+                    _control, "fleet-relay-pull-status",
+                    {"operation_id": operation_id},
+                )
+            except Exception as exc:
+                # A busy connector answers late; the pull goes on meanwhile.
+                if loop.time() - answered_at > STATUS_UNANSWERED_S:
+                    raise RelayPullFailed(
+                        f"the connector no longer says how the relay pull stands: {exc}") from exc
+                continue
+            answered_at = loop.time()
             if not isinstance(status, dict):
                 raise RelayPullFailed(f"relay pull status unreadable: {status!r}")
             progress = status.get("progress")
@@ -596,8 +636,27 @@ def relay_pull_delegate(control, *, locator_for=None, poll_interval: float = 2.0
                 raise RelayPullFailed(
                     f"relay pull is not known to the connector: "
                     f"{status.get('error_kind')}")
-            if loop.time() >= stop_at:
+            if job is None and "idle_s" in status:
+                if status["idle_s"] > deadline:
+                    raise RelayPullFailed(
+                        f"relay pull stood still for {deadline:.0f}s")
+                if loop.time() >= leave_at:
+                    return {"outcome": "running", "channel": "relay",
+                            "operation_id": operation_id}
+            elif loop.time() >= stop_at:
                 raise RelayPullFailed(
-                    f"relay pull did not finish within {deadline:.0f}s")
+                    f"relay {'pull' if job is None else 'fetch'} made no progress for {deadline:.0f}s")
 
+    async def running(org: str, operation_id: str) -> bool:
+        """Whether a pull left to the connector still runs and moves."""
+        try:
+            status = await asyncio.to_thread(
+                control, org, "fleet-relay-pull-status",
+                {"operation_id": operation_id}, timeout=30.0)
+        except Exception:
+            return False            # asking for the pull anew joins it if it runs
+        return (isinstance(status, dict) and status.get("state") == "running"
+                and status.get("idle_s", deadline) < deadline)
+
+    delegate.running = running
     return delegate
