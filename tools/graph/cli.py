@@ -957,6 +957,18 @@ def _maybe_resolve_session_arg(value: str) -> str | None:
     return None
 
 
+def _nothing_to_read(name: str, error: ValueError) -> None:
+    """Say that *name* has nothing to read, where the server took it for an id
+    because no conversation is known under it. The same words whether there is
+    no such session, it isn't the caller's to see, or it has only just begun.
+    Any other *error* goes on."""
+    if not str(error).startswith("malformed"):
+        raise error
+    print(f"  \u2717 Nothing to read under {name}. If that session has only just begun, "
+          "try again in a few minutes.", file=sys.stderr)
+    sys.exit(1)
+
+
 def _print_source_not_found(source_arg: str, *, client=None, display_arg: str | None = None) -> None:
     """Print a source-miss error, with a cross-org hint when one exists.
 
@@ -1303,6 +1315,8 @@ def _cmd_read_via_api(args, source_arg: str, version_req, client: "HttpClient", 
     except LookupError:
         _print_source_not_found(source_arg, client=client, display_arg=original_arg)
         return
+    except ValueError as e:
+        _nothing_to_read(original_arg or source_arg, e)
     if not isinstance(payload, dict):
         print(f"No source found matching '{source_arg}'")
         return
@@ -1926,7 +1940,10 @@ def cmd_context(args):
     # in _resolve_source_cross_org: without it the resolver treats this as a
     # scopeless caller and scans every org with no publication filter, so a
     # peer's raw turns would render here.
-    source = client.get_source(args.source, org=getattr(args, "org", None))
+    try:
+        source = client.get_source(args.source, org=getattr(args, "org", None))
+    except ValueError as e:
+        _nothing_to_read(original_arg, e)
     # W4 (auto-gah4g): no more host-only auto-ingest fallback on a lookup
     # miss — eager source creation (W2) means a session's source exists
     # from launch, so a genuine miss here means the session doesn't exist
@@ -5758,6 +5775,14 @@ def _parse_last_activity(la) -> float | None:
     return None
 
 
+def _send_failure(error: Exception) -> str:
+    """Why a send failed: the server's own sentence where it gave one."""
+    try:
+        return json.loads(error.read())["error"] or str(error)
+    except Exception:
+        return str(error)
+
+
 def cmd_crosstalk_broadcast(args):
     """Send a CrossTalk message to all live peer sessions."""
     if getattr(args, 'content_stdin', None) == "-":
@@ -5830,6 +5855,7 @@ def cmd_crosstalk_broadcast(args):
 
     tagged_message = f"(broadcast) {message}"
     sent = 0
+    failed: dict[str, list[str]] = {}
     for target in peers:
         url = f"{api_base}/api/crosstalk/send"
         body = json.dumps({"target": target, "message": tagged_message}).encode()
@@ -5844,8 +5870,14 @@ def cmd_crosstalk_broadcast(args):
             urllib.request.urlopen(req, timeout=30, context=ctx)
             sent += 1
         except Exception as e:
-            print(f"  \u2717 Failed to send to {target}: {e}", file=sys.stderr)
+            failed.setdefault(_send_failure(e), []).append(target)
 
+    # Each reason once: a message the server refuses is refused for everybody.
+    for reason, targets in failed.items():
+        print(f"  \u2717 Failed to send to {', '.join(targets)}: {reason}", file=sys.stderr)
+    if failed and not sent:
+        print("  \u2717 The broadcast reached nobody", file=sys.stderr)
+        sys.exit(1)
     if skipped_idle:
         print(f"  \u2713 Broadcast sent to {sent} of {total_live} live sessions ({skipped_idle} skipped: idle > {idle_str})")
     else:
