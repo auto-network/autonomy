@@ -2961,8 +2961,8 @@ def _short(name: str) -> str:
 def _own_names(org: str, topics: dict[str, dict], rows: list[tuple[str, dict]], titles: dict[str, str]) -> None:
     """A first session's section is called "Getting started" only until the
     person has said something there; then by what it is about: what its later
-    questions name, its own title, its overview's, else the person's first
-    words. No two of them stand side by side under one name. Only the name
+    questions name, its own title, its overview's, else the first words the
+    person wrote; a tapped answer gives no name. No two of them stand side by side under one name. Only the name
     changes, never the section, so everything stays where it was."""
     from tools.dashboard.plugins.summary import quiet
     def own(name: str) -> bool:
@@ -2979,9 +2979,9 @@ def _own_names(org: str, topics: dict[str, dict], rows: list[tuple[str, dict]], 
     for k in sorted(first, key=lambda k: topics[k]["_t"]):
         t, cards = topics[k], sorted((r for _k, r in rows if r["session_ref"] == k), key=lambda r: r.get("created_at", ""))
         said = [(m["at"], m["text"]) for m in sent if m["to"] == k] + \
-            [(r["answer"].get("at") or "", r["answer"].get("text") or r["answer"].get("label") or "") for r in cards if r.get("answer")]
+            [(r["answer"].get("at") or "", r["answer"].get("text") or "") for r in cards if (r.get("answer") or {}).get("option") == "own-words"]
         about = [(r.get("section") or "").strip() for r in reversed(cards)]
-        if said:
+        if said or any(r.get("answer") for r in cards):         # a tap says that it began; the words on the button are ours, so they are no name
             about += [titles.get(k, ""), _overview_topic(org, k.partition("@")[0]).get("_title", ""), *(" ".join(x.split()) for _at, x in sorted(said))]
         name = next((c for c in about if own(c)), "")
         label, title = (_short(name), name[:80]) if name else (t["label"], t["title"])

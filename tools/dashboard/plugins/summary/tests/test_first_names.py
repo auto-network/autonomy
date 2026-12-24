@@ -60,6 +60,14 @@ def test_its_own_title_then_its_overviews_then_their_words(page, title, head, sa
     assert page.names() == [says]
 
 
+def test_a_tapped_answer_is_no_name(page):
+    page.asked("auto-0101-000001")
+    page.answered("auto-0101-000001")
+    assert page.names() == ["Getting started"]
+    page.heads["auto-0101-000001"] = "A page that splits a bill"
+    assert page.names() == ["A page that splits a"]
+
+
 def test_words_written_to_it_count_as_well(page):
     page.asked("auto-0101-000001")
     sent = runtime.message_service().send("autonomy", to="auto-0101-000001@alpha", text="Plan the spring sale", by="p", machine_tag="tag",
