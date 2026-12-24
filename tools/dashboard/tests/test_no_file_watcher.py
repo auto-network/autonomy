@@ -66,13 +66,16 @@ async def test_a_new_line_is_shown_within_two_seconds_with_and_without_a_watcher
             assert await _shown(queue, "while there is none") < 2
             assert len(_following(caplog)) == 1             # however often it asks
 
-            for _ in range(200):
-                if isinstance(monitor._inotify, INotify):
-                    break
+            # The third refusal is some three seconds off. Until then lines are
+            # written, however many are shown meanwhile: one that comes while
+            # the one before is still being filed is read at once.
+            began, n = time.monotonic(), 0
+            while not isinstance(monitor._inotify, INotify):
+                assert time.monotonic() - began < 15, "no file watcher came back"
                 # Never a moment in which a line is lost, the change included.
-                _write_jsonl_entry(transcript, _make_assistant_entry(f"line {_}."))
-                assert await _shown(queue, f"line {_}.") < 2
-            assert isinstance(monitor._inotify, INotify)
+                _write_jsonl_entry(transcript, _make_assistant_entry(f"line {n}."))
+                assert await _shown(queue, f"line {n}.") < 2
+                n += 1
             _write_jsonl_entry(transcript, _make_assistant_entry("and watched again"))
             assert await _shown(queue, "and watched again") < 2
             assert [m.split(" (")[0].split(" after")[0] for m in _following(caplog)] == [
