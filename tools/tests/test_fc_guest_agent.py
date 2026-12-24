@@ -666,16 +666,25 @@ def test_the_accept_loop_waits_rather_than_spins_when_out_of_descriptors(monkeyp
     loader = importlib.machinery.SourceFileLoader("fc_guest_agent_accept", str(AGENT))
     agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(agent)
-    calls = []
+    calls, over = [], threading.Event()
 
     class Exhausted:
         def accept(self):
+            if over.is_set():
+                # The loop has no end of its own. Left running it would go on by
+                # whatever a later test puts in place of time.sleep, and fill
+                # the memory with calls.
+                raise SystemExit
             calls.append(time.monotonic())
             raise OSError(errno.EMFILE, "Too many open files")
 
-    threading.Thread(target=agent.serve, args=(Exhausted(), lambda c: None), daemon=True).start()
+    looping = threading.Thread(target=agent.serve, args=(Exhausted(), lambda c: None), daemon=True)
+    looping.start()
     time.sleep(0.5)
+    over.set()
     assert 1 <= len(calls) <= 10, len(calls)
+    looping.join(5)
+    assert not looping.is_alive()
 
 
 def _name_harness(guest, name):
