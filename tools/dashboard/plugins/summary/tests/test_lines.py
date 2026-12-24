@@ -2,10 +2,13 @@
 import pytest
 
 from tools.dashboard.plugins.summary import asked, asks, lines, runtime, seen
-from tools.dashboard.plugins.summary.entrypoints import cli
+from tools.dashboard.plugins.summary.entrypoints import api, cli
 from tools.dashboard.plugins.summary.tests.test_asked import q, repo  # noqa: F401
 from tools.dashboard.plugins.summary.tests.test_say import A, p  # noqa: F401
+from tools.dashboard.plugins.summary.tests.test_several_orgs import ORG, org, page  # noqa: F401
 from tools.dashboard.plugins.summary.tests.test_two_machines import SKEWS, Copy, World
+
+REAL_CALLER = api._caller_session
 
 WHERE = ("open", "today", "earlier")
 
@@ -226,6 +229,39 @@ def test_only_the_operator_checks_and_dismisses(l, monkeypatch):
     from tools.dashboard import api_auth
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="s1"))
     assert {l.do(x).status_code for x in ("check", "dismiss", "undo")} == {403} and l.item()[0] == "open"
+
+
+def test_only_the_session_they_asked_answers_a_check_and_cannot_hand_the_line_on(l, monkeypatch):
+    """Who calls is known from its own credential; everybody else is told that there is nothing to answer."""
+    before = l.reqs.store.rows(A)
+    assert l.checked().status_code == 404                                       # nobody was asked
+    l.do("check")
+    for l.who in ("s2", "s9"):
+        assert l.checked("It is right.", still=True, session="s1").status_code == 404 and l.x()["check"]["state"] == "asked"
+    l.who = "s1"                                                                # the same name in another organization
+    with monkeypatch.context() as there:
+        there.setattr(api, "_caller_session", lambda request: ("s1", "elsewhere"))
+        assert l.checked("It is right.", still=True).status_code in (403, 404) and l.x()["check"]["state"] == "asked"
+    assert l.checked("It is somebody else's.", session="s2").status_code == 400 and l.reqs.store.rows(A) == before          # naming one is no answer
+    assert l.checked(still=True, session="s2").status_code == 200 and l.reqs.store.rows(A)[0][1]["session_ref"] == before[0][1]["session_ref"]
+    assert l.checked(still=True).status_code == 404                             # once
+
+
+def test_a_check_is_answered_with_a_sessions_credential_and_nothing_else(page, monkeypatch):  # noqa: F811
+    """Over signed Settings: not from the operator's browser, not from another machine, not without a token, and not by another organization's session."""
+    rid = page("s1", "POST", "took", {"line": "A bell at the desk", "words": "Please put a bell at the desk."})[1]["id"]
+    to = next(r["session_ref"] for k, r in runtime.asked_service().store.rows(ORG) if k.endswith(rid))
+    runtime.message_service().send(ORG, to=to, text="Check this", by="op", machine_tag="tag", place={"kind": "check", "ref": rid, "about": "A bell at the desk"})
+    before = {o: (runtime.asked_service().store.rows(o), runtime.message_service().answers.rows(o)) for o in (ORG, "personal")}
+    answer, path = {"text": "It is right.", "still": True, "session": "s1", "org": ORG}, f"took/{rid}/checked"
+    for who in ("operator", "machine"):
+        assert page(who, "POST", path, answer)[0] in (401, 403), who
+    assert page("p1", "POST", path + "?org=" + ORG, answer)[0] == 404
+    with monkeypatch.context() as real:
+        real.setattr(api, "_caller_session", REAL_CALLER)                       # nobody's token, as the server itself judges it
+        assert page("s1", "POST", path, answer)[0] in (401, 403)
+    assert before == {o: (runtime.asked_service().store.rows(o), runtime.message_service().answers.rows(o)) for o in (ORG, "personal")}
+    assert page("s1", "POST", path, answer)[0] == 200
 
 
 @pytest.mark.parametrize("body", [{"do": "check"}, {"line": "x", "do": "check"}, {"line": "00000000", "do": "other"}, []])

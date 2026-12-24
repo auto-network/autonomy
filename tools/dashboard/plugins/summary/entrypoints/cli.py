@@ -301,6 +301,9 @@ def cmd_checked(api, args) -> None:
               'graph ask checked ID "..." (--commit SHA | --begun | --waits-for TEXT | --done --result TEXT)    what has changed\n'
               'graph ask checked ID "..." --no-longer "why, in a few words"', file=sys.stderr)
         raise SystemExit(2)
+    if args.for_session:
+        print("A check can't hand the line to another session. Answer it, or give it on with graph ask took ID --for SESSION.", file=sys.stderr)
+        sys.exit(2)
     out = api("POST", f"/api/summary/took/{urllib.parse.quote(args.words[1])}/checked", {**_took_body(args), "line": args.title or "", "text": args.words[2], "still": bool(args.still)})
     print(f"{out['id']}  {out['line']}: {out['state']}\nyour sentence is on their page, and the check is done")
 

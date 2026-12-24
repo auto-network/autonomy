@@ -871,7 +871,8 @@ async def get_took(request: Request) -> JSONResponse:
 
 
 async def post_checked(request: Request) -> JSONResponse:
-    """The calling session has looked a request up for the operator (`graph ask checked`, lines.py)."""
+    """The calling session has looked a request up for the operator (`graph ask
+    checked`, lines.py). Only one they asked to, and it can't hand the line on."""
     got = await _session_body(request)
     if isinstance(got, JSONResponse):
         return got
@@ -880,7 +881,7 @@ async def post_checked(request: Request) -> JSONResponse:
     rt = _asks()
     out = await asyncio.to_thread(lambda: lines.answer(
         rt.asked_service(), rt.message_service(), org, f"{caller}@{rt.machine_label()}", request.path_params["request_id"], str(body.get("text") or ""),
-        still=body.get("still") is True, line=str(body.get("line") or ""), holder=str(body.get("session") or ""), **_links(body)))
+        still=body.get("still") is True, line=str(body.get("line") or ""), **_links(body)))
     return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
 
 
