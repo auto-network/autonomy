@@ -106,6 +106,7 @@ RENEWAL_RETRY_AFTER_S = 24 * 3600
 STORE_RETRY_AFTER_S = (60, 300, 900, 3600, 3 * 3600)
 _STORE_FAULT = re.compile(
     r"\blease\b[^\n]{0,90}(does not exist|not found)|failed to (commit|export (layer|image))|"
+    r"content digest sha256:\w+: not found|"
     r"rename /var/lib/(docker|containerd)/[^\n]*no such file or directory", re.I)
 THERE, ABSENT, UNKNOWN = "there", "absent", "unknown"
 #: How long somebody who starts a session waits for Docker's answer.
