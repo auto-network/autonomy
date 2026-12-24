@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 
+from tools.dashboard import cookies
 from tools.dashboard.log_throttle import StateChangeLogger
 
 
@@ -524,7 +525,7 @@ class ApiIdentityMiddleware:
         if sent_from_own_address(connection.headers):
             return False
         try:
-            return self.verify_cookie(connection.cookies.get(self.cookie_name)) is not None
+            return cookies.ours(connection.headers, self.cookie_name, self.verify_cookie) is not None
         except Exception:
             return False
 
@@ -703,9 +704,8 @@ class ApiIdentityMiddleware:
             bearer_error_status = getattr(error, "status_code", None)
 
         try:
-            cookie_payload = self.verify_cookie(
-                request.cookies.get(self.cookie_name),
-            )
+            cookie_payload = cookies.ours(
+                request.headers, self.cookie_name, self.verify_cookie)
         except Exception:
             logger.warning(
                 "API dashboard-cookie classification failed; continuing "

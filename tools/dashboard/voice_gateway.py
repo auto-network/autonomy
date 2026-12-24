@@ -82,12 +82,12 @@ async def voice_socket(websocket):
         logger.warning("voice socket refused: origin mismatch origin=%r host=%r", origin, host)
         await websocket.close(code=4403)
         return
-    cookie = websocket.cookies.get(unlock_routes.SESSION_COOKIE)
-    identity = await asyncio.to_thread(unlock_routes.verify_session_token, cookie)
+    identity = await asyncio.to_thread(unlock_routes.session_from_request, websocket)
     if identity is None:
         logger.warning(
             "voice socket refused: %s login cookie (host=%r cookies=%s)",
-            "invalid/expired/revoked" if cookie else "missing", host,
+            "invalid/expired/revoked" if unlock_routes.SESSION_COOKIE in websocket.cookies
+            else "missing", host,
             sorted(websocket.cookies.keys()),
         )
         await websocket.close(code=4401)

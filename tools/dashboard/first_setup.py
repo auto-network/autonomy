@@ -47,7 +47,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from starlette.datastructures import Headers
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from tools.dashboard import cookies
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -221,12 +224,9 @@ def _header(scope, name: bytes) -> str:
     return ""
 
 
-def _cookie(scope) -> str | None:
-    for part in _header(scope, b"cookie").split(";"):
-        key, _, value = part.strip().partition("=")
-        if key == COOKIE:
-            return value
-    return None
+def _admitted(scope) -> bool:
+    """This browser has shown the code."""
+    return any(map(_browser_admitted, cookies.values(Headers(scope=scope), COOKIE)))
 
 
 def _host_name(host: str) -> str:
@@ -300,7 +300,7 @@ def where(scope) -> dict:
     address it uses."""
     if _other_site(scope):
         return {"at_computer": False, "code_page": False}
-    here = _by_the_computer_itself(scope) or _browser_admitted(_cookie(scope))
+    here = _by_the_computer_itself(scope) or _admitted(scope)
     passed_on = any(key.lower().startswith(PASSED_ON) for key, _value in scope.get("headers") or [])
     return {"at_computer": here, "code_page": not here and not passed_on}
 
@@ -313,7 +313,7 @@ def door(scope) -> str | None:
         return None
     if _by_the_computer_itself(scope) and local_door_open():
         return "local"
-    return "code" if _browser_admitted(_cookie(scope)) else None
+    return "code" if _admitted(scope) else None
 
 
 class FirstSetupMiddleware:

@@ -1075,8 +1075,6 @@ class _WsReader:
 
 async def ws_view(websocket: WebSocket) -> None:
     """Relay VNC between the operator's noVNC and the lease's x11vnc."""
-    from tools.dashboard import unlock_routes
-
     headers = websocket.headers
     if not viewer.same_origin(headers.get("origin"), headers.get("host")):
         await websocket.close(code=4403)
@@ -1084,7 +1082,6 @@ async def ws_view(websocket: WebSocket) -> None:
     if await asyncio.to_thread(viewer.organization_bearer, headers.get("authorization")):
         await websocket.close(code=4403)
         return
-    cookie = unlock_routes._cookie_from_scope(websocket.scope)
     viewer_id = websocket.query_params.get("viewer", "")
     lease = await asyncio.to_thread(viewer.find_lease, websocket.path_params["lease"])
     if lease is None or not _VIEWER_RE.fullmatch(viewer_id) or not lease.address:
@@ -1114,7 +1111,7 @@ async def ws_view(websocket: WebSocket) -> None:
         await client.read(1)                                 # ClientInit
         writer.write(b"\x01")                               # always shared: many viewers watch
         await writer.drain()
-        await _relay(websocket, client, reader, writer, lease, viewer_id, cookie)
+        await _relay(websocket, client, reader, writer, lease, viewer_id)
     except (WebSocketDisconnect, ConnectionError, asyncio.IncompleteReadError, viewer.ProtocolError):
         pass
     finally:
@@ -1137,7 +1134,7 @@ async def _server_handshake(reader, writer, lease: store.Lease) -> None:
         raise viewer.ProtocolError("the lease's VNC server refused the password")
 
 
-async def _relay(websocket, client, reader, writer, lease, viewer_id, cookie) -> None:
+async def _relay(websocket, client, reader, writer, lease, viewer_id) -> None:
     from tools.dashboard import unlock_routes
 
     filt = viewer.ClientFilter()
@@ -1174,7 +1171,7 @@ async def _relay(websocket, client, reader, writer, lease, viewer_id, cookie) ->
         while True:
             await asyncio.sleep(viewer.SESSION_RECHECK_S)
             if unlock_routes.gate_enforced() and \
-                    await asyncio.to_thread(unlock_routes.verify_session_token, cookie) is None:
+                    await asyncio.to_thread(unlock_routes.session_from_request, websocket) is None:
                 await websocket.close(code=4401)
                 return
             fresh = await asyncio.to_thread(store.get, lease.lease_hash)

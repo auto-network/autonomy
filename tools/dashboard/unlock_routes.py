@@ -65,7 +65,7 @@ import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
 
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
@@ -74,6 +74,7 @@ from tools.graph.db import GraphDBNotReady
 from tools.data_paths import resolve_store
 
 logger = logging.getLogger(__name__)
+from tools.dashboard import cookies
 from tools.dashboard.dao import identity_sessions
 from tools.dashboard.dashboard_access_approvals import (
     GRANT_SIGNING_DOMAIN as APPROVAL_GRANT_SIGNING_DOMAIN,
@@ -327,8 +328,9 @@ def _plain_loopback(request: Request) -> bool:
     return name in _LOOPBACK_HOSTS
 
 
-def session_from_request(request: Request) -> dict | None:
-    return verify_session_token(request.cookies.get(SESSION_COOKIE))
+def session_from_request(connection) -> dict | None:
+    """The valid sign-in a request or a socket carries."""
+    return cookies.ours(connection.headers, SESSION_COOKIE, verify_session_token)
 
 
 # ── sessions of passkeys that are let in no more ──────────────────────
@@ -348,7 +350,7 @@ def socket_sid(websocket) -> str | None:
     the store says of it is asked when it matters."""
     if not gate_enforced():
         return None
-    return (_verified_session_payload(websocket.cookies.get(SESSION_COOKIE)) or {}).get("sid")
+    return (cookies.ours(websocket.headers, SESSION_COOKIE, _verified_session_payload) or {}).get("sid")
 
 
 def delivers_while_signed_in(deliver, sid: str | None):
@@ -1165,7 +1167,7 @@ async def get_session(request: Request) -> JSONResponse:
 
 async def post_lock(request: Request) -> JSONResponse:
     """End this browser's server session and drop only its cookie."""
-    payload = _verified_session_payload(request.cookies.get(SESSION_COOKIE))
+    payload = cookies.ours(request.headers, SESSION_COOKIE, _verified_session_payload)
     if payload is not None:
         try:
             identity_sessions.end_session(
@@ -1178,10 +1180,10 @@ async def post_lock(request: Request) -> JSONResponse:
             response = JSONResponse({"ok": False, "error": (
                 f"could not end the server-side dashboard session: {exc}"
             )}, status_code=503)
-            response.delete_cookie(SESSION_COOKIE, path="/")
+            cookies.forget(response, request.headers.get("host"), SESSION_COOKIE)
             return response
     response = JSONResponse({"ok": True})
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    cookies.forget(response, request.headers.get("host"), SESSION_COOKIE)
     return response
 
 
@@ -1219,16 +1221,6 @@ def _path_is_gated(path: str) -> bool:
     if path in {"/unlock", "/service-worker.js", "/favicon.ico"}:
         return False
     return not path.startswith(_OPEN_PREFIXES)
-
-
-def _cookie_from_scope(scope) -> str | None:
-    for name, value in scope.get("headers") or []:
-        if name == b"cookie":
-            for part in value.decode("latin-1").split(";"):
-                k, _, v = part.strip().partition("=")
-                if k == SESSION_COOKIE:
-                    return v
-    return None
 
 
 # ── Plugin pages a session bearer may open ─────────────────────────────────
@@ -1322,7 +1314,7 @@ class HumanGateMiddleware:
         if path in unfinished_setup.PAGES and scope["type"] == "http" and await asyncio.to_thread(unfinished_setup.unfinished):
             await self.app(scope, receive, send)
             return
-        if verify_session_token(_cookie_from_scope(scope)) is not None:
+        if session_from_request(HTTPConnection(scope)) is not None:
             await self.app(scope, receive, send)
             return
 
