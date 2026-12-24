@@ -1640,7 +1640,8 @@ STOPPED_AWAY = "away:stopped:"          # + name@machine: when the session stopp
 
 def stopped_sessions(org: str, seen: dict[str, str] | None) -> list[dict]:
     """The sessions of *org* on this computer that were at work when they were
-    found gone and run no more, newest first: {ref, title, at, restart, state}.
+    found gone and run no more, newest first: {ref, title, begun, at, restart, state}.
+    ``title`` is "" for one that was never given any: the page names it by when it was ``begun``.
     ``restart``: the computer restarted, where that is known. ``state``:
     stopped, starting (a resume is under way), or failed (it didn't start). One
     that somebody closed is none, nor one they put away."""
@@ -1651,6 +1652,9 @@ def stopped_sessions(org: str, seen: dict[str, str] | None) -> list[dict]:
     from tools.dashboard import session_presence
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+
+    def iso(t: float) -> str:
+        return datetime.fromtimestamp(float(t), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     out = []
     try:
         for r in map(dict, dashboard_db.get_conn().execute("SELECT * FROM tmux_sessions WHERE stopped != ''")):
@@ -1658,11 +1662,11 @@ def stopped_sessions(org: str, seen: dict[str, str] | None) -> list[dict]:
             if not state or (session_presence.session_org(r) or PERSONAL) != org:       # it runs, or somebody else's
                 continue
             was = json.loads(r["stopped"])
-            ref, at = f"{r['tmux_name']}@{machine_label()}", datetime.fromtimestamp(was["at"], timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            ref, at = f"{r['tmux_name']}@{machine_label()}", iso(was["at"])
             if (seen or {}).get(STOPPED_AWAY + ref, "") >= at:
                 continue
             title = " ".join(str(r.get("label") or "").split())
-            out.append({"ref": ref, "title": title if title and not SESSION_ID.match(title) else "A session", "at": at, "restart": bool(was.get("restart")), "state": state})
+            out.append({"ref": ref, "title": "" if SESSION_ID.match(title) else title, "begun": iso(r.get("created_at") or was["at"]), "at": at, "restart": bool(was.get("restart")), "state": state})
     except Exception:  # noqa: BLE001 — the page stands without it
         logger.warning("summary: which sessions of %s stopped can't be told", org, exc_info=True)
         return []

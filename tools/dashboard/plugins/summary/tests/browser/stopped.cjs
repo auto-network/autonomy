@@ -1,7 +1,7 @@
 /* Sessions that stopped while they were at work: the page names them in place of "All quiet.", each with "Resume", until it runs again or they are put away. */
 'use strict';
-const shots = process.env.STOP_SHOTS || '';
-require('./closed_world.cjs').play('stopped', async w => {
+const shots = process.env.STOP_SHOTS || '', part = process.env.STOP_PART || 'phone';       // the other sizes: stopped_small.cjs, stopped_wide.cjs
+require('./closed_world.cjs').play('stopped ' + part, async w => {
   const {out, t, open, text} = w, at = m => `2026-12-22T21:${String(m).padStart(2, '0')}:00.000Z`, S = {kind: 'session', ref: 's1@a', label: 'The lending desk'}, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const one = (n, title, more = {}) => ({ref: `s${n}@a`, title, at: at(n), restart: true, state: 'stopped', ...more}), TITLES = ['Sorting the shed', 'The new opening hours', 'Letters to the late borrowers', 'A sign for the door', 'Counting the ladders', 'The spring fair', 'A map of the shelves'];
   let l = [], asks = [], light, more = {};
@@ -11,7 +11,7 @@ require('./closed_world.cjs').play('stopped', async w => {
   const size = (width, height) => t.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 900}), pull = async () => { await t.js(`document.dispatchEvent(new Event('visibilitychange'))`); await t.wait(1300); };
   const all = () => text('#sv'), rows = () => t.js(`[...document.querySelectorAll('.stop_')].filter(r=>r.offsetHeight).map(r=>r.innerText.replace(/\\s+/g,' ').trim())`), shot = async n => { if (shots) await t.shot(`${shots}/${n}.png`); };
   const click = x => t.js(`(b=>{if(!b)throw new Error('no '+${JSON.stringify(x)});b.click();return 1})([...document.querySelectorAll('.stops_ button')].find(b=>b.offsetHeight&&!b.disabled&&b.textContent===${JSON.stringify(x)}))`), posts = end => w.stored.filter(x => x.path.endsWith(end));
-  for (const [name, W, H] of [['phone', 390, 844], ['small', 320, 568], ['wide', 1280, 860]]) {
+  for (const [name, W, H] of [['phone', 390, 844], ['small', 320, 568], ['wide', 1280, 860]].filter(x => x[0] === part)) {
     const o = (k, v) => { out[name + ': ' + k] = v; }, begin = async (list, q = [], m = {}) => { l = list; asks = q; more = m; w.more = p => p.endsWith('/resume') || p.endsWith('/away') ? {} : null; await w.fresh(); w.change = world; await open(); await size(W, H); await t.wait(800); };
     await begin([one(1, TITLES[0])]);
     o('one: what stopped, and one button', /The computer restarted\. Sorting the shed stopped\./.test(await all()) && same(await rows(), ['Resume']) && await t.js('innerWidth') === W); await shot(name + '-one');
@@ -36,6 +36,12 @@ require('./closed_world.cjs').play('stopped', async w => {
     // the cause is said only when it is known
     await begin([one(1, TITLES[0], {restart: false})]); o('cause not known: only that it stopped', /Sorting the shed stopped\./.test(await all()) && !/restarted/.test(await all()));
     await begin([one(2, TITLES[0]), one(1, TITLES[1], {restart: false})]); o('known for one of two: not said for both', /(^|\s)2 sessions stopped\./.test(await all()) && !/restarted/.test(await all()));
+    // without a title: by when they were begun, so that two can be told apart
+    const hour = '\\d{1,2}:\\d\\d( [AP]M)?', now = await t.js('Date.now()');
+    const day = d => { const x = new Date(now); x.setDate(x.getDate() + d); x.setHours(0, 7 + 5 * (d + 2), 0, 0); return x.toISOString(); };
+    await begin([one(4, '', {begun: day(0)}), one(3, '', {begun: day(-1)}), one(2, '', {begun: day(-2)}), one(1, TITLES[0], {begun: day(0)})]); const n2 = await rows(); o('those without a title can be told apart, of today, yesterday and before', n2.length === 4 && n2[3] === TITLES[0] + ' Resume' && new RegExp('^A session from \\d{1,2} [A-Z][a-z]+, ' + hour + ' Resume$').test(n2[2]) && new RegExp('^A session from ' + hour + ' Resume$').test(n2[0]) && new RegExp('^A session from yesterday, ' + hour + ' Resume$').test(n2[1])); await shot(name + '-untitled');
+    o('no word of them is torn apart', await t.js(`[...document.querySelectorAll('.stop_ a')].every(a=>{const n=a.firstChild,r=document.createRange(),top=i=>{r.setStart(n,i);r.setEnd(n,i+1);return Math.round(r.getBoundingClientRect().top)};return [...n.data].every((c,i)=>!i||/\\s/.test(c)||/\\s/.test(n.data[i-1])||top(i)===top(i-1))})`));
+    await begin([one(1, '', {begun: day(0)})]); o('one without a title', new RegExp('The computer restarted\\. A session from ' + hour + ' stopped\\.').test(await all()));
     // beside a question, and beside an overview
     const q = {id: 's1@a:q', ask: 'Can people keep a tool for two weeks?', why: 'The sign has to be printed by Thursday.', default: 'y', detail: [], ref: S, asked_at: at(1), state: 'ask', updated_at: at(1), options: [{id: 'y', label: 'Yes', then: {title: 'x', steps: []}}, {id: 'n', label: 'No', then: {title: 'y', steps: []}}]};
     await begin([one(2, TITLES[0]), one(1, TITLES[1])], [q]); const first = await all(); await shot(name + '-question');
@@ -44,6 +50,6 @@ require('./closed_world.cjs').play('stopped', async w => {
     o('it is not counted as a question', await t.js(`(e=>e&&e.textContent)(document.querySelector('.orgs sup'))`) === '1');
     await begin([one(1, TITLES[0])], [], {overview: {where: 'The fair is being prepared.', at: at(1), done: [], now: [], waiting: [], next: []}}); o('beside an overview it stands beneath, with its own headline', /The fair is being prepared\..*The computer restarted\. Sorting the shed stopped\./.test((await all()).replace(/\s+/g, ' ')) && (await rows()).length === 1 && await t.js(`(()=>{const s=document.querySelector('${W < 900 ? '.card.over' : '.big.first'} .stops_').getBoundingClientRect(),h=document.querySelector('${W < 900 ? '.card.over h2' : '.big.first h2'}').getBoundingClientRect();return s.top>=h.bottom&&s.top-h.bottom<60})()`)); await shot(name + '-overview');
   }
-  l = []; asks = []; light = 1; for (const [n, W, H] of [['phone', 390, 844], ['wide', 1280, 860]]) { more = {}; l = TITLES.slice(0, 3).map((x, i) => one(9 - i, x, i === 1 ? {state: 'failed'} : {})); await w.fresh(); w.change = world; await open(); await size(W, H); await t.wait(900); await shot(n + '-light'); }
+  if (part === 'phone') for (l = [], asks = [], light = 1; light; light = 0) for (const [n, W, H] of [['phone', 390, 844], ['wide', 1280, 860]]) { more = {}; l = TITLES.slice(0, 3).map((x, i) => one(9 - i, x, i === 1 ? {state: 'failed'} : {})); await w.fresh(); w.change = world; await open(); await size(W, H); await t.wait(900); await shot(n + '-light'); }
   out['no errors'] = !(await t.js('(window.bad||[]).length'));
 });

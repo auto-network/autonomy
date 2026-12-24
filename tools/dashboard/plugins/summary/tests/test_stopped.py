@@ -34,7 +34,7 @@ def test_each_in_its_own_organization_newest_first(here):
     here("auto-2", ago=10, restart=False, label="auto-2")
     here("auto-3", org="own", label="")
     dashboard_db.insert_session(tmux_name="auto-4", session_type="container", project="acorn")
-    assert [(x["ref"], x["title"], x["restart"], x["state"]) for x in here.now()] == [("auto-2@Here", "A session", False, "stopped"), ("auto-1@Here", "Sorting the shed", True, "stopped")]
+    assert [(x["ref"], x["title"], x["restart"], x["state"]) for x in here.now()] == [("auto-2@Here", "", False, "stopped"), ("auto-1@Here", "Sorting the shed", True, "stopped")]
     assert [x["ref"] for x in here.now("personal")] == ["auto-3@Here"] and here.now("birch") == []
 
 
@@ -43,6 +43,13 @@ def test_how_its_resume_stands(here, state, says):
     """Never shown while it still counts as running."""
     here("auto-1", state=state)
     assert [x["state"] for x in here.now()] == ([says] if says else [])
+
+
+def test_one_without_a_title_is_told_by_when_it_was_begun(here):
+    here("auto-1", label="")
+    dashboard_db.get_conn().execute("UPDATE tmux_sessions SET created_at=1798109000.25")
+    (x,) = here.now()
+    assert (x["title"], x["begun"]) == ("", "2026-12-24T10:43:20.250Z")
 
 
 def test_put_away_is_for_what_they_saw(here):

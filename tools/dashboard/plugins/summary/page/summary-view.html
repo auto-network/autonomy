@@ -970,7 +970,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     is quiet while it stands: it takes the place of "All quiet.", and stands under whatever else there is. */
  var resuming_={},didnt_={},stopAway_={},allStops_={};
  function stops_(o){var l=(o.stopped||[]).filter(function(x){return stopAway_[x.ref]!==x.at});return l.length?l:null}
- function stopsSay_(l){return (l.every(function(x){return x.restart})?'The computer restarted. ':'')+(l.length===1?l[0].title+' stopped.':l.length+'\u00a0sessions stopped.')}
+ function stopName_(x){if(x.title)return x.title;var h=time_(new Date(x.begun)),d=clock_(x.begun).replace(h,'').replace(/\u00a0/g,' ').replace(/[, ]+$/,'');return 'A session from '+(d?d+', ':'')+h}
+ function stopsSay_(l){return (l.every(function(x){return x.restart})?'The computer restarted. ':'')+(l.length===1?stopName_(l[0])+' stopped.':l.length+'\u00a0sessions stopped.')}
  /* on a phone with a card on top: one line beneath it, which leads there */
  function stopsLine_(){var e=$('.stopped_'),l=stops_(org()),on=!!l&&!overOn()&&!wide.matches&&!!cards(topic()).length;e.textContent='';e.hidden=!on;if(on)e.appendChild(link_(stopsSay_(l),function(){over=true;drawTopics();draw()}))}
  function words_stop(ref,t){var a=el('a','link_',t);a.href='/session/'+ref;a.target='_top';a.onclick=function(e){toSession(e,ref)};return a}
@@ -980,7 +981,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function stopsList_(o,l,told){var s=el('section','stops_'+(told?' told_':'')),all=allStops_[o.id],n=all?l.length:5;s.dataset.org=o.id;if(told)s.appendChild(el('h3',null,stopsSay_(l)));
    l.slice(0,n).forEach(function(x){if(x.state==='starting')resuming_[x.ref]=2;else if(resuming_[x.ref]===2)delete resuming_[x.ref];
      var on=x.state==='starting'||!!resuming_[x.ref],bad=!on&&(x.state==='failed'||didnt_[x.ref]),r=el('div','stop_'),t=el('p'),b=el('button','opt',on?'Starting\u2026':'Resume');
-     if(l.length>1)t.appendChild(words_stop(x.ref,x.title));if(bad)t.appendChild(el('small',null,'That didn\u2019t start. Try again.'));b.disabled=on;b.setAttribute('aria-label',(on?'Starting ':'Resume ')+x.title);
+     if(l.length>1)t.appendChild(words_stop(x.ref,stopName_(x)));if(bad)t.appendChild(el('small',null,'That didn\u2019t start. Try again.'));b.disabled=on;b.setAttribute('aria-label',(on?'Starting ':'Resume ')+stopName_(x));
      b.onclick=function(e){e.stopPropagation();resume_stop(x)};if(!l[1]){r.classList.add('one_');b.classList.add('go')}add(r,t,b);s.appendChild(r)});
    var f=el('div','ends_'),p=link_('Put away',function(){var was=l.map(function(x){stopAway_[x.ref]=x.at;return x});buzz();drawCalm_();wire('putStoppedAway',{org:o.id,stood:was.reduce(function(m,x){m[x.ref]=x.at;return m},{})}).then(null,function(e){was.forEach(function(x){delete stopAway_[x.ref]});drawCalm_();say(sorry_(e,'That didn\u2019t work. It is back.'))})});
    f.appendChild(p);if(!l[1]&&(l[0].state==='failed'||didnt_[l[0].ref])&&!resuming_[l[0].ref])f.appendChild(words_stop(l[0].ref,'Open the conversation'));if(l.length>n)f.appendChild(link_('Show all',function(){allStops_[o.id]=1;redrawStops_()}));s.appendChild(f);return s}
