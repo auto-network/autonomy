@@ -144,6 +144,16 @@ def _no_session_image_builds(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _image_locks_of_ones_own(tmp_path_factory, monkeypatch):
+    """A build of an image and an update hold locks beside the machine's own
+    data. A test that drives one takes them in its worker's folder."""
+    from agents import image_builder
+
+    locks = tmp_path_factory.getbasetemp() / "image-build"
+    monkeypatch.setattr(image_builder, "_refresh_lock_path", lambda: locks / "refresh.lock")
+
+
+@pytest.fixture(autouse=True)
 def _generic_write_marker_is_per_test():
     """The CLI's host-direct mode (client.py, --force-host) marks its whole
     process as a generic Settings write, which is right for a one-shot CLI
