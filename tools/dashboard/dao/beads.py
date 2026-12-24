@@ -11,6 +11,7 @@ each worker thread gets its own pymysql connection.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
@@ -215,41 +216,136 @@ _unreachable: dict[tuple[str, int], tuple[float, float]] = {}
 _unreachable_lock = threading.Lock()
 
 
+#: How long somebody in a thread waits for a connection, the name's lookup
+#: included, and how long a server that took it may stay silent.
+CONNECT_S = 5.0
+#: How long the event loop waits for a server nobody has heard from yet: for
+#: the first who asks, and once. A tracker that is there answers within some
+#: milliseconds, and in 0.2 s on a busy computer.
+LOOP_WAITS_S = 0.2
+#: And for one that has answered this process before: a board is not shown
+#: empty for a slow moment.
+LOOP_WAITS_FOR_KNOWN_S = 2.0
+#: How long a server may stay silent over a question.
+ANSWER_S = 30.0
+
+
+class _Dial:
+    """A connection being made, by a thread of its own (_connect)."""
+
+    def __init__(self, params: dict, server: tuple[str, int], key: tuple) -> None:
+        self.began = time.monotonic()
+        self.done = threading.Event()
+        self.conn = self.failed = None
+        self.made = 0.0
+        threading.Thread(target=self._run, args=(params, server, key), daemon=True, name="beads-dial").start()
+
+    def _run(self, p: dict, server: tuple[str, int], key: tuple) -> None:
+        try:
+            conn = pymysql.connect(
+                host=p["host"],
+                port=p["port"],
+                user=p["user"],
+                password=p["password"],
+                database=p["database"],
+                cursorclass=pymysql.cursors.DictCursor,
+                autocommit=True,
+                connect_timeout=CONNECT_S,
+                read_timeout=CONNECT_S,  # one may take the connection and never speak
+            )
+            if isinstance(conn, pymysql.connections.Connection):
+                conn._read_timeout = ANSWER_S
+            with _unreachable_lock:
+                _unreachable.pop(server, None)
+                _answered.add(server)
+                self.conn, self.made = conn, time.monotonic()
+        except BaseException as exc:  # noqa: BLE001 — raised to whoever waits
+            # Only "cannot reach the server" (2003 can't connect, 2005 unknown
+            # host, 2006/2013 lost) backs off; an auth or database error is a
+            # real misconfiguration and keeps failing loudly on every call.
+            code = exc.args[0] if isinstance(exc, pymysql.err.OperationalError) and exc.args else None
+            with _unreachable_lock:
+                if isinstance(exc, (pymysql.err.OperationalError, OSError)) and code in (None, 2003, 2005, 2006, 2013):
+                    backoff = min(max(_unreachable.get(server, (0.0, 0.0))[1] * 2, _UNREACHABLE_BACKOFF_MIN_S),
+                                  _UNREACHABLE_BACKOFF_MAX_S)
+                    _unreachable[server] = (time.monotonic() + backoff, backoff)
+                    _answered.discard(server)
+                self.failed = exc
+                if _dials.get(key) is self:
+                    del _dials[key]
+        self.done.set()
+
+
+#: The servers whose last answer was a good one.
+_answered: set[tuple[str, int]] = set()
+#: What is being dialled, or was and waits for the next who asks.
+_dials: dict[tuple, _Dial] = {}
+
+
+def _on_a_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
 def _connect(org: str | None) -> pymysql.Connection:
+    """A connection to *org*'s tracker. It is always made in a thread: nobody
+    can stop a name's lookup. A caller on the event loop holds everybody up,
+    so it is told "not reachable" after a moment (auto-2v6ay.3), and whoever
+    asks next finds what the thread found."""
     p = _conn_params(org)
     server = (str(p["host"]), int(p["port"]))
-    with _unreachable_lock:
-        until, backoff = _unreachable.get(server, (0.0, 0.0))
-    if time.monotonic() < until:
-        raise OSError(
-            f"dolt at {server[0]}:{server[1]} was unreachable; next attempt in "
-            f"{until - time.monotonic():.0f}s"
-        )
-    try:
-        conn = pymysql.connect(
-            host=p["host"],
-            port=p["port"],
-            user=p["user"],
-            password=p["password"],
-            database=p["database"],
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=True,
-            connect_timeout=5,
-        )
-    except (pymysql.err.OperationalError, OSError) as exc:
-        # Only "cannot reach the server" (2003 can't connect, 2005 unknown
-        # host, 2006/2013 lost) backs off; an auth or database error is a
-        # real misconfiguration and keeps failing loudly on every call.
-        code = exc.args[0] if isinstance(exc, pymysql.err.OperationalError) and exc.args else None
-        if code not in (None, 2003, 2005, 2006, 2013):
-            raise
-        backoff = min(max(backoff * 2, _UNREACHABLE_BACKOFF_MIN_S), _UNREACHABLE_BACKOFF_MAX_S)
+    key = (server, org or "")
+    limit = CONNECT_S if not _on_a_loop() else LOOP_WAITS_FOR_KNOWN_S if server in _answered else LOOP_WAITS_S
+    while True:
         with _unreachable_lock:
-            _unreachable[server] = (time.monotonic() + backoff, backoff)
-        raise
+            until, _backoff = _unreachable.get(server, (0.0, 0.0))
+            if time.monotonic() < until:
+                raise OSError(
+                    f"dolt at {server[0]}:{server[1]} was unreachable; next attempt in "
+                    f"{until - time.monotonic():.0f}s"
+                )
+            dial = _dials.get(key)
+            if dial is None:
+                dial = _dials[key] = _Dial(p, server, key)
+        if not dial.done.wait(max(0.0, dial.began + limit - time.monotonic())):
+            raise OSError(f"dolt at {server[0]}:{server[1]} has not answered yet")
+        if dial.failed is not None:
+            raise dial.failed
+        with _unreachable_lock:
+            conn, dial.conn = dial.conn, None
+            if _dials.get(key) is dial:
+                del _dials[key]
+        # None: somebody else who waited has it. One that has lain here for
+        # long may be dead by now.
+        if conn is not None and (time.monotonic() - dial.made < 60 or _alive(conn)):
+            return conn
+
+
+def look_for_tracker() -> None:
+    """Begin to look for the shared tracker, when the dashboard starts: the
+    first page finds it connected, however busy that moment is."""
+    p = _conn_params(None)
+    server = (str(p["host"]), int(p["port"]))
     with _unreachable_lock:
-        _unreachable.pop(server, None)
-    return conn
+        if (server, "") not in _dials:
+            _dials[(server, "")] = _Dial(p, server, (server, ""))
+
+
+def _alive(conn: pymysql.Connection) -> bool:
+    waits = getattr(conn, "_read_timeout", None)
+    try:
+        if waits:
+            conn._read_timeout = CONNECT_S
+        conn.ping(reconnect=False)
+        return True
+    except Exception:
+        return False
+    finally:
+        if waits:
+            conn._read_timeout = waits
 
 
 def _get_conn(org: str | None = None) -> pymysql.Connection:
@@ -262,16 +358,10 @@ def _get_conn(org: str | None = None) -> pymysql.Connection:
     if conns is None:
         conns = {}
         _local.conns = conns
-    conn = conns.get(key)
-    if conn is None:
+    conn = conns.pop(key, None)
+    if conn is None or not _alive(conn):
         conn = _connect(org)
-        conns[key] = conn
-        return conn
-    try:
-        conn.ping(reconnect=True)
-    except Exception:
-        conn = _connect(org)
-        conns[key] = conn
+    conns[key] = conn
     return conn
 
 

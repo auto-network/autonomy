@@ -21229,7 +21229,7 @@ class _DispatchWatcher:
         """Subscribe and seed signal baselines; no recompute yet."""
         self._queue = self._bus.subscribe(client_id="dispatch-watcher")
         self._last_dv = self._data_version_fn()
-        self._last_head = self._dolt_head_fn()
+        self._last_head = await asyncio.to_thread(self._dolt_head_fn)
         # Discard the cached-state replay the bus enqueues on subscribe so it
         # doesn't read as a burst of change signals on the first live tick.
         self._drain()
@@ -21255,7 +21255,7 @@ class _DispatchWatcher:
         dv_changed = self._last_dv is not None and dv != self._last_dv
         self._last_dv = dv
 
-        head = self._dolt_head_fn()
+        head = await asyncio.to_thread(self._dolt_head_fn)
         head_changed = self._last_head is not None and head != self._last_head
         self._last_head = head
 
@@ -27833,6 +27833,9 @@ async def _on_startup():
             "startup phase: %-42s %8.1fms", label, (now - _startup_last[0]) * 1000,
         )
         _startup_last[0] = now
+
+    if not os.environ.get("DASHBOARD_MOCK"):
+        dao_beads.look_for_tracker()
 
     # A send from a thread to a microvm session forwards on this loop.
     import tools.dashboard.tmux_send as _tmux_send_mod

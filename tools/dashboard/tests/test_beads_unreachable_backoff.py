@@ -18,6 +18,7 @@ def dial(monkeypatch):
     monkeypatch.setattr(beads, "_conn_params", lambda org: {
         "host": "dolt", "port": 3307, "user": "u", "password": "p", "database": "d"})
     monkeypatch.setattr(beads, "_unreachable", {})
+    monkeypatch.setattr(beads, "_answered", set())
     clock = {"t": 1000.0}
     monkeypatch.setattr(beads.time, "monotonic", lambda: clock["t"])
     outcome = {"exc": pymysql.err.OperationalError(2003, "Can't connect")}
