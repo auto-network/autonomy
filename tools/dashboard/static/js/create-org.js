@@ -14,6 +14,9 @@
   'use strict';
 
   var ORG_PALETTE = ['#6C63FF', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
+  // The colours to choose from: the derived ones and one more (a derived
+  // colour stays what it was for every name).
+  var ORG_SWATCHES = ORG_PALETTE.concat(['#EF4444']);
 
   // ── pure derivations (unit-tested in Node) ─────────────────────────
 
@@ -62,25 +65,27 @@
     'stroke="currentColor" stroke-width="2.6"/></svg>';
 
   function _swatchesHtml() {
-    return ORG_PALETTE.map(function (c) {
+    return ORG_SWATCHES.map(function (c) {
       return '<button type="button" data-color="' + c + '" data-testid="create-org-swatch" ' +
+        'aria-pressed="' + (c === S.color && !S.icon ? 'true' : 'false') + '" ' +
         'class="w-8 h-8 rounded-lg focus:outline-none focus:ring-2 focus:ring-white/70' +
         (c === S.color ? ' ring-2 ring-white' : '') + '" ' +
         'style="background:' + c + '" aria-label="Use color ' + c + '"></button>';
     }).join('');
   }
 
+  // Its icon, under the name and always in view (the operator, 24 Dec): the
+  // first letter on one of seven colours, or a picture of one's own; stored
+  // with the organization (identity color and favicon).
   function _pickerHtml() {
-    return '<div id="create-org-mark-picker" data-testid="create-org-mark-picker" ' +
-      'class="absolute left-0 top-full mt-2 z-20 bg-gray-900 border border-gray-700 rounded-xl shadow-xl shadow-black/50 p-3 w-64">' +
-      '<div class="text-xs text-gray-400 mb-2">Color</div>' +
-      '<div class="flex gap-2" id="create-org-swatches">' + _swatchesHtml() + '</div>' +
-      '<div class="border-t border-gray-800 mt-3 pt-3">' +
-      '<label class="flex items-center gap-2.5 text-sm text-gray-300 hover:text-white cursor-pointer" data-testid="create-org-icon-upload">' +
-      _ICON_UPLOAD + '<span>Upload an icon&hellip;</span>' +
+    return '<div id="create-org-mark-picker" data-testid="create-org-mark-picker" class="ob-iconrow">' +
+      '<p class="ob-label">Its icon</p>' +
+      '<div class="ob-iconpick"><div class="flex gap-2 flex-wrap" id="create-org-swatches">' + _swatchesHtml() + '</div>' +
+      '<label class="ob-link ob-iconup" data-testid="create-org-icon-upload">' +
+      '<span>Use a picture&hellip;</span>' +
       '<input type="file" accept="image/*" class="hidden" id="create-org-icon-input"></label>' +
       (S.icon ? '<button type="button" id="create-org-icon-remove" data-testid="create-org-icon-remove" ' +
-        'class="mt-2 text-xs text-gray-500 hover:text-gray-300">Remove icon</button>' : '') +
+        'class="ob-link">Remove the picture</button>' : '') +
       '</div></div>';
   }
 
@@ -94,8 +99,7 @@
       'class="w-11 h-11 rounded-lg flex items-center justify-center font-bold text-base flex-shrink-0 ' +
       'text-white relative group overflow-hidden focus:outline-none focus:ring-2 focus:ring-indigo-500" ' +
       (S.icon ? '' : 'style="background:' + S.color + '" ') +
-      'title="Choose a color or icon" aria-label="Choose a color or upload an icon" ' +
-      'aria-expanded="' + (S.pickerOpen ? 'true' : 'false') + '">' +
+      'title="Use a picture" aria-label="Its icon: use a picture" ' + '>' +
       inner + _ICON_PENCIL + '</button>';
   }
 
@@ -125,13 +129,13 @@
     return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
       '<p class="ob-lede">Share your work with family, a team or a company.</p>' +
       _orgFeaturesHtml() +
-      '<label class="ob-label" for="create-org-name">Organization name</label>' +
+      '<label class="ob-label" for="create-org-name">Make it snappy</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
-      '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" ' +
-      'class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
-      '<span id="create-org-pickerslot" class="contents">' + (S.pickerOpen ? _pickerHtml() : '') + '</span>' +
+      '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" maxlength="45" ' +
+      'placeholder="Its name" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
       '</div>' +
+      '<span id="create-org-pickerslot" class="contents">' + (S.founding ? '' : _pickerHtml()) + '</span>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
       (S.error ? '' : ' hidden') + '">' + _esc(S.error || '') + '</p>' + _detailHtml() +
       '<div class="ob-actions">' +
@@ -257,9 +261,7 @@
 
   function _updatePicker() {
     var slot = document.getElementById('create-org-pickerslot');
-    if (slot) slot.innerHTML = S.pickerOpen ? _pickerHtml() : '';
-    var mark = document.getElementById('create-org-mark');
-    if (mark) mark.setAttribute('aria-expanded', S.pickerOpen ? 'true' : 'false');
+    if (slot) slot.innerHTML = S.founding ? '' : _pickerHtml();
     _wirePicker();
     _updateMark();
   }
@@ -278,10 +280,11 @@
   function _wireMark() {
     var mark = document.getElementById('create-org-mark');
     if (mark) {
+      // The mark beside the name: a tap chooses a picture, as 'Use a picture…' does.
       mark.addEventListener('click', function (event) {
         event.stopPropagation();
-        S.pickerOpen = !S.pickerOpen;
-        _updatePicker();
+        var input = document.getElementById('create-org-icon-input');
+        if (input) input.click();
       });
     }
   }
@@ -410,7 +413,7 @@
     if (name) {
       name.addEventListener('input', function () {
         S.name = name.value;
-        if (S.name.trim() && !S.color) S.color = deriveOrgColor(S.name);  // pin once
+        if (S.name.trim() && !S.color) { S.color = deriveOrgColor(S.name); _updatePicker(); }  // pin once, and show it chosen
         _updateMark();
       });
       name.focus();

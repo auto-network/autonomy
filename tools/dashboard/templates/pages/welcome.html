@@ -490,9 +490,11 @@
             <span class="pref-label">Automatically check for and notify me of updates</span>
           </span>
         </label>
-        <label class="pref nested" x-show="updatePref.auto_check">
+        <!-- Both choices stand from the start; installing by itself is dimmed
+             until checking is on (the operator, 24 Dec). -->
+        <label class="pref nested" :class="updatePref.auto_check ? '' : 'dim'">
           <input type="checkbox" data-testid="welcome-update-auto-install"
-                 :checked="updatePref.auto_install" :disabled="updatePrefSaving"
+                 :checked="updatePref.auto_install" :disabled="updatePrefSaving || !updatePref.auto_check"
                  @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })">
           <span class="pref-copy">
             <span class="pref-label">Automatically install updates when available</span>

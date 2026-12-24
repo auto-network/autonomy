@@ -133,7 +133,7 @@
 #create-org .ob-dots { display: flex; gap: 8px; align-self: center; }
 #create-org .ob-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--ob-rule); }
 #create-org .ob-dots i.on { background: var(--ob-brand); }
-#create-org #create-org-mark-picker { background: var(--ob-raise) !important; border-color: var(--ob-rule) !important; color: var(--ob-ink); box-shadow: var(--ob-shadow) !important; }
+#create-org #create-org-mark-picker { color: var(--ob-ink); }
 #create-org #create-org-mark-picker .text-gray-400, #create-org #create-org-mark-picker .text-gray-300, #create-org #create-org-mark-picker .text-gray-500 { color: var(--ob-ink2) !important; }
 #create-org [data-testid="create-org-success"] { flex: 1; display: flex; flex-direction: column; }
 #create-org [data-testid="create-org-registered"], #create-org [data-testid="create-org-unregistered"] { margin-top: 16px; }
@@ -458,3 +458,11 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 
 /* The identity overlay's count, as quiet as the Welcome page's. */
 #network-onboarding .ob-count { margin: 0 0 8px; font: 600 15px/1.3 var(--ob-sans); color: var(--ob-ink3); }
+
+/* The organization's icon, under its name (the operator, 24 Dec). */
+#create-org .ob-iconrow .ob-label { margin-top: 14px; }
+#create-org .ob-iconpick { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+#create-org .ob-iconpick [data-testid=create-org-swatch] { width: 34px; height: 34px; border-radius: 10px; }
+#create-org .ob-iconup { position: relative; }
+.welcome.ob-theme .pref.nested.dim { opacity: .45; }
+#create-org .ob-iconpick [data-testid=create-org-swatch][aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ob-bg), 0 0 0 4px var(--ob-ink); }

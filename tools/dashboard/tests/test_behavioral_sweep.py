@@ -15158,12 +15158,12 @@ _CREATE_ORG_JS = r"""
         r.picker_opens = !!q('create-org-mark-picker');
         r.swatch_count = document.querySelectorAll(
             '[data-testid=create-org-swatch]').length;
-        r.upload_label = overlayText().indexOf('Upload an icon') !== -1;
+        r.upload_label = overlayText().indexOf('Use a picture') !== -1;
         const swatches = document.querySelectorAll('[data-testid=create-org-swatch]');
         swatches[3].click();
         await sleep(60);
         const picked = markColor();
-        r.picker_closes_on_pick = !q('create-org-mark-picker');
+        r.picker_stays_after_pick = !!q('create-org-mark-picker');
         type('Completely Different Name');
         await sleep(60);
         r.manual_pick_survives_rename = markColor() === picked;
@@ -15315,9 +15315,9 @@ class TestCreateOrgScreen:
     def test_mark_picker(self):
         c = self._checks
         assert c["picker_opens"] is True
-        assert c["swatch_count"] == 6
+        assert c["swatch_count"] == 7
         assert c["upload_label"] is True
-        assert c["picker_closes_on_pick"] is True
+        assert c["picker_stays_after_pick"] is True   # under the name, always in view
         assert c["manual_pick_survives_rename"] is True
 
     def test_conflict_shows_operator_copy_and_keeps_form(self):
