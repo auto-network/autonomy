@@ -463,7 +463,7 @@ def _resolvable_target(monkeypatch):
 
 def test_keyed_unregistered_org_plan_names_registration_not_c1(tmp_path, monkeypatch, root):
     """A keyed-but-unbound org: planning refuses with the actionable next
-    step (register it from its organization page first), never freezes a
+    step (where it is registered), never freezes a
     request, and never leaks the C1 codename — even though a PEER has
     published a binding (owning-scope read, P2)."""
     _isolated_orgs_with_peer_binding(tmp_path, monkeypatch, root, "unregorg")
@@ -472,7 +472,7 @@ def test_keyed_unregistered_org_plan_names_registration_not_c1(tmp_path, monkeyp
     detail = _plan_refusal({"org": "unregorg", "target_uuid": TARGET,
                             "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered with auto.network yet" in detail
-    assert "/orgs/unregorg" in detail
+    assert "Publish on auto.network" in detail and "/orgs/" not in detail
     assert "C1" not in detail and "ceremony" not in detail
     from tools.graph.db import GraphDB
     GraphDB.close_all_pooled()
@@ -496,7 +496,7 @@ def test_sealed_keyed_unregistered_org_is_registerable(tmp_path, monkeypatch, ro
     detail = _plan_refusal({"org": "sealedorg", "target_uuid": TARGET,
                             "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered with auto.network yet" in detail
-    assert "/orgs/sealedorg" in detail
+    assert "Publish on auto.network" in detail and "/orgs/" not in detail
     from tools.graph.db import GraphDB
     GraphDB.close_all_pooled()
 
@@ -510,7 +510,7 @@ def test_unkeyed_org_plan_errors_cleanly_without_codename(tmp_path, monkeypatch,
     detail = _plan_refusal({"org": "nokeyorg", "target_uuid": TARGET,
                             "target_type": "present", "meta": {"ttl": 3600}}, ops.NOT_REGISTERED)
     assert "not registered on auto.network" in detail   # the binding error
-    assert "/orgs/nokeyorg" not in detail
+    assert "Publish on auto.network" not in detail
     assert "C1" not in detail and "ceremony" not in detail
     from tools.graph.db import GraphDB
     GraphDB.close_all_pooled()

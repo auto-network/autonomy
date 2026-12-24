@@ -97,8 +97,8 @@ def _binding_or_refuse(org: str | None) -> dict:
     if links._is_registerable_on_first_publish(org):
         raise LinkOperationError(
             NOT_REGISTERED,
-            f"{org} is not registered with auto.network yet: register it from its "
-            f"organization page (/orgs/{org}) first, then publish",
+            f"{org} is not registered with auto.network yet. In the profile, tap the "
+            "organization, then \u201cPublish on auto.network\u201d; after that the link can be made.",
         )
     if error == links.NO_BINDING:
         raise LinkOperationError(NOT_REGISTERED, "This dashboard is not registered with auto.network yet."

@@ -12,7 +12,7 @@ from tools.dashboard import link_operations as ops
 @pytest.mark.parametrize("org, registerable, says", [
     ("personal", False, "This dashboard is not registered with auto.network yet."),
     ("garden", False, links.NO_BINDING),
-    ("garden", True, "register it from its organization page (/orgs/garden) first"),
+    ("garden", True, "In the profile, tap the organization, then \u201cPublish on auto.network\u201d"),
 ])
 def test_nothing_registered_is_a_reason_of_its_own(monkeypatch, org, registerable, says):
     monkeypatch.setattr(links, "_load_binding", lambda _org: (None, links.NO_BINDING))
@@ -22,6 +22,14 @@ def test_nothing_registered_is_a_reason_of_its_own(monkeypatch, org, registerabl
     answer = routes._refusal(refused.value)
     body = json.loads(answer.body)
     assert answer.status_code == 422 and body["error"] == "not_registered" and says in body["detail"]
+
+
+def test_the_button_it_names_is_there():
+    """Whoever is sent there finds it: the words are the button's own."""
+    from pathlib import Path
+
+    sheet = (Path(ops.__file__).parent / "templates/partials/profile-sheet.html").read_text()
+    assert "'Publish on auto.network'" in sheet
 
 
 def test_a_binding_that_cannot_be_read_offers_no_registration(monkeypatch):
