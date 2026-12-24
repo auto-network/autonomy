@@ -252,7 +252,7 @@
       said.state = 'finished';
       return said;
     }
-    said.state = await _holdFits(H) ? 'here' : 'elsewhere';
+    said.state = await H.findHold((await _fetchJson('/api/identity/personal')).armored_private_key) ? 'here' : 'elsewhere';
     // No sign-in came along (My Tailnet), or it ended: the hold signs in.
     if (said.state === 'here' && !status.signed_in) await _signInUnfinished();
     return said;
@@ -263,17 +263,6 @@
     var armor = (await _fetchJson('/api/identity/personal')).armored_private_key;
     var H = await _hold();
     return H.openWithHold(armor, H.keptHold());
-  }
-
-  async function _holdFits(H) {
-    if (!H.keptHold()) return false;
-    try {
-      (await _openUnfinished()).seed.fill(0);
-      return true;
-    } catch (e) {
-      if (e && e.message === H.HOLD_ELSEWHERE) return false;
-      throw e;
-    }
   }
 
   // Step 2, the choice confirmed: the key is made and sealed with a hold
@@ -294,19 +283,23 @@
     if (now.state === 'elsewhere') throw new Error(H.HOLD_ELSEWHERE);
     if (now.state === 'finished') throw new Error('Autonomy is set up here already.');
     var hold = H.newHold();
-    if (!H.keepHold(hold)) throw new Error(H.NOT_KEPT);
+    var place = H.keepTry(hold);
+    if (!place) throw new Error(H.NOT_KEPT);
     var armor;
     try {
       armor = await _storeIdentity(name, function (pair) {
         return H.sealWithHold({ rootSeed: pair.seed, rootPub: pair.pubHex, hold: hold });
       });
     } catch (e) {
-      // Kept when it can't be told whether the key was stored.
+      // Kept when it can't be told whether the key was stored. 'here': it
+      // was, this one or another tab's of this browser; that one goes on.
       var after = await heldState().catch(function () { return null; });
-      if (after && after.state === 'none') H.forgetHold();
+      if (after && after.state !== 'here') H.forgetTry(place);
       if (!after || after.state !== 'here') throw e;
-      armor = (await _fetchJson('/api/identity/personal')).armored_private_key;
     }
+    armor = armor || (await _fetchJson('/api/identity/personal')).armored_private_key;
+    if (!await H.findHold(armor)) throw new Error(H.HOLD_ELSEWHERE);
+    hold = H.keptHold();
     _ceremonyRoot = null;          // the passkey comes later, at another address
     return { ok: true, setupFailures: await _finishSetup(armor, hold) };
   }
@@ -408,21 +401,23 @@
   // The page has asked before. Resolves once it is done AND another worker
   // answers: the old one still knows the old key and ends itself.
   async function restartUnfinished() {
-    var worker = function () { return _fetchJson('/api/vault/status').then(function (s) { return s.pid; }); };
+    // Asked before, or it isn't begun: without it nobody could tell the next
+    // worker from this one.
+    var worker = function () { return _fetchJson('/api/ping').then(function (s) { return s.worker; }); };
     var before = await worker();
     try {
       await _postJson('/api/identity/unfinished/start-again', { start_again: true });
     } catch (e) {
       // It may be done and only its answer lost.
-      var now = await _fetchJson('/api/identity/status').catch(function () { return null; });
-      if (now ? now.personal_identity : !(e && e.name === 'TypeError')) throw e;
+      var status = await _fetchJson('/api/identity/status').catch(function () { return null; });
+      if (status ? status.personal_identity : !(e && e.name === 'TypeError')) throw e;
     }
     (await _hold()).forgetHold();
     _dropRecovery();
     var until = Date.now() + _tuning.workerWaitMs;
     while (Date.now() < until) {
-      var pid = await worker().catch(function () { return null; });
-      if (pid && pid !== before) return { ok: true };
+      var now = await worker().catch(function () { return null; });
+      if (now && now !== before) return { ok: true };
       await new Promise(function (go) { setTimeout(go, _tuning.workerLookMs); });
     }
     throw new Error('Autonomy takes long to come back. Reload this page in a minute.');

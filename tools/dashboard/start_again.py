@@ -153,7 +153,8 @@ def name_after() -> str:
 
 def start_again() -> str:
     """Do it. Returns what becomes of the name: "free", "stays" or "none".
-    The caller ends the worker once the answer is out (:func:`end_worker`)."""
+    The worker ends soon after; the caller ends it as soon as the answer is
+    out (:func:`end_worker`)."""
     from tools.dashboard import link_serving_supervisor, unfinished_setup, unlock_routes
     from tools.dashboard.dao import identity_sessions
     from tools.graph import settings_ops
@@ -175,27 +176,51 @@ def start_again() -> str:
             name = "stays"
         tickets = _ticket()
         link_serving_supervisor.get_supervisor().stop_all()
-        # This computer's store first: a key without it can begin again once
-        # more, while a computer's entry without its key could not.
-        for attempt in range(3):
-            open_again()
-            for store in STORES:
-                _put_back(store)
-            for revision, key, payload in tickets:
-                settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
-            try:
-                _shut_the_stores()
-                break
-            except _SlippedIn:
-                if attempt == 2:
-                    open_again()
-                    raise
-        forget()
-        identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
-        _forget_in_memory()
-        unlock_routes.bust_enforce_cache()
+        # From here on there is one way out: this worker ends, whatever is
+        # raised and whoever has gone away before the answer. Its memory
+        # belongs to the old key, and the stores stay shut as long as it lives.
+        _end_in(PUT_BACK_WITHIN_S)
+        try:
+            # This computer's store first: a key without it can begin again
+            # once more, while a computer's entry without its key could not.
+            for attempt in range(3):
+                open_again()
+                for store in STORES:
+                    _put_back(store)
+                for revision, key, payload in tickets:
+                    settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
+                try:
+                    _shut_the_stores()
+                    break
+                except _SlippedIn:
+                    if attempt == 2:
+                        raise
+            for last in (lambda: identity_sessions.revoke_all(reason="set-up begun again", now=time.time()),
+                         _forget_in_memory, unlock_routes.bust_enforce_cache, forget):
+                try:
+                    last()
+                except Exception:       # noqa: BLE001 - done all the same; the next worker starts without it
+                    logger.exception("start again: something of the old set-up was left lying")
+        finally:
+            _end_in(ANSWER_WITHIN_S)
         logger.warning("start again: the unfinished set-up is gone (name: %s)", name)
         return name
+
+
+#: How long putting the copies back may take at most, and how long the answer
+#: may take to go out afterwards.
+PUT_BACK_WITHIN_S, ANSWER_WITHIN_S = 60.0, 2.0
+_clock: threading.Timer | None = None
+
+
+def _end_in(seconds: float) -> None:
+    """End this worker by then, at the latest."""
+    global _clock
+    if _clock is not None:
+        _clock.cancel()
+    _clock = threading.Timer(seconds, lambda: end_worker())
+    _clock.daemon = True
+    _clock.start()
 
 
 def end_worker() -> None:

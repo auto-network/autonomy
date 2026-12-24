@@ -64,6 +64,23 @@ export function keepHold(hold, where = 'localStorage') {
   } catch (e) { return false; }
 }
 
+// Two tabs of one browser share its storage, and both may be about to store a
+// key. So a hold whose key isn't stored yet lies under a name of its own; it
+// takes the hold's place when its key turns out to be the one.
+const TRY = HOLD_KEY + '.try.';
+const tries = () => { try { return Object.keys(storage('localStorage')).filter((k) => k.startsWith(TRY)); } catch (e) { return []; } };
+
+/** Keep *hold* for a key about to be stored: its place, or null when nothing is kept. */
+export function keepTry(hold) {
+  const place = TRY + newHold().slice(0, 12);
+  try {
+    storage('localStorage').setItem(place, hold);
+    return storage('localStorage').getItem(place) === hold ? place : null;
+  } catch (e) { return null; }
+}
+
+export function forgetTry(place) { try { storage('localStorage').removeItem(place); } catch (e) { /* not there */ } }
+
 /** The hold this browser has: this tab's, else the one of this address. */
 export function keptHold() {
   for (const where of ['sessionStorage', 'localStorage']) {
@@ -75,7 +92,22 @@ export function keptHold() {
   return null;
 }
 
-export function forgetHold() { drop('sessionStorage'); drop('localStorage'); }
+/** Whether something here opens *armor*; then that is the hold from now on. */
+export async function findHold(armor) {
+  const fits = async (hold) => {
+    if (!HOLD_RE.test(hold || '')) return false;
+    try { (await openWithHold(armor, hold)).seed.fill(0); return true; }
+    catch (e) { if (e && e.message === HOLD_ELSEWHERE) return false; throw e; }
+  };
+  if (await fits(keptHold())) return true;
+  for (const place of tries()) {
+    const hold = storage('localStorage').getItem(place);
+    if (await fits(hold)) { keepHold(hold); tries().forEach(forgetTry); return true; }
+  }
+  return false;
+}
+
+export function forgetHold() { drop('sessionStorage'); drop('localStorage'); tries().forEach(forgetTry); }
 
 /** *url* with the hold behind the #, beside what stands there. */
 export function linkWithHold(url, hold) {

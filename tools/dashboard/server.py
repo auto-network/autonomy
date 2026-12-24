@@ -877,6 +877,11 @@ async def run_cli_json(
 
 # ── API Endpoints ─────────────────────────────────────────────
 
+#: Another one for each worker, so that a page that waits for a restart can
+#: tell the new worker from the old one, which still answers for a moment.
+_WORKER_NAME = os.urandom(8).hex()
+
+
 async def api_ping(request):
     """Trivial liveness probe — zero work: no DB, no subprocess, no I/O.
 
@@ -886,7 +891,7 @@ async def api_ping(request):
     stays flat while an NG container boots, the dashboard API is properly
     async; if it spikes, something synchronous is hogging the loop.
     """
-    return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True, "worker": _WORKER_NAME})
 
 async def api_health(request):
     """Degradation snapshot (W6) — reconciliation-loop failure streak.

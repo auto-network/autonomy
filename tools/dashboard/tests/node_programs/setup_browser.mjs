@@ -37,7 +37,7 @@ const fetchHere = async (url, options = {}) => {
   asked.push(`${route} ${answer.status}`);
   if (route.endsWith('POST /api/identity/unfinished/start-again') && answer.ok) again = true;
   if (lose.delete(route)) throw new TypeError('Failed to fetch');
-  if (again && route === 'GET /api/vault/status') return new Response(JSON.stringify({ ...(await answer.json()), pid: -1 }), { status: 200 });
+  if (again && route === 'GET /api/ping') return new Response(JSON.stringify({ ok: true, worker: 'the next one' }), { status: 200 });
   return answer;
 };
 w.fetch = fetchHere;

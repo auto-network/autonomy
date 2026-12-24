@@ -59,6 +59,7 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     dashboard_db.init_db(tmp_path / "dashboard.db")
     unfinished_setup.bust()
     ended = []
+    monkeypatch.setattr(start_again, "ANSWER_WITHIN_S", 0.3)
     monkeypatch.setattr(start_again, "end_worker", lambda: (start_again.open_again(), ended.append(True)))
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -301,12 +302,24 @@ def test_begun_again_nobody_has_been_here(dashboard):
     assert other.open("restartUnfinished")[0] == {"ok": True}, other.asked
     assert {store: rows(store) for store in start_again.STORES} == before
     assert not start_again._folder().exists()
-    deadline = time.monotonic() + 5
-    while not dashboard.ended and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert dashboard.ended == [True]
+    _wait_for_the_end(dashboard)
     assert dashboard.open("heldState")[0]["state"] == "none" and first_setup.applies()
     assert other.open(("beginHeld", {"name": "Noor"}), "heldState")[1]["name"] == "Noor"
+
+
+def _wait_for_the_end(browser):
+    """The worker ends (here: its stand-in is called), and the stores are free for the next."""
+    import sqlite3
+
+    from tools.graph.db import _org_db_path
+    deadline = time.monotonic() + 10
+    while not browser.ended and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert browser.ended
+    for store in start_again.STORES:
+        conn = sqlite3.connect(_org_db_path(store), timeout=1)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.close()
 
 
 def _again(browser, headers=None):
@@ -364,7 +377,7 @@ def test_the_ticket_for_a_name_given_back_stays_on_this_computer(dashboard, monk
     assert written == [(start_again.TICKET_SET, 1, "self", {"ticket": "t"})]
 
 
-def test_until_the_worker_ends_nothing_of_the_old_key_can_be_written(dashboard):
+def test_until_the_worker_ends_nothing_of_the_old_key_can_be_written(dashboard, monkeypatch):
     """What still runs in the old worker holds the old key in memory."""
     import sqlite3
 
@@ -372,6 +385,7 @@ def test_until_the_worker_ends_nothing_of_the_old_key_can_be_written(dashboard):
 
     _begun(dashboard)
     key = _key()
+    monkeypatch.setattr(start_again, "ANSWER_WITHIN_S", 30.0)
     start_again.start_again()
     try:
         for store in start_again.STORES:
@@ -516,3 +530,58 @@ def test_that_link_is_made_for_who_is_signed_in_and_leads_to_the_password(dashbo
     assert httpx.get(dashboard.base + "/summary", cookies=gate_only, **ask).headers["location"].startswith("/unlock")
     outside = Browser(dashboard.base)
     assert outside.open("heldState")[0]["state"] == "finished" and "autonomy_dashboard_session" not in outside.cookies
+
+
+def test_two_tabs_of_one_browser_never_lose_the_hold_of_the_key_that_was_made(dashboard):
+    """They share their storage, and each has its own try there."""
+    _begun(dashboard)
+    assert list(dashboard.local) == [HOLD]                      # the try took its place
+    hold = dashboard.local[HOLD]
+    # The other tab wrote its own meanwhile, before or after this one's key.
+    dashboard.local = {HOLD + ".try.a": "x" * 43, HOLD + ".try.b": hold}
+    state, saved = dashboard.open("heldState", ("savePassword", PASSWORD))
+    assert state["state"] == "here" and saved == {"ok": True} and dashboard.local == {}
+
+
+def test_a_tab_that_came_second_goes_on_with_the_first_ones_key(dashboard):
+    _begun(dashboard)
+    key = _key()
+    dashboard.local[HOLD + ".try.a"] = "x" * 43
+    began, state = dashboard.open(("beginHeld", {"name": "Maya"}), "heldState")
+    assert began["ok"] is True and state["state"] == "here" and _key() == key
+
+
+@pytest.mark.parametrize("what", ["nobody waits for the answer", "sessions can't be ended", "always something slips in",
+                                  "a copy can't be put back"])
+def test_once_begun_the_worker_ends_whatever_happens(dashboard, monkeypatch, what):
+    import sqlite3
+
+    from tools.dashboard.dao import identity_sessions
+
+    def broken(*_a, **_kw):
+        raise sqlite3.OperationalError("broken")
+
+    def slips():
+        raise start_again._SlippedIn("personal")
+    _begun(dashboard)
+    raises = None
+    if what == "sessions can't be ended":
+        monkeypatch.setattr(identity_sessions, "revoke_all", broken)
+    elif what == "always something slips in":
+        monkeypatch.setattr(start_again, "_shut_the_stores", slips)
+        raises = start_again._SlippedIn
+    elif what == "a copy can't be put back":
+        monkeypatch.setattr(start_again, "_put_back", broken)
+        raises = sqlite3.OperationalError
+    if raises:
+        with pytest.raises(raises):
+            start_again.start_again()
+    else:
+        start_again.start_again()               # called by itself: no answer, no task after it
+    _wait_for_the_end(dashboard)
+    there = identity_routes._personal_member()
+    if what == "a copy can't be put back":
+        assert there is not None and start_again._folder().is_dir()      # it can be tried again
+    else:
+        assert there is None
+        assert Browser(dashboard.base).open(("beginHeld", {"name": "Noor"}))[0]["ok"] is True
