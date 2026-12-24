@@ -139,5 +139,7 @@ def a_tracker_that_has_every_task(request, monkeypatch, tmp_path_factory):
     from tools.dashboard.dao import beads
     monkeypatch.setattr(finished_tasks, "_here", {})
     monkeypatch.setattr(finished_tasks, "_unwritten", False)
+    from agents import dispatcher
+    monkeypatch.setattr(dispatcher, "FENCE_WAITS_PATH", tmp_path_factory.mktemp("fence") / "waits.json")
     monkeypatch.setattr(finished_tasks, "PATH", tmp_path_factory.mktemp("finished") / "dispatch-finished.json")
     monkeypatch.setattr(beads, "get_bead", lambda bead_id, org=None: {"id": bead_id, "title": bead_id})

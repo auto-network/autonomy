@@ -156,12 +156,21 @@ def test_only_a_task_that_belongs_there_works_in_autonomys_own_code(tmp_path, mo
     assert disp.may_change_the_platform(bead, _workspace(*project) if project else None, org) is runs
 
 
-def test_one_that_is_fenced_off_says_why_once_and_waits_for_a_person(tracker, monkeypatch):
-    runs = []
-    monkeypatch.setattr(disp, "insert_run", lambda **row: runs.append(row))
-    monkeypatch.setattr(disp, "may_change_the_platform", lambda *a: False)
-    assert disp._right_code({"id": "shed-1"}, None, "shed", "i") is False
-    assert runs[0]["org"] == "shed" and "its own code" in runs[0]["reason"] and _round(tracker) == [] and tracker.ready() == []
+def test_one_that_is_fenced_off_waits_says_so_once_and_takes_nobodys_turn(tracker, monkeypatch, tmp_path):
+    monkeypatch.setattr(disp, "FENCE_WAITS_PATH", tmp_path / "fence.json")
+    monkeypatch.setattr(disp, "load_workspaces", dict)
+    fenced = ["shed-1"]
+    monkeypatch.setattr(disp, "may_change_the_platform", lambda bead, *_a: bead["id"] not in fenced)
+    beads = [{"id": "shed-1", "_tracker_org": "shed"}, {"id": "auto-2"}]
+    for _ in range(3):
+        assert [b["id"] for b in disp._without_fenced(beads)] == ["auto-2"]
+    said = [c for c in tracker.calls if "--append-notes" in c]
+    assert len(said) == 1 and "its own code" in said[0][-1] and tracker.ready() != []      # still approved
+    fenced.clear()                                           # somebody changed a workspace
+    assert [b["id"] for b in disp._without_fenced(beads)] == ["shed-1", "auto-2"]
+    fenced.append("shed-1")
+    disp._without_fenced(beads)
+    assert len([c for c in tracker.calls if "--append-notes" in c]) == 2
 
 
 def test_one_whose_text_cannot_be_read_is_not_started(monkeypatch):
@@ -268,6 +277,8 @@ def test_a_workspace_made_meanwhile_counts_in_the_next_round(trackers, monkeypat
     monkeypatch.setattr(disp, "get_ready_beads", lambda _l: [{"id": "shed-1", "labels": ["org:shed"], "_tracker_org": "shed"}])
     monkeypatch.setattr(disp, "get_consecutive_failures", lambda _b: (0, 0))
     seen = []
+    monkeypatch.setattr(disp, "_fenced", lambda _b: None)
+    monkeypatch.setattr(disp, "FENCE_WAITS_PATH", finished_tasks.PATH.with_name("fence.json"))
     monkeypatch.setattr(disp, "project_for_bead", lambda _b: seen.append(sorted(disp.load_workspaces())) or None)
     config = disp.DispatcherConfig(dry_run=True)
     disp.dispatch_cycle(config, [], [])

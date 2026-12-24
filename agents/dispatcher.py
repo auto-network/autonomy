@@ -1101,12 +1101,20 @@ SECRET_WAIT_TOLD_S = 3600.0
 SECRET_WAIT_GAP_S = 900.0
 
 
+#: The same for tasks no workspace can take as they are now.
+FENCE_WAITS_PATH = DATA_ROOT / "dispatch-fence-waits.json"
+
+
 def _secret_waits(bead_id: str, why: str | None, now: float | None = None) -> None:
     """*bead_id* waits for its secrets because of *why*, or (None) no longer
     does. After an hour that is noted on the bead itself, where tasks are read."""
+    _waits(bead_id, why, SECRET_WAITS_PATH, tell_after=SECRET_WAIT_TOLD_S, now=now)
+
+
+def _waits(bead_id: str, why: str | None, path: Path, *, tell_after: float, now: float | None = None) -> None:
     now = time.time() if now is None else now
     try:
-        waits = json.loads(SECRET_WAITS_PATH.read_text())
+        waits = json.loads(path.read_text())
     except (OSError, ValueError):
         waits = {}
     waits = waits if isinstance(waits, dict) else {}
@@ -1117,18 +1125,19 @@ def _secret_waits(bead_id: str, why: str | None, now: float | None = None) -> No
         if not isinstance(held, dict) or now - held["seen"] > SECRET_WAIT_GAP_S:
             held = {"since": now, "told": False}
         held["seen"] = now
-        if not held["told"] and now - held["since"] >= SECRET_WAIT_TOLD_S:
+        if not held["told"] and now - held["since"] >= tell_after:
             try:
                 run_bd(["update", bead_id, "--append-notes",
-                        f"Waiting for over an hour to be started: {why}. It starts by itself once that is over."], check=True)
+                        f"Waiting for over an hour to be started: {why}. It starts by itself once that is over." if tell_after
+                        else f"{why} It starts by itself once that has changed."], check=True)
                 held["told"] = True
             except BdCommandError as exc:
                 print(f"  WARNING: could not note the wait on {bead_id}: {exc}", file=sys.stderr)
         waits[bead_id] = held
     try:
-        tmp = SECRET_WAITS_PATH.with_name(SECRET_WAITS_PATH.name + ".tmp")
+        tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(waits, sort_keys=True))
-        os.replace(tmp, SECRET_WAITS_PATH)
+        os.replace(tmp, path)
     except OSError as exc:
         print(f"  WARNING: could not keep the wait of {bead_id}: {exc}", file=sys.stderr)
 
@@ -1205,13 +1214,27 @@ def may_change_the_platform(bead: dict, project: WorkspaceV1 | None, org: str) -
                if cfg.graph_project == org and cfg.audience is None)
 
 
-def _right_code(bead: dict, project: WorkspaceV1 | None, org: str, image: str) -> bool:
-    """False, said once and the task blocked, for one that would work in the wrong code."""
-    if may_change_the_platform(bead, project, org):
-        return True
-    _not_started(bead["id"], org, image, "This task belongs to a workspace with its own code. Tasks can't work there yet, "
-                 "so it wasn't started.")
-    return False
+def _fenced(bead: dict) -> str | None:
+    """Why a task can't be started by the workspaces as they are now, None when it can."""
+    project = project_for_bead(bead)
+    if may_change_the_platform(bead, project, project.graph_project if project is not None else dispatch_org_for_bead(bead)):
+        return None
+    return "This task belongs to a workspace with its own code. Tasks can't work there yet, so it wasn't started."
+
+
+def _without_fenced(beads: list[dict]) -> list[dict]:
+    """*beads* that can be started. The others keep their approval and are
+    looked at again each round, for somebody may change a workspace; they say so
+    once, and take no other task's turn."""
+    free = []
+    for bead in beads:
+        why = _fenced(bead)
+        _waits(bead["id"], why, FENCE_WAITS_PATH, tell_after=0.0)
+        if why is None:
+            free.append(bead)
+        else:
+            print(f"  {bead['id']} waits: {why}")
+    return free
 
 
 def _text_is_there(bead: dict) -> bool:
@@ -3952,6 +3975,7 @@ def dispatch_cycle(
         # A workspace made or changed since: this process hears of no change of
         # a setting, and a task is blocked for good by what isn't so any more.
         workspace_settings.invalidate_caches()
+        available = _without_fenced(available)
         available.sort(key=lambda b: b.get("priority", 99))
 
     dashboard_paused = _is_dashboard_dispatch_paused()
@@ -4040,7 +4064,7 @@ def dispatch_cycle(
                     "--reason", str(e)])
             continue
         workspace = project if project is not None else fallback_workspace
-        if not _right_code(bead, project, graph_project, image) or not _text_is_there(bead):
+        if not _text_is_there(bead):
             continue
         if not _operator_allows(bead_id, workspace, image) or not _secrets_are_there(bead_id, workspace, image):
             continue
