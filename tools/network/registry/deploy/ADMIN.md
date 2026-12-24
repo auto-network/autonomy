@@ -32,7 +32,7 @@ binding kind before publishing. No manual restart is required for these modules.
 
 ```sh
 python3 -m tools.network.registry.admin --target root@registry.auto.network \
-  domain show anchore.serve.auto.network
+  domain show library.serve.auto.network
 ```
 
 `"available": true` means neither an organization nor a member owns the name. This is a read-only snapshot,
@@ -48,11 +48,11 @@ Verify the organization's registry UUID against its authenticated dashboard
 the organization's display name, slug, persona key, or ledger genesis hash.
 The allocation also refuses an unknown registry organization.
 
-Anchore's operator-approved assignment:
+An assignment the operator has approved, for an organization called Library:
 
 ```sh
 python3 -m tools.network.registry.admin --target root@registry.auto.network \
-  domain reserve anchore.serve.auto.network \
+  domain reserve library.serve.auto.network \
   --org c7d1f3a2-4c5e-4f60-8a71-9b2c3d4e5f60
 ```
 
@@ -67,7 +67,7 @@ On-box equivalent, as root in `/opt/autonomy-registry`:
 ```sh
 venv/bin/python -m tools.network.registry.admin \
   --db /var/lib/autonomy-registry/registry.db \
-  domain show anchore.serve.auto.network
+  domain show library.serve.auto.network
 ```
 
 The database must already exist. Do not copy a live SQLite file or edit SQL by
@@ -83,9 +83,9 @@ the authenticated organization against the administrator's existing record.
 
 ```sh
 curl -sk --fail-with-body -b /tmp/dashboard-session.cookies \
-  -H 'X-Graph-Org: anchore' -H 'Content-Type: application/json' \
+  -H 'X-Graph-Org: library' -H 'Content-Type: application/json' \
   "$GRAPH_API/api/network/serve-zones" \
-  --data '{"zone":"anchore.serve.auto.network","binding_kind":"registry"}'
+  --data '{"zone":"library.serve.auto.network","binding_kind":"registry"}'
 ```
 
 Verify `GET /api/network/published-links` in the same org returns the zone as
@@ -93,12 +93,12 @@ active. Organization Settings → Published Links → Custom Domains lists it;
 the existing publishing-domain picker can use it. No registrar changes or
 external DNS ownership records are needed for a platform domain.
 
-Publish an HTTP service from a session **in Anchore** as `hello`, selecting
-`anchore.serve.auto.network`. The existing service flow obtains a certificate
+Publish an HTTP service from a session **in that organization** as `hello`, selecting
+`library.serve.auto.network`. The existing service flow obtains a certificate
 for the domain and its wildcard, then registers the exact service hostname.
 
 ```sh
-curl --fail --show-error https://hello.anchore.serve.auto.network/
+curl --fail --show-error https://hello.library.serve.auto.network/
 ```
 
 Success requires HTTP 200, the intended Hello World content, and trusted TLS

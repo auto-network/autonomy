@@ -500,8 +500,7 @@ def _org_db_path(slug: str, root: Path | str | None = None) -> Path:
         #
         # THE SAFETY OF THIS REST ON A MEASUREMENT THAT CAN EXPIRE. Before
         # landing, host-0906-222509 ran `SELECT slug FROM orgs` across every
-        # store on both nodes: home and sjc-2 carry personal, anchore,
-        # autonomy, blindhash, dynbench and nothing else, so none of these four
+        # store on both nodes: none of them is the slug of anything, so none of these four
         # words can reach here from a legitimate caller. That is a fact about
         # two machines on 2026-09-10, NOT a property of the system — a third
         # machine joining, or an org created later, invalidates it. Anyone
@@ -519,7 +518,7 @@ def _org_db_path(slug: str, root: Path | str | None = None) -> Path:
     if _UUID_SLUG.match(slug):
         # A UUID IS A VALID FILENAME, which is why the check above does not
         # catch this and why it needed its own. An org has TWO opaque
-        # identifiers -- the slug it is named by on disk (anchore, autonomy)
+        # identifiers -- the slug it is named by on disk (library, autonomy)
         # and the org_uuid the registry keys it by -- and passing the wrong one
         # here mints a parallel database beside the real one instead of failing.
         #
@@ -536,7 +535,7 @@ def _org_db_path(slug: str, root: Path | str | None = None) -> Path:
         # at opposite ends, neither validated. Both now refuse by shape.
         raise ValueError(
             f"org slug must be the org's SLUG, not its UUID, got {slug!r}. "
-            "Slugs name the database on disk (orgs/anchore.db); the org_uuid is "
+            "Slugs name the database on disk (orgs/library.db); the org_uuid is "
             "what the registry keys an org by. Passing the uuid here mints a "
             "parallel database beside the real one and replicates into it -- "
             "live evidence in auto-kou68. Resolve the slug from the uuid at the "

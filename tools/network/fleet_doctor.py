@@ -552,8 +552,8 @@ def check_serving_readiness(report: dict) -> None:
     -- the one SJC's fleet_relay_sync actually needs -- had zero
     autonomy.network.serve-cert rows and zero autonomy.network.binding
     rows in personal.db. Nothing was ever provisioned for it, so every
-    connector-status check kept reporting on the wrong scopes (autonomy,
-    dynbench) while the one that mattered was silently never attempted.
+    connector-status check kept reporting on the wrong scopes (the
+    organizations) while the one that mattered was silently never attempted.
 
     Deliberately does NOT call link_serving_supervisor.ensure() -- that
     function has real side effects (it can stop a live connector as part
@@ -2325,7 +2325,7 @@ def check_serving_liveness(report: dict) -> None:
     """For every serving scope: does one of its published links actually
     serve, end to end, right now -- the same probe a publish runs, printed
     with its verdict and reason instead of discarded. This is the question
-    "why won't the dynbench link serve" answered in one line.
+    "why won't this link serve" answered in one line.
     """
     _section("Serving liveness per scope (end-to-end probe of a published link)")
     import asyncio

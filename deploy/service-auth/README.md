@@ -5,10 +5,11 @@
 1. Open **Organization Settings → Published Services & Links → Services**.
    Add a Custom Domain first if none is active.
 2. Under **Authentication**, choose **Set up OIDC → Okta**. Copy every displayed
-   **Sign-in redirect URI** into the Okta application. For Anchore the value is:
+   **Sign-in redirect URI** into the Okta application. For an
+   organization whose services stand under `library.serve.auto.network` it is:
 
    ```text
-   https://*.anchore.serve.auto.network/oauth2/callback
+   https://*.library.serve.auto.network/oauth2/callback
    ```
 
 3. In Okta Admin: **Applications → Applications → Create App Integration**.

@@ -113,8 +113,8 @@
   user-select: none;
 }
 .sc-org-img { width: 100%; height: 100%; object-fit: cover; }
-/* Real favicons carry their own artwork edge-to-edge (e.g. dynbench's
-   D/B logo reaches into the corners) — the 50% circle mask above chops
+/* Real favicons carry their own artwork edge-to-edge (a
+   logo may reach into the corners) — the 50% circle mask above chops
    off exactly the parts of the mark that live near the corners. Only
    the generated-initial fallback needs the circular badge treatment;
    a favicon should render close to whole, so drop the mask down to a

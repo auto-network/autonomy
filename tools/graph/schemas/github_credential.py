@@ -4,7 +4,7 @@ Which audited vault entry holds the GitHub token the dashboard uses for the
 repositories of one owner (a GitHub organization or user account).
 
 The dashboard acts on GitHub host-side with the member's own token, and one
-organization's work can span several owners: Anchore's repositories, and the
+organization's work can span several owners: its own repositories, and the
 operator's personal forks of them (``operator-gh/scanner-db``), are reached with
 different fine-grained tokens. The repository owner is the one thing every
 GitHub operation already knows, so it is the key.
@@ -76,7 +76,7 @@ class GithubCredentialV1(SettingSchema):
         references=VAULT_AUDITED_SET_ID,
         description=(
             "The audited vault entry, ``<org>:<name>`` (for example "
-            "``anchore:github.token``), in this organization's namespace. "
+            "``library:github.token``), in this organization's namespace. "
             "The key is the repository owner as it appears in "
             "``<owner>/<repo>``."
         ),

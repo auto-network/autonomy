@@ -11683,7 +11683,7 @@ def _apply_env_from_host(names, extra_env: dict, *, context: str) -> None:
     credential mechanism (pre-vault). A var not present in the dashboard's own
     environment used to drop SILENTLY (``if val is not None`` with no else), so
     a workspace could ship with no GitHub auth and nothing said — which is
-    exactly what cost the debugging time on anchore/widgets-ng (the dashboard
+    exactly what cost hours of looking once (the dashboard
     process simply never had GH_TOKEN). Log the miss by NAME (never the value)
     so it is diagnosable. The durable fix is migrating the workspace to the
     vault ``credential:<key>`` scheme (agents/…/vault_credential.py), which is
@@ -23735,8 +23735,8 @@ async def api_graph_setting_create(request):
         # Forcing org=None unconditionally here discarded that org and wrote the
         # bare, UNPREFIXED key — the operator's own namespace — while reporting
         # success. For a secret that is a confidentiality mis-landing
-        # (auto-ha7se): `graph vault seal --org anchore` answered "✓ sealed" but
-        # the row never reached anchore, would not sync to org members, and org
+        # (auto-ha7se): `graph vault seal --org library` answered "✓ sealed" but
+        # the row never reached library, would not sync to org members, and org
         # readers never found it. Three rules replace the blanket None:
         #   * a positively org-scoped caller (its bearer IS the org, so the
         #     middleware has already refused any conflicting X-Graph-Org) keeps

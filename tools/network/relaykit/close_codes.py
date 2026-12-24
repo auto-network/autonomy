@@ -13,7 +13,7 @@ Two families, two authors:
   validity. Before this family existed the connector's refusal travelled as
   an EMPTY close frame and the relay translated it to 1000 ("normal
   closure"): the one close that meant "the connector would not serve you"
-  was the one that said nothing (dynbench, 2026-09-15). The connector now
+  was the one that said nothing. The connector now
   sends the code and its own words in the close frame; the relay forwards
   them to the viewer verbatim.
 

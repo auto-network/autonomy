@@ -148,7 +148,7 @@ def respond(request) -> dict:
     never the request, the credential or key material. Before this the
     reason was computed and discarded here, and a link that the worker's
     keys, delegate and membership all said was fine still closed every
-    viewer with 1000 and nothing anywhere said why (dynbench, 2026-09-15).
+    viewer with 1000 and nothing anywhere said why.
     """
     token = request.get("token") if isinstance(request, dict) else None
     prefix = token[:8] if isinstance(token, str) else "?"

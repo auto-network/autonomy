@@ -41,14 +41,13 @@ learns the credential's row identity and nothing about what its value says.
 
 ## Why personal, and why org-namespaced within it
 
-The STORE is the operator's own -- the failure this replaces was the operator's
-GitHub tokens sitting in plaintext in Anchore's shared org store, readable by
-every session that org could reach. Living in the operator's database is what
+The STORE is the operator's own -- in an organization's shared store every
+session of that organization could read it. Living in the operator's database is what
 keeps them out of any organization's federated store.
 
 Within that one store the key namespace carries the scope: an unprefixed key
 (``github.token``) is the operator's, and an ``<org>:`` key
-(``anchore:jira_token``) is that organization's, written cold by an org session
+(``library:jira_token``) is that organization's, written cold by an org session
 via ``@org_writeback_namespace`` and read back only within its own namespace.
 The read side is a pre-decrypt filter (``_set_is_org_key_namespaced`` /
 ``key LIKE '<org>:%'``): an org session sees ONLY its own rows, never another

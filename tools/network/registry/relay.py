@@ -113,7 +113,7 @@ from tools.network.relaykit.close_codes import (  # noqa: E402
 #: this long. Its grant lives in that machine's grant cache until org sync
 #: replicates it; a viewer routed to any other tunnel in the org's pool got
 #: "link unavailable" from a connector that could not know the link yet
-#: (dynbench, 2026-09-15: the publish probe landed on the fleet machine's
+#: (2026-09-15: the publish probe landed on the fleet machine's
 #: tunnel). Five minutes comfortably covers a sync round.
 FRESH_LINK_PIN_S = 300.0
 #: An invitation (org:join) keeps that order as long as it lives, this at most:

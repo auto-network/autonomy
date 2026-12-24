@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count the public keys in one org's authority ledger, without touching it.
 
-    python3 -m tools.network.ledger.inspect_keys anchore
+    python3 -m tools.network.ledger.inspect_keys library
     python3 -m tools.network.ledger.inspect_keys --all
 
 Must run on the HOST, where ``data/orgs/<slug>.db`` actually lives. Container
@@ -40,8 +40,8 @@ retype.
    is read-only against the source and writes a consistent snapshot that
    includes the WAL.
 
-Provenance: written after auto-0807-165113 asked the host to count anchore's
-ledger keys and correctly refused to open the live file with LedgerStore. Traps
+Provenance: written after auto-0807-165113 asked the host to count an
+organization's ledger keys and correctly refused to open the live file with LedgerStore. Traps
 2 and 3 were found while hardening their script and are demonstrated above with
 real numbers, not asserted.
 """
@@ -166,7 +166,7 @@ def _print(d: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("org", nargs="?", help="org slug, e.g. anchore")
+    ap.add_argument("org", nargs="?", help="org slug, e.g. library")
     ap.add_argument("--all", action="store_true",
                     help="every org DB under data/orgs/")
     ap.add_argument("--json", action="store_true", help="machine-readable")

@@ -15,14 +15,14 @@ and Settings; the output names entries, never values.
 
 It adds sandbox-app-org, the sandbox workspace owned by the autonomy
 organization, where the push checks (S2, S4) run their sessions, with the
-Anchore workspaces' commit policy (enterprise.signed-pr-no-issue: pushing
+commit policy of an enterprise's workspaces (enterprise.signed-pr-no-issue: pushing
 required, GPG signature required, a pushed branch replaceable with the signature as approval),
 which push-signed follows, and sandbox-app-ff, the same workspace under the
 fast-forward-only cross-user-shared profile, where S4 shows the replace
 refused. It also adds
 the autonomy-sandbox row of autonomy.github.credential#1 and a
-second workspace, sandbox-app-cred, configured the way the Anchore workspaces
-are: GH_TOKEN from an audited vault entry and an SSH key from a vault link into
+second workspace, sandbox-app-cred, configured the way an
+organization may have it: GH_TOKEN from an audited vault entry and an SSH key from a vault link into
 the session's ssh-agent. The values are dummies, so S1 can prove it finds such
 credentials without a real one in any session.
 """
@@ -77,7 +77,7 @@ def main():
          setting("autonomy.commit.signing-key", 1, ORG,
                  {"armored_private_key": os.environ["ACC_SIGNING_KEY"]}, "personal"))
     must("workspace " + CRED_WS, setting("autonomy.workspace", 2, CRED_WS, {
-        "name": "Sandbox app, Anchore-style credentials (test)",
+        "name": "Sandbox app, with dummy credentials (test)",
         "image": "autonomy-session-platform", "harness": "codex",
         "working_dir": "/workspace/sandbox-app",
         "repos": [{"host": "github.com", "repo": "autonomy-sandbox/sandbox-app",
@@ -86,8 +86,8 @@ def main():
         "vault_links": [{"vault": "acceptance-dummy-ssh",
                          "path": "/etc/autonomy/artifacts/id_ed25519"}],
     }, "personal"))
-    # The push checks run in a workspace OWNED by the organization, as the
-    # Anchore workspaces are: push-signed verifies against the session's org.
+    # The push checks run in a workspace OWNED by the organization, as
+    # most workspaces are: push-signed verifies against the session's org.
     must("workspace " + PUSH_WS, setting("autonomy.workspace", 2, PUSH_WS, {
         "name": "Sandbox app, organization workspace (test)",
         "image": "autonomy-session-platform", "harness": "codex",

@@ -74,7 +74,7 @@ class ProjectionInputs:
     tunnel_serving: bool | None = None
     #: Labels of the provisioned scopes that are NOT serving. Empty when
     #: tunnel_serving is True; naming them is what turns "something is wrong"
-    #: into "anchore is wrong".
+    #: into "this organization is wrong".
     tunnel_scopes_down: tuple = ()
     #: Per provisioned scope, the supervisor's facts (link_serving_supervisor.
     #: scope_states): {scope, label, state, launch_exits, cache_present}.

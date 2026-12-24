@@ -604,7 +604,7 @@ def discover_org_sync_scopes() -> dict[str, Path]:
         # This site used to carry its own `_SLUG_RE`, which requires a leading
         # LETTER and therefore rejected a uuid beginning with a digit while
         # admitting one beginning with a-f: home's stray `2d4b90cb-….db` was
-        # excluded by luck of a leading '2', and anchore's own org_uuid
+        # excluded by luck of a leading '2', and an organization's own org_uuid
         # `c7d1f3a2-…` would have been surfaced as an organization to
         # synchronize. 6 of 16 possible first characters. Measured 2026-09-10.
         if slug in _NON_SCOPE_STEMS or ":" in slug or not is_org_slug(slug):
@@ -2605,7 +2605,7 @@ class SQLiteFleetSyncStore:
     ) -> tuple[int, int]:
         """Retention maintenance that yields to contention: the prune is
         ~30 ms of query work on a quiescent copy of a 73k-transaction store
-        (anchore, measured 2026-09-07), and 150-170 s on the live file when
+        (measured 2026-09-07), and 150-170 s on the live file when
         another writer holds the store's write lock. Waiting the store's
         30 s busy timeout per statement is wrong for a background sweep;
         it waits at most PRUNE_BUSY_TIMEOUT_MS and otherwise skips this

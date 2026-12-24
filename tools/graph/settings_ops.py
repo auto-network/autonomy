@@ -3045,8 +3045,8 @@ def _open_read(org: str | None, set_id: str | None = None) -> GraphDB:
     # personal-homed set is the KEY rather than the database, and refusing it
     # breaks every consumer that legitimately scopes by org.
     #
-    # That is not hypothetical. `/api/sign-key?org=anchore` asks for the
-    # signing key anchore's commits are signed with -- the org is which key,
+    # That is not hypothetical. `/api/sign-key?org=library` asks for the
+    # signing key library's commits are signed with -- the org is which key,
     # not which store -- and the guard turned it into a 500, surfaced to the
     # operator as "User declined signing request". A refusal that misreports
     # itself as a human decision is worse than the misrouting it prevents.

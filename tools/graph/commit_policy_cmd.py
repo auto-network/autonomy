@@ -48,8 +48,8 @@ def _describe_org(workspace_id: str | None, explicit_org: str | None) -> str | N
     An explicit ``--org`` always wins. Otherwise, when a workspace id is
     given, follow that workspace's real owning org (``graph_project``) -
     a ``workspace:<id>`` policy row lives in whichever org DB registered
-    the workspace, which is not necessarily the caller's own org (e.g. the
-    Anchore workspaces live in the ``anchore`` org DB). Falling back to the
+    the workspace, which is not necessarily the caller's own org (each
+    organization's workspaces live in its own org DB). Falling back to the
     caller's org here is exactly what silently resolves to
     ``built-in:safe.default`` for a workspace registered in a different
     org. Falls back to the caller org when the workspace can't be found

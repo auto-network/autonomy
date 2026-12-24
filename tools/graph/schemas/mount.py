@@ -265,8 +265,8 @@ class WorkspaceMountV2(BaseModel):
     rather than minting a rev-3, deliberately. The registry does not
     downconvert — ``upconvert_chain`` returns None when from_rev > to_rev — so
     a rev-3 row would DROP for every consumer pinned at rev 2, and
-    ``workspace_settings.load_mounts`` is pinned at rev 2. anchore.db already
-    carries rev-1 and rev-2 rows for the SAME keys plus deprecated canonical
+    ``workspace_settings.load_mounts`` is pinned at rev 2. Stores already
+    carry rev-1 and rev-2 rows for the SAME keys plus deprecated canonical
     rows; a third revision lands on that mixed set for no gain, since an
     optional field with a default is a compatible addition in both directions:
     an old payload validates (default applies), and a new payload only reaches
@@ -345,7 +345,7 @@ class WorkspaceMountV2(BaseModel):
     # UI puts `name` on top and `description` under it.
     name: str | None = Field(
         default=None, max_length=60,
-        description="Short display label, e.g. 'Anchore Widgets license'",
+        description="Short display label, e.g. 'Tool Shed license'",
     )
     description: str | None = None
     # Long-form guidance shown when the mount is MISSING — the only part that
@@ -649,7 +649,7 @@ class WorkspaceMountV3(BaseModel):
     )
     name: str | None = Field(
         default=None, max_length=60,
-        description="Short display label, e.g. 'Anchore Widgets license'",
+        description="Short display label, e.g. 'Tool Shed license'",
     )
     description: str | None = None
     help: str | None = None

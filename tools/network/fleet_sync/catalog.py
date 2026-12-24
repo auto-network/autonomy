@@ -915,7 +915,7 @@ class MutationCatalog:
             # Where the served-ack prune's sweep resumes on the next pass.
             # Without it every pass restarted from id 0 and re-probed every
             # still-cited transaction below the floor: 160-169 s per pass
-            # retiring nothing on a 580k-row store (anchore, 2026-09-07).
+            # retiring nothing on a 580k-row store (2026-09-07).
             """CREATE TABLE IF NOT EXISTS fleet_sync_prune_cursor(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 cursor INTEGER NOT NULL
@@ -3049,7 +3049,7 @@ class MutationCatalog:
         # PRUNE_BUDGET_S on a large scope (home, 2026-09-07 04:45Z).
         # One grouped scan over the origin index: the previous correlated
         # NOT EXISTS used the index on origin_id only and rescanned every
-        # transaction of the origin for every row (73k x 73k on anchore:
+        # transaction of the origin for every row (73k x 73k on a large one:
         # 152-171 s per pass retiring nothing, measured 2026-09-07 08:00Z).
         # Ties at the newest timestamp keep every tied id; extra keepers
         # are always safe.

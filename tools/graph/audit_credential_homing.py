@@ -146,7 +146,7 @@ KNOWN_OUTSTANDING = {
     # They are DELETED, not edited, when that migration lands.
 
     # auto-ehyoh item 4 — the invitation tokens. Org-homed with no band, in
-    # anchore, autonomy and dynbench. Org-homing is PLAUSIBLY right here,
+    # every organization. Org-homing is PLAUSIBLY right here,
     # unlike the rows above: an invitation belongs to the organization that
     # issued it, not to the operator personally. What is missing is a band,
     # so "these do not reach a peer's read surface" is structural rather

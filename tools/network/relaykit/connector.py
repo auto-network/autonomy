@@ -679,7 +679,7 @@ class TunnelConnector:
         #: wrote them ONLY to its log — over the control socket a connector
         #: that lost its tunnel an hour ago and has failed every reconnect
         #: since looked identical to one that started five seconds ago
-        #: (dynbench, 2026-09-15: 1006 at 11:03, "never-served" reconnects,
+        #: (2026-09-15: 1006 at 11:03, "never-served" reconnects,
         #: invisible to every status surface).
         self._tunnel_state: dict = {
             "connected_since": None,     # wall clock, this tunnel's hello

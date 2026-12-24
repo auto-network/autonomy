@@ -54,5 +54,5 @@ class CommitIdentityV1(SettingSchema):
     set_id = COMMIT_IDENTITY_SET_ID
     schema_revision = COMMIT_IDENTITY_REVISION
 
-    name: str = field(required=True, description="git user.name, e.g. 'Jeremy Spilman'.")
+    name: str = field(required=True, description="git user.name, e.g. 'Ada Park'.")
     email: str = field(required=True, description="git user.email for this organization.")

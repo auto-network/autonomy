@@ -2296,7 +2296,7 @@ async def get_unlock_state(request: Request) -> JSONResponse:
 
     # certificates + sync are two questions about the SAME set of serving
     # connectors, so one pass over the serving scopes computes both. A scope
-    # that was never set up to serve (no cert row at all — e.g. blindhash) is a
+    # that was never set up to serve (no cert row at all) is a
     # quiet fact, not a fault: it must never light the tray, or the tray stays
     # permanently amber for something that isn't broken (bead auto-sdrsa).
     cert_states: list[dict] = []  # actual state of every relevant certificate
@@ -2352,7 +2352,7 @@ async def get_unlock_state(request: Request) -> JSONResponse:
             # reports fleet_runtime_configured=False by design and holds no
             # sync credential BECAUSE IT NEVER SHOULD. Asking the org scopes the
             # fleet-sync question invented a fault that cannot exist — it lit the
-            # tray with "anchore, autonomy, and dynbench hold no serving
+            # tray with "these organizations hold no serving
             # credential" on connectors that are behaving exactly as intended.
             # fleet_doctor already skips org scopes for this check (644c88d74);
             # the tray must too. So the fleet-sync questions (armed? current

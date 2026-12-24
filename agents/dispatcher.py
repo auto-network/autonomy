@@ -486,7 +486,7 @@ def run_bd(
     credentials.env via tools.data_paths.beads_client_env, and
     ``beads_dir`` selects the tracker: the default infers it from the
     first bead-id-shaped argument's prefix (auto- -> shared,
-    anc- -> anchore, ...); pass ``beads_dir=None`` explicitly for
+    lib- -> library, ...); pass ``beads_dir=None`` explicitly for
     shared-tracker queries or an org dir for that org's database.
     """
     if beads_dir is _INFER_BEADS_DIR:

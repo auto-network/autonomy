@@ -45,7 +45,7 @@ def seed_hierarchy(db: GraphDB) -> int:
     add(core_id, "feature", "Actor / Node Identity", "Cryptographic keys per node/user/agent", order=1)
     add(core_id, "feature", "Namespace System", "Hierarchical namespace allocation and resolution", order=2)
     add(core_id, "feature", "Authentication & Attestation", "Signed hashes, timestamps, vouches", order=3)
-    add(core_id, "feature", "BlindHash Service", "Privacy-preserving identity lookup ($0.01/call)", order=4)
+    add(core_id, "feature", "BlindHash Service", "Privacy-preserving identity lookup", order=4)
 
     core_obj = add(core, "component", "Object Model",
                    "Universal primitives: Node, Edge, Claim, Artifact, Event, Frontier. "

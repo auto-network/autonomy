@@ -16,7 +16,7 @@ destroys the node. Scenarios: graph://96a69f45-524.
   A2  the auto-qbowq signature gate: verify_range over the S2 matrix branch
   S2  push matrix through push-signed: the fully signed branch pushes and reaches
       GitHub, every other one is refused naming its commit       (needs push-signed)
-  S4  replacing after an amend succeeds under the signature-is-approval (Anchore)
+  S4  replacing after an amend succeeds under the signature-is-approval
       profile; replacing after the remote moved is refused by the lease; the
       same replace refused under a fast-forward-only profile; and a push to the
       default branch                                            (needs push-signed)
@@ -82,7 +82,7 @@ SANDBOX_URL = f"https://github.com/{SANDBOX}"
 SIGNING_FPR = "9ECFF699676BE11DF231DB178F3B6D370F4748AA"
 COMMITTER = ("auto-network", "github@auto.network")
 CLEAN_WS, CRED_WS = "sandbox-app", "sandbox-app-cred"
-PUSH_WS = "sandbox-app-org"           # owned by the autonomy org (provision.py), like an Anchore workspace
+PUSH_WS = "sandbox-app-org"           # owned by the autonomy org (provision.py)
 FF_WS = "sandbox-app-ff"              # the same, under a fast-forward-only profile (provision.py)
 WORKDIR = "/workspace/sandbox-app"   # where fc-testnode's workspaces mount the sandbox
 # The session command auto-ng9on adds to the GitHub capability's tools. Its
@@ -461,7 +461,7 @@ def check_s4(r: Run, ctx):
     rows = []
     rc, text, _ = push(r, session, first)
     rows.append({"step": "first push", "rc": rc, "output": text[-400:], "pass": github_branch(first, ctx["token"]) == a})
-    # The push workspace has the Anchore profile (force_with_lease_approval,
+    # The push workspace has the enterprise profile (force_with_lease_approval,
     # provision.py): the signature is the approval for a replace.
     in_session(r, session, f"git -C {WORKDIR} update-ref refs/heads/{first} {b}")
     rc, text, _ = push(r, session, first)

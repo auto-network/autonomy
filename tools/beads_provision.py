@@ -20,7 +20,7 @@ consumer ``DOLT_SQL_HOST=dolt`` in its environment — so ``config.yaml``
 carries the HOST-reachable address (the Dolt container's published port
 binding, discovered at provisioning time), and the compose DNS name never
 lands in a file a host process will read. Writing ``host: dolt`` here was
-exactly the 2026-09-01 blindhash defect: the first contract-correct backup
+a defect we had: the first contract-correct backup
 run failed its dump with "Unknown MySQL server host 'dolt'" from the host.
 A Dolt container with no published binding gets no ``dolt:`` block at all —
 consumers' environments and defaults decide, instead of a name that is a

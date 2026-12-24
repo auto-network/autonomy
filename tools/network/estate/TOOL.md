@@ -101,5 +101,4 @@ into graph notes, never mount all of `~/.config/hcloud` into a container
 - Install `caddy/estate.Caddyfile` (one authored file, byte-identical to every box; the bind IP arrives as $AUTONOMY_BIND_IP via a systemd drop-in) from the golden-snapshot build.
   The complete config is now authored and reproducible; do not reintroduce a
   live-host capture as a deployment input.
-- Validation + full-site teardown, mirroring the BlindHash script set
-  (`graph://c3d2061c-aee`, personal org).
+- Validation + full-site teardown, mirroring an earlier script set of ours.

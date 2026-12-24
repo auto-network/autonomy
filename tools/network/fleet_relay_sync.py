@@ -340,7 +340,7 @@ class ConnectorFleetRuntime:
         # Every connector computed the same bind from the same machine-scoped
         # row, so four org connectors raced for port 9410. Whichever started
         # first won and the rest died with EADDRINUSE — measured 2026-09-09,
-        # anchore holding the port while the PERSONAL connector, the one that
+        # an organization holding the port while the PERSONAL connector, the one that
         # actually owns fleet sync, could not bind at all.
         if not self._owns_inbound_listener:
             listen_host, listen_port = fleet_direct_config.DEFAULT_LISTEN_HOST, 0

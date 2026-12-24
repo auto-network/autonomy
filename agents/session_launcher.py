@@ -1291,7 +1291,7 @@ SIGNIN_CONTAINER_WAIT_S = 300
 # path. Two differences, both so the links exist before anything reads them:
 # the link step runs BEFORE the image's own entrypoint (its /startup.sh
 # reads the linked files), and /etc/autonomy/artifacts --
-# where the Anchore scripts read them, and which the unprivileged session
+# where startup scripts read them, and which the unprivileged session
 # user cannot create -- is a small tmpfs owned by that user. It holds only
 # symlinks; the values stay in the ramfs.
 VAULT_LINK_FILE_PREFIX = "vault."
@@ -3765,7 +3765,7 @@ def launch_session(
     head_entrypoint = (vault_entrypoint if vault_entrypoint is not None
                        else _image_entrypoint(image) if awaited else None)
     if head_entrypoint is not None:
-        # The tmpfs gives the session user the directory the Anchore scripts
+        # The tmpfs gives the session user the directory startup scripts
         # read vault links from; it holds only symlinks.
         _prefix = signin_argv_prefix(awaited, vault_dests)
         image_head = ["--entrypoint", _prefix[0]]

@@ -25,8 +25,8 @@ of these; tests and operators with non-default setups populate them):
 .. code-block:: yaml
 
     artifact_paths:
-      anchore:
-        license.yaml: /home/op/licenses/anchore-license.yaml
+      library:
+        license.yaml: /home/op/licenses/library-license.yaml
         id_ed25519: /home/op/.ssh/id_ed25519
       autonomy:
         some-artifact: /elsewhere/some-artifact

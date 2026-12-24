@@ -14,7 +14,7 @@ naming each failing commit. The remote's default branch, read from the clone's
 ``origin/<branch>`` unless the policy is fast-forward only; otherwise the push
 replaces the branch with ``--force-with-lease`` against the commit the clone's
 ``refs/remotes/origin/<branch>`` records, so a remote that moved since is
-refused. Under ``force_with_lease_approval`` (the Anchore profiles) the
+refused. Under ``force_with_lease_approval`` (the enterprise profiles) the
 approval for that replace is the commit signature -- every new commit must
 verify, as for any push; push-signed opens no approval dialog (operator
 decision 2026-10-31, graph://96a69f45-524).
