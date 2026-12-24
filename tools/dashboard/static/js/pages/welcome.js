@@ -81,6 +81,7 @@ function welcomeApp() {
     // How often the address's status couldn't be read while nothing of it
     // is known yet (0 once read).
     reachUnread: 0,
+    reachAsked: false,
     localStoreSlugs: [],
     fleetSyncStatus: 'synchronizing',
     fleetSyncTimer: null,
@@ -135,7 +136,7 @@ function welcomeApp() {
     // account there; 4 Create an organization; 5 Software updates, then Get started opens the assistant.
     get step() {
       if (!this.hasIdentity) return this.newOrder && this.heldName ? 2 : 1;
-      if (!this.reach) return 'reach-wait';
+      if (!this.reach && this.reachAsked) return 'reach-wait';
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
       // New order: the recovery code, the password and the passkey on one
@@ -592,6 +593,7 @@ function welcomeApp() {
       } catch (e) { return false; }
     },
     async refreshReach() {
+      this.reachAsked = true;   // 'One moment…' only while asked and not answered
       // What is recorded first, at once (?stored=1 asks nobody); the page goes
       // on with whatever that said. The full answer runs behind it in every
       // case and is taken in when it comes.
@@ -1324,6 +1326,9 @@ function welcomeApp() {
       this.heldName = name;
       this.userName = name;
       if (this.picture) this.picture.name = name;
+      // What the choice proposes (this computer's name, the address) is asked
+      // for now; before there is a key the step stays the choice either way.
+      if (!this.reach) this.refreshReach();
     },
     mountPicture(host) {
       var P = window.AutonomyInitialsPicture;
@@ -1338,6 +1343,13 @@ function welcomeApp() {
       var ob = window.AutonomyOnboarding;
       if (!ob || !ob.beginHeld) throw new Error('This page didn\u2019t load completely. Reload it and try again.');
       await ob.beginHeld({ name: this.heldName });
+      // Whoever has just made the key on this page knows nothing is recorded:
+      // the choice stays where it is (never 'One moment…' in the middle of the
+      // tap), and what it proposes is asked for behind it.
+      if (!this.reach) {
+        this.reach = { recorded: false };
+        this.refreshReach();
+      }
       this.hasIdentity = true;
       this.heldUnfinished = true;
       var P = window.AutonomyInitialsPicture;

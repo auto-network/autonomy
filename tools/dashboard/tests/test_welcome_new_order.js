@@ -170,3 +170,55 @@ it('once recorded is known, a later full answer that says otherwise never brings
   assert.notEqual(p.step, 2);
   said.full = 'fail';
 });
+
+// The new order makes the key IN the choice's own tap: whatever comes after it
+// (registering declined, a name to choose, publishing that fails) finds the
+// choice still there, never 'One moment…'.
+function choicePage({ offer = 'chosen', names = null, publish = 'ok' } = {}) {
+  const { p } = page({ held: 'none', key: { beginHeld: async () => ({ ok: true }) } });
+  p.refreshReach = async function () {};                  // what it proposes comes behind; not this test's
+  window.AutonomyRegistry = { offer: async () => offer };
+  global.fetch = async (url, options) => {
+    if (url === '/api/network/remote-access/publish') return publish === 'ok'
+      ? { ok: true, json: async () => ({ ok: true, remote_access: { mode: 'autonomy', recorded: true } }) }
+      : { ok: false, status: 500, json: async () => ({ error: 'The relay didn’t answer.' }) };
+    return { ok: true, json: async () => ({}) };
+  };
+  p.newOrder = true; p.hasIdentity = false; p.heldName = 'Maya Chen'; p.reach = null;
+  p.reachChoice = 'autonomy'; p.reachCanSubmit = () => true; p.reachLabel = 'maya'; p.reachMachine = 'home';
+  if (names) { p.loadNames = async function () { this.names = names; }; p.namesMode = () => true; p.reachNameOk = () => false; }
+  else { p.reachNameOff = true; }
+  return p;
+}
+
+it('registering declined right after the key is made: back at the choice, which is there', async () => {
+  const p = choicePage({ offer: 'declined' });
+  await p.submitReach();
+  assert.equal(p.hasIdentity, true);
+  assert.equal(p.step, 2);
+  assert.equal(p.reachChoice, 'local');
+});
+
+it('a name to choose right after the key is made: the choice with its field stays', async () => {
+  const p = choicePage({ names: { state: 'ready' } });
+  await p.submitReach();
+  assert.equal(p.step, 2);
+  assert.ok(p.names);
+});
+
+it('publishing that fails right after the key is made: its sentence under the choice, which is there', async () => {
+  const p = choicePage({ publish: 'fail' });
+  await p.submitReach();
+  assert.equal(p.step, 2);
+  assert.ok(p.reachError, 'the sentence stands');
+});
+
+it('Continue on the name asks what the choice proposes, and the choice stands whatever comes', async () => {
+  const { p } = page({ held: 'none' });
+  let asked = 0;
+  p.refreshReach = async function () { asked++; this.reachAsked = true; };   // no answer yet
+  p.hasIdentity = false; p.nameDraft = 'Maya Chen';
+  p.nameContinue();
+  assert.equal(asked, 1);
+  assert.equal(p.step, 2, 'never One moment before there is a key');
+});
