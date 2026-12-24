@@ -159,7 +159,32 @@ function welcomeApp() {
       } catch (e) { /* the gate also opens once an organization exists */ }
     },
     secureAccount() {
-      if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 2 });
+      return this.withScript('AutonomyOnboarding', 'secure', function (ob) { return ob.open({ step: 2 }); });
+    },
+    // A button that needs another script of the page (the identity overlay,
+    // creating an organization, registering): a tap made before that script
+    // is there is kept, the button says 'Opening…' until the screen stands,
+    // and if the script never comes the page says so; a tap never vanishes.
+    waiting: '',
+    waitError: '',
+    scriptWait: 30000,
+    async withScript(name, which, go) {
+      if (this.waiting) return;
+      this.waitError = '';
+      this.waiting = which;
+      try {
+        var t0 = Date.now();
+        while (!window[name] && Date.now() - t0 < this.scriptWait) {
+          await new Promise(function (r) { setTimeout(r, 200); });
+        }
+        if (!window[name]) {
+          this.waitError = 'This page didn\u2019t load completely. Reload it and try again.';
+          return;
+        }
+        await go(window[name]);
+      } finally {
+        this.waiting = '';
+      }
     },
     reachChosen() {
       return !!(this.reach && this.reach.recorded);
@@ -635,7 +660,17 @@ function welcomeApp() {
       // The Autonomy Network needs this dashboard registered with
       // auto.network: the one opt-in for that is offered here, explained,
       // and declining keeps the dashboard on this machine with no error.
-      if (this.reachChoice === 'autonomy' && window.AutonomyRegistry && !this.reachRegistered) {
+      if (this.reachChoice === 'autonomy' && !this.reachRegistered) {
+        // Never past registering because its script wasn't there yet.
+        var t0 = Date.now();
+        while (!window.AutonomyRegistry && Date.now() - t0 < this.scriptWait) {
+          await new Promise(function (r) { setTimeout(r, 200); });
+        }
+        if (!window.AutonomyRegistry) {
+          this.reachError = 'This page didn\u2019t load completely. Reload it and try again.';
+          this.reachBusy = false;
+          return;
+        }
         var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
         if (choice !== 'chosen') {
           this.reachChoice = 'local';
@@ -1092,11 +1127,11 @@ function welcomeApp() {
 
     // Step 1 → the delivered identity ceremony (network-onboarding.js).
     beginIdentity() {
-      if (window.AutonomyOnboarding) window.AutonomyOnboarding.open({ step: 1 });
+      return this.withScript('AutonomyOnboarding', 'begin', function (ob) { return ob.open({ step: 1 }); });
     },
     // Step 2 create → the delivered create-org screen (create-org.js).
     createOrg() {
-      if (window.AutonomyCreateOrg) window.AutonomyCreateOrg.open({ entry: 'standalone' });
+      return this.withScript('AutonomyCreateOrg', 'create', function (co) { return co.open({ entry: 'standalone' }); });
     },
     // Step 2 join → the delivered stepped accept flow, carrying whatever
     // invitation context the URL holds (the bearer in #t= rides along and

@@ -232,7 +232,8 @@
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">You</h1>
         <p class="ob-lede">Your name and a password.</p>
-        <div class="ob-go"><button data-testid="welcome-begin" @click="beginIdentity()">Begin</button></div>
+        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
+        <div class="ob-go"><button data-testid="welcome-begin" :disabled="!!waiting" @click="beginIdentity()" x-text="waiting === 'begin' ? 'Opening…' : 'Begin'">Begin</button></div>
         <!-- One's own second computer joins from the first one: whoever begins
              here becomes another person, and an install code given later is
              not used. Not shown with an invitation link. -->
@@ -429,7 +430,8 @@
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Secure your account</h1>
         <p class="ob-lede" x-text="hasRecovery ? 'A passkey for this address.' : 'A recovery code, and a passkey for this address.'"></p>
-        <div class="ob-go"><button data-testid="welcome-secure" @click="secureAccount()">Begin</button></div>
+        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
+        <div class="ob-go"><button data-testid="welcome-secure" :disabled="!!waiting" @click="secureAccount()" x-text="waiting === 'secure' ? 'Opening…' : 'Begin'">Begin</button></div>
         {{ reach_status() }}
       </div>
       {{ rail() }}
@@ -451,17 +453,18 @@
         <p class="ob-lede" x-show="!invited">Share your work with family, a team or a company, or keep your own space for now.</p>
         <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">This invitation link isn’t complete. Ask whoever sent it for the whole link.</p>
         <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p>
+        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
         <!-- Invited: Join leads. Otherwise Create leads. -->
         <div class="ob-go">
           <template x-if="invited">
             <div class="actions">
               <button data-testid="welcome-join" @click="joinOrg()">Accept the invitation</button>
-              <button class="secondary" data-testid="welcome-create" @click="createOrg()">Create an organization</button>
+              <button class="secondary" data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()" x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'">Create an organization</button>
             </div>
           </template>
           <template x-if="!invited">
             <div class="actions">
-              <button data-testid="welcome-create" @click="createOrg()">Create an organization</button>
+              <button data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()" x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'">Create an organization</button>
               <button class="secondary" data-testid="welcome-join" @click="joinOrg()">I have an invitation</button>
               <a href="#" class="link just-me" data-testid="welcome-just-me" @click.prevent="justMe()">Just me for now</a>
             </div>

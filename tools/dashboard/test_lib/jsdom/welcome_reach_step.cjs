@@ -99,7 +99,11 @@ async function main(){
   // 3. publish: one POST with the mode and the label; the browser is not on
   //    the new address yet, so Reach your dashboard stays current while it
   //    sets up, visibly working, the address on its own line.
+  // (Registering comes first; its script answers yes here. Without that
+  // script the step waits for it, never goes on unregistered.)
+  sandbox.window.AutonomyRegistry={offer:async()=>'chosen'};
   await app.submitReach();
+  delete sandbox.window.AutonomyRegistry;
   const publish=calls.find(c=>c.url==='/api/network/remote-access/publish');
   assert.deepEqual(publish.body,{mode:'autonomy',label:'boat-lore',app_label:'macbook-air'});
   // Nothing is asked or fetched for the guides; they come with Autonomy.
@@ -350,7 +354,8 @@ async function main(){
     // A server that doesn't give names out: straight on with today's kind.
     state.names={domain:'serve.auto.network',state:'unknown',mine:null};state.status=unrecorded();calls.length=0;
     const u=factory();u.$root={dataset:{}};await u.init();
-    u.reachChoice='autonomy';u.checkReachMachine();await wait(300);await u.submitReach();
+    u.reachChoice='autonomy';u.checkReachMachine();await wait(300);
+    sandbox.window.AutonomyRegistry={offer:async()=>'chosen'};await u.submitReach();delete sandbox.window.AutonomyRegistry;
     assert.equal(u.namesMode(),false);
     assert.equal(calls.filter(c=>c.url==='/api/network/remote-access/publish').length,1);
     if(u.reachTimer){clearInterval(u.reachTimer);u.reachTimer=null;}
