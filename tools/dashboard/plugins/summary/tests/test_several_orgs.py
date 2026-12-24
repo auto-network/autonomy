@@ -125,7 +125,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
 
 OPERATORS = {"line", "stopped/away", "shots", "shots/{id}", "state", "answer", "message", "message/dismiss", "message/putback", "putback", "good", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/speech", "document/{note}/attend", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended", "start"}
-MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "reviews/local", "project/run/local"}
+MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "signins/local", "reviews/local", "project/run/local"}
 
 
 @pytest.mark.parametrize("who, other", [("s1", "p1"), ("p1", "s1")])
