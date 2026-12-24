@@ -1633,7 +1633,8 @@ async def _launch(org: str, workspace: str, launched_by: str, text: str | None =
 
 def first_session(org: str) -> dict | None:
     """What stands on the page until the first session's first question is
-    there (quiet.first_session), with who it is: {state, ref, why?}."""
+    there (quiet.first_session), with who it is: {state, ref, why?, says?: the
+    headline of its own overview, when that came and no question}."""
     if MOCK or org != PERSONAL:
         return None
     from tools.dashboard import launch_failures, session_presence
@@ -1647,14 +1648,14 @@ def first_session(org: str) -> dict | None:
             return None
 
         def spoke(names: set[str]) -> bool:
-            refs = [r.get("session_ref") or "" for _k, r in ask_service().current(org)] + [r["to"] for _k, r in message_service().current(org)] \
-                + list(newest_overviews(org))
+            refs = [r.get("session_ref") or "" for _k, r in ask_service().current(org)] + [r["to"] for _k, r in message_service().current(org)]
             return any(ref.partition("@")[0] in names for ref in refs)
         got = quiet.first_session(list(rows.values()), derive_lifecycle_state, spoke, time.time())
         if got is None:
             return None
         why = launch_failures.shown(rows[got["name"]], "FAILED")["reason"] if got["state"] == "failed" else ""
-        return {"state": got["state"], "ref": f"{got['name']}@{machine_label()}", **({"why": why} if why else {})}
+        says = quiet.headline((newest_overviews(org, {got["name"]}).get(got["name"]) or {}).get("markdown") or "") if got["state"] == "late" else ""     # something did come
+        return {"state": got["state"], "ref": f"{got['name']}@{machine_label()}", **({"why": why} if why else {}), **({"says": says} if says else {})}
     except Exception:  # noqa: BLE001 — the page stands without it
         logger.warning("summary: how the first session stands can't be told", exc_info=True)
         return None

@@ -53,8 +53,9 @@ def first_session(rows: list[dict], state: Callable[[dict], str], spoke: Callabl
     starts; late, nothing came in FIRST_S; ended, or failed, before anything
     came. *rows*: the sessions of the person's own space on this computer.
     None once there is anything else to stand on: another session, a word to
-    it, or a card or an overview of its own (*spoke*), and a day after its
-    start. Of two the first that is still there counts."""
+    it, or a card of its own (*spoke*), and a day after its start. Its overview
+    is none: it writes that first, and the question comes after it. Of two the
+    first that is still there counts."""
     mine = sorted((r for r in rows if r.get("project") == FIRST), key=lambda r: r.get("created_at") or 0)
     if not mine or len(mine) < len(rows) or any(r.get("last_input_at") for r in mine) or spoke({r["tmux_name"] for r in mine}):
         return None
@@ -68,6 +69,15 @@ def first_session(rows: list[dict], state: Callable[[dict], str], spoke: Callabl
     it = there[0]
     since = running_since(it) or (it.get("created_at") or now) + FIRST_S       # it has written nothing: its start may take as long again
     return {"name": it["tmux_name"], "state": "late" if state(it) == "ACTIVE" and now - since >= FIRST_S else "ready"}
+
+
+def headline(markdown: str) -> str:
+    """The first heading of a session's overview, for the page; "" when it has none that fits."""
+    for line in (markdown or "").splitlines():
+        if line.startswith("# "):
+            title = " ".join(line[2:].split())
+            return title if len(title) <= 80 else ""
+    return ""
 
 
 class CantStart(RuntimeError):

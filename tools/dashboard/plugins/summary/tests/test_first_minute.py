@@ -43,7 +43,7 @@ def test_what_is_said_until_the_first_question(row, state, ran, created, says):
 def test_it_says_nothing_once_there_is_anything_else(row):
     first = row(ran=400)
     assert stands() is None and stands({**first, "project": "desk"}) is None
-    assert stands(first, spoke=["auto-1"]) is None                              # its card, its overview, or a word to it
+    assert stands(first, spoke=["auto-1"]) is None                              # its card, or a word to it
     assert stands({**first, "last_input_at": NOW - 5}) is None                  # they talk with it in its own view
     assert stands(first, row("auto-2", project="desk")) is None and stands(row(state="STOPPING")) is None
 
@@ -63,6 +63,11 @@ def test_two_that_were_started_are_one_the_first_that_is_there(row):
     for over in ("ENDED", "FAILED"):
         assert stands({**one, "state": over}, two) == {"name": "auto-2", "state": "ready"}                  # started another one
     assert stands({**one, "state": "ENDED"}, {**two, "state": "FAILED"}) == {"name": "auto-2", "state": "failed"}
+
+
+@pytest.mark.parametrize("text,says", [("# Ready to help\n\nx", "Ready to help"), ("intro\n#  Two   words \n# No", "Two words"), ("## Small\ntext", ""), ("", ""), ("# " + "long " * 30, "")])
+def test_the_headline_of_an_overview(text, says):
+    assert quiet.headline(text) == says
 
 
 @pytest.mark.parametrize("chosen,opens", [(None, "personal"), ("acorn", "acorn")])
@@ -112,7 +117,7 @@ def test_from_the_records_of_this_computer(monkeypatch, tmp_path):
     asks_, words = [], []
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(current=lambda org: asks_))
     monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(current=lambda org: words))
-    monkeypatch.setattr(runtime, "newest_overviews", lambda org: {})
+    monkeypatch.setattr(runtime, "newest_overviews", lambda org, names=None: {})
     assert runtime.first_session("personal") == {"state": "ready", "ref": "auto-1@Here"} and runtime.first_session("acorn") is None
     rows[1].update(state="FAILED", lifecycle_detail=json.dumps({"reason": "The assistant isn't signed in."}))
     assert runtime.first_session("personal")["state"] == "failed"
@@ -121,7 +126,12 @@ def test_from_the_records_of_this_computer(monkeypatch, tmp_path):
         said.append(("k", {"session_ref": "auto-1@Here", "to": "auto-1@Here"}))
         assert runtime.first_session("personal") is None
         said.clear()
-    monkeypatch.setattr(runtime, "newest_overviews", lambda org: {"auto-1": {}})
-    assert runtime.first_session("personal") is None
-    monkeypatch.setattr(runtime, "newest_overviews", lambda org: 1 / 0)
+    said = {"auto-1": {"markdown": "# Ready to help you begin\n\nI'm your first assistant here."}}
+    monkeypatch.setattr(runtime, "newest_overviews", lambda org, names=None: said)
+    assert runtime.first_session("personal")["state"] == "ready"                # it writes its overview first: the question is still to come
+    rows[1]["created_at"] = time.time() - 700                                   # and never came: its own headline stands there, not "Nothing has come yet."
+    assert runtime.first_session("personal") == {"state": "late", "ref": "auto-1@Here", "says": "Ready to help you begin"}
+    said.clear()
+    assert runtime.first_session("personal") == {"state": "late", "ref": "auto-1@Here"}
+    monkeypatch.setattr(runtime, "ask_service", lambda: 1 / 0)
     assert runtime.first_session("personal") is None                            # the page stands without it

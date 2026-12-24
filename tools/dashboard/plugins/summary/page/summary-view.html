@@ -946,7 +946,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function conversation_(ref,go){var b=el('a','opt '+(go?'go':''),'Open the conversation');b.href='/session/'+ref;b.target='_top';b.onclick=function(e){toSession(e,ref)};return b}
  /* the minute after the set-up: the first session is there, its first question isn't yet. The server says how it stands (quiet.first_session) */
  var FIRST_={ready:['Your first session is getting ready.','Its first question comes here.'],late:['Nothing has come yet.','Say what you\u2019d like done.'],ended:['Your first session has ended.','It ended before its first question came.'],failed:['Your first session didn\u2019t start.','']};
- function firstMinute_(o,f,l){var w=FIRST_[f.state],p=el('p','state_q'),b;l.appendChild(el('h2','q',w[0]));
+ function firstMinute_(o,f,l){var w=FIRST_[f.state],p=el('p','state_q'),b;l.appendChild(el('h2','q',f.says||w[0]));
    if(f.state==='ready'){p.appendChild(el('i','turn_'));p.appendChild(el('span',null,w[1]));l.appendChild(p)}else if(f.why||w[1])l.appendChild(el('p','why',curly_(f.why||w[1])));
    if(f.state==='late'){b=el('div','start_');b.appendChild(sayBox_(o));l.appendChild(b);l.appendChild(conversation_(f.ref))}else if(f.state==='ready')l.appendChild(conversation_(f.ref));
    else{b=el('a','opt go','Start another one');b.href=START_;b.target='_top';l.appendChild(b)}return l}
