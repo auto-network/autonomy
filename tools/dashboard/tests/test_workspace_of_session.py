@@ -3,6 +3,8 @@ when another organization on this computer has one of the same name."""
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from agents import workspace_settings
@@ -53,8 +55,37 @@ def test_never_in_another_organizations(two):
     two.clear()
     assert api_auth.workspace_of(row("desk")) is None  # not known whose: not guessed
     assert api_auth.workspace_of(row("till")).name == "bakery's till"
-    two["auto-1"] = "renamed-since"
-    assert api_auth.workspace_of(row("till")).name == "bakery's till"
+
+
+@pytest.mark.parametrize("project", ["till", "desk"])
+def test_locked_is_not_gone(two, tmp_path, project):
+    """Its store is here and somebody holds it: nothing is said about the
+    workspace, nor is another one taken, and a moment later it is there."""
+    two["auto-1"] = "bakery"
+    held = sqlite3.connect(tmp_path / "orgs" / "bakery.db", isolation_level=None)
+    GraphDB.close_all_pooled()
+    held.execute("PRAGMA locking_mode=EXCLUSIVE")
+    held.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(api_auth.WorkspaceUnread, match="Try again in a moment"):
+            api_auth.workspace_of(row(project))
+        with pytest.raises(api_auth.WorkspaceUnread):
+            server._build_session_relaunch_config(row(project), attempt=2, event_loop=None)
+    finally:
+        held.execute("ROLLBACK")
+        held.close()
+        GraphDB.close_all_pooled()
+    assert api_auth.workspace_of(row(project)).name == f"bakery's {project}"
+
+
+@pytest.mark.parametrize("project", ["till", "desk"])
+def test_when_its_organization_has_left_this_computer_nothing_is_started(two, project):
+    """Also when just one other organization has a workspace of that name."""
+    two["auto-1"] = "left-since"
+    assert workspace_settings.get_workspace("till").name == "bakery's till"
+    assert api_auth.workspace_of(row(project)) is None
+    config, refused = server._build_session_relaunch_config(row(project), attempt=2, event_loop=None)
+    assert config is None and f"\u201c{project}\u201d" in refused
 
 
 @pytest.mark.parametrize("project, ran_in_one", [
@@ -111,3 +142,28 @@ def test_the_plain_workspace_named_like_its_organization_is_missed_too(two):
     config, refused = server._build_session_relaunch_config(
         row("library", launch_choices="{}"), attempt=2, event_loop=None)
     assert config is None and "\u201clibrary\u201d" in refused
+
+
+@pytest.mark.parametrize("beside", [True, False])
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_session_of_the_own_space_goes_on(two, tmp_path, beside, listed):
+    """With the store where an installation makes it today, beside the others'
+    folder, and where it was before; also one that has no row about itself, so
+    that the list of organizations leaves it out."""
+    from tools.graph import org_ops
+
+    store = tmp_path / "personal.db" if beside else tmp_path / "orgs" / "personal.db"
+    made = GraphDB.create_org_db("personal", type_="personal", path=store)
+    if not listed:
+        made.conn.execute("DELETE FROM orgs")
+        made.conn.commit()
+    made.close()
+    GraphDB.close_all_pooled()
+    ops.write_by_key("autonomy.workspace", 1, "notes", {
+        "name": "My notes", "image": "autonomy-session-platform", "repos": []}, org="personal")
+    workspace_settings.invalidate_caches()
+    assert ("personal" in [ref.slug for ref in org_ops.list_orgs()]) is listed
+    two["auto-1"] = "personal"
+    assert api_auth.workspace_of(row("notes")).name == "My notes"
+    config, refused = server._build_session_relaunch_config(row("notes"), attempt=2, event_loop=None)
+    assert refused is None and config["project_id"] == "notes"

@@ -11487,6 +11487,18 @@ def _waits_for_image(job: LifecycleJob, proj) -> bool:
     return True
 
 
+def _image_is_there(config: dict) -> bool:
+    """Whether the image that a waiting start needs is there. Its workspace
+    can be unreadable for a moment: then it isn't known, and it waits on."""
+    from tools.graph import org_ops
+    try:
+        proj = _workspace_of_start(config)
+    except org_ops.STORE_UNREAD:
+        logger.info("a waiting start's workspace can't be read just now", exc_info=True)
+        return False
+    return image_build_worker.look(proj.image, proj.graph_project)
+
+
 def _waiting_start_again(row: dict) -> tuple[dict | None, str | None]:
     """The config of a start that waited when an earlier process ended."""
     if not row.get("session_uuid") and dashboard_db.launch_choices(row) is None:
@@ -12826,8 +12838,7 @@ _WAITING_STARTS = waiting_starts.WaitingStarts(
     writer=_SESSION_LIFECYCLE_WORKER.state_writer,
     rows=lambda: dashboard_db.waiting_for_image(),
     rebuild=lambda row: _waiting_start_again(row),
-    look=lambda config: (lambda proj: image_build_worker.look(proj.image, proj.graph_project))(
-        _workspace_of_start(config)),
+    look=lambda config: _image_is_there(config),
     enqueue=lambda job: _SESSION_LIFECYCLE_WORKER.try_enqueue(job))
 
 
@@ -14700,11 +14711,11 @@ async def api_session_retry(request):
     attempt = int(detail.get("attempt", 1) or 1) + 1
     if _is_vm_row(row):
         return _vm_relaunch(row, "retry", "retrying", attempt)
-    config, config_error = _build_session_relaunch_config(
-        row,
-        attempt=attempt,
-        event_loop=asyncio.get_running_loop(),
-    )
+    try:
+        config, config_error = await asyncio.to_thread(
+            _build_session_relaunch_config, row, attempt=attempt, event_loop=asyncio.get_running_loop())
+    except api_auth.WorkspaceUnread as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
     config_error = config_error or await _choice_gone(config)
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
@@ -14768,11 +14779,11 @@ async def api_session_restart(request):
     except (TypeError, json.JSONDecodeError):
         detail = {}
     attempt = int(detail.get("attempt", 1) or 1) + 1
-    config, config_error = _build_session_relaunch_config(
-        row,
-        attempt=attempt,
-        event_loop=asyncio.get_running_loop(),
-    )
+    try:
+        config, config_error = await asyncio.to_thread(
+            _build_session_relaunch_config, row, attempt=attempt, event_loop=asyncio.get_running_loop())
+    except api_auth.WorkspaceUnread as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
     config_error = config_error or await _choice_gone(config)
     if config_error:
         return JSONResponse({"error": config_error}, status_code=409)
@@ -15096,6 +15107,8 @@ async def _resume_session(request, body: dict):
                 proj_for_resume = await asyncio.to_thread(api_auth.workspace_of, dead_session)
             except workspace_settings.WorkspaceSettingsError:
                 logger.warning("resume: the workspace of %s can't be read", tmux_name, exc_info=True)
+            except api_auth.WorkspaceUnread as exc:
+                return JSONResponse({"error": str(exc)}, status_code=503)
             if proj_for_resume is None and await asyncio.to_thread(_ran_in_a_workspace, dead_session):
                 return JSONResponse({"error": _WORKSPACE_GONE.format(dead_project)}, status_code=409)
             if (proj_for_resume is not None and not resume_harness_recorded

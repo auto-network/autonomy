@@ -4,6 +4,7 @@ only as long as somebody makes the image (auto-glk3l)."""
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -22,6 +23,10 @@ def world(tmp_path, monkeypatch):
     """The dashboard's own start over a real session table. ``image`` is what a
     look answers; ``started`` are the starts that went on past it."""
     dashboard_db.init_db(tmp_path / "dashboard.db")
+    orgs = tmp_path / "orgs"
+    orgs.mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    (orgs / "library.db").touch()  # its organization is here
     w = SimpleNamespace(image=False, started=[], jobs=[], looks=0)
 
     def look(image, org, *, begins=False):
@@ -35,7 +40,7 @@ def world(tmp_path, monkeypatch):
         raise RuntimeError("far enough")
     proj = SimpleNamespace(id="books", name="Books", harness="claude", graph_project="library", image="library/books")
     monkeypatch.setattr(image_build_worker, "look", look)
-    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name: proj)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name, org=None: proj)
     monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org: {"books": proj})
     monkeypatch.setattr(server, "prepare_session_mounts", went_on)
     monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
@@ -99,6 +104,30 @@ def test_the_words_it_was_to_begin_with_wait_with_it_also_over_a_new_dashboard(w
     assert _row(name)["state"] == "FAILED"
     config, error = server._build_session_relaunch_config(_row(name), attempt=2, event_loop=None)
     assert error is None and config["primer_text"] == WORDS
+
+
+def test_a_store_that_cant_be_read_at_one_look_doesnt_end_the_wait(world, monkeypatch):
+    """Neither for the dashboard that made the start nor for a new one."""
+    name = world.create(primer_text=WORDS, workspace_org="library")
+    readable = server.workspace_settings._workspaces_in_org
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    real_look = lambda c: server._image_is_there(c)  # noqa: E731
+    for anew in (False, True):
+        if anew:
+            world.dashboard()
+        world.waiting._look = real_look
+        monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", locked)
+        monkeypatch.setattr(server.workspace_settings, "get_workspace", locked)
+        world.image = True
+        world.waiting.look()
+        assert _row(name)["startup_state"] == "waiting_image" and world.jobs == []
+    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", readable)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda wid, org=None: readable(org)[wid])
+    world.waiting.look()
+    [job] = world.jobs
+    assert (job.tmux_name, job.config["workspace_org"], job.config["primer_text"]) == (name, "library", WORDS)
 
 
 def test_an_old_and_a_new_dashboard_beside_each_other_start_it_once(world):
@@ -239,8 +268,8 @@ def test_the_words_leave_the_row_for_the_start_only(world, tmp_path, monkeypatch
     from tools.graph.db import GraphDB
 
     # no stores: the shared place holds what other tests left there
-    (tmp_path / "orgs").mkdir()
-    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    (tmp_path / "none").mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "none"))
     monkeypatch.delenv("GRAPH_DB", raising=False)
     GraphDB.close_all_pooled()
 

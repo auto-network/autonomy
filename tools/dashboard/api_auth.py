@@ -387,10 +387,20 @@ def may_start_again(request: Request | None, session: dict | None) -> bool:
     return may_start(request, workspace)
 
 
+class WorkspaceUnread(RuntimeError):
+    """A session's workspace can't be read just now, which says nothing about
+    whether it is here: wait, or say so, and never call it gone."""
+
+    def __init__(self) -> None:
+        super().__init__("Its workspace can't be read just now. Try again in a moment.")
+
+
 def workspace_of(session: dict):
     """The workspace that *session*, a row, ran in, in its own organization,
     or None when it isn't here. Another organization can have one of the same
-    id, so the organization it was first launched for is asked, never a guess."""
+    id, so the organization it was first launched for is asked, never a guess.
+    That one is here as long as its store is (a person's own space always);
+    :class:`WorkspaceUnread` when the store is here and can't be read."""
     from agents import workspace_settings
     from tools.dashboard.dao import auth_db, dashboard_db
     from tools.graph import org_ops
@@ -399,11 +409,13 @@ def workspace_of(session: dict):
     org = ((dashboard_db.launch_choices(session) or {}).get("workspace_org")
            or auth_db.first_org_for_session(session.get("tmux_name") or ""))
     try:
-        if org and any(ref.slug == org for ref in org_ops.list_orgs()):
-            return workspace_settings.get_workspace(project, org=org)
-        return workspace_settings.get_workspace(project)
+        if org and org != "personal" and not org_ops.store_is_here(org):
+            return None  # it has left this computer, and another one's isn't it
+        return workspace_settings.get_workspace(project, **({"org": org} if org else {}))
     except KeyError:
         return None
+    except org_ops.STORE_UNREAD as exc:
+        raise WorkspaceUnread from exc
 
 
 def _admitted(request: Request | None, group_id: str | None) -> bool:

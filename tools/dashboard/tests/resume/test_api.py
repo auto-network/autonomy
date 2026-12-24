@@ -1134,3 +1134,25 @@ class TestWhichConversation:
             return {**source, "file_path": str(there), "metadata": json.dumps({"session_uuid": "updates"})}
         monkeypatch.setattr(server.graph_ops, "get_source", says_updates)
         assert self._asked_for(test_client, resume_env, "grok", there.parent.name) == there.parent.name
+
+
+@pytest.mark.parametrize("how", ["resume", "restart"])
+def test_a_workspace_that_cant_be_read_just_now_is_not_called_gone(test_client, resume_env, monkeypatch, how):
+    from tools.dashboard import api_auth, server
+
+    def locked(row):
+        raise api_auth.WorkspaceUnread
+    monkeypatch.setattr(api_auth, "workspace_of", locked)
+    monkeypatch.setattr(api_auth, "may_start_again", lambda request, row: True)
+    row = {"tmux_name": "auto-1", "label": "", "session_uuid": "abc123-def456", "jsonl_path": resume_env["jsonl_file"],
+           "type": "container", "project": "desk", "is_live": 0 if how == "resume" else 1,
+           "state": "ENDED" if how == "resume" else "ACTIVE"}
+    if how == "resume":
+        test_client._dead_sessions["abc123-def456"] = row
+        said = test_client.post("/api/session/resume", json={"source_id": resume_env["container_source_id"]})
+    else:
+        monkeypatch.setattr(server.dashboard_db, "get_session", lambda name: row)
+        said = test_client.post("/api/session/auto-1/restart")
+    assert (said.status_code, said.json()["error"]) == (
+        503, "Its workspace can't be read just now. Try again in a moment.")
+    assert test_client._queued_jobs == []

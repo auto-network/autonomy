@@ -278,6 +278,16 @@ def is_org_file(path: Path | str) -> bool:
     return _inventory_read(Path(path)) is not None
 
 
+#: What reading a store raises that is locked, broken, or not made yet.
+STORE_UNREAD = (sqlite3.Error, OSError, GraphDBMissing, GraphDBNotReady)
+
+
+def store_is_here(slug: str, *, root: Path | str | None = None) -> bool:
+    """Whether the organization's store is on this computer, by its file: it
+    can be locked, or have no row about itself, and is then in no list."""
+    return _slug_db_path(slug, root).exists()
+
+
 def _inventory_read(path: Path) -> OrgRef | None:
     """The bootstrap row of one store, or None when the file is not (yet) a
     store: no schema, no ``orgs`` table, no row. Read-only, never creates.

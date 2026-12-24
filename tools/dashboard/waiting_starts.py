@@ -19,7 +19,7 @@ import logging
 import threading
 from collections.abc import Callable
 
-from tools.dashboard import launch_failures
+from tools.dashboard import api_auth, launch_failures
 from tools.dashboard.session_lifecycle_worker import LifecycleJob, SessionLifecycleStateWriter
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,10 @@ class WaitingStarts:
     def _look_at(self, name: str, row: dict) -> None:
         job = self._jobs.get(name)
         if job is None:
-            config, error = self._rebuild(row)
+            try:
+                config, error = self._rebuild(row)
+            except api_auth.WorkspaceUnread:
+                return  # the next look
             if config is None:
                 self._end(name, reason=error or "", kind="wait-not-kept")
                 return
