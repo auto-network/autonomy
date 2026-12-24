@@ -32,7 +32,8 @@ def test_the_url_carries_the_token_in_the_fragment_only():
 
 def test_a_token_redeems_once():
     minted = h.mint(ORIGIN, method="password", session_expires_at=10_000, now=1_000)
-    assert h.redeem(minted["token"], HOST, now=1_001) == {"method": "password", "session_expires_at": 10_000}
+    assert h.redeem(minted["token"], HOST, now=1_001) == {
+        "method": "password", "session_expires_at": 10_000, "sign_in": True}
     assert h.redeem(minted["token"], HOST, now=1_002) is None
 
 
@@ -57,3 +58,14 @@ def test_only_https_origins_and_nothing_but_the_digest_is_kept():
         h.mint("http://localhost", method="password", session_expires_at=10_000)
     minted = h.mint(ORIGIN, method="password", session_expires_at=10_000, now=1_000)
     assert minted["token"] not in repr(h._open)
+
+
+def test_one_that_only_opens_the_address_says_so_and_is_as_bound_as_the_other():
+    minted = h.mint(ORIGIN, method="password", session_expires_at=10_000, sign_in=False, now=1_000)
+    assert h.redeem(minted["token"], HOST, now=1_001)["sign_in"] is False
+    assert h.redeem(minted["token"], HOST, now=1_002) is None                      # used
+    late = h.mint(ORIGIN, method="password", session_expires_at=10_000, sign_in=False, now=1_000)
+    assert h.redeem(late["token"], HOST, now=1_601) is None                        # too late
+    strays = h.mint(ORIGIN, method="password", session_expires_at=10_000, sign_in=False, now=1_000)
+    assert h.redeem(strays["token"], "evil.example", now=1_001) is None            # another address
+    assert h.redeem("never made", HOST, now=1_001) is None

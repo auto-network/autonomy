@@ -526,6 +526,34 @@ def test_the_gate_redeems_a_handoff_once_for_its_own_host(gate_env, monkeypatch)
         assert again.status_code == 403 and again.json()["error"] == "handoff_expired"
 
 
+def test_a_link_that_only_opens_the_address_brings_no_sign_in(gate_env, monkeypatch):
+    from tools.dashboard import session_handoff, unlock_routes
+
+    session_handoff.reset_for_tests()
+    minted_sessions = []
+    monkeypatch.setattr(unlock_routes, "mint_session_token", lambda *a, **kw: minted_sessions.append(a) or "x")
+    host = "dashboard.alex-0123.serve.auto.network"
+    minted = session_handoff.mint(f"https://{host}", method="password", session_expires_at=int(time.time()) + 3600, sign_in=False)
+    headers = {"Authorization": f"Bearer {passkey_gate.helper_secret()}"}
+    with TestClient(_app()) as client:
+        said = [client.post("/api/network/remote-access/gate/handoff", json={"token": minted["token"], "host": host}, headers=headers)
+                for _ in range(2)]
+    assert said[0].status_code == 200 and said[0].json() == {"ok": True, "sign_in_there": True}
+    assert "set-cookie" not in said[0].headers and minted_sessions == []
+    assert said[1].status_code == 403 and said[1].json()["error"] == "handoff_expired"
+
+
+def test_a_helper_whose_program_changed_is_made_anew(gate_env, monkeypatch):
+    """A running helper keeps the code it began with; its container is made
+    anew when what describes it changes."""
+    first = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081").revision == first.revision
+    monkeypatch.setattr(passkey_gate, "_helper_code", lambda: b"another program")
+    second = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert second.revision != first.revision
+    assert second.service["labels"] != first.service["labels"]
+
+
 # ── the helper finds its files whole ─────────────────────────────────────
 
 def test_a_rewritten_file_is_whole_at_every_moment(gate_env, monkeypatch):

@@ -22,6 +22,7 @@ gateway and checks passkeys; this module owns the state it checks against:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -643,6 +644,14 @@ def _write_whole(path: Path, content: bytes) -> None:
     os.replace(beside, path)
 
 
+@functools.lru_cache(maxsize=1)
+def _helper_code() -> bytes:
+    """The helper's own program, as this worker has it: another one is another
+    helper, so its container is made anew with an update, whatever was updated
+    by whom. Read once: a changed file brings a new worker."""
+    return hashlib.sha256(Path(helper.__file__).read_bytes()).digest()
+
+
 def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()):
     """Write the helper's runtime files and describe its container. Called by
     the gateway planner for the dashboard's personal route (``hostname``) and
@@ -659,9 +668,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
     directory = own_folder(runtime_dir())
-    # A running helper holds on to the folder it was started with.
-    at = directory.stat()
-    digest = hashlib.sha256(f"{at.st_dev}:{at.st_ino}".encode())
+    digest = hashlib.sha256(_helper_code())     # a running helper keeps the code it began with
     for name, content in files.items():
         path = directory / name
         digest.update(name.encode() + b"\0" + content)

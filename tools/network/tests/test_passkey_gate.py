@@ -585,3 +585,40 @@ def test_a_refused_handoff_sets_no_cookie(runtime):
     client = _client(runtime, lambda *a: {"ok": False, "error": "handoff_expired"})
     out = client.post("/oauth2/handoff/redeem", json={"token": "tok"})
     assert out.status_code == 403 and "set-cookie" not in out.headers
+
+
+def test_a_link_without_a_sign_in_opens_the_gate_and_nothing_behind_it(runtime):
+    """It lasts as long as a visit opened by a passkey
+    (PASSKEY_GATE_SESSION_TTL_S), as the other link's does: whoever opened it
+    stands before the sign-in page that long, and no further."""
+    client = _client(runtime, lambda *a: {"ok": True, "sign_in_there": True})
+    out = client.post("/oauth2/handoff/redeem", json={"token": "tok"})
+    assert out.status_code == 200 and out.json() == {"ok": True, "redirect": "/unlock?next=%2F"}
+    (cookie,) = out.headers.get_list("set-cookie")
+    assert cookie.startswith(gate.COOKIE_NAME + "=") and f"Max-Age={clock.PASSKEY_GATE_SESSION_TTL_S}" in cookie
+
+
+@pytest.mark.parametrize("answer", [
+    {"ok": True}, {"ok": True, "sign_in_there": "yes"}, {"ok": False, "sign_in_there": True}, {"sign_in_there": True}, [], None])
+def test_only_the_dashboards_own_word_opens_it(runtime, answer):
+    out = _client(runtime, lambda *a: answer).post("/oauth2/handoff/redeem", json={"token": "tok"})
+    assert out.status_code == 403 and "set-cookie" not in out.headers
+
+
+# ── a set-up without its password ───────────────────────────────────────
+
+def test_an_unfinished_set_up_registers_nobody_and_says_where_it_goes_on(runtime, dashboard):
+    calls, post = dashboard
+    record = json.loads((runtime / "gate.json").read_text())
+    (runtime / "gate.json").write_text(json.dumps({**record, "setup_unfinished": True}))
+    client = _client(runtime, post)
+    for page in ("/oauth2/start", "/oauth2/enroll", "/oauth2/enroll?token=x"):
+        said = client.get(page).text
+        assert "Go on at your computer." in said and "egister this device" not in said
+    assert client.post("/oauth2/enroll/options", json={}).status_code == 403 and calls == []
+
+
+def test_the_link_hands_the_hold_to_the_tab_and_sends_it_nowhere(runtime, dashboard):
+    page = _client(runtime, dashboard[1]).get("/oauth2/handoff").text
+    assert "sessionStorage.setItem('autonomy.setup.hold'" in page
+    assert page.count("redeem',{token:token}") == 1 and "Go on at your computer." in page
