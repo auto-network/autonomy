@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -107,22 +109,6 @@ def _request(client, route):
 @pytest.mark.parametrize(
     ("headers", "cookie", "status"),
     [
-        pytest.param(
-            {}, None, 401,
-            marks=pytest.mark.xfail(
-                reason=(
-                    "pending the default-deny plugin flip (auto-1wwpf.6). The "
-                    "operator-only guard stands down while the human gate is "
-                    "unenforced, so an unidentified caller reaches these "
-                    "destructive routes on an unenrolled dashboard. The wrap "
-                    "authenticates plugin routes UNCONDITIONALLY -- a plugin "
-                    "has no bootstrap window -- so this passes the moment it "
-                    "is wired into the live mount. Left as the pin for that: "
-                    "rewriting it to expect 200 would hide the gap."
-                ),
-                strict=False,
-            ),
-        ),
         ({"Authorization": "Bearer org-a"}, None, 403),
         (
             {
@@ -147,6 +133,27 @@ def test_non_global_callers_are_refused_before_admin_side_effects(
     assert response.status_code == status
     assert calls == []
     assert "test-secret" not in response.text
+
+
+def _changing_routes(routes, before=""):
+    for route in routes:
+        path = before + getattr(route, "path", "")
+        yield from _changing_routes(getattr(route, "routes", None) or (), path)
+        for method in {"DELETE", "PATCH", "POST", "PUT"} & (getattr(route, "methods", None) or set()):
+            if any(part in path for part in ("/missions", "/pillars", "/visitor-tokens", "/api/mission/")):
+                yield method, re.sub(r"\{[^}]*\}", "x", path)
+
+
+def test_nobody_unknown_changes_anything_where_nobody_has_signed_up_yet():
+    """Through the real app: the plugins' mount refuses whoever it doesn't know
+    (route_policy.apply_default_deny), also before anybody has a sign-in here."""
+    from tools.dashboard import server
+
+    asked = sorted(set(_changing_routes(server.app.routes)))
+    assert {("DELETE", "/api/missions/x"), ("DELETE", "/api/pillars/x"), ("POST", "/api/visitor-tokens")} <= set(asked)
+    with TestClient(server.app, raise_server_exceptions=False) as client:
+        answered = {route: client.request(*route, json={}).status_code for route in asked}
+    assert {route: status for route, status in answered.items() if status != 401} == {}
 
 
 @pytest.mark.parametrize("route", ["mission", "pillar", "visitor"])
