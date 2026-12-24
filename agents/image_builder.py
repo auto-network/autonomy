@@ -57,6 +57,7 @@ Runs host-side only (the dashboard worker, the update helper, or
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import logging
@@ -526,7 +527,8 @@ def _build(command: list[str], *, runner, cwd: str | None = None):
     """Run a build until it ends or stands still (:mod:`agents.image_build_run`);
     a *runner* of somebody else's is asked as it is."""
     if runner is subprocess.run:
-        return image_build_run.run(command, cwd=cwd)
+        with image_store():
+            return image_build_run.run(command, cwd=cwd)
     return runner(command, capture_output=True, text=True, **({"cwd": cwd} if cwd else {}))
 
 
@@ -815,6 +817,24 @@ def sweep(
 
 
 REFRESH_PHASES = ("rebuild_base_images", "rebuild_workspace_images")
+
+
+@contextlib.contextmanager
+def image_store(*, clean_up: bool = False):
+    """While Docker's images are written by a build, or removed by a
+    *clean_up*: builds go on beside each other and wait for a clean-up; a
+    clean-up never waits. Yields whether it may go on. A clean-up beside a
+    build takes away what the build is writing, or the image it has just made
+    (24 of 24 builds failed, 2026-12-24)."""
+    path = _refresh_lock_path().with_name("image-store.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB if clean_up else fcntl.LOCK_SH)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def _refresh_lock_path() -> Path:

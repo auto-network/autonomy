@@ -3,16 +3,30 @@ in the dashboard's own namespace, recorded in this machine's Settings."""
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from agents import image_builder
 from tools.dashboard import node_collect
 from tools.fleet.hostsvc import collect
 
 
+NOW = 1_800_000_000.0
+OURS = "label=autonomy.built-from"
+
+
 class NodeDocker:
-    def __init__(self):
+    """*untagged*: ``{id: (repository, label, its digests, a container uses it)}``."""
+
+    def __init__(self, untagged=()):
         self.calls = []
+        self.untagged = dict(untagged)
 
     def run(self, argv, check=True):
         self.calls.append(argv)
@@ -21,6 +35,16 @@ class NodeDocker:
         out = ""
         if argv[:3] == ["docker", "system", "df"]:
             out = "Build Cache\t2.5GB\n"
+        elif argv[:3] == ["docker", "image", "ls"] and "dangling=true" in argv:
+            label = argv[argv.index("dangling=true") + 2] if argv.count("--filter") == 2 else None
+            out = "".join(f"{i}\t{repo}\t1GB\n" for i, (repo, own, _digests, _used) in self.untagged.items()
+                          if label is None or label == own)
+        elif argv[:3] == ["docker", "ps", "-aq"]:
+            out = "c1\n"
+        elif argv[:2] == ["docker", "inspect"]:
+            out = "".join(f"{i}\n" for i, row in self.untagged.items() if row[3])
+        elif argv[:3] == ["docker", "image", "inspect"]:
+            out = "".join(f"{i}\t{self.untagged[i][2]}\n" for i in argv[5:])
         elif argv[:3] == ["docker", "image", "ls"]:
             out = "autonomy-session\taaa\t9.1GB\nautonomy-node\tbbb\t2.5GB\n"
         elif "prune" in argv:
@@ -28,22 +52,125 @@ class NodeDocker:
         return subprocess.CompletedProcess(argv, 0, out, "")
 
 
-def test_a_node_has_only_dockers_rules_run_in_its_own_namespace(monkeypatch):
+def test_a_node_has_only_dockers_rules_run_in_its_own_namespace(monkeypatch, tmp_path):
     docker = NodeDocker()
+    monkeypatch.setattr(image_builder, "_refresh_lock_path", lambda: tmp_path / "b" / "refresh.lock")
     monkeypatch.setattr(node_collect, "_Local", lambda: docker)
     runs = []
     c = node_collect.collectors(write=runs.append, clock=lambda: 1_800_000_000.0)
     assert [r.name for r in c.rules] == list(node_collect.NODE_RULES)
     plan = c.plan(("safe", "standard", "aggressive"))
-    assert {i["rule"] for i in plan} == set(node_collect.NODE_RULES)
+    assert {i["rule"] for i in plan} == {"docker_build_cache", "docker_unused_images"}
     assert [i["target"] for i in plan if i["rule"] == "docker_unused_images"] == ["docker image bbb"]
-    docker.calls.clear()
-    assert c.plan(("safe",)) == [] and not [a for a in docker.calls if a[0] == "docker"]   # nothing by itself
     record = c.run(("safe", "standard"), trigger="reclaim")
     assert record["freed"] == {"docker_build_cache": 1_000_000_000} and record["errors"] == []
     assert runs == [record]
     assert not [a for a in docker.calls if a[0] == "nsenter"]                 # no host prefix
     assert all(a[0] in ("docker", "zfs") for a in docker.calls)
+
+
+LAST, BEFORE, OLDER = ("sha256:" + c * 64 for c in "abc")
+NODE = "ghcr.io/example/autonomy-node"
+UNTAGGED = {
+    "ours": ("<none>", OURS, "", False), "ours-used": ("<none>", OURS, "", True),
+    "built-here": ("<none>", "label=com.docker.compose.project=autonomy", "", False),
+    "older-release": (NODE, None, f"{NODE}@{OLDER}", False),
+    "release-before": (NODE, None, f"{NODE}@{BEFORE}", False), LAST: (NODE, None, "", False),
+    "theirs": ("<none>", None, "", False), "their-app": ("example/shop", None, "", False),
+}
+
+
+@pytest.fixture
+def node(monkeypatch, tmp_path):
+    """``run(docker, hours)``: the clean-up that runs by itself, *hours* after
+    the first; what it changed in Docker and its record."""
+    monkeypatch.setattr(image_builder, "_refresh_lock_path", lambda: tmp_path / "b" / "refresh.lock")
+    monkeypatch.setattr(node_collect.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("tools.data_paths.DATA_ROOT", tmp_path)
+
+    def run(docker, hours):
+        docker.calls.clear()
+        runs = []
+        monkeypatch.setattr(node_collect, "_Local", lambda: docker)
+        node_collect.collectors(write=runs.append, clock=lambda: NOW + hours * 3600).run(("safe",))
+        assert runs[0]["errors"] == []
+        return [a[3] for a in docker.calls if a[:3] == ["docker", "image", "rm"]], runs[0], docker.calls
+    return run
+
+
+def test_by_itself_only_untagged_images_of_ours_go_each_by_its_id(node, tmp_path):
+    history = tmp_path / "release" / "history"
+    history.mkdir(parents=True)
+    for path, digest, at in ((history / "a.env", OLDER, 1), (history / "b.env", BEFORE, 2),
+                             (history.parent / "installed.env", LAST, 3)):
+        path.write_text(f"AUTONOMY_NODE_IMAGE={NODE}@{digest}\n")
+        os.utime(path, (at, at))
+    docker = NodeDocker(UNTAGGED)
+    assert node(docker, 0)[0] == node(docker, 23)[0] == []           # seen, and not yet for a day
+    gone, record, calls = node(docker, 24)
+    assert gone == ["built-here", "older-release", "ours"]
+    assert record["freed"] == {"docker_own_dangling": 3 * 1_000_000_000}
+    assert not [a for a in calls if {"prune", "volume", "builder"} & set(a)]
+
+
+def test_an_image_used_again_in_between_begins_its_day_anew(node):
+    docker = NodeDocker({"ours": ("<none>", OURS, "", False)})
+    node(docker, 0)
+    docker.untagged = {"ours": ("<none>", OURS, "", True)}
+    node(docker, 20)
+    docker.untagged = {"ours": ("<none>", OURS, "", False)}
+    assert node(docker, 30)[0] == node(docker, 53)[0] == []
+    assert node(docker, 54)[0] == ["ours"]
+
+
+def test_no_clean_up_while_an_image_is_built_and_no_build_begins_in_a_clean_up(node, tmp_path):
+    docker = NodeDocker(UNTAGGED)
+    node(docker, 0)
+    with image_builder.image_store(), image_builder.image_store() as both:       # two builds beside each other
+        assert both
+        gone, record, _calls = node(docker, 48)
+    assert gone == [] and {s["why"] for s in record["skipped"]} == {"an image is being built"}
+
+    # What runs every build of ours holds it.
+    during = f"from agents import image_builder as b; from pathlib import Path; b._refresh_lock_path = lambda: Path({str(tmp_path / 'b' / 'refresh.lock')!r})\nwith b.image_store(clean_up=True) as may: print('may', may)"
+    done = image_builder._build([sys.executable, "-c", during], runner=subprocess.run, cwd=str(Path(__file__).parents[3]))
+    assert "may False" in done.stdout
+
+    began = threading.Event()
+
+    def build():
+        with image_builder.image_store():
+            began.set()
+    with image_builder.image_store(clean_up=True) as may:
+        thread = threading.Thread(target=build)
+        thread.start()
+        assert may and not began.wait(0.3)
+    assert began.wait(5)
+    thread.join()
+
+
+def test_a_run_by_itself_that_found_nothing_leaves_no_record(node, monkeypatch):
+    kept, docker = [], NodeDocker({"ours": ("<none>", OURS, "", False)})
+    node(docker, -10_000_000)
+    monkeypatch.setattr(node_collect, "record", kept.append)
+    docker.untagged = {}
+    node_collect.tick()
+    assert kept == []
+
+
+def test_an_update_holds_off_the_clean_up_all_its_way(node, monkeypatch, tmp_path):
+    from tools.dashboard import software_update as su
+    from tools.dashboard import software_update_apply as apply
+
+    seen = []
+
+    def fetched(*_a, **_kw):
+        with image_builder.image_store(clean_up=True) as may:
+            seen.append(may)
+        return {"updated": False}
+    monkeypatch.setattr(su, "lock_path", lambda: tmp_path / "update.lock")
+    monkeypatch.setattr(su, "apply_update", fetched)
+    assert apply.update("u1", sync_clones=lambda: None) is True and seen == [False]
 
 
 def test_runs_are_kept_by_day_and_days_past_retention_dropped(monkeypatch):

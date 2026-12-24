@@ -24,6 +24,7 @@ being made is never taken for an unused one.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import logging
@@ -56,6 +57,16 @@ _GENESIS = re.compile(r"^[0-9a-f]{64}$")
 _VERSION = re.compile(r"^(?P<workspace>.+)-[0-9a-f]{12}$")
 #: Images the session builder is made from (fc-golden-builder's BASES): never
 #: removed, or the next update builds a new builder and every workspace image.
+#: What marks an image as made for this installation (docker_own_dangling):
+#: build.sh's label, which every workspace image built on those has too, and
+#: Compose's on what it builds here; else the name it was fetched under.
+OWN_LABELS = ("autonomy.built-from", "com.docker.compose.project=autonomy")
+OWN_IMAGES = ("autonomy-node", "autonomy-service-gateway", "autonomy-session", "autonomy-session-platform",
+              "autonomy-session-dind", "autonomy-host-terminal")
+#: How long such an image has to have been seen unused before it goes: until
+#: then it may be what an update has just fetched, or a build has just made.
+DANGLING_AGE_S = 24 * 3600.0
+DANGLING_SEEN = "docker-dangling.json"
 DOCKER_KEEP = ("autonomy-session", "autonomy-session-platform", "autonomy-session-dind")
 
 
@@ -83,6 +94,12 @@ RULES = (
     Rule("orphaned_builds", "safe", "run",
          "A build VM and its disk whose build lock no process holds (its driver died).",
          "None: the next golden refresh builds it again."),
+    Rule("docker_own_dangling", "safe", "docker",
+         "An untagged image made for this installation that no container has used for "
+         f"{int(DANGLING_AGE_S // 3600)} h, except those of the installed release and of the one "
+         "before it. Nothing else of the Docker it shares with the computer's owner; "
+         "an untagged image that somebody built on one of ours counts as ours.",
+         "None: nothing names it."),
     Rule("interrupted_uploads", "safe", "spools",
          f"A session bundle upload part older than {int(UPLOAD_STALE_S // 3600)} h (no upload "
          "lasts that long).",
@@ -122,16 +139,22 @@ class Collectors:
     def __init__(self, life, *, state_dir: str = STATE_DIR, sessions_dir: str | None = None,
                  served=None, recipes=None, golden_lock: str = GOLDEN_LOCK,
                  source_root: str = SOURCE_ROOT, source_marker: str = SOURCE_MARKER,
-                 reap=None, clock=time.time, rules=None, prefix=None, record=None):
+                 reap=None, clock=time.time, rules=None, prefix=None, record=None,
+                 image_store=None, keep_images=None):
         """*rules*: the names of the rules this machine has (all by default; a
         dashboard node has only Docker's, node_collect.py). *prefix*: how a
         command reaches the machine's own namespace (HOST, nsenter, from the
         host service's container; nothing where the process already runs
-        there). *record(run)*: where a run is kept (collect.json by default)."""
+        there). *record(run)*: where a run is kept (collect.json by default).
+        *image_store()*: a context that says whether Docker's images may be
+        cleaned now, and holds back the builds meanwhile. *keep_images()*:
+        the digests of images that stay whatever else holds."""
         self.life, self.state_dir, self.clock = life, state_dir, clock
         self.rules = tuple(r for r in RULES if rules is None or r.name in rules)
         self.prefix = list(HOST if prefix is None else prefix)
         self.record = record
+        self.image_store = image_store or (lambda: contextlib.nullcontext(True))
+        self.keep_images = keep_images or frozenset
         self.sessions_dir = sessions_dir or os.path.join(state_dir, "sessions")
         if served is None or recipes is None:
             from tools.fleet.hostsvc import golden_refresh
@@ -177,7 +200,7 @@ class Collectors:
     def _run(self, tiers, trigger: str, org: str | None) -> dict:
         record = {"at": self.clock(), "trigger": trigger, "tiers": list(tiers), "org": org, "freed": {},
                   "items": [], "skipped": [], "errors": []}
-        with self._golden_lock() as (golden_held, golden_why):
+        with self._golden_lock() as (golden_held, golden_why), self.image_store() as images_free:
             for item in self.plan(tiers, org):
                 rule = item["rule"]
                 if item.get("error"):
@@ -187,6 +210,10 @@ class Collectors:
                         and not golden_held:
                     record["skipped"].append({"rule": rule, "target": item["target"],
                                               "why": golden_why})
+                    continue
+                if item["kind"] == "docker" and not images_free:
+                    record["skipped"].append({"rule": rule, "target": item["target"],
+                                              "why": "an image is being built"})
                     continue
                 try:
                     freed = self._apply(item)
@@ -242,6 +269,49 @@ class Collectors:
         # reap_orphans finds and stops them in one step; its result is the item.
         return [{"target": "build VMs no process drives", "bytes": None,
                  "why": "their build lock is free", "action": ("reap",)}]
+
+    def _plan_docker_own_dangling(self, snaps, used):
+        def untagged(*more):
+            return [line.split("\t") for line in self._docker(
+                "image", "ls", "--no-trunc", "--filter", "dangling=true", *more,
+                "--format", "{{.ID}}\t{{.Repository}}\t{{.Size}}").splitlines() if line.count("\t") == 2]
+
+        own = {image: size for label in OWN_LABELS for image, _repo, size in untagged("--filter", f"label={label}")}
+        own.update((image, size) for image, repo, size in untagged() if repo.rsplit("/", 1)[-1] in OWN_IMAGES)
+        containers = self._docker("ps", "-aq").split() if own else []
+        inuse = set(self._docker("inspect", "--format", "{{.Image}}", *containers).split()) if containers else set()
+        kept = set(self.keep_images()) if own else set()
+        looked = self._docker("image", "inspect", "--format", "{{.Id}}\t{{join .RepoDigests \" \"}}", *sorted(own)) if own else ""
+        idle = {}
+        for line in looked.splitlines():
+            image, _, digests = line.partition("\t")
+            if image in own and image not in inuse \
+                    and not kept & {image, *(d.rpartition("@")[2] for d in digests.split())}:
+                idle[image] = own[image]
+        path, now = os.path.join(self.state_dir, DANGLING_SEEN), self.clock()
+        before = self._read_json(path) or {}
+        seen = {image: min(before.get(image, now), now) for image in idle}
+        if seen != before:
+            os.makedirs(self.state_dir, exist_ok=True)
+            with open(path + ".tmp", "w") as f:
+                json.dump(seen, f)
+            os.replace(path + ".tmp", path)
+        out = []
+        for image, size in sorted(idle.items()):
+            if now - seen[image] >= DANGLING_AGE_S:
+                try:
+                    size = docker_bytes(size)
+                except ValueError:
+                    size = None
+                out.append({"target": f"docker image {image}", "bytes": size, "why": "untagged, no container uses it",
+                            "action": ("docker", ["image", "rm", image])})
+        return out
+
+    def _docker(self, *args) -> str:
+        r = self.life.run(self.prefix + ["docker", *args], check=False)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "").strip() or f"docker {args[0]} rc={r.returncode}")
+        return r.stdout or ""
 
     def _plan_interrupted_uploads(self, snaps, used):
         root = os.path.join(self.sessions_dir, "bundle")

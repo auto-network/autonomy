@@ -117,11 +117,12 @@ def test_safe_keeps_the_current_builder_and_every_image_a_vm_or_build_clones(hos
     assert not [i for i in plan if "node-" in str(i["target"]) or "retired" in str(i["target"])]
 
 
-def test_no_docker_rule_runs_by_itself_and_none_touches_volumes(host):
+def test_no_prune_runs_by_itself_and_none_touches_volumes(host):
     """What the timer, a start and a golden refresh collect is the safe tier;
     a machine's Docker is also its owner's own."""
-    collectors, _life, _tmp, _now = host
-    assert not [i for i in collectors.plan(("safe",)) if i["kind"] == "docker"]
+    collectors, life, _tmp, _now = host
+    collectors.run(("safe",))
+    assert not [call for call in life.calls if "prune" in call]
     asked = [i["action"][1] for i in collectors.plan(collect.TIERS) if i["kind"] == "docker"]
     assert asked and not [argv for argv in asked if "volume" in argv]
 
@@ -163,7 +164,7 @@ def test_a_safe_run_collects_and_records_what_it_freed_per_rule(host):
     assert record["errors"] == [] and record["skipped"] == []
     assert record["freed"]["expired_builders"] == 26 * GIB
     assert record["freed"]["expired_workspace_images"] == 3 * GIB
-    assert not [call for call in life.calls if "docker" in call]
+    assert not [call for call in life.calls if "docker" in call and "ls" not in call]
     assert "session-builder-0ld000000001" not in life.goldens and BUILDER in life.goldens
     assert ["zfs", "destroy", "-r", "data/fc/golden/session-builder-0ld000000002"] not in life.calls
     assert not dead.exists() and kept.exists() and live.exists()

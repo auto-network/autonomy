@@ -169,7 +169,9 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         sync_clones = wm.sync_platform_clones_to_checkout
     path = su.lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as lock:
+    # Holding the image store: no clean-up takes what is fetched or built here
+    # before a service runs on it.
+    with open(path, "a") as lock, image_builder.image_store():
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             result = su.apply_update(update_id, automatic=automatic,

@@ -5,18 +5,23 @@ process's own namespace and recorded in Settings (autonomy.machine.collect-run).
 A node's Docker builds session and node images (image_builder, deploy
 publish-images) and keeps their dangling layers and build cache; SJC-2 filled
 its disk with abandoned image builds (2026-11-30). That Docker is also the
-person's own whose computer it is, so none of these rules runs by itself: each
-only when somebody asks for its tier. Run folders are not collected here.
+person's own whose computer it is: the one rule that runs by itself, every
+collect.COLLECT_INTERVAL_S (docker_own_dangling), removes old untagged images
+made for this installation, each by its id, and never beside a build of ours;
+no prune, no volumes, no build cache. The others only when somebody asks for
+their tier. Run folders are not collected here.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from tools.graph.schemas.machine_collect import (
     MACHINE_COLLECT_SCHEMA_REVISION,
@@ -28,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 #: The rules a dashboard node has: Docker's. (Its images are kept by the rule's
 #: own list: the session builder's base images are never removed.)
-NODE_RULES = ("docker_build_cache", "docker_unused_images")
+NODE_RULES = ("docker_own_dangling", "docker_build_cache", "docker_unused_images")
 STORE = "machine"
 
 
@@ -42,13 +47,28 @@ class _Local:
 
 
 def collectors(*, write=None, clock=time.time):
+    from agents.image_builder import image_store
     from tools.fleet.hostsvc import collect
 
-    # The run lock only (runs take turns); the record is in Settings.
+    # The run lock (runs take turns) and since when an image is unused; the
+    # record is in Settings.
     lock_dir = os.path.join(tempfile.gettempdir(), "autonomy-node-collect")
     return collect.Collectors(_Local(), state_dir=lock_dir, served=lambda: [],
                               recipes=lambda genesis: [], rules=NODE_RULES, prefix=[],
-                              record=write or record, clock=clock)
+                              record=write or record, clock=clock,
+                              image_store=lambda: image_store(clean_up=True), keep_images=release_images)
+
+
+def release_images() -> set[str]:
+    """The digests of the installed release's images and of those of the one
+    before it, which going back takes (install-published.sh writes both)."""
+    from tools.data_paths import DATA_ROOT
+
+    release = Path(DATA_ROOT) / "release"
+    before = sorted((release / "history").glob("*.env"), key=lambda p: p.stat().st_mtime)[-1:]
+    here = release / "installed.env"
+    return {digest for path in [*before, *([here] if here.exists() else [])]
+            for digest in re.findall(r"@(sha256:[0-9a-f]{64})", path.read_text(encoding="utf-8"))}
 
 
 def _key(at: float) -> str:
@@ -68,6 +88,12 @@ def record(run: dict) -> None:
     days = {m.key.split(":", 1)[0] for m in settings_ops.read_set(MACHINE_COLLECT_SET_ID, org=STORE).members}
     for day in sorted(d for d in days if d < cut):
         settings_ops.remove_settings_by_key_prefix(MACHINE_COLLECT_SET_ID, prefix=day, org=STORE)
+
+
+def tick() -> None:
+    """One run by itself; nothing is recorded of one that found nothing."""
+    collectors(write=lambda run: record(run) if run["items"] or run["skipped"] or run["errors"] else None).run(
+        ("safe",), trigger="schedule")
 
 
 def runs(limit: int = 50) -> list[dict]:
