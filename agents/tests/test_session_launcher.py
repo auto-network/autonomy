@@ -1926,7 +1926,8 @@ def test_beads_credential_key_is_masked(
     specs = _mount_specs(captured_run[0])
     from tools.data_paths import resolve_store
     assert f"{resolve_store('beads')}:/data/.beads" not in specs
-    assert f"{session_launcher.DATA_ROOT}/trackers-of-sessions/org-test-org:/data/.beads" in specs
+    (given,) = [spec for spec in specs if spec.endswith(":/data/.beads")]
+    assert given.endswith("/trackers-of-sessions/org-test-org:/data/.beads")
     assert "/dev/null:/data/.beads/.beads-credential-key:ro" in specs
 
 

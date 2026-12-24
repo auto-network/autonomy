@@ -4,7 +4,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from agents import organization_trust
-from tools.dashboard import attention_routes, org_membership_routes
+from tools.dashboard import api_auth, attention_routes, org_membership_routes, unlock_routes
 from tools.graph import org_ops
 
 
@@ -31,6 +31,17 @@ def test_the_person_changes_it(client, monkeypatch):
     assert client.said == {"library": True}
 
 
-def test_nobody_else_does(client):
-    answer = client.put("/api/orgs/library/trust", json={"full": True}, headers={"Authorization": "Bearer a-sessions"})
+@pytest.mark.parametrize("kind", [k for k in api_auth.ApiPrincipalKind if k is not api_auth.ApiPrincipalKind.OPERATOR_COOKIE])
+def test_nobody_else_does(client, monkeypatch, kind):
+    monkeypatch.setattr(unlock_routes, "gate_enforced", lambda: True)
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _request: api_auth.ApiPrincipal(kind, subject="x", org="library"))
+    answer = client.put("/api/orgs/library/trust", json={"full": True}, headers={"Origin": "http://testserver"})
     assert answer.status_code in (401, 403) and client.said == {}
+
+
+def test_nor_does_another_page_in_their_browser(client, monkeypatch):
+    monkeypatch.setattr(api_auth, "principal_from_request",
+                        lambda _request: api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.OPERATOR_COOKIE, subject="x"))
+    for origin in ({}, {"Origin": "https://elsewhere.example"}):
+        assert client.put("/api/orgs/library/trust", json={"full": True}, headers=origin).status_code == 403
+    assert client.said == {}

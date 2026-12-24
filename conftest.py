@@ -130,6 +130,21 @@ def _every_organization_is_trusted(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sessions_trackers_of_ones_own(tmp_path_factory, monkeypatch):
+    """A session's start writes its tracker's folder (agents/session_tracker.py)
+    into the data folder; a test that starts one without a data folder of its
+    own gets one, never the checkout's."""
+    from agents import session_tracker
+    whole, checkouts = session_tracker.folder, Path(__file__).resolve().parent / "data"
+
+    def folder(org, *, beads_root, data_root):
+        if Path(data_root).resolve() == checkouts:
+            data_root = tmp_path_factory.getbasetemp() / "data-of-starts"
+        return whole(org, beads_root=beads_root, data_root=data_root)
+    monkeypatch.setattr(session_tracker, "folder", folder)
+
+
+@pytest.fixture(autouse=True)
 def _no_session_image_builds(request, monkeypatch):
     """Booting the dashboard app (``with TestClient(app)``) starts
     image_build_worker, whose startup sweep rebuilds the session base images
