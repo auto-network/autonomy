@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.env_sources import CREDENTIAL_ENV_PREFIX
-from tools.graph import ops, org_ops
+from tools.graph import cross_org, ops, org_ops
 from tools.graph.schemas.github_credential import entry_here
 from tools.graph.schemas.registry import get_schema
 from tools.graph.schemas.workspace import (
@@ -1326,6 +1326,8 @@ def _load_org_overrides_uncached() -> dict[str, OrgOverride]:
             out[m.key] = _org_override_from_payload(m.key, m.payload)
         return out
     for ref in refs:
+        if cross_org.is_mirror(ref.slug):
+            continue
         # ``peers=[]`` — each org publishes its own identity Setting;
         # cross-org merge here would double-register every org's row
         # from every iteration (auto-txg5.4).
@@ -1334,7 +1336,45 @@ def _load_org_overrides_uncached() -> dict[str, OrgOverride]:
         ).members
         for m in members:
             out.setdefault(m.key, _org_override_from_payload(m.key, m.payload))
+    # An organization only followed has a say about itself and nobody else, and
+    # is found under the name it has here, not the one it sent.
+    own = [ref.slug for ref in refs if not cross_org.is_mirror(ref.slug)]
+    taken = {name.casefold() for slug in own
+             for name in (slug, out[slug].name if slug in out else None) if name}
+    for ref in refs:
+        if cross_org.is_mirror(ref.slug):
+            out[ref.slug] = _followed_identity(ref.slug, taken)
     return out
+
+
+#: How Autonomy's own feed, and the guides that come with the software, look
+#: where the feed brought no profile of its own.
+_PLATFORM_IDENTITY = {"name": "Autonomy", "color": "#6C63FF",
+                      "favicon": "/static/icon-192.png"}
+
+
+def _followed_identity(slug: str, taken: set[str]) -> OrgOverride:
+    """How a followed organization is shown: by the name and picture it gives
+    itself, reduced to plain text and an embedded picture (an address would
+    tell its owner who is looking). A name that is already one of ours, or
+    Autonomy's without being it, isn't taken over; the short name stands."""
+    from tools.graph import from_others
+
+    ours = cross_org.is_platform_mirror(slug)
+    sent = next((m.payload for m in ops.read_set(ORG_SET_ID, org=slug, peers=[]).members
+                 if isinstance(m.payload, dict)), {})
+    look = dict(_PLATFORM_IDENTITY) if ours else {}
+    name = from_others.attribute(sent.get("name"), 60)
+    said = name.casefold()
+    if name and (ours or (said not in taken and _PLATFORM_IDENTITY["name"].casefold() not in said)):
+        look["name"] = name
+    look["byline"] = from_others.attribute(sent.get("byline"), 120)
+    if _re.fullmatch(r"#[0-9a-fA-F]{6}", str(sent.get("color") or "")):
+        look["color"] = sent["color"]
+    icon = str(sent.get("icon_data_uri") or "")
+    if _re.fullmatch(r"data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+", icon):
+        look["icon_data_uri"] = icon
+    return _org_override_from_payload(slug, look)
 
 
 def _org_override_from_payload(slug: str, payload: dict) -> OrgOverride:

@@ -570,3 +570,28 @@ def test_it_may_be_followed_under_any_name(tmp_path, monkeypatch, name):
                         lambda self: {"p": 300})
     assert asyncio.run(follower._sync_follow_scope(name, row)) == "ok"
     assert set(_mirror_sources(mirror)) == {"s1"}
+
+
+def test_the_bytes_of_a_follow_are_counted_for_its_scope(tmp_path, monkeypatch):
+    """The Machines page said 0 B received for a feed that had arrived
+    (auto-7sl40)."""
+    import dataclasses as dc
+
+    from tools.network import fleet_sync_traffic
+
+    counted = []
+    monkeypatch.setattr(fleet_sync_traffic, "record_bytes",
+                        lambda **kw: counted.append(kw))
+    server = _build_server(tmp_path, floor_at=100, rows=[("s1", 100, "published")])
+    channel = _ServerChannel(server)
+
+    async def dial(_row):
+        return channel
+
+    follower, _mirror = _follower(tmp_path, connect=dial)
+    follower.config = dc.replace(follower.config, telemetry_recorder=lambda *a, **k: {})
+    row = {"org_uuid": ORG, "rendezvous": "https://relay/l/tok", "link_pub": "ab" * 32}
+    assert asyncio.run(follower._sync_follow_scope(SLUG, row)) == "ok"
+    assert counted == [{"transport": "relay", "direction": "received", "scope": SLUG,
+                        "amount": sum(len(f) for f in channel._frames)}]
+    assert counted[0]["amount"] > 0

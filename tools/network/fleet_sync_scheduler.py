@@ -5328,11 +5328,12 @@ class FleetSyncScheduler:
             )
             logger.info("follow: %r rendezvous unreachable: %s", scope, exc)
             return "unreachable"
+        received = [0]
         try:
             await channel.send_message(json.dumps(
                 {"v": 1, "op": "follow", "request": request}
             ).encode())
-            return await self._follow_receive(scope, store, channel)
+            return await self._follow_receive(scope, store, channel, received)
         except _FollowRefusal as refusal:
             await self._record_follow_status(
                 scope, store, outcome=refusal.kind, refusal=refusal.kind,
@@ -5343,12 +5344,23 @@ class FleetSyncScheduler:
         finally:
             with contextlib.suppress(Exception):
                 await channel.close()
+            # A follow has no peer machine to keep a row for; its bytes count
+            # for its scope, as every other pull's do.
+            if self.config.telemetry_recorder is not None and received[0]:
+                from tools.network import fleet_sync_traffic
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        fleet_sync_traffic.record_bytes, transport="relay",
+                        direction="received", scope=scope, amount=received[0])
 
     async def _follow_receive(
         self, scope: str, store: "SQLiteFleetSyncStore", channel,
+        received: list[int] | None = None,
     ) -> str:
         """Read and apply one follow reply. Raises :class:`_FollowRefusal` on a
-        typed refusal; returns the outcome on a completed reply."""
+        typed refusal; returns the outcome on a completed reply. *received*
+        is a one-entry list the bytes of the reply are added to."""
+        received = [0] if received is None else received
         digest = hashlib.sha256()
         message_count = 0
         opened_projected = False
@@ -5382,6 +5394,7 @@ class FleetSyncScheduler:
             first_allowance_s=self.config.pull_first_frame_allowance_s,
             silence_limit_s=self.config.pull_stream_silence_limit_s,
         ):
+            received[0] += len(message)
             if message.startswith(_REFUSAL_MAGIC):
                 kind = _follow_refusal_kind(message)
                 if kind == "schema-refused":
