@@ -345,8 +345,10 @@ def test_the_workspace_access_choice_is_kept_before_the_request_and_read_back():
     assert "readWorkspaceAccess();" in PAGE_JS
 
 
-def test_finishing_joining_keeps_the_choice_first_too():
-    """'Finish joining' shows the same choice; it is kept before the resume,
-    as before a request."""
+def test_finishing_joining_neither_shows_nor_keeps_the_choice():
+    """The choice was made when asking and is kept; what was said later on the
+    organization's page stands. 'Finish joining' hides it and keeps nothing."""
     resume = PAGE_JS[PAGE_JS.index("function offerResume"):PAGE_JS.index("function wireAccept")]
-    assert "keepWorkspaceAccess().then(function () { return session.resume(); })" in resume
+    assert 'show("invite-access-box", false)' in resume
+    assert "keepWorkspaceAccess" not in resume
+    assert 'id="invite-access-box"' in TEMPLATE

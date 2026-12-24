@@ -29,7 +29,7 @@ function page(answer) {
   const access = w.AutonomyNetworkJoin._access;
   access.setInvite('ab'.repeat(32));
   const radio = (v) => w.document.querySelector(`input[value="${v}"]`);
-  const tap = (v) => { radio(v).checked = true; radio(v).dispatchEvent(new w.Event('change', { bubbles: true })); };
+  const tap = (v) => radio(v).click();          // as a person taps: no change event on the one chosen already
   return { w, access, radio, tap, sent, release };
 }
 
@@ -48,4 +48,37 @@ test('the answer that comes after a tap changes nothing', async () => {
   assert.equal(radio('sandboxed').checked, true, 'Full trust is not put back');
   await access.keep();
   assert.deepEqual(sent, [{ full: false }], 'what was tapped is kept');
+});
+
+test('what was read and shown untouched is kept by nobody; a choice not read is kept as shown', async () => {
+  // Asked with Full, joined, later Sandboxed on the organization's page;
+  // the link opened again and Finish joining: the page read Full, nobody
+  // touched it, and nothing is stored as if said now.
+  let p = page({ full: true });
+  let reading = p.access.read(); p.release(); await reading;
+  await p.access.keep();
+  assert.deepEqual(p.sent, [], 'no PUT for what was only read');
+  // Touched, even back to the same: kept.
+  p.tap('sandboxed'); p.tap('full');
+  await p.access.keep();
+  assert.deepEqual(p.sent, [{ full: true }]);
+  // Nothing kept before (null): Sandboxed shown is kept.
+  p = page({ full: null });
+  reading = p.access.read(); p.release(); await reading;
+  await p.access.keep();
+  assert.deepEqual(p.sent, [{ full: false }]);
+  // The reading never came: what the person sees is what counts.
+  p = page({ full: true });
+  await p.access.keep();
+  assert.deepEqual(p.sent, [{ full: false }]);
+});
+
+test('a tap on Sandboxed, chosen from the start, counts as touched', async () => {
+  const p = page({ full: true });
+  const reading = p.access.read();
+  p.tap('sandboxed');                       // already checked: click only, no change
+  p.release(); await reading;
+  assert.equal(p.radio('sandboxed').checked, true);
+  await p.access.keep();
+  assert.deepEqual(p.sent, [{ full: false }]);
 });

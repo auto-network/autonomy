@@ -322,8 +322,12 @@
 
   // Once the person has tapped a choice, what comes back late changes nothing.
   var accessTouched = false;
+  // What the kept choice said when read (true/false), or undefined when it
+  // couldn't be read or hasn't come.
+  var accessRead;
   if (typeof document !== "undefined") {
-    document.addEventListener("change", function (event) {
+    // By click: a tap on the choice that is chosen already fires no change.
+    document.addEventListener("click", function (event) {
       if (event.target && event.target.name === "workspace-access") accessTouched = true;
     });
   }
@@ -333,7 +337,9 @@
     return fetch(accessAddress(), { credentials: "same-origin", cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (body) {
-        if (accessTouched || !body || body.full === null || body.full === undefined) return;
+        if (!body || body.full === null || body.full === undefined) return;
+        accessRead = !!body.full;
+        if (accessTouched) return;
         var pick = document.querySelector('.njoin input[name="workspace-access"][value="' + (body.full ? "full" : "sandboxed") + '"]');
         if (pick) pick.checked = true;
       })
@@ -342,6 +348,9 @@
 
   async function keepWorkspaceAccess() {
     var full = chosenFull();             // read once: a tap meanwhile is the next keep's
+    // What's shown is exactly the kept choice and nobody touched it: keep
+    // nothing, so an older choice never comes back as if said just now.
+    if (!accessTouched && accessRead !== undefined && accessRead === full) return;
     var response = await fetch(accessAddress(), {
       method: "PUT", credentials: "same-origin", cache: "no-store",
       headers: { "Content-Type": "application/json" },
@@ -608,6 +617,9 @@
       + "the organization has approved your request, you can finish joining "
       + "from here.");
     say("joins-line", "");
+    // The choice was made when asking and is kept; what was said later on
+    // the organization's page stands. Finishing neither shows nor keeps it.
+    show("invite-access-box", false);
     if (!button) return;
     button.textContent = "Finish joining";
     button.classList.remove("hidden");
@@ -616,8 +628,7 @@
       button.disabled = true;
       say("accept-hint", "");
       var brandName = ($("org-name") && $("org-name").textContent) || "";
-      // Finishing shows the same choice: it is kept first here too.
-      keepWorkspaceAccess().then(function () { return session.resume(); })
+      session.resume()
         .then(function (result) {
           if (result === null) { button.disabled = false; return null; }
           if (result.state === "pending") { zeroHeld(); showWaiting(brandName); return poll(brandName, null); }
