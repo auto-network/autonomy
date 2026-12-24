@@ -632,6 +632,13 @@ async def status(*, enrollment_link: bool = False) -> dict:
     return result
 
 
+def stored() -> dict:
+    """What :func:`status` says of the choice itself, without looking whether
+    it works: from the recorded row alone. Raises when that can't be read."""
+    row = current() or {}
+    return {"mode": row.get("mode"), "origin": row.get("origin"), "recorded": bool(row)}
+
+
 def address_preview() -> dict | None:
     """The parts onboarding shows as a fill-in-the-blank address,
     ``<app>.<slug>-<suffix>.<zone>``: the slug the display name would give, and

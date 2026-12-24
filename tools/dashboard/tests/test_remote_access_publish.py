@@ -319,6 +319,35 @@ def test_status_is_single_flight_and_cached_briefly(remote_api, monkeypatch):
     assert probes["n"] == 1
 
 
+def test_what_is_recorded_is_said_without_trying_the_address(remote_api, monkeypatch):
+    """Just arrived at the address, the try from outside can take many
+    seconds; that a choice was made is known at once."""
+    from tools.dashboard import service_status
+
+    async def tried(*_args, **_kw):
+        raise AssertionError("the address was tried")
+    monkeypatch.setattr(service_status, "service_status", tried)
+    path = "/api/network/remote-access/status?stored=1"
+
+    def said(**headers):
+        return remote_api.client.get(path, headers={**_headers(), **headers}).json()
+    assert said() == {"ok": True, "status": {"mode": None, "origin": None, "recorded": False}}
+    origin = _publish(remote_api.client, mode="autonomy").json()["remote_access"]["origin"]
+    now = {"ok": True, "status": {"mode": "autonomy", "origin": origin, "recorded": True}}
+    assert said() == said(**{"X-Forwarded-Host": origin.removeprefix("https://")}) == now
+    full = "/api/network/remote-access/status"
+    assert (remote_api.client.get(path).status_code == remote_api.client.get(full).status_code) and (
+        remote_api.client.get(path).status_code in (401, 403))
+
+
+def test_a_choice_that_cannot_be_read_is_not_called_none(remote_api, monkeypatch):
+    def unreadable():
+        raise OSError("the disk is away")
+    monkeypatch.setattr(remote_api.remote_access, "current", unreadable)
+    with pytest.raises(OSError):
+        remote_api.remote_access.stored()
+
+
 @pytest.mark.parametrize("body, code", [
     ({"mode": "carrier-pigeon"}, "invalid_mode"),
     ({"mode": "autonomy", "session_id": "x"}, "unknown_fields"),

@@ -4872,7 +4872,9 @@ async def post_remote_access_gate_handoff(request: Request) -> JSONResponse:
 
 @remote_api.remote("fleet")
 async def get_remote_access_status(request: Request) -> JSONResponse:
-    """The staged progress onboarding polls every few seconds."""
+    """The staged progress onboarding polls every few seconds. ``?stored=1``:
+    only what is recorded, at once; the progress is tried from outside first,
+    which can take many seconds just after somebody arrived there."""
     _org, refused = _remote_access_org(request)
     if refused is not None:
         return refused
@@ -4888,6 +4890,9 @@ async def get_remote_access_status(request: Request) -> JSONResponse:
         if not local:
             return _service_publication_error("through_gateway", 403)
         return await _forwarded(request, machine)
+    if request.query_params.get("stored") == "1":
+        return JSONResponse({"ok": True, "status": await asyncio.to_thread(remote_access.stored)},
+                            headers={"Cache-Control": "no-store"})
     return JSONResponse({"ok": True, "status": await remote_access.status(enrollment_link=local)},
                         headers={"Cache-Control": "no-store"})
 
