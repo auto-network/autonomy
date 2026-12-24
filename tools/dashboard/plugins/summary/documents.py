@@ -36,6 +36,10 @@ class CantStart(Exception):
     """No session could be started; its words are for the operator."""
 
 
+#: What stands before the words of a list item, a heading or a quote.
+LEAD = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)]|#{1,6}|>)\s+\S")
+
+
 class DocumentService:
     def __init__(self, messages: MessageService, writers, *, read: Callable[[str, str], dict | None],
                  suggest: Callable[..., dict], keep: Callable[..., dict], undo: Callable[..., dict], me: Callable[[str], str],
@@ -354,6 +358,8 @@ class DocumentService:
         a = note_suggestions.units(source[:source.index(before)])
         spot = (a, a + note_suggestions.units(before))
         found = note_passages.whole(document["blocks"], source, spot, after)
+        if found is None and LEAD.match(before):
+            return no("leave out the mark in front (the -, the number or the #): it stays as it is, only the words after it change")
         if found is None:
             return no("they couldn't see that in the text: one proposal changes words of one paragraph, heading or list item, "
                       "not of a table or code, and not several paragraphs at once; make one proposal for each")

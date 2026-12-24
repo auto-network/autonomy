@@ -757,7 +757,8 @@ def test_a_line_break_does_not_hide_a_proposal(orgs_root):  # noqa: F811
 @pytest.mark.parametrize("before, after, why, says", [
     ("Nowhere.", "x", "w", "isn't in the note"), ("ck", "x", "w", "appears 2 times"), ("Push hard.", "Push hard.", "w", "same as the old"),
     ("Push hard.", "Push.", "", "why"), ("Push hard.", "Push.", "See auto-1222-000000.", "a session id"), ("", "x", "w", "--before"),
-    ("Push hard.\n2. **Sweep.**", "x", "w", "one paragraph"), ("Push hard.", "Push.", "w" * 200, "160 characters")])
+    ("Push hard.\n2. **Sweep.**", "x", "w", "one paragraph"), ("2. **Sweep.**", "2. **Mop.**", "w", "leave out the mark"),
+    ("## Closing up", "## Closing", "w", "leave out the mark"), ("Push hard.", "Push.", "w" * 200, "160 characters")])
 def test_a_proposal_they_could_not_see_or_understand_is_refused(d, before, after, why, says):
     out = propose(d, before, after, why)
     assert out["status"] == "rejected" and says in out["error"] and waiting(d) == []
