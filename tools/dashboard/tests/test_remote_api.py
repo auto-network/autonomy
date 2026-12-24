@@ -209,7 +209,7 @@ def _session_routes():
             if getattr(r, "routes", None) and not hasattr(r, "endpoint"):
                 yield from walk(r.routes, prefix + r.path)
             elif (rule := remote_api.rule_of(getattr(r, "endpoint", None))) and remote_api.ORG in rule.kinds and rule.session_field:
-                yield prefix + r.path, rule
+                yield (prefix + r.path, *sorted(r.methods or ())), rule
     return dict(walk(server.app.routes))
 
 
@@ -219,8 +219,11 @@ def test_every_route_that_names_a_session_asks_whose_it_is(monkeypatch):
     _sessions(monkeypatch, {"mine": {"org": "alpha", "owner_persona": PERSONA}, "theirs": {"org": "alpha", "owner_persona": OTHER},
                             "operators": {"org": "alpha", "owner_persona": None}})
     routes = _session_routes()
-    assert {"/api/session/send", "/api/session/{tmux_name}/output/{path:path}", "/api/session/{project}/{session_id}/tail"} <= set(routes)
-    assert any("terminal" in p and "stream" in p for p in routes) and any("summary" in p for p in routes)
+    paths = {path for path, *_methods in routes}
+    assert {"/api/session/send", "/api/session/{tmux_name}/output/{path:path}", "/api/session/{project}/{session_id}/tail"} <= paths
+    assert any("terminal" in p and "stream" in p for p in paths) and any("summary" in p for p in paths)
+    # Reading and writing on one path are two routes, and both ask.
+    assert sum(path == "/api/session/{tmux_name}/uploads" for path, *_methods in routes) == 2
 
     def asked(rule, name, caller):
         request = SimpleNamespace(path_params={rule.session_field: name}, scope={})
@@ -606,3 +609,34 @@ def test_a_body_buffered_at_once_and_delivered_slowly_is_waited_for_until_the_fa
     record, _rest = asyncio.run(remote_api.call(target, "POST", "/api/x", body=body(),
                                                 timeout=0.3))
     assert record.get("ok") and record["result"]["delivered"] == total, record
+
+
+def test_the_list_of_files_sent_is_the_sessions_persons_only(monkeypatch):
+    """The route as it is served, with a file really sent. A session another
+    person has and one that isn't there answer alike: no files. So nobody
+    learns that it exists, and nothing of it is read."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import server
+
+    _sessions(monkeypatch, {"operators": {"org": "alpha", "owner_persona": None}, "theirs": {"org": "alpha", "owner_persona": OTHER},
+                            "mine": {"org": "alpha", "owner_persona": PERSONA}})
+    monkeypatch.setattr("tools.dashboard.org_identity.session_org_slug", lambda row: row.get("org"))
+    read = []
+
+    def rows(*_args, where_payload, **_kw):
+        read.append(where_payload["target_session"])
+        return SimpleNamespace(members=[SimpleNamespace(key="k", payload={**where_payload, "filename": "plan.pdf"})])
+    monkeypatch.setattr(server.settings_ops, "read_set", rows)
+    [route] = [r for r in server.app.routes if getattr(r, "path", "") == "/api/session/{tmux_name}/uploads" and "GET" in r.methods]
+    member = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.REMOTE_MEMBER, subject=MACHINE, org="alpha", persona_id=PERSONA)
+
+    def asked(name):
+        answer = asyncio.run(route.endpoint(Request({
+            "type": "http", "method": "GET", "path": f"/api/session/{name}/uploads", "query_string": b"", "headers": [],
+            "path_params": {"tmux_name": name}, "state": {"api_principal": member}, remote_api.SCOPE_KEY: MEMBER})))
+        return answer.status_code, json.loads(answer.body)
+    for name in ("operators", "theirs", "nobodys"):
+        assert asked(name) == (200, {"uploads": []})
+    assert read == []
+    assert asked("mine")[1]["uploads"][0]["payload"]["filename"] == "plan.pdf"
