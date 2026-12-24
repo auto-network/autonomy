@@ -154,7 +154,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import session_harness
-from tools.dashboard import first_setup, plain_listener, worker_handoff
+from tools.dashboard import first_setup, plain_listener, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -11369,33 +11369,29 @@ def _no_launch_command(cfg: dict, harness: str | None, otherwise: str) -> Runtim
     return RuntimeError(otherwise)
 
 
-def _require_workspace_images(proj) -> None:
-    """Refuse a start, in plain words, whose image can't be there: the base
-    image it needs is absent, or it is absent itself and nobody here builds it.
-    Only when Docker says so; one that doesn't answer refuses nobody."""
-    builder = image_builder.builder_of(proj.image, proj.graph_project)
-    dockerfile = builder and workspace_settings.resolve_provision(
-        builder, org=proj.graph_project).get("dockerfile")
-    image_build_worker.require_session_images(proj.image, dockerfile)
-    if not builder and image_builder.images_here(
-            [proj.image], timeout=image_builder.SESSION_LOOK_S) == image_builder.ABSENT:
-        raise launch_failures.LaunchFailure("image-not-here")
+def _workspace_of_start(config: dict):
+    """The workspace a start or a resume is for, of the organization it names."""
+    if config.get("workspace_org"):
+        return workspace_settings._workspaces_in_org(config["workspace_org"])[str(config["project_id"])]
+    return workspace_settings.get_workspace(str(config["project_id"]))
 
 
-def _renew_workspace_image(proj, tmux_name: str, writer: SessionLifecycleStateWriter) -> None:
-    """Build the image *proj* starts, its own or another workspace's, when it
-    is absent here or its resolved dockerfile is stale. The background builder
-    normally builds within seconds of a provision write, so this stage covers
-    the race window and the fresh-machine case. A stale image never launches
-    silently; a failed build fails the launch with the builder's error."""
-    builder = image_builder.builder_of(proj.image, proj.graph_project)
-    staleness = builder and image_builder.image_staleness(proj.graph_project, builder)
-    if not staleness:
-        return
-    writer.set_state(tmux_name, "building_image")
-    logger.info("session_lifecycle: building_image tmux=%s image=%s (%s)",
-                tmux_name, proj.image, staleness)
-    image_build_worker.renew_for_start(proj.graph_project, builder)
+def _waits_for_image(job: LifecycleJob, proj) -> bool:
+    """Whether *job* has to wait for the image it starts from, and does so now
+    (waiting_starts). Raises LaunchFailure when the image won't be made."""
+    if job.config.get("image_looked_at") or image_build_worker.look(
+            proj.image, proj.graph_project, begins=True):
+        return False
+    _WAITING_STARTS.wait(job)
+    return True
+
+
+def _waiting_start_again(row: dict) -> tuple[dict | None, str | None]:
+    """The config of a start that waited when an earlier process ended."""
+    if not row.get("session_uuid") and dashboard_db.launch_choices(row) is None:
+        return None, "what was chosen for this start is not known"
+    from tools.dashboard import tmux_send
+    return _build_session_relaunch_config(row, attempt=1, event_loop=tmux_send._loop)
 
 
 def _fail_lifecycle_start_with_cleanup(
@@ -11834,7 +11830,11 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         phase = "preparing"
         writer.set_state(tmux_name, "preparing")
         prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
-        _require_workspace_images(proj)
+        if carried is not None:
+            job.config["carried"] = carried  # in memory only, for a start that waits
+        if _waits_for_image(job, proj):
+            return
+        job.config.pop("carried", None)
 
         def _on_repo_prepared(repo_index: int, total_repos: int, repo_name: str):
             logger.info(
@@ -11863,9 +11863,6 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             worktree_spares=True,
         )
         _remaining_step_timeout(prepare_deadline, "preparing")
-
-        phase = "building_image"
-        _renew_workspace_image(proj, tmux_name, writer)
 
         phase = "launching"
         writer.set_state(tmux_name, "launching")
@@ -12169,7 +12166,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             writer.set_state(tmux_name, "preparing")
             prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
             proj = workspace_settings.get_workspace(cfg["project_id"])
-            _require_workspace_images(proj)
+            if _waits_for_image(job, proj):
+                return
             mounts = prepare_session_mounts(
                 proj,
                 tmux_name,
@@ -12177,9 +12175,6 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
             )
             _remaining_step_timeout(prepare_deadline, "preparing")
-            # A resume relaunches the container: the same gate as a start.
-            phase = "building_image"
-            _renew_workspace_image(proj, tmux_name, writer)
         else:
             proj = None
             mounts = None
@@ -12709,6 +12704,17 @@ _SESSION_LIFECYCLE_WORKER.register_handler("retry", _run_session_retry)
 _SESSION_LIFECYCLE_WORKER.register_handler("restart", _run_session_restart)
 
 
+#: Starts that wait for the image they start from; looked at while this
+#: process is the active one (_activate_worker).
+_WAITING_STARTS = waiting_starts.WaitingStarts(
+    writer=_SESSION_LIFECYCLE_WORKER.state_writer,
+    rows=lambda: dashboard_db.waiting_for_image(),
+    rebuild=lambda row: _waiting_start_again(row),
+    look=lambda config: (lambda proj: image_build_worker.look(proj.image, proj.graph_project))(
+        _workspace_of_start(config)),
+    enqueue=lambda job: _SESSION_LIFECYCLE_WORKER.try_enqueue(job))
+
+
 def _enqueue_microvm_start(name: str, config: dict) -> bool:
     """microvm_lifecycle's start hook: the worker's start job for a microvm
     session whose harness started (auto-wn013). A full queue fails the
@@ -12803,7 +12809,7 @@ def _recoverable(row: dict | None) -> bool:
     session: its host's event stream reconciles it on (re)connect
     (microvm_lifecycle.on_connected, auto-43u21)."""
     return (bool(row) and bool(row.get("startup_state"))
-            and row.get("startup_state") != "setup_failed"
+            and row.get("startup_state") not in ("setup_failed", waiting_starts.PHASE)
             and row.get("backend") != dashboard_db.BACKEND_MICROVM)
 
 
@@ -13943,9 +13949,10 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
         if provenance:
             await asyncio.to_thread(
                 dashboard_db.set_launch_provenance, tmux_name, **provenance)
-        if carried is None and not workspace_org:
+        if carried is None:
             chosen = {"model": body.get("model"), "account": body.get("account"),
-                      "account_org": body.get("account_org"), "primer_url": primer_url}
+                      "account_org": body.get("account_org"), "primer_url": primer_url,
+                      "primer_text": primer_text, "workspace_org": workspace_org}
             await asyncio.to_thread(dashboard_db.set_launch_choices, tmux_name,
                                     {k: str(v) for k, v in chosen.items() if v})
         job = LifecycleJob(
@@ -14348,7 +14355,8 @@ def _build_session_relaunch_config(
     proj = None
     if session_type == "container" and project:
         try:
-            proj = workspace_settings.get_workspace(project)
+            org = (dashboard_db.launch_choices(row) or {}).get("workspace_org")
+            proj = _workspace_of_start({"project_id": project, "workspace_org": org})
         except (KeyError, workspace_settings.WorkspaceSettingsError):
             proj = None
 
@@ -28711,6 +28719,7 @@ async def _on_shutdown():
     except Exception:
         logger.exception("error during resource_monitor.stop()")
     try:
+        await asyncio.to_thread(_WAITING_STARTS.stop)
         _SESSION_LIFECYCLE_WORKER.shutdown()
     except Exception:
         logger.exception("error during session lifecycle worker shutdown")
@@ -28800,6 +28809,7 @@ async def _activate_worker(reason: str) -> None:
         await _recover_stuck_lifecycle_rows()
     except Exception:
         logger.exception("stuck lifecycle row recovery failed")
+    _WAITING_STARTS.start()
 
     try:
         from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service

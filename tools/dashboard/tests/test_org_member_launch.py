@@ -206,7 +206,7 @@ def test_the_worker_launches_the_pinned_workspace_and_drops_the_secrets(server, 
     monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org",
                         lambda org: {"dev": proj} if org == "alpha" else {})
     monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda *_a: None)
-    monkeypatch.setattr(server.image_builder, "images_here", lambda *_a, **_k: server.image_builder.THERE)
+    monkeypatch.setattr(server.image_build_worker, "look", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "render_workspace_primer", lambda *_a, **_k: "primer")
     monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_k: {})
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
@@ -375,7 +375,7 @@ def test_the_start_worker_stores_the_full_account_selection_on_the_row(server, m
                  network_host=False, capability_issues=(), env={})
     monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _p: proj)
     monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda *_a: None)
-    monkeypatch.setattr(server.image_builder, "images_here", lambda *_a, **_k: server.image_builder.THERE)
+    monkeypatch.setattr(server.image_build_worker, "look", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "render_workspace_primer", lambda *_a, **_k: "primer")
     monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_k: {})
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)

@@ -749,13 +749,21 @@ def set_account_selection(tmux_name: str, selection: dict) -> None:
 
 def set_launch_choices(tmux_name: str, choices: dict) -> None:
     """Keep what was chosen for this start, for another try of it: any of
-    ``model``, ``account``, ``account_org`` and ``primer_url``, {} for nothing.
-    Ids and a link, never a secret. It belongs to this row of this machine, so
+    ``model``, ``account``, ``account_org``, ``primer_url``, ``workspace_org``,
+    and the words it was to begin with (``primer_text``), {} for nothing. Never
+    a secret. It belongs to this row of this machine, so
     it is no Setting. A row without it is from before, or can't be repeated."""
     conn = get_conn()
     conn.execute("UPDATE tmux_sessions SET launch_choices = ? WHERE tmux_name = ?",
                  (json.dumps(choices, sort_keys=True), tmux_name))
     conn.commit()
+
+
+def waiting_for_image() -> list[dict]:
+    """The starts that wait for their image (waiting_starts)."""
+    rows = get_conn().execute(
+        "SELECT * FROM tmux_sessions WHERE state='LAUNCHING' AND startup_state='waiting_image'").fetchall()
+    return [dict(row) for row in rows]
 
 
 def launch_choices(row: dict | None) -> dict | None:
@@ -1920,7 +1928,9 @@ _OVERLAY_COLUMNS = (
     "label", "role", "entry_count", "context_tokens", "bead_id",
     "harness", "model", "harness_token", "disk_bytes", "disk_detail",
     "last_activity", "ended_at", "created_at", "type", "project",
-    "lifecycle_detail", "launch_choices",
+    "lifecycle_detail",
+    # Only whether they are known: they can hold a person's whole first message.
+    "CASE WHEN launch_choices IS NULL THEN NULL ELSE '{}' END AS launch_choices",
 )
 
 

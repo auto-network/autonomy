@@ -64,6 +64,7 @@
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
       errorAgain: false,  // …and can be started again with what was chosen for it
       againBusy: false,
+      endingWait: false,  // a start that waits for its image is being taken back
       againSaid: '',      // why that was refused
 
       // ── Session identity ────────────────────────────────────────
@@ -3027,6 +3028,15 @@
       },
 
       // ── Backfill fetch ──────────────────────────────────────────
+
+      // Taken back while it waits for its image: as closing any session.
+      async endWait() {
+        if (this.endingWait) return;
+        this.endingWait = true;
+        var done = await fetch('/api/terminal/' + encodeURIComponent(this.sessionId) + '/kill', { method: 'POST' })
+          .then(function (r) { return r.ok; }, function () { return false; });
+        if (done) window.location.assign('/sessions'); else this.endingWait = false;
+      },
 
       // The secrets step closed with this one stored: now the start is the way on.
       secretStored(entry) {

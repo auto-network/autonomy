@@ -169,8 +169,8 @@ def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     def prepare(*_, **__):
         raise SecretNeeded(f"cannot fetch: {KEY}", kind=kind, about=ABOUT)
     monkeypatch.setattr(server, "prepare_session_mounts", prepare)
-    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _: SimpleNamespace(harness="claude", graph_project="personal"))
-    monkeypatch.setattr(server, "_require_workspace_images", lambda _: None)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _: SimpleNamespace(harness="claude", graph_project="personal", image="x"))
+    monkeypatch.setattr(server.image_build_worker, "look", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
     monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
     server._run_project_session_start(

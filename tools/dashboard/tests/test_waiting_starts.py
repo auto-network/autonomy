@@ -1,0 +1,186 @@
+"""A start whose image isn't there yet waits for it and goes on by itself:
+once, also over a new start of the dashboard, never after it was ended, and
+only as long as somebody makes the image (auto-glk3l)."""
+
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+from starlette.testclient import TestClient
+
+from tools.dashboard import image_build_worker, launch_failures, server, waiting_starts
+from tools.dashboard.dao import dashboard_db
+from tools.dashboard.session_lifecycle_worker import LifecycleJob, SessionLifecycleStateWriter
+
+WORDS = "Please look at the lending desk."
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """The dashboard's own start over a real session table. ``image`` is what a
+    look answers; ``started`` are the starts that went on past it."""
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    w = SimpleNamespace(image=False, started=[], jobs=[], looks=0)
+
+    def look(image, org, *, begins=False):
+        w.looks += 1
+        if isinstance(w.image, Exception):
+            raise w.image
+        return w.image
+
+    def went_on(proj, name, **kw):
+        w.started.append((name, w.now.config))
+        raise RuntimeError("far enough")
+    proj = SimpleNamespace(id="books", name="Books", harness="claude", graph_project="library", image="library/books")
+    monkeypatch.setattr(image_build_worker, "look", look)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name: proj)
+    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org: {"books": proj})
+    monkeypatch.setattr(server, "prepare_session_mounts", went_on)
+    monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
+    monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
+    monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: w.jobs.append(job) or True)
+    writer = SessionLifecycleStateWriter()
+
+    def dashboard():
+        """A process of it: what waits is only in its row."""
+        w.waiting = waiting_starts.WaitingStarts(
+            writer=writer, rows=dashboard_db.waiting_for_image, rebuild=server._waiting_start_again,
+            look=lambda c: image_build_worker.look("library/books", "library"),
+            enqueue=server._SESSION_LIFECYCLE_WORKER.try_enqueue)
+        monkeypatch.setattr(server, "_WAITING_STARTS", w.waiting)
+
+    def run():
+        """The worker does what was handed to it."""
+        while w.jobs:
+            w.now = w.jobs.pop(0)
+            server._run_session_start(w.now, writer)
+
+    def create(**more):
+        import asyncio
+        answer = asyncio.run(server._create_session_from_body({"project": "books"}, **more))
+        assert answer.status_code == 202, answer.body
+        run()
+        return next(iter(dashboard_db.waiting_for_image() or [{}])).get("tmux_name")
+    w.dashboard, w.run, w.create, w.writer = dashboard, run, create, writer
+    dashboard()
+    return w
+
+
+def _row(name):
+    return dashboard_db.get_session(name)
+
+
+def test_it_waits_goes_on_when_the_image_is_there_and_starts_once(world):
+    name = world.create()
+    assert (_row(name)["state"], _row(name)["startup_state"]) == ("LAUNCHING", "waiting_image")
+    world.waiting.look()
+    assert world.started == [] and world.jobs == []
+    world.image = True
+    world.waiting.look()
+    world.waiting.look()
+    assert len(world.jobs) == 1
+    world.run()
+    assert [n for n, _ in world.started] == [name]
+
+
+def test_the_words_it_was_to_begin_with_wait_with_it_also_over_a_new_dashboard(world):
+    name = world.create(primer_text=WORDS, workspace_org="library")
+    world.dashboard()
+    world.waiting.look()
+    assert _row(name)["startup_state"] == "waiting_image"
+    world.image = True
+    world.waiting.look()
+    world.run()
+    [(started, config)] = world.started
+    assert (started, config["primer_text"], config["workspace_org"], config["project_id"]) == (name, WORDS, "library", "books")
+    # and "Start it again" after a failure has them too
+    assert _row(name)["state"] == "FAILED"
+    config, error = server._build_session_relaunch_config(_row(name), attempt=2, event_loop=None)
+    assert error is None and config["primer_text"] == WORDS
+
+
+def test_an_old_and_a_new_dashboard_beside_each_other_start_it_once(world):
+    name = world.create()
+    old = world.waiting
+    world.dashboard()
+    world.image = True
+    both = [threading.Thread(target=each.look) for each in (old, world.waiting)]
+    [t.start() for t in both], [t.join() for t in both]
+    assert [job.tmux_name for job in world.jobs] == [name]
+
+
+def test_one_that_was_ended_never_starts_later(world):
+    name = world.create()
+    world.writer.set_state(name, "stopping")
+    world.writer.set_state(name, "dead")
+    world.image = True
+    world.waiting.look()
+    assert world.jobs == [] and _row(name)["state"] == "ENDED"
+    # nor when it is ended between the look and the going on
+    late = world.create() or _row(name)["tmux_name"]
+    world.image = False
+    late = world.create()
+    real = image_build_worker.look
+
+    def ended_meanwhile(*a, **k):
+        world.writer.set_state(late, "stopping")
+        return True
+    image_build_worker.look = ended_meanwhile
+    try:
+        world.jobs.clear()
+        world.waiting.look()
+    finally:
+        image_build_worker.look = real
+    assert world.jobs == [] and _row(late)["state"] == "STOPPING"
+
+
+def test_an_image_that_cannot_be_made_ends_it_with_its_reason_and_a_way_on(world):
+    name = world.create()
+    world.image = launch_failures.LaunchFailure("workspace-image-no-download")
+    world.waiting.look()
+    told = launch_failures.shown(_row(name), "FAILED")
+    assert told["reason"] == launch_failures.KINDS["workspace-image-no-download"][0] and told["start_again"]
+    assert "log" not in told["reason"] and world.jobs == []
+
+
+def test_a_member_whose_secrets_were_carried_along_is_told_after_a_new_start(world):
+    name = world.create()
+    dashboard_db.set_launch_provenance(name, launched_by="persona:x", home_machine="m", launch_op_id="o", owner_persona="x")
+    world.waiting.look()
+    assert _row(name)["startup_state"] == "waiting_image"  # this process still has them
+    world.dashboard()
+    world.waiting.look()
+    assert _row(name)["state"] == "FAILED"
+    assert launch_failures.shown(_row(name), "FAILED")["reason"].startswith("It was still being prepared")
+
+
+def test_neither_the_recovery_at_a_new_start_nor_the_reaper_ends_one_that_waits(world):
+    name = world.create()
+    assert not server._recoverable(_row(name))
+    from tools.dashboard.session_lifecycle_worker import STEP_TIMEOUTS_S
+    assert waiting_starts.PHASE not in STEP_TIMEOUTS_S
+
+
+def test_a_full_queue_lets_it_wait_on(world, monkeypatch):
+    name = world.create()
+    world.image = True
+    monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: False)
+    world.dashboard()
+    world.waiting.look()
+    assert _row(name)["startup_state"] == "waiting_image"
+
+
+def test_a_retry_or_a_restart_goes_on_as_a_start(world):
+    name = world.create()
+    world.waiting.wait(LifecycleJob("restart", name, {"project_id": "books"}))
+    world.image = True
+    world.waiting.look()
+    assert [job.action for job in world.jobs] == ["start"]
+
+
+def test_its_card_and_page_say_that_it_is_being_prepared(world):
+    name = world.create()
+    body = TestClient(server.app).get(f"/api/session/{name}").json()
+    assert body["state"] == "LAUNCHING" and body["start_failure"] is None

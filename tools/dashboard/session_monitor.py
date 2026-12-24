@@ -5356,7 +5356,9 @@ class SessionMonitor:
                 continue
             if state == "LAUNCHING":
                 phase = row.get("startup_state") or "requesting"
-                if phase == "uploading_workspace":
+                if phase in ("uploading_workspace", "waiting_image"):
+                    # A start that waits for its image is looked at every few
+                    # seconds, and ended there (waiting_starts).
                     # A microVM launch's upload has no budget: its create call
                     # is the clock (microvm_lifecycle.UPLOADING, auto-typ0k).
                     continue

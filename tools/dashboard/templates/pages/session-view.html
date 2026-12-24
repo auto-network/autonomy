@@ -36,6 +36,10 @@
                  :aria-valuenow="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow)">
               <div class="h-1.5 bg-indigo-500 transition-all" :style="'width:' + (window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) || 0) + '%'"></div>
             </div>
+            <template x-if="loadingPhaseRow.startup_state === 'waiting_image'">
+              <button type="button" class="mt-2 px-4 text-sm text-gray-400 underline disabled:opacity-50" style="min-height:44px" data-testid="sv-waiting-end"
+                      :disabled="endingWait" @click="endWait()">Don’t start it</button>
+            </template>
             <span x-show="window.Autonomy.lifecycle.uploadPct(loadingPhaseRow) !== null"
                   class="mt-1 text-xs text-gray-400" data-testid="sv-upload-detail"
                   x-text="window.Autonomy.lifecycle.uploadDetail(loadingPhaseRow)"></span>

@@ -26,6 +26,7 @@ LifecycleAction = Literal["start", "stop", "retry", "restart"]
 LifecycleState = Literal[
     "requested",
     "preparing",
+    "waiting_image",
     "building_image",
     "launching",
     "setup",
@@ -85,6 +86,8 @@ STEP_TIMEOUTS_S: dict[str, float] = {
     # (A microVM launch's uploading_workspace has no entry: its create call is
     # its clock, microvm_lifecycle.UPLOADING, auto-typ0k.)
     "preparing_workspace": 120.0,
+    # (waiting_image has no entry: a start waits as long as its image is being
+    # made, waiting_starts.)
     # A docker build of the workspace's Settings-sourced image, entered
     # ONLY when the resolved dockerfile is stale or the image is absent —
     # the common path never visits it. Budget = the builder's own 1800s
@@ -112,6 +115,7 @@ REAPER_BELT_MARGIN_S = 60.0
 _SESSION_STATE_FOR_LIFECYCLE: dict[str, tuple[str, str | None]] = {
     "requested": ("LAUNCHING", "requesting"),
     "preparing": ("LAUNCHING", "preparing_workspace"),
+    "waiting_image": ("LAUNCHING", "waiting_image"),
     "building_image": ("LAUNCHING", "building_image"),
     "launching": ("LAUNCHING", "launching_container"),
     "setup": ("LAUNCHING", "setup_running"),
@@ -416,6 +420,27 @@ class SessionLifecycleStateWriter:
             kind=kind,
             about=about,
         )
+
+    def claim(self, tmux_name: str, phase: str, to_phase: str) -> bool:
+        """Move a LAUNCHING row from *phase* to *to_phase* as one change, and
+        say whether this call made it: of several processes, and of a stop
+        beside them, exactly one does."""
+        from tools.dashboard.dao import dashboard_db
+
+        conn = dashboard_db.get_conn()
+        cur = conn.execute(
+            "UPDATE tmux_sessions SET startup_state=?, last_activity=?"
+            " WHERE tmux_name=? AND state='LAUNCHING' AND startup_state=?",
+            (to_phase, time.time(), tmux_name, phase),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return False
+        logger.info("session_lifecycle: claimed tmux=%s %s→%s", tmux_name, phase, to_phase)
+        if self._on_transition is not None:
+            self._on_transition(LifecycleTransition(
+                tmux_name=tmux_name, state="LAUNCHING", phase=to_phase))
+        return True
 
     def record_setup_failure(self, tmux_name: str, *, reason: str) -> bool:
         """Mark a live session whose /startup.sh failed after its harness

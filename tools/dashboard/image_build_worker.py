@@ -25,7 +25,10 @@ import asyncio
 import logging
 import os
 import re
+import subprocess
+import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -107,6 +110,70 @@ def require_session_images(image: str, dockerfile: str | None = None) -> None:
     raise launch_failures.LaunchFailure(
         "images-preparing" if now["state"] == "building" else
         _KIND_OF_REASON.get(now["reason"], "images-not-built"))
+
+
+_OWN_KIND = {image_builder.NOT_DOWNLOADED: "workspace-image-no-download",
+             image_builder.NO_ROOM: "workspace-image-no-space",
+             image_builder.NOT_BUILT: "workspace-image-not-built"}
+#: The builds a start waits for: (org, workspace) -> what became of it.
+_for_starts: dict[tuple[str, str], Future] = {}
+_for_starts_lock = threading.Lock()
+#: Builds for starts at once; each has the memory limit of any other.
+_side_by_side = threading.Semaphore(2)
+
+
+def look(image: str, org: str, *, begins: bool = False) -> bool:
+    """Whether a session can start on *image* of *org* now. False while it, or
+    the base image it needs, is being made; whoever asks makes sure of that.
+    Raises LaunchFailure when it isn't here and won't be. *begins*: somebody
+    starts a session, so a failed build of the base images is tried again."""
+    builder = image_builder.builder_of(image, org)
+    dockerfile = image_builder.resolve_provision(builder, org=org).get("dockerfile") if builder else None
+    if image_builder.absent_base(image, dockerfile):
+        try:
+            now = state()
+        except Exception:
+            logger.warning("the session images' state could not be read; launching", exc_info=True)
+            return True
+        if now["state"] == "ready":
+            return True
+        if now["state"] == "building" or _trying or _asked or (begins and try_now()):
+            try_now()
+            return False
+        raise launch_failures.LaunchFailure(_KIND_OF_REASON.get(now["reason"], "images-not-built"))
+    if builder is None:
+        if image_builder.images_here([image], timeout=image_builder.SESSION_LOOK_S) == image_builder.ABSENT:
+            raise launch_failures.LaunchFailure("image-not-here")
+        return True
+    if not image_builder.image_staleness(org, builder):
+        return True
+    with _for_starts_lock:
+        build = _for_starts.get((org, builder))
+        if build is None:
+            build = _for_starts[(org, builder)] = Future()
+            logger.info("a start waits for %s, which is built now", image)
+            threading.Thread(target=_build_for_starts, args=(org, builder, build),
+                             name=f"image-for-start-{builder}", daemon=True).start()
+        if not build.done():
+            return False
+        del _for_starts[(org, builder)]
+    failed = build.exception()
+    if failed is None:
+        return True  # or it goes on with the present one (renew_for_start)
+    logger.warning("the image %s could not be made for a start: %s", image, str(failed)[-600:])
+    raise launch_failures.LaunchFailure(
+        "workspace-image-too-slow" if isinstance(failed, subprocess.TimeoutExpired)
+        else _OWN_KIND[image_builder._why(str(failed))]) from failed
+
+
+def _build_for_starts(org: str, workspace_id: str, build: Future) -> None:
+    try:
+        with _side_by_side:
+            renew_for_start(org, workspace_id)
+    except BaseException as exc:  # noqa: BLE001 — told to whoever waits
+        build.set_exception(exc)
+    else:
+        build.set_result(None)
 
 
 def renew_for_start(org: str, workspace_id: str) -> None:
