@@ -109,7 +109,7 @@ def test_claude_sign_in_end_to_end_seals_the_token_and_keeps_no_output():
         sealed.append((harness, org, token))
         return credential_import.HarnessResult("claude", credential_import.STATUS_IMPORTED, "ok", "you@example.com")
 
-    runner = hs.Runner(spawn=cli.spawn, seal=seal, remove=lambda name: None)
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=cli.spawn, seal=seal, remove=lambda name: None)
     signin = runner.start("claude")
     cli.say(CLAUDE_SCREEN)
     assert _wait(lambda: signin.state == "link" and signin.needs_paste)
@@ -128,7 +128,7 @@ def test_claude_sign_in_end_to_end_seals_the_token_and_keeps_no_output():
 
 def test_deposit_seals_into_the_organization_and_renew_reuses_the_flow():
     cli, sealed = FakeCli(), []
-    runner = hs.Runner(spawn=cli.spawn, remove=lambda name: None, seal=lambda h, org, **k: sealed.append(org) or
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=cli.spawn, remove=lambda name: None, seal=lambda h, org, **k: sealed.append(org) or
                        credential_import.HarnessResult(h, credential_import.STATUS_IMPORTED, "ok", "x"))
     signin = runner.start("codex", org="anchore", purpose="deposit")
     blob = base64.b64encode(b"{}").decode()
@@ -139,7 +139,7 @@ def test_deposit_seals_into_the_organization_and_renew_reuses_the_flow():
 def test_a_sign_in_not_finished_in_time_expires(monkeypatch):
     clock = {"t": 1000.0}
     cli = FakeCli()
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda name: None)
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda name: None)
     signin = runner.start("grok")
     cli.say(GROK_SCREEN)
     assert _wait(lambda: signin.state == "link" and signin.code == "D4JY-ZEPR")
@@ -149,7 +149,7 @@ def test_a_sign_in_not_finished_in_time_expires(monkeypatch):
 
 def test_cancel_and_bad_codes():
     cli, removed = FakeCli(), []
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=removed.append)
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=cli.spawn, seal=lambda *a, **k: None, remove=removed.append)
     signin = runner.start("claude")
     cli.say(CLAUDE_SCREEN)
     assert _wait(lambda: signin.needs_paste)
@@ -168,7 +168,7 @@ def test_a_cli_that_never_shows_a_link_fails_visibly():
     """The macOS run sat on "Opening Claude's sign-in…" with nothing running."""
     clock = {"t": 1000.0}
     cli = FakeCli()
-    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda n: None)
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=cli.spawn, seal=lambda *a, **k: None, now=lambda: clock["t"], remove=lambda n: None)
     signin = runner.start("claude")
     cli.say("Error: cannot connect to the Docker daemon\r\n")
     time.sleep(0.2)
@@ -206,8 +206,119 @@ def test_the_reader_works_on_a_descriptor_above_1024():
     resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1100), hard))
     cli = FakeCli()
     high = os.dup2(cli.master, 1050)
-    runner = hs.Runner(spawn=lambda argv: (None, high), seal=lambda *a, **k: None, remove=lambda n: None)
+    runner = hs.Runner(image_ready=lambda **_: True, spawn=lambda argv: (None, high), seal=lambda *a, **k: None, remove=lambda n: None)
     signin = runner.start("grok")
     cli.say(GROK_SCREEN)
     assert _wait(lambda: signin.state == "link" and signin.code == "D4JY-ZEPR")
     runner.cancel(signin.id)
+
+
+# ── the image isn't there yet (seen 2026-12-24 on a fresh install) ────────
+
+class Cli(FakeCli):
+    """One that shows its screen as soon as it is started."""
+
+    def __init__(self, screen):
+        super().__init__()
+        self.screen = screen
+
+    def spawn(self, argv):
+        self.say(self.screen)
+        return super().spawn(argv)
+
+
+class Image:
+    """What a look at the session image answers, and who asked."""
+
+    def __init__(self, *answers):
+        self.answers, self.begins = list(answers), []
+
+    def look(self, begins=False):
+        self.begins.append(begins)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(hs, "LOOK_AGAIN_S", 0.02)
+
+
+@pytest.mark.parametrize("harness, screen", [("claude", CLAUDE_SCREEN), ("codex", CODEX_SCREEN), ("grok", GROK_SCREEN)])
+def test_it_waits_for_the_image_and_goes_on_by_itself(quick, harness, screen):
+    image, cli = Image(False), Cli(screen)
+    clock = {"t": 0.0}
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, now=lambda: clock["t"],
+                       image_ready=image.look)
+    signin = runner.start(harness)
+    assert signin.view()["state"] == "preparing" and image.begins[0] is True
+    _wait(lambda: len(image.begins) > 3)
+    assert not any(image.begins[1:]) and signin._pid is None
+    clock["t"] = 700.0  # as long as the build takes; the sign-in's own time begins after it
+    runner.get(signin.id)
+    image.answers = [True]
+    assert _wait(lambda: signin.state == "link")
+    runner.cancel(signin.id)
+
+
+def test_a_build_that_failed_is_said_in_its_own_words_and_another_try_begins_a_new_one(quick):
+    from tools.dashboard.launch_failures import LaunchFailure
+
+    failed = LaunchFailure("images-no-space")
+    image, cli = Image(False, failed), Cli(CLAUDE_SCREEN)
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, image_ready=image.look)
+    signin = runner.start("claude")
+    assert _wait(lambda: signin.state == "failed")
+    assert signin.view()["reason"] == (
+        "Your sessions could not be prepared: this computer has too little free disk space.") and signin.detail is None and signin._pid is None
+    image.answers = [True]
+    again = runner.start("claude")
+    assert again.id != signin.id and image.begins[-1] is True and _wait(lambda: again.state == "link")
+    runner.cancel(again.id)
+
+
+def test_a_page_opened_again_finds_what_waits_and_nothing_starts_while_nobody_looks(quick, monkeypatch):
+    clock, image, cli = {"t": 0.0}, Image(False), Cli(CLAUDE_SCREEN)
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, now=lambda: clock["t"],
+                       image_ready=image.look)
+    assert runner.current() is None
+    signin = runner.start("claude")
+    assert runner.start("claude") is signin           # a second tap, another tab
+    assert runner.start("claude", purpose="renew") is not signin
+    clock["t"] = 300.0                                # the page is closed
+    image.answers = [True]
+    time.sleep(0.1)
+    assert signin.state == "preparing" and signin._pid is None  # its link would only run out
+    assert runner.current() is signin                 # opened again
+    assert _wait(lambda: signin.state == "link") and runner.current() is signin
+    runner.cancel(signin.id)
+    assert runner.current() is None
+    for left in runner._open.values():
+        runner.cancel(left.id)
+
+
+def test_taken_back_or_forgotten_it_never_starts(quick):
+    clock, image, cli = {"t": 0.0}, Image(False), Cli(CLAUDE_SCREEN)
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, now=lambda: clock["t"],
+                       image_ready=image.look)
+    back, forgotten = runner.start("claude"), runner.start("codex")
+    runner.cancel(back.id)
+    clock["t"] = hs.FORGOTTEN_S + 1.0
+    assert _wait(lambda: forgotten.state == "cancelled")
+    image.answers = [True]
+    time.sleep(0.1)
+    assert (back.state, back._pid, forgotten._pid) == ("cancelled", None, None)
+
+
+def test_a_missing_image_is_never_looked_for_on_the_internet():
+    assert "--pull=never" in hs.docker_argv("claude")
+
+
+def test_the_real_look_asks_as_a_waiting_session_does(monkeypatch):
+    from tools.dashboard import image_build_worker
+
+    asked = []
+    monkeypatch.setattr(image_build_worker, "look", lambda image, org, *, begins=False: asked.append((image, begins)) or True)
+    assert hs._image_ready(begins=True) is True and asked == [("autonomy-session", True)]

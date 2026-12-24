@@ -373,6 +373,8 @@ function welcomeApp() {
         this.assistantReturn = data.setup === 'done';
         this.assistantStart = wantsStart;
         this.goToWorkspace();
+      } else if (this.hasIdentity) {
+        this.resumeSignin().then(() => { if (this.signin) this.splashSeen = this.assistantOpen = true; });
       }
       // The identity overlay asks this page for its count, so both say the
       // same "Step N of M" on either path.
@@ -1170,6 +1172,7 @@ function welcomeApp() {
         var usable = found.filter(function (h) { return h.usable; });
         this.assistantMode = found.length ? 'found' : 'setup';
         this.assistantPick = usable.length ? usable[0].harness : '';
+        await this.resumeSignin();
         this.assistantOpen = true;
       } catch (e) {
         this.startError = e.message || 'Could not check this computer for a sign-in.';
@@ -1228,6 +1231,19 @@ function welcomeApp() {
         this.assistantBusy = false;
       }
     },
+    // A page that was closed or read anew: the sign-in under way goes on in it.
+    async resumeSignin() {
+      if (this.signin) return;
+      try {
+        var response = await fetch('/api/plugins/getting_started/signin', { cache: 'no-store', credentials: 'same-origin' });
+        var body = response.ok ? await response.json() : null;
+        if (!body || !body.id || this.signin) return;
+        this.assistantMode = 'setup';
+        this.assistantPick = body.harness;
+        this.signin = body;
+        this.watchSignin();
+      } catch (e) { /* none is known: the choice stands as it is */ }
+    },
     watchSignin() {
       var self = this;
       this.stopSigninWatch();
@@ -1243,6 +1259,13 @@ function welcomeApp() {
       try {
         var response = await fetch('/api/plugins/getting_started/signin/' + encodeURIComponent(this.signin.id), { cache: 'no-store', credentials: 'same-origin' });
         var body = await response.json().catch(function () { return {}; });
+        // The dashboard started anew meanwhile and knows nothing of one that
+        // only waited: it is begun again, and waits on.
+        if (response.status === 404 && this.signin && this.signin.state === 'preparing' && !this.assistantBusy) {
+          this.assistantPick = this.signin.harness;
+          await this.startSignin();
+          return;
+        }
         if (!response.ok || !this.signin) return;
         this.signin = body;
         if (this.signinOver()) this.stopSigninWatch();

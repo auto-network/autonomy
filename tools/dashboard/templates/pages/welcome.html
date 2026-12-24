@@ -624,6 +624,7 @@
         <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'
+            : signin.state === 'failed' && signin.reason ? 'Not ready yet'
             : signin.state === 'failed' ? signinName() + ' didn\u2019t finish signing in'
             : 'Sign in with ' + signinName()"></h2>
         <template x-if="assistantMode === 'found'">
@@ -657,6 +658,9 @@
         <!-- The sign-in, running on this dashboard: one view per state. -->
         <template x-if="signin">
           <div data-testid="welcome-signin" :data-state="signin.state">
+            <template x-if="signin.state === 'preparing'">
+              <p class="assistant-state" role="status" data-testid="welcome-signin-preparing"><span class="spin"></span>Your computer is still preparing the assistant.</p>
+            </template>
             <template x-if="signin.state === 'starting'">
               <p class="assistant-state"><span class="spin"></span><span x-text="'Opening ' + signinName() + '\u2019s sign-in\u2026'"></span></p>
             </template>
@@ -689,6 +693,7 @@
             </template>
             <template x-if="signin.state === 'failed'">
               <div>
+                <p class="reach-error" x-show="signin.reason" x-text="signin.reason" data-testid="welcome-signin-reason"></p>
                 <details class="assistant-tech" x-show="signin.detail"><summary>Technical detail</summary><div x-text="signin.detail"></div></details>
               </div>
             </template>

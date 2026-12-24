@@ -107,6 +107,18 @@ def _signin_or_404(signin_id: str):
     return harness_signin.runner().get(signin_id)
 
 
+async def signin_current(request: Request):
+    """GET — the set-up's sign-in that is under way, for a page that was closed
+    and opened again: its view, or null."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import harness_signin
+
+    signin = harness_signin.runner().current()
+    return JSONResponse(signin.view() if signin else None, headers={"Cache-Control": "no-store"})
+
+
 async def signin_status(request: Request):
     refused = require_global_api_authority(request)
     if refused is not None:
@@ -150,6 +162,7 @@ async def signin_cancel(request: Request):
 
 routes: list[Route] = [
     Route("/api/plugins/getting_started/signin", signin_start, methods=["POST"]),
+    Route("/api/plugins/getting_started/signin", signin_current, methods=["GET"]),
     Route("/api/plugins/getting_started/signin/{signin_id}", signin_status, methods=["GET"]),
     Route("/api/plugins/getting_started/signin/{signin_id}/paste", signin_paste, methods=["POST"]),
     Route("/api/plugins/getting_started/signin/{signin_id}/cancel", signin_cancel, methods=["POST"]),

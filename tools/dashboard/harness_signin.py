@@ -24,6 +24,11 @@ Flows (verified against the CLIs in the session image, 2026-12-03):
 * grok ``login --device-auth``: prints ``https://accounts.x.ai/oauth2/device?
   user_code=…`` and the code; writes ``~/.grok/auth.json``.
 
+On a new computer the session image is still being made (about ten minutes,
+from the source and from a release). A sign-in begun meanwhile is ``preparing``:
+it waits for the image as a session does (image_build_worker.look), goes on by
+itself while somebody looks at its page, and fails only when the build did.
+
 One runner serves every purpose: onboarding, renewing a token (the import
 replaces the token on the same account), and depositing an organization's
 shared account (``org=``).
@@ -63,6 +68,13 @@ PASTE_ENTER_DELAY_S = 0.4
 #: A wide terminal keeps the sign-in URL on one line.
 COLUMNS, ROWS = 400, 50
 MAX_OPEN = 8
+#: How often a sign-in that waits for the image looks again.
+LOOK_AGAIN_S = 2
+#: Its page asks every second, a page in the background every minute. The
+#: sign-in itself begins only while one does: its link runs out.
+SEEN_S = 75
+#: One that nobody has asked for this long is given up.
+FORGOTTEN_S = 60 * 60
 
 _AUTH_BEGIN, _AUTH_END = "@@AUTONOMY-AUTH-BEGIN@@", "@@AUTONOMY-AUTH-END@@"
 _HOME = "/tmp/signin-home"
@@ -131,7 +143,7 @@ def parse(harness: str, raw: str) -> dict:
 
 def docker_argv(harness: str, image: str = IMAGE, name: str | None = None) -> list[str]:
     return [
-        "docker", "run", "--rm", "-i", "-t", "--name", name or f"autonomy-signin-{secrets.token_hex(4)}",
+        "docker", "run", "--pull=never", "--rm", "-i", "-t", "--name", name or f"autonomy-signin-{secrets.token_hex(4)}",
         "--tmpfs", f"{_HOME}:rw,mode=1777", "-e", f"HOME={_HOME}", "-e", "TERM=xterm",
         "-e", f"COLUMNS={COLUMNS}", "--entrypoint", "sh", image, "-c", COMMANDS[harness],
     ]
@@ -144,12 +156,14 @@ class SignIn:
     org: str | None
     purpose: str
     started_at: float
-    state: str = "starting"          # starting | link | waiting | connected | expired | failed | cancelled
+    state: str = "starting"          # preparing | starting | link | waiting | connected | expired | failed | cancelled
     link: str | None = None
     code: str | None = None
     needs_paste: bool = False
     account: str | None = None
     detail: str | None = None
+    reason: str | None = None        # why it failed, in words for people
+    seen_at: float = 0.0             # when its page last asked
     _pid: int | None = None
     _fd: int | None = None
     _container: str | None = None
@@ -159,7 +173,15 @@ class SignIn:
     def view(self) -> dict:
         return {"id": self.id, "harness": self.harness, "state": self.state, "link": self.link,
                 "code": self.code, "needs_paste": self.needs_paste, "account": self.account,
-                "detail": self.detail, "purpose": self.purpose}
+                "detail": self.detail, "reason": self.reason, "purpose": self.purpose}
+
+
+def _image_ready(*, begins: bool = False) -> bool:
+    """Whether the image is there; False while it is being made. Raises
+    LaunchFailure, in words for people, when it isn't and won't be."""
+    from tools.dashboard import image_build_worker
+
+    return image_build_worker.look(IMAGE, "personal", begins=begins)
 
 
 def _spawn(argv: list[str]) -> tuple[int, int]:
@@ -201,14 +223,19 @@ def _seal(harness: str, org: str | None, *, token: str | None, auth_json: str | 
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+_OVER = ("connected", "failed", "expired", "cancelled")
+
+
 class Runner:
     """The open sign-ins of this process. Injected spawn/seal for tests."""
 
     def __init__(self, *, spawn: Callable = _spawn, seal: Callable = _seal,
                  now: Callable[[], float] = time.time, image: str = IMAGE,
-                 remove: Callable[[str], None] | None = None) -> None:
+                 remove: Callable[[str], None] | None = None,
+                 image_ready: Callable[..., bool] = _image_ready) -> None:
         self._spawn, self._seal, self._now, self._image = spawn, seal, now, image
         self._remove = remove or self._docker_rm
+        self._image_ready = image_ready
         self._open: dict[str, SignIn] = {}
         self._lock = threading.Lock()
 
@@ -216,23 +243,73 @@ class Runner:
         if harness not in COMMANDS:
             raise ValueError("harness must be claude, codex or grok")
         with self._lock:
-            for key in [k for k, s in self._open.items() if s.state in ("connected", "failed", "expired", "cancelled")]:
+            for key in [k for k, s in self._open.items() if s.state in _OVER]:
                 self._open.pop(key, None)
+            for waiting in self._open.values():
+                if waiting.state == "preparing" and (waiting.harness, waiting.org, waiting.purpose) == (harness, org, purpose):
+                    waiting.seen_at = self._now()
+                    return waiting
             if len(self._open) >= MAX_OPEN:
                 raise RuntimeError("too many sign-ins in progress")
-            signin = SignIn(id=secrets.token_urlsafe(12), harness=harness, org=org,
-                            purpose=purpose, started_at=self._now())
+            signin = SignIn(id=secrets.token_urlsafe(12), harness=harness, org=org, purpose=purpose,
+                            started_at=self._now(), seen_at=self._now(), state="preparing")
             self._open[signin.id] = signin
-        signin._container = f"autonomy-signin-{secrets.token_hex(6)}"
-        signin._pid, signin._fd = self._spawn(docker_argv(harness, self._image, signin._container))
-        logger.info("harness sign-in %s started: %s pid=%s container=%s",
-                    signin.id[:6], harness, signin._pid, signin._container)
-        threading.Thread(target=self._read, args=(signin,), daemon=True,
-                         name=f"harness-signin-{harness}").start()
+        if self._looks_ready(signin, begins=True):
+            self._begin(signin)
+        elif signin.state == "preparing":
+            logger.info("harness sign-in %s (%s) waits for the session image", signin.id[:6], harness)
+            threading.Thread(target=self._wait_for_image, args=(signin,), daemon=True,
+                             name=f"harness-signin-waits-{harness}").start()
         return signin
 
+    def _looks_ready(self, signin: SignIn, *, begins: bool = False) -> bool:
+        from tools.dashboard.launch_failures import LaunchFailure
+
+        try:
+            return self._image_ready(begins=begins)
+        except LaunchFailure as failed:
+            with signin._lock:
+                if signin.state == "preparing":
+                    # What follows its first sentence is about starting a session.
+                    signin.state, signin.reason = "failed", str(failed).split(". ")[0].rstrip(".") + "."
+            return False
+
+    def _wait_for_image(self, signin: SignIn) -> None:
+        while signin.state == "preparing":
+            time.sleep(LOOK_AGAIN_S)
+            unseen = self._now() - signin.seen_at
+            if unseen > FORGOTTEN_S:
+                self.cancel(signin.id)
+            elif self._looks_ready(signin) and unseen <= SEEN_S:
+                self._begin(signin)
+
+    def _begin(self, signin: SignIn) -> None:
+        with signin._lock:
+            if signin.state != "preparing":
+                return  # taken back meanwhile
+            signin.state, signin.started_at = "starting", self._now()
+            signin._container = f"autonomy-signin-{secrets.token_hex(6)}"
+            try:
+                signin._pid, signin._fd = self._spawn(docker_argv(signin.harness, self._image, signin._container))
+            except OSError as exc:
+                signin.state, signin.detail = "failed", f"The sign-in could not start: {type(exc).__name__}"
+                logger.warning("harness sign-in %s could not start", signin.id[:6], exc_info=True)
+                return
+        logger.info("harness sign-in %s started: %s pid=%s container=%s",
+                    signin.id[:6], signin.harness, signin._pid, signin._container)
+        threading.Thread(target=self._read, args=(signin,), daemon=True,
+                         name=f"harness-signin-{signin.harness}").start()
+
     def get(self, signin_id: str) -> SignIn | None:
-        return self._open.get(signin_id)
+        signin = self._open.get(signin_id)
+        if signin is not None:
+            signin.seen_at = self._now()
+        return signin
+
+    def current(self) -> SignIn | None:
+        """The set-up's sign-in that is under way, for a page opened again."""
+        under_way = [s for s in list(self._open.values()) if s.purpose == "onboarding" and s.state not in _OVER]
+        return self.get(under_way[-1].id) if under_way else None
 
     def paste(self, signin_id: str, code: str) -> SignIn:
         signin = self._open.get(signin_id)
@@ -253,9 +330,13 @@ class Runner:
 
     def cancel(self, signin_id: str) -> None:
         signin = self._open.get(signin_id)
-        if signin is not None and signin.state not in ("connected", "failed", "expired"):
+        if signin is None:
+            return
+        with signin._lock:
+            if signin.state in ("connected", "failed", "expired"):
+                return
             signin.state = "cancelled"
-            self._stop(signin)
+        self._stop(signin)
 
     def _stop(self, signin: SignIn) -> None:
         if signin._pid:
