@@ -321,7 +321,7 @@ async def test_datachannel_refuses_unbounded_or_nonbinary_input_before_buffering
     async def held_channel(**kwargs):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(aiortc_responder, "serve_channel", held_channel)
+    monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", held_channel)
 
     class Channel:
         label = "autonomy-v1"
@@ -376,7 +376,7 @@ async def test_datachannel_input_queue_is_bounded(monkeypatch, session_key, sess
     async def held_channel(**kwargs):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(aiortc_responder, "serve_channel", held_channel)
+    monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", held_channel)
 
     class Channel:
         label = "autonomy-v1"
@@ -439,7 +439,7 @@ async def test_fresh_application_handshake_rechecks_the_local_grant(
     async def exercise_handler(_key, _cert, **kwargs):
         return await kwargs["handler"](TOKEN, b"first-application-request")
 
-    monkeypatch.setattr(aiortc_responder, "serve_channel", exercise_handler)
+    monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", exercise_handler)
 
     class Channel:
         bufferedAmountLowThreshold = 0
@@ -493,7 +493,7 @@ async def test_established_direct_peer_attaches_the_existing_live_feed_until_clo
         assert await publisher.publish(TOKEN, b"sealed-feed") is True
         await asyncio.sleep(0)  # bounded direct writer drains independently
 
-    monkeypatch.setattr(aiortc_responder, "serve_channel", exercise_handler)
+    monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", exercise_handler)
 
     class Channel:
         bufferedAmountLowThreshold = 0

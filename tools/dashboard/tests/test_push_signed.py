@@ -105,7 +105,7 @@ class World:
         return ps.push_signed(SESSION, "app", branch, worktrees_dir=self.worktrees, **kw)
 
     def branch(self, name, *msgs, start="HEAD"):
-        git(self.wt, "checkout", "-q", "-B", name, start)
+        git(self.wt, "checkout", "--ignore-other-worktrees", "-q", "-B", name, start)
         return [commit(self.wt, m) for m in msgs]
 
     def remote_sha(self, branch):
