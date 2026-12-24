@@ -185,6 +185,54 @@ def test_with_the_images_there_a_session_does_not_even_ask(monkeypatch):
     image_build_worker.require_session_images("autonomy-session-platform")
 
 
+def _workspaces(monkeypatch, there=(), docker="answers"):
+    """Of organization "library": desk builds its image; large starts desk's;
+    photo starts one that nobody here builds. *there*: the images that are."""
+    from types import SimpleNamespace
+
+    from agents import workspace_settings
+    from tools.dashboard import server
+
+    builder = image_build_worker.image_builder
+    monkeypatch.setattr(workspace_settings, "resolve_provision",
+                        lambda key, org: {"dockerfile": "FROM autonomy-session-platform"} if (org, key) == ("library", "desk") else {})
+    monkeypatch.setattr(builder, "resolve_provision", workspace_settings.resolve_provision)
+    monkeypatch.setattr(builder, "images_here", lambda names, **_: builder.UNKNOWN if docker != "answers" else (
+        builder.THERE if set(names) <= {*there, *builder.BASE_IMAGES} else builder.ABSENT))
+    monkeypatch.setattr(builder, "image_staleness", lambda org, key, **_: None if f"{org}/{key}" in there else "image absent on this machine")
+    built, states = [], []
+    monkeypatch.setattr(image_build_worker, "renew_for_start", lambda org, key: built.append((org, key)))
+    writer = SimpleNamespace(set_state=lambda name, state, **_: states.append(state))
+
+    def start(key, image):
+        proj = SimpleNamespace(id=key, graph_project="library", image=image)
+        server._require_workspace_images(proj)
+        server._renew_workspace_image(proj, "auto-1", writer)
+        return built, states
+    return start
+
+
+@pytest.mark.image_build_worker
+@pytest.mark.parametrize("key", ["desk", "large"])
+def test_the_image_of_another_workspace_is_built_for_a_start_like_ones_own(monkeypatch, key):
+    """Seen 2026-12-24: such a start ended in "Its container didn't start"."""
+    assert _workspaces(monkeypatch)(key, "library/desk") == ([("library", "desk")], ["building_image"])
+    assert _workspaces(monkeypatch, there=["library/desk"])(key, "library/desk") == ([], [])
+
+
+@pytest.mark.image_build_worker
+@pytest.mark.parametrize("image", ["library/photo", "elsewhere/desk", "nowhere:latest"])
+def test_an_image_that_nobody_here_builds_is_said_in_plain_words(monkeypatch, image):
+    from tools.dashboard import launch_failures
+
+    with pytest.raises(launch_failures.LaunchFailure) as told:
+        _workspaces(monkeypatch)("photo", image)
+    assert told.value.kind == "image-not-here" and "log" not in str(told.value)
+    assert _workspaces(monkeypatch, there=[image])("photo", image) == ([], [])
+    # a Docker that doesn't answer refuses nobody
+    assert _workspaces(monkeypatch, docker="is busy")("photo", image) == ([], [])
+
+
 # ── the page's routes ─────────────────────────────────────────────────────
 
 
@@ -275,8 +323,9 @@ def test_a_workspace_waits_for_the_image_its_own_is_built_on(monkeypatch):
     from tools.dashboard import server
     asked = []
     monkeypatch.setattr(image_build_worker, "require_session_images", lambda *a: asked.append(a))
-    monkeypatch.setattr(server.workspace_settings, "resolve_provision",
-                        lambda wid, org: {"dockerfile": "FROM autonomy-session-dind"})
+    for module in (server.workspace_settings, image_build_worker.image_builder):
+        monkeypatch.setattr(module, "resolve_provision", lambda wid, org: {"dockerfile": "FROM autonomy-session-dind"})
+    monkeypatch.setattr(image_build_worker.image_builder, "images_here", lambda *_a, **_k: image_build_worker.image_builder.THERE)
     server._require_workspace_images(SimpleNamespace(id="w", graph_project="o", image="o/w"))
     server._require_workspace_images(SimpleNamespace(id="w", graph_project="o", image="autonomy-session"))
     assert asked == [("o/w", "FROM autonomy-session-dind"), ("autonomy-session", None)]

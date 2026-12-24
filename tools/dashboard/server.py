@@ -11370,11 +11370,32 @@ def _no_launch_command(cfg: dict, harness: str | None, otherwise: str) -> Runtim
 
 
 def _require_workspace_images(proj) -> None:
-    dockerfile = None
-    if proj.image == image_builder.derive_image_name(proj.graph_project, proj.id):
-        dockerfile = workspace_settings.resolve_provision(
-            proj.id, org=proj.graph_project).get("dockerfile")
+    """Refuse a start, in plain words, whose image can't be there: the base
+    image it needs is absent, or it is absent itself and nobody here builds it.
+    Only when Docker says so; one that doesn't answer refuses nobody."""
+    builder = image_builder.builder_of(proj.image, proj.graph_project)
+    dockerfile = builder and workspace_settings.resolve_provision(
+        builder, org=proj.graph_project).get("dockerfile")
     image_build_worker.require_session_images(proj.image, dockerfile)
+    if not builder and image_builder.images_here(
+            [proj.image], timeout=image_builder.SESSION_LOOK_S) == image_builder.ABSENT:
+        raise launch_failures.LaunchFailure("image-not-here")
+
+
+def _renew_workspace_image(proj, tmux_name: str, writer: SessionLifecycleStateWriter) -> None:
+    """Build the image *proj* starts, its own or another workspace's, when it
+    is absent here or its resolved dockerfile is stale. The background builder
+    normally builds within seconds of a provision write, so this stage covers
+    the race window and the fresh-machine case. A stale image never launches
+    silently; a failed build fails the launch with the builder's error."""
+    builder = image_builder.builder_of(proj.image, proj.graph_project)
+    staleness = builder and image_builder.image_staleness(proj.graph_project, builder)
+    if not staleness:
+        return
+    writer.set_state(tmux_name, "building_image")
+    logger.info("session_lifecycle: building_image tmux=%s image=%s (%s)",
+                tmux_name, proj.image, staleness)
+    image_build_worker.renew_for_start(proj.graph_project, builder)
 
 
 def _fail_lifecycle_start_with_cleanup(
@@ -11843,24 +11864,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         )
         _remaining_step_timeout(prepare_deadline, "preparing")
 
-        # Settings-built image freshness. Entered ONLY when this workspace
-        # launches its own <org>/<workspace-id> image AND the resolved
-        # dockerfile is stale or the image is absent here — the background
-        # builder normally builds within seconds of a provision write, so
-        # this stage covers the race window and the fresh-machine case.
-        # A stale image never launches silently; a failed build fails the
-        # launch with the builder's error.
-        if proj.image == image_builder.derive_image_name(
-                proj.graph_project, proj.id):
-            staleness = image_builder.image_staleness(
-                proj.graph_project, proj.id)
-            if staleness:
-                phase = "building_image"
-                writer.set_state(tmux_name, "building_image")
-                logger.info(
-                    "session_lifecycle: building_image tmux=%s image=%s (%s)",
-                    tmux_name, proj.image, staleness)
-                image_build_worker.renew_for_start(proj.graph_project, proj.id)
+        phase = "building_image"
+        _renew_workspace_image(proj, tmux_name, writer)
 
         phase = "launching"
         writer.set_state(tmux_name, "launching")
@@ -12172,20 +12177,9 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
             )
             _remaining_step_timeout(prepare_deadline, "preparing")
-            # Same freshness gate as the primary start path: a resume
-            # relaunches the container, so a stale Settings-built image
-            # is rebuilt here too, under its own stage and budget.
-            if proj.image == image_builder.derive_image_name(
-                    proj.graph_project, proj.id):
-                staleness = image_builder.image_staleness(
-                    proj.graph_project, proj.id)
-                if staleness:
-                    phase = "building_image"
-                    writer.set_state(tmux_name, "building_image")
-                    logger.info(
-                        "session_lifecycle: building_image tmux=%s image=%s (%s)",
-                        tmux_name, proj.image, staleness)
-                    image_build_worker.renew_for_start(proj.graph_project, proj.id)
+            # A resume relaunches the container: the same gate as a start.
+            phase = "building_image"
+            _renew_workspace_image(proj, tmux_name, writer)
         else:
             proj = None
             mounts = None

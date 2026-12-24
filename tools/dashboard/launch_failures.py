@@ -26,6 +26,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
                         "space. Free some, then start this session again.", None),
     "images-not-built": ("Your sessions could not be prepared: building them failed." + _TRY_LATER, None),
     "images-nobody": ("Nothing was preparing your sessions." + _TRY_LATER, None),
+    "image-not-here": ("The image this workspace starts from isn't on this computer, and nothing here "
+                       "builds it. Somebody who manages the workspace has to set that right.", None),
     "tools-not-ready": ("The tools your sessions work with could not be prepared. Start this one "
                         "again in a moment.", None),
     "assistant-none": ("No assistant is signed in on this computer yet. Sign in to one, then start "

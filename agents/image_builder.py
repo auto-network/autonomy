@@ -108,6 +108,15 @@ def derive_image_name(org: str, workspace_id: str) -> str:
     return f"{org}/{workspace_id}"
 
 
+def builder_of(image: str, org: str | None) -> str | None:
+    """The workspace of *org* that builds *image* here, or None. A workspace
+    may start the image that another one builds."""
+    if not org or not image.startswith(f"{org}/"):
+        return None
+    workspace_id = image.removeprefix(f"{org}/")
+    return workspace_id if resolve_provision(workspace_id, org=org).get("dockerfile") else None
+
+
 @dataclass
 class BuildResult:
     org: str
