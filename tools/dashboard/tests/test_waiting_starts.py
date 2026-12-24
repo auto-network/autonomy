@@ -232,9 +232,17 @@ def test_one_that_was_ended_is_not_brought_back_by_beginning_to_wait(world, monk
     assert _row(late)["state"] == "ENDED"
 
 
-def test_the_words_leave_the_row_for_the_start_only(world):
+def test_the_words_leave_the_row_for_the_start_only(world, tmp_path, monkeypatch):
     """What every session may ask for is the whole row of every other one."""
     import json
+
+    from tools.graph.db import GraphDB
+
+    # no stores: the shared place holds what other tests left there
+    (tmp_path / "orgs").mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    monkeypatch.delenv("GRAPH_DB", raising=False)
+    GraphDB.close_all_pooled()
 
     name = world.create(primer_text=WORDS)
     client = TestClient(server.app)
