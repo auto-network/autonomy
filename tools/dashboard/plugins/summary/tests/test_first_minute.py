@@ -2,6 +2,7 @@
 import json
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +39,30 @@ def stands(*rows, spoke=()):
 ])
 def test_what_is_said_until_the_first_question(row, state, ran, created, says):
     assert stands(row(state=state, ran=ran, created=created)) == {"name": "auto-1", "state": says}
+
+
+GROK = Path(server.__file__).parent / "tests" / "fixtures" / "grok" / "updates.jsonl"
+
+
+@pytest.mark.parametrize("lines,at", [
+    (['{"type":"mode"}', '{"timestamp":"2026-12-24T07:00:00.500Z"}', '{"timestamp":"2030-01-01T00:00:00Z"}'], 1798095600.5),      # Claude Code, Codex
+    ([GROK.read_text().splitlines()[0]], 1790055717.0), (['{"timestamp":1790055717250}'], 1790055717.25),                          # Grok; and in milliseconds
+    (["{half a li", "[]", '{"timestamp":"soon"}', '{"timestamp":0}', '{"timestamp":1790055717}'], 1790055717.0),
+    ([], 0.0), (['{"type":"mode"}'], 0.0), (["{half a li"], 0.0)])
+def test_every_assistants_transcript_says_when_it_began(tmp_path, lines, at):
+    (tmp_path / "t.jsonl").write_text("\n".join(lines))
+    assert quiet.running_since({"jsonl_path": str(tmp_path / "t.jsonl")}) == at
+
+
+def test_without_a_transcript_nothing_is_known_of_it(tmp_path):
+    assert [quiet.running_since(r) for r in ({}, {"jsonl_path": None}, {"jsonl_path": str(tmp_path / "none")}, {"jsonl_path": str(tmp_path)})] == [0.0] * 4
+
+
+def test_five_minutes_are_five_minutes_with_grok(row):
+    r = row(created=400)
+    with open(r["jsonl_path"], "w") as f:
+        f.write(json.dumps({"timestamp": int(NOW - 301), "method": "session/update"}))
+    assert stands(r)["state"] == "late"
 
 
 def test_it_says_nothing_once_there_is_anything_else(row):

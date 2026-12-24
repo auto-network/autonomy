@@ -34,15 +34,21 @@ FIRST_DAY_S = 86400                    # from its start; later it is no first mi
 
 
 def running_since(row: dict) -> float:
-    """When a session began to run: the first entry of its transcript, which a
-    restart of the dashboard doesn't change. 0: it has written nothing yet."""
+    """When a session began to run: the first entry of its transcript with a
+    time, which a restart of the dashboard doesn't change. Claude Code and Codex
+    write a date there, Grok a number. 0: it has written nothing yet."""
     try:
         with open(row.get("jsonl_path") or "", encoding="utf-8") as f:
-            for line in (x for _, x in zip(range(20), f)):
-                at = (json.loads(line) or {}).get("timestamp")
-                if at:
-                    return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
-    except (OSError, ValueError, AttributeError):
+            for line in (x for _, x in zip(range(50), f)):
+                try:
+                    at = json.loads(line).get("timestamp")
+                    if isinstance(at, (int, float)) and at > 0:
+                        return at / 1000 if at > 1e11 else float(at)
+                    if at:
+                        return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+                except (ValueError, AttributeError):
+                    continue                    # one line that can't be read says nothing about the next
+    except (OSError, ValueError):
         pass
     return 0.0
 
