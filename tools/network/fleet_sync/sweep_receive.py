@@ -247,8 +247,9 @@ MAX_TOTAL_ROWS = 1 << 48
 def record_total(conn: sqlite3.Connection, total: object) -> None:
     """Keep how many rows the source has in all, for the share on a page.
 
-    The first number stays: a later one is larger, and the share would go
-    back. One that is none is passed over: the copy itself doesn't need it.
+    The largest number counts: a copy that broke off is told again, and more
+    may have been written meanwhile. One that is none is passed over: the copy
+    itself doesn't need it.
     """
     if isinstance(total, bool) or not isinstance(total, int) or not 0 < total <= MAX_TOTAL_ROWS:
         return
@@ -257,8 +258,8 @@ def record_total(conn: sqlite3.Connection, total: object) -> None:
         conn.execute("ALTER TABLE fleet_sync_state ADD COLUMN first_copy_total INTEGER")
     conn.execute(
         "UPDATE fleet_sync_state SET first_copy_total=?"
-        " WHERE singleton=1 AND first_copy_total IS NULL",
-        (total,),
+        " WHERE singleton=1 AND COALESCE(first_copy_total,0)<?",
+        (total, total),
     )
     conn.commit()
 

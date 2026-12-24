@@ -93,7 +93,7 @@ SHORTEST_S = 10.0
 #: halves were about as fast as each other.
 STEADY_S = 45.0
 UNEVEN = 2.0
-#: So long nothing new: the page says it.
+#: So long nothing new: another computer of theirs isn't sending it.
 STILL_S = 300.0
 #: The rows are counted at most this often: in a large store that reads much.
 COUNT_S = 15.0

@@ -15,6 +15,11 @@ it('says only the amount and the speed when an older computer sends', () => {
   assert.match(line({ rate: 3_400_000 }), /^[^%]+ here so far · .+\/s$/);
   assert.doesNotMatch(line({ rate: 3_400_000 }), /left|%/);
 });
+it('says from the first full minute on that nothing new came', () => {
+  assert.doesNotMatch(line({ share: 51, quiet_s: 59 }), /Nothing/);
+  assert.equal(line({ share: 51, quiet_s: 60 }), '51% · Nothing new for 1 minute.');
+  assert.match(line({ quiet_s: 96 }), /here so far · Nothing new for 1 minute\.$/);
+});
 it('stands still with its share', () =>
   assert.match(line({ share: 51, quiet_s: 430 }), /^51% · Nothing new for 7 minutes\.$/));
 it('names the attachments that follow', () => {

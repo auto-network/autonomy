@@ -152,6 +152,8 @@ _TRANSACTION_MAGIC = b"FSTX"
 _OPERATION_MAGIC = b"FSO1"
 _HEADER_LIMIT = 4096
 _SETTINGS_HINT_LIMIT = 256
+#: So many transactions to come: the sender says how many rows it has in all.
+MUCH_TO_SEND = 100
 #: A running sweep says at most this often that settings have landed: everybody
 #: who hears it reads all of theirs again.
 SWEEP_SETTINGS_HINT_S = 10.0
@@ -1633,6 +1635,24 @@ class _ServeSession:
             max_records=max_records, max_bytes=max_bytes, **kwargs,
         )
 
+    def much_to_send(self, watermarks: Mapping[str, int]) -> bool:
+        """Whether the total is worth saying to a puller at *watermarks*: it
+        has nothing at all of an author this store has transactions of, as a
+        new member, who has rows of their own and so asks for no bootstrap; or
+        much is still to come, as after a copy that broke off."""
+        conn, catalog = self._bound()
+        waiting = 0
+        for origin in catalog.origin_list():
+            known = watermarks.get(origin)
+            waiting += int(conn.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM fleet_sync_transactions t"
+                " JOIN fleet_sync_origins o ON o.id=t.origin_id"
+                " WHERE o.incarnation=? AND t.timestamp_ns>? LIMIT ?)",
+                (origin, int(known or 0), MUCH_TO_SEND)).fetchone()[0])
+            if waiting >= MUCH_TO_SEND or known is None and waiting:
+                return True
+        return False
+
     def count_live_rows(self) -> int:
         from tools.network.fleet_sync.authored_sweep import count_live_rows
 
@@ -1793,8 +1813,12 @@ class SQLiteFleetSyncStore:
             conn.close()
 
     def record_first_copy_total(self, total: object) -> None:
+        """Keep it unless a pull has ever come to its end here: then this is
+        no first copy."""
         from tools.network.fleet_sync.sweep_receive import record_total
 
+        if any(self.peer_last_success().values()):
+            return
         conn, _ = self._open()
         try:
             record_total(conn, total)
@@ -2928,6 +2952,9 @@ class FleetSyncScheduler:
         #: cannot cover this store's pinned bootstrap is not pulled again,
         #: and those already said once (auto-hv2u5).
         self._bootstrap_waits: dict[tuple[str, str], float] = {}
+        #: scope -> (rows in all, count again from then on): a peer that stays
+        #: without one author asks every round, and a large store reads much.
+        self._row_totals: dict[str, tuple[int, float]] = {}
         self._bootstrap_wait_logged: set[tuple[str, str]] = set()
         self.server = FleetDirectServer(
             self.authenticator,
@@ -3787,18 +3814,23 @@ class FleetSyncScheduler:
                         yield refusal
                         return
                 total_frame = None
-                if bootstrap and server_has_content and projection is Projection.FULL:
+                if server_has_content and projection is Projection.FULL:
                     # How much there is in all, so that the other side can
                     # show a share, whether its first copy goes as a sweep or
-                    # as a delta (one that holds a row of its own). A number
+                    # as a delta (one that holds rows of its own). The reader
+                    # keeps it only while its first copy isn't through. A number
                     # to show, never a condition: it rides on a keepalive,
                     # which every version passes over, and without it the copy
                     # goes on as before.
                     try:
-                        total, _waited_s, ran_s = await session.run(session.count_live_rows)
-                        total_frame = canonical_json({"v": protocol_version, "kind": "keepalive", "total": total})
-                        logger.info("fleet sync serve %s scope %r: %d row(s) in all, counted in %.2fs",
-                                    peer_pub[:12], scope, total, ran_s)
+                        if bootstrap or (await session.run(session.much_to_send, origin_watermarks))[0]:
+                            total, again_at = self._row_totals.get(scope, (0, 0.0))
+                            if time.monotonic() >= again_at:
+                                total, _waited_s, ran_s = await session.run(session.count_live_rows)
+                                self._row_totals[scope] = (total, time.monotonic() + max(5.0, 100 * ran_s))
+                                logger.info("fleet sync serve %s scope %r: %d row(s) in all, counted in %.2fs",
+                                            peer_pub[:12], scope, total, ran_s)
+                            total_frame = canonical_json({"v": protocol_version, "kind": "keepalive", "total": total})
                     except Exception:
                         logger.warning("fleet sync serve scope %r: rows not counted",
                                        scope, exc_info=True)

@@ -531,7 +531,8 @@ function fleetPage() {
       if (row.one_step) return 'One step is left: your password or passkey once, then everything of ' + name + ' arrives here.';
       if (row.attachments) return row.attachments === 1 ? '1 attachment is still to come.' : row.attachments + ' attachments are still to come.';
       const here = row.share == null ? this.bytesLabel(row.bytes) + ' here so far' : row.share + '%';
-      if (row.quiet_s >= 300) return here + ' · Nothing new for ' + Math.floor(row.quiet_s / 60) + ' minutes.';
+      const quiet = Math.floor(row.quiet_s / 60);
+      if (quiet) return here + ' · Nothing new for ' + quiet + (quiet === 1 ? ' minute.' : ' minutes.');
       return (row.rate ? here + ' · ' + this.bytesLabel(Math.round(row.rate)) + '/s' : here) + (row.left_s == null ? '' : ' · ' + this.leftLabel(row.left_s));
     },
     // In round words: it is worked out from the last minute's speed.

@@ -200,3 +200,69 @@ def test_a_first_copy_that_goes_as_a_delta_says_its_total_too(tmp_path: Path) ->
         fss.serve_bootstrap_decision = real
     counts, bootstrap = seen[-1]
     assert bootstrap is None and counts["total"] == 5
+
+
+def test_a_new_member_with_rows_of_their_own_is_told_the_total(tmp_path: Path) -> None:
+    """Joining writes a few rows, so the first pull doesn't ask for a
+    bootstrap. This is how every new member's copy goes."""
+    from tools.network.fleet_sync.sweep_receive import first_copy_total
+
+    root, a_key, b_key, a_path, b_path, entries = _pair(tmp_path)
+    for n in range(5):
+        _write_setting(a_path, f"a{n}")
+    _write_setting(b_path, "joined")
+    assert fss.SQLiteFleetSyncStore(b_path).has_state()
+    kept: list = []
+    asked: list[bool] = []
+    encode = fss.encode_pull_request
+
+    def told():
+        conn = GraphDB(b_path).conn
+        try:
+            return first_copy_total(conn)
+        finally:
+            conn.close()
+
+    def watched(epoch, **kw):
+        asked.append(kw.get("bootstrap"))
+        return encode(epoch, **kw)
+
+    async def run() -> None:
+        a = _scheduler(a_key, root, entries, a_path)
+        await a.start()
+        b = _scheduler(b_key, root, entries, b_path,
+                       peers={a_key.public_hex: [f"ws://127.0.0.1:{a.port}"]})
+        await b.start()
+        try:
+            await _eventually(lambda: _has(b_path, "a4"), timeout=15)
+            kept.append(told())
+            # Through once: what is said later is no first copy any more.
+            await _eventually(lambda: any(fss.SQLiteFleetSyncStore(b_path).peer_last_success().values()), timeout=15)
+            fss.SQLiteFleetSyncStore(b_path).record_first_copy_total(900)
+            kept.append(told())
+        finally:
+            await b.stop(); await a.stop()
+
+    fss.encode_pull_request = watched
+    try:
+        asyncio.run(run())
+    finally:
+        fss.encode_pull_request = encode
+    assert asked[0] is False and kept == [5, 5]
+
+
+def test_when_the_sender_counts(tmp_path: Path) -> None:
+    root, a_key, b_key, a_path, b_path, entries = _pair(tmp_path)
+    for n in range(3):
+        _write_setting(a_path, f"a{n}")
+    store = fss.SQLiteFleetSyncStore(a_path)
+    session = fss._ServeSession(store)
+    mine, newest = next(iter(store.origin_watermarks().items()))
+    assert session.much_to_send({}) and session.much_to_send({"ff" * 32: newest})      # nothing of this author yet
+    assert not session.much_to_send({mine: newest})                                    # an ordinary round
+    assert not session.much_to_send({mine: newest - 1})
+    fss.MUCH_TO_SEND, before = 3, fss.MUCH_TO_SEND
+    try:
+        assert session.much_to_send({mine: 1})                                         # broken off early: said again
+    finally:
+        fss.MUCH_TO_SEND = before

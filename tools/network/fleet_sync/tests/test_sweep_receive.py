@@ -824,9 +824,9 @@ def test_a_copy_holds_as_many_rows_as_its_source_said(tmp_path: Path) -> None:
         target.close()
 
 
-def test_the_first_total_stays(tmp_path: Path) -> None:
-    """Another source, or the same one later, holds more: the share would
-    go back."""
+def test_the_largest_total_counts(tmp_path: Path) -> None:
+    """Broken off and told again: more was written meanwhile, or the other
+    source has less."""
     from tools.network.fleet_sync.sweep_receive import first_copy_counts
 
     db, _ = _store(tmp_path / "target.db", TARGET_ORIGIN)
@@ -835,7 +835,8 @@ def test_the_first_total_stays(tmp_path: Path) -> None:
         assert first_copy_counts(db.conn) is None
         _begin(db, total=100)                               # broken off, and a newer one goes on
         _begin(db, total=900)
-        assert first_copy_counts(db.conn)["total"] == 100
+        _begin(db, total=400)
+        assert first_copy_counts(db.conn)["total"] == 900
         assert read_bootstrap(db.conn).phase is Phase.SWEEPING
     finally:
         db.close()
