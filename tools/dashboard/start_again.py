@@ -147,16 +147,23 @@ def _forget_in_memory() -> None:
 
 def _empty(folder: Path) -> None:
     """All that is in it goes; the folder itself stays. A container has it
-    mounted, and would go on with a removed one, not see a new one."""
+    mounted, and would go on with a removed one, not see a new one. What
+    can't be removed doesn't keep the rest, and is said at the end."""
     try:
         inside = list(os.scandir(folder))
     except FileNotFoundError:
         return
+    left: list[Exception] = []
     for entry in inside:
-        if entry.is_dir(follow_symlinks=False):
-            shutil.rmtree(entry.path)
-        else:
-            os.unlink(entry.path)
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, onexc=lambda _call, _path, why: left.append(why))
+            else:
+                os.unlink(entry.path)
+        except OSError as why:
+            left.append(why)
+    if left:
+        raise ExceptionGroup("not everything could be removed", left)
 
 
 def name_after() -> str:

@@ -464,6 +464,23 @@ def test_the_folders_a_container_has_mounted_are_emptied_and_stay_the_same(tmp_p
     start_again._forget_in_memory()                                 # one that never was is no trouble
 
 
+def test_what_cannot_be_removed_does_not_keep_the_rest(tmp_path, monkeypatch):
+    for path in ("a", "b", "old/a", "old/b", "z"):
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text("old")
+    real = os.unlink
+
+    def unlink(path, **kw):
+        if os.path.basename(path) == "a":
+            raise PermissionError("kept")
+        real(path, **kw)
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(ExceptionGroup) as said:
+        start_again._empty(tmp_path)
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == ["a", "old", "old/a"]
+    assert len(said.value.exceptions) >= 2
+
+
 # ── two at once, and what an old tab still has ────────────────────────
 
 
