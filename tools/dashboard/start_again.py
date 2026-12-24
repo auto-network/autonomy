@@ -16,6 +16,7 @@ made here: a computer with a session or an organization is somebody's.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import shutil
@@ -141,7 +142,21 @@ def _forget_in_memory() -> None:
 
     unlock_routes._clear_vault_snapshot()
     for folder in (link_serving_supervisor._serving_key_ramfs_dir(), service_certificate.PERSONA_CERT_ROOT, passkey_gate.runtime_dir()):
-        shutil.rmtree(folder, ignore_errors=True)
+        _left_lying(functools.partial(_empty, folder))
+
+
+def _empty(folder: Path) -> None:
+    """All that is in it goes; the folder itself stays. A container has it
+    mounted, and would go on with a removed one, not see a new one."""
+    try:
+        inside = list(os.scandir(folder))
+    except FileNotFoundError:
+        return
+    for entry in inside:
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
 
 
 def name_after() -> str:

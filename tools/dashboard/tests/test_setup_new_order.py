@@ -7,6 +7,7 @@ every place."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import subprocess
@@ -432,6 +433,35 @@ def test_what_slipped_in_after_the_copies_were_put_back_goes_too(dashboard, monk
     start_again.start_again()
     start_again.open_again()
     assert slipped and identity_routes._personal_member() is None
+
+
+def test_the_folders_a_container_has_mounted_are_emptied_and_stay_the_same(tmp_path, monkeypatch):
+    """A running container keeps the folder it was given: a removed one would
+    leave the gate without its files for the next person's address."""
+    from tools.dashboard import link_serving_supervisor, passkey_gate, service_certificate
+
+    folders = [tmp_path / name for name in ("gate", "certificates", "key")]
+    for folder in folders:
+        (folder / "personas" / "old").mkdir(parents=True)
+        for path in ("gate.json", ".hidden", "personas/old/tls.key"):
+            (folder / path).write_text("old")
+    monkeypatch.setattr(passkey_gate, "runtime_dir", lambda: folders[0])
+    monkeypatch.setattr(service_certificate, "PERSONA_CERT_ROOT", folders[1])
+    monkeypatch.setattr(link_serving_supervisor, "_serving_key_ramfs_dir", lambda: folders[2])
+    monkeypatch.setattr(unlock_routes, "_clear_vault_snapshot", lambda: None)
+    before = [folder.stat().st_ino for folder in folders]
+    held = [os.open(folder, os.O_RDONLY) for folder in folders]     # as a mount holds it
+    try:
+        start_again._forget_in_memory()
+        assert [folder.stat().st_ino for folder in folders] == before
+        assert [os.listdir(folder) for folder in held] == [[], [], []]
+        (folders[0] / "gate.json").write_text("new")
+        assert os.listdir(held[0]) == ["gate.json"]
+    finally:
+        for folder in held:
+            os.close(folder)
+    folders[1].rmdir()
+    start_again._forget_in_memory()                                 # one that never was is no trouble
 
 
 # ── two at once, and what an old tab still has ────────────────────────
