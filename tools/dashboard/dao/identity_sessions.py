@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tools.data_paths import DATA_ROOT, resolve_store
+from tools.network import sqlite_defaults
 from typing import Any
 
 
@@ -123,7 +124,7 @@ def _open_pooled(path: Path) -> tuple[sqlite3.Connection, threading.RLock]:
             conn = sqlite3.connect(str(path), timeout=5, check_same_thread=False)
             try:
                 conn.execute("PRAGMA busy_timeout=5000")
-                conn.execute("PRAGMA journal_mode=WAL")
+                sqlite_defaults.use_wal(conn)
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
                     conn.executescript(SCHEMA)

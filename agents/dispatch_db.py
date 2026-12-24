@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.data_paths import DATA_ROOT, read_session_file, resolve_store
+from tools.network import sqlite_defaults
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DISPATCH_DB", str(DATA_ROOT / "dispatch.db")))
@@ -147,7 +148,7 @@ def _get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(db_path) if db_path is not None else DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
-    conn.execute("PRAGMA journal_mode=WAL")
+    sqlite_defaults.use_wal(conn)
     return conn
 
 

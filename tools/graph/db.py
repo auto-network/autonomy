@@ -788,7 +788,7 @@ class GraphDB:
         _register_fleet_sync_sql_functions(
             self.conn, capture_fail_closed=fleet_activated,
         )
-        self.conn.execute("PRAGMA journal_mode = WAL")
+        sqlite_defaults.use_wal(self.conn)
         from tools.data_paths import note_org_file_created
 
         note_org_file_created(self.db_path, existed)

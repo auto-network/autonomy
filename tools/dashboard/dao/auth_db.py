@@ -24,6 +24,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 from tools.data_paths import resolve_store
+from tools.network import sqlite_defaults
 
 #: Volume-contract rooted (auto-lr6gu): AUTH_DB, else the volume
 #: default. Previously repo-relative here AND in graph/cli.py — a
@@ -80,7 +81,7 @@ def init_db(db_path: Path | None = None) -> None:
     _conn_owner = threading.get_ident()
     _opened = (_conn, str(path))
     _conn.row_factory = sqlite3.Row
-    _conn.execute("PRAGMA journal_mode=WAL")
+    sqlite_defaults.use_wal(_conn)
     _conn.execute("PRAGMA busy_timeout=5000")
     _conn.executescript(_SCHEMA)
     # Add the org column to a session_tokens table that predates it. The column
@@ -91,24 +92,24 @@ def init_db(db_path: Path | None = None) -> None:
     cols = {r["name"] for r in _conn.execute(
         "PRAGMA table_info(session_tokens)").fetchall()}
     if "org" not in cols:
-        _conn.execute("ALTER TABLE session_tokens ADD COLUMN org TEXT")
+        sqlite_defaults.add_column(_conn, "session_tokens", "org", "TEXT")
     # ``kind`` distinguishes an ordinary per-session token (NULL) from a
     # machine-scoped service token (e.g. 'mcp_service'). Only ADDED here; a
     # pre-existing token reads back kind=NULL and stays an ordinary session
     # token, which is correct — a service token is only ever created by an
     # explicit install-time act or an operator-approved enrollment.
     if "kind" not in cols:
-        _conn.execute("ALTER TABLE session_tokens ADD COLUMN kind TEXT")
+        sqlite_defaults.add_column(_conn, "session_tokens", "kind", "TEXT")
     # Service credentials may be operator-approved for a bounded lifetime.
     # NULL means no expiry. Session-token lifetime remains owned by the session
     # lifecycle; this column is intentionally consulted only by the service
     # resolver below.
     if "expires_at" not in cols:
-        _conn.execute("ALTER TABLE session_tokens ADD COLUMN expires_at REAL")
+        sqlite_defaults.add_column(_conn, "session_tokens", "expires_at", "REAL")
     # Scope envelope for generic external-service credentials. It is absent on
     # ordinary sessions and legacy fixed-purpose service tokens.
     if "service_scope" not in cols:
-        _conn.execute("ALTER TABLE session_tokens ADD COLUMN service_scope TEXT")
+        sqlite_defaults.add_column(_conn, "session_tokens", "service_scope", "TEXT")
     _conn.commit()
     logger.info("auth_db: initialised at %s", path)
 

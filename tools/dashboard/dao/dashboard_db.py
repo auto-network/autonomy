@@ -342,7 +342,7 @@ def _init_db(db_path: Path | None) -> None:
     _conn_owner = threading.get_ident()
     _active_path = path
     _conn.row_factory = sqlite3.Row
-    _conn.execute("PRAGMA journal_mode=WAL")
+    sqlite_defaults.use_wal(_conn)
     sqlite_defaults.apply(_conn)
     _conn.execute("PRAGMA busy_timeout=5000")
     _conn.executescript(_SCHEMA)

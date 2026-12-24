@@ -31,6 +31,7 @@ from tools.dashboard import api_auth
 from tools.dashboard import web_push_routes, web_push_sender
 from tools.dashboard.dao import web_push as web_push_dao
 from tools.data_paths import resolve_store
+from tools.network import sqlite_defaults
 
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ _worker_loop_ref: asyncio.AbstractEventLoop | None = None
 def _open(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(str(path), timeout=10)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
+    sqlite_defaults.use_wal(connection)
     connection.execute("PRAGMA foreign_keys=ON")
     return connection
 

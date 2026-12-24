@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from tools.data_paths import resolve_store
+from tools.network import sqlite_defaults
 
 
 DB_PATH = resolve_store("web_push")
@@ -220,7 +221,7 @@ class WebPushStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(str(self.db_path), timeout=10)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
+        sqlite_defaults.use_wal(connection)
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
 

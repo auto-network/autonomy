@@ -428,7 +428,7 @@ class KeyControlStore:
         self.db = sqlite3.connect(self.path, factory=FleetSyncConnection,
                                   check_same_thread=self.path != ":memory:")
         if self.path != ":memory:":
-            self.db.execute("PRAGMA journal_mode = WAL")
+            sqlite_defaults.use_wal(self.db)
             sqlite_defaults.apply(self.db)
             # Two writers racing for the last pending slot must serialize,
             # not fail: the loser waits for the lock and then sees the

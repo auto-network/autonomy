@@ -45,7 +45,7 @@ def _conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     p.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(p))
     c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
+    sqlite_defaults.use_wal(c)
     sqlite_defaults.apply(c)
     c.executescript(SCHEMA)  # cheap CREATE IF NOT EXISTS; keeps callers simple
     try:  # pre-``staged`` databases: additive migration

@@ -227,7 +227,7 @@ class LedgerStore:
         self.db = sqlite3.connect(self.path)
         self.db.execute("PRAGMA foreign_keys = ON")
         if self.path != ":memory:":
-            self.db.execute("PRAGMA journal_mode = WAL")
+            sqlite_defaults.use_wal(self.db)
             from tools.data_paths import note_org_file_created
 
             note_org_file_created(self.path, existed)
@@ -316,9 +316,7 @@ class LedgerStore:
                 ("wire", "BLOB"),
             ):
                 if column not in existing:
-                    self.db.execute(
-                        f"ALTER TABLE ledger_pending_claims ADD COLUMN {column} {decl}"
-                    )
+                    sqlite_defaults.add_column(self.db, "ledger_pending_claims", column, decl)
 
     def _hydrate(self) -> None:
         """Load this store's events from their Settings rows.

@@ -29,6 +29,7 @@ serving connector and the graph CLI call at start.
 from __future__ import annotations
 
 import sqlite3
+import time
 
 #: WAL-appropriate durability: consistent across crashes, no fsync per commit.
 SYNCHRONOUS = "NORMAL"
@@ -43,3 +44,36 @@ def apply(conn: sqlite3.Connection) -> sqlite3.Connection:
         # own pragma (if any) stands; this must never fail an open.
         pass
     return conn
+
+
+#: How long an opener tries to put a new file into WAL mode.
+WAL_SWITCH_S = 5.0
+
+
+def use_wal(conn: sqlite3.Connection) -> sqlite3.Connection:
+    """Put *conn*'s file into WAL mode, waiting for another opener; returns it.
+
+    A file that is in WAL mode already answers at once. The switch of a new
+    one needs the file alone, and when two open it together SQLite refuses
+    one with "database is locked" immediately: no busy timeout applies to it.
+    So it is tried again here until the other one is through."""
+    deadline = time.monotonic() + WAL_SWITCH_S
+    pause = 0.002
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return conn
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() >= deadline:
+                raise
+        time.sleep(pause)
+        pause = min(pause * 2, 0.1)
+
+
+def add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    """Add *column*, or find that another opener of the same file just did."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise

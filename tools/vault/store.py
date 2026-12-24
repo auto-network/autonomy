@@ -155,7 +155,7 @@ class VaultStore:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, factory=FleetSyncConnection)
         if self.path != ":memory:":
-            self.db.execute("PRAGMA journal_mode = WAL")
+            sqlite_defaults.use_wal(self.db)
             sqlite_defaults.apply(self.db)
         with self.db:
             self.db.executescript(_SCHEMA)

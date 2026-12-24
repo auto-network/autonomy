@@ -7,9 +7,14 @@ adds the process-wide install, which needs :mod:`tools.graph.sqlite_open_diag`.
 
 from __future__ import annotations
 
-from tools.network.sqlite_defaults import SYNCHRONOUS, apply  # noqa: F401 — re-exported
+from tools.network.sqlite_defaults import (  # noqa: F401 — re-exported
+    SYNCHRONOUS,
+    add_column,
+    apply,
+    use_wal,
+)
 
-__all__ = ["SYNCHRONOUS", "apply", "install"]
+__all__ = ["SYNCHRONOUS", "add_column", "apply", "install", "use_wal"]
 
 
 def install() -> None:
