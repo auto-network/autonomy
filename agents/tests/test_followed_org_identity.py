@@ -61,10 +61,19 @@ def test_it_cannot_change_how_another_organization_is_shown(orgs):
 
 
 @pytest.mark.parametrize("name", [
-    "Moor Lane Workshop", "WORKSHOP", "Autonomy", "Autonomy Network", ""])
+    "Moor Lane Workshop", "WORKSHOP", "Autonomy", "Autonomy Network", "",
+    "\u0410ut\u043en\u043em\u0443", "\u0391utonomy", "Aut0nomy", "Aut\u00f3nomy", "A u t o n o m y",
+    "\uff21\uff55\uff54\uff4f\uff4e\uff4f\uff4d\uff59", "Auto\u200bnomy", "Mo\u043er Lane W\u03bfrkshop", "\u2728"])
 def test_a_name_that_is_already_somebodys_is_not_taken_over(orgs, name):
     orgs("stranger", "followed", [("stranger", {"name": name})])
     assert resolve_org_identity("stranger")["name"] == "stranger"
+
+
+@pytest.mark.parametrize("name", [
+    "\u041c\u0430\u0441\u0442\u0435\u0440\u0441\u043a\u0430\u044f", "\u5de5\u623f", "Caf\u00e9 Zo\u00eb", "\u0395\u03c1\u03b3\u03b1\u03c3\u03c4\u03ae\u03c1\u03b9"])
+def test_a_name_in_any_alphabet_is_shown_as_it_is(orgs, name):
+    orgs("stranger", "followed", [("stranger", {"name": name})])
+    assert resolve_org_identity("stranger")["name"] == name
 
 
 def test_nothing_it_sends_is_fetched_or_drawn_as_markup(orgs):

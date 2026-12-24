@@ -31,6 +31,7 @@ import logging
 import os
 import threading
 import re as _re
+import unicodedata as _unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1339,7 +1340,7 @@ def _load_org_overrides_uncached() -> dict[str, OrgOverride]:
     # An organization only followed has a say about itself and nobody else, and
     # is found under the name it has here, not the one it sent.
     own = [ref.slug for ref in refs if not cross_org.is_mirror(ref.slug)]
-    taken = {name.casefold() for slug in own
+    taken = {_reads_as(name) for slug in own
              for name in (slug, out[slug].name if slug in out else None) if name}
     for ref in refs:
         if cross_org.is_mirror(ref.slug):
@@ -1351,6 +1352,20 @@ def _load_org_overrides_uncached() -> dict[str, OrgOverride]:
 #: where the feed brought no profile of its own.
 _PLATFORM_IDENTITY = {"name": "Autonomy", "color": "#6C63FF",
                       "favicon": "/static/icon-192.png"}
+
+
+#: Greek and Cyrillic letters that look like Latin ones, lower case.
+_LOOKS_LIKE = str.maketrans("авсԁеɡһіјкӏмнорԛгѕтυѵԝхуαβεηικνορτυχωⅼ",
+                            "abcdeghijklmhopqrstuvwxyabenikvoptuxwl")
+
+
+def _reads_as(name: str) -> str:
+    """What a glance takes *name* for: other alphabets, accents, digits,
+    spaces and signs folded. Only ever compared, never shown."""
+    from tools.network.registry.names import skeleton
+
+    plain = _unicodedata.normalize("NFKD", _unicodedata.normalize("NFKC", name).lower())
+    return skeleton("".join(ch for ch in plain.translate(_LOOKS_LIKE) if ch.isalnum()))
 
 
 def _followed_identity(slug: str, taken: set[str]) -> OrgOverride:
@@ -1365,8 +1380,8 @@ def _followed_identity(slug: str, taken: set[str]) -> OrgOverride:
                  if isinstance(m.payload, dict)), {})
     look = dict(_PLATFORM_IDENTITY) if ours else {}
     name = from_others.attribute(sent.get("name"), 60)
-    said = name.casefold()
-    if name and (ours or (said not in taken and _PLATFORM_IDENTITY["name"].casefold() not in said)):
+    glance = _reads_as(name)
+    if ours and name or glance and glance not in taken and _reads_as(_PLATFORM_IDENTITY["name"]) not in glance:
         look["name"] = name
     look["byline"] = from_others.attribute(sent.get("byline"), 120)
     if _re.fullmatch(r"#[0-9a-fA-F]{6}", str(sent.get("color") or "")):
