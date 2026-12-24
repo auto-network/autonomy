@@ -1072,13 +1072,28 @@ def get_active_agentic_runs() -> list[dict]:
         conn.close()
 
 
-def fail_stale_prelaunch_runs(exclude_run_ids=None) -> int:
+def _container_exists(name: str) -> bool:
+    if not name:
+        return False
+    import subprocess
+
+    try:
+        probe = subprocess.run(
+            ["docker", "inspect", "--type", "container", "--format", "{{.State.Status}}", name],
+            capture_output=True, text=True, timeout=15,
+        )
+    except Exception:
+        # A docker hiccup must not mass-orphan live runs.
+        return True
+    return probe.returncode == 0
+
+
+def fail_stale_prelaunch_runs(exclude_run_ids=None, *, container_exists=None) -> int:
     """FAIL agentic rows stranded in QUEUED/PREPARING by a process restart.
 
     The accept-then-work launch task lives in the dashboard process; a
-    restart kills in-flight preps, and their containers never existed — so
-    once the previous process is gone any pre-launch row it accepted is an
-    orphan by definition. Returns the number of rows failed.
+    restart kills in-flight preps, so once the previous process is gone any
+    pre-launch row it accepted that has no container is an orphan. Returns the number of rows failed.
 
     A run that only waits had nothing begun: the caller takes it up again from
     :func:`waiting_launches` and names it in ``exclude_run_ids``, which also
@@ -1086,8 +1101,18 @@ def fail_stale_prelaunch_runs(exclude_run_ids=None) -> int:
     the zero-downtime hand-off the replacement worker takes traffic before its
     predecessor exits, so by the time it sweeps it may hold live launches of
     its own; those are not orphans and must survive the sweep.
+
+    One whose container is there already is running: its row says so from here
+    on, and the dispatcher's collector takes in its result as any other's.
     """
     excluded = [rid for rid in (exclude_run_ids or ()) if rid]
+    container_exists = container_exists or _container_exists
+    try:
+        for row in get_active_agentic_runs():
+            if row.get("status") == "PREPARING" and row["id"] not in excluded and container_exists(row.get("container_name") or ""):
+                update_run_status(row["id"], "RUNNING")
+    except sqlite3.Error:
+        pass
     conn = _get_conn()
     try:
         sql = (
@@ -1132,20 +1157,7 @@ def fail_orphaned_running_agentic(
     ``docker inspect`` per candidate (bounded, host-side).
     """
     if container_exists is None:
-        import subprocess as _subprocess
-
-        def container_exists(name: str) -> bool:
-            if not name:
-                return False
-            try:
-                probe = _subprocess.run(
-                    ["docker", "inspect", "--format", "{{.State.Status}}", name],
-                    capture_output=True, text=True, timeout=15,
-                )
-            except Exception:
-                # A docker hiccup must not mass-orphan live runs.
-                return True
-            return probe.returncode == 0
+        container_exists = _container_exists
 
     now = datetime.now(timezone.utc)
     failed: list[str] = []

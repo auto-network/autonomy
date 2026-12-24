@@ -2242,12 +2242,26 @@ def test_one_whose_workspace_is_gone_ends_and_says_so_and_the_others_go_on(clien
     assert _run(stays)["status"] == "QUEUED" and set(waiting_launches()) == {stays}
 
 
-def test_one_that_was_being_started_ends_and_says_so(client, note_dispatch, full):
+def test_one_that_was_being_started_ends_and_says_so(client, note_dispatch, monkeypatch, full):
+    from agents import dispatch_db
     from agents.dispatch_db import claim_queued_run
     from tools.dashboard import server as server_mod
+    monkeypatch.setattr(dispatch_db, "_container_exists", lambda _name: False)
     run_id = note_dispatch().json()["run_id"]
     assert claim_queued_run(run_id) and _restart(server_mod) == 1
     assert _run(run_id) == {"status": "FAILED", "reason": "Autonomy restarted while this was starting. Start it again."}
+
+
+def test_one_whose_container_had_begun_goes_on_and_is_collected(client, note_dispatch, monkeypatch, full):
+    from agents import dispatch_db
+    from tools.dashboard import server as server_mod
+    begun, not_begun = note_dispatch().json()["run_id"], note_dispatch().json()["run_id"]
+    asked = []
+    monkeypatch.setattr(dispatch_db, "_container_exists", lambda name: asked.append(name) or name == begun)
+    assert dispatch_db.claim_queued_run(begun) and dispatch_db.claim_queued_run(not_begun)
+    assert _restart(server_mod) == 1 and sorted(asked) == sorted([begun, not_begun])
+    assert _run(begun)["status"] == "RUNNING" and _run(not_begun)["status"] == "FAILED"
+    assert [r["id"] for r in dispatch_db.get_active_agentic_runs()] == [begun]    # what the collector looks at
 
 
 def test_the_first_start_of_this_version_has_no_table_yet(client, note_dispatch, full):
