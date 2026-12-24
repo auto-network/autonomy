@@ -23,7 +23,8 @@ def test_what_every_session_gets_asks_nothing():
 @pytest.mark.parametrize("more, found", [
     (["--privileged"], {"all-rights"}), (["--privileged=true"], {"all-rights"}),
     (["--network=host"], {"network"}), (["--network", "host"], {"network"}), (["--net=container:x"], {"network"}),
-    (["--runtime=sysbox-runc"], {"runtime:sysbox-runc"}),
+    (["--runtime=sysbox-runc"], set()), (["--runtime", "sysbox-runc"], set()), (["--runtime=runc"], set()),
+    (["--runtime=kata"], {"runtime:kata"}),
     (["-v", "/:/host"], {"folders", "all-rights"}), (["-v", "/var/run/docker.sock:/s"], {"all-rights"}), (["-v", "/var/lib:/v"], {"folders"}),
     (["--mount=type=bind,source=/,target=/v"], {"folders", "all-rights"}), (["-e", "TOKEN"], {"variable:TOKEN"}), (["-e", "EMPTY="], set())])
 def test_what_reaches_past_the_container_is_found(more, found):
@@ -86,6 +87,22 @@ def test_the_yes_is_for_the_workspace_as_it_is(workspace):
     workspace.recipe["dockerfile"] = "FROM b"
     with pytest.raises(reach.NeedsTheOperator):
         _ask(workspace, "--privileged", script="one")
+
+
+def test_sysbox_gives_no_more_rights_over_the_computer_than_an_ordinary_session_so_it_asks_nothing(workspace):
+    # Sysbox reaches past the container for nothing of the machine.
+    assert reach.reach_of([*PLAIN, "--runtime=sysbox-runc", *IMAGE]) == frozenset()
+    # So the workspace starts under it with no yes at all.
+    _ask(workspace, "--runtime=sysbox-runc", script="one")
+    # The same workspace must still ask when it wants privileged — more, not less.
+    with pytest.raises(reach.NeedsTheOperator) as asked:
+        _ask(workspace, "--privileged", script="one")
+    assert asked.value.asked == {"all-rights"}
+    workspace.answers["acme", "goose"] = {"may": ["all-rights"], "asked": ["all-rights"], "runs": asked.value.runs}
+    _ask(workspace, "--privileged", script="one")
+    _ask(workspace, "--runtime=sysbox-runc", script="one")      # falling back to no more rights than ordinary needs no fresh yes
+    with pytest.raises(reach.NeedsTheOperator):                 # an unknown runtime is asked about
+        _ask(workspace, "--runtime=kata", script="one")
 
 
 def test_a_no_and_a_start_for_no_workspace_dont_pass(workspace):

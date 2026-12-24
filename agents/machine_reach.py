@@ -43,6 +43,15 @@ FOLDERS = "folders"
 VARIABLE = "variable:"
 #: Another runtime: ``runtime:<name>``.
 RUNTIME = "runtime:"
+#: Docker's runtime that gives a session a user namespace of its own: its root
+#: is a powerless user outside it and it sees no disks, so it gives a session no
+#: more rights over the computer than an ordinary one has — nobody is asked
+#: about it. (Inside its own box it may do more with the kernel; that is a
+#: different question, ab6b7887-e5f §2. Bead auto-y6v2v.)
+SYSBOX_RUNTIME = "sysbox-runc"
+#: The runtimes that give a session no more rights over the computer than an
+#: ordinary one has.
+_NO_MORE_THAN_ORDINARY = frozenset({"", "runc", SYSBOX_RUNTIME})
 #: One folder or file that this machine's own list gives the workspace: ``folder:<path>``.
 FOLDER = "folder:"
 #: One entry of the operator's own vault, or of another organization's: ``key:<name>``.
@@ -254,7 +263,11 @@ def reach_of(command: list[str], sources: Iterable[str] = (), host_env_names: It
         elif option in ("--network", "--net"):
             found |= {NETWORK} if value == "host" or value.startswith("container:") else set()
         elif option == "--runtime":
-            found.add(RUNTIME + value)
+            # Sysbox (and plain runc) give a session no more rights over the
+            # computer than an ordinary one has, so nobody is asked about them.
+            # Another, unknown runtime might give more, and is asked.
+            if value not in _NO_MORE_THAN_ORDINARY:
+                found.add(RUNTIME + value)
         elif option in ("--mount", "-v", "--volume"):
             source = _bind_source(option, value)
             found |= folder(source) if source is not None else set()
