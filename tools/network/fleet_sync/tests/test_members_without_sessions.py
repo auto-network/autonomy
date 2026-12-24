@@ -148,8 +148,7 @@ def test_what_one_writes_on_the_front_page_stays_too(tmp_path, seeded):
     home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members, seeded=seeded)
     db = GraphDB(home.alpha)
     try:
-        for set_id in ("session.message", "session.ask", "session.ask.answer", "session.overview",
-                       "autonomy.org.session-presence", "autonomy.workspace"):
+        for set_id in ("session.message", "session.ask", "session.ask.answer", "session.overview", "autonomy.workspace"):
             _insert_setting(db.conn, identity=f"id-{set_id}", set_id=set_id, key=f"key of {set_id}", state="raw")
         db.conn.commit()
     finally:
@@ -171,8 +170,8 @@ def test_the_process_that_serves_others_knows_the_plugins_sets():
 
 #: Every set an organization's store may hold that goes to the other members.
 #: The rest carries ``@own_computers_only``. Decide it for a new one: can a
-#: person's words to or from a session stand in it, or who is at work on what?
-#: Then it stays.
+#: person's words to or from a session stand in it? Then it stays. The one list
+#: of sessions that goes says no more of each than the fields named below.
 GOES = set("""
 autonomy.capability.contract autonomy.capability.impl autonomy.capability.operation_policy
 autonomy.commit.policy autonomy.disclosure.verdict autonomy.github.ci-source autonomy.github.credential
@@ -184,7 +183,7 @@ autonomy.network.serve-zone autonomy.network.service-auth autonomy.network.servi
 autonomy.network.service-target autonomy.org autonomy.org.bootstrap-allowlist autonomy.org.capability.install
 autonomy.org.capability.primer autonomy.org.fleet-reachability autonomy.org.harness.account
 autonomy.org.ledger-event autonomy.org.member-profile autonomy.org.peer-subscription autonomy.org.primer
-autonomy.org.private-deletion autonomy.org.private-envelope autonomy.org.session-runner
+autonomy.org.private-deletion autonomy.org.private-envelope autonomy.org.session-presence autonomy.org.session-runner
 autonomy.org.shared-folder autonomy.org.shared-folder-head autonomy.org.shared-folder-lease
 autonomy.org.vault.audited autonomy.org.vault.class-generation autonomy.org.vault.harness-credential
 autonomy.org.vault.secured autonomy.source_control.review_state autonomy.vault.definition autonomy.workspace
@@ -216,6 +215,28 @@ def test_every_set_of_an_organization_is_decided_on():
     may_be_here, stays = map(set, json.loads(said))
     assert may_be_here - GOES - stays == set(), "decide whether these go to other members"
     assert GOES & stays == set() and GOES - may_be_here == set()
+
+
+def test_the_list_of_who_is_at_work_goes_and_says_a_sessions_title_and_state(tmp_path):
+    from tools.graph.schemas.org_session_presence import OrgSessionPresenceV1
+
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members)
+    _say(home, "auto-1")
+    db = GraphDB(home.alpha)
+    try:
+        _insert_setting(db.conn, identity="at-work", set_id="autonomy.org.session-presence", key="home:auto-1", state="raw")
+        db.conn.commit()
+    finally:
+        db.close()
+    _from(friend, home)
+    with sqlite3.connect(friend.alpha) as conn:
+        assert conn.execute("SELECT key FROM settings").fetchall() == [("home:auto-1",)]
+    assert "pelican" not in _everything(friend)
+    assert set(OrgSessionPresenceV1.__annotations__) == {
+        "persona_pub", "machine_id", "home_machine", "launched_by", "project", "type", "harness", "model", "role", "label", "state",
+        "since"}, "a new field: can what is said in a session stand in it?"
 
 
 def test_what_joins_or_quotes_a_session_stays(tmp_path):
@@ -286,7 +307,7 @@ def test_that_something_ended_doesnt_say_what_it_was(tmp_path, seeded, ended):
     home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members, seeded=seeded)
     db = GraphDB(home.alpha)
     try:
-        for set_id, key in (("autonomy.org.session-presence", "home:sell-the-pelican"), ("session.ask", "auto-1:sell-the-pelican"),
+        for set_id, key in (("session.overview", "home:sell-the-pelican"), ("session.ask", "auto-1:sell-the-pelican"),
                             ("autonomy.workspace", "workshop")):
             _insert_setting(db.conn, identity=f"id-{set_id}", set_id=set_id, key=key, state="raw")
         db.conn.commit()

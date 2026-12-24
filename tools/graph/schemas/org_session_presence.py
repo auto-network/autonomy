@@ -15,6 +15,8 @@ It is not a heartbeat. A reader decides liveness from whether the machine is
 present in the organization's live relay serving slots or was pulled from
 recently (tools/dashboard/session_presence.py). Raw band, never
 follow-visible: co-members see it, followers and other organizations do not.
+It says that a session is there, by title and state, so nothing that is said in
+one may become a field here.
 """
 
 from __future__ import annotations
@@ -29,7 +31,6 @@ from tools.graph.schemas.registry import (
     home,
     keyed_per_entity,
     publication_band,
-    own_computers_only,
 )
 
 ORG_SESSION_PRESENCE_SET_ID = "autonomy.org.session-presence"
@@ -58,7 +59,6 @@ STATES = ("LAUNCHING", "ACTIVE", "STOPPING")
 
 
 @home("organization")
-@own_computers_only
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="machine_pub:tmux_name")
 class OrgSessionPresenceV1(SettingSchema):
