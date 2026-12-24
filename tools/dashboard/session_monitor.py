@@ -4646,6 +4646,7 @@ class SessionMonitor:
         blocked = blocked_after(row.get("blocked") or "", new_entries)
         if blocked != (row.get("blocked") or ""):
             update_blocked(tmux_name, blocked)
+        refused_signin.heard(row, new_entries)
 
         # Singleton OperatorActivity row that backs ``OperatorActivity.is_idle()``.
         # Fire-and-forget on a thread so the SSE broadcast below is never

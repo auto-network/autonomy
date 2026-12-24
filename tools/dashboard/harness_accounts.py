@@ -109,7 +109,8 @@ def account_rows(harness: str) -> list[dict]:
             **{part: acct.get(part) for part in PUBLIC_PARTS},
             "plan_type": (reading or {}).get("plan_type"),
             "source": acct.source,
-            "launchable": sl._selectable(harness, acct),
+            # A refused one can still be named; what recommends itself is never one.
+            "launchable": sl._startable(harness, acct), "refused": acct.refused,
             "credential_state": acct.public.get("credential_state"),
             "exhausted": bool(reading) and sl._usage_exhausted(reading, now=now),
             "recommended": acct.source == hv.PERSONAL and acct.id == recommended,
@@ -155,7 +156,7 @@ def check_account(harness: str, account_id: str,
         where = f"organization {org}'s shared accounts" if org else "this machine"
         return ACCOUNT_NOT_FOUND, f"no {harness} account {account_id} in {where}"
     from agents import session_launcher as sl
-    if not sl._selectable(harness, acct):
+    if not sl._startable(harness, acct):
         return ACCOUNT_NOT_LAUNCHABLE, (
             f"the {harness} account {account_id} cannot launch (its credential is "
             f"{acct.public.get('credential_state') or 'missing'}, or expired)")

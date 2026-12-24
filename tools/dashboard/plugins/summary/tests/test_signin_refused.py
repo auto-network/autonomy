@@ -19,9 +19,10 @@ B = "b2" * 32
 @pytest.fixture
 def signed(db, monkeypatch):  # noqa: F811
     """Two accounts of the operator's, signed in at 1,000; sessions that began at 2,000."""
-    made = {"a1": 1_000.0, "a2": 1_000.0}
-    monkeypatch.setattr(hv, "list_public", lambda harness, org=None: [
-        SimpleNamespace(id=k, public={"alias": n, "setup_expires_at": (made[k] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000}) for k, n in (("a1", "Work"), ("a2", "Private"))])
+    made, refused = {"a1": 1_000.0, "a2": 1_000.0}, {"a1"}
+    monkeypatch.setattr(hv, "list_public", lambda harness, org=None: [hv.Account(harness, k, source=org or hv.PERSONAL, public={
+        "alias": n, **({"error": hv.REFUSED} if k in refused else {}), "setup_expires_at": (made[k] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000}) for k, n in (("a1", "Work"), ("a2", "Private"))])
+    monkeypatch.setattr(hv, "organization_slugs", lambda: ["acorn"] if put.shared else [])
     monkeypatch.setattr(runtime, "MOCK", False)
     monkeypatch.setattr(runtime, "machine_label", lambda: "Here")
     monkeypatch.setattr(runtime, "_SIGNINS", {})
@@ -32,7 +33,7 @@ def signed(db, monkeypatch):  # noqa: F811
         dashboard_db.get_conn().execute("UPDATE tmux_sessions SET state=?, blocked=?, label=?, harness='claude', account_selection=? WHERE tmux_name=?",
                                         (state, blocked, label, json.dumps({"source": shared}) if shared else None, name))
         dashboard_db.get_conn().commit()
-    put.made = made
+    put.made, put.refused, put.shared = made, refused, False
     return put
 
 
@@ -42,55 +43,57 @@ def test_once_for_each_account_with_the_sessions_that_cannot_answer(signed):
     assert (one["name"], one["account"], one["shared"], one["renewed"], one["href"]) == ("Claude", "", False, False, "/welcome?assistant=1&renew=claude&account=a1")
     assert sorted((s["ref"], s["title"]) for s in one["sessions"]) == [("s1@Here", "Lending desk"), ("s2@Here", "s2")]
     signed("s6", account="a2")
+    assert len(runtime.refused_signins()) == 1                              # refused once: not yet the account's
+    signed.refused.add("a2")
     assert [(x["account"], len(x["sessions"])) for x in runtime.refused_signins()] == [("Private", 1), ("Work", 2)]        # by name once there are two
 
 
 def test_signed_in_anew_and_started_again(signed):
     signed("s1")
     signed.made["a1"] = 3_000.0
+    signed.refused.clear()
     (one,) = runtime.refused_signins()
     assert one["renewed"] is True and "href" not in one
     dashboard_db.note_session_account("s1", "a1", since=4_000.0)
     assert runtime.refused_signins() == []
 
 
-def test_one_account_is_one_line_and_refused_while_any_computer_has_it_so():
-    x = {"id": "a1", "harness": "claude", "name": "Claude", "account": "Work", "shared": False}
-    old, new = {**x, "renewed": False, "sessions": [{"session": "s1", "title": "One"}]}, {**x, "renewed": True, "sessions": [{"session": "s2", "title": "Two"}]}
-    (one,) = refused_signin.joined([("Here", [new]), ("Away", [old])])
+def test_one_account_is_one_line_and_its_own_state_decides():
+    a = {"id": "a1", "harness": "claude", "name": "Claude", "account": "Work", "shared": False}
+    old, new = {**a, "renewed": False, "sessions": [{"session": "s1", "title": "One"}]}, {**a, "renewed": True, "sessions": [{"session": "s2", "title": "Two"}]}
+    (one,) = refused_signin.joined([a], [("Here", [new]), ("Away", [old])])
     assert (one["renewed"], [s["ref"] for s in one["sessions"]], one["account"]) == (False, ["s1@Away"], "") and "href" in one
-    (one,) = refused_signin.joined([("Here", [new]), ("Away", [{**new, "sessions": [{"session": "s1", "title": "One"}]}])])
-    assert (one["renewed"], [s["ref"] for s in one["sessions"]]) == (True, ["s2@Here", "s1@Away"]) and "href" not in one
-    two = refused_signin.joined([("Here", [new, {**old, "id": "a2", "account": "Private"}])])
+    (one,) = refused_signin.joined([], [("Here", [new]), ("Away", [old])])
+    assert (one["renewed"], [s["ref"] for s in one["sessions"]]) == (True, ["s2@Here"]) and "href" not in one
+    assert refused_signin.joined([], [("Away", [old])]) == [] and refused_signin.joined([a], [])[0]["sessions"] == []
+    two = refused_signin.joined([{**a, "id": "a2", "account": "Private"}], [("Here", [new])])
     assert [(y["account"], y["renewed"]) for y in two] == [("Private", False), ("Work", True)]
 
 
 def test_a_shared_one_is_not_theirs_to_renew(signed):
+    signed.shared = True
+    assert [x["shared"] for x in runtime.refused_signins()] == [False]          # somebody's shared one that nobody here waits for is no news
     signed("s1", shared="acorn")
-    (one,) = runtime.refused_signins()
+    signed.refused.clear()
+    signed.refused.add("a1")
+    (one,) = [x for x in runtime.refused_signins() if x["shared"]] = runtime.refused_signins()
     assert one["shared"] is True and "href" not in one
 
 
 def test_no_box_to_begin_a_session_that_would_be_refused_too(signed, monkeypatch):
     from agents import session_launcher, workspace_settings
-    taken = {"id": "a1", "method": "headroom"}
-    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: True)
-    monkeypatch.setattr(session_launcher, "choose", lambda harness: (SimpleNamespace(id=taken["id"]), {"method": taken["method"]}))
+    taken = SimpleNamespace(refused=True)
+    monkeypatch.setattr(session_launcher, "choose", lambda harness: (taken, {}))
     monkeypatch.setattr(workspace_settings, "_workspaces_in_org", lambda org: {"w": SimpleNamespace(harness="codex" if org == "birch" else "claude")})
 
-    def box(**kw):
+    def box(renewed=False):
         orgs = [{"id": o, "quiet": {"lately": [], "start": {"can": True, "workspace": "w"}}} for o in ("acorn", "birch")]
-        runtime._no_start_on_a_refused_one(orgs, [{"id": "a1", "harness": "claude", "renewed": False, "shared": False, **kw}])
+        runtime._no_start_on_a_refused_one(orgs, [{"id": "a1", "harness": "claude", "renewed": renewed, "shared": False}])
         return ["start" in o["quiet"] for o in orgs]
-    assert box() == [False, True]                                           # the next one would take it; Codex isn't concerned
-    assert box(renewed=True) == box(shared=True) == [True, True]
-    taken["method"] = "random"
-    assert box() == [True, True]                                            # another good one may be picked
-    taken.update(id="a2", method="headroom")
+    assert box() == [False, True] and box(renewed=True) == [True, True]     # Codex isn't concerned
+    taken.refused = False                                                   # the launcher takes another one
     assert box() == [True, True]
-    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: a.id == "a1")
-    assert box() == [False, True]                                           # there is no other
-    monkeypatch.setattr(session_launcher, "_selectable", lambda harness, a: 1 / 0)
+    monkeypatch.setattr(session_launcher, "choose", lambda harness: 1 / 0)
     assert box() == [True, True]
 
 

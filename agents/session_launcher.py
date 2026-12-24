@@ -891,7 +891,9 @@ def choose(harness: str, *, account_id: str | None = None, alias: str | None = N
         if migrated.get("deprecated"):
             logger.info("session_launcher: migrated pre-vault rows %s", migrated)
             accounts = hv.list_public(harness, org=org)
-    candidates = [a for a in accounts if _selectable(harness, a)]
+    # One whose sign-in was refused starts only when it is named, or when there is no other: then the session says so.
+    candidates = [a for a in accounts if _selectable(harness, a) or _startable(harness, a) and (
+        a.id == account_id or alias is not None and a.get("alias") == alias)] or [a for a in accounts if _startable(harness, a)]
     if not candidates:
         return None, None
     return _decide(harness, candidates, prefer_alias=alias, account_id=account_id,
@@ -915,8 +917,17 @@ def _selectable(harness: str, acct: Any) -> bool:
       state is ok or expired is selectable whatever its recorded
       access-token expiry (an ok row past it launched unsigned on Home
       2026-10-03).
+
+    Not one whose sign-in its sessions were refused, whatever the dates say.
     """
+    return not acct.refused and _startable(harness, acct)
+
+
+def _startable(harness: str, acct: Any) -> bool:
+    """Whether there is a credential to start with, refused or not."""
     state = acct.public.get("credential_state")
+    if acct.refused and state == "refresh_failed":
+        return True                 # that state comes of the refusal alone
     if harness == "claude":
         if acct.setup_token_fresh() or state == "ok":
             return True

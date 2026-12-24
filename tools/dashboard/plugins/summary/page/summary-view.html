@@ -1156,19 +1156,22 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* An assistant's company that doesn't take a sign-in any more: said once for each account, with the sessions that can't answer because of it. It takes the
     place of "All quiet.", and stands under whatever else there is. It can't be put away: it goes by itself when an answer of that account comes through. */
  function refused_(){var l=state.signins||[];return l.length?l:null}
- function whose_(x){return x.name+(x.account?' ('+x.account+')':'')}
+ function whose_(x){return x.name+(x.account?', '+x.account:'')}
+ function many_(n){return n+' sessions'}
  function refusedTold_(){var l=refused_();return l?refusedList_(l,true):null}
- function howMany_(n){return ['No','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten'][n]||String(n)}
- /* only those still refused count and are named; "again" only when none is */
- function refusedSay_(l){var no=l.filter(function(x){return !x.renewed});if(!no.length)return l.length===1?'You\u2019re signed in to '+whose_(l[0])+' again.':'You\u2019re signed in again.';
-   return no.length===1?whose_(no[0])+' no longer accepts '+(no[0].shared?'a shared':'your')+' sign-in.':howMany_(no.length)+' sign-ins are no longer accepted.'}
- function refusedList_(l,told){var s=el('section','stops_ refused_'+(told?' told_':''));if(told)s.appendChild(el('h3',null,refusedSay_(l)));
-   l.forEach(function(x){var n=x.sessions.length,names=x.sessions.slice(0,3).map(function(y){return y.title}),r=el('div','stop_ one_'),b=el('a','opt go','Sign in to '+x.name+' again');
-     if(n>3)names.push((n-3)+' more');if(l.length>1)r.appendChild(el('h3',null,whose_(x)));
-     r.appendChild(el('p','why',(n===1?'One session':howMany_(n)+' sessions')+(x.renewed?' still '+(n===1?'uses':'use')+' the old sign-in: ':' can\u2019t answer: ')+(names.length>1?names.slice(0,-1).join(', ')+' and '+names[names.length-1]:names[0])+'.'));
-     if(x.renewed){r.lastChild.textContent+=' Started again, '+(n===1?'it goes':'they go')+' on where '+(n===1?'it':'they')+' stopped.';b=el('button','opt go',n===1?'Start it again':'Start them again');b.type='button';b.onclick=function(e){e.stopPropagation();b.disabled=true;b.textContent='Starting\u2026';Promise.all(x.sessions.map(function(y){return wire('restart',{ref:y.ref}).then(function(){return 0},function(){return 1})})).then(function(l){if(l.some(Boolean)){b.disabled=false;b.textContent='Try again';say('Not every session started again.')}})};r.appendChild(b);s.appendChild(r);return}
-     if(x.shared){r.lastChild.textContent+=' Only whoever shared it can renew it.';s.appendChild(r);return}
-     b.href=x.href||ASSISTANT_;b.target='_top';b.setAttribute('aria-label','Sign in to '+whose_(x)+' again');b.onclick=function(e){e.stopPropagation()};r.appendChild(b);s.appendChild(r)});return s}
+ /* The title is about those still refused. When none is, all their sessions are one restart. */
+ function refusedSay_(l){var no=l.filter(function(x){return !x.renewed}),all;if(no.length)return no.every(function(x){return x.shared})?no[0].name+' signed out a shared account':no[0].name+' signed you out';
+   all=restarts_(l);return 'Restart '+(all.length===1?all[0].title:many_(all.length))}
+ function restarts_(l){return l.reduce(function(a,x){return a.concat(x.renewed?x.sessions:[])},[])}
+ function restart_(list,label){var b=el('button','opt go',label);b.type='button';b.onclick=function(e){e.stopPropagation();b.disabled=true;b.textContent='Restarting\u2026';
+   Promise.all(list.map(function(y){return wire('restart',{ref:y.ref}).then(function(){return 0},function(){return 1})})).then(function(f){if(f.some(Boolean)){b.disabled=false;b.textContent='Try again';say('Not every session restarted')}})};return b}
+ function refusedList_(l,told){var s=el('section','stops_ refused_'+(told?' told_':'')),none=l.every(function(x){return x.renewed}),all=restarts_(l),r,b;if(told)s.appendChild(el('h3',null,refusedSay_(l)));
+   if(none){r=el('div','stop_ one_');r.appendChild(el('p','why',(all.length===1?all[0].title+' will':'They\u2019ll')+' use your new '+l[0].name+' sign-in.'));r.appendChild(restart_(all,'Restart'));s.appendChild(r);return s}
+   l.forEach(function(x){var n=x.sessions.length;r=el('div','stop_ one_');if(l.length>1)r.appendChild(el('h3',null,whose_(x)));
+     if(x.renewed)r.appendChild(restart_(x.sessions,'Restart '+(n===1?x.sessions[0].title:many_(n))));
+     else if(x.shared)r.appendChild(el('p','why','Ask the person who shared it to sign in again.'));
+     else{if(n)r.appendChild(el('p','why',n===1?x.sessions[0].title+' is waiting.':many_(n)+' are waiting.'));b=el('a','opt go','Sign in to '+x.name);b.href=x.href||ASSISTANT_;b.target='_top';if(x.account)b.setAttribute('aria-label','Sign in to '+whose_(x));b.onclick=function(e){e.stopPropagation()};r.appendChild(b)}
+     s.appendChild(r)});return s}
  /* while one starts, the server is asked more often than at its usual turn */
  setInterval(function(){if(!document.hidden&&state.orgs.some(function(o){return (o.stopped||[]).some(function(x){return x.state==='starting'||resuming_[x.ref]})}))dispatchEvent(new Event('summary:ask'))},3000);
  /* the minute after the set-up: the first session is there, its first question isn't yet. The server says how it stands (quiet.first_session) */

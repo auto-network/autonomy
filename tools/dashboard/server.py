@@ -9084,7 +9084,7 @@ def _refused_sign_in(tmux_session: str, message: str) -> JSONResponse | None:
     row = dashboard_db.get_session(tmux_session) or {}
     if (row.get("harness") or "claude") != "claude":
         return None
-    return JSONResponse({"error": "That opens a sign-in you can't see from here.", "needs": launch_failures.NEEDS_ASSISTANT},
+    return JSONResponse({"error": "/login doesn't work here.", "needs": launch_failures.NEEDS_ASSISTANT},
                         status_code=409)
 
 

@@ -168,7 +168,7 @@
               <details class="sc-refused" data-testid="sc-refused"><summary>Not answered</summary><q x-text="resolveEntry(dEntry).content || ''"></q></details>
             </template>
             <template x-if="isRefusedSignin(resolveEntry(dEntry)) && typeof canSendAgain === 'function' && canSendAgain(resolveEntry(dEntry))">
-              <button type="button" class="sc-refused-again text-indigo-400 underline" data-testid="sc-refused-again" :disabled="!!sentAgain" @click="sendAgain(resolveEntry(dEntry))">Send it again</button>
+              <button type="button" class="sc-refused-again text-indigo-400 underline" data-testid="sc-refused-again" :disabled="!!sentAgain" @click="sendAgain(resolveEntry(dEntry))">Send again</button>
             </template>
             <template x-if="resolveEntry(dEntry).type === 'assistant_text' && !isRefusedSignin(resolveEntry(dEntry))">
               <div>

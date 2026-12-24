@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import ssl
 import urllib.error
 import urllib.parse
@@ -65,6 +66,7 @@ def dispatch_token_path() -> str:
     return os.path.join(root, *DISPATCH_TOKEN_RELEASE)
 
 HARNESSES = ("claude", "codex", "grok")
+_noting = threading.Lock()
 #: The source of an account in the operator's own store.
 PERSONAL = "personal"
 
@@ -100,6 +102,11 @@ GROK_REQUIRED = ("auth",)
 
 #: Retained for callers that compare against it; a cleared part is None.
 NONE = "-"
+
+#: The ``error`` of an account whose sign-in the assistant's company refused to
+#: its sessions, in the word Claude Code has for it. A renewal that succeeds
+#: says nothing against it (:func:`_ends_refusal`).
+REFUSED = "authentication_failed"
 
 #: A Claude setup token lives one year from minting.
 SETUP_TOKEN_TTL = timedelta(days=365)
@@ -228,6 +235,16 @@ class Account:
         now_ms = now_ms if now_ms is not None else int(
             datetime.now(timezone.utc).timestamp() * 1000)
         return not isinstance(expires, int) or expires > now_ms
+
+    @property
+    def refused(self) -> bool:
+        return self.public.get("error") == REFUSED
+
+    def signed_in_at(self) -> float | None:
+        """When the sign-in its sessions start with was issued, epoch seconds.
+        Only a setup token says so: the other pair is renewed every few hours."""
+        ends = self.public.get("setup_expires_at")
+        return ends / 1000 - SETUP_TOKEN_TTL.total_seconds() if isinstance(ends, (int, float)) else None
 
     @property
     def launchable(self) -> bool:
@@ -673,13 +690,40 @@ def _credential_state(acct: Account, now_ms: int) -> tuple[str, int | None]:
     return "ok", expires
 
 
+def _ends_refusal(before: Account, parts: dict[str, str | None]) -> bool:
+    """Whether *parts* bring the sign-in the account's sessions start with: a
+    new setup token, or a new pair where there is no setup token. Beside one,
+    the pair is renewed by itself and proves nothing about the token."""
+    if before.harness == "claude" and (parts.get("setup") or before.public.get("setup_expires_at")):
+        return bool(parts.get("setup")) and parts["setup"] != before.get("setup")
+    return any(value and value != before.get(part) for part, value in parts.items() if part in SECRET_PARTS[before.harness])
+
+
+def note_answer(harness: str, account_id: str, *, refused: bool, began: float | None, org: str | None = None) -> None:
+    """What a session that started at *began* heard from its assistant's
+    company: that the account's sign-in is refused, or an answer, which ends a
+    refusal. The state of the account follows as from every other write.
+
+    A session has the sign-in it started with. What it hears says nothing of a
+    newer one, so that is compared here, right before the row is written."""
+    with _noting:
+        acct = next((a for a in list_public(harness, org=org) if a.id == account_id), None)
+        issued = acct.signed_in_at() if acct is not None else None
+        if acct is not None and acct.refused != refused and not (issued is not None and began is not None and issued > began):
+            write_account(harness, account_id, {"error": REFUSED if refused else None}, org=org, answered=not refused)
+
+
 def write_account(harness: str, account_id: str, parts: dict[str, str | None],
-                  *, org: str | None = None) -> Account:
+                  *, org: str | None = None, answered: bool = False) -> Account:
     """Apply *parts* (the caller vocabulary; ``None`` clears a part) to the
     account: its credential row (set 3) is written first, as one sealed
     value replacing the previous one, then its public row (set 1), with the
     credential's state and expiry derived. A rotation is therefore one
-    write of the credential."""
+    write of the credential.
+
+    That its sign-in was refused stays on the account whatever is written,
+    until there is a new one (:func:`_ends_refusal`) or a session got an
+    answer (*answered*)."""
     key = account_key(harness, account_id)
     for part in parts:
         account_key(harness, account_id, part)
@@ -703,6 +747,8 @@ def write_account(harness: str, account_id: str, parts: dict[str, str | None],
             f"{harness} account {account_id}: the credential cannot be opened "
             "(the vault is cold), so it cannot be changed")
     account_set, credential_set = _sets_for(org)
+    if existing.refused and parts.get("error") != REFUSED:
+        parts = {**parts, "error": None if answered or _ends_refusal(existing, parts) else REFUSED}
     existing.apply(parts)
     if secret_changes:
         existing.credential_id = _write(credential_set, key,

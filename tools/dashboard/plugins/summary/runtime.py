@@ -3041,8 +3041,8 @@ def _signins_of(machine_pub: str) -> list[dict]:
 
 
 def refused_signins() -> list[dict]:
-    """Every account whose sign-in is refused to a running session, on all
-    their computers (refused_signin.joined); the page stands without it."""
+    """The accounts whose sign-in is refused, with the sessions that wait on
+    all their computers (refused_signin.joined); the page stands without it."""
     if MOCK:
         return []
     try:
@@ -3052,25 +3052,21 @@ def refused_signins() -> list[dict]:
         away = {a.partition("@")[2] for a, d in (streams.latest() if streams else {}).items() if d.get("blocked") == refused_signin.SIGNED_OUT}
         for pub in set(_SIGNINS) - away:
             _SIGNINS.pop(pub, None)
-        return refused_signin.joined([(machine_label(), refused_signin.here()), *((addresses.called(pub), _signins_of(pub)) for pub in sorted(away))])
+        return refused_signin.joined(refused_signin.accounts(), [(machine_label(), refused_signin.here()), *((addresses.called(pub), _signins_of(pub)) for pub in sorted(away))])
     except Exception:  # noqa: BLE001
         logger.warning("summary: the refused sign-ins are unreadable", exc_info=True)
         return []
 
 
 def _no_start_on_a_refused_one(orgs: list[dict], signins: list[dict]) -> None:
-    """The box that begins a session goes where the new one would be refused as
-    well (refused_signin.new_ones_too); its workspace says with which assistant."""
-    refused: dict[str, set[str]] = {}
-    for x in signins:
-        if not x["renewed"] and not x["shared"]:
-            refused.setdefault(x["harness"], set()).add(x["id"])
-    if not refused:
+    """The box that begins a session goes where a new one would start on an
+    account that is refused: then there is no other (session_launcher.choose)."""
+    harnesses = {x["harness"] for x in signins if not x["renewed"]}
+    if not harnesses:
         return
     try:
-        from agents import workspace_settings
-        from tools.dashboard import refused_signin
-        taken = {harness for harness, ids in refused.items() if refused_signin.new_ones_too(harness, ids)}
+        from agents import session_launcher, workspace_settings
+        taken = {h for h in harnesses if (chosen := session_launcher.choose(h)[0]) is not None and chosen.refused}
         for one in orgs if taken else ():
             start = (one.get("quiet") or {}).get("start") or {}
             if start.get("can"):
