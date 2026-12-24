@@ -414,6 +414,8 @@
             return;
           }
           this.modalOpen = false;
+        } catch (e) {
+          this.lastError = 'No answer. It may not have arrived.';   // no connection: the window stays
         } finally {
           this.pendingDispatch = false;
         }
