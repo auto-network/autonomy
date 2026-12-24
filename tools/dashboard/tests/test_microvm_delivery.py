@@ -164,6 +164,17 @@ async def test_a_crosstalk_to_a_microvm_session_is_one_forwarded_send(vm, test_a
 
 
 @sync
+async def test_claudes_login_goes_to_no_vm_either(vm, test_app):
+    """A VM's send has a path of its own (_send_on_host); the words beside it still go."""
+    status, _h, out = await _http(test_app, "POST", "/api/session/send", {"tmux_session": VM, "message": "/login", "client_id": "c-l"})
+    assert status == 409 and b"assistant-sign-in" in out and not pending_outbound.is_in_flight(VM, "c-l")
+    status, _h, out = await _http(test_app, "POST", "/api/session/send", {"tmux_session": VM, "message": "What does /login do?", "client_id": "c-m"})
+    assert status == 200, out[:300]
+    await _settled(vm.host)
+    assert [s["message"] for s in vm.host.sends] == ["What does /login do?"]
+
+
+@sync
 async def test_a_crosstalk_to_a_vm_whose_host_is_unreachable_is_not_delivered(vm, test_app):
     """§7: an unreachable host is never shown live, so a send to its session
     is not reported delivered (auto-q92rg review item); nothing is sent."""

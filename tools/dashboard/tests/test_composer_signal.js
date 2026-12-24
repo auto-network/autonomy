@@ -261,3 +261,31 @@ describe('composer-active signal (_composerActive + _syncComposerSignal)', () =>
     assert.equal(h.body.dataset.svComposerSession, 'other-session');
   });
 });
+
+describe('/login is not sent (auto-gq26e)', () => {
+  const send = async (text, { harness: name = 'claude', attachments = [] } = {}) => {
+    const h = harness(), store = h.windowObj.getSessionStore('auto-test'), staged = [];
+    store.harness = name; store.isLive = true;
+    h.windowObj.stageOutboxSend = (sid, box) => { staged.push(box.text); return Promise.resolve(true); };
+    const v = h.makeViewer('auto-test');
+    let box = text;
+    for (const [k, value] of [['showDesktopVoiceImport', false], ['_tmuxSession', 'auto-test'], ['uploading', false]]) Object.defineProperty(v, k, { value });
+    Object.assign(v, { $refs: { messageInput: { blur() {} } }, attachments, sending: false, readComposerText: () => box,
+      readComposerTextFromElement: () => box, persistComposerDraft() {}, canSendComposerText: () => true, buildComposerBody: (t) => t, clearComposer() { box = ''; }, clearAttachments() {}, _refetchAfterTimeout() {} });
+    await v.sendMessage();
+    return { v, staged, box };
+  };
+  it('the words stay in the box, and it says why until they change them', async () => {
+    for (const text of ['/login', '  /LOGIN\n']) {
+      const { v, staged, box } = await send(text);
+      assert.deepEqual([staged.length, box, v.loginSaid, v.sending], [0, text, true, false]);
+      v.onInput({}); assert.equal(v.loginSaid, false);
+    }
+  });
+  it('anything else goes out as always', async () => {
+    for (const [text, more] of [['What does /login do?'], ['/compact'], ['/login', { harness: 'codex' }], ['/login', { attachments: [{ rel_path: 'a.png', name: 'a.png' }] }]]) {
+      const { v, staged } = await send(text, more);
+      assert.deepEqual([staged, v.loginSaid], [[text], false]);
+    }
+  });
+});

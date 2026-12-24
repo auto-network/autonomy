@@ -9053,6 +9053,22 @@ async def api_session_tail(request):
     return _finish(resp)
 
 
+def _refused_sign_in(tmux_session: str, message: str) -> JSONResponse | None:
+    """The refusal when *message* is Claude Code's own ``/login`` and nothing
+    else, or None.
+
+    It opens a field in the terminal that no page shows, and every message
+    after it lands in that field. So it is never handed over; in the terminal
+    view, where a person sees what opens, they can still type it."""
+    if message.strip().lower() != "/login":
+        return None
+    row = dashboard_db.get_session(tmux_session) or {}
+    if (row.get("harness") or "claude") != "claude":
+        return None
+    return JSONResponse({"error": "That opens a sign-in you can't see from here.", "needs": launch_failures.NEEDS_ASSISTANT},
+                        status_code=409)
+
+
 async def _send_on_host(request, host: str) -> JSONResponse:
     """api_session_send for a microvm session: the paste happens in its VM,
     through its host's send route; what the record keeps stays here
@@ -9078,6 +9094,9 @@ async def _send_on_host(request, host: str) -> JSONResponse:
         )
     if not message:
         return JSONResponse({"error": "message is required"}, status_code=400)
+    refused = _refused_sign_in(tmux_session, message)
+    if refused is not None:
+        return refused
     if client_id:
         if pending_outbound.is_in_flight(tmux_session, client_id):
             return JSONResponse({"ok": True, "tmux_session": tmux_session,
@@ -9151,6 +9170,10 @@ async def api_session_send(request):
             {"error": f"tmux session '{tmux_session}' not found"},
             status_code=404,
         )
+
+    refused = _refused_sign_in(tmux_session, message)
+    if refused is not None:
+        return refused
 
     # auto-rsvzk: idempotent retry — if this client_id is already
     # pending an echo, do not re-paste into the harness. The original

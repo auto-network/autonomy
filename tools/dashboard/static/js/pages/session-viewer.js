@@ -466,6 +466,7 @@
         return ok;
       },
       sendTileError: '',
+      loginSaid: false,       // /login was not sent, and why stands under the box
 
       _syncTilePresent() {
         if (!this._pageSignals) return;
@@ -2761,6 +2762,7 @@
       // debounce wasn't buying anything. _draftTimer is now unused but left
       // in place to avoid churning the data-fields block.
       onInput(el) {
+        this.loginSaid = false;
         this.persistComposerDraft(this.readComposerTextFromElement(el));
       },
 
@@ -2780,6 +2782,13 @@
         // Block if any attachment upload is still in flight — sending now
         // would post a body without paths and skip the substrate write.
         if (this.uploading) return;
+        // Claude's own /login opens a field in the terminal that this page
+        // doesn't show, and the next messages would land in it. The words stay
+        // in the box; under it stands the way to the sign-in that can be seen.
+        if (this.isClaudeHarness && !this.attachments.length && text.trim().toLowerCase() === '/login') {
+          this.loginSaid = true;
+          return;
+        }
         this.sending = true;
         var tmux = this._tmuxSession;
         try {

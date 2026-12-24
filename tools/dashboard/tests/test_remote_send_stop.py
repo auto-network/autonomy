@@ -66,6 +66,13 @@ def test_input_to_a_remote_session_is_pasted_as_typed_by_the_same_route(fleet):
     assert calls == [("fleet", PEER, "POST", "/api/session/send")]
 
 
+def test_claudes_login_is_refused_on_the_sessions_own_machine(fleet):
+    pasted, _stored, _stopped, calls = fleet
+    status, body = _http("POST", "/api/session/send", {"tmux_session": "auto-1@sjc-2", "message": "/login", "client_id": "c2"})
+    assert (status, body["needs"], pasted) == (409, "assistant-sign-in", [])
+    assert calls == [("fleet", PEER, "POST", "/api/session/send")]
+
+
 def test_a_remote_stop_runs_the_same_route_on_that_machine(fleet):
     _pasted, _stored, stopped, calls = fleet
     status, body = _http("POST", "/api/terminal/auto-1@sjc-2/kill")

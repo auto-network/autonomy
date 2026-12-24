@@ -257,3 +257,23 @@ class _FakeRequest:
         self._body = body
     async def json(self):
         return self._body
+
+
+@pytest.mark.parametrize("harness, message, sent", [
+    ("claude", "/login", False), ("claude", "  /LogIn \n", False), (None, "/login", False),
+    ("claude", "What does /login do?", True), ("claude", "/login now", True), ("claude", "/compact", True), ("codex", "/login", True)])
+def test_claudes_own_login_is_never_handed_to_a_session(monkeypatch, harness, message, sent):
+    """It opens a field no page shows, and the next messages would land in it."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    from tools.dashboard import server as _server
+
+    async def _go():
+        with patch.object(_server, "_tmux_session_exists", return_value=True), patch.object(_server, "tmux_send", new=AsyncMock()) as mock_send, \
+             patch.object(_server.dashboard_db, "get_session", return_value={"harness": harness} if harness else None), \
+             patch.object(_server.dashboard_db, "update_last_input_at"):
+            return await _server.api_session_send(_FakeRequest({"tmux_session": "auto-l", "message": message, "client_id": "c-l"})), mock_send.await_count
+    resp, count = asyncio.run(_go())
+    assert (resp.status_code, count) == ((200, 1) if sent else (409, 0))
+    if not sent:
+        assert json.loads(resp.body)["needs"] == "assistant-sign-in" and not pending_outbound.is_in_flight("auto-l", "c-l")
