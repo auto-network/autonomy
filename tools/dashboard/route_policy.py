@@ -113,6 +113,47 @@ PUBLIC_EXCEPTIONS: dict[tuple[str, str], str] = {
 }
 
 
+#: Changing routes that are the operator's own: their page, a host terminal,
+#: their other machines. A session's token, a member's or a service's is
+#: refused before the handler. A route whose handler refuses them itself needs
+#: no entry; tests/test_who_may_change_what.py asks every changing route and
+#: finds one that nobody has placed.
+OPERATORS_OWN = frozenset({
+    # Who they are here, and what they sign in with.
+    ("POST", "/api/identity/personal"),
+    ("POST", "/api/identity/personal-persona"),
+    ("PATCH", "/api/identity/profile"),
+    ("POST", "/api/identity/passkey/register-options"),
+    ("POST", "/api/identity/passkey/register"),
+    ("DELETE", "/api/identity/passkey/{credential_id}"),
+    ("POST", "/api/identity/factor-policy/preview"),
+    ("POST", "/api/identity/factor-policy/commit"),
+    ("PATCH", "/api/identity/factors/{factor_id}/metadata"),
+    ("PATCH", "/api/identity/factors/{factor_id}/recipients/{recipient_public_key}/metadata"),
+    ("POST", "/api/operator/active"),
+    # Their accounts with the tools, and the tools on this machine.
+    ("POST", "/api/bootstrap/install"),
+    ("POST", "/api/bootstrap/verify"),
+    ("POST", "/api/plugins/getting_started/harnesses/import"),
+    # This machine: its software, its place among theirs, how much runs on it.
+    ("POST", "/api/software/update"),
+    ("POST", "/api/fleet/enrollment/set-aside"),
+    ("POST", "/api/fleet/enrollment/local-resume"),
+    ("POST", "/api/dispatch/limits"),
+    ("POST", "/api/dispatch/pause"),
+    ("POST", "/api/dispatch/resume"),
+    # A key of one organization in another one's place.
+    ("POST", "/api/vault/credential/{set_id}/{name}/share"),
+    # Mail in their name.
+    ("POST", "/api/network/invite/email"),
+})
+
+
+def _not_the_operators(request) -> bool:
+    who = api_auth.principal_from_request(request)
+    return who.authenticated and not who.global_authority
+
+
 def _guarded(endpoint, path: str, *, plugin: bool):
     """Wrap *endpoint* so a non-exception ``(method, path)`` is refused unless
     authenticated. The check is per-request so a path with mixed
@@ -135,6 +176,11 @@ def _guarded(endpoint, path: str, *, plugin: bool):
     """
 
     async def guarded(request):
+        if (request.method, path) in OPERATORS_OWN and _not_the_operators(request):
+            return JSONResponse(
+                {"error": "A session can't change this. The operator can, on its page or in a host terminal."},
+                status_code=403,
+            )
         if (request.method, path) in PUBLIC_EXCEPTIONS:
             return await endpoint(request)
         if plugin:
