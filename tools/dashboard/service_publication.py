@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import ipaddress
 import json
@@ -853,6 +854,12 @@ def claim_zone(org: str, zone: object, binding_kind: object, *, control=None) ->
     zone = validate_zone(zone)
     if binding_kind not in ZONE_BINDING_KINDS:
         raise ValueError("unknown binding kind")
+    if control is None:
+        # An organization registered a moment ago: its connector is starting.
+        # Waited for as before a link; a claim that never left is asked again.
+        from tools.dashboard.link_approvals import _control_over_tunnel
+
+        control = functools.partial(_control_over_tunnel, timeout=20.0)
     reply = _zone_control(
         org, "serve.zone.claim", {"zone": zone, "binding_kind": binding_kind},
         control,

@@ -194,6 +194,30 @@ def test_claim_zone_maps_registry_refusals_and_writes_nothing(monkeypatch, reply
         assert refused.value.detail == reply["error"].split(":", 1)[1].strip()
 
 
+@pytest.mark.parametrize("kind,asked", [("no-tunnel", 3), ("no-delegate", 1)])
+def test_claim_zone_waits_for_a_connector_that_is_starting(monkeypatch, kind, asked):
+    from tools.dashboard import link_approvals, link_serving_supervisor as supervisor
+
+    calls = []
+
+    def control(org, op, args):
+        calls.append(op)
+        if len(calls) < 3:
+            raise supervisor.TunnelUnavailable("not yet", kind=kind)
+        return {"ok": True, "zone": ZONE, "verified_at": 1}
+
+    monkeypatch.setattr(supervisor, "control", control)
+    monkeypatch.setattr(link_approvals.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sp, "_zone_members", lambda org: [])
+    monkeypatch.setattr(sp.settings_ops, "upsert_by_key", lambda *a, **k: "row")
+    if kind == "no-tunnel":
+        assert sp.claim_zone("autonomy", ZONE, "ns-token")[1] is True
+    else:                                   # not registered: nothing to wait for
+        with pytest.raises(sp.ServicePublicationError, match="serving_unavailable"):
+            sp.claim_zone("autonomy", ZONE, "ns-token")
+    assert calls == ["serve.zone.claim"] * asked
+
+
 def test_claim_zone_without_a_tunnel_is_a_503_not_a_crash(monkeypatch):
     def control(org, op, args):
         raise RuntimeError("no serving delegate is provisioned for this org")

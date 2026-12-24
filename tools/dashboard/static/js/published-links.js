@@ -341,10 +341,15 @@
     if(action==='zone-claim'){
       var zone=card.querySelector('[data-field="zone"]').value.trim(); if(!zone)return;
       this.zoneDraft=zone; this.zoneStatus={kind:'busy'}; this.render();
-      return request('/api/network/serve-zones',{method:'POST',headers:{'Content-Type':'application/json','X-Graph-Org':this.slug},body:JSON.stringify({zone:zone,binding_kind:'ns-token'})}).then(function(r){
+      // A domain belongs to a registered organization: asked first, as before a
+      // link. Not now leaves the form as it was.
+      var registry=window.AutonomyRegistry, slug=this.slug;
+      return Promise.resolve(registry&&slug!=='personal'?registry.ensureOrganization({org:slug,reason:'link'}):true).then(function(yes){
+      if(!yes){self.zoneStatus=null;return self.render();}
+      return request('/api/network/serve-zones',{method:'POST',headers:{'Content-Type':'application/json','X-Graph-Org':slug},body:JSON.stringify({zone:zone,binding_kind:'ns-token'})}).then(function(r){
         self.zoneStatus={kind:'ok',text:(r&&r.zone&&r.zone.zone)||zone};
         return request('/api/network/published-links',{headers:{'X-Graph-Org':self.slug}}).then(function(d){self.absorb(d);self.error='';self.errorDetail='';self.render();});
-      }).catch(function(e){self.zoneStatus={kind:'error',text:self.zoneReason(e)};self.render();});
+      });}).catch(function(e){self.zoneStatus={kind:'error',text:self.zoneReason(e)};self.render();});
     }
   };
   Controller.prototype.refresh = function () { var self=this; return request('/api/network/published-links',{headers:{'X-Graph-Org':this.slug}}).then(function(d){self.absorb(d);self.status={};self.open=null;self.error='';self.errorDetail='';self.render();}); };
