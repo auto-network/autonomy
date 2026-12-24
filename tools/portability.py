@@ -103,6 +103,16 @@ def _copy_regular(source: Path, target: Path, *, root: Path) -> None:
     shutil.copy2(source, target)
 
 
+def _writable_name(path: Path) -> bool:
+    """Whether the copy's list can hold this name: it is UTF-8 text, a file
+    name on Linux may be any bytes."""
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _copy_directory(
     source: Path,
     target: Path,
@@ -110,18 +120,28 @@ def _copy_directory(
     root: Path,
     sqlite_children: bool,
     links: list[dict] | None = None,
+    names: list[str] | None = None,
 ) -> int:
     """Copy *source*'s files and folders. A link is never followed, and neither
     it nor a socket or pipe is copied: assistants leave them in their folders.
     Returns how many there were. With *links*, a link is written down there
     instead, to be made anew on restore. Among
-    the organizations' stores one is refused: nothing may be missing there."""
+    the organizations' stores one is refused: nothing may be missing there.
+    A name that isn't text is left out, and its folder counted in *names*.
+
+    *sqlite_children*: the databases lie directly in *source*. Deeper down
+    lie attached files; one called ``x.db`` is somebody's file, copied as it is."""
     _assert_no_symlink(source, root=root)
     not_files = 0
     target.mkdir(parents=True, exist_ok=True)
     for item in sorted(source.rglob("*")):
         relative = item.relative_to(source)
+        if not _writable_name(relative):
+            if names is not None:
+                names.append(_relative_to(source, root))
+            continue
         destination = target / relative
+        store_here = sqlite_children and item.parent == source
         if sqlite_children:
             _assert_no_symlink(item, root=root)
         elif item.is_symlink() and links is not None:
@@ -138,13 +158,13 @@ def _copy_directory(
             raise PortabilityError(
                 f"refusing non-regular volume entry: {_relative_to(item, root)}"
             )
-        if sqlite_children and (
+        if store_here and (
             item.name.endswith("-wal") or item.name.endswith("-shm")
         ):
             # The SQLite backup contains the committed WAL state. Copying the
             # sidecars would create a torn or replay-dependent restore.
             continue
-        if sqlite_children and item.suffix == ".db":
+        if store_here and item.suffix == ".db":
             _sqlite_backup(item, destination)
         else:
             _copy_regular(item, destination, root=root)
@@ -190,7 +210,7 @@ def _left_out(root: Path) -> list[dict]:
         for path in [entry, *(entry.rglob("*") if entry.is_dir() and not entry.is_symlink() else ())]:
             info = path.lstat()
             size += info.st_size if stat.S_ISREG(info.st_mode) else 0
-        rows.append({"name": entry.name, "size": size})
+        rows.append({"name": entry.name.encode("utf-8", "replace").decode("utf-8"), "size": size})
     return rows
 
 
@@ -271,6 +291,7 @@ def create_snapshot(
         stores: list[dict] = []
         not_files: dict[str, int] = {}
         links: list[dict] = []
+        names: list[str] = []
 
         for store in STORE_MANIFEST:
             source = _resolved_store_path(root, store.key, store.relative)
@@ -301,6 +322,7 @@ def create_snapshot(
                     # missing after a restore would be passed on to the whole
                     # organization, at the next edit, as somebody's deletion.
                     links=links if store.key == LINKED_STORE else None,
+                    names=names,
                 )
             else:
                 raise PortabilityError(
@@ -317,7 +339,7 @@ def create_snapshot(
                 _assert_no_symlink(source, root=root)
                 _sqlite_backup(source, payload / name)
             else:
-                not_files[name] = _copy_directory(source, payload / name, root=root, sqlite_children=False)
+                not_files[name] = _copy_directory(source, payload / name, root=root, sqlite_children=False, names=names)
 
         stamp = root / VOLUME_STAMP
         if stamp.exists():
@@ -344,6 +366,7 @@ def create_snapshot(
             "attached": attached,
             "left_out": _left_out(root),
             "links": links,
+            "names_left_out": {folder: names.count(folder) for folder in sorted(set(names))},
             "links_left_out": {name: count for name, count in not_files.items() if count},
             "files": _file_rows(payload),
             "beads": beads,
@@ -548,7 +571,7 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
     sqlite_paths.update(
         relative
         for relative in actual_files
-        if relative.startswith("orgs/") and relative.endswith(".db")
+        if PurePosixPath(relative).parent.as_posix() == "orgs" and relative.endswith(".db")
     )
     for relative in sorted(sqlite_paths & actual_files.keys()):
         try:
@@ -907,6 +930,9 @@ def main(argv: list[str] | None = None) -> int:
                   "pushed are only on this computer.", file=sys.stderr)
         if left:
             print("Not in this copy: " + ", ".join(f"{name} ({size})" for name, size in left.items()), file=sys.stderr)
+    if args.command == "snapshot" and result["names_left_out"]:
+        print("Files whose name isn't text are not copied: " + ", ".join(
+            f"{count} in {name}" for name, count in result["names_left_out"].items()), file=sys.stderr)
     if args.command == "snapshot" and result["links_left_out"]:
         print("Links are not copied: " + ", ".join(
             f"{count} in {name}" for name, count in result["links_left_out"].items()), file=sys.stderr)

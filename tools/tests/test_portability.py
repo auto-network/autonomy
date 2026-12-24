@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -914,3 +915,45 @@ def test_a_fleet_sync_prepared_store_snapshots(tmp_path):
     GraphDB.close_all_pooled()
     _sqlite_backup(source, tmp_path / "out" / "org.db")
     assert (tmp_path / "out" / "org.db").exists()
+
+
+def test_an_attached_file_called_db_is_somebodys_file(tmp_path):
+    """Not a store of ours: neither a reason to have no copy when it isn't a
+    database, nor rewritten when it is one."""
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    attached = volume / "orgs" / "attachments" / "ab"
+    attached.mkdir(parents=True)
+    (attached / "notes.db").write_bytes(b"not a database")
+    (attached / "sheet-wal").write_bytes(b"a file of that name")
+    with sqlite3.connect(attached / "real.db") as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.executemany("INSERT INTO t VALUES (?)", [("y" * 500,)] * 200)
+        conn.execute("DELETE FROM t")
+    before = {p.name: p.read_bytes() for p in attached.iterdir()}
+    create_snapshot(volume, tmp_path / "copy.tar.gz", quiesced=True)
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    after = {p.name: p.read_bytes() for p in (tmp_path / "restored/orgs/attachments/ab").iterdir()}
+    assert after == before
+    assert (tmp_path / "restored/orgs/autonomy.db").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has only text as names")
+def test_a_name_that_is_not_text_stops_no_copy(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    run = os.fsencode(volume / "agent-runs" / "portable-run")
+    for name in (b"caf\xe9.txt", b"dir\xff"):
+        path = os.path.join(run, name)
+        if name.startswith(b"dir"):
+            os.mkdir(path)
+            path = os.path.join(path, b"inside")
+        with open(path, "wb") as stream:
+            stream.write(b"x")
+    (volume / "agent-runs/portable-run/é.txt").write_bytes(b"kept")
+    os.mkdir(os.path.join(os.fsencode(volume), b"odd\xff"))
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", quiesced=True)
+    assert manifest["names_left_out"] == {"agent-runs": 3}
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    assert (tmp_path / "restored/agent-runs/portable-run/é.txt").read_bytes() == b"kept"
+    assert (tmp_path / "restored/agent-runs/portable-run/result.json").is_file()
