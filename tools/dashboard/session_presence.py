@@ -212,6 +212,8 @@ class _OwnRow:
     id: str
     key: str
     payload: dict
+    #: The member it was signed for; None on an unsigned row.
+    persona: str | None = None
 
 
 def _members(prefix: str | None = None, *, org: str = _ORG):
@@ -236,20 +238,46 @@ def _members(prefix: str | None = None, *, org: str = _ORG):
     db = settings_ops._open_read(org, ORG_SESSION_PRESENCE_SET_ID)
     try:
         rows = db.conn.execute(
-            "SELECT id, key, payload FROM settings WHERE set_id=? AND schema_revision=? "
+            "SELECT id, key, payload, terminal_persona FROM settings WHERE set_id=? AND schema_revision=? "
             "AND deprecated=0 AND supersedes IS NULL AND excludes IS NULL AND key LIKE ?",
             (ORG_SESSION_PRESENCE_SET_ID, ORG_SESSION_PRESENCE_REVISION, (prefix or "") + ":%"),
         ).fetchall()
     finally:
         db.close()
     out = []
-    for row_id, key, payload in rows:
+    for row_id, key, payload, persona in rows:
         try:
             value = _json.loads(payload) if isinstance(payload, str) else dict(payload)
         except (ValueError, TypeError):
             continue
-        out.append(_OwnRow(str(row_id), str(key), value))
+        out.append(_OwnRow(str(row_id), str(key), value, persona))
     return out
+
+
+#: (organization, session, why) of the rows named in the log as left alone.
+_said_refused: set[tuple[str, str, str]] = set()
+
+
+def _leave(org: str, tmux_name: str, why: str) -> None:
+    """Say once that a row stays as it is. It stops nothing: one refusal that
+    ended the pass kept every session that ended after it listed."""
+    if (org, tmux_name, why) not in _said_refused:
+        _said_refused.add((org, tmux_name, why))
+        logger.warning("session_presence: organization %r: the row of %s stays as it is (%s)", org, tmux_name, why)
+
+
+def _take_back(member, set_id: str, revision: int, org: str) -> None:
+    """Mark one of this machine's rows as ended. A row signed before this
+    machine's key for the organization was renewed is refused as another
+    signer's, though it is the same member's: a write signs it with the key of
+    today in the same place, and then it can be taken back."""
+    try:
+        settings_ops.deprecate_setting(member.id, org=org)
+    except settings_ops.SettingsSignerRefused as refused:
+        if refused.reason != "signed_by_another_signer":
+            raise
+        settings_ops.upsert_by_key(set_id, revision, member.key, member.payload, org=org)
+        settings_ops.deprecate_setting(member.id, org=org)
 
 
 def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None = None) -> dict[str, int]:
@@ -269,20 +297,31 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
         parts = split_key(member.key)
         if parts is None or parts[0] != key_pub:
             continue
+        if sink is not None and member.persona not in (None, sink.persona_pub):
+            _leave(org, parts[1], "signed for another member")
+            continue
         stored[parts[1]] = member
     upserted = deprecated = 0
     for tmux_name, payload in wanted.items():
         member = stored.get(tmux_name)
         if member is not None and member.payload == payload:
             continue
-        settings_ops.upsert_by_key(
-            set_id, revision, presence_key(key_pub, tmux_name), payload, org=org,
-        )
+        try:
+            settings_ops.upsert_by_key(
+                set_id, revision, presence_key(key_pub, tmux_name), payload, org=org,
+            )
+        except settings_ops.SettingsSignerRefused as refused:
+            _leave(org, tmux_name, refused.reason)
+            continue
         upserted += 1
     for tmux_name, member in stored.items():
         if tmux_name in wanted:
             continue
-        settings_ops.deprecate_setting(member.id, org=org)
+        try:
+            _take_back(member, set_id, revision, org)
+        except settings_ops.SettingsSignerRefused as refused:
+            _leave(org, tmux_name, refused.reason)
+            continue
         deprecated += 1
     return {"upserted": upserted, "deprecated": deprecated}
 
