@@ -77,6 +77,8 @@ bash install-published.sh --lock before.env --allow-downgrade
 ```
 
 Your data stays, and assistants at work go on.
+With automatic updates on there is nothing else to do: that version isn't fetched
+again by itself.
 
 **Remove:** see [Removing it](#removing-it).
 

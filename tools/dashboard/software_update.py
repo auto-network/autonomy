@@ -410,9 +410,9 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
         refusal=refusal,
         # Shown by the page that stands open when nothing answers any more.
         way_back=software_release.WAY_BACK_LINES if released else None,
-        # It was tried here and the version from before came back: only a
-        # person tries it again.
-        came_back_from=(status["phase"] or {}).get("release") if (status["phase"] or {}).get("went_back") else None,
+        # This release was started here and is due again, so the version from
+        # before came back, by the updater or by hand: only a person takes it again.
+        came_back_from=(status["phase"] or {}).get("release") if released.get("image_due") else None,
         mode="author" if ahead > 0 and not moving else "follower",
         at_tip=at_tip,
         incoming=_commit_list(f"HEAD..{target}"),

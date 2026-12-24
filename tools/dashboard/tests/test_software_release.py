@@ -339,22 +339,59 @@ def test_whoever_went_back_by_hand_meanwhile_is_left_alone(node, by_hand):
     assert (status["phase"]["phase"], status["doing"], status["went_wrong"]) == (su.ENDED, None, None)
 
 
-def test_what_came_back_is_not_installed_again_by_itself(node):
+def _by_itself(node):
+    """Whether the automatic way starts an update now."""
     import asyncio
 
-    _update(node, _crashing("2026.12.27-one", node))
     started = []
 
     async def run():
         async def publish(_payload):
+            pass
+
+        async def sleep(_seconds):
             raise asyncio.CancelledError                    # one look is enough
 
         await su.run_poller(publish, read_preference=lambda: {"auto_check": True, "auto_install": True},
-                            update_fn=lambda **kw: started.append(kw) or {"id": "x"}, phase_fn=lambda: None)
+                            update_fn=lambda **kw: started.append(kw) or {"id": "x"}, phase_fn=lambda: None, sleep=sleep)
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(run())
-    assert started == []
+    return bool(started)
+
+
+def test_what_came_back_is_not_installed_again_by_itself(node):
+    _update(node, _crashing("2026.12.27-one", node))
+    assert not _by_itself(node)
+
+
+@pytest.mark.parametrize("ended", ["crashed", "still waited for", "answered"])
+def test_what_somebody_went_back_from_by_hand_isnt_either(node, ended):
+    before, env = _head(node), node["env"].read_text()
+    crashing = _crashing("", node)
+    says = {"crashed": crashing, "still waited for": lambda cmd: _Proc(stdout=f"{OLD} 0 healthy\n"),
+            "answered": lambda cmd: _Proc(stdout=f"{NEW} 0 healthy\n")}[ended]
+    _update(node, lambda cmd: says(cmd) if cmd[1:2] == ["inspect"] else _Proc())
+    assert su.phase()["phase"] == {"crashed": "failed", "still waited for": su.ENDED, "answered": "done"}[ended]
+    node["running"]["image"] = NEW
+    assert not _by_itself(node)                             # it is there: nothing to get
+
+    su._git("reset", "-q", "--hard", before)                # install-published.sh with the file from before
+    node["env"].write_text(env)
+    node["running"]["image"] = OLD
+    status = su.update_status(fetch=True)
+    assert (status["can_update"], status["release"]) == (True, "2026.12.29-two")        # the button stays
+    assert not _by_itself(node)
+
+    node["push"]("deploy/Dockerfile", "FROM three\n")
+    node["push"]("deploy/releases/2026.12.30-three.env", _file(NEW.replace("b" * 8, "c" * 8), NEW_GATE, tag="2026.12.30-three"))
+    assert _by_itself(node)                                 # the next one is another
+
+
+def test_what_couldnt_be_fetched_is_tried_again_by_itself(node):
+    _next_release(node)
+    _update(node, lambda cmd: _Proc(1, stderr="no route") if cmd[1:2] == ["pull"] else _Proc())
+    assert su.phase()["phase"] == "failed" and _by_itself(node)
 
 
 def test_the_page_holds_the_way_back_as_the_readme_says_it(node):

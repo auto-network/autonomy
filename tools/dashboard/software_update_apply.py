@@ -116,6 +116,7 @@ def _answers(image: str, *, runner, sleep=time.sleep, clock=time.monotonic) -> s
 def _go_back(result: dict, span: dict, *, runner, sync_clones, why: str, step: str) -> None:
     """The new version could not be started: the images before, and their
     code. Says in the phase whether that worked."""
+    span = {**span, "release": result["release"].tag}
     su.record_phase(GOING_BACK, **span)
     software_release.set_images(su._REPO_ROOT, result["images_before"])
     su._git("reset", "--hard", result["before"])
@@ -126,7 +127,7 @@ def _go_back(result: dict, span: dict, *, runner, sync_clones, why: str, step: s
             sync_clones()                       # sessions start from the code that runs
         except wm.WorkspaceError as exc:
             why = f"{why}\n{exc}"
-    su.record_phase("failed", step=step, went_back=worked, release=result["release"].tag,
+    su.record_phase("failed", step=step, went_back=worked,
                     says="The new version could not be started. "
                          + ("The version from before runs again." if worked else "Going back failed as well."),
                     error=(why if worked else f"{why}\nand going back: {(back.stderr or back.stdout).strip()}")[-2000:], **span)
@@ -197,6 +198,7 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         was = software_release.installed_tag(data_root)
 
         def it_answers() -> bool:
+            span["release"] = release.tag           # from here on it was here: su.update_status, came_back_from
             su.record_phase(STARTING, **span)
             state = _answers(release.images[software_release.NODE_IMAGE], runner=runner, sleep=sleep)
             if state == "not ours":
