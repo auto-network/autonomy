@@ -1310,9 +1310,10 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* where a line goes, in px above the usual place: with an Undo on a phone it never lies over an answer, nor over another button as big as one, of
     the cards in the pile; over nothing else that can be pressed either, least of all on the card on top, if there is such a place. Several are put away
     one after the other with the finger where it is, and the line doesn't move: so the next cards count as well as the one on top. null: there is no such place. */
- function above_(l,undo){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),lines_=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
+ function above_(l,undo,stay){var r=l.getBoundingClientRect(),low=innerHeight-parseFloat(getComputedStyle(l).bottom),lines_=says_.filter(function(k){return k!==l&&k.classList.contains('on')}).map(function(k){var b=innerHeight-parseFloat(getComputedStyle(k).bottom)-k._up;return {left:0,right:innerWidth,top:b-48,bottom:b}});
    function pressed_(p,y,grows,which){var c=p.getBoundingClientRect(),z=c.width/p.offsetWidth||1;return [].filter.call(p.querySelectorAll(which),function(e){return e.offsetHeight}).map(function(e){var k=e.getBoundingClientRect(),t=y+(k.top-c.top)/z;return {left:k.left,right:k.right,top:t,bottom:t+k.height/z+grows}})}
-   function free_(full,most){for(var m=0;m<=most;m+=4)if(!full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56}))return m;return null}
+   function clear_(full,m){return !full.some(function(k){return k.left<r.right+6&&k.right>r.left-6&&k.top<low-m+8&&k.bottom>low-m-56})}
+   function free_(full,most){if(stay&&clear_(full,l._up))return l._up;for(var m=0;m<=most;m+=4)if(clear_(full,m))return m;return null}
    if(!undo||wide.matches){var t=!wide.matches&&!openAsk&&$('.say .th:not(.ghost_)');t=t&&t.getBoundingClientRect();return free_(t?lines_.concat({left:t.left,right:t.right,top:t.top,bottom:t.bottom}):lines_,300)}
    /* where a card comes to rest, not where it is on its way there; with fewer cards behind it, it reaches a little further down */
    var at_=stack.getBoundingClientRect().top,th=$('.say .th:not(.ghost_)'),edge=function(n){return 14*Math.max(0,Math.min(2,n-1))},ANY='button,a,[contenteditable]',d,m;
@@ -1323,6 +1324,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    return null}
  /* what is only said makes room when a message appears where it lies; a line with an Undo never moves */
  function moveUp_(){says_.forEach(function(l){if(l._undo||!l.classList.contains('on'))return;l._up=above_(l)||0;l.style.marginBottom=l._up?l._up+'px':''})}
+ /* but the stacks of open questions move under it, by a finger or by a tab: once they rest it keeps clear of what is there now, and stays where it is if it does */
+ var restT_=0;decksEl.addEventListener('scroll',function(){clearTimeout(restT_);restT_=setTimeout(function(){if(!mode_)return;says_.forEach(function(l){if(!l._undo||!l.classList.contains('on'))return;var m=above_(l,true,true);if(m===null||m===l._up)return;l._up=m;l.style.marginBottom=m?m+'px':''})},140)},{passive:true});
  function say(x,undo,s){var free=says_.filter(function(l){return !l._undo}),l=(undo?free[0]:free.find(function(k){return k.classList.contains('on')})||free[0]),b,me={};
    if(!l&&says_.length<3){l=toast.cloneNode(true);l.classList.remove('on');root.insertBefore(l,says_[says_.length-1].nextSibling);says_.push(l)}
    if(!l)l=says_.slice().sort(function(p,q){return p._at-q._at})[0];
