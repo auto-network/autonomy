@@ -61,7 +61,7 @@ def test_a_file_lands_in_the_uploads_folder_whatever_its_name(client, tmp_path, 
 def run(client, tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_session_not_the_callers", lambda request, name: False)
 
-    async def delivered(session, host_path):
+    async def delivered(session, host_path, **_kw):
         return host_path
     monkeypatch.setattr(srv, "_deliver_file", delivered)
     run = tmp_path / "data" / "agent-runs" / "auto-1-20260101-100000"
@@ -94,3 +94,20 @@ def test_a_name_that_is_a_link_is_taken(client, run, tmp_path):
     (run / ".uploads" / "a.txt").symlink_to(tmp_path / "elsewhere" / "a.txt")
     assert _upload(client).json()["filename"] == "a_1.txt"
     assert _files(tmp_path / "elsewhere") == []
+
+
+def test_what_is_handed_on_is_what_was_stored(run, tmp_path, monkeypatch):
+    """The session's folder may be another one by then."""
+    from types import SimpleNamespace
+
+    (tmp_path / "elsewhere" / "a.txt").write_text("kept")
+    (run / ".uploads").symlink_to(tmp_path / "elsewhere")
+    handed = []
+
+    def docker(argv, **_kw):
+        if argv[:2] == ["docker", "cp"]:
+            handed.append((open(argv[2]).read(), argv[3]))
+        return SimpleNamespace(returncode=0, stdout="true\n", stderr="")
+    monkeypatch.setattr(srv.subprocess, "run", docker)
+    assert srv._deliver_file_to_session("auto-1", str(run / ".uploads" / "a.txt"), data=b"stored") == "/tmp/a.txt"
+    assert handed == [("stored", "auto-1:/tmp/a.txt")]

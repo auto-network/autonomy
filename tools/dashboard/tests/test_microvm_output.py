@@ -186,7 +186,7 @@ async def test_an_upload_tile_is_recorded_from_the_guest_s_file(vm, test_app):
 async def test_a_delivered_file_is_pushed_into_the_guest_s_uploads(vm, tmp_path):
     src = tmp_path / "screenshot.png"
     src.write_bytes(b"\x89PNG")
-    path = await server._deliver_file(VM, str(src), "/tmp/screenshot.png")
+    path = await server._deliver_file(VM, str(src), "/tmp/screenshot.png", data=src.read_bytes())
     assert path == "/workspace/output/.uploads/screenshot.png"
     (body,) = vm.uploads
     assert b'name="file"; filename="screenshot.png"' in body and b"\x89PNG" in body
@@ -196,8 +196,8 @@ async def test_a_delivered_file_is_pushed_into_the_guest_s_uploads(vm, tmp_path)
 async def test_a_container_session_still_gets_docker_cp(test_app, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(server, "_deliver_file_to_session",
-                        lambda name, path, dest=None: calls.append((name, path, dest)) or "/tmp/x")
+                        lambda name, path, dest=None, **_kw: calls.append((name, path, dest)) or "/tmp/x")
     src = tmp_path / "x"
     src.write_bytes(b"x")
-    assert await server._deliver_file(VM, str(src)) == "/tmp/x"
+    assert await server._deliver_file(VM, str(src), data=b"") == "/tmp/x"
     assert calls == [(VM, str(src), None)]

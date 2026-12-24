@@ -18,6 +18,7 @@ import shlex
 import signal
 import sqlite3
 import subprocess
+import tempfile
 import sys
 import pickle
 import threading
@@ -15211,21 +15212,23 @@ async def _resume_session(request, body: dict):
 
 
 async def _deliver_file(tmux_session: str, host_path: str,
-                        container_dest: str | None = None) -> str:
+                        container_dest: str | None = None, *, data: bytes) -> str:
     """:func:`_deliver_file_to_session`, with a microvm session's branch:
     the file is pushed into its guest's ``.uploads`` through the host's
     upload route (the forwarded ``POST /api/session/{s}/upload``, Home's
     own reply shape), replacing docker cp, and the in-guest path the host
     answers is the one the agent reads (auto-hcddq). A refused push leaves
-    *host_path*, as a failed docker cp does."""
+    *host_path*, as a failed docker cp does.
+
+    *data* is what was stored at *host_path*, and what is delivered: a
+    session writes in its folder too, so the path isn't read again."""
     host = (await asyncio.to_thread(tmux_route.runtime_host, tmux_session)
             if tmux_session else None)
     if host is None:
         return await asyncio.to_thread(_deliver_file_to_session, tmux_session, host_path,
-                                       container_dest)
+                                       container_dest, data=data)
     boundary = f"autonomy-upload-{uuid.uuid4().hex}"
     name = Path(container_dest or host_path).name
-    data = await asyncio.to_thread(Path(host_path).read_bytes)
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
             f"filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
             ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
@@ -15257,7 +15260,8 @@ async def _post_multipart(host: str, tmux_session: str, boundary: str, body: byt
     return int((record.get("result") or {}).get("status") or 502), data, record
 
 
-def _deliver_file_to_session(tmux_session: str, host_path: str, container_dest: str | None = None) -> str:
+def _deliver_file_to_session(tmux_session: str, host_path: str, container_dest: str | None = None, *,
+                             data: bytes) -> str:
     """Return the path *tmux_session*'s agent should read for a host file.
 
     Container sessions get the file docker-cp'd to ``container_dest`` (default
@@ -15279,10 +15283,14 @@ def _deliver_file_to_session(tmux_session: str, host_path: str, container_dest: 
         inspect = None
     if inspect and inspect.returncode == 0 and inspect.stdout.strip() == "true":
         try:
-            cp = subprocess.run(
-                ["docker", "cp", host_path, f"{tmux_session}:{container_path}"],
-                capture_output=True, text=True,
-            )
+            with tempfile.TemporaryDirectory(prefix="deliver-") as own:
+                copy = Path(own) / Path(host_path).name
+                copy.write_bytes(data)
+                copy.chmod(0o644)
+                cp = subprocess.run(
+                    ["docker", "cp", str(copy), f"{tmux_session}:{container_path}"],
+                    capture_output=True, text=True,
+                )
         except (FileNotFoundError, OSError):
             cp = None
         if cp and cp.returncode == 0:
@@ -15390,7 +15398,7 @@ async def _store_uploads(uploads, *, tmux_session: str):
             return JSONResponse({"error": "the folder for uploads can't be written"}, status_code=409)
 
         host_path = str(dest)
-        agent_path = await _deliver_file(tmux_session, host_path) if tmux_session else host_path
+        agent_path = await _deliver_file(tmux_session, host_path, data=contents) if tmux_session else host_path
 
         rel_path = ""
         if tmux_session and AGENT_RUNS_DIR in dest.parents:
@@ -16276,7 +16284,7 @@ async def api_design_screenshot(request):
     if tmux_session and _deliverable(tmux_session):
         # Same delivery path as a normal image upload: host sessions read the
         # host path, container sessions get it docker-cp'd in (auto-resolved).
-        image_path = await _deliver_file(tmux_session, abs_path, "/tmp/screenshot.png")
+        image_path = await _deliver_file(tmux_session, abs_path, "/tmp/screenshot.png", data=body)
         # First send: bare image path (triggers isMeta=True image injection)
         await tmux_send(tmux_session, image_path)
         # Second send: follow-up text so agent sees the image and acts

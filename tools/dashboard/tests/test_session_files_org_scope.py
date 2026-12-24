@@ -196,7 +196,7 @@ def _upload(c, **data):
 def test_a_file_goes_only_to_a_session_of_the_callers_organization(client, tmp_path, monkeypatch):
     delivered = []
 
-    async def deliver(session, path):
+    async def deliver(session, path, **_kw):
         delivered.append(session)
         return path
     monkeypatch.setattr(srv, "_deliver_file", deliver)
