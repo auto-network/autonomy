@@ -464,3 +464,36 @@ def test_an_unused_install_code_is_the_installers_last_word(script, kind, answer
     assert ("It was not used." in out) is said
     # The quickstart's next steps speak of a comparison code: not after this.
     assert ("after" in out) is (not said or script is INSTALL)
+
+
+@pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+def test_the_dashboards_port_is_looked_at_first(script):
+    """SEEN: with 8080 in use the installer built everything and ended in Docker's
+    raw words, and --port was not taken over what that run had written down."""
+    names = ("is_wsl", "wsl_powershell", "port_is_free", "check_port")
+    holder, busy, free = _busy_and_free_ports()
+
+    def check(asked, recorded, ours=""):
+        body = (_functions(script, names) + f"\ndocker() {{ [[ -z '{ours}' ]] || echo '{ours}'; }}\n"
+                f"check_port '{asked}' '{recorded}' && echo goes on")
+        run = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body], capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "WSL_OSRELEASE_FILE": "/dev/null", "WSL_DISTRO_NAME": ""})
+        return "goes on" in run.stdout, run.stderr
+
+    try:
+        for asked, recorded in ((busy, ""), ("", busy), (busy, free)):
+            goes_on, said = check(asked, recorded)
+            assert not goes_on
+            named = re.fullmatch(rf"Port {busy} is in use on this computer. Nothing was changed. "
+                                 r"Run the same command again with --port (\d+)\.\n", said)
+            assert named and int(named[1]) != busy, said
+        assert check(free, busy) == (True, "")                         # --port counts, also the second time
+        assert check("", busy, ours=f"127.0.0.1:{busy}") == (True, "")   # held by our own running node
+        assert check("", f"100.64.0.1:{busy}") == (True, "")           # not this computer's own address: can't be asked
+        assert check("", f"127.0.0.1:{busy}")[0] is False
+    finally:
+        holder.close()
+    text = script.read_text()
+    first = text.index('check_port "$PORT" "$(recorded_port)" || exit 1')
+    work = "docker compose --project-directory" if script is QUICKSTART else "# ── 4. Verify every signature"
+    assert max(text.index(f"\n{name}() {{") for name in names) < first < text.index(work)

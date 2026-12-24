@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import socket
 from pathlib import Path
 
 import yaml
@@ -162,6 +164,10 @@ args = sys.argv[1:]
 with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
 code = os.environ["T_CODE_VOLUME"]
+if args[:1] == ["port"]:  # the test machine's own 8080 may be in use: then it is this node's
+    print("127.0.0.1:8080")
+if args[:1] == ["inspect"]:
+    print(os.environ.get("T_DASHBOARD", "running 0"))
 if args[:1] == ["version"]:
     print(os.environ.get("T_PLATFORM", "linux/amd64") if "Arch" in args[-1] else "1.47")
 if args[:2] == ["volume", "inspect"]:
@@ -194,8 +200,9 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "docker").write_text(_FAKE_DOCKER.replace("PYTHON", sys.executable))
-    (bin_dir / "curl").write_text("#!/bin/sh\nexit 0\n")
-    for tool in ("docker", "curl"):
+    (bin_dir / "curl").write_text("#!/bin/sh\nexit ${T_CURL:-0}\n")
+    (bin_dir / "sleep").write_text("#!/bin/sh\n")
+    for tool in ("docker", "curl", "sleep"):
         (bin_dir / tool).chmod(0o755)
     log = tmp_path / "calls.log"
     code = tmp_path / "code-volume"
@@ -213,6 +220,14 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     assert set(log.read_text().splitlines()) <= {
         "docker compose version", "docker ps", "docker version --format {{.Server.APIVersion}}",
         "docker version --format {{.Server.Os}}/{{.Server.Arch}}"}
+    # So is a port in use, asked for with --port.
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy = holder.getsockname()[1]
+        taken = subprocess.run([*command, "--port", str(busy)], capture_output=True, text=True, env=env, timeout=60)
+    assert taken.returncode == 1 and f"Port {busy} is in use on this computer." in taken.stderr
+    assert not code.exists() and " build " not in log.read_text()
 
     result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -232,6 +247,15 @@ def test_install_prebuilds_the_profile_image_without_starting_the_gateway(tmp_pa
     start = [c for c in calls if c.endswith("/app/deploy/recreate.sh")]
     assert len(start) == 1 and "--profile" not in start[0]
     assert "COMPOSE_PROFILES" not in (code / ".env").read_text()
+
+    # A second run takes --port over what the first wrote down. Nothing answers this
+    # time: it says so, how to look, and doesn't call it running.
+    for dashboard, words in (("running 0", "doesn't answer yet"), ("restarting 4", "doesn't answer.")):
+        silent = subprocess.run([*command, "--port", str(busy)], capture_output=True, text=True, timeout=60,
+                                env=dict(env, T_CURL="7", T_DASHBOARD=dashboard))
+        assert silent.returncode == 1 and words in silent.stderr and "docker logs --tail 50" in silent.stderr
+        assert "is running" not in silent.stdout + silent.stderr and "Next:" not in silent.stdout
+        assert re.findall(r"^DASHBOARD_PORT=.*", (code / ".env").read_text(), re.M) == [f"DASHBOARD_PORT={busy}"]
 
 
 def test_certbot_job_is_digest_pinned_ephemeral_and_receives_only_acme_ramfs():

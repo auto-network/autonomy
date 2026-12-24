@@ -80,6 +80,8 @@ import os, subprocess, sys
 args = sys.argv[1:]
 with open(os.environ["T_LOG"], "a") as log:
     log.write("docker " + " ".join(args).replace("\n", " ") + "\n")
+if args[:1] == ["port"]:  # the test machine's own 8080 may be in use: then it is this node's
+    print("127.0.0.1:8080")
 if args[:1] == ["version"]:
     print(os.environ.get("T_PLATFORM", "linux/amd64") if "Arch" in args[-1] else "1.47")
 if args[:1] == ["info"]:

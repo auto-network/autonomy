@@ -33,7 +33,7 @@
 set -euo pipefail
 
 ARGS=("$@")
-ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT=8080 HTTP_PORT="" DIRECT="" TOKEN_FILE=""
+ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT="" HTTP_PORT="" DIRECT="" TOKEN_FILE=""
 INSTALL_DOCKER=0 YES=0 OPEN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -234,6 +234,25 @@ port_is_free() {
     fi
     return 0
 }
+# The dashboard's port, looked at before anything is built or fetched. A port our own
+# running node holds is not a taken one. An address in front of the port that is not
+# this computer's own can't be asked about here, so it passes.
+recorded_port() {  # what an earlier run wrote down, read from the node's container, also a stopped one
+    docker cp autonomy-dashboard-1:/app/.env - 2>/dev/null | tar -xOf - 2>/dev/null \
+        | sed -n 's/^DASHBOARD_PORT=//p' | tail -1 || true
+}
+check_port() {  # check_port <asked for, or empty> <written down, or empty>
+    local want="${1:-${2:-8080}}" ours p next
+    case "$want" in *:*) case "${want%:*}" in 127.0.0.1|0.0.0.0) ;; *) return 0 ;; esac ;; esac
+    p="${want##*:}"
+    ours="$(docker port autonomy-dashboard-1 8080/tcp 2>/dev/null | sed -n 's/.*://p' | head -1)" || true
+    if [[ "$p" == "$ours" ]] || port_is_free "$p"; then return 0; fi
+    for next in 8080 8081 8082 8083 8084 8085 8086 8087; do
+        [[ "$next" == "$p" ]] || ! port_is_free "$next" || break
+    done
+    echo "Port $p is in use on this computer. Nothing was changed. Run the same command again with --port $next." >&2
+    return 1
+}
 windows_first_screen_check() {  # windows_first_screen_check <http-port> <https-port>
     local ps code
     is_wsl || return 0
@@ -322,6 +341,7 @@ choose_http_port() {  # choose_http_port <requested-or-empty> <candidate>... ; e
 }
 
 # ── 2. Build ─────────────────────────────────────────────────────────────────
+check_port "$PORT" "$(recorded_port)" || exit 1
 confirm "Build Autonomy and start it now?" || exit 1
 # The build reads no setting; the two values Compose requires to load the file
 # are given here only so it loads.
@@ -363,8 +383,14 @@ grep -q '^AUTONOMY_SUBNET=' .env || {
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 record_bind "$OPEN"
 BIND="$(sed -n 's/^DASHBOARD_BIND=//p' .env | tail -1)"
+# --port counts whenever it is given, also over one an earlier run wrote down. A plain
+# number keeps the address in front of it: a new port never opens a closed door.
 PORT_ADDRESS="$(port_address)"
-grep -q '^DASHBOARD_PORT=' .env || echo "DASHBOARD_PORT=$PORT" >> .env
+[[ -n "$PORT" ]] || PORT="$(sed -n 's/^DASHBOARD_PORT=//p' .env | tail -1)"
+[[ "$PORT" != *:* ]] || PORT_ADDRESS="${PORT%:*}"
+PORT="${PORT##*:}"; PORT="${PORT:-8080}"
+grep -v '^DASHBOARD_PORT=' .env > .env.tmp || true
+echo "DASHBOARD_PORT=${PORT_ADDRESS:+$PORT_ADDRESS:}$PORT" >> .env.tmp && mv .env.tmp .env
 # The computer's name, offered as the dashboard address's first label.
 grep -q '^AUTONOMY_HOST_NAME=' .env || {
     if [[ "$(uname -s)" == Darwin ]]; then host_name="$(scutil --get ComputerName 2>/dev/null || hostname)"
@@ -437,16 +463,30 @@ docker run --rm "${ROLE_ENV[@]}" -v /var/run/docker.sock:/var/run/docker.sock -v
     --entrypoint sh "$NODE_IMAGE" /app/deploy/recreate.sh
 
 # ── 8. Health ────────────────────────────────────────────────────────────────
-echo -n "==> waiting for https://localhost:${PORT}/healthz "
+echo -n "==> waiting for https://${PORT_ADDRESS:-localhost}:${PORT}/healthz "
 for _ in $(seq 1 90); do
-    if curl -sk --max-time 3 "https://localhost:${PORT}/healthz" >/dev/null 2>&1; then echo "up"; break; fi
+    if curl -sk --max-time 3 "https://${PORT_ADDRESS:-localhost}:${PORT}/healthz" >/dev/null 2>&1; then echo "up"; break; fi
     echo -n "."; sleep 2
 done
 echo -n "==> waiting for http://localhost:${HTTP_PORT}/healthz "
+ANSWERS=""
 for _ in $(seq 1 30); do
-    if curl -s --max-time 3 "http://localhost:${HTTP_PORT}/healthz" >/dev/null 2>&1; then echo "up"; break; fi
+    if curl -s --max-time 3 "http://localhost:${HTTP_PORT}/healthz" >/dev/null 2>&1; then echo "up"; ANSWERS=1; break; fi
     echo -n "."; sleep 2
 done
+if [[ -z "$ANSWERS" ]]; then  # the address a person is told to open
+    echo
+    if [[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' autonomy-dashboard-1 2>/dev/null)" == "running 0" ]]; then
+        echo "Autonomy was started, but its page doesn't answer yet. A slow computer can need longer."
+        echo "This shows what it is doing:"
+    else
+        echo "Autonomy was started, but its page doesn't answer."
+        echo "This shows why:"
+    fi
+    echo "    docker logs --tail 50 autonomy-dashboard-1"
+    echo "Nothing was removed. Running this same command again is safe."
+    exit 1
+fi >&2
 windows_first_screen_check "$HTTP_PORT" "$PORT"
 windows_keep_running
 

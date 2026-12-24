@@ -334,6 +334,55 @@ if [[ " $PLATFORMS " != *" $platform "* ]]; then
     exit 11
 fi
 
+# ── The port, before anything is fetched ─────────────────────────────────────
+# WSL detection that survives sudo: env_reset drops WSL_DISTRO_NAME and secure_path
+# drops /mnt/c from PATH, so the kernel release and the absolute powershell path are
+# consulted too. wsl_powershell prints the powershell.exe path; rc 1 means the
+# Windows-side checks are skipped (the final check says so when this IS WSL).
+is_wsl() { [[ -n "${WSL_DISTRO_NAME:-}" ]] || grep -qi microsoft "${WSL_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}" 2>/dev/null; }
+wsl_powershell() {
+    is_wsl || return 1
+    local candidate
+    for candidate in "$(command -v powershell.exe 2>/dev/null || true)" \
+                     /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; do
+        [[ -n "$candidate" && -x "$candidate" ]] && { echo "$candidate"; return 0; }
+    done
+    return 1
+}
+port_is_free() {
+    ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || return 1
+    # Under WSL the distro's localhost is relayed from Windows, and a port Windows
+    # itself holds (HTTP.sys on 80) is busy there while nothing answers in here.
+    local ps win
+    if ps="$(wsl_powershell)"; then
+        win="$("$ps" -NoProfile -NonInteractive -Command \
+            "if (Get-NetTCPConnection -State Listen -LocalPort $1 -ErrorAction SilentlyContinue) { 'busy' } else { 'free' }" \
+            2>/dev/null | tr -d '\r')"
+        [[ "$win" == busy ]] && return 1
+    fi
+    return 0
+}
+# The dashboard's port, looked at before anything is built or fetched. A port our own
+# running node holds is not a taken one. An address in front of the port that is not
+# this computer's own can't be asked about here, so it passes.
+recorded_port() {  # what an earlier run wrote down, read from the node's container, also a stopped one
+    docker cp autonomy-dashboard-1:/app/.env - 2>/dev/null | tar -xOf - 2>/dev/null \
+        | sed -n 's/^DASHBOARD_PORT=//p' | tail -1 || true
+}
+check_port() {  # check_port <asked for, or empty> <written down, or empty>
+    local want="${1:-${2:-8080}}" ours p next
+    case "$want" in *:*) case "${want%:*}" in 127.0.0.1|0.0.0.0) ;; *) return 0 ;; esac ;; esac
+    p="${want##*:}"
+    ours="$(docker port autonomy-dashboard-1 8080/tcp 2>/dev/null | sed -n 's/.*://p' | head -1)" || true
+    if [[ "$p" == "$ours" ]] || port_is_free "$p"; then return 0; fi
+    for next in 8080 8081 8082 8083 8084 8085 8086 8087; do
+        [[ "$next" == "$p" ]] || ! port_is_free "$next" || break
+    done
+    echo "Port $p is in use on this computer. Nothing was changed. Run the same command again with --port $next." >&2
+    return 1
+}
+check_port "$PORT" "$(recorded_port)" || exit 1
+
 # ── 4. Verify every signature, then pull ─────────────────────────────────────
 for name in $IMG_NAMES; do
     ref="$(img "$name")"
@@ -496,33 +545,6 @@ set_env() {  # set_env NAME VALUE ; replaces or appends (no sed -i: BSD sed diff
 # The plain-HTTP first-screen port: the first free of the candidates, chosen once
 # and recorded in .env (docker-compose.yml publishes it on 127.0.0.1). A connect
 # probe on localhost is deterministic and needs no tool beyond bash.
-# WSL detection that survives sudo: env_reset drops WSL_DISTRO_NAME and secure_path
-# drops /mnt/c from PATH, so the kernel release and the absolute powershell path are
-# consulted too. wsl_powershell prints the powershell.exe path; rc 1 means the
-# Windows-side checks are skipped (the final check says so when this IS WSL).
-is_wsl() { [[ -n "${WSL_DISTRO_NAME:-}" ]] || grep -qi microsoft "${WSL_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}" 2>/dev/null; }
-wsl_powershell() {
-    is_wsl || return 1
-    local candidate
-    for candidate in "$(command -v powershell.exe 2>/dev/null || true)" \
-                     /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; do
-        [[ -n "$candidate" && -x "$candidate" ]] && { echo "$candidate"; return 0; }
-    done
-    return 1
-}
-port_is_free() {
-    ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || return 1
-    # Under WSL the distro's localhost is relayed from Windows, and a port Windows
-    # itself holds (HTTP.sys on 80) is busy there while nothing answers in here.
-    local ps win
-    if ps="$(wsl_powershell)"; then
-        win="$("$ps" -NoProfile -NonInteractive -Command \
-            "if (Get-NetTCPConnection -State Listen -LocalPort $1 -ErrorAction SilentlyContinue) { 'busy' } else { 'free' }" \
-            2>/dev/null | tr -d '\r')"
-        [[ "$win" == busy ]] && return 1
-    fi
-    return 0
-}
 windows_first_screen_check() {  # windows_first_screen_check <http-port> <https-port>
     local ps code
     is_wsl || return 0
