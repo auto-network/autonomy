@@ -1556,9 +1556,19 @@ function welcomeApp() {
     renewOther() {
       return !!(this.renewing && this.signin && this.signin.state === 'connected' && this.signin.same === false);
     },
+    // Being opened, or waiting for the code: one view, the button off until
+    // there is a link.
+    renewLink() {
+      var st = this.signin && this.signin.state;
+      return !!this.renewing && (this.signin ? st === 'starting' || st === 'link' : this.assistantBusy);
+    },
+    // Claude always gives a code: its field stands there from the start.
+    renewPastes() {
+      return this.renewLink() && (this.renewing.harness === 'claude' || !!(this.signin && this.signin.needs_paste));
+    },
     renewTitle() {
       var st = this.signin && this.signin.state;
-      if (this.renewOther()) return 'That was another account.';
+      if (this.renewOther()) return 'You signed in to a different account';
       if (st === 'expired') return 'That sign-in expired';
       if (st === 'failed') return this.signin.reason ? 'Not ready yet' : this.signinName() + ' didn\u2019t finish signing in';
       return 'Sign in to ' + this.signinName();

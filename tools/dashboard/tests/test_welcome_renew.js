@@ -45,7 +45,7 @@ it('another account came back: said, not taken for done, and another try is a ne
     : what === 'POST signin' ? [200, view('starting', { id: 'n' + ++n })] : [200, view('connected', { same: false })]));
   await v.goRenew('claude', 'acc 1');
   await tick();
-  assert.deepEqual([went, v.renewOther(), v.renewTitle()], [[], true, 'That was another account.']);
+  assert.deepEqual([went, v.renewOther(), v.renewTitle()], [[], true, 'You signed in to a different account']);
   await v.signinStartOver(); await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual([v.renewOther(), v.signin.id, asked().at(-1)[1].account], [false, 'n2', 'acc 1']);
 });
@@ -79,8 +79,21 @@ it('it could not begin: the reason, and Try again', async () => {
   assert.match(HTML, /renewing && !signin && !assistantBusy">\s*<button data-testid="welcome-signin-again"/);
 });
 
-it('the page’s words, and no choice beside them', () => {
-  assert.match(HTML, /'Use the account you call ' \+ renewName\(\) \+ '\.'/);
-  assert.match(HTML, /The other one is kept as an account of its own, and new sessions may use it\./);
+it('the page’s words and no others', () => {
+  const at = HTML.indexOf('data-testid="welcome-renew"'), view = HTML.slice(at, HTML.indexOf('</template>', at));
+  assert.deepEqual([...view.matchAll(/x-text="([^"]*)"/g)].map((m) => m[1]), ["'Account: ' + renewName()", "'Open ' + signinName()", "'Code from ' + signinName()"]);
+  const other = HTML.slice(HTML.indexOf('data-testid="welcome-renew-other"')).split('</template>')[0];
+  assert.deepEqual([...other.matchAll(/x-text="([^"]*)"/g)].map((m) => m[1]), ["renewName() + ' is still signed out.'"]);
+  assert.doesNotMatch(HTML, /kept as an account of its own|Use the account you call/);
+  assert.match(HTML, /assistant-keep" x-show="!renewing/);
   assert.equal(HTML.match(/assistantMode === 'setup' && !signin && !renewing/g).length, 2);
+});
+
+it('while it is being opened the button stands there, off; other states keep their own view', async () => {
+  const { v } = page(() => [200, null]);
+  v.renewing = { harness: 'claude', account: 'acc 1' };
+  v.assistantBusy = true; assert.deepEqual([v.renewLink(), v.renewPastes()], [true, true]);
+  for (const [state, own] of [['starting', true], ['link', true], ['preparing', false], ['waiting', false], ['expired', false], ['failed', false], ['connected', false]]) {
+    v.signin = view(state); assert.equal(v.renewLink(), own, state);
+  }
 });
