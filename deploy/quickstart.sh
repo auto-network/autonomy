@@ -370,17 +370,18 @@ check_port "$PORT" "$(recorded_port)" || exit 1
 # anything starts. The person's own word is needed each time, --yes doesn't give it.
 RESTORE_RUN="$$-$RANDOM-$RANDOM"   # on the volume this run makes: it removes no other
 restore_ask() {  # restore_ask <file> ; sets RESTORE to its whole path
-    local volumes answer
+    local volumes volume answer
     [[ -f "$1" ]] || { echo "There is no file $1 to restore from. Nothing was changed." >&2; exit 2; }
     [[ -r "$1" ]] || { echo "You may not read $1. Nothing was changed. To make it yours: sudo chown \"\$(id -un)\" \"$1\"" >&2; exit 2; }
     [[ "$1" != *'"'* ]] || { echo "Please give the file a name without quotation marks. Nothing was changed." >&2; exit 2; }
     RESTORE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
     volumes="$(docker volume ls -q)"
-    # A data volume without a code volume may be a restore the power cut off: looked at below.
-    if grep -qx autonomy-code <<<"$volumes" || { grep -qx autonomy-data <<<"$volumes" \
-            && [[ -z "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' autonomy-data)" ]]; }; then
-        restore_refused; exit 2
-    fi
+    # A restore's own volumes without a code volume may be one that broke off: looked at below.
+    for volume in autonomy-code autonomy-data autonomy-orgs; do
+        grep -qx "$volume" <<<"$volumes" || continue
+        [[ "$volume" != autonomy-code && -n "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' "$volume")" ]] \
+            || { restore_refused; exit 2; }
+    done
     echo "This brings back the Autonomy in $RESTORE."
     echo "Only go on if the old computer won't be used any more."
     read -r -p 'Type "restore" to go on: ' answer || answer=""
@@ -391,15 +392,24 @@ restore_refused() {
     echo "Remove it first (README, \"Removing it\"), or run this without --restore to go on with it." >&2
 }
 restore_unfinished() {  # restore_unfinished <node image> [<data root>] ; stops where a restore broke off
-    if docker volume inspect autonomy-data >/dev/null 2>&1; then
-        docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint test "$1" -e /v/.restore-unfinished || return 0
-    else
-        [[ -n "${2:-}" && -e "$2/data/.restore-unfinished" ]] || return 0
-    fi
+    local volume mounts=() names="" first="" left=""
+    for volume in autonomy-data autonomy-orgs; do   # either may be left alone
+        docker volume inspect "$volume" >/dev/null 2>&1 || continue
+        [[ -n "$names" ]] || first="$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' "$volume")"
+        mounts+=(-v "$volume:/v/$volume:nocopy"); names="$names $volume"
+    done
+    # The mark, in either; or a restore's volume with nothing in it yet, not even the mark.
+    # The label alone says nothing: a restore that ended well leaves it too.
+    if [[ -n "$names" ]] && docker run --rm --network none --user 0:0 "${mounts[@]}" --entrypoint sh "$1" -c '
+            ls /v/*/.restore-unfinished || { [ -n "$1" ] && [ -z "$(ls -A "/v/$2")" ]; }' sh "$first" ${names} >/dev/null 2>&1; then left=1; fi
+    [[ -z "${2:-}" || ! ( -e "$2/data/.restore-unfinished" || -e "$2/orgs/.restore-unfinished" ) ]] || left=1
+    [[ -n "$left" ]] || return 0
     echo "A restore on this computer broke off, and what it left is not whole. Nothing was changed." >&2
-    echo "Take it away with this line:" >&2
-    echo "    docker volume rm autonomy-data autonomy-orgs" >&2
-    [[ -z "${2:-}" ]] || echo "and empty the folders $2/data and $2/orgs" >&2
+    if [[ -n "$names" ]]; then
+        echo "Take it away with this line:" >&2
+        echo "    docker volume rm$names" >&2
+    fi
+    [[ -z "${2:-}" ]] || echo "Empty the folders $2/data and $2/orgs." >&2
     echo "Then run this again with --restore and the copy." >&2
     exit 2
 }

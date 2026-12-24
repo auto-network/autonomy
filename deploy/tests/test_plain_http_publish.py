@@ -537,7 +537,7 @@ docker() {
         "volume inspect "*) [[ -f "$3" && -z "$BLIND" ]] ;;
         "volume create "*) [[ -f "${@: -1}" ]] || { sed 's/.*autonomy.restore=\\([^ ]*\\).*/\\1/' <<<"$*" > "${@: -1}"; } ;;
         "volume rm "*) rm "$3" ;;
-        "run --rm "*"--entrypoint test"*) [[ -n "$MARK" ]] ;;
+        "run --rm "*"ls /v/*/.restore-unfinished"*) [[ -n "$MARK" && "$*" == *" -v $MARK:/v/$MARK:nocopy "* ]] ;;
         "run --rm "*" --name autonomy-restore"*) case "$FILL" in
             refused) echo "portability: torn" >&2; return 1 ;;
             INT|TERM|HUP) kill -s "$FILL" $$ ;;
@@ -562,6 +562,8 @@ def _restore(script, workdir, line, answer="restore", **env):
     ("closed", "", "", "restore", 2, "You may not read"),
     ("good", "autonomy-data", "", "restore", 2, "never overwrites one"),
     ("good", "autonomy-code", "", "restore", 2, "never overwrites one"),
+    ("good", "autonomy-orgs", "", "restore", 2, "never overwrites one"),
+    ("good", "autonomy-orgs", "earlier-run", "restore", 0, "goes on with"),
     ("good", "", "", "yes", 1, "Nothing was changed."),
     ("good", "", "", "", 1, "Nothing was changed."),
     ("good", "autonomy-data-of-somebody", "", "restore", 0, "Only go on if the old computer won't be used any more."),
@@ -578,8 +580,8 @@ def test_a_copy_is_brought_back_only_to_an_empty_computer_and_on_the_persons_wor
         file.chmod(0)
         if os.geteuid() == 0:
             pytest.skip("root may read everything")
-    if "autonomy-data" in volumes.split():
-        (tmp_path / "autonomy-data").write_text(label)
+    for volume in volumes.split():
+        (tmp_path / volume).write_text(label)
     run, done = _restore(script, tmp_path, 'restore_ask "my copy.tar.gz"; echo "goes on with $RESTORE"', answer, VOLUMES=volumes)
     assert run.returncode == code and says in run.stdout + run.stderr, run.stderr
     assert ("goes on with " + str(file) in run.stdout) is (code == 0)
@@ -629,19 +631,25 @@ def test_a_volume_this_run_did_not_make_is_never_removed(script, tmp_path, volum
 
 @BOTH
 def test_no_installer_starts_on_half_a_restore(script, tmp_path):
-    (tmp_path / "autonomy-data").write_text("earlier-run")
-    run, calls = _restore(script, tmp_path, "restore_unfinished image; echo goes on", MARK="1")
-    assert run.returncode == 2 and "docker volume rm autonomy-data" in run.stderr and "goes on" not in run.stdout
-    assert not any("volume rm" in call for call in calls)            # said, not done
+    for there in (["autonomy-data"], ["autonomy-orgs"], ["autonomy-data", "autonomy-orgs"]):
+        for volume in ("autonomy-data", "autonomy-orgs"):
+            (tmp_path / volume).unlink(missing_ok=True)
+        for volume in there:
+            (tmp_path / volume).write_text("earlier-run")
+        run, calls = _restore(script, tmp_path, "restore_unfinished image; echo goes on", MARK=there[-1])
+        assert run.returncode == 2 and "goes on" not in run.stdout
+        assert f"\n    docker volume rm {' '.join(there)}\n" in run.stderr         # what is there, and no more
+        assert not any("volume rm" in call for call in calls)            # said, not done
     # Broken off AFTER the filling: whole, and the installer goes on with it.
     run, _ = _restore(script, tmp_path, "restore_unfinished image; echo goes on")
     assert run.returncode == 0 and "goes on" in run.stdout
-    # The volume is taken away, the person's own folder (--data-root) still holds the files.
+    # The volumes are taken away, the person's own folder (--data-root) still holds the files.
     (tmp_path / "autonomy-data").unlink()
+    (tmp_path / "autonomy-orgs").unlink()
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / ".restore-unfinished").write_text("earlier-run")
     run, _ = _restore(script, tmp_path, 'restore_unfinished image "$PWD"; echo goes on')
-    assert run.returncode == 2 and f"empty the folders {tmp_path}/data and {tmp_path}/orgs" in run.stderr
+    assert run.returncode == 2 and f"Empty the folders {tmp_path}/data and {tmp_path}/orgs" in run.stderr
     text = script.read_text()
     asked = re.search(r'^restore_unfinished "', text, re.M).start()
     assert asked < re.search(r'^ +restore_fill "', text, re.M).start()
