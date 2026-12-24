@@ -22,7 +22,7 @@ function noSignInDetails(found) {
 }
 
 function welcomeApp() {
-  return {
+  return Object.assign({
     ready: false,
     hasIdentity: false,
     userName: '',
@@ -388,7 +388,9 @@ function welcomeApp() {
       // says 'an organization' until the name is known (the join page asks).
       this.inviteName = '';
       this.inviteInitial = '?';
+      if (this.comeBackHolds) this.comeBackHolds();
       await this.refresh();
+      if (this.lookWhetherBack) await this.lookWhetherBack();
       this.returnFrom = this.step;
       this.loadUpdatePref();
       this.loadNamesIfRegistered();   // only after their yes to auto.network
@@ -435,7 +437,9 @@ function welcomeApp() {
       window.AutonomyWelcomeNo = (n) => this.displayNo(n);
       window.addEventListener('autonomy:orgs-changed', () => this.refresh());
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') this.refresh();
+        if (document.visibilityState !== 'visible') return;
+        this.refresh();
+        if (this.comeBackLooksAgain) this.comeBackLooksAgain();
       });
     },
 
@@ -1708,7 +1712,7 @@ function welcomeApp() {
         this.assistantBusy = false;
       }
     },
-  };
+  }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {});
 }
 
 if (typeof module !== 'undefined' && module.exports) {

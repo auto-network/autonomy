@@ -228,9 +228,11 @@
         </div>
 {%- endmacro %}
 
+{% include 'partials/welcome-come-back.html' %}
+
   <!-- ── SPLASH · before step 1, once per address: what Autonomy is and
        what it promises, then Get started. -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 1 && !splashSeen">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && !splashSeen">
     <div class="ob-two splash" data-testid="welcome-splash">
       <h1 class="splash-title"><em>Autonomy</em> belongs to&nbsp;you.</h1>
       <p class="splash-lede"><span>Your software, your data, your keys.</span> <span>Your agentic operating system is now ready.</span></p>
@@ -245,7 +247,7 @@
   </template>
 
   <!-- ── FRESH · no identity ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 1 && splashSeen">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen">
     <div class="ob-two">
       <div class="ob-left">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
@@ -266,7 +268,7 @@
   </template>
 
   <!-- ── REACH · identity done, address current ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 2">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 2">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-reach">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
@@ -405,7 +407,7 @@
   </template>
 
   <!-- ── YOUR VAULT · after Secure your account, every path; the question only on the Autonomy Network ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 'vault'">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'vault'">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-vault">
         {{ address_ready() }}
@@ -451,7 +453,7 @@
   </template>
 
   <!-- ── SECURE · on the final address ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 3">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 3">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-secure">
         {{ address_ready() }}
@@ -467,7 +469,7 @@
   </template>
 
   <!-- ── ORGANIZATION ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 4">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 4">
     <div class="ob-two">
       <div class="ob-left">
         {{ address_ready() }}
@@ -506,7 +508,7 @@
   </template>
 
   <!-- ── SOFTWARE UPDATES · Get started finishes onboarding and opens the assistant ── -->
-  <template x-if="ready && !fleetEnrollment && !fleetSync && step === 5">
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 5">
     <div class="ob-two">
       <div class="ob-left">
         {{ address_ready() }}
