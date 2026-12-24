@@ -323,8 +323,8 @@ Present a recommendation, not a menu-first. Full playbooks under
   for the teammates you saw in the commit history.
 - **[Join by invitation](/install/paths/invite.md)** — they arrived
   invited; §6a already handled the claim; this is what's next.
-- **[Agent workbench](/install/paths/workbench.md)** — sessions, beads,
-  and dispatch running agents over their repositories.
+- **[Agent workbench](/install/paths/workbench.md)** — sessions with
+  agents that work on their repositories, and a list of tasks.
 - **[Publish & share](/install/paths/publish.md)** — mint share links;
   publish notes and artifacts to people who don't run Autonomy.
 

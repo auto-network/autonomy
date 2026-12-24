@@ -14,5 +14,7 @@ with persistent memory and a work ledger.
 4. Show the ledger: work tracked as beads, sessions linked to what they
    did, the graph accumulating what was learned.
 
+Tasks can't run by themselves in this version. Start a session for it.
+
 Done when: one real session ran against their repo and they watched it
 live in the browser.
