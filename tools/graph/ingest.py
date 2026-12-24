@@ -2104,7 +2104,9 @@ def _scan_session_files() -> list[Path]:
     1. ~/.claude/projects/ — chatwith and terminal containers
     2. data/agent-runs/*/sessions/ — every node-launched session
 
-    Never the operator's home: :func:`home_session_files`.
+    Never the operator's home: :func:`home_session_files`. (1) is the home of
+    the container the dashboard runs in, as every installation does; a
+    dashboard run as a process of the machine would find its person's there.
 
     Shared by :func:`ingest_all_claude_code` (legacy full-reparse sweep)
     and :func:`catch_up_sweep` (W4 manifest-driven sweep) so both agree

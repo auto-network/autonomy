@@ -2967,6 +2967,14 @@ class SessionMonitor:
         own = _claude_own_file(linked, uuids)
         if own is None:
             return False
+        try:
+            return self._go_back_to(row, linked, own, uuids)
+        except OSError as exc:                  # gone, or no file of its run directory
+            logger.warning("session_monitor: %s stays with what it is linked to: %s", tmux_name, exc)
+            return False
+
+    def _go_back_to(self, row: dict, linked: Path, own: Path, uuids: list) -> bool:
+        tmux_name = row["tmux_name"]
         began = []
         for path in {linked, *(_claude_transcript(u, linked) for u in uuids)} - {None}:
             if _claude_own_file(path, uuids) == own:

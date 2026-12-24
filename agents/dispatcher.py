@@ -521,6 +521,15 @@ _AUTH_ERROR_PATTERNS = re.compile(
 )
 
 
+def _mark_of_run(output_dir: str | Path, name: str) -> str:
+    """What stands in the file *name* of a run, "" without one. One that is no
+    file of its run directory is an error: OSError."""
+    try:
+        return read_session_file(Path(output_dir) / name).strip()
+    except FileNotFoundError:
+        return ""
+
+
 def _has_auth_error(output_dir: str) -> bool:
     """Check session JSONL tail and docker stderr for auth error patterns.
 
@@ -1298,8 +1307,8 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
     if decision_path.exists():
         try:
             decision = json.loads(read_session_file(decision_path))
-        except json.JSONDecodeError:
-            pass
+        except (OSError, ValueError) as exc:
+            print(f"  WARNING: {output_dir}: its decision can't be read: {exc}", file=sys.stderr)
 
     # Check for new commits in the worktree
     commit_hash = ""
@@ -4445,8 +4454,10 @@ def reconcile_state(running: list[RunningAgent]) -> None:
                 )
                 if run_candidates:
                     base_file = run_candidates[0] / ".branch_base"
-                    if base_file.exists():
-                        branch_base = read_session_file(base_file).strip()
+                    try:
+                        branch_base = _mark_of_run(run_candidates[0], ".branch_base")
+                    except (OSError, ValueError) as exc:
+                        print(f"  WARNING: reconcile: {base_file} can't be read: {exc}", file=sys.stderr)
 
             if not branch_base:
                 print(f"  WARNING: reconcile: no branch_base for worktree {name}, "
@@ -4523,22 +4534,13 @@ def recover_running_agents() -> list[RunningAgent]:
             output_dir = str(candidates[0])
 
             # Read metadata from output dir
-            branch_base = ""
-            base_file = Path(output_dir) / ".branch_base"
-            if base_file.exists():
-                branch_base = read_session_file(base_file).strip()
-
-            worktree_path = ""
-            wt_file = Path(output_dir) / ".worktree_path"
-            if wt_file.exists():
-                worktree_path = read_session_file(wt_file).strip()
-
-            branch = ""
-            branch_file = Path(output_dir) / ".branch"
-            if branch_file.exists():
-                branch = read_session_file(branch_file).strip()
-            else:
-                branch = f"agent/{bead_id}"
+            try:
+                branch_base = _mark_of_run(output_dir, ".branch_base")
+                worktree_path = _mark_of_run(output_dir, ".worktree_path")
+                branch = _mark_of_run(output_dir, ".branch") or f"agent/{bead_id}"
+            except (OSError, ValueError) as exc:
+                print(f"  WARNING: {container_name} is left out, its run's notes can't be read: {exc}", file=sys.stderr)
+                continue
 
             # Estimate started_at from output dir timestamp (YYYYMMDD-HHMMSS)
             dir_name = Path(output_dir).name

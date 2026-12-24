@@ -3020,7 +3020,7 @@ def prepare_launch(
         ))
         run_dir = base / f"{name}-{ts}"
 
-    if resume_uuid:
+    if resume_uuid or os.path.lexists(run_dir / "sessions"):        # somebody ran in it before
         _refuse_a_live_predecessor(name)
     run_dir.mkdir(parents=True, exist_ok=True)
     sessions_dir = run_dir / "sessions"

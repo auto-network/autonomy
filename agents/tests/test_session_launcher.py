@@ -3511,3 +3511,7 @@ def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_cred
             _run(**again)
         assert captured_run == [] and not (tmp_path / "run").exists()
         _run(output_dir=str(tmp_path / "run"))                      # a new session has none to wait for
+        captured_run.clear()
+        with pytest.raises(RuntimeError, match="last container"):
+            _run(output_dir=str(tmp_path / "run"))                  # started again before it had said anything
+        assert captured_run == []
