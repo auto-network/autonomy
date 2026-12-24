@@ -861,10 +861,12 @@ def refresh(
     workspaces wait: their builds would only fail on it."""
     path = lock_path or _refresh_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Said before the wait for the lock: right after an update the new
+    # dashboard's worker may hold it for minutes, and what is waited for is this.
+    on_phase(REFRESH_PHASES[0])
     with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         os.utime(path)  # since when, for base_state
-        on_phase(REFRESH_PHASES[0])
         base = build_base(repo_root, runner=runner, again=again, asked=asked,
                           limited=True, background=background)
         if base.action == "failed" and images_here(BASE_IMAGES, runner=runner) == ABSENT:

@@ -586,6 +586,25 @@ def test_the_refresh_command_exits_by_what_failed(monkeypatch, capsys, actions, 
     assert image_builder.main(["--refresh"]) == rc
 
 
+def test_what_is_waited_for_is_said_before_the_wait(monkeypatch, tmp_path):
+    """SEEN: the update stood at "Starting the new version" for minutes, while the
+    new dashboard's worker was building the session images."""
+    import fcntl
+
+    lock, said, begun = tmp_path / "lock", threading.Event(), threading.Event()
+    waiting = image_builder.BuildResult("", "base", "", "waiting", "")
+    monkeypatch.setattr(image_builder, "build_base", lambda *a, **kw: begun.set() or waiting)
+    with open(lock, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        other = threading.Thread(target=lambda: image_builder.refresh(
+            repo_root=tmp_path, lock_path=lock,
+            on_phase=lambda name: said.set() if name == image_builder.REFRESH_PHASES[0] else None))
+        other.start()
+        assert said.wait(10) and not begun.wait(0.2)
+    other.join(10)
+    assert begun.is_set()
+
+
 def test_the_nightly_updater_builds_only_through_refresh():
     script = (REPO / "agents" / "auto-update-image.sh").read_text()
     code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
