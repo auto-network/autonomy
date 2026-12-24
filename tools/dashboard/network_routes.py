@@ -4825,7 +4825,13 @@ async def post_remote_access_handoff(request: Request) -> JSONResponse:
     origin = recorded.get("origin")
     if recorded.get("mode") != "autonomy" or not isinstance(origin, str) or not origin:
         return _service_publication_error("not_published", 409)
-    minted = session_handoff.mint(origin, method=session["method"],
+    try:
+        body = await request.json() if await request.body() else {}
+    except ValueError:
+        return _service_publication_error("invalid_json", 400)
+    if body not in ({}, {"sign_in": False}):
+        return _service_publication_error("unknown_fields", 400)
+    minted = session_handoff.mint(origin, method=session["method"], sign_in=not body,
                                   session_expires_at=int(session["exp"]))
     logger.info("session handoff minted for %s", origin)
     return JSONResponse({"ok": True, "url": minted["url"], "expires_at": minted["expires_at"]},
@@ -4851,6 +4857,9 @@ async def post_remote_access_gate_handoff(request: Request) -> JSONResponse:
     if redeemed is None:
         logger.warning("session handoff refused for %s (used, expired, or another host)", host)
         return JSONResponse({"ok": False, "error": "handoff_expired"}, status_code=403)
+    if not redeemed["sign_in"]:
+        logger.info("session handoff redeemed for %s, to sign in there", host)
+        return JSONResponse({"ok": True, "sign_in_there": True}, headers={"Cache-Control": "no-store"})
     value = await asyncio.to_thread(
         unlock_routes.mint_session_token, redeemed["method"],
         expires_at=redeemed["session_expires_at"])

@@ -322,6 +322,13 @@
     return H.linkWithHold(link.url, hold);
   }
 
+  // The way into the final address for a FINISHED account ("Your address is
+  // ready."): it opens the address and does not sign in, so the password is
+  // typed where it will be used and the browser there keeps it.
+  async function openAddress() {
+    return (await _postJson('/api/network/remote-access/handoff', { sign_in: false })).url;
+  }
+
   async function takeHold() { return (await _hold()).takeHold(window); }
 
   // The sign-in of an unfinished set-up; nothing is typed. The same proof as
@@ -1163,6 +1170,7 @@
     heldState: heldState,
     handOverLink: handOverLink,
     takeHold: takeHold,
+    openAddress: openAddress,
     newRecovery: newRecovery,
     storeRecovery: storeRecovery,
     resumeWithRecovery: resumeWithRecovery,

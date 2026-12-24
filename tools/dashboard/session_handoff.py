@@ -53,9 +53,11 @@ def _prune(now: float) -> None:
         _open.pop(next(iter(_open)))
 
 
-def mint(origin: str, *, method: str, session_expires_at: int, now: float | None = None) -> dict:
+def mint(origin: str, *, method: str, session_expires_at: int, sign_in: bool = True, now: float | None = None) -> dict:
     """A new handoff for *origin* (``https://host``) from a session signed in
-    with *method* that expires at *session_expires_at*."""
+    with *method* that expires at *session_expires_at*. Without *sign_in* it
+    only opens the gate there: the person signs in with their password, so
+    that their browser keeps it for that address."""
     if not origin.startswith("https://") or not _host_of(origin):
         raise ValueError("a handoff targets an https origin")
     now = time.time() if now is None else now
@@ -65,14 +67,14 @@ def mint(origin: str, *, method: str, session_expires_at: int, now: float | None
         _prune(now)
         _open[_digest(token)] = {
             "host": _host_of(origin), "method": method,
-            "session_expires_at": int(session_expires_at), "expires_at": expires_at,
+            "session_expires_at": int(session_expires_at), "expires_at": expires_at, "sign_in": sign_in,
         }
     return {"token": token, "url": f"{origin.rstrip('/')}/oauth2/handoff#t={token}",
             "expires_at": expires_at}
 
 
 def redeem(token: str, host: str, *, now: float | None = None) -> dict | None:
-    """Burn *token* and return ``{method, session_expires_at}`` when it is open,
+    """Burn *token* and return ``{method, session_expires_at, sign_in}`` when it is open,
     unexpired and was minted for *host*; else None. A wrong host burns it too:
     a token presented anywhere else has leaked."""
     if not isinstance(token, str) or not token or not isinstance(host, str):
@@ -84,7 +86,7 @@ def redeem(token: str, host: str, *, now: float | None = None) -> dict | None:
         return None
     if row["session_expires_at"] <= now:
         return None
-    return {"method": row["method"], "session_expires_at": row["session_expires_at"]}
+    return {"method": row["method"], "session_expires_at": row["session_expires_at"], "sign_in": row["sign_in"]}
 
 
 def reset_for_tests() -> None:

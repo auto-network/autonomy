@@ -554,6 +554,11 @@ class GateApp:
         except Exception as exc:  # noqa: BLE001
             _log(f"handoff callback to the dashboard failed: {exc}")
             return JSONResponse({"ok": False, "error": "handoff_unavailable"}, status_code=502)
+        if isinstance(reply, dict) and reply.get("ok") is True and reply.get("sign_in_there") is True:
+            _log(f"handoff redeemed for {host}, to sign in there")
+            response = JSONResponse({"ok": True, "redirect": "/unlock?next=%2F"}, headers={"Cache-Control": "no-store"})
+            _set_cookie(response, self.runtime.cookie_key())
+            return response
         cookie = reply.get("cookie") if isinstance(reply, dict) and reply.get("ok") is True else None
         if not isinstance(cookie, dict) or not cookie.get("name") or not cookie.get("value"):
             _log(f"handoff refused for {host}")
