@@ -466,6 +466,26 @@ def test_wait_for_prompt_times_out_without_signal(monkeypatch, tmp_path):
         )
 
 
+def test_an_assistant_that_ends_at_once_is_said_at_once(monkeypatch, tmp_path):
+    from tools.dashboard import launch_failures, server
+
+    _init_db(tmp_path)
+    dashboard_db.insert_session(tmux_name="auto-life", session_type="container", project="desk", harness="grok")
+    monkeypatch.setattr(server, "_CONTAINER_LOOK_S", 0)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+
+    def wait(answers, **kw):
+        looks = iter(answers)
+        monkeypatch.setattr(server, "_container_exists", lambda name: next(looks))
+        server._wait_for_prompt(tmux_name="auto-life", deadline=server.time.monotonic() + 5, in_container=True, **kw)
+    with pytest.raises(launch_failures.LaunchFailure, match="ended as soon as it had started"):
+        wait([True, False, None, False, True, False, False])
+    # Nobody looks where there is no container here, and one look is no proof.
+    monkeypatch.setattr(server, "_container_exists", lambda name: pytest.fail("looked"))
+    with pytest.raises(TimeoutError):
+        server._wait_for_prompt(tmux_name="auto-life", deadline=server.time.monotonic() + 0.05)
+
+
 def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
     """Host resume through the worker: the host terminal is relaunched as a
     node session container through the launcher's host-terminal profile,

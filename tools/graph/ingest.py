@@ -1254,7 +1254,7 @@ def _derive_session_title(meta: dict, file_path: Path, session_meta: dict,
     3. tmux_name / container_name (matches what active cards show)
     4. First text turn that isn't an image placeholder or handshake
     """
-    session_uuid = file_path.stem
+    session_uuid = _grok_session_id(file_path)
     label = _lookup_dashboard_label(file_path, session_uuid)
     if label:
         return label
@@ -1293,8 +1293,8 @@ def _build_summary_meta(existing_meta: dict, parsed_meta: dict, file_path: Path,
     """
     out = dict(existing_meta) if existing_meta else {}
     out.update({
-        "session_id": parsed_meta.get("session_id") or out.get("session_id") or file_path.stem,
-        "session_uuid": file_path.stem,
+        "session_id": parsed_meta.get("session_id") or out.get("session_id") or _grok_session_id(file_path),
+        "session_uuid": _grok_session_id(file_path),
         "model": parsed_meta.get("model") or out.get("model"),
         "total_input_tokens": parsed_meta.get("total_input_tokens", 0),
         "total_output_tokens": parsed_meta.get("total_output_tokens", 0),

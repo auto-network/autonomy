@@ -373,7 +373,37 @@ def may_start(request: Request | None, workspace) -> bool:
 
 def may_start_again(request: Request | None, session: dict | None) -> bool:
     """:func:`may_start` for the workspace that *session*, a row, ran in."""
-    return _admitted(request, workspace_group((session or {}).get("project")))
+    project = (session or {}).get("project")
+    if not _admitted(request, workspace_group(project)):
+        return False
+    # Two organizations with a workspace of that id: the look above knows
+    # neither, so its own organization's is asked too.
+    try:
+        workspace = workspace_of(session) if project else None
+    except Exception:  # noqa: BLE001
+        # Whose it is can't be told now, and a moment later it can: only the
+        # operator, who may start every one, is let through.
+        return request is not None and principal_from_request(request).global_authority
+    return may_start(request, workspace)
+
+
+def workspace_of(session: dict):
+    """The workspace that *session*, a row, ran in, in its own organization,
+    or None when it isn't here. Another organization can have one of the same
+    id, so the organization it was first launched for is asked, never a guess."""
+    from agents import workspace_settings
+    from tools.dashboard.dao import auth_db, dashboard_db
+    from tools.graph import org_ops
+
+    project = session.get("project") or ""
+    org = ((dashboard_db.launch_choices(session) or {}).get("workspace_org")
+           or auth_db.first_org_for_session(session.get("tmux_name") or ""))
+    try:
+        if org and any(ref.slug == org for ref in org_ops.list_orgs()):
+            return workspace_settings.get_workspace(project, org=org)
+        return workspace_settings.get_workspace(project)
+    except KeyError:
+        return None
 
 
 def _admitted(request: Request | None, group_id: str | None) -> bool:

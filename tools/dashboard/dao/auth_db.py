@@ -491,6 +491,17 @@ def org_for_session(tmux_name: str) -> str | None:
     return row[0] if row else None
 
 
+def first_org_for_session(tmux_name: str) -> str | None:
+    """The org the session was first launched for. A later start that lost its
+    workspace minted a token for no such organization, and that one counts for
+    nothing when it goes on."""
+    row = get_conn().execute(
+        "SELECT org FROM session_tokens WHERE tmux_name = ? AND kind IS NULL AND org IS NOT NULL "
+        "ORDER BY created_at LIMIT 1", (tmux_name,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def revoke_token(tmux_name: str) -> None:
     """Revoke all tokens for a given tmux session."""
     conn = get_conn()

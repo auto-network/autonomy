@@ -39,6 +39,7 @@ KINDS: dict[str, tuple[str, str | None]] = {
                        "builds it. Somebody who manages the workspace has to set that right.", None),
     "tools-not-ready": ("The tools your sessions work with could not be prepared. Start this one "
                         "again in a moment.", None),
+    "assistant-ended": ("Its assistant ended as soon as it had started.", None),
     "assistant-none": ("No assistant is signed in on this computer yet. Sign in to one, then start "
                        "this session again.", NEEDS_ASSISTANT),
     "assistant-locked": ("The sign-in to your assistant is in the vault, and the vault is locked. "

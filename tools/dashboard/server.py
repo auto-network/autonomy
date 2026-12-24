@@ -10958,12 +10958,17 @@ def _ran_a_turn(tmux_name: str, since: float) -> bool:
     return at.tzinfo is not None and at.timestamp() > since
 
 
+#: How often a start looks whether its container is still there.
+_CONTAINER_LOOK_S = 1.5
+
+
 def _wait_for_prompt(
     *,
     tmux_name: str,
     deadline: float,
     writer: SessionLifecycleStateWriter | None = None,
     since: float | None = None,
+    in_container: bool = False,
 ) -> None:
     """Wait for the pane-poller's durable composer_ready signal.
 
@@ -10986,8 +10991,12 @@ def _wait_for_prompt(
     before the poller saw its prompt may not be idle for minutes, so a turn
     in its transcript after *since*, when this launch began, is accepted as
     proof too: a harness that runs turns takes input (auto-xztgt).
+
+    ``in_container``: its container was seen, so two looks in a row that find
+    none mean that the harness has ended: nothing more is waited for.
     """
     in_trust = False
+    gone, look_at = 0, time.monotonic() + _CONTAINER_LOOK_S
     while time.monotonic() < deadline:
         state = _read_harness_state(tmux_name)
         if state.get("composer_ready"):
@@ -10996,6 +11005,11 @@ def _wait_for_prompt(
             logger.warning(
                 "session_lifecycle: ready by its transcript, not its screen tmux=%s", tmux_name)
             return
+        if in_container and time.monotonic() >= look_at:
+            look_at = time.monotonic() + _CONTAINER_LOOK_S
+            gone = gone + 1 if _container_exists(tmux_name) is False else 0
+            if gone == 2:
+                raise launch_failures.LaunchFailure("assistant-ended")
         if writer is not None:
             trust_now = bool(state.get("confirming_trust_prompt"))
             if trust_now != in_trust:
@@ -11448,6 +11462,21 @@ def _workspace_of_start(config: dict):
     return workspace_settings.get_workspace(str(config["project_id"]))
 
 
+_WORKSPACE_GONE = "The workspace it ran in, \u201c{}\u201d, can't be found on this computer, so it can't be started again."
+
+
+def _ran_in_a_workspace(row: dict) -> bool:
+    """Whether *row*'s project names a workspace, though it isn't here now: a
+    session without one goes by its organization, or by a path."""
+    if dashboard_db.launch_choices(row) is not None:
+        return True  # kept for those alone; the plain one is named like its organization
+    project = str(row.get("project") or "").strip().strip("[]")
+    if not project or project.startswith("-") or project in ("personal", "host"):
+        return False
+    from tools.graph import org_ops
+    return not any(ref.slug == project for ref in org_ops.list_orgs())
+
+
 def _waits_for_image(job: LifecycleJob, proj) -> bool:
     """Whether *job* has to wait for the image it starts from, and does so now
     (waiting_starts). Raises LaunchFailure when the image won't be made."""
@@ -11647,6 +11676,7 @@ def _await_composer_and_inject(
         deadline=wait_deadline,
         writer=writer,
         since=since,
+        in_container=not _is_vm_row(dashboard_db.get_session(tmux_name)),
     )
 
     writer.set_state(tmux_name, "composer_ready")
@@ -12243,13 +12273,13 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             phase = "preparing"
             writer.set_state(tmux_name, "preparing")
             prepare = _PrepareClock(writer, tmux_name)
-            proj = workspace_settings.get_workspace(cfg["project_id"])
+            proj = _workspace_of_start(cfg)
             if _waits_for_image(job, proj):
                 return
             mounts = prepare_session_mounts(
                 proj,
                 tmux_name,
-                refresh_existing_worktree=False,
+                resumed=True,
                 git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
                 moved=prepare.moved,
             )
@@ -12414,6 +12444,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             deadline=time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S,
             writer=writer,
             since=since,
+            in_container=True,
         )
 
         writer.set_state(tmux_name, "composer_ready")
@@ -12573,6 +12604,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             deadline=time.monotonic() + _LIFECYCLE_WAITING_READY_TIMEOUT_S,
             writer=writer,
             since=since,
+            in_container=True,
         )
 
         writer.set_state(tmux_name, "composer_ready")
@@ -14439,10 +14471,11 @@ def _build_session_relaunch_config(
     proj = None
     if session_type == "container" and project:
         try:
-            org = (dashboard_db.launch_choices(row) or {}).get("workspace_org")
-            proj = _workspace_of_start({"project_id": project, "workspace_org": org})
-        except (KeyError, workspace_settings.WorkspaceSettingsError):
-            proj = None
+            proj = api_auth.workspace_of(row)
+        except workspace_settings.WorkspaceSettingsError:
+            logger.warning("retry: the workspace of %s can't be read", tmux_name, exc_info=True)
+        if proj is None and _ran_in_a_workspace(row):
+            return None, _WORKSPACE_GONE.format(project)
 
     if session_uuid and jsonl_path and not Path(jsonl_path).exists():
         return None, (
@@ -14468,6 +14501,7 @@ def _build_session_relaunch_config(
             "kind": kind,
             "attempt": attempt,
             "project_id": proj.id if (kind == "project" and proj is not None) else None,
+            "workspace_org": proj.graph_project if (kind == "project" and proj is not None) else None,
             "workspace_name": proj.name if (kind == "project" and proj is not None) else None,
             "org": (proj.graph_project if (kind == "project" and proj is not None)
                     else _container_session_org({"register_project": project})),
@@ -14904,6 +14938,9 @@ async def _resume_session(request, body: dict):
     from tools.data_paths import local_session_path
     file_path = local_session_path(file_path)
     jsonl_path = Path(file_path)
+    if session_harness.is_grok_transcript(jsonl_path):
+        # Its folder is the conversation; a source could name the file instead.
+        session_uuid = session_harness.transcript_session_uuid(jsonl_path)
     if not jsonl_path.exists():
         return JSONResponse(
             {"error": f"JSONL file not found: {file_path}"},
@@ -14950,6 +14987,10 @@ async def _resume_session(request, body: dict):
 
     # ── Guard: reject if session is already active ──
     if live_session:
+        if (derive_lifecycle_state(live_session) == "ACTIVE"
+                and await asyncio.to_thread(session_monitor._check_tmux, live_session["tmux_name"]) is False):
+            # Gone, and marked as ended in a moment (its second look).
+            return JSONResponse({"error": "It has just been cut off. Try again in a moment."}, status_code=409)
         return JSONResponse(
             {"error": f"Session is already active as '{live_session['tmux_name']}'"},
             status_code=409,
@@ -15052,9 +15093,11 @@ async def _resume_session(request, body: dict):
         dead_project = (dead_session or {}).get("project") if dead_session else None
         if dead_project:
             try:
-                proj_for_resume = workspace_settings.get_workspace(dead_project)
-            except (KeyError, workspace_settings.WorkspaceSettingsError):
-                proj_for_resume = None
+                proj_for_resume = await asyncio.to_thread(api_auth.workspace_of, dead_session)
+            except workspace_settings.WorkspaceSettingsError:
+                logger.warning("resume: the workspace of %s can't be read", tmux_name, exc_info=True)
+            if proj_for_resume is None and await asyncio.to_thread(_ran_in_a_workspace, dead_session):
+                return JSONResponse({"error": _WORKSPACE_GONE.format(dead_project)}, status_code=409)
             if (proj_for_resume is not None and not resume_harness_recorded
                     and proj_for_resume.harness):
                 resume_harness = proj_for_resume.harness
@@ -15105,6 +15148,8 @@ async def _resume_session(request, body: dict):
             "resume": True,
             "attempt": 1,
             "project_id": proj_for_resume.id if (session_type == "container" and proj_for_resume is not None) else None,
+            "workspace_org": (proj_for_resume.graph_project
+                              if session_type == "container" and proj_for_resume is not None else None),
             "workspace_name": proj_for_resume.name if (session_type == "container" and proj_for_resume is not None) else None,
             "org": (proj_for_resume.graph_project
                     if (session_type == "container" and proj_for_resume is not None)

@@ -3330,3 +3330,94 @@ def test_a_detached_live_checkout_gives_a_launch_nothing_to_sync(tmp_path, monke
     assert _rev(clone, "main") == before == _rev(upstream, "main")
     assert wm._managed_clone_synced_source_head(clone, "main") is None
     assert "moved to the live checkout's" not in caplog.text
+
+
+# ── A session that goes on after the computer restarted ─────────────
+
+
+@pytest.fixture
+def cut_off(tmp_path, monkeypatch):
+    """A session with committed and uncommitted work, and nothing outside to
+    be reached: ``resume(**kw)`` prepares it, ``git(*args)`` runs in its folder."""
+    from types import SimpleNamespace
+
+    session = "sess-cut-off"
+    worktrees_dir, clone, worktree = _make_writable_session_worktree(tmp_path, session, monkeypatch)
+    upstream = next(tmp_path.glob("upstream.git"))
+
+    def git(*args, cwd=worktree):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout
+    (worktree / "done.txt").write_text("done")
+    git("add", "done.txt")
+    git("commit", "-q", "--no-verify", "-m", "work")
+    (worktree / "half.txt").write_text("half")
+    (worktree / "README.md").write_text("changed")
+    # Outside there is nothing any more: neither this address nor another.
+    subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", str(tmp_path / "nowhere.git")], check=True)
+
+    def resume(writable=True, **kw):
+        proj = ProjectConfig(id="w", name="w", description="", image="img", graph_project="gp", repos=(
+            RepoMount.from_url(url=str(upstream), mount="/workspace/upstream", writable=writable),))
+        return wm.prepare_session_mounts(proj, session, repos_dir=tmp_path / "repos", worktrees_dir=worktrees_dir,
+                                         **{"resumed": True, **kw})
+    return SimpleNamespace(resume=resume, git=git, clone=clone, worktree=worktree,
+                           state=lambda: (git("rev-parse", "HEAD"), git("status", "--porcelain"), git("branch", "-vv")))
+
+
+def test_a_session_whose_folder_is_here_resumes_without_what_is_outside(cut_off, monkeypatch):
+    before = cut_off.state()
+    with pytest.raises(wm.WorkspaceError):
+        cut_off.resume(resumed=False)
+    asked = []
+    monkeypatch.setattr(wm, "_owner_git_auth", lambda *a: asked.append(a) or {})
+    mounts = cut_off.resume()
+    assert mounts[str(cut_off.worktree)] == "/workspace/upstream"
+    assert cut_off.state() == before and "half.txt" in before[1]
+    assert not asked  # no secret either
+    assert cut_off.resume(writable=False)[str(cut_off.clone)] == "/workspace/upstream:ro"
+
+
+@pytest.mark.parametrize("broken", ["gone", "its list of files", "its commit"])
+def test_a_folder_that_isnt_whole_is_prepared_as_at_first_and_says_what_fails(cut_off, broken):
+    import shutil
+
+    metadata = cut_off.clone / ".git" / "worktrees" / wm._worktree_metadata_name(cut_off.worktree)
+    if broken == "gone":
+        shutil.rmtree(cut_off.worktree)
+    elif broken == "its list of files":
+        (metadata / "index").write_bytes(b"\0" * 40)
+    else:
+        (metadata / "HEAD").write_bytes(b"\0" * 41)
+    with pytest.raises(wm.WorkspaceError, match="fetch origin"):
+        cut_off.resume()
+
+
+def test_a_lock_left_behind_by_a_restart_is_taken_away_and_no_other(cut_off, monkeypatch):
+    monkeypatch.setattr(wm.time, "sleep", lambda s: None)
+    git_dir = cut_off.clone / ".git"
+    own = git_dir / "worktrees" / wm._worktree_metadata_name(cut_off.worktree)
+    other = git_dir / "worktrees" / "somebody-else"
+    other.mkdir()
+    started = wm._computer_started()
+    old = [git_dir / "config.lock", git_dir / "refs" / "heads" / "x.lock", own / "index.lock"]
+    theirs, new = other / "index.lock", git_dir / "packed-refs.lock"
+    for lock in (*old, theirs, new):
+        lock.write_text("")
+    for lock in (*old, theirs):
+        os.utime(lock, (started - 60, started - 60))
+    cut_off.resume()
+    assert not any(lock.exists() for lock in old)
+    assert theirs.exists() and new.exists()
+    cut_off.git("add", "half.txt")  # the session can go on
+
+
+def test_a_lock_that_somebody_writes_to_stays(cut_off, monkeypatch):
+    lock = cut_off.clone / ".git" / "config.lock"
+    lock.write_text("")
+    long_ago = wm._computer_started() - 60
+    os.utime(lock, (long_ago, long_ago))
+    monkeypatch.setattr(wm.time, "sleep", lambda s: os.utime(lock, (long_ago + 1, long_ago + 1)))
+    assert wm._drop_locks_from_before(cut_off.clone / ".git") == [] and lock.exists()
+    monkeypatch.setattr(wm, "_computer_started", lambda: None)  # not known: nothing is touched
+    assert wm._drop_locks_from_before(cut_off.clone / ".git") == []

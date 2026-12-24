@@ -108,6 +108,9 @@ def test_ingest_session_file_routes_grok_text_only(graph_db, tmp_path):
     assert meta["total_input_tokens"] == 27557
     assert meta["total_output_tokens"] == 209
 
+    # What Resume asks for: the folder, never the file's name ("updates").
+    assert (meta["session_uuid"], meta["session_id"]) == (path.parent.name, path.parent.name)
+
     thought_rows = graph_db.conn.execute(
         "SELECT role, content, message_id FROM thoughts WHERE source_id = ? ORDER BY turn_number",
         (result["source_id"],),

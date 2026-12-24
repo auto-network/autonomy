@@ -670,6 +670,7 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
     auth = auth or {}
     elsewhere = {**auth, "timeout": limit, "standstill": STANDSTILL_S, **({"moved": moved} if moved else {})}
     if clone_path.exists():
+        _drop_locks_from_before(clone_path / ".git" if (clone_path / ".git").is_dir() else clone_path)
         _keep_all_reflogs(clone_path)
         logger.info("workspace: fetching %s", clone_path)
         _run_git(["fetch", "origin", "--prune"], cwd=clone_path, **elsewhere)
@@ -702,6 +703,54 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
             shutil.rmtree(partial, ignore_errors=True)
         _keep_all_reflogs(clone_path)
     return clone_path
+
+
+def _computer_started() -> float | None:
+    """When this computer started, by its present clock."""
+    try:
+        return next(float(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                    if line.startswith("btime "))
+    except (OSError, ValueError, StopIteration, IndexError):
+        return None
+
+
+def _drop_locks_from_before(git_dir: Path) -> list[Path]:
+    """Take away git's lock files that a restart of the computer left behind:
+    git never does, and refuses every later command. Only one that is older
+    than the start of the computer, so that no process can still hold it, and
+    that is the same a moment later. What other sessions keep under
+    ``worktrees/`` is theirs and isn't looked at."""
+    started = _computer_started()
+    if started is None:
+        return []
+
+    def left_behind() -> dict[Path, tuple[int, int]]:
+        found = {}
+        for lock in (*git_dir.glob("*.lock"), *(git_dir / "refs").rglob("*.lock")):
+            with suppress(OSError):
+                at = lock.lstat()
+                if at.st_mtime < started - 5:  # the clock may have been set a little since
+                    found[lock] = (at.st_ino, at.st_mtime_ns)
+        return found
+    first = left_behind()
+    if not first:
+        return []
+    time.sleep(1)
+    gone = []
+    for lock, was in left_behind().items():
+        if first.get(lock) == was:
+            with suppress(OSError):
+                lock.unlink()
+                gone.append(lock)
+                logger.warning("workspace: took away %s, left behind by a restart of the computer", lock)
+    return gone
+
+
+def _whole(checkout: Path) -> bool:
+    """Whether *checkout* is a git checkout whose commit and list of files can be read."""
+    return ((checkout / ".git").exists()
+            and _git_output(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], cwd=checkout)[0] == 0
+            and _git_output(["ls-files", "--", "no such file"], cwd=checkout)[0] == 0)  # reads the list, says nothing
 
 
 def _keep_all_reflogs(clone_path: Path) -> None:
@@ -1600,8 +1649,14 @@ def prepare_session_mounts(
     git_timeout: int = 600,
     worktree_spares: bool = False,
     moved: Callable[[], None] | None = None,
+    resumed: bool = False,
 ) -> dict[str, str]:
     """Prepare clones + worktrees for ``workspace`` and return launch_session mounts.
+
+    ``resumed``: the session goes on with what is here. A repository whose
+    folder is here and whole is neither fetched nor changed, so it needs no
+    network, no secret, and waits for nobody else's fetch. One that isn't is
+    prepared as at a first start.
 
     ``worktree_spares`` starts new session branches from ready spare
     worktrees under ``<worktrees_dir>/../worktree-spares`` and refills them
@@ -1635,7 +1690,23 @@ def prepare_session_mounts(
     total = len(workspace.repos)
     # Fetch every repo at once: each fetch is ~1.2 s of network round trips,
     # which ran one after another for Widgets NG's three repos.
+    def _here(repo) -> Path | None:
+        clone = managed_clone_path(repo.url, repos_dir=repos_dir)
+        folder = (_session_worktree_dir(worktrees_dir, session_name, _worktree_basename(repo.url))
+                  if repo.writable else clone)
+        return clone if resumed and clone.exists() and _whole(folder) else None
+
+    kept: set[int] = set()
+
     def _clone(repo) -> Path:
+        here = _here(repo)
+        if here is not None:
+            kept.add(id(repo))
+            if repo.writable:  # its own folder, and what it commits into
+                worktree = _session_worktree_dir(worktrees_dir, session_name, _worktree_basename(repo.url))
+                _drop_locks_from_before(here / ".git" / "worktrees" / _worktree_metadata_name(worktree))
+                _drop_locks_from_before(here / ".git")
+            return here
         _ensure_declared_local_repo(repo)
         return ensure_managed_clone(
             repo.url,
@@ -1663,7 +1734,7 @@ def prepare_session_mounts(
             )
             if spares_dir is not None:
                 start_worktree_spare_refill(clone, spares_dir, git_timeout=git_timeout)
-            if _local_workspace_target_for_clone(clone) is not None:
+            if id(repo) not in kept and _local_workspace_target_for_clone(clone) is not None:
                 # API-managed repos have no operator-level Git config to
                 # inherit. Make a brand-new workspace commit-ready without
                 # mutating global or host configuration.
@@ -1729,7 +1800,8 @@ def prepare_session_mounts(
                 git_worktrees_dir / own_metadata_name
             )
         else:
-            _update_readonly_clone(clone, git_timeout=git_timeout, **({"moved": moved} if moved else {}))
+            if id(repo) not in kept:
+                _update_readonly_clone(clone, git_timeout=git_timeout, **({"moved": moved} if moved else {}))
             mounts[str(clone)] = f"{repo.mount}:ro"
         if progress_callback is not None:
             try:

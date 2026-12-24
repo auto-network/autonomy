@@ -12,6 +12,7 @@ Tests:
 - Re-resume: a session that died after resume can be resumed again
 - Workspace primer is rendered into the run_dir on resume
 """
+import json
 from pathlib import Path
 import asyncio
 import time
@@ -102,6 +103,16 @@ class TestResumeWithSourceId:
 
 class TestResumeAuthorization:
     """Owner location and operator-vs-org-session authorization."""
+
+    @pytest.fixture(autouse=True)
+    def _its_organization_is_here(self, monkeypatch):
+        """A session without a workspace goes by its organization's name."""
+        from types import SimpleNamespace
+
+        from tools.graph import org_ops
+        real = org_ops.list_orgs
+        monkeypatch.setattr(org_ops, "list_orgs", lambda *a, **k: [
+            *real(*a, **k), *(SimpleNamespace(slug=s, type="shared") for s in ("fixture-org", "other-org"))])
 
     def test_dashboard_cookie_finds_session_in_another_org(
         self, cross_org_resume_client, resume_env,
@@ -295,6 +306,9 @@ class TestResumeAuthorization:
                             lambda _token_hash: ("agent-fixture", "fixture-org"))
         monkeypatch.setattr(api_auth, "workspace_group",
                             lambda workspace: "group-7" if workspace == "grp" else None)
+        monkeypatch.setattr(api_auth, "workspace_of", lambda row: WorkspaceV1(
+            id="grp", name="Of the group", description="", image="x", graph_project="fixture-org",
+            audience="group-7"))
 
         def resume(comes_from):
             monkeypatch.setattr(api_auth, "launching_workspace", lambda _request: comes_from)
@@ -655,7 +669,7 @@ class TestReResumeAfterDeath:
 class TestActiveSessionGuard:
     """POST /api/session/resume rejects already-active sessions with 409."""
 
-    def test_active_session_by_uuid_returns_409(self, test_client, resume_env):
+    def test_active_session_by_uuid_returns_409(self, test_client, resume_env, monkeypatch):
         """Resuming a session whose session_uuid is live returns 409."""
         test_client._live_sessions["abc123-def456"] = {
             "tmux_name": "auto-t1",
@@ -665,13 +679,15 @@ class TestActiveSessionGuard:
             "type": "container",
             "project": "autonomy",
         }
-        resp = test_client.post(
-            "/api/session/resume",
-            json={"source_id": resume_env["container_source_id"]},
-        )
-        assert resp.status_code == 409
-        assert "already active" in resp.json()["error"].lower()
-        assert "auto-t1" in resp.json()["error"]
+        from tools.dashboard import server
+
+        ask = {"source_id": resume_env["container_source_id"]}
+        for there, said in ((True, "Session is already active as 'auto-t1'"),
+                            (None, "Session is already active as 'auto-t1'"),
+                            (False, "It has just been cut off. Try again in a moment.")):
+            monkeypatch.setattr(server.session_monitor, "_check_tmux", lambda name: there)
+            resp = test_client.post("/api/session/resume", json=ask)
+            assert (resp.status_code, resp.json()["error"]) == (409, said)
 
     def test_active_session_by_direct_params_returns_409(self, test_client, resume_env):
         """Resuming via session_uuid + file_path also triggers the guard."""
@@ -929,7 +945,7 @@ class TestWorkspaceHarnessPassthrough:
         assert resp.status_code == 202
         test_client.run_lifecycle_jobs()
         assert launch_kwargs["harness"] == "codex"
-        assert prep_kwargs["refresh_existing_worktree"] is False
+        assert prep_kwargs["resumed"] is True
 
 
 class TestWorkspaceCapabilityPassthrough:
@@ -1004,6 +1020,7 @@ class TestWorkspaceCapabilityPassthrough:
         }
 
         monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _name: workspace)
+        monkeypatch.setattr(server, "_workspace_of_start", lambda _config: workspace)
         monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
         monkeypatch.setattr(server, "prepare_session_mounts", lambda *a, **kw: {})
 
@@ -1087,3 +1104,33 @@ class TestRecentSessionsEnriched:
         # The missing-jsonl session has no file
         if "src-missing-jsonl" in by_id:
             assert by_id["src-missing-jsonl"]["resumable"] is False
+
+
+class TestWhichConversation:
+    """Claude and Codex are asked for the id the source names, their file's
+    name. Every Grok transcript is called ``updates.jsonl``: its folder is the id."""
+
+    def _asked_for(self, test_client, resume_env, harness, uuid):
+        test_client._dead_sessions[uuid] = {
+            "tmux_name": "auto-0326-142603", "is_live": 0, "label": "x", "session_uuid": uuid,
+            "jsonl_path": resume_env["jsonl_file"], "type": "container", "project": "", "harness": harness}
+        resp = test_client.post("/api/session/resume", json={"source_id": resume_env["container_source_id"]})
+        assert resp.status_code == 202, resp.text
+        return test_client._queued_jobs[-1].config["resume_uuid"]
+
+    @pytest.mark.parametrize("harness", ["claude", "codex"])
+    def test_claude_and_codex_as_before(self, test_client, resume_env, harness):
+        assert self._asked_for(test_client, resume_env, harness, "abc123-def456") == "abc123-def456"
+
+    def test_grok_by_its_folder_also_when_the_source_says_updates(self, test_client, resume_env, monkeypatch):
+        from tools.dashboard import server
+        real = server.graph_ops.get_source
+        there = Path(resume_env["jsonl_file"]).parent / "01a0c7a2-98ab-70d1-9905-1dcb9489fc45" / "updates.jsonl"
+        there.parent.mkdir()
+        there.write_text("{}\n")
+
+        def says_updates(*args, **kw):
+            source = dict(real(*args, **kw))
+            return {**source, "file_path": str(there), "metadata": json.dumps({"session_uuid": "updates"})}
+        monkeypatch.setattr(server.graph_ops, "get_source", says_updates)
+        assert self._asked_for(test_client, resume_env, "grok", there.parent.name) == there.parent.name

@@ -567,6 +567,7 @@ def group(env, monkeypatch):
     monkeypatch.setattr(env.srv.workspace_settings, "_workspaces_in_org",
                         lambda org: held if org == "alpha" else {})
     monkeypatch.setattr(env.srv.workspace_settings, "load_workspaces", lambda: held)
+    monkeypatch.setattr(env.srv.workspace_settings, "get_workspace", lambda wid, org=None: held[wid])
     monkeypatch.setitem(ORG_OF_PROJECT, "grp", "alpha")
 
     def opened(*_a, **_k):
