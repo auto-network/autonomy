@@ -5,6 +5,8 @@ container, and the two callbacks the helper makes."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import time
 from types import SimpleNamespace
 
@@ -553,6 +555,19 @@ def test_a_helper_whose_program_changed_is_made_anew(gate_env, monkeypatch):
     second = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
     assert second.revision != first.revision
     assert second.service["labels"] != first.service["labels"]
+
+
+def test_a_helper_whose_folder_was_made_anew_is_made_anew(gate_env):
+    """Its container still holds the removed folder and would find no file."""
+    first = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    held = os.open(passkey_gate.runtime_dir(), os.O_RDONLY)     # as the container does
+    shutil.rmtree(passkey_gate.runtime_dir())
+    second = passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert os.listdir(held) == []
+    os.close(held)
+    assert second.service["labels"] != first.service["labels"]
+    assert second.service["volumes"] == first.service["volumes"]
+    assert second.revision != first.revision, "so the gateway sees that something changed"
 
 
 # ── the helper finds its files whole ─────────────────────────────────────

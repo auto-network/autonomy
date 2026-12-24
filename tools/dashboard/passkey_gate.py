@@ -655,12 +655,21 @@ def _helper_code() -> bytes:
     return digest.digest()
 
 
+def _which_folder(directory: Path) -> bytes:
+    """A container holds on to the very folder it was started with. Removed
+    and made anew it is another one, though its name is the same, and the
+    running helper would find no file in it any more. It lies in memory
+    (assert_memory_backed), where a folder's number isn't given out again."""
+    at = directory.stat()
+    return f"{at.st_dev}:{at.st_ino}".encode()
+
+
 def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()):
     """Write the helper's runtime files and describe its container. Called by
     the gateway planner for the dashboard's personal route (``hostname``) and
     every Personal service beside it (``gated_hosts``); the returned revision
     changes whenever the projection does, which re-renders the routes. Its
-    container isn't made anew for that: the helper reads the files at every
+    container is made anew for another program or another folder, not for that: the helper reads the files at every
     request, and while a container is replaced the address answers nobody, in
     a set-up just when a passkey or the password has been saved."""
     from tools.dashboard.web_gateway_supervisor import AuthHelper
@@ -673,8 +682,9 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
     directory = own_folder(runtime_dir())
-    program = _helper_code()                    # a running helper keeps the code it began with
-    digest = hashlib.sha256(program)
+    # A running helper keeps the code and the folder it began with.
+    made_for = hashlib.sha256(_helper_code() + _which_folder(directory)).hexdigest()
+    digest = hashlib.sha256(made_for.encode())
     for name, content in files.items():
         path = directory / name
         digest.update(name.encode() + b"\0" + content)
@@ -682,7 +692,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
             _write_whole(path, content)
     image, app_mount = own_runtime()
     revision = digest.hexdigest()
-    service = helper.render_helper_service(directory, program.hex(), image=image, port=port, app_mount=app_mount)
+    service = helper.render_helper_service(directory, made_for, image=image, port=port, app_mount=app_mount)
     _remember(hostname, port, dashboard_upstream, gated_hosts)
     return AuthHelper(HELPER_ID, str(directory), revision, service=service)
 
