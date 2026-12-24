@@ -1092,7 +1092,7 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     # Runs in a worker thread: the durable append waits on the org DB write
     # lock and must not stall the event loop (auto-kd6tl).
     def _install():
-        slug = org_ops.local_slug_for_org(org_name, stable_id)
+        slug = org_ops.local_slug_for_org(org_name, stable_id, own=body.get("org_slug"))
         identity = {"name": org_name}
         for key, limit in (("byline", 300), ("description", 300), ("color", 16)):
             value = body.get("org_" + key)

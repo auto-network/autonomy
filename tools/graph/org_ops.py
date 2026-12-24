@@ -307,14 +307,18 @@ def _inventory_read(path: Path) -> OrgRef | None:
 # ── Read paths ───────────────────────────────────────────────
 
 
-def local_slug_for_org(name: str, org_uuid: str, *, root: Path | str | None = None) -> str:
+def local_slug_for_org(name: str, org_uuid: str, *, own: object = None,
+                       root: Path | str | None = None) -> str:
     """The local slug for an organization this node joins or follows.
 
     Keyed by the organization's stable id, never by the name it arrives
     with: a local organization already holding ``org_uuid`` keeps its slug,
     so a follow after a join (and a join after a follow) lands on the same
-    file. Otherwise the name lowercased and hyphenated (the founder's own
-    convention), disambiguated with the uuid's prefix when a DIFFERENT
+    file. Otherwise *own*, the short name the organization has where the
+    inviter is, so that one organization is called the same everywhere: it is
+    somebody else's word, and counts only in the form made here. Without one
+    the name lowercased and hyphenated (the founder's own convention). Either
+    is disambiguated with the uuid's prefix when a DIFFERENT
     organization already holds it here. Names ``_validate_slug`` refuses
     (the operator's local stores) are skipped. The name is a hint: a joined
     org's display name, or the slug a follow link's publisher claims
@@ -326,6 +330,9 @@ def local_slug_for_org(name: str, org_uuid: str, *, root: Path | str | None = No
         if ref.id == org_uuid and ref.slug not in LOCAL_STORE_SLUGS:
             return ref.slug
     base = re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:48] or "organization"
+    if isinstance(own, str) and len(own) <= 48 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", own) \
+            and own not in LOCAL_STORE_SLUGS and own not in _STRINGIFIED_ABSENCE:
+        base = own
     for candidate in (base, f"{base}-{org_uuid[:8]}"):
         if candidate in _STRINGIFIED_ABSENCE:
             continue

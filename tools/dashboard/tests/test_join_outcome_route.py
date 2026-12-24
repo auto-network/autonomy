@@ -293,3 +293,57 @@ def test_somebody_who_only_asked_has_nothing_of_the_organization_here(monkeypatc
     sim.claim(invite_id, asking, asking)                                # let in
     assert _client().post("/api/network/join/outcome", json=_body(sim, asking, invite_id)).status_code == 200
     assert [row["one_step"] for row in org_first_copy.progress()] == [True]
+
+
+# ── one organization, one short name ─────────────────────────────────────
+
+
+def _short_name_here(**sent):
+    """The short name that an organization called "Boatlore Club" gets here,
+    as its store has it."""
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+    answer = _client().post("/api/network/join/outcome",
+                            json=_body(sim, persona, invite_id, org_name="Boatlore Club", **sent))
+    assert answer.status_code == 200, answer.text
+    [here] = [ref for ref in org_ops.list_orgs() if ref.id == _genesis_org(sim)]
+    assert here.slug == answer.json()["org"] and here.db_path.endswith(f"/{here.slug}.db")
+    return here
+
+
+def test_a_joining_computer_takes_the_organizations_own_short_name():
+    assert _short_name_here(org_slug="boatlore").slug == "boatlore"
+
+
+@pytest.mark.parametrize("sent", [
+    {}, {"org_slug": ""}, {"org_slug": None}, {"org_slug": 7}, {"org_slug": ["boatlore"]},
+    *({"org_slug": s} for s in (
+        "personal", "machine", "none", "../boatlore", "/etc/x", "boat.db", "Boatlore", "boat lore", "-boatlore",
+        "boatlore-", "boat--lore", "boat_lore", "b\u00f6at", "boatlore\n", "b" * 49)),
+])
+def test_without_a_usable_one_it_is_made_from_the_name_as_before(sent):
+    """An older inviter sends none; and it is somebody else's word."""
+    assert _short_name_here(**sent).slug == "boatlore-club"
+
+
+def test_another_organization_of_that_short_name_is_left_alone():
+    from pathlib import Path
+
+    from tools.graph import org_ops
+
+    mine = org_ops.create_org("boatlore", type_="shared", identity_payload={"name": "Mine", "color": "#112233"})
+    here = _short_name_here(org_slug="boatlore")
+    assert here.slug == f"boatlore-{here.id[:8]}" and Path(mine.db_path).exists()
+    assert org_ops.get_org("boatlore").id == mine.id != here.id
+
+
+def test_an_organization_that_is_here_already_keeps_its_name():
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+    first = _client().post("/api/network/join/outcome", json=_body(sim, persona, invite_id, org_name="Boatlore Club"))
+    again = _client().post("/api/network/join/outcome", json=_body(
+        sim, persona, invite_id, org_name="Boatlore Club", org_slug="boatlore"))
+    assert (first.json()["org"], again.json()["org"]) == ("boatlore-club", "boatlore-club")
+    assert org_ops.get_org("boatlore") is None

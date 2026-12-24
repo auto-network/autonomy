@@ -209,6 +209,7 @@ def test_install_outcome_forwards_seed_rows_and_the_bundled_checkpoint():
     body = js[start:js.index("}).then", start)]
     assert "reachability_rows: material.reachability_rows" in body
     assert "checkpoint: material.checkpoint" in body
+    assert "org_slug: material.org_slug" in body
 
 
 def test_install_finishes_the_machine_set_up_in_the_same_opening():

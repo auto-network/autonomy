@@ -681,3 +681,6 @@ def test_context_after_admission_is_gone_but_names_the_ledger(world):
     })
     assert material["status"] == "ok"
     assert material["events"]
+    # The organization's own short name comes along, for one's dashboard to take;
+    # somebody who only holds the link isn't told it.
+    assert material["org_slug"] == ORG and "org_slug" not in after

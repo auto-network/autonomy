@@ -327,6 +327,7 @@
           invite_ref: inputs.inviteRef,
           persona_pub: session.personaPub,
           org_name: material.org_name || orgName,
+          org_slug: material.org_slug || "",
           org_byline: material.org_description || "",
           org_color: material.org_color || "",
           events: material.events,

@@ -1042,7 +1042,9 @@ def _serve_join(grant: dict, org: str | None, request: dict) -> bytes:
                 org, invite_ref, persona_pub, after=after, proof=request.get("proof"),
             )
             if result.get("status") == "ok":
-                result = {**result, **(_org_brand_for_invite(org) or {})}
+                # Its short name too, for the joiner's dashboard to take over:
+                # one organization, one short name (org_ops.local_slug_for_org).
+                result = {**result, **(_org_brand_for_invite(org) or {}), "org_slug": org}
         else:  # status
             persona_pub = request.get("persona_pub")
             if not isinstance(persona_pub, str) or not persona_pub:
