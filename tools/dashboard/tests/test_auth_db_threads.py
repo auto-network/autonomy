@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tools.dashboard.dao import auth_db
+from tools.dashboard.dao import auth_db, dashboard_db
 from tools.network import sqlite_defaults
 
 
@@ -155,6 +155,33 @@ def test_a_token_that_is_there_already_leaves_the_store_free_for_others(refused)
         refused.execute("PRAGMA busy_timeout=0")
         refused.execute("DELETE FROM session_tokens")   # waits for nobody
     _in_a_thread(work)
+
+
+@pytest.mark.parametrize("first_refused", [True, False])
+def test_the_dashboards_store_is_as_free_after_a_refused_write(tmp_path, monkeypatch, first_refused):
+    monkeypatch.setattr(dashboard_db, "_DB_PATH", tmp_path / "dashboard.db")
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    other = sqlite3.connect(tmp_path / "dashboard.db", isolation_level=None, check_same_thread=False)
+
+    def work():
+        dashboard_db.insert_session("auto-a", "container", "p")
+        conn = dashboard_db.get_conn()
+        conn.execute("PRAGMA busy_timeout=50")
+        if first_refused:
+            other.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError):
+                dashboard_db.set_tmux_socket("auto-a", "/x")
+            other.execute("ROLLBACK")
+        else:
+            with pytest.raises(sqlite3.IntegrityError):
+                dashboard_db.insert_session("auto-a", "container", "p")
+        assert not conn.in_transaction
+        dashboard_db.get_session("auto-a")
+        other.execute("UPDATE tmux_sessions SET label = 'new'")
+        assert dashboard_db.get_session("auto-a")["label"] == "new"
+        dashboard_db.set_tmux_socket("auto-a", "/y")
+    _in_a_thread(work)
+    other.close()
 
 
 def test_what_somebody_began_before_the_failure_stays_theirs_to_end(tmp_path):

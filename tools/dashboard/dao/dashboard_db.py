@@ -338,7 +338,7 @@ def _init_db(db_path: Path | None) -> None:
     global _conn, _conn_owner, _active_path
     path = db_path or _DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    _conn = sqlite3.connect(str(path), check_same_thread=False)
+    _conn = sqlite3.connect(str(path), check_same_thread=False, factory=sqlite_defaults.NothingLeftOpen)
     _conn_owner = threading.get_ident()
     _active_path = path
     _conn.row_factory = sqlite3.Row
@@ -875,7 +875,8 @@ def get_conn() -> sqlite3.Connection:
                     tconn.close()
                 except sqlite3.Error:
                     pass
-        tconn = sqlite3.connect(str(_active_path), check_same_thread=False)
+        tconn = sqlite3.connect(str(_active_path), check_same_thread=False,
+                                factory=sqlite_defaults.NothingLeftOpen)
         tconn.row_factory = sqlite3.Row
         tconn.execute("PRAGMA busy_timeout=5000")
         _thread_local.conn = tconn
