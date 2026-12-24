@@ -6,6 +6,8 @@
 # Run:    see agents/launch.sh
 
 FROM ubuntu:24.04
+# On every step's container too, so that remove.sh knows one a cut-off build left.
+LABEL autonomy.recipe=session
 
 # Avoid interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
@@ -264,6 +266,8 @@ RUN codex --version > /dev/null 2>&1 || echo "WARN: codex not functional" \
 
 # bd, gh and dolt send their makers what commands are run unless told not to.
 ENV BD_DISABLE_METRICS=1 GH_TELEMETRY=false DOLT_DISABLE_EVENT_FLUSH=1
+# npm asks its registry for a newer npm at almost every command.
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 
 # Every program fetched above is for this image's own processor: under a
 # translation a wrong one may answer here and fail on somebody's machine.

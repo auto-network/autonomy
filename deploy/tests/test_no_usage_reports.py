@@ -20,3 +20,14 @@ def test_the_trackers_server_reports_nothing():
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dolt = text[text.index("\n  dolt:\n"):text.index("\nvolumes:\n")]
     assert re.search(r'^ {6}DOLT_DISABLE_EVENT_FLUSH: "1"', dolt, re.M)
+
+
+def test_npm_doesnt_ask_for_a_newer_npm_in_a_session():
+    assert "NPM_CONFIG_UPDATE_NOTIFIER=false" in (ROOT / "agents/Dockerfile").read_text(encoding="utf-8")
+
+
+def test_every_container_of_a_session_image_build_says_whose_it_is():
+    """remove.sh finds by it what a cut-off build left behind."""
+    steps = [line for line in (ROOT / "agents/Dockerfile").read_text(encoding="utf-8").splitlines()
+             if line and not line.startswith("#")]
+    assert steps[:2] == ["FROM ubuntu:24.04", "LABEL autonomy.recipe=session"]
