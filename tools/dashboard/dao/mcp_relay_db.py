@@ -431,6 +431,20 @@ def crosstalk_allowed(
     return _live(get_crosstalk_grant(openai_session, target_session, db_path=db_path))
 
 
+def live_crosstalk_targets(
+    openai_session: str, *, db_path: Path | str | None = None
+) -> list[str]:
+    """The sessions the chat may exchange messages with now, as it named them."""
+    conn = _get_conn(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM mcp_crosstalk_grants WHERE openai_session=?", (openai_session,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [row["target_session"] for row in rows if _live(dict(row))]
+
+
 def crosstalk_grant_for_approval(
     approval_id: str, *, db_path: Path | str | None = None
 ) -> dict | None:

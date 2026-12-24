@@ -53,6 +53,7 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 MAX_SEND_BYTES = 256 * 1024
 
 UNKNOWN_TARGET = "unknown-target"                   # no co-member roster row names that session on that machine
+NO_CHANNEL = "no-crosstalk-channel"                 # a chat there has no live grant for this very session
 
 
 # ── organizations and targets ──────────────────────────────────────────────
@@ -138,8 +139,9 @@ async def remote_crosstalk(name: str, machine: str, text: str, *,
     operator's own fleet machine when *machine* is one, else a co-member's
     machine. Either way the far machine's ``/api/crosstalk/send`` runs
     through the remote API (graph://9642ab99-bae T5a) and builds the envelope
-    from who the handshake proved. A reply record; a machine neither path
-    knows is UNKNOWN_TARGET."""
+    from who the handshake proved. A reply record, its result with
+    ``queued`` when a chat there has to fetch it; a machine neither path knows
+    is UNKNOWN_TARGET."""
     from tools.dashboard import remote_api, session_control_client
 
     machine_pub = await asyncio.to_thread(session_control_client.resolve_machine, machine)
@@ -158,7 +160,7 @@ async def remote_crosstalk(name: str, machine: str, text: str, *,
     if status is None:
         return record
     data = data if isinstance(data, dict) else {}
-    if status == 200 and data.get("delivered"):
+    if status == 200 and (data.get("delivered") or data.get("queued")):
         return ok(data)
     return refusal(str(data.get("refusal") or "crosstalk-failed"),
                    str(data.get("error") or status), at="peer")
@@ -205,6 +207,11 @@ def member_label(org: str, persona_pub: str) -> str:
     except Exception:
         pass
     return persona_pub[:12]
+
+
+def is_queued(reply: dict) -> bool:
+    """Whether what was accepted waits for a chat to fetch it."""
+    return bool(reply.get("ok") and (reply.get("result") or {}).get("queued"))
 
 
 def attribute(value: object, limit: int = 200) -> str:

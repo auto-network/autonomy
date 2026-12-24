@@ -64,7 +64,7 @@ async def deliver_from_chat(handle: str, to: str, message: str) -> dict:
         name, _, machine = to.rpartition("@")
         reply = await member_message_client.remote_crosstalk(
             name, machine, message, from_session=handle, from_label=handle)
-        live = bool(reply.get("ok"))
+        live = bool(reply.get("ok")) and not member_message_client.is_queued(reply)
     await asyncio.to_thread(
         auth_db.insert_message, handle, handle, to, None, None, message, time.time(),
         1 if live else 0)

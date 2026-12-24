@@ -6223,16 +6223,20 @@ async def api_crosstalk_send(request):
         sender_label = (sender_row or {}).get("label", "") or sender
         reply = await member_message_client.remote_crosstalk(
             name, machine, message, from_session=sender, from_label=sender_label)
-        delivered = bool(reply.get("ok"))
+        accepted, queued = bool(reply.get("ok")), member_message_client.is_queued(reply)
         await asyncio.to_thread(
             auth_db.insert_message, sender, sender_label, target,
-            None, None, message, time.time(), 1 if delivered else 0)
-        if not delivered:
-            status = 404 if reply.get("refusal") == "no-such-session" else 502
-            return JSONResponse(
-                {"error": reply.get("detail") or reply.get("refusal"),
-                 "refusal": reply.get("refusal"), "target": target},
-                status_code=status)
+            None, None, message, time.time(), 1 if accepted and not queued else 0)
+        if not accepted:
+            refusal = reply.get("refusal")
+            status = {"no-such-session": 404, member_message_client.NO_CHANNEL: 403}.get(refusal, 502)
+            error = (f"target session not found: {target}" if refusal == "no-such-session"
+                     else reply.get("detail") or refusal)
+            return JSONResponse({"error": error, "refusal": refusal, "target": target},
+                                status_code=status)
+        if queued:                              # a chat fetches it itself
+            return JSONResponse({"delivered": False, "queued": True, "from": sender,
+                                 "label": sender_label, "target": target, "machine": machine})
         return JSONResponse({"delivered": True, "from": sender,
                              "label": sender_label, "target": target,
                              "machine": machine})
@@ -6372,7 +6376,12 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
     error = _validate_crosstalk_message(text)
     if error:
         return refuse("invalid-crosstalk", error, 400)
-    if not await asyncio.to_thread(_deliverable, name):
+    here = await asyncio.to_thread(_deliverable, name)
+    # A chat has no pane and fetches what waits for it. Only the operator's own
+    # machines reach one, as only their own sessions do here.
+    chat = (await asyncio.to_thread(mcp_relay_db.get_session_by_handle, name)
+            if not here and caller.kind == remote_api.FLEET else None)
+    if not here and chat is None:
         return refuse(mmc.NO_SUCH_SESSION, name, 404)
     claimed = body.get("from_session")
     # The receiver owns the envelope's shape: only a tmux-name-shaped claim
@@ -6393,6 +6402,13 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
         names = await asyncio.to_thread(session_presence._machine_names)
         machine = names.get(roster.get(caller.machine_pub, "")) or caller.machine_pub[:12]
         sender = f"{claimed}@{machine}"
+        if chat is not None:
+            if not await asyncio.to_thread(_chat_wrote_to_remote, chat["openai_session"], claimed, caller.machine_pub):
+                return refuse(mmc.NO_CHANNEL, f"no approved crosstalk channel with {name}", 403)
+            await asyncio.to_thread(
+                auth_db.insert_message, sender, label[:200], name, None, None, text, time.time(), 0)
+            logger.info("remote crosstalk to=%s from=%s waits for the chat", name, sender)
+            return JSONResponse({"delivered": False, "queued": True, "tmux_name": name})
         iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         envelope = (
             f'<crosstalk from="{sender}"\n'
@@ -6408,6 +6424,20 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
     logger.info("remote crosstalk to=%s from=%s caller=%s %s", name, sender,
                 caller.kind, (caller.persona or caller.machine_pub)[:12])
     return JSONResponse({"delivered": True, "tmux_name": name})
+
+
+def _chat_wrote_to_remote(openai_session: str, session: str, machine_pub: str) -> bool:
+    """Whether the chat has a live grant for exactly *session* on the machine
+    *machine_pub*. The grant names that machine as the chat typed it, so it is
+    looked up the way the chat's own message found it. A grant for a session of
+    that name here, or on another machine, is another one's."""
+    from tools.dashboard import session_control_client
+
+    for granted in mcp_relay_db.live_crosstalk_targets(openai_session):
+        name, _, machine = granted.rpartition("@")
+        if name == session and session_control_client.resolve_machine(machine) == machine_pub:
+            return True
+    return False
 
 
 def _local_crosstalk_name(target: str) -> str:

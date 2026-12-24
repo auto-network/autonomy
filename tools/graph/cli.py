@@ -2793,7 +2793,10 @@ def cmd_crosstalk_send(args):
     try:
         resp = urllib.request.urlopen(req, timeout=30, context=ctx)
         result = json.loads(resp.read())
-        print(f"  \u2713 Message delivered to {args.target}")
+        if result.get("queued"):
+            print(f"  \u2713 Message waits for {args.target} to fetch it")
+        else:
+            print(f"  \u2713 Message delivered to {args.target}")
     except urllib.error.HTTPError as e:
         try:
             err_body = json.loads(e.read())
