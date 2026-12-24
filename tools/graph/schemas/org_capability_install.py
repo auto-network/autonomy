@@ -163,7 +163,7 @@ class OrgCapabilityInstallV1(SettingSchema):
         description=(
             "Non-secret host-broker settings (str -> str), e.g. base_url, "
             "email -- never a secret, and never a path to one: a broker's "
-            "secret comes only from the vault (token_file is refused)"
+            "secret never comes from here (token_file and password_file are refused)"
         ),
     )
     notes: str = field(
@@ -216,6 +216,16 @@ class OrgCapabilityInstallV1(SettingSchema):
                 f"{cls.__name__}: broker_config.token_file is not accepted -- "
                 "the token is read only from the vault (seal it: graph vault "
                 "seal jira_token --org <org> --tier audited)"
+            )
+
+        # Likewise the mail server's password (tools/dashboard/invite_email.py):
+        # its file is named by the computer that holds it, in that computer's
+        # own setting.
+        if "password_file" in (payload.get("broker_config") or {}):
+            raise SchemaValidationError(
+                f"{cls.__name__}: broker_config.password_file is not accepted "
+                "-- a password's file is named only on the computer that "
+                "holds it (AUTONOMY_SMTP_PASSWORD_FILE)"
             )
 
         if "notes" in payload and not isinstance(payload["notes"], str):

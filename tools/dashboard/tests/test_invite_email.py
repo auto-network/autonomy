@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import ssl
 import subprocess
 import time
 from pathlib import Path
@@ -50,7 +51,8 @@ class CapturingSMTP:
         self.calls: list[object] = []
         self.messages = []
 
-    def starttls(self):
+    def starttls(self, *, context):
+        assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
         self.calls.append("starttls")
 
     def login(self, username, password):
@@ -217,6 +219,49 @@ def test_smtp_resolve_uses_org_install_with_per_value_env_overlays(
         from_addr="overlay@example",
         starttls=False,
     )
+
+
+def test_a_password_file_named_by_an_organization_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.graph.schemas.org_capability_install import OrgCapabilityInstallV1
+    from tools.graph.schemas.registry import SchemaValidationError
+
+    _clear_smtp_env(monkeypatch)
+    password_file = tmp_path / "some-file"
+    password_file.write_text("top-secret\n", encoding="utf-8")
+    config = {"host": "installed.example", "port": "587", "from_addr": "installed@example",
+              "username": "mailer", "password_file": str(password_file)}
+    monkeypatch.setattr(invite_email, "_installed_config", lambda _org: config)
+    with pytest.raises(InviteEmailError, match="names a password file") as error:
+        SmtpConfig.resolve("acme")
+    assert "top-secret" not in str(error.value)
+
+    row = {"contract": "email_sender", "contract_version": 1,
+           "implementation": "autonomy/smtp", "implementation_version": 1}
+    OrgCapabilityInstallV1.validate({**row, "broker_config": {"host": "installed.example"}})
+    with pytest.raises(SchemaValidationError, match="password_file"):
+        OrgCapabilityInstallV1.validate({**row, "broker_config": config})
+
+
+def test_this_computers_password_goes_only_to_the_server_set_on_this_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_smtp_env(monkeypatch)
+    password_file = tmp_path / "smtp-password"
+    password_file.write_text("top-secret\n", encoding="utf-8")
+    monkeypatch.setattr(invite_email, "_installed_config", lambda _org: {
+        "host": "installed.example", "port": "2525", "from_addr": "installed@example",
+        "username": "installed", "starttls": "false"})
+    monkeypatch.setenv("AUTONOMY_SMTP_PASSWORD_FILE", str(password_file))
+    with pytest.raises(InviteEmailError, match="missing host, username"):
+        SmtpConfig.resolve("acme")
+
+    monkeypatch.setenv("AUTONOMY_SMTP_HOST", "own.example")
+    monkeypatch.setenv("AUTONOMY_SMTP_USERNAME", "own")
+    assert SmtpConfig.resolve("acme") == _cfg(
+        host="own.example", port=587, from_addr="installed@example",
+        username="own", password="top-secret", starttls=True)
 
 
 def test_post_invite_email_scopes_org_and_never_returns_secret(

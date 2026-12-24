@@ -2,8 +2,10 @@
 
 The caller has already issued the ledger invitation and minted its
 ``org:join`` grant. This module sends that single link once. SMTP credentials
-stay in the dashboard process: configuration stores only a host-file path,
-and neither results nor errors include the password or fragment-bearing link.
+stay in the dashboard process: the password's file is named only by this
+computer's own setting (``AUTONOMY_SMTP_PASSWORD_FILE``), never by an
+organization's, and neither results nor errors include the password or the
+fragment-bearing link.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import smtplib
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -88,15 +91,29 @@ class SmtpConfig:
         ``host``, ``port``, and ``from_addr`` are required. Authentication is
         an optional pair: username and host-file password must both be present
         or both absent. STARTTLS is independently configurable.
+
+        A password is this computer's own: its file is named only by
+        ``AUTONOMY_SMTP_PASSWORD_FILE``. With one, the server it is used at
+        (host, port, username, STARTTLS) is this computer's setting too, and
+        the organization's install contributes only the from-address.
         """
         installed = _installed_config(org)
+        if installed.get("password_file"):
+            raise InviteEmailError(
+                "email sender is not configured: the organization's setting "
+                "names a password file, and that isn't accepted. A password's "
+                "file is named only on the computer that holds it "
+                "(AUTONOMY_SMTP_PASSWORD_FILE)"
+            )
+        password_file = (os.environ.get("AUTONOMY_SMTP_PASSWORD_FILE") or "").strip()
+        server = {} if password_file else installed
         host = (
             os.environ.get("AUTONOMY_SMTP_HOST")
-            or str(installed.get("host") or "")
+            or str(server.get("host") or "")
         ).strip()
         raw_port = (
             os.environ.get("AUTONOMY_SMTP_PORT")
-            or installed.get("port")
+            or server.get("port")
             or "587"
         )
         from_addr = (
@@ -105,23 +122,18 @@ class SmtpConfig:
         ).strip()
         username = (
             os.environ.get("AUTONOMY_SMTP_USERNAME")
-            or str(installed.get("username") or "")
+            or str(server.get("username") or "")
         ).strip()
         raw_starttls = os.environ.get("AUTONOMY_SMTP_STARTTLS")
         if raw_starttls is None:
-            raw_starttls = installed.get("starttls", True)
+            raw_starttls = server.get("starttls", True)
         starttls = _parse_bool(raw_starttls, "starttls")
 
-        password_path_value = (
-            os.environ.get("AUTONOMY_SMTP_PASSWORD_FILE")
-            or installed.get("password_file")
-            or ""
-        )
         password = ""
-        if password_path_value:
+        if password_file:
             try:
                 password = (
-                    Path(str(password_path_value))
+                    Path(password_file)
                     .expanduser()
                     .read_text(encoding="utf-8")
                     .strip()
@@ -154,8 +166,10 @@ class SmtpConfig:
             raise InviteEmailError(
                 "email sender is not configured: missing "
                 f"{', '.join(missing)} (set broker_config on the "
-                "email_sender org install Setting or AUTONOMY_SMTP_*; "
-                f"org={org!r})"
+                "email_sender org install Setting or AUTONOMY_SMTP_*; a "
+                "server that needs a password is set on this computer: "
+                "AUTONOMY_SMTP_HOST, AUTONOMY_SMTP_USERNAME and "
+                f"AUTONOMY_SMTP_PASSWORD_FILE; org={org!r})"
             )
         return cls(
             host=host,
@@ -266,7 +280,7 @@ def send_invite_email(
     try:
         client = _smtp_client(cfg)
         if cfg.starttls:
-            client.starttls()
+            client.starttls(context=ssl.create_default_context())
         if cfg.username is not None:
             client.login(cfg.username, cfg.password)
         client.send_message(message)
