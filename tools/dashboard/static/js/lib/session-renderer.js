@@ -633,6 +633,14 @@
       return '/session/' + encodeURIComponent(address);
     },
 
+    // Whose session wrote, when it is another member's; '' for one's own. A
+    // member whose name isn't known here comes as the start of their key,
+    // which says nothing to a reader.
+    crosstalkMember(entry) {
+      const member = entry && entry.direction !== 'sent' ? String(entry.member || '') : '';
+      return /^[0-9a-f]{12}$/.test(member) ? 'another member' : member;
+    },
+
     // ── Internal helpers ───────────────────────────────────────
 
     resolveEntry(dEntry) {

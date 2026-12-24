@@ -819,6 +819,33 @@ class TestCrosstalkParsing:
         assert ct is not None and ct["member"] == "Alice"
         assert session_harness._sender_linkable(ct) is False
 
+    def test_every_harness_says_which_member_wrote(self):
+        import json
+        from tools.dashboard import session_harness as sh
+        block = ('<crosstalk from="auto-x@Carol"\n label="The pelican desk"\n org="o" member="Carol" machine="abc"\n'
+                 ' timestamp="2026-11-27T00:00:00Z">\nhi\n</crosstalk>')
+        at = "2026-11-27T00:00:00Z"
+        entry = sh._crosstalk_entry(sh._classify_crosstalk(block), at)
+        assert (entry["member"], entry["sender_label"], entry["content"]) == ("Carol", "The pelican desk", "hi")
+        assert entry["sender_linkable"] is False
+        claude = _parse_jsonl_entry(json.dumps(
+            {"type": "user", "timestamp": at, "message": {"role": "user", "content": block}}))
+        queued = _parse_jsonl_entry(json.dumps(
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": at, "content": block}))
+        assert claude == entry
+        assert queued == {**entry, "queued": True}
+        codex = sh.parse_codex_log_line(json.dumps(
+            {"type": "response_item", "timestamp": at, "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": block}]}}))
+        grok = sh.parse_grok_log_line(json.dumps({"method": "session/update", "params": {
+            "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": block}}}}))
+        assert codex["member"] == grok["member"] == "Carol"
+
+    def test_ones_own_session_has_no_member(self):
+        from tools.dashboard import session_harness as sh
+        ct = sh._classify_crosstalk('<crosstalk from="auto-x"\n label="L">\nhi\n</crosstalk>')
+        assert "member" not in sh._crosstalk_entry(ct, "")
+
     def test_inbound_crosstalk_detected(self):
         result = _parse_jsonl_entry(_line(FIXTURE_CROSSTALK_INBOUND))
         assert result["type"] == "crosstalk"

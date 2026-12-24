@@ -67,3 +67,14 @@ test('A bare CrossTalk sender viewed from another machine links to that machine'
   assert.deepEqual(destinations({sender: 'host-old@home'}, 'auto-1@sjc-2'),
     ['/session/host-old%40home', '/session/host-old%40home']);
 });
+
+test("Another member's message names them before the title, as plain text", () => {
+  const body = renderer.match(/\n    crosstalkMember\(entry\) \{([\s\S]*?)\n    \},/)[1];
+  const who = new Function('entry', body);
+  assert.equal(who({member: 'Carol'}), 'Carol');
+  assert.equal(who({member: '0123456789ab'}), 'another member');   // no name known: the start of a key
+  assert.equal(who({}), '');
+  assert.equal(who({member: 'Carol', direction: 'sent'}), '');
+  const at = tile.indexOf('class="sc-ct-member" x-text=');
+  assert.ok(at > 0 && at < tile.indexOf('x-text="resolveEntry(dEntry).sender_label'));
+});

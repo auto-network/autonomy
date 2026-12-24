@@ -85,6 +85,18 @@
   cursor: pointer;
 }
 .sc-entry-crosstalk .sc-ct-sender:hover { text-decoration: underline; }
+/* A sender no viewer opens (another member's session) doesn't look tappable. */
+.sc-entry-crosstalk span.sc-ct-sender { cursor: inherit; }
+.sc-entry-crosstalk span.sc-ct-sender:hover { text-decoration: none; }
+/* "Name · title" is one running line; the label and the time keep their width. */
+.sc-entry-crosstalk .sc-ct-label,
+.sc-entry-crosstalk .sc-timestamp { flex-shrink: 0; }
+.sc-entry-crosstalk .sc-ct-who { min-width: 0; overflow-wrap: anywhere; font-size: 0.75rem; }
+.sc-entry-crosstalk .sc-ct-member {
+  color: #e5e7eb;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
 .sc-entry-crosstalk .sc-ct-content {
   color: #e5e7eb;
   font-style: italic;

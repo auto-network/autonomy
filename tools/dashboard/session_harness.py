@@ -830,6 +830,28 @@ def _classify_crosstalk(text: str) -> dict | None:
     }
 
 
+def _crosstalk_entry(ct: dict, timestamp: str) -> dict:
+    """The transcript entry of a received CrossTalk block, the same from every
+    harness. ``member`` is there only when another person's session wrote: the
+    viewer names them beside the title."""
+    entry = {
+        "type": "crosstalk",
+        "role": "crosstalk",
+        "content": ct["message"],
+        "sender": ct["from"],
+        "sender_label": ct["label"],
+        "source_id": ct["source"],
+        "turn": ct["turn"],
+        "kind": ct.get("kind", ""),
+        "href": _sender_href(ct),
+        "sender_linkable": _sender_linkable(ct),
+        "timestamp": timestamp,
+    }
+    if ct.get("member"):
+        entry["member"] = ct["member"]
+    return entry
+
+
 def _parse_crosstalk_send(command: str, timestamp: str) -> dict | None:
     if "crosstalk/send" not in command:
         return None
@@ -1244,20 +1266,7 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
         if op == "enqueue" and content and not content.startswith("<task-notification"):
             ct = _classify_crosstalk(content)
             if ct:
-                return {
-                    "type": "crosstalk",
-                    "role": "crosstalk",
-                    "content": ct["message"],
-                    "sender": ct["from"],
-                    "sender_label": ct["label"],
-                    "source_id": ct["source"],
-                    "turn": ct["turn"],
-                    "kind": ct.get("kind", ""),
-                    "href": _sender_href(ct),
-                    "sender_linkable": _sender_linkable(ct),
-                    "timestamp": timestamp,
-                    "queued": True,
-                }
+                return {**_crosstalk_entry(ct, timestamp), "queued": True}
             message_id = claude_queue_message_id(raw, raw_content, timestamp)
             return {
                 "type": "user",
@@ -1326,19 +1335,7 @@ def parse_claude_log_line(line: str) -> dict | list[dict] | None:
         if text:
             ct = _classify_crosstalk(text)
             if ct:
-                entries.append({
-                    "type": "crosstalk",
-                    "role": "crosstalk",
-                    "content": ct["message"],
-                    "sender": ct["from"],
-                    "sender_label": ct["label"],
-                    "source_id": ct["source"],
-                    "turn": ct["turn"],
-                    "kind": ct.get("kind", ""),
-                    "href": _sender_href(ct),
-                    "sender_linkable": _sender_linkable(ct),
-                    "timestamp": timestamp,
-                })
+                entries.append(_crosstalk_entry(ct, timestamp))
             elif (sys_info := _classify_system_message(text)):
                 sys_entry = {
                     "type": "system",
@@ -2847,19 +2844,7 @@ def _codex_response_item_chat_entry(
     text = _unwrap_pasted_content(text)
     ct = _classify_crosstalk(text)
     if ct:
-        return {
-            "type": "crosstalk",
-            "role": "crosstalk",
-            "content": ct["message"],
-            "sender": ct["from"],
-            "sender_label": ct["label"],
-            "source_id": ct["source"],
-            "turn": ct["turn"],
-            "kind": ct.get("kind", ""),
-            "href": _sender_href(ct),
-            "sender_linkable": _sender_linkable(ct),
-            "timestamp": timestamp,
-        }
+        return _crosstalk_entry(ct, timestamp)
     sys_info = _classify_system_message(text)
     if sys_info:
         entry = {
@@ -3706,19 +3691,7 @@ def parse_grok_log_line(line: str, ctx: dict | None = None) -> dict | list[dict]
             return None
         ct = _classify_crosstalk(text)
         if ct:
-            return {
-                "type": "crosstalk",
-                "role": "crosstalk",
-                "content": ct["message"],
-                "sender": ct["from"],
-                "sender_label": ct["label"],
-                "source_id": ct["source"],
-                "turn": ct["turn"],
-                "kind": ct.get("kind", ""),
-                "href": _sender_href(ct),
-                "sender_linkable": _sender_linkable(ct),
-                "timestamp": timestamp,
-            }
+            return _crosstalk_entry(ct, timestamp)
         sys_info = _classify_system_message(text)
         if sys_info:
             entry = {
