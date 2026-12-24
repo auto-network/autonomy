@@ -1825,14 +1825,33 @@ async def post_register(request: Request) -> JSONResponse:
                          "transports": transports})
 
 
+_LOCK_NOT_READ = ("This passkey can\u2019t be removed right now, because we can\u2019t check your lock. "
+                  "Try again later.")
+#: What is said by the passkey's part in the root policy (factor_roles).
+_STILL_IN_THE_LOCK = {
+    "individual": "This passkey still opens your vault. Remove it from the ways to unlock first.",
+    "mfa-member": "This passkey is half of your Multi-Factor lock. Turn Multi-Factor off first, "
+                  "or you couldn\u2019t unlock any more.",
+    "none": "This passkey is still one of your ways to sign in. Remove it from them first.",
+}
+
+
+def _role_in_the_lock(credential_id: str) -> str | None:
+    """The passkey's part in the root policy, None when the signed lock doesn't
+    name it. Raises where there is no lock that can be read."""
+    from tools.network.idkit.root_factor_policy import factor_roles, parse_armored_envelope
+    lock = parse_armored_envelope(_personal_member().payload["armored_private_key"])
+    roles = factor_roles(lock["policy"], lock["factors"], lock["access"])
+    return next((roles[factor["factor_id"]]["root_role"] for factor in lock["factors"]
+                 if factor.get("credential_id") == credential_id.rstrip("=")), None)
+
+
 async def delete_passkey(request: Request) -> JSONResponse:
-    """Remove an enrolled passkey (removeKey). The password floor keeps access
-    open, so this never locks anyone out. Refused while the passkey is still a
-    ROOT-ARMOR factor — a standalone passkey factor OR the passkey half of a
-    combined (MFA) factor: demote it (or turn MFA off) first, so the credential
-    list and the armor's factor set never disagree. Deleting the combined
-    factor's member strands the unlock UI (it stops offering the passkey) while
-    the armor still requires that passkey — the exact lockout this refuses.
+    """Remove an enrolled passkey (removeKey).
+
+    Refused while the signed lock names it, on its own or as a part of
+    Multi-Factor, and refused when the lock can't be read. It is taken out of
+    the lock first, so that the list and the lock never disagree.
     """
     if _mock_mode():
         return JSONResponse({"ok": False,
@@ -1852,38 +1871,13 @@ async def delete_passkey(request: Request) -> JSONResponse:
             "no enrolled passkey has that credential id"
         )}, status_code=404)
 
-    # If this passkey still wraps the root — as a standalone passkey factor OR
-    # as the passkey half of a combined (MFA) factor — removing the row alone
-    # would strand that factor and the unlock UI. Refuse until it is demoted or
-    # MFA is turned off.
     try:
-        personal = _personal_member()
-    except Exception:
-        personal = None
-    if personal is not None and personal.payload.get("armored_private_key"):
-        try:
-            from tools.network.idkit.armor import armor_version, parse_armor
-            armor_text = personal.payload["armored_private_key"]
-            if armor_version(armor_text) == 3:
-                from tools.network.idkit.root_factor_policy import parse_armored_envelope
-                factors = parse_armored_envelope(armor_text)["factors"]
-            else:
-                factors = parse_armor(armor_text)["factors"]
-        except Exception:
-            factors = []
-        if any(f.get("type") == "passkey" and f.get("credential_id") == credential_id
-               for f in factors):
-            return JSONResponse({"ok": False, "error": (
-                "this passkey still unlocks your key — remove it as a factor "
-                "(demote it) before removing the device"
-            )}, status_code=409)
-        if any(f.get("type") == "combined" and f.get("credential_id") == credential_id
-               for f in factors):
-            return JSONResponse({"ok": False, "error": (
-                "this passkey is half of your Multi-Factor lock — turn "
-                "Multi-Factor off before removing the device, or you would be "
-                "left unable to unlock"
-            )}, status_code=409)
+        role = _role_in_the_lock(credential_id)
+    except Exception:       # noqa: BLE001 - not known is not "no part of it"
+        _LOG.warning("a passkey stays: the lock could not be read", exc_info=True)
+        return JSONResponse({"ok": False, "error": _LOCK_NOT_READ}, status_code=503)
+    if role is not None:
+        return JSONResponse({"ok": False, "error": _STILL_IN_THE_LOCK[role]}, status_code=409)
 
     if (refused := _end_gate_sessions()) is not None:
         return refused

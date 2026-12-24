@@ -23,7 +23,7 @@ the server half:
 """
 
 from __future__ import annotations
-from tools.network.idkit.root_factor_policy import mint_password_armor, open_armor_with_password
+from tools.network.idkit.root_factor_policy import ARMOR_BEGIN, ARMOR_END, mint_password_armor, open_armor_with_password
 
 import base64
 import hashlib
@@ -1073,6 +1073,69 @@ def test_delete_passkey(env, root):
     assert env.get("/api/identity/status").json()["passkeys"] == []
 
 
+@pytest.mark.parametrize("part, said", [
+    ("alone", "still opens your vault"),
+    ("the last way", "still opens your vault"),
+    ("half", "half of your Multi-Factor lock"),
+    ("sign-in only", "still one of your ways to sign in"),
+])
+def test_a_passkey_the_lock_names_stays_until_the_lock_lets_it_go(env, root, part, said):
+    credential_id, _body = _policy_with_enrolled_passkey(env, root)
+    passkey, first = _stored_lock()["factors"]                    # sorted by their ids
+    word, key = {"op": "factor", "factor_id": "password.one"}, {"op": "factor", "factor_id": "passkey.one"}
+    policy = {"alone": {"op": "or", "children": [key, word]}, "the last way": key,
+              "half": {"op": "and", "children": [key, word]}, "sign-in only": word}[part]
+    kept, access = ([passkey], ["passkey.one"]) if part == "the last way" else ([first, passkey], ["passkey.one", "password.one"])
+    operations = [{"op": "set_root_policy", "policy": policy}] if part != "sign-in only" else []
+    if part == "the last way":
+        operations.append({"op": "remove_factor", "factor_id": "password.one"})
+    generation = 2
+    if operations:
+        done = env.post("/api/identity/factor-policy/commit", json=_policy_commit_body(
+            root, 2, operations, _policy_armor(root, 3, kept, access, policy)))
+        assert done.status_code == 200, done.text
+        generation = 3
+    refused = env.delete(f"/api/identity/passkey/{credential_id}")
+    assert refused.status_code == 409 and said in refused.json()["error"]
+    assert _enrolled(env) == [credential_id]
+    if part == "the last way":
+        return
+    # Taken out of the lock it goes, with its row.
+    out = [{"op": "set_root_policy", "policy": word}] if operations else []
+    done = env.post("/api/identity/factor-policy/commit", json=_policy_commit_body(
+        root, generation, [*out, {"op": "remove_factor", "factor_id": "passkey.one"}],
+        _policy_armor(root, generation + 1, [first], ["password.one"], word)))
+    assert done.status_code == 200, done.text
+    assert _enrolled(env) == []
+
+
+def _stored_lock():
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+    return parse_armored_envelope(identity_routes._personal_member().payload["armored_private_key"])
+
+
+@pytest.mark.parametrize("what", ["no person", "not read", "no lock", "no lock's text", "a later form"])
+def test_no_passkey_is_removed_while_the_lock_cannot_be_read(env, root, monkeypatch, what):
+    _store_identity(env, root)                      # its lock doesn't name the passkey
+    assert _enroll(env, root).status_code == 200
+    (credential_id,) = _enrolled(env)
+    later = "\n".join([ARMOR_BEGIN, base64.b64encode(b'{"v":4}').decode(), ARMOR_END])
+    payloads = {"no lock": {}, "no lock's text": {"armored_private_key": "torn"}, "a later form": {"armored_private_key": later}}
+
+    def read():
+        if what == "not read":
+            raise OSError("the store is away")
+        return SimpleNamespace(payload=payloads[what]) if what in payloads else None
+
+    with monkeypatch.context() as away:
+        away.setattr(identity_routes, "_personal_member", read)
+        refused = env.delete(f"/api/identity/passkey/{credential_id}")
+    assert refused.status_code == 503 and "can\u2019t check your lock" in refused.json()["error"]
+    assert _enrolled(env) == [credential_id]
+    assert env.delete(f"/api/identity/passkey/{credential_id}").status_code == 200
+    assert _enrolled(env) == []
+
+
 def test_delete_unknown_passkey_is_404(env, root):
     _store_identity(env, root)
     assert env.delete("/api/identity/passkey/no-such-cred").status_code == 404
@@ -1733,9 +1796,8 @@ def test_what_such_a_browser_holds_open_closes(signed_in, monkeypatch):
 def _demote(signed_in, monkeypatch, let_in):
     """The passkey is a device alone: no factor of the root, so the removal
     of its row is let through; *let_in* is what is known of the policy."""
-    member = signed_in.routes._personal_member()
     monkeypatch.setattr(identity_routes, "_personal_member", lambda: SimpleNamespace(
-        payload={k: v for k, v in member.payload.items() if k != "armored_private_key"}))
+        payload={"armored_private_key": signed_in.remove["candidate_armor"]}))
     monkeypatch.setattr(signed_in.routes, "passkeys_let_in", let_in)
 
 
