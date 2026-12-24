@@ -334,3 +334,24 @@ def test_the_real_look_asks_as_a_waiting_session_does(monkeypatch):
     asked = []
     monkeypatch.setattr(image_build_worker, "look", lambda image, org, *, begins=False: asked.append((image, begins)) or True)
     assert hs._image_ready(begins=True) is True and asked == [("autonomy-session", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["cancel", "paste"])
+async def test_docker_and_the_pause_before_enter_dont_hold_the_dashboard_up(monkeypatch, what):
+    """Seen 2026-12-24: 0.6 s for one ``docker rm`` on the main loop."""
+    import asyncio
+    import threading
+
+    from tools.dashboard.plugins.getting_started.entrypoints import api
+
+    on = []
+    slow = lambda *a: on.append(threading.get_ident()) or SimpleNamespace(view=dict)
+    monkeypatch.setattr(api, "require_global_api_authority", lambda request: None)
+    monkeypatch.setattr(hs, "runner", lambda: SimpleNamespace(cancel=slow, paste=slow))
+
+    async def body():
+        return {"code": "x"}
+    request = SimpleNamespace(path_params={"signin_id": "one"}, json=body)
+    answer = await getattr(api, f"signin_{what}")(request)
+    assert answer.status_code == 200 and on and on[0] != threading.get_ident()

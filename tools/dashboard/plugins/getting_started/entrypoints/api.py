@@ -142,7 +142,7 @@ async def signin_paste(request: Request):
     except Exception:
         return JSONResponse({"error": "body must carry 'code'"}, status_code=400)
     try:
-        signin = harness_signin.runner().paste(request.path_params["signin_id"], code)
+        signin = await asyncio.to_thread(harness_signin.runner().paste, request.path_params["signin_id"], code)
     except LookupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except ValueError as exc:
@@ -156,7 +156,7 @@ async def signin_cancel(request: Request):
         return refused
     from tools.dashboard import harness_signin
 
-    harness_signin.runner().cancel(request.path_params["signin_id"])
+    await asyncio.to_thread(harness_signin.runner().cancel, request.path_params["signin_id"])
     return JSONResponse({"ok": True})
 
 
