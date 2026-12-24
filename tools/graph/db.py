@@ -1980,7 +1980,7 @@ class GraphDB:
 
     # ── Sources ──────────────────────────────────────────────
 
-    def insert_source(self, src: Source) -> Source:
+    def insert_source(self, src: Source, *, commit: bool = True) -> Source:
         self.conn.execute(
             """INSERT INTO sources (id, type, platform, title, url, file_path, metadata,
                                     created_at, ingested_at, last_activity_at,
@@ -1994,7 +1994,8 @@ class GraphDB:
              src.moved_to_org, src.short_description, src.keywords,
              src.persona_id, src.session_id),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return src
 
     def update_source_title(self, source_id: str, title: str):
@@ -3379,7 +3380,7 @@ class GraphDB:
 
     # ── Attachments ─────────────────────────────────────────
 
-    def insert_attachment(self, att: Attachment) -> Attachment:
+    def insert_attachment(self, att: Attachment, *, commit: bool = True) -> Attachment:
         self.conn.execute(
             """INSERT INTO attachments (id, hash, filename, mime_type, size_bytes, file_path,
                                         source_id, turn_number, metadata, alt_text, created_at, persona_id, session_id)
@@ -3388,7 +3389,8 @@ class GraphDB:
              att.source_id, att.turn_number, json.dumps(att.metadata), att.alt_text, att.created_at,
              att.persona_id, att.session_id),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return att
 
     def get_attachment(self, att_id: str) -> dict | None:

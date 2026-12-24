@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -3142,9 +3143,44 @@ def checkpoint(
 # ── Note create / update (migrated from cli.py cmd_note / cmd_note_update) ──
 
 
+@dataclass(frozen=True)
+class _TakenIn:
+    """A file read, hashed and copied into the store's folder, with no record
+    of it yet. One that never gets a record is found again by its hash."""
+    hash: str
+    filename: str
+    mime_type: str | None
+    size_bytes: int
+    path: Path
+
+
+def _take_in_file(db: GraphDB, file_path_str: str, original_filename: str | None = None) -> _TakenIn:
+    """The slow part of storing a file. Before the first write, never inside a
+    transaction: nobody else could save as long as it takes."""
+    import hashlib
+    import mimetypes
+    import shutil
+
+    file_path = Path(file_path_str)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"{file_path} not found or not a file")
+    file_data = file_path.read_bytes()
+    file_hash = hashlib.sha256(file_data).hexdigest()
+    filename = original_filename or file_path.name
+    existing = db.get_attachment_by_hash(file_hash)
+    if existing:
+        store_path = Path(existing["file_path"])
+    else:
+        store_dir = db.db_path.parent.parent / "attachments" / file_hash[:2]
+        store_path = store_dir / f"{file_hash}{file_path.suffix or ''}"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(file_path), str(store_path))
+    return _TakenIn(file_hash, filename, mimetypes.guess_type(filename)[0], len(file_data), store_path)
+
+
 def _store_attachment_db(
     db: GraphDB,
-    file_path_str: str,
+    file: str | _TakenIn,
     *,
     source_id: str | None = None,
     turn_number: int | None = None,
@@ -3152,6 +3188,7 @@ def _store_attachment_db(
     original_filename: str | None = None,
     persona_id: str | None = None,
     session_id: str | None = None,
+    commit: bool = True,
 ):
     """Hash, dedup, store a file and insert an attachment record.
 
@@ -3163,20 +3200,15 @@ def _store_attachment_db(
     ``original_filename`` overrides the on-disk basename — needed when
     callers stream uploads into a tempfile and want to preserve the
     caller-supplied name (e.g. dashboard multipart handlers).
+
+    ``commit=False`` leaves the record to the caller's transaction, so that a
+    note and its files are there together or not at all. Such a caller has
+    taken the file in before (:func:`_take_in_file`): here is only the record.
     """
-    import hashlib
-    import mimetypes
-    import shutil
     from .models import Attachment
 
-    file_path = Path(file_path_str)
-    if not file_path.is_file():
-        raise FileNotFoundError(f"{file_path} not found or not a file")
-
-    file_data = file_path.read_bytes()
-    file_hash = hashlib.sha256(file_data).hexdigest()
-    size_bytes = len(file_data)
-    filename = original_filename or file_path.name
+    taken = file if isinstance(file, _TakenIn) else _take_in_file(db, file, original_filename)
+    file_hash, filename, size_bytes = taken.hash, taken.filename, taken.size_bytes
 
     existing = db.get_attachment_by_hash(file_hash)
     if existing:
@@ -3201,7 +3233,8 @@ def _store_attachment_db(
                 f"UPDATE attachments SET {', '.join(updates)} WHERE id = ?",
                 params,
             )
-            db.conn.commit()
+            if commit:
+                db.conn.commit()
         return Attachment(
             id=existing["id"], hash=file_hash, filename=filename,
             mime_type=existing.get("mime_type"), size_bytes=size_bytes,
@@ -3212,26 +3245,19 @@ def _store_attachment_db(
             session_id=existing.get("session_id") or session_id,
         )
 
-    mime_type, _ = mimetypes.guess_type(filename)
-    ext = file_path.suffix or ""
-    store_dir = db.db_path.parent.parent / "attachments" / file_hash[:2]
-    store_path = store_dir / f"{file_hash}{ext}"
-    store_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(str(file_path), str(store_path))
-
     att = Attachment(
         hash=file_hash,
         filename=filename,
-        mime_type=mime_type,
+        mime_type=taken.mime_type,
         size_bytes=size_bytes,
-        file_path=str(store_path),
+        file_path=str(taken.path),
         source_id=source_id,
         turn_number=int(turn_number) if turn_number else None,
         alt_text=alt_text,
         persona_id=persona_id,
         session_id=session_id,
     )
-    db.insert_attachment(att)
+    db.insert_attachment(att, commit=commit)
     return att
 
 
@@ -3665,25 +3691,36 @@ def create_note(
     if not force:
         _check_duplicate_note(db, content)
     try:
-        db.insert_source(source)
+        # Everything slow comes first. Then only rows, in one transaction: a
+        # refused write leaves no half a note, and nobody waits for files.
+        html_taken = _take_in_file(db, html_path) if is_rich else None
+        names = list(attachment_names or [])
+        taken = [_take_in_file(db, fp, names[index] if index < len(names) else None)
+                 for index, fp in enumerate(attachments or [])]
+        if session_hint and not (auto_provenance_source_id and auto_provenance_turn):
+            auto_provenance_source_id, auto_provenance_turn = _resolve_note_provenance(
+                db, session_hint, title=content[:80],
+            )
+
+        db.insert_source(source, commit=False)
 
         att_records: list[dict] = []
 
         if is_rich:
             html_att = _store_attachment_db(
-                db, html_path, source_id=f"{source.id}@1", persona_id=persona_id, session_id=session_id,
+                db, html_taken, source_id=f"{source.id}@1", persona_id=persona_id, session_id=session_id,
+                commit=False,
             )
             att_records.append({
                 "id": html_att.id, "filename": html_att.filename,
                 "kind": "html", "source_id": f"{source.id}@1",
             })
 
-        if attachments:
+        if taken:
             att_ids = []
-            names = list(attachment_names or [])
-            for index, fp in enumerate(attachments):
-                att = _store_attachment_db(db, fp, source_id=source.id, persona_id=persona_id, session_id=session_id,
-                                           original_filename=names[index] if index < len(names) else None)
+            for file in taken:
+                att = _store_attachment_db(db, file, source_id=source.id, persona_id=persona_id,
+                                           session_id=session_id, commit=False)
                 att_ids.append(att.id)
                 att_records.append({
                     "id": att.id, "filename": att.filename,
@@ -3707,11 +3744,6 @@ def create_note(
         )
         db.insert_thought(thought)
         db.insert_note_version(source.id, 1, content, persona_id=persona_id, session_id=session_id)
-
-        if session_hint and not (auto_provenance_source_id and auto_provenance_turn):
-            auto_provenance_source_id, auto_provenance_turn = _resolve_note_provenance(
-                db, session_hint, title=content[:80],
-            )
 
         if auto_provenance_source_id and auto_provenance_turn:
             db.insert_edge(Edge(
@@ -3944,6 +3976,11 @@ def update_note(
     not_found: list[str] = []
     next_version: int | None = None
     try:
+        # Everything slow comes first: nobody waits for files.
+        html_taken = _take_in_file(db, html_path) if html_path else None
+        names = list(attachment_names or [])
+        taken = [_take_in_file(db, fp, names[index] if index < len(names) else None)
+                 for index, fp in enumerate(attachments or [])]
         if expected_version is not None:
             # Take the write lock before reading the version, so no other
             # writer can save between the check and this write.
@@ -3986,10 +4023,9 @@ def update_note(
                         "--attach list"
                     )
                 att_ids = []
-                names = list(attachment_names or [])
-                for index, fp in enumerate(attachments):
-                    att = _store_attachment_db(db, fp, source_id=src_id, persona_id=persona_id, session_id=session_id,
-                                               original_filename=names[index] if index < len(names) else None)
+                for file in taken:
+                    att = _store_attachment_db(db, file, source_id=src_id, persona_id=persona_id,
+                                               session_id=session_id, commit=False)
                     att_ids.append(att.id)
                     att_records.append({
                         "id": att.id, "filename": att.filename,
@@ -4040,7 +4076,8 @@ def update_note(
 
             if html_path:
                 html_att = _store_attachment_db(
-                    db, html_path, source_id=f"{src_id}@{next_version}", persona_id=persona_id, session_id=session_id,
+                    db, html_taken, source_id=f"{src_id}@{next_version}", persona_id=persona_id, session_id=session_id,
+                    commit=False,
                 )
                 att_records.append({
                     "id": html_att.id, "filename": html_att.filename,

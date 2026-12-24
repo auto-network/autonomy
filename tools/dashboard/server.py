@@ -21680,6 +21680,24 @@ async def _materialize_uploads(form, key: str = "attachments", names: list | Non
     return tmp_paths, None
 
 
+def _says_when_not_saved(handler):
+    """503 and one plain sentence for a save whose store was busy too long."""
+    @functools.wraps(handler)
+    async def wrapper(request):
+        try:
+            return await handler(request)
+        except store_saves.NotSaved as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
+    return wrapper
+
+
+async def _write_note(func, *args, **kwargs):
+    """A write into a note, off the loop. It takes no turn (store_saves.save):
+    looking for the same note already there can take a second."""
+    return await asyncio.to_thread(store_saves.patiently, functools.partial(func, *args, **kwargs))
+
+
+@_says_when_not_saved
 async def api_graph_note(request):
     """Create a note via direct ops call. JSON or multipart (attachments).
 
@@ -21747,7 +21765,7 @@ async def api_graph_note(request):
     tags = str(tags_raw).split(",") if tags_raw else []
 
     try:
-        result = await asyncio.to_thread(
+        result = await _write_note(
             graph_ops.create_note,
             content,
             tags=tags,
@@ -21925,6 +21943,7 @@ def _read_note_version_in_org(source_id: str, version: int, org: str | None) -> 
     return db.get_note_version(source_id, version)
 
 
+@_says_when_not_saved
 async def api_graph_note_update(request):
     """Update a note via direct ops call. JSON or multipart (attachments).
 
@@ -22011,7 +22030,7 @@ async def api_graph_note_update(request):
         html_path = None
 
     try:
-        result = await asyncio.to_thread(
+        result = await _write_note(
             graph_ops.update_note,
             source_id,
             content,
@@ -22061,6 +22080,7 @@ async def api_graph_note_update(request):
     })
 
 
+@_says_when_not_saved
 async def api_graph_note_withdraw(request):
     """POST /api/graph/note/withdraw — hide a source from search/listings.
 
@@ -22077,7 +22097,7 @@ async def api_graph_note_withdraw(request):
         return JSONResponse({"error": e}, status_code=400)
 
     try:
-        result = await asyncio.to_thread(graph_ops.withdraw_note, source_id, org=org)
+        result = await _write_note(graph_ops.withdraw_note, source_id, org=org)
     except graph_ops.CrossOrgWriteError as e:
         return _cross_org_error_response(e)
     except LookupError as e:
@@ -22133,6 +22153,7 @@ async def api_graph_turn_content(request):
     return JSONResponse({"source_id": source_id, "turn": turn, "content": content})
 
 
+@_says_when_not_saved
 async def api_graph_comment(request):
     """Add a comment to a note via direct ops call."""
     body = await request.json()
@@ -22160,7 +22181,7 @@ async def api_graph_comment(request):
         # source isn't visible. Try ops.add_comment anyway; it will
         # raise CrossOrgWriteError or LookupError as appropriate.
         try:
-            comment = await asyncio.to_thread(
+            comment = await _write_note(
                 graph_ops.add_comment,
                 source_id, body["content"],
                 actor="user",
@@ -22188,7 +22209,7 @@ async def api_graph_comment(request):
         )
 
     try:
-        comment = await asyncio.to_thread(
+        comment = await _write_note(
             graph_ops.add_comment,
             resolved["id"], body["content"],
             actor="user",
@@ -22220,7 +22241,7 @@ def _note_conflict_response(conflict):
 
 async def _suggestion_call(func, *args, **kwargs):
     try:
-        result = await asyncio.to_thread(func, *args, **kwargs)
+        result = await _write_note(func, *args, **kwargs)
     except graph_ops.CrossOrgWriteError as ex:
         return None, _cross_org_error_response(ex)
     except graph_ops.note_suggestions.NoteConflict as ex:
@@ -22233,6 +22254,7 @@ async def _suggestion_call(func, *args, **kwargs):
     return result, None
 
 
+@_says_when_not_saved
 async def api_graph_suggest(request):
     """POST /api/graph/suggestion ``{source_id, before, after, base_version,
     start?, content?, replaces?}``: suggest wording on a passage of a note."""
@@ -22258,6 +22280,7 @@ async def api_graph_suggest(request):
     return failed or JSONResponse({"ok": True, "comment_id": comment["id"], "comment": comment})
 
 
+@_says_when_not_saved
 async def api_graph_suggestion_act(request):
     """POST /api/graph/suggestion/<comment id>/keep|put-back|undo. ``keep``
     accepts ``{integrate: [comment id]}``, the discussion that led to it.
@@ -22288,6 +22311,7 @@ async def api_graph_suggestion_act(request):
     return failed or JSONResponse({"ok": True, **result})
 
 
+@_says_when_not_saved
 async def api_graph_comment_integrate(request):
     """Mark a comment as integrated via direct ops call."""
     body = await request.json()
@@ -22305,7 +22329,7 @@ async def api_graph_comment_integrate(request):
         )
 
     try:
-        changed = await asyncio.to_thread(
+        changed = await _write_note(
             graph_ops.integrate_comment, comment["id"], org=org,
         )
     except graph_ops.CrossOrgWriteError as ex:
@@ -23428,17 +23452,6 @@ def _generic_settings_write(handler):
         with settings_ops.generic_write():
             return await handler(request)
     return wrapped
-
-
-def _says_when_not_saved(handler):
-    """503 and one plain sentence for a save whose store was busy too long."""
-    @functools.wraps(handler)
-    async def wrapper(request):
-        try:
-            return await handler(request)
-        except store_saves.NotSaved as exc:
-            return JSONResponse({"error": str(exc)}, status_code=503)
-    return wrapper
 
 
 @_says_when_not_saved
