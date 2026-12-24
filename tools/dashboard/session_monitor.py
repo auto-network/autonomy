@@ -355,6 +355,10 @@ _FIRST_MESSAGE_WITHIN = 2 * 1024 * 1024
 #: How a Claude without a screen begins its transcript, before its first message.
 _WITHOUT_A_SCREEN = ("api-request-route", "queue-operation")
 _entrypoints: dict[str, str | None] = {}
+_ON_A_SCREEN = re.compile(rb'"entrypoint":\s*"cli"')
+#: How long a file was when it was looked at, -1 once a screen went on with it,
+#: and up to where it is read: the end of its last whole line.
+_went_on: dict[str, tuple[int, int]] = {}
 
 
 def _claude_entrypoint(path: Path) -> str | None:
@@ -389,14 +393,49 @@ def _claude_entrypoint(path: Path) -> str | None:
     return said
 
 
-def _is_a_program(entrypoint: str | None) -> bool:
-    return entrypoint is not None and entrypoint.startswith("sdk-")
+def _is_a_program(path: Path) -> bool:
+    """Whether a program started the Claude of *path*, and no screen has gone
+    on with it since: a run that was resumed on one holds the person's words."""
+    return (_claude_entrypoint(path) or "").startswith("sdk-") and not _went_on_on_a_screen(path)
+
+
+def _is_of_a_screen(path: Path) -> bool:
+    way = _claude_entrypoint(path) or ""
+    return way == "cli" or way.startswith("sdk-") and _went_on_on_a_screen(path)
+
+
+def _went_on_on_a_screen(path: Path) -> bool:
+    """Whether a message of *path* was written on a screen. A transcript only
+    grows: each part of it is read once, and once it is so, it stays so."""
+    size, read = _went_on.get(str(path), (0, 0))
+    if size < 0:
+        return True
+    try:
+        now = path.stat().st_size
+        if now == size:
+            return False
+        read = read if now > size else 0        # shorter: another file
+        with open_session_file(path, "rb") as f:
+            f.seek(read)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                read += len(line)
+                if _ON_A_SCREEN.search(line) and (json.loads(line) or {}).get("entrypoint") == "cli":
+                    now = -1
+                    break
+    except (OSError, ValueError, AttributeError):
+        return False
+    if len(_went_on) >= 10_000:
+        _went_on.clear()
+    _went_on[str(path)] = (now, read)
+    return now < 0
 
 
 def _on_screen(own: Iterable[str], beside: Path) -> Path | None:
     """The latest transcript of the sessions *own* that a Claude on a screen wrote."""
     return next((found for uuid in reversed(list(own)) if (found := _claude_transcript(uuid, beside)) is not None
-                 and _claude_entrypoint(found) == "cli"), None)
+                 and _is_of_a_screen(found)), None)
 
 
 def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
@@ -406,8 +445,11 @@ def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
     Some versions of Claude name the starter. Without that a run by a program
     (``claude -p``) beside a session on a screen is an inner one: a session
     goes on the way it was started. One that is itself such a run (a task, a
-    small job) has no transcript of a screen, and keeps its own."""
+    small job) has no transcript of a screen, and keeps its own; and one that a
+    person has gone on with is theirs."""
     own, found = list(own), path
+    if (_claude_entrypoint(path) or "").startswith("sdk-") and _went_on_on_a_screen(path):
+        return None
     for _ in range(8):
         starter = _claude_starter(found)
         found = _claude_transcript(starter, path) if starter else None
@@ -415,7 +457,7 @@ def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
             break
         if starter in own and _claude_starter(found) not in own:
             return found
-    return _on_screen(own, path) if _is_a_program(_claude_entrypoint(path)) else None
+    return _on_screen(own, path) if _is_a_program(path) else None
 
 
 def is_inner_run(session: str, beside: Path, own: Iterable[str]) -> bool:
@@ -496,8 +538,7 @@ def _find_primary_jsonls(directory: Path) -> list[Path]:
     found = [f for f in directory.rglob("*.jsonl") if _is_primary_jsonl(f)]
     if len(found) < 2:
         return found
-    said = {f: _claude_entrypoint(f) for f in found}
-    return [f for f in found if not _is_a_program(said[f])] if "cli" in said.values() else found
+    return [f for f in found if not _is_a_program(f)] if any(map(_is_of_a_screen, found)) else found
 
 
 def _is_codex_subagent_rollout(jsonl_path: Path) -> bool:

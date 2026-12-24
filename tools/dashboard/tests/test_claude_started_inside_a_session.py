@@ -145,6 +145,7 @@ def _screen(me: str, *texts: str, ts: str = "2026-12-24T22:40:00.000Z") -> str:
 def screen(linked, monkeypatch):
     from tools.dashboard import session_monitor
     monkeypatch.setattr(session_monitor, "_entrypoints", {})
+    monkeypatch.setattr(session_monitor, "_went_on", {})
     linked.own.write_text(_screen(OWN, "before"))
     return linked
 
@@ -268,3 +269,70 @@ def test_a_session_that_ended_on_an_inner_run_is_resumed_with_its_own(screen, mo
     assert screen.at() == str(screen.own)
     again = screen.db.get_session(NAME)
     assert session_monitor.back_to_its_own(again) is again                  # nothing to do a second time
+
+
+@pytest.mark.parametrize("names_its_starter", [False, True])
+@pytest.mark.asyncio
+async def test_an_inner_run_that_the_person_went_on_with_is_theirs(screen, names_its_starter):
+    """Before this was known, Resume opened the inner run for them: their words
+    of since then stand there, and the Claude that runs writes there."""
+    from tools.dashboard import server, session_monitor
+
+    inner = screen.folder / f"{INNER}.jsonl"
+    begun = _inner_text(OWN, INNER).rstrip() if names_its_starter else "\n".join(_program(INNER))
+    begun = begun.replace('"type": "assistant", "message"', '"type": "assistant", "entrypoint": "sdk-cli", "message"')
+    inner.write_text(begun + "\n" + _said("cli", "where were we?", "2026-12-24T23:10:00.000Z") + "\n")
+    for me, path in ((OWN, screen.own), (INNER, inner)):
+        screen.db.update_jsonl_link(NAME, session_uuid=me, jsonl_path=str(path), file_offset=0)
+    mon = screen.make_monitor()
+    await mon.reconciliation_tick()
+    await _settle(mon)
+    assert screen.at() == str(inner)
+    row = screen.db.get_session(NAME)
+    assert session_monitor.back_to_its_own(row) is row                      # and is what Resume goes on with
+    assert [stem for stem, _ in server._session_chain_files(row, inner)] == [OWN, INNER]
+
+    other = screen.folder / f"{DEEPER}.jsonl"                               # a new inner run beside it
+    other.write_text("\n".join(_program(DEEPER)) + "\n")
+    mon.observe_rollout(NAME, other, source="IN_CREATE", create_event=True)
+    await _settle(mon)
+    assert screen.at() == str(inner)
+
+
+def test_of_a_growing_file_each_part_is_read_once(tmp_path, monkeypatch):
+    """A task writes one such file for its whole life."""
+    from tools.dashboard import session_monitor
+    for kept in ("_entrypoints", "_went_on"):
+        monkeypatch.setattr(session_monitor, kept, {})
+    path, parts, whole = tmp_path / f"{INNER}.jsonl", [], session_monitor.open_session_file
+
+    class Counted:
+        def __init__(self, f):
+            self.f = f
+        def __enter__(self):
+            return self
+        def __exit__(self, *_exc):
+            self.f.close()
+        def seek(self, at):
+            self.f.seek(at)
+        def __iter__(self):
+            for line in self.f:
+                parts.append(line)
+                yield line
+    path.write_text("\n".join(_program(INNER)) + "\n")
+    assert session_monitor._claude_entrypoint(path) == "sdk-cli"
+    monkeypatch.setattr(session_monitor, "open_session_file", lambda p, *a, **k: Counted(whole(p, *a, **k)))
+    for n in range(10):
+        with path.open("a") as f:
+            f.write(_said("sdk-cli", f"part {n}", "2026-12-24T23:00:00.000Z") + "\n")
+        assert all(session_monitor._is_a_program(path) for _ in range(3))
+    assert b"".join(parts) == path.read_bytes()                             # every line, once
+
+    with path.open("a") as f:                                               # half a line isn't lost
+        f.write(_said("cli", "mine", "2026-12-24T23:10:00.000Z")[:40])
+    assert session_monitor._is_a_program(path)
+    with path.open("a") as f:
+        f.write(_said("cli", "mine", "2026-12-24T23:10:00.000Z")[40:] + "\n")
+    assert not session_monitor._is_a_program(path) and session_monitor._is_of_a_screen(path)
+    seen = len(parts)
+    assert session_monitor._is_of_a_screen(path) and len(parts) == seen
