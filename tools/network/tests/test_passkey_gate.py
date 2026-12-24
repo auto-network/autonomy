@@ -493,7 +493,7 @@ def test_a_first_use_registers_without_a_token_and_waits_for_approval(runtime, p
     start = client.get("/oauth2/start", params={"rd": SERVICE_ORIGIN + "/"})
     assert "Register this device" in start.text and "/oauth2/enroll?rd=" in start.text
     page = client.get("/oauth2/enroll", params={"rd": SERVICE_ORIGIN + "/"})
-    assert page.status_code == 200 and "approve it in Central" in page.text
+    assert page.status_code == 200 and "approve it in Central. Once you do, sign in here with the new passkey." in page.text
     options = client.post("/oauth2/enroll/options", json={}).json()["options"]
     assert options["rp"]["id"] == SUFFIX
     key = ec.generate_private_key(ec.SECP256R1())

@@ -798,11 +798,12 @@ document.getElementById('go').addEventListener('click',enroll);
 
 def _first_use_page(rd: str) -> str:
     """Register a passkey without a token: it waits, pending, until the
-    operator approves it in Central; the page then signs in with it."""
+    operator approves it in Central; the page then leads to the sign-in,
+    which a browser starts only at a tap."""
     rd_json = _js_string(rd)
     return _page("Autonomy", (
         "<h1>Register this device</h1><p>Create a passkey on this device. Your dashboard will "
-        "ask you to approve it in Central; once you do, this page signs you in.</p>"
+        "ask you to approve it in Central. Once you do, sign in here with the new passkey.</p>"
         "<button id=\"go\">Create passkey</button><p id=\"wait\"></p>"), f"""
 var rd={rd_json};
 function wait(text){{document.getElementById('wait').textContent=text;}}
