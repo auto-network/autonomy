@@ -190,6 +190,9 @@
     waysPasskeySays(e) {
       if (e && e.name === 'TypeError') return e;
       if (/password/.test((e && e.message) || '')) return new Error('That password isn’t right. Try again.');
+      // Made, but not entered, so it is taken back and never ticked; which of
+      // the two happened the key's part says in a sentence.
+      if (e && e.name === 'PasskeyNotUsable') return e;
       return new Error('No passkey was made. Try again, or choose Not now.');
     },
     waysNotNow() { if (this.waysTooSoon()) return; this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later'; },

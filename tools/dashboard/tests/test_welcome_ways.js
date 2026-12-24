@@ -172,6 +172,17 @@ describe('the passkey', () => {
       assert.deepEqual([p.waysRow(), p.waysError], [2, said]);
     }
   });
+  it('one that can’t open Autonomy is never ticked; another try and Not now stand there', async () => {
+    const said = [...KEY.matchAll(/'((?:This passkey can|The passkey couldn)[^']+)'/g)].map((m) => m[1].replace('\\u2019', '’').replace('\\u2019', '’'));
+    assert.equal(said.length, 2);
+    for (const sentence of said) {
+      const { p } = await toPasskey({ passkey: Object.assign(new Error(sentence), { name: 'PasskeyNotUsable' }) });
+      await p.waysCreatePasskey();
+      assert.deepEqual([p.waysRow(), p.waysPasskey, p.waysBusy, p.waysError], [2, '', '', sentence]);
+      p.waysNotNow();
+      assert.equal(p.waysRow(), 3);
+    }
+  });
   it('one that is there already is ticked, not an error', async () => {
     const { p } = await toPasskey({ passkey: new Error('this device is already enrolled') });
     await p.waysCreatePasskey();
