@@ -82,7 +82,7 @@
  <fieldset class="places">
   <template x-for="p in places" :key="p.id"><label class="place" :class="{on:pick===p.id}">
    <input type="radio" name="place" :value="p.id" :disabled="p.keeps===0" x-model="pick" @change="error=''">
-   <b x-text="p.name"></b><span class="free" x-text="gb(p.free)+' free'"></span>
+   <b x-text="p.name"></b><span class="free" x-text="p.free==null?'Room not known':gb(p.free)+' free'"></span>
    <span class="more"><small x-text="p.path"></small><small x-show="p.keeps===0">There isn’t enough room here for your backups.</small><small x-show="p.same_disk&&p.keeps!==0">This protects you from mistakes, not if this disk fails.</small></span></label></template>
   <label class="place" :class="{on:pick==='own'}"><input type="radio" name="place" value="own" x-model="pick" @change="error=''"><span><b>Another folder</b></span><span></span>
    <span class="own" x-show="pick==='own'"><input type="text" x-model="own" aria-label="Folder" autocapitalize="off" autocorrect="off" spellcheck="false" :placeholder="places.length?places[0].path:''"></span></label>

@@ -294,7 +294,8 @@ def test_a_persons_other_disks_on_linux_and_windows(disks):
         {"path": "/data", "same_disk": False},               # below LVM another disk
         {"path": "/media/ann/T7", "same_disk": False},
         {"path": "/mnt/archive", "same_disk": True},         # looks like another one, and is a part of the main one
-        {"path": "/mnt/c", "same_disk": True}, {"path": "/mnt/d", "same_disk": False}, {"path": "/mnt/nas", "same_disk": False},
+        {"path": "/mnt/c", "same_disk": True, "drive": "C:"}, {"path": "/mnt/d", "same_disk": False, "drive": "D:"},
+        {"path": "/mnt/nas", "same_disk": False},
         {"path": "/pool", "same_disk": False}, {"path": "/run/media/ann/My Stick", "same_disk": False}]
     pool = ("0:40", "rw", "zfs", "pool/root")
     assert not [d for d in nb.find_disks(found, pool) if d["path"] == "/pool"]
@@ -306,6 +307,33 @@ def test_a_persons_other_disks_on_linux_and_windows(disks):
     (("0:9", "rw", "virtiofs", "x"), True), (("0:9", "rw", "overlay", "overlay"), True)])
 def test_who_cannot_be_told_that_it_is_another_disk_is_told_that_it_is_not(disks, place, same):
     assert nb.same_disk(place, MAIN) is same
+
+
+def test_linux_under_windows_has_only_the_room_its_drive_has(node, tmp_path, monkeypatch):
+    """The file that is its disk may become a terabyte; C: has 60 GB."""
+    gb = 2 ** 30
+    under = tmp_path / "c"
+    monkeypatch.setattr(nb.shutil, "disk_usage", lambda p: Disk(107 * gb, 0, 9 * gb) if Path(p) == under else Disk(1007 * gb, 0, 1000 * gb))
+    assert node(same=True) and nb.try_place(node.to)["free"] == 1000 * gb
+    under.mkdir()
+    monkeypatch.setattr(nb, "UNDER", under)
+    assert nb.try_place(node.to)["free"] == 9 * gb and nb.try_place(node.to)["total"] == 107 * gb
+    with pytest.raises(nb.NoBackup) as said:
+        node(same=True)
+    assert said.value.why == "full"
+
+
+def test_the_drives_of_windows_under_wsl(disks):
+    """What such a computer lists, made up: Linux's own disk, the folders WSL
+    puts there itself, and two drives."""
+    mounts = r"""1 0 8:16 / / rw - ext4 /dev/sdb rw
+2 1 0:1 / /mnt/wsl rw - tmpfs none rw
+3 1 0:2 / /mnt/wslg rw - tmpfs none rw
+4 3 8:16 / /mnt/wslg/distro ro - ext4 /dev/sdb rw
+5 1 0:3 / /mnt/c rw - 9p C:\134 rw,aname=drvfs;path=C:\;uid=1
+6 1 0:4 / /mnt/d rw - 9p D:\134 rw,aname=drvfs;path=D:\;uid=1"""
+    assert nb.find_disks(mounts, ("8:16", "rw", "ext4", "/dev/sdb")) == [
+        {"path": "/mnt/c", "same_disk": True, "drive": "C:"}, {"path": "/mnt/d", "same_disk": False, "drive": "D:"}]
 
 
 def test_what_stays_free():

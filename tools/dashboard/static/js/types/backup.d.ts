@@ -127,6 +127,8 @@ export interface BackupPlaceV1 {
   keep?: number;
   /** Whether copies are made by themselves */
   on?: boolean;
+  /** Under WSL: Windows' own drive, where Linux's disk is a file and has no more room than that */
+  under?: string;
 }
 
 /**

@@ -124,7 +124,7 @@ def test_only_places_that_took_a_test_write_are_offered_other_disks_first(monkey
     disks = [{"path": "/mnt/T7", "same_disk": False}, {"path": "/mnt/locked", "same_disk": False}, {"path": "/mnt/c", "same_disk": True}]
     monkeypatch.setattr(nr, "_place", lambda: PLACE)
 
-    def call(verb, source, look_only=False, timeout=60):
+    def call(verb, source, look_only=False, timeout=60, under=""):
         if verb[0] in ("disks", "size"):
             assert look_only
             return {"ok": True, "disks": disks, "taken": 100 * GB}
@@ -134,6 +134,50 @@ def test_only_places_that_took_a_test_write_are_offered_other_disks_first(monkey
     assert [(p["id"], p["path"], p["same_disk"], p["keeps"]) for p in nr.places()] == [
         ("/mnt/T7", "/mnt/T7/Autonomy backups", False, 7),
         ("/mnt/c", "/mnt/c/Autonomy backups", True, 7), ("home", "/home/ann/Autonomy backups", True, 7)]
+
+
+def test_on_windows_its_drives_have_their_names_and_linux_no_more_room_than_c(monkeypatch):
+    from tools.graph import settings_ops
+    monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
+    monkeypatch.setattr(nr, "_place", lambda: None)
+    monkeypatch.setattr(nr, "_node_name", lambda: PLACE["node"])
+    rows = []
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, row, *, org: rows.append(row))
+    asked = {}
+
+    def call(verb, source, look_only=False, timeout=60, under=""):
+        asked[verb[0], source] = under
+        return {"ok": True, "taken": GB, "place": "0" * 32, "free": 60 * GB, "total": 107 * GB, "mine": 0, "same_disk": source != "/mnt/d", "disks": [
+            {"path": "/mnt/c", "same_disk": True, "drive": "C:"}, {"path": "/mnt/d", "same_disk": False, "drive": "D:"}]}
+    monkeypatch.setattr(nr, "call", call)
+    assert [(p["name"], p["path"]) for p in nr.places()] == [
+        ("D:", "D:\\Autonomy backups"), ("C:", "C:\\Autonomy backups"), ("Your home folder", "/home/ann/Autonomy backups")]
+    assert asked["try", "/home/ann"] == "/mnt/c" and asked["try", "/mnt/d"] == asked["try", "/mnt/c"] == ""
+    assert nr.choose("home")["under"] == "/mnt/c" and "under" not in nr.choose("/mnt/d")
+    assert nr._shown_on("D:", rows[-1]["source"]) == "D:\\Autonomy backups"
+    argv = nr.node_argv(["run"], "/home/ann/x", topology=TOPOLOGY, image="i", under="/mnt/c")
+    assert "type=bind,source=/mnt/c,target=/under,readonly" in argv
+    from tools.dashboard.plugins.backup.entrypoints.schemas import BackupPlaceV1
+    for row in rows:
+        BackupPlaceV1.validate(row)
+
+
+def test_linux_under_windows_whose_drive_cannot_be_asked(monkeypatch):
+    """It would say a terabyte that isn't there: no number then, and the others first."""
+    monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
+    monkeypatch.setattr(nr, "_place", lambda: PLACE)
+    for drives in ([], [{"path": "/mnt/c", "same_disk": True, "drive": "C:"}]):
+        disks = [{"path": "/mnt/d", "same_disk": False, "drive": "D:"}, *drives]
+        monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60, under="": {
+            "ok": not under and source != "/mnt/c", "disks": disks, "taken": GB, "free": 1000 * GB, "total": 1007 * GB, "mine": 0, "wsl": True})
+        assert [(p["id"], p["free"], p["keeps"]) for p in nr.places()] == [("/mnt/d", 1000 * GB, 7), ("home", None, None)]
+
+
+@pytest.mark.parametrize("name,path,shown", [
+    ("D:", "/mnt/d", "D:\\"), ("D:", "/mnt/d/a b/c", "D:\\a b\\c"), ("data", "/data/x", "/data/x"),
+    ("d", "/mnt/d/x", "/mnt/d/x"), ("T7", "/host_mnt/Volumes/T7", "/Volumes/T7")])
+def test_a_path_as_the_person_knows_it(name, path, shown):
+    assert nr._shown_on(name, path) == shown
 
 
 GB = 2 ** 30
@@ -156,7 +200,7 @@ def test_a_place_without_room_is_refused_and_one_with_little_keeps_fewer(monkeyp
     monkeypatch.setattr(nr, "_place", lambda: None)
     monkeypatch.setattr(nr, "_node_name", lambda: PLACE["node"])
     monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, row, *, org: rows.append(row))
-    monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60: {"ok": True, "taken": 10 * GB} if verb == ["size"] else
+    monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60, under="": {"ok": True, "taken": 10 * GB} if verb == ["size"] else
                         {"ok": True, "place": "0" * 32, "free": free[0] * GB, "total": 100 * GB, "mine": 0, "same_disk": True})
     with pytest.raises(nr.CantUse, match="full"):
         nr.choose("own", "/srv/x")

@@ -320,6 +320,7 @@ class BackupPlaceV1(SettingSchema):
     every_s: int = field(default=86400, description="How often a copy is made, in seconds")
     keep: int = field(default=7, description="Copies kept; the oldest goes once a newer one is whole")
     on: bool = field(default=True, description="Whether copies are made by themselves")
+    under: str = field(default="", description="Under WSL: Windows' own drive, where Linux's disk is a file and has no more room than that")
 
     @classmethod
     def validate(cls, payload: dict) -> None:

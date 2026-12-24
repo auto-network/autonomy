@@ -84,7 +84,7 @@ def is_due(place: dict | None, runs: list[tuple[str, dict]], now: float) -> bool
 
 
 def node_argv(verb: list[str], source: str, *, topology=None, image: str | None = None,
-              detached: bool = False, started: str = "", look_only: bool = False) -> list[str]:
+              detached: bool = False, started: str = "", look_only: bool = False, under: str = "") -> list[str]:
     """``docker run`` for one call of tools.node_backup."""
     from agents import mount_plan
     topology = topology or mount_plan.discover_topology()
@@ -100,6 +100,8 @@ def node_argv(verb: list[str], source: str, *, topology=None, image: str | None 
             "--mount", f"type=volume,source={data},target=/from",
             # --mount, not -v: that would make a folder that isn't there, on the own disk
             "--mount", f"type=bind,source={source},target=/to" + (",readonly" if look_only else "")]
+    if under:
+        argv += ["--mount", f"type=bind,source={under},target=/under,readonly"]
     if orgs:
         argv += ["--mount", f"type=volume,source={orgs},target=/from-orgs,readonly"]
     if code:
@@ -116,9 +118,9 @@ def _own_image() -> str:
     return done.stdout.strip()
 
 
-def call(verb: list[str], source: str, *, look_only: bool = False, timeout: float = 60) -> dict:
+def call(verb: list[str], source: str, *, look_only: bool = False, timeout: float = 60, under: str = "") -> dict:
     """Ask the small container something short (try, choose, disks); its last line."""
-    done = subprocess.run(node_argv(verb, source, look_only=look_only), capture_output=True, text=True, timeout=timeout)
+    done = subprocess.run(node_argv(verb, source, look_only=look_only, under=under), capture_output=True, text=True, timeout=timeout)
     return _last(done.stdout) or {"ok": False, "why": _docker_why(done.stderr)}
 
 
@@ -147,7 +149,7 @@ def start(place: dict, now: float | None = None) -> bool:
     done = subprocess.run(node_argv(
         ["run", "--node", place["node"], "--place", place["place"], "--keep", str(place["keep"]),
          *([] if place.get("same_disk", True) else ["--other-disk"])], place["source"],
-        detached=True, started=started.isoformat()), capture_output=True, text=True, timeout=120)
+        detached=True, started=started.isoformat(), under=place.get("under", "")), capture_output=True, text=True, timeout=120)
     if done.returncode:
         if "is already in use" in done.stderr:
             return False
@@ -237,6 +239,26 @@ def _shown(path: str) -> str:
     return path.removeprefix("/host_mnt")
 
 
+def _shown_on(drive: str, path: str) -> str:
+    """The same for a folder on a drive of Windows, as its Explorer has it."""
+    inside = re.fullmatch(r"/mnt/[a-z]((?:/.*)?)", path) if re.fullmatch("[A-Z]:", drive) else None
+    return drive + (inside[1] or "/").replace("/", "\\") if inside else _shown(path)
+
+
+def _disks() -> list[dict]:
+    """The computer's other disks, and Windows' own drives under WSL."""
+    try:
+        return call(["disks"], "/", look_only=True).get("disks") or []
+    except (subprocess.TimeoutExpired, RuntimeError):
+        logger.warning("backup: this computer's other disks can't be told", exc_info=True)
+        return []
+
+
+def _under(disks: list[dict], path: str) -> str:
+    """The drive under Linux's own disk, for a folder on that one."""
+    return "" if path.startswith("/mnt/") else next((d["path"] for d in disks if d.get("drive") == "C:"), "")
+
+
 #: What every place keeps, where there is room.
 KEEP = 7
 
@@ -265,26 +287,27 @@ def places() -> list[dict]:
     """What can be written to right now, other disks first. Each was tried by
     writing; what fails isn't offered. ``keeps``: how many copies there is room for."""
     found, taken, node = [], _taken(), _node()
-    try:
-        disks = call(["disks"], "/", look_only=True).get("disks") or []
-    except (subprocess.TimeoutExpired, RuntimeError):
-        logger.warning("backup: this computer's other disks can't be told", exc_info=True)
-        disks = []
+    disks = _disks()
     for disk in disks:
-        found.append({"id": disk["path"], "kind": "disk", "name": disk["path"].rsplit("/", 1)[-1],
+        found.append({"id": disk["path"], "kind": "disk", "name": disk.get("drive") or disk["path"].rsplit("/", 1)[-1],
                       "same_disk": disk["same_disk"], "path": disk["path"]})
     home = _home()
     if home:
         found.append({"id": "home", "kind": "home", "name": "Your home folder", "same_disk": True, "path": home})
     out = []
     for one in found:
+        under = _under(disks, one["path"])
         try:
-            tried = call(["try", "--node", node], one["path"])
+            tried = call(["try", "--node", node], one["path"], under=under)
+            if under and not tried.get("ok"):
+                under, tried = "", call(["try", "--node", node], one["path"])
         except subprocess.TimeoutExpired:               # a network disk that hangs
             continue
         if tried.get("ok"):
-            keeps = room_for({**tried, "same_disk": one["same_disk"]}, taken) if taken else KEEP
-            out.append({**one, "free": tried["free"], "keeps": keeps, "path": f"{_shown(one['path'])}/{FOLDER}"})
+            # Linux under Windows says a terabyte of its own file: not known, then.
+            known = under or not tried.get("wsl") or one["path"].startswith("/mnt/")
+            keeps = room_for({**tried, "same_disk": one["same_disk"]}, taken) if taken and known else None if not known else KEEP
+            out.append({**one, "free": tried["free"] if known else None, "keeps": keeps, "path": _shown_on(one["name"], f"{one['path']}/{FOLDER}")})
     return sorted(out, key=lambda p: (p["same_disk"], p["kind"] == "home", p["name"]))
 
 
@@ -306,8 +329,10 @@ def choose(which: str, folder: str = "") -> dict:
             raise CantUse("no-place")
         parent, own_folder = (_home() if which == "home" else which), True
         kind, label = one["kind"], one["name"]
-    node = _node()
-    said = call(["choose", "--node", node, *(["--own-folder"] if own_folder else [])], parent)
+    node, under = _node(), _under(_disks(), parent)
+    said = call(["choose", "--node", node, *(["--own-folder"] if own_folder else [])], parent, under=under)
+    if under and not said.get("ok"):                    # that drive can't be asked; the folder itself may do
+        under, said = "", call(["choose", "--node", node, *(["--own-folder"] if own_folder else [])], parent)
     if not said.get("ok"):
         raise CantUse(said.get("why") or "error")
     same = said.get("same_disk", True)
@@ -318,7 +343,7 @@ def choose(which: str, folder: str = "") -> dict:
     before = _place() or {}
     row = {"place": said["place"], "source": f"{parent}/{FOLDER}" if own_folder else parent, "label": label,
            "kind": kind, "node": node, "every_s": before.get("every_s", 86400),
-           "keep": keeps, "on": True, "same_disk": same}
+           "keep": keeps, "on": True, "same_disk": same, **({"under": under} if under else {})}
     settings_ops.upsert_by_key(PLACE_SET_ID, SCHEMA_REVISION, "default", row, org="machine")
     return row
 
@@ -366,7 +391,7 @@ def view() -> dict:
     # What there is to go back to, and that the last try failed; not each of its tries.
     shown = ([newest] if newest and newest["verdict"] == "failed" else []) + [p for _k, p in runs if p["verdict"] == "complete"][:7]
     return {
-        "destination": {"id": place["source"], "name": place["label"], "path": _shown(place["source"]),
+        "destination": {"id": place["source"], "name": place["label"], "path": _shown_on(place["label"], place["source"]),
                         "same_disk": place.get("same_disk", True), "keeps": place["keep"]} if place else None,
         "running": _step is not None, "step": _step,
         "problem": newest["failures"][0] if newest and newest["verdict"] == "failed" else "",

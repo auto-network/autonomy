@@ -120,12 +120,26 @@ def inside(mountinfo: str, to: str, ours: tuple[str, ...], sub: str = "") -> boo
     return False
 
 
+#: Under WSL: Windows' own drive, where the file lies that is Linux's whole
+#: disk. That file says how large it may become, not what is left.
+UNDER = Path("/under")
+
+
+def _room(to: Path):
+    """What is left for a place: on its own disk, or on the one under that."""
+    disk = shutil.disk_usage(to)
+    if UNDER.is_dir():
+        under = shutil.disk_usage(UNDER)
+        return under if under.free < disk.free else disk
+    return disk
+
+
 def _size_of(copies: list[Path]) -> int:
     return sum(p.stat().st_size for p in copies)
 
 
 def try_place(to: Path, mount: Path | None = None, sub: str = "", node: str = "") -> dict:
-    """Whether a folder can be written to, by writing: ``{free, total, mine}``,
+    """Whether a folder can be written to, by writing: ``{free, total, mine, wsl}``,
     *mine* being what *node*'s copies take there already. The
     copies will lie in *sub* of what is mounted at *mount*."""
     mounts = Path("/proc/self/mountinfo")
@@ -143,8 +157,9 @@ def try_place(to: Path, mount: Path | None = None, sub: str = "", node: str = ""
         raise NoBackup("full" if exc.errno == errno.ENOSPC else "not-writable", str(exc)) from exc
     finally:
         probe.unlink(missing_ok=True)
-    disk, ours = shutil.disk_usage(to), to / sub if mount == to else to
-    return {"free": disk.free, "total": disk.total, "mine": _size_of(_own(ours, node)) if node and ours.is_dir() else 0}
+    disk, ours = _room(to), to / sub if mount == to else to
+    return {"free": disk.free, "total": disk.total, "mine": _size_of(_own(ours, node)) if node and ours.is_dir() else 0,
+            "wsl": "microsoft" in os.uname().release.lower()}
 
 
 #: Our own folder on a disk or in a home folder. Without the disk there is no
@@ -250,14 +265,17 @@ def same_disk(place: tuple[str, str, str, str], ours: tuple[str, str, str, str])
 
 
 def find_disks(mountinfo: str, ours: tuple[str, str, str, str]) -> list[dict]:
-    """The other disks in a computer's list of mounts: ``[{path, same_disk}]``."""
+    """The other disks in a computer's list of mounts: ``[{path, same_disk,
+    drive}]``, *drive* being Windows' own name for it."""
     found = {}
     for path, mount in _mounts(mountinfo).items():
         if mount[2] not in FILE_SYSTEMS or "ro" in mount[1].split(",") or path in NOT_DISKS or "," in path:
             continue
         if DISKS.fullmatch(path) or (AT_THE_TOP.fullmatch(path) and not same_disk(mount, ours)):
-            found[path] = same_disk(mount, ours)
-    return [{"path": path, "same_disk": same} for path, same in sorted(found.items())]
+            on = _lies_on(mount) or set()
+            drive = next((name[6:] + ":" for name in on if name.startswith("drive ")), "")
+            found[path] = {"path": path, "same_disk": same_disk(mount, ours), **({"drive": drive} if drive else {})}
+    return [found[path] for path in sorted(found)]
 
 
 def reserve(total: int, same: bool) -> int:
@@ -290,7 +308,7 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     # A copy is about half the data; the first one has nothing to go by.
     taken, largest = portability.taken_sizes(volume, org_files)
     need = min(taken, 2 * before[-1].stat().st_size) if before else taken
-    disk = shutil.disk_usage(to)
+    disk = _room(to)
     spare = reserve(disk.total, same)
     if disk.free < need + spare:
         raise NoBackup("full", f"{need} bytes needed there, and {spare} stay free")
@@ -320,11 +338,11 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     # Room for the next one is made now that this one is whole. Two are left in
     # any case, where there was room for two: better no new one, which is said.
     need = min(taken, 2 * target.stat().st_size)
-    while len(copies) > max(1, keep) or (len(copies) > min(2, keep) and shutil.disk_usage(to).free < need + spare):
+    while len(copies) > max(1, keep) or (len(copies) > min(2, keep) and _room(to).free < need + spare):
         copies.pop(0).unlink(missing_ok=True)
     return {"file": target.name, "bytes": target.stat().st_size, "kept": len(_own(to, node)),
             "skipped": manifest["skipped"], "left_out": manifest["left_out"], "links": manifest["links_left_out"],
-            "free": shutil.disk_usage(to).free}
+            "free": _room(to).free}
 
 
 def _every_folder(volume: Path) -> frozenset:

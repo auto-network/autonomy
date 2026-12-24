@@ -770,7 +770,8 @@ the volume is not.
 go: another disk, if there is one. The first is made at once, then one a day, each of
 them whole, in a folder called "Autonomy backups". The last seven are kept, or fewer
 where there is less room: the page says how many. On the computer's own disk 10 GB and
-a tenth of it always stay free. Nothing is stopped for it.
+a tenth of it always stay free. Nothing is stopped for it. On Windows,
+`D:\Autonomy backups` is `/mnt/d/Autonomy backups` in Ubuntu, where you restore from.
 Each is one file that holds everything named below, and it is read again from the disk
 before an older one goes. When two in a row fail, the front page says so. The copy is
 made by a small container that has no network and sees only the data, the code and
