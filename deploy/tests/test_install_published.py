@@ -96,8 +96,8 @@ if args[:1] == ["ps"] and os.path.isdir(code):  # the running node: its dashboar
 if args[:1] == ["exec"] and "list-sessions" in args:
     if os.environ.get("T_SESSIONS") == "?": sys.exit("no answer")
     print(os.environ.get("T_SESSIONS", ""))
-if args[:1] == ["run"] and "--entrypoint" in args and args[args.index("--entrypoint") + 1] == "test":  # is that file there?
-    sys.exit(0 if os.path.exists(args[-1].replace("/v/", os.environ.get("T_DATA_VOLUME", "/nonexistent") + "/")) else 1)
+if args[:1] == ["run"] and any("/.restore-unfinished ||" in a for a in args):  # did a restore break off here?
+    sys.exit(0 if os.path.exists(os.path.join(os.environ.get("T_DATA_VOLUME", "/nonexistent"), ".restore-unfinished")) else 1)
 if args[:1] == ["run"] and "--entrypoint" in args and "sh" in args:
     env = dict(os.environ)
     for i, a in enumerate(args):
