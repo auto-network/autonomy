@@ -48,6 +48,7 @@
    "kind": "money",
    "name": "OpenRouter",
    "left": 2.91,
+   "used": 7.09,
    "of": 10.0,
    "per": "monthly",
    "resets_at": "2027-01-01T00:00:00Z",

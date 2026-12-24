@@ -62,7 +62,7 @@ STATE = {
     "left": [{"id": "a1", "kind": "plan", "name": "Work", "harness": "claude", "left": 67, "resets_at": NOW + 5 * DAY, "on": ["Desk", "Home"]},
              {"id": "a2", "kind": "plan", "name": "Personal", "harness": "claude", "left": 21, "resets_at": NOW + 30 * 3600, "on": ["Home"]},
              {"id": "a3", "kind": "plan", "name": None, "harness": "codex", "left": None, "resets_at": None, "on": []},
-             {"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": 2.91, "of": 10.0, "per": "monthly", "resets_at": "2027-01-01T00:00:00Z", "read_at": NOW - 600, "today": 1.4, "unexplained": .28}],
+             {"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": 2.91, "used": 7.09, "of": 10.0, "per": "monthly", "resets_at": "2027-01-01T00:00:00Z", "read_at": NOW - 600, "today": 1.4, "unexplained": .28}],
     "estimated": True, "week_known": True,
     "days": [{"at": MIDNIGHT - (6 - d) * DAY, "sessions": round(total(SESSIONS, d) + .2, 2), "background": total(AGENTS, d), "unknown": .5 if d == 0 else 0, "calls": 900 + d, "uncounted": 12 if d == 5 else 0} for d in range(7)],
     "background": {"agents": AGENTS, "most_in_a_day": 5.4}, "sessions": SESSIONS, "others": {"n": 3, "used": [.2] * 7},

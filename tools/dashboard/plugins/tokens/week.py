@@ -169,7 +169,8 @@ def local(conn: Any, *, bounds: list[float], readings: dict[str, tuple[float, fl
 
 
 def readings_of(accounts: dict[str, dict[str, Any]], now: float) -> dict[str, tuple[float, float]]:
-    """The time each plan's percentage is about."""
+    """The time each plan's percentage is about: its week so far or, when its
+    use fell in the middle of the week, what came after that."""
     out = {}
     for account, a in accounts.items():
         r = a.get("reading") or {}
@@ -180,7 +181,7 @@ def readings_of(accounts: dict[str, dict[str, Any]], now: float) -> dict[str, tu
             continue
         # A reading from the week before says nothing about this one.
         if isinstance(ends, (int, float)) and r.get("weekly_used_percent") is not None and ends - WEEK_S <= read_at <= ends and ends > now:
-            out[account] = (float(ends - WEEK_S), read_at)
+            out[account] = (float(max(ends - WEEK_S, r.get("weekly_fell_at") or 0)), read_at)
     return out
 
 
@@ -192,6 +193,8 @@ def sizes(accounts: dict[str, dict[str, Any]], read: dict[str, float]) -> dict[s
     own: dict[str, float] = {}
     for account, a in accounts.items():
         percent = (a.get("reading") or {}).get("weekly_used_percent")
+        if isinstance(percent, (int, float)):
+            percent -= (a.get("reading") or {}).get("weekly_fell_to") or 0
         if read.get(account) and isinstance(percent, (int, float)) and percent >= ENOUGH_PERCENT:
             own[account] = read[account] / percent * 100
     out = {}
@@ -231,7 +234,10 @@ def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], 
     if openrouter:
         # Whichever ends first refuses the next call.
         ends = [x for x in (openrouter.get("limit_remaining"), openrouter.get("balance")) if x is not None]
-        out.append({"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": max(0.0, min(ends)) if ends else None, "of": openrouter.get("limit"),
+        limit, rest = openrouter.get("limit"), openrouter.get("limit_remaining")
+        # What was used of the limit; not said when the balance ends before it.
+        used = max(0.0, limit - rest) if None not in (limit, rest) and rest == min(ends) else None
+        out.append({"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": max(0.0, min(ends)) if ends else None, "used": used, "of": limit,
                     "per": openrouter.get("limit_reset"), "resets_at": openrouter.get("resets_at"), "read_at": openrouter.get("read_at"),
                     "today": openrouter.get("usage_daily"), "unexplained": openrouter.get("unexplained")})
     return out
@@ -329,7 +335,7 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
     for a in agents:
         plan = kinds.get((a["id"], "plan"))
         runs = max((plan["weight"][d] / plan["runs"][d] for d in range(days) if plan and plan["runs"][d]), default=0.0)
-        most += runs * sum(c["per_day"] for c in a["controls"] if c["state"] != "stopped") * len(answers)
+        most += runs * sum(c["per_day"] for c in a["controls"]) * len(answers)
     return {
         "week": week, "sizes": known, "estimated": True, "week_known": week is not None,
         "days": [{"at": bounds[d], **{n: v[d] if v else None for n, v in sums.items()}, "calls": calls[d], "uncounted": uncounted[d]} for d in range(days)],

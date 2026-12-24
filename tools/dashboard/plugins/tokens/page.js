@@ -9,7 +9,7 @@ window.TOKENS_WORDS = {
   aboutTitle: 'How this is counted',
   about: ['Each plan says how much of its week is used. That is divided among everything that ran, by how heavy its calls were. So it is an estimate.',
     'Calls you pay for one by one, and work on your own computer, are not in it.'],
-  left: function (v) { return v + ' left'; }, resets: function (v) { return 'resets in ' + v; }, most: function (v) { return 'at most ' + v + ' a day'; },
+  used: function (v) { return v + ' used'; }, left: function (v) { return v + ' left'; }, resets: function (v) { return 'resets in ' + v; }, most: function (v) { return 'at most ' + v + ' a day'; },
   runs: function (n) { return n + (n === 1 ? ' run' : ' runs'); }, runsOf: function (n, most) { return most ? n + ' of ' + most + ' runs' : n + (n === 1 ? ' run' : ' runs'); },
   minutes: function (n) { return Math.round(n) + ' min'; }, more: function (n) { return n + ' more'; }, others: 'Others', none: 'Nothing',
   today: 'Today', yesterday: 'Yesterday', thisMonth: 'This month', working: 'Working now', history: 'History', here: 'on your computer',
@@ -90,9 +90,10 @@ window.tokensPage = function () {
       return m ? m[1][0].toUpperCase() + m[1].slice(1) + ' ' + m[2].replace(/-/g, '.') : x.label;
     },
     planName: function (l) { return l.name || (l.harness ? l.harness[0].toUpperCase() + l.harness.slice(1) : ''); },
-    leftWords: function (l) { return l.left === null ? W.notKnown : W.left(l.kind === 'money' ? this.usd(l.left) : this.pct(l.left)); },
-    moneyWords: function (l) { return this.leftWords(l) + (l.of ? ' of ' + this.usd(l.of) + (l.per ? ' ' + (W.per[l.per] || l.per) : '') : ''); },
-    part: function (l) { return l.left === null ? null : l.kind !== 'money' ? l.left : l.of ? Math.min(100, 100 * l.left / l.of) : null; },
+    // OpenRouter's balance can end before its limit: then what is left says more, and there is nothing to draw it against.
+    usedWords: function (l) { return l.left === null ? W.notKnown : l.kind !== 'money' ? W.used(this.pct(100 - l.left)) : l.used === null ? W.left(this.usd(l.left)) : W.used(this.usd(l.used)); },
+    moneyWords: function (l) { return this.usedWords(l) + (l.of && l.used !== null ? ' of ' + this.usd(l.of) + (l.per ? ' ' + (W.per[l.per] || l.per) : '') : ''); },
+    part: function (l) { return l.left === null ? null : l.kind !== 'money' ? 100 - l.left : l.of && l.used !== null ? Math.min(100, 100 * l.used / l.of) : null; },
     value: function (a) {
       var d = this.day;
       return [a.used && this.pct(a.used[d]), a.cost && this.usd(a.cost[d])].filter(Boolean).join(' + ') || '\u2013';

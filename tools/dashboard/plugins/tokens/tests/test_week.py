@@ -141,6 +141,24 @@ def test_no_plan_that_can_be_told_means_no_share_and_not_zero(db):
     assert _whole({"a1": _account(50, at="")})["week_known"] is False
 
 
+def test_a_week_whose_use_fell_is_told_from_what_came_after(db):
+    """80 % used, then the provider lowers it to 10: the heavy work before says nothing about the 10."""
+    db(4, 80); db(6, 10, hour=10)
+    whole = {"a1": _account(20)}
+    assert week.sizes(whole, {"a1": 90.0})["a1"] == 450                 # what the bare reading would say
+    fell = _account(20)
+    fell["reading"].update(weekly_fell_at=int(CHICAGO[6]), weekly_fell_to=10)
+    since, until = week.readings_of({"a1": fell}, NOW)["a1"]
+    assert since == CHICAGO[6] and until > since
+    here = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings={"a1": (since, until)}, now=NOW)["read"]
+    size = week.sizes({"a1": fell}, here)["a1"]
+    assert size == pytest.approx(10 * here["a1"])                       # ten points of it
+    fell["reading"]["weekly_used_percent"] = 11                         # one point tells too little
+    assert week.sizes({"a1": fell}, here) == {}
+    fell["reading"]["weekly_fell_at"] = NOW - 9 * 86400                 # of a week that is over
+    assert week.readings_of({"a1": fell}, NOW)["a1"][0] == fell["reading"]["weekly_resets_at"] - week.WEEK_S
+
+
 def test_a_plan_that_cannot_be_told_yet_counts_like_the_others_of_its_provider(db):
     db(6, 1)
     alone, beside, other = _whole({"a1": _account(10)}), _whole({"a1": _account(10), "a2": _account(1)}), _whole({"a1": _account(10), "x": _account(1, harness="codex")})
@@ -182,6 +200,9 @@ def test_what_is_left_of_a_plan_and_at_openrouter(db):
                     openrouter={"limit": 10.0, "limit_remaining": 2.5, "limit_reset": "monthly", "resets_at": "2027-01-01T00:00:00Z", "balance": 9.0, "usage_daily": 0.4, "unexplained": None})
     assert [(x["name"], x["left"], x.get("on")) for x in got] == [("Work", 60, ["Desk", "Home"]), ("Personal", None, ["Desk"]), ("Spare", 0, []), ("OpenRouter", 2.5, None)]
     assert got[3]["unexplained"] is None and got[3]["of"] == 10
+    assert got[3]["used"] == 7.5
+    # A balance that ends before the limit says nothing of what was used of it.
+    assert week.left([], accounts={}, openrouter={"limit": 10.0, "limit_remaining": 9.0, "balance": 0.4})[0]["used"] is None
     broke = week.left([], accounts={}, openrouter={"limit": None, "balance": -0.02})
     assert broke[0]["left"] == 0 and broke[0]["of"] is None and week.left([], accounts={}, openrouter={}) == []
 
@@ -193,7 +214,7 @@ def test_the_most_background_work_could_use_in_a_day(db):
     data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings=week.readings_of(accounts, NOW), now=NOW)
     most = lambda controls, machines=1: week.build([{"label": f"m{i}", "data": data} for i in range(machines)], bounds=CHICAGO, accounts=accounts,  # noqa: E731
                                                    label_of=label, controls={SCAN: controls})["background"]["most_in_a_day"]
-    assert most([limit]) == 120 and most([limit, {**limit, "state": "stopped"}]) == 120 and most([]) == 0
+    assert most([limit]) == 120 and most([limit, {**limit, "state": "stopped"}]) == 240 and most([]) == 0
     assert most([limit], machines=2) == 120                         # twice the runs, of a week twice as large
 
 

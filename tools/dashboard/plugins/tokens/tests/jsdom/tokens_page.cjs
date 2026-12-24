@@ -44,7 +44,7 @@ async function open(answer) {
   check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
   check("today: sessions and background, and the most of it in a day", /Today of your weekly limits 6\.6% Your sessions 0\.6% Background at most 5\.4% a day/.test(p.text('[data-part="use"]')));
   check("once, that it is an estimate", (p.text(".tk").match(/Estimated from what each plan reports/g) || []).length === 1);
-  check("what is left", /Work resets in 5 days 67% left \| Personal resets in 30 hours 21% left \| Codex No reading \| OpenRouter resets in 8 days \$2\.91 left/.test(p.text('[data-part="left"] .r')));
+  check("what is used of each", /Work resets in 5 days 33% used \| Personal resets in 30 hours 79% used \| Codex No reading \| OpenRouter resets in 8 days \$7\.09 used/.test(p.text('[data-part="left"] .r')));
   check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
   check("one organization of two stopped it", p.text('[data-part="background"] .r').includes("Building tasks 0.1% 1 of 40 runs Stopped in Tools"));
   check("five sessions and the others", p.text('[data-part="sessions"] .r').endsWith("Volunteer rota 0.7% | Others 1.6%"));
@@ -78,9 +78,9 @@ async function open(answer) {
   await p.tap('[data-part="sessions"] .r', "Seed catalogue");
   check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/session/auto-7@" + "aa11".repeat(16));
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "OpenRouter");
-  check("who paid by the call, and what nobody recorded", /\$2\.91 left of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
+  check("who paid by the call, and what nobody recorded", /\$7\.09 used of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Personal");
-  check("a plan: where, and by which sessions", /21% left · resets in 30 hours Used on Home Phone app 1\.2% Volunteer rota 0\.7%$/.test(p.text(".sheet")));
+  check("a plan: where, and by which sessions", /79% used · resets in 30 hours Used on Home Phone app 1\.2% Volunteer rota 0\.7%$/.test(p.text(".sheet")));
   await p.tap(".sheet .back"); await p.tap('[data-part="working"]');
   check("working now, with the hours to come", /8 Your sessions 1 Background 2 AM now 2 AM Expected$/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .guess").length === 12);
   await p.tap(".sheet .back"); await p.tap('[data-part="history"]');

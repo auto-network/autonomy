@@ -1,5 +1,5 @@
 /**
- * What is left of each plan, at the foot of the menu (js/usage-in-menu.js).
+ * What is used of each plan, at the foot of the menu (js/usage-in-menu.js).
  * Run: node --test tools/dashboard/tests/test_usage_in_menu.js
  */
 const { describe, it } = require('node:test');
@@ -20,7 +20,8 @@ const rows = (...m) => JSON.parse(JSON.stringify(shown(m, NOW).rows)).map((r) =>
 describe('what shows', () => {
   it('a plan with only a weekly limit is no fault', () => {
     assert.deepEqual(rows(plan('Work', { long: week(33) })), [['Work', 67]]);
-    assert.ok(!/No reading|5h|--/.test(html([plan('Work', { long: week(33) })], NOW, '/tokens')));
+    const out = html([plan('Work', { long: week(33) })], NOW, '/tokens');
+    assert.ok(!/No reading|5h|--/.test(out)); assert.match(out, /33%<span> used<\/span>.*width:33%/);
   });
   it('the limit that runs out first counts, and only a short one says when', () => {
     const s = shown([plan('Work', { short: five(88), long: week(33) }), plan('Personal', { short: five(10), long: week(25) })], NOW).rows;
@@ -34,7 +35,9 @@ describe('what shows', () => {
     const work = plan('Work', { long: week(33) });
     assert.deepEqual(rows(work, router(8.4)), [['Work', 67]]);
     assert.deepEqual(rows(work, router(2.79)), [['OpenRouter', 28], ['Work', 67]]);
-    assert.match(html([work, router(9, 0.4)], NOW, '/tokens'), /<b>\$0\.40<span> left/);
+    assert.match(html([work, router(2.79)], NOW, '/tokens'), /<b>\$7\.21<span> used<\/span><\/b><span class="ug-rail"><i style="width:72%">/);
+    const low = html([router(9, 0.4)], NOW, '/tokens');      // the balance ends first: of that nobody can say how much it was
+    assert.match(low, /<b>\$0\.40<span> left/); assert.ok(!low.includes('ug-rail'));
     assert.deepEqual(rows(work, { payload: { harness: 'openrouter' } }), [['Work', 67]]);
   });
   it('no plan is kept back without a word: a fourth is counted', () => {
@@ -54,7 +57,7 @@ describe('what shows', () => {
 describe('the way to Tokens', () => {
   it('all of it is one link, and says what it shows', () => {
     const out = html([plan('Work', { long: week(33) })], NOW, '/tokens');
-    assert.match(out, /^<div class="ug"><a class="ug-all" href="\/tokens" onclick="closeSidebar\(\)" aria-label="Open Tokens\. Work 67% left">/);
+    assert.match(out, /^<div class="ug"><a class="ug-all" href="\/tokens" onclick="closeSidebar\(\)" aria-label="Open Tokens\. Work 33% used">/);
     assert.equal(out.match(/<a /g).length, 1);
     assert.ok(html(['A', 'B', 'C', 'D'].map((n) => plan(n, { long: week(10) })), NOW, '/tokens').endsWith('more</small></a></div>'));
   });

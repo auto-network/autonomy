@@ -44,7 +44,7 @@
   <p class="chip" style="white-space:normal;padding:12px 0 10px" x-show="days[day].uncounted" x-text="W.uncounted(days[day].uncounted,days[day].calls)"></p>
  </section>
  <section class="card" data-part="left" x-show="left.length">
-  <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="leftWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)<30?'var(--warn)':'var(--s)')"></i></span></button></template>
+  <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="usedWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)>70?'var(--warn)':'var(--s)')"></i></span></button></template>
  </section></div>
  <div><section class="card" data-part="background">
   <div class="f"><h2 x-text="W.background"></h2><span class="sub sm n" x-text="pct(days[day].background)"></span></div>
@@ -94,7 +94,7 @@
    <div class="r f" x-show="day===days.length-1&&it().unexplained>=.005"><span class="sub" x-text="W.unexplained"></span><span class="n" x-text="usd(it().unexplained)"></span></div></div></div></template>
 
   <template x-if="open.what==='plan'"><div>
-   <div class="sub n" x-text="[leftWords(it()),it().resets_at&&W.resets(until(it().resets_at))].filter(Boolean).join(' · ')"></div>
+   <div class="sub n" x-text="[usedWords(it()),it().resets_at&&W.resets(until(it().resets_at))].filter(Boolean).join(' · ')"></div>
    <div class="gap"><div class="r f" x-show="it().on.length"><span class="sub" x-text="W.usedOn"></span><span x-text="it().on.join(', ')"></span></div>
    <template x-for="s in ofPlan(it())" :key="s.id"><button class="r f" @click="show('session',s.id)"><span class="el" x-text="s.label"></span><span class="n" x-text="pct(s.used&&s.used[day])"></span></button></template></div></div></template>
 

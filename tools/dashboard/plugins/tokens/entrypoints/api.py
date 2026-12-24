@@ -267,6 +267,8 @@ def _accounts() -> dict[str, dict[str, Any]]:
                 "updated_at": reading.get("updated_at"),
                 "weekly_used_percent": (weekly or {}).get("used_percent"),
                 "weekly_resets_at": (weekly or {}).get("resets_at"),
+                "weekly_fell_at": (weekly or {}).get("fell_at"),
+                "weekly_fell_to": (weekly or {}).get("fell_to"),
             }
     return out
 

@@ -1159,3 +1159,38 @@ def test_switching_off_keeps_a_reading_until_its_window_resets(graph_db_env, mon
                         lambda token: (_ for _ in ()).throw(AssertionError("must not send")))
     monkeypatch.setattr(hus, "reading_still_valid", lambda payload: True)
     assert server._collect_claude_usage_payloads("2026-05-04T13:00:00Z") == []
+
+
+def _of_a_week(used, at, *, ends="2026-12-29T12:00:00Z", **more):
+    return {"harness": "claude", "identity_id": "o1", "identity_label": "org o1", "status": "ok", "source": "probe_headers",
+            "updated_at": at, "windows": {"long": {"used_percent": used, "window_minutes": 10080, "resets_at": hus.iso_to_epoch_seconds(ends), **more}}}
+
+
+def test_a_week_whose_use_falls_says_when_and_to_how_much():
+    morning, noon, later = "2026-12-24T06:00:00Z", "2026-12-24T12:00:00Z", "2026-12-24T18:00:00Z"
+    fell = {"fell_at": hus.iso_to_epoch_seconds(noon), "fell_to": 10.0}
+    long = lambda p: p["windows"]["long"]  # noqa: E731
+    first = hus.with_fall(_of_a_week(10.0, noon), _of_a_week(80.0, morning))
+    assert fell.items() <= long(first).items()
+    hus.DashboardHarnessUsageV1.validate(first)
+    assert fell.items() <= long(hus.with_fall(_of_a_week(20.0, later), first)).items()           # and keeps it
+    assert hus.with_fall(_of_a_week(78.0, noon), _of_a_week(80.0, morning)) == _of_a_week(78.0, noon)     # two sessions, a little apart
+    assert hus.with_fall(_of_a_week(90.0, noon), _of_a_week(80.0, morning)) == _of_a_week(90.0, noon)
+    new_week = _of_a_week(1.0, "2026-12-29T12:05:00Z", ends="2027-01-05T12:00:00Z")
+    assert hus.with_fall(new_week, first) == new_week
+    assert hus.with_fall(first, None) == first and hus.with_fall({"windows": {}}, first) == {"windows": {}}
+
+
+def test_a_published_reading_is_held_against_the_stored_one(monkeypatch):
+    from tools.graph import settings_ops
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: {"payload": _of_a_week(80.0, "2026-12-24T06:00:00Z")})
+    written = []
+    hus.clear_published_payload_cache()
+    hus.publish_if_newer("claude:o1", _of_a_week(10.0, "2026-12-24T12:00:00Z"), upsert_by_key=lambda *a, **k: written.append(a[3]))
+    assert written[0]["windows"]["long"]["fell_to"] == 10.0
+
+    def broken(*a, **k):
+        raise OSError("locked")
+    monkeypatch.setattr(settings_ops, "read_set_key", broken)
+    hus.publish_if_newer("claude:o1", _of_a_week(11.0, "2026-12-24T12:05:00Z"), upsert_by_key=lambda *a, **k: written.append(a[3]))
+    assert len(written) == 2

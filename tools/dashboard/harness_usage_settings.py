@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import threading
 from typing import Any, Callable
 
@@ -18,6 +19,8 @@ from tools.graph.schemas.registry import (
     singleton,
 )
 
+
+logger = logging.getLogger(__name__)
 
 HARNESS_USAGE_SET_ID = "dashboard.harness.usage"
 HARNESS_USAGE_SCHEMA_REVISION = 1
@@ -70,6 +73,10 @@ def claude_probe_enabled() -> bool:
     payload = row.get("payload") if isinstance(row, dict) else getattr(row, "payload", None)
     return isinstance(payload, dict) and payload.get("claude") is True
 
+
+#: A week's use counts as fallen from this many points on: sessions that work
+#: at the same time report the same use a little apart.
+FELL_PERCENT = 5
 
 _publish_lock = threading.RLock()
 _published_payload_fingerprints: dict[str, str] = {}
@@ -165,6 +172,8 @@ def publish_if_changed(
     with _publish_lock:
         if _published_payload_fingerprints.get(key) == fingerprint:
             return False
+        if (payload.get("windows") or {}).get("long"):
+            payload = with_fall(payload, _stored_reading(key))
         upsert_by_key(
             HARNESS_USAGE_SET_ID,
             HARNESS_USAGE_SCHEMA_REVISION,
@@ -175,6 +184,42 @@ def publish_if_changed(
         )
         _published_payload_fingerprints[key] = fingerprint
         return True
+
+
+def _stored_reading(key: str) -> dict[str, Any] | None:
+    try:
+        from tools.graph.settings_ops import read_set_key
+        stored = (read_set_key(HARNESS_USAGE_SET_ID, key, org=HARNESS_USAGE_ORG, peers=[]) or {}).get("payload")
+    except Exception:  # noqa: BLE001 -- the reading itself is published all the same
+        logger.warning("harness usage: the reading before this one could not be read", exc_info=True)
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
+def with_fall(payload: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
+    """*payload*, saying of its week when its use fell and to how much.
+
+    A provider can lower a plan's use in the middle of a week. The percentage
+    is then no longer about all the work since the week began, only about what
+    came after the fall. The two facts stay with the readings of that week."""
+    week = (payload.get("windows") or {}).get("long")
+    was = ((before or {}).get("windows") or {}).get("long")
+    if not isinstance(week, dict) or not isinstance(was, dict):
+        return payload
+    used, used_before, ends, taken = week.get("used_percent"), was.get("used_percent"), week.get("resets_at"), reading_epoch(payload)
+    taken_before = reading_epoch(before)
+    if None in (used, used_before, ends, taken, taken_before):
+        return payload
+    begins = ends - 60 * (week.get("window_minutes") or 10080)
+    if begins >= taken_before:          # a new week has begun, so of course it fell
+        return payload
+    if used <= used_before - FELL_PERCENT:
+        fell = {"fell_at": int(taken), "fell_to": used}
+    elif (was.get("fell_at") or 0) > begins and was.get("fell_to") is not None:
+        fell = {"fell_at": was["fell_at"], "fell_to": was["fell_to"]}
+    else:
+        return payload
+    return {**payload, "windows": {**payload["windows"], "long": {**week, **fell}}}
 
 
 SYNOPSIS = {
@@ -301,7 +346,8 @@ class DashboardHarnessUsageV1(SettingSchema):
     windows: dict = field(
         default_factory=dict,
         description=(
-            "{short, long} → {used_percent, window_minutes, resets_at}. "
+            "{short, long} → {used_percent, window_minutes, resets_at}, and "
+            "when the use fell in the middle of the window: fell_at, fell_to. "
             "Empty dict when status='unavailable'."
         ),
     )
@@ -425,7 +471,7 @@ def _validate_window(schema_name: str, window_name: str, window: Any) -> None:
         raise SchemaValidationError(
             f"{schema_name}: window {window_name!r} must be a dict"
         )
-    allowed = {"used_percent", "window_minutes", "resets_at"}
+    allowed = {"used_percent", "window_minutes", "resets_at", "fell_at", "fell_to"}
     extra = sorted(set(window) - allowed)
     if extra:
         raise SchemaValidationError(
@@ -435,6 +481,10 @@ def _validate_window(schema_name: str, window_name: str, window: Any) -> None:
     if used is not None and not isinstance(used, (int, float)):
         raise SchemaValidationError(
             f"{schema_name}: window {window_name!r} used_percent must be numeric or null"
+        )
+    if not isinstance(window.get("fell_to"), (int, float, type(None))) or not isinstance(window.get("fell_at"), (int, type(None))):
+        raise SchemaValidationError(
+            f"{schema_name}: window {window_name!r} fell_at must be int and fell_to numeric, or null"
         )
     minutes = window.get("window_minutes")
     if minutes is not None and not isinstance(minutes, int):
