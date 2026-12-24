@@ -228,3 +228,57 @@ def test_personal_persona_is_the_root_and_none_without_an_identity(monkeypatch):
         raise RuntimeError("store unreachable")
     monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", boom)
     assert lss.personal_persona_pub() is None
+
+
+def _provisioned(env):
+    """A credential, and the vault open as after a sign-in."""
+    vault_kit.warm(env["delegate_private"])
+    persona, delegate, cert = _persona_credential()
+    vault_kit.store_key(ORG_UUID, delegate.private_hex)
+    vault_kit.store_row(ORG_UUID, cert=cert.to_json().decode("ascii"),
+                        child_pub=delegate.public_hex, not_after=cert.not_after,
+                        persona_pub=persona.public_hex)
+    return delegate, lss.serve_cert_state(ORG)
+
+
+def test_a_locked_vault_launches_with_the_release_still_in_memory(env):
+    """A dashboard that starts again after a crash keeps its address."""
+    _bind(KeyPair.generate())
+    delegate, state = _provisioned(env)
+    released, _ = lss._release_serving_key(state)
+    vault_kit.cold()
+    assert lss._release_serving_key(state) == (released, None)
+    assert open(released).read() == delegate.private_hex
+    assert lss._verify_key_matches(state["cert"], state["viewer_cert"], released) == (True, "ok")
+
+
+@pytest.mark.parametrize("held", ["", "ab" * 31, "another"])
+def test_a_release_that_is_not_this_key_whole_launches_nothing(env, held):
+    _bind(KeyPair.generate())
+    _delegate, state = _provisioned(env)
+    released, _ = lss._release_serving_key(state)
+    open(released, "w").write(KeyPair.generate().private_hex if held == "another" else held)
+    vault_kit.cold()
+    path, error = lss._release_serving_key(state)
+    if held == "another":
+        assert not lss._verify_key_matches(state["cert"], state["viewer_cert"], path)[0]
+    else:
+        assert path is None and "cannot be opened" in error
+
+
+def test_an_open_vault_counts_over_the_release_in_memory(env):
+    _bind(KeyPair.generate())
+    delegate, state = _provisioned(env)
+    released, _ = lss._release_serving_key(state)
+    open(released, "w").write(KeyPair.generate().private_hex)
+    path, error = lss._release_serving_key(state)
+    assert error is None and open(path).read() == delegate.private_hex
+
+
+def test_a_key_that_is_gone_from_the_vault_is_not_taken_from_memory(env):
+    """Only a locked vault: a row that was removed is not a locked one."""
+    _bind(KeyPair.generate())
+    _delegate, state = _provisioned(env)
+    lss._release_serving_key(state)
+    path, error = lss._release_serving_key({**state, "vault_key": "serving-key.gone"})
+    assert path is None and "not in the machine vault" in error

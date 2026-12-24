@@ -226,6 +226,10 @@ def serving_key_present(vault_key: str) -> bool:
     return any(member.key == vault_key for member in members)
 
 
+class ServingKeyLocked(RuntimeError):
+    """The machine vault holds the serving key and can't open it now."""
+
+
 def serving_key_hex(state: dict) -> str:
     """Open the serving key named by an ``ok`` serve-cert *state* from the
     machine vault and return its private hex. Raises ``RuntimeError`` naming
@@ -242,7 +246,7 @@ def serving_key_hex(state: dict) -> str:
             continue
         if member.vault_error is not None or member.payload is None:
             message = member.vault_error.message if member.vault_error else "no payload"
-            raise RuntimeError(f"serving key {vault_key} cannot be opened: {message}")
+            raise ServingKeyLocked(f"serving key {vault_key} cannot be opened: {message}")
         value = member.payload.get("value")
         if not isinstance(value, str) or not value.strip():
             raise RuntimeError(f"serving key {vault_key} is empty")
@@ -274,9 +278,21 @@ def _release_serving_key(state: dict) -> tuple[str | None, str | None]:
     One serving key per organization: a release left behind by a rotated-out
     child is dead material (the connector reads its key once, at launch), so
     the organization's other release files are removed once the new one is
-    in place."""
+    in place.
+
+    While the vault is locked, the release an earlier launch left in ramfs is
+    used: a dashboard that starts again after a crash keeps its address. The
+    vault counts whenever it opens, and the caller launches only with the key
+    its certificate names."""
     try:
         key_hex = serving_key_hex(state)
+    except ServingKeyLocked as exc:
+        held = serving_key_release_path(state["org_uuid"], state["child_pub"])
+        try:
+            whole = _PERSONA_PUB_RE.fullmatch(held.read_text().strip()) is not None
+        except OSError:
+            whole = False
+        return (str(held), None) if whole else (None, str(exc))
     except Exception as exc:
         return None, str(exc)
     directory = _serving_key_ramfs_dir()
