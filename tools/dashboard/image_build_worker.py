@@ -22,6 +22,7 @@ which the hash gate makes cheap for everything already built.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import logging
 import os
 import re
@@ -29,6 +30,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -166,9 +168,20 @@ def look(image: str, org: str, *, begins: bool = False) -> bool:
         else _OWN_KIND[image_builder._why(str(failed))]) from failed
 
 
+@contextmanager
+def _one_process_builds(org: str, workspace_id: str):
+    """An old and a new dashboard beside each other build it one after the
+    other; the later one finds it built."""
+    held = image_builder._refresh_lock_path().with_name(f"start-{org}-{workspace_id}.lock")
+    held.parent.mkdir(parents=True, exist_ok=True)
+    with open(held, "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        yield
+
+
 def _build_for_starts(org: str, workspace_id: str, build: Future) -> None:
     try:
-        with _side_by_side:
+        with _side_by_side, _one_process_builds(org, workspace_id):
             renew_for_start(org, workspace_id)
     except BaseException as exc:  # noqa: BLE001 — told to whoever waits
         build.set_exception(exc)

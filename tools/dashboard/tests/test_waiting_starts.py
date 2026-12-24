@@ -184,3 +184,65 @@ def test_its_card_and_page_say_that_it_is_being_prepared(world):
     name = world.create()
     body = TestClient(server.app).get(f"/api/session/{name}").json()
     assert body["state"] == "LAUNCHING" and body["start_failure"] is None
+
+
+def test_a_start_that_begins_to_wait_while_somebody_looks_is_not_taken_for_ended(world):
+    """The one with secrets carried along has nothing but this process."""
+    name = world.create()
+    dashboard_db.set_launch_provenance(name, launched_by="persona:x", home_machine="m", launch_op_id="o", owner_persona="x")
+    job = world.waiting._jobs[name]
+    world.writer.set_state(name, "preparing")
+    world.waiting._jobs.clear()
+    rows, meanwhile = world.waiting._rows, []
+
+    def slowly():
+        """The rows as they are, and the start begins to wait right after."""
+        seen = rows()
+        if not meanwhile:
+            meanwhile.append(threading.Thread(target=world.waiting.wait, args=(job,)))
+            meanwhile[0].start()
+            meanwhile[0].join(0.3)
+        return seen
+    world.waiting._rows = slowly
+    world.waiting.look()
+    meanwhile[0].join()
+    world.waiting.look()
+    assert _row(name)["startup_state"] == "waiting_image"
+
+
+@pytest.mark.parametrize("ended", ["dead", "stopping"])
+def test_one_that_was_ended_is_not_brought_back_by_beginning_to_wait(world, monkeypatch, ended):
+    """Ended between the first look and the waiting, or between the going on
+    and a full queue: an ended session may enter LAUNCHING, as a resume does."""
+    name = world.create()
+    job = world.waiting._jobs[name]
+    world.writer.set_state(name, "stopping")
+    world.writer.set_state(name, ended)
+    world.waiting.wait(job)
+    assert _row(name)["state"] == {"dead": "ENDED", "stopping": "STOPPING"}[ended]
+    late = world.create()
+
+    def full(job):
+        world.writer.set_state(late, "stopping")
+        world.writer.set_state(late, "dead")
+        return False
+    world.waiting._enqueue = full
+    world.image = True
+    world.waiting.look()
+    assert _row(late)["state"] == "ENDED"
+
+
+def test_the_words_leave_the_row_for_the_start_only(world):
+    """What every session may ask for is the whole row of every other one."""
+    import json
+
+    name = world.create(primer_text=WORDS)
+    client = TestClient(server.app)
+    for asked in ("/api/dao/session_status", "/api/dao/session_status?since=1h", "/api/dao/active_sessions",
+                  "/api/dao/recent_sessions", f"/api/session/{name}"):
+        answer = client.get(asked)
+        assert answer.status_code == 200, asked
+        assert WORDS not in answer.text and "launch_choices" not in answer.text, asked
+    assert name in client.get("/api/dao/session_status").text
+    monitor = json.dumps(server.session_monitor.get_registry(), default=str) if hasattr(server.session_monitor, "get_registry") else ""
+    assert WORDS not in monitor

@@ -39,20 +39,29 @@ class WaitingStarts:
         self._writer, self._rows = writer, rows
         self._rebuild, self._look, self._enqueue = rebuild, look, enqueue
         self._jobs: dict[str, LifecycleJob] = {}
+        #: A job is kept and its row changed, and rows and jobs are compared,
+        #: each as one thing.
+        self._both = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def wait(self, job: LifecycleJob) -> None:
-        """*job*'s image isn't there yet: it is taken up again when it is."""
-        # A retry or a restart has done its first part: what is left is a start.
-        self._jobs[job.tmux_name] = LifecycleJob("start", job.tmux_name, job.config)
-        self._writer.set_state(job.tmux_name, PHASE)
+        """*job*'s image isn't there yet: it is taken up again when it is. One
+        that was ended meanwhile stays so: only a start under way can wait."""
+        name = job.tmux_name
+        with self._both:
+            # A retry or a restart has done its first part: what is left is a start.
+            self._jobs[name] = LifecycleJob("start", name, job.config)
+            if not self._writer.transition(name, "LAUNCHING", phase=PHASE, cause="worker:" + PHASE,
+                                           only_from=("LAUNCHING",)):
+                self._jobs.pop(name, None)
 
     def look(self) -> None:
         """One look at every start that waits."""
-        rows = {row["tmux_name"]: row for row in self._rows()}
-        for name in set(self._jobs) - set(rows):
-            self._jobs.pop(name, None)  # ended, or gone on
+        with self._both:
+            rows = {row["tmux_name"]: row for row in self._rows()}
+            for name in set(self._jobs) - set(rows):
+                self._jobs.pop(name, None)  # ended, or gone on
         for name, row in rows.items():
             try:
                 self._look_at(name, row)

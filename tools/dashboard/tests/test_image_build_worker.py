@@ -186,7 +186,7 @@ def test_with_the_images_there_a_session_does_not_even_ask(monkeypatch):
 
 
 @pytest.fixture
-def images(monkeypatch):
+def images(monkeypatch, tmp_path):
     """Of organization "library": desk builds its image, large starts desk's,
     photo one that nobody here builds. ``there``: the images that are here;
     ``build``: what building does."""
@@ -210,6 +210,7 @@ def images(monkeypatch):
         w.there.add(f"{org}/{key}")
     monkeypatch.setattr(image_build_worker, "renew_for_start", build)
     monkeypatch.setattr(image_build_worker, "_for_starts", {})
+    monkeypatch.setattr(builder, "_refresh_lock_path", lambda: tmp_path / "image-build" / "refresh.lock")
     monkeypatch.setattr(image_build_worker, "try_now", lambda: False)
 
     def until(image="library/desk"):
@@ -281,6 +282,20 @@ def test_a_start_waits_for_the_base_images_as_long_as_somebody_makes_them(images
     monkeypatch.setattr(image_build_worker, "try_now", lambda: False)
     with pytest.raises(image_build_worker.launch_failures.LaunchFailure):
         image_build_worker.look(image, "library", begins=True)
+
+
+@pytest.mark.image_build_worker
+def test_two_dashboards_build_it_one_after_the_other(images, monkeypatch, tmp_path):
+    import fcntl
+    held = tmp_path / "image-build" / "start-library-desk.lock"
+    held.parent.mkdir()
+    images.go.set()
+    with open(held, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        image_build_worker.look("library/desk", "library")
+        time.sleep(0.1)
+        assert images.built == []
+    assert images.until() and images.built == [("library", "desk")]
 
 
 # ── the page's routes ─────────────────────────────────────────────────────

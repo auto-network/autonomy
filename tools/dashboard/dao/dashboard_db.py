@@ -1951,7 +1951,9 @@ def get_sessions_overlay() -> list[dict]:
 
 
 def get_session_status_rows(*, live_only: bool, since_cutoff: float | None = None) -> list[dict]:
-    """Return rows for ``graph sessions --status`` directly from SQL."""
+    """Return rows for ``graph sessions --status`` directly from SQL: whole
+    rows, which every session may ask for, so without what was chosen for a
+    start: a person's first words are in there (set_launch_choices)."""
     conn = get_conn()
     if since_cutoff is None:
         if live_only:
@@ -1978,7 +1980,7 @@ def get_session_status_rows(*, live_only: bool, since_cutoff: float | None = Non
                 " ORDER BY COALESCE(last_activity, created_at) DESC",
                 (since_cutoff,),
             ).fetchall()
-    return [dict(r) for r in rows]
+    return [{k: r[k] for k in r.keys() if k != "launch_choices"} for r in rows]
 
 
 def session_names() -> set[str]:
