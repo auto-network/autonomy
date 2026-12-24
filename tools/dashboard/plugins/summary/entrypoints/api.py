@@ -593,6 +593,8 @@ async def post_message(request: Request) -> JSONResponse:
         files = attached.clean(body.get("files"))
     except ValueError as exc:
         return _err(str(exc), 400)
+    if body.get("auto") is True and (text.strip() or files):
+        return await _to_auto(request, body, text, files)
     if body.get("line") and (text.strip() or files):
         return await _line_call(request, body, "say", text, files)
     if not (ref or body.get("overview") is True) or not (text.strip() or files):
@@ -663,6 +665,33 @@ async def post_message(request: Request) -> JSONResponse:
         showing=messages.showing_of(body), files=files, n=n))
     if isinstance(out, JSONResponse):
         return out
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
+async def _to_auto(request: Request, body: dict, text: str, files: list[dict]) -> JSONResponse:
+    """What they write under Auto's page goes to that session. Who it is says
+    their own setting, never the page (auto.py)."""
+    from tools.dashboard.plugins.summary import auto, messages  # noqa: F401
+    rt, n = _asks(), _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+
+    def send() -> dict:
+        them = auto.who()
+        if not them:
+            return {"status": "missing"}
+        to = rt.succession().follow(them["org"], them["session"])
+        if not rt.message_service().sent(them["org"], n, text) and rt.session_state(to) == "ended":
+            return {"status": "ended"}
+        principal = api_auth.principal_from_request(request)
+        return rt.message_service().send(them["org"], to=to, text=text, place=dict(auto.PLACE), files=files, n=n,
+                                         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag())
+    out = await _act(rt, send)
+    if isinstance(out, JSONResponse):
+        return out
+    if out["status"] in ("missing", "ended"):
+        return _err({"missing": "Auto isn't on this page any more; nothing was sent", "ended": "Auto's session has ended; nothing was sent"}[out["status"]],
+                    {"missing": 404, "ended": 409}[out["status"]])
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
@@ -1968,6 +1997,7 @@ async def summary_page(request: Request):
         f"<script src=\"/static/plugins/summary/page/card-talk.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/document.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/auto-frame.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/auto.js?v={version}\"></script>"
         + body + "<template id=\"page-end\"></template></body></html>")
 
 

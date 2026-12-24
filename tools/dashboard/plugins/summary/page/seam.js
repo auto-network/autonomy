@@ -13,7 +13,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'summary.auto': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
 
   // What THEY did and got no answer to. After WAIT_MS the app header says so
   // (SUMMARY_WAITING); it stands at least HOLD_MS, so a short restart doesn't make it flicker.
@@ -187,6 +187,7 @@
       // A change to a card the page does not show yet (a held redraw, or a new
       // section) is not dropped: it rides in the full state handed to replace(),
       // which the page applies once the person is not busy.
+      if (window.AutoPage) AutoPage.heard(s.auto);       // beside the cards: nothing they are busy with holds it up
       seenBoth(s, V.state());
       var w = works(s), onPage = works(V.state()), needReplace = false;
       Object.keys(w).forEach(function (id) {

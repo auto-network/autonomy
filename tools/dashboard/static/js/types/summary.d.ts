@@ -14,6 +14,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAreasV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAutoV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentSpeechV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
@@ -348,6 +349,21 @@ export interface SummaryLookV1 {
   at?: string;
   /** Earlier looks, newest last: [{voice, dials, by, at}] */
   before?: unknown[];
+}
+
+/**
+ * summary.auto#1
+ * Access pattern: singleton (key strategy: fixed:auto)
+ */
+export interface SummaryAutoV1 {
+  /** Whether Auto is on the front page */
+  on?: boolean;
+  /** name@machine of the session */
+  session?: string;
+  /** The organization it runs in */
+  org?: string;
+  /** The stable id of its one design, whose newest version is its surface */
+  design?: string;
 }
 
 /**

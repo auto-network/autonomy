@@ -32,7 +32,7 @@ SHOWN = 3                       # per place
 BEHIND = 200                    # how many older ones it names
 REPLIES = 9                     # how many answers to one message are kept, all of them on the page
 QUIET_S = 10 * 60
-KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed")
+KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed", "auto")
 UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobody replies to them (better.py, lines.py)
 
 
@@ -348,7 +348,7 @@ class MessageService:
             place = row.get("place") or {}
             if place.get("kind") == "passage":              # it shows in the document (documents.py)
                 continue
-            if place.get("kind") in ("overview", *UNSAID):  # a conversation of its own (say.py), or none
+            if place.get("kind") in ("overview", "auto", *UNSAID):  # a conversation of its own (say.py, auto.py), or none
                 continue
             where = (place.get("kind"), place.get("ref"), place.get("about") if place.get("kind") == "line" else "")
             last = (row.get("replies") or [None])[-1]

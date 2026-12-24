@@ -2955,6 +2955,21 @@ def backup_warning() -> dict | None:
         return None
 
 
+def page_auto() -> dict | None:
+    """Auto, before all organizations (auto.py); None while it isn't on."""
+    from tools.dashboard.plugins.summary import auto
+    try:
+        them = auto.who()
+        if not them:
+            return None
+        them["session"] = succession().follow(them["org"], them["session"])
+        seen = seen_book().all() or {}
+        return auto.for_page(them, message_service().current(them["org"]), session_state(them["session"]), _said, lambda lines: _talk(lines, seen))
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: Auto is unreadable", exc_info=True)
+        return None
+
+
 def page_look() -> dict:
     try:
         return look_book().for_page()
@@ -3248,8 +3263,8 @@ def build_state(selected: dict | None = None) -> dict:
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk, backup = setup_left(orgs), disk_warning(), backup_warning()
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
-    waiting = address_waiting()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
+    waiting, auto = address_waiting(), page_auto()
+    return {**({"auto": auto} if auto else {}), "version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

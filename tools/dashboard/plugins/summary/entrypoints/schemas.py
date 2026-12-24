@@ -377,6 +377,27 @@ class SummaryAreasV1(SettingSchema):
     by: str = field(default="", description="name@machine of the session that wrote it")
 
 
+AUTO_SET_ID = "summary.auto"
+AUTO_KEY = "auto"
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@singleton(key=AUTO_KEY)
+class SummaryAutoV1(SettingSchema):
+    """Which session is Auto on the operator's front page, and the switch for
+    it (auto.py). Theirs, so personal: it holds on all their computers, and
+    only they write it."""
+
+    set_id = AUTO_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    on: bool = field(default=False, description="Whether Auto is on the front page")
+    session: str = field(default="", description="name@machine of the session")
+    org: str = field(default="", description="The organization it runs in")
+    design: str = field(default="", description="The stable id of its one design, whose newest version is its surface")
+
+
 LOOK_SET_ID = "summary.look"
 LOOK_KEY = "look"
 VOICES = ("warm", "clear", "lively")
