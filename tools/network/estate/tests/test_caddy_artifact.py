@@ -21,14 +21,14 @@ def test_one_authored_file_no_per_host_file():
 
 def test_complete_caddyfile_has_exact_current_routes():
     text = CADDYFILE.read_text(encoding="utf-8")
-    blocks = re.findall(r"(?m)^([^#\s(][^\s{]*) \{\n([^}]*)\}", text)
+    blocks = re.findall(r"(?m)^([^#\s(][^\s{]*) \{\n(.*?)^\}", text, re.S)
     assert [address for address, _ in blocks] == [
         "registry.auto.network",
         f"{BIND}:80",
         "relay.auto.network",
         "auto.network",
     ]
-    for _address, body in blocks:
+    for _address, body in blocks[:-1]:
         directives = [line.strip() for line in body.splitlines() if line.strip()]
         assert directives == ["import registry_edge"]
     edge = text[text.index("(registry_edge) {"):text.index("# registry.auto.network: automatic")]
@@ -36,6 +36,16 @@ def test_complete_caddyfile_has_exact_current_routes():
     assert text.count("reverse_proxy") == 1
     assert "encode " not in text
     assert "base-url" not in text
+
+
+def test_the_apex_serves_three_pages_and_leaves_the_rest_to_the_registry():
+    """A page whose file isn't there falls through to the registry."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    apex = text[text.index("\nauto.network {"):]
+    assert "path /network/terms /network/privacy /network/what-we-keep\n" in apex
+    assert "file {\n\t\t\troot /srv/autonomy-pages\n\t\t\ttry_files {path}.html" in apex
+    assert "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" in apex
+    assert apex.rstrip().endswith("handle {\n\t\timport registry_edge\n\t}\n}")
 
 
 def test_no_host_specific_ip_only_the_bind_placeholder():

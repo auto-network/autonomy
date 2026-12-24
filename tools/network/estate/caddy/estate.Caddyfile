@@ -54,6 +54,30 @@ relay.auto.network {
 }
 
 # auto.network apex: TLS ingress to the same loopback registry (auto-9q7a5).
+#
+# Three plain pages (terms, privacy, what we keep) are files on this box, so
+# that they answer while the registry is away too. A page that isn't there is
+# the registry's to answer, so the file may come later or go again.
 auto.network {
-	import registry_edge
+	@page {
+		path /network/terms /network/privacy /network/what-we-keep
+		file {
+			root /srv/autonomy-pages
+			try_files {path}.html
+		}
+	}
+	handle @page {
+		root * /srv/autonomy-pages
+		rewrite * {path}.html
+		header {
+			Cache-Control "public, max-age=300"
+			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+			Referrer-Policy no-referrer
+			X-Content-Type-Options nosniff
+		}
+		file_server
+	}
+	handle {
+		import registry_edge
+	}
 }
