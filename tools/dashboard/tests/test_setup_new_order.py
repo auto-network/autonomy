@@ -631,6 +631,9 @@ def test_on_a_tailnet_the_link_leads_to_the_page_with_the_hold(dashboard, monkey
     (link,) = dashboard.open("handOverLink")
     assert link == f"{origin}/welcome#h={dashboard.local[HOLD]}"
     assert not [route for route in dashboard.asked if "handoff" in route]
+    # Finished: the address alone; one signs in there with the password.
+    assert dashboard.open(("savePassword", PASSWORD), "openAddress")[1] == f"{origin}/"
+    assert not [route for route in dashboard.asked if "handoff" in route]
 
 
 def test_a_page_left_open_overnight_goes_on(dashboard, monkeypatch):

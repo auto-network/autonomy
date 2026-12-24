@@ -315,17 +315,26 @@
     var hold = H.keptHold();
     if (!hold) throw new Error(H.HOLD_ELSEWHERE);
     await _stillSignedIn();
-    // Only what is recorded: nobody waits here for a try from outside.
-    var st = (await _fetchJson('/api/network/remote-access/status?stored=1')).status;
-    if (st.mode === 'tailscale' && st.origin) return H.linkWithHold(st.origin.replace(/\/$/, '') + '/welcome', hold);
+    var tailnet = await _tailnetAddress();
+    if (tailnet) return H.linkWithHold(tailnet + '/welcome', hold);
     var link = await _postJson('/api/network/remote-access/handoff', {});
     return H.linkWithHold(link.url, hold);
+  }
+
+  // The address when it is a Tailnet's, else null. Only what is recorded:
+  // nobody waits here for a try from outside.
+  async function _tailnetAddress() {
+    var st = (await _fetchJson('/api/network/remote-access/status?stored=1')).status;
+    return st.mode === 'tailscale' && st.origin ? st.origin.replace(/\/$/, '') : null;
   }
 
   // The way into the final address for a FINISHED account ("Your address is
   // ready."): it opens the address and does not sign in, so the password is
   // typed where it will be used and the browser there keeps it.
+  // At a Tailnet's address nothing stands before it: the address itself.
   async function openAddress() {
+    var tailnet = await _tailnetAddress();
+    if (tailnet) return tailnet + '/';
     return (await _postJson('/api/network/remote-access/handoff', { sign_in: false })).url;
   }
 
