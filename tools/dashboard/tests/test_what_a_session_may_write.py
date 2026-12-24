@@ -258,3 +258,16 @@ TOLD = [("POST", "/api/groups", {"name": "Deploy"}), ("GET", "/api/groups", None
 def test_the_commands_sessions_are_told_to_use_go_on(ask, method, path, body):
     answer = ask(OWN, method, path, body)
     assert SAYS not in answer.text, answer.text
+
+
+def test_whoever_nobody_knows_doesnt_get_to_this_door(ask, monkeypatch):
+    """On an installation that is set up. Until then there is no session either."""
+    from tools.dashboard import unlock_routes
+    monkeypatch.delenv("DASHBOARD_AUTH", raising=False)
+    monkeypatch.setattr(unlock_routes, "human_auth_enrolled", lambda: True)
+    before = _rows()
+    for path, method in CHANGING:
+        answer = ask(api_auth.COMPATIBILITY_PRINCIPAL, method, path.replace("{id}", "x").replace("{set_id}", "autonomy.artifact-path"),
+                     WORKSPACE_FOLDER)
+        assert answer.status_code == 401, (method, path, answer.status_code)
+    assert _rows() == before

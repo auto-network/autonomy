@@ -300,6 +300,23 @@ def parse_repo_url(url: str) -> tuple[str, str]:
     return m.group("host"), path
 
 
+_NO_ADDRESS = "This workspace's code address isn't one we can use: "
+
+
+def _copy_named(root: Path, name: str, url: str) -> Path:
+    """The folder *name* under *root*, for a name out of a workspace's row:
+    it stays under *root*, isn't inside another copy and is no option."""
+    name = name.strip("/")
+    parts = [part for part in f"{name}.git".split("/") if part]
+    if (url.startswith("-") or not name or any(p in (".", "..") or p.startswith("-") for p in name.split("/"))
+            or any(p.endswith(".git") for p in parts[:-1])):
+        raise WorkspaceError(_NO_ADDRESS + repr(url[:200]))
+    place = root.joinpath(*parts)
+    if not place.resolve().is_relative_to(root.resolve()):
+        raise WorkspaceError(_NO_ADDRESS + repr(url[:200]))
+    return place
+
+
 def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
     """Return the filesystem path where ``url`` is cloned under ``repos_dir``."""
     if _is_local_url(url):
@@ -313,13 +330,13 @@ def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
         p = url.rstrip("/")
         marker = "/workspace-repos/"
         idx = p.rfind(marker)
-        if idx != -1:
-            rel = p[idx + len(marker):]  # "<org>/<workspace-id>"
-            return repos_dir / "local" / f"{rel}.git"
-        # Non-workspace local origin: keep the legacy path-mirroring form.
-        return repos_dir / "local" / f"{p.strip('/')}.git"
+        # "<org>/<workspace-id>"; another local origin keeps the legacy path-mirroring form.
+        rel = p[idx + len(marker):] if idx != -1 else p.strip("/")
+        return _copy_named(repos_dir / "local", rel, url)
     host, path = parse_repo_url(url)
-    return repos_dir / host / f"{path}.git"
+    if host.lower() == "local":  # the folder above
+        raise WorkspaceError(_NO_ADDRESS + repr(url[:200]))
+    return _copy_named(repos_dir, f"{host}/{path}", url)
 
 
 _URL_SIGN_IN = re.compile(r"://[^/@\s]*@")

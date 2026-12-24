@@ -3268,6 +3268,20 @@ def _enrich_with_librarian_data(
             entry["librarian_review"] = reviews.get(entry["run_id"])
 
 
+def _copies_of(workspace) -> list[Path]:
+    """The managed copies of *workspace*'s repositories, then of every other's."""
+    paths: list[Path] = []
+    for candidate in ([workspace] if workspace is not None else []) + list(workspace_settings.load_workspaces().values()):
+        for repo in candidate.repos:
+            try:
+                path = managed_clone_path(repo.url)
+            except WorkspaceError:  # one row's address doesn't stop the others
+                continue
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
 async def api_timeline(request):
     """Timeline entries from dispatch_runs.
 
@@ -3401,14 +3415,7 @@ async def api_dispatch_run_commit_detail(request):
         # finite configured-workspace set. Paths are deterministic from the
         # Settings repo declarations; this is click-time commit lookup, not a
         # filesystem scan or a timeline-load git sweep.
-        candidates = ([workspace] if workspace is not None else []) + list(
-            workspace_settings.load_workspaces().values()
-        )
-        for candidate in candidates:
-            for repo in candidate.repos:
-                path = managed_clone_path(repo.url)
-                if path not in repo_paths:
-                    repo_paths.append(path)
+        repo_paths = _copies_of(workspace)
     if _REPO_ROOT not in repo_paths:
         repo_paths.append(_REPO_ROOT)
 
