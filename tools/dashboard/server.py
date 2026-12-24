@@ -6445,11 +6445,15 @@ _MAX_BROADCAST_IDLE_SECS = 21600  # 6 hours
 _MAX_CROSSTALK_MESSAGE_CHARS = 8000
 
 
+#: The block's closing tag as a reader may take it: any case, blanks inside.
+_CLOSES_CROSSTALK = re.compile(r"<\s*/\s*crosstalk\b", re.IGNORECASE)
+
+
 def _validate_crosstalk_message(message: str) -> str | None:
     """Return a validation error for an outbound CrossTalk body, if any."""
     if not message or len(message) > _MAX_CROSSTALK_MESSAGE_CHARS:
         return f"message must be 1-{_MAX_CROSSTALK_MESSAGE_CHARS} characters"
-    if "</crosstalk>" in message:
+    if _CLOSES_CROSSTALK.search("".join(ch for ch in message if ch.isprintable() or ch.isspace())):
         return "message must not contain </crosstalk>"
     return None
 
