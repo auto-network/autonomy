@@ -625,6 +625,8 @@ def _guard_a_sessions_write(set_id: str, key: "str | None", store: "str | None")
             and not (slices and ":" in key)       # an organization's slice
             and not (said.new_only and _key_is_there(set_id, key, store))):
         return
+    if not schemas.registered_schemas(set_id):
+        raise ProtectedSettingError(f"There is no setting called {set_id}. graph set list shows them.")
     raise ProtectedSettingError(
         "A session can't change this. The operator can, on its page or in a host terminal. "
         f"({set_id})")

@@ -157,6 +157,13 @@ def test_a_set_added_later_is_closed_by_itself(ask, monkeypatch):
     assert _rows() == before
 
 
+def test_a_mistyped_set_is_told_as_that(ask):
+    before = _rows()
+    answer = ask(OWN, "POST", "/api/graph/setting", {"set_id": "no.such.set", "schema_revision": 1, "key": "k", "payload": {}})
+    assert answer.status_code == 403 and "There is no setting called no.such.set. graph set list shows them." in answer.text and SAYS not in answer.text
+    assert _rows() == before
+
+
 WORKSPACE_FOLDER = {"set_id": "autonomy.artifact-path", "schema_revision": 1, "key": "k", "payload": {"path": "/"}}
 
 
