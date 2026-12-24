@@ -16,8 +16,8 @@ Any IMAP/SMTP mailbox works. Configuration is the org's install Setting
     password_vault_key (the audited-vault name; default mailbox_password)
 
 The password is read from the operator's audited vault at
-``<org>:<password_vault_key>`` (seal it with ``graph vault seal <name> --org
-<org> --tier audited --from-file <path>``); a locked vault fails closed.
+``<org>:<password_vault_key>``; ``graph vault request`` asks them for it
+(tools/vault/deposit_hint.py). A locked vault fails closed.
 ``MAILBOX_*`` environment variables override each value (the test seam).
 
 The servers a password goes to, and the vault entry it is taken from, are what
@@ -233,8 +233,8 @@ class MailboxConfig:
                 hint = (f"the mailbox password is sealed at {org}:{vault_key} but the "
                         "vault is locked; unlock it once to release it")
             elif "password" in missing and org:
-                hint = (f"seal it: graph vault seal {vault_key} --org {org} --tier "
-                        "audited --from-file <path>")
+                from tools.vault.deposit_hint import deposit_hint
+                hint = deposit_hint(vault_key, org, "The mailbox password", username)
             else:
                 hint = (f"set imap_host and username on the mailbox install Setting"
                         f"{' in ' + repr(org) if org else ''}")

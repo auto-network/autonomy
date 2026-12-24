@@ -475,7 +475,7 @@ def test_an_absent_vault_entry_names_it_and_how_to_seal_it(monkeypatch, no_env):
     _stub_vault(monkeypatch, None)
     with pytest.raises(api.JiraError) as err:
         api.JiraConfig.resolve(org="anchore")
-    assert "graph vault seal jira_token --org anchore" in str(err.value)
+    assert "graph vault request jira_token --org anchore --tier audited" in str(err.value)
 
 
 def test_a_locked_vault_says_unlock_never_falls_back(monkeypatch, no_env):
@@ -496,7 +496,7 @@ def test_no_environment_variable_or_file_supplies_the_token(monkeypatch, tmp_pat
         "contract": "issue_tracker",
         "broker_config": {**_INSTALL["broker_config"], "token_file": str(token_file)}})
     _stub_vault(monkeypatch, None)
-    with pytest.raises(api.JiraError, match="anchore:jira_token|graph vault seal"):
+    with pytest.raises(api.JiraError, match="graph vault request jira_token"):
         api.JiraConfig.resolve(org="anchore")
 
 

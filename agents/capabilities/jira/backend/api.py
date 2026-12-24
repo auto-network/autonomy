@@ -144,9 +144,10 @@ class JiraConfig:
                 where = (f"the Jira token is sealed at {org}:jira_token but the "
                          "vault is locked — unlock the vault once to release it")
             elif "token" in missing and org:
-                where = (f"seal it: graph vault seal jira_token --org {org} "
-                         "--tier audited --from-file <path>; set base_url/email "
-                         "on the issue_tracker org install Setting")
+                from tools.vault.deposit_hint import deposit_hint
+                where = ("" if base_url and email else
+                         "set base_url/email on the issue_tracker org install Setting; "
+                         ) + deposit_hint("jira_token", org, "The Jira API token", email)
             elif org:
                 where = ("set base_url/email on the issue_tracker org install "
                          f"Setting in {org!r}")

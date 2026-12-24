@@ -214,8 +214,8 @@ class OrgCapabilityInstallV1(SettingSchema):
         if "token_file" in (payload.get("broker_config") or {}):
             raise SchemaValidationError(
                 f"{cls.__name__}: broker_config.token_file is not accepted -- "
-                "the token is read only from the vault (seal it: graph vault "
-                "seal jira_token --org <org> --tier audited)"
+                "the token is read only from the vault (graph vault request "
+                "jira_token --org <org> --tier audited --description '...')"
             )
 
         # Likewise the mail server's password (tools/dashboard/invite_email.py):
