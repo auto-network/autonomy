@@ -2083,13 +2083,28 @@ def ingest_claude_code_project(
     return results
 
 
-def _scan_session_files() -> list[Path]:
-    """Every session JSONL across both known roots, as a flat list.
+def home_session_files() -> dict[Path, list[Path]]:
+    """The operator's own conversations from their home, by the folder they
+    are in: ``.claude/projects`` and ``.codex/sessions`` under the home mount.
+    They are from before Autonomy or beside it, so only the operator's own
+    request takes them in (``graph sessions --home``)."""
+    host_home = _host_home_mount()
+    if host_home is None:
+        return {}
+    projects, rollouts = host_home / ".claude" / "projects", host_home / ".codex" / "sessions"
+    found = {projects: [f for d in sorted(projects.iterdir()) if d.is_dir() for f in sorted(d.glob("*.jsonl"))]
+             if projects.is_dir() else [],
+             rollouts: sorted(rollouts.rglob("*.jsonl")) if rollouts.is_dir() else []}
+    return {folder: files for folder, files in found.items() if files}
 
-    1. ~/.claude/projects/ — user sessions, chatwith, terminal containers
+
+def _scan_session_files() -> list[Path]:
+    """Every session JSONL that Autonomy started, as a flat list.
+
+    1. ~/.claude/projects/ — chatwith and terminal containers
     2. data/agent-runs/*/sessions/ — every node-launched session
-    3. /host-home/.claude/projects/ and /host-home/.codex/sessions/ — the
-       operator's own transcripts, when the home mount exists
+
+    Never the operator's home: :func:`home_session_files`.
 
     Shared by :func:`ingest_all_claude_code` (legacy full-reparse sweep)
     and :func:`catch_up_sweep` (W4 manifest-driven sweep) so both agree
@@ -2113,18 +2128,6 @@ def _scan_session_files() -> list[Path]:
             if not sessions_dir.is_dir():
                 continue
             files.extend(sorted(sessions_dir.rglob("*.jsonl")))
-
-    host_home = _host_home_mount()
-    if host_home is not None:
-        host_projects = host_home / ".claude" / "projects"
-        if host_projects.is_dir():
-            for project_dir in sorted(host_projects.iterdir()):
-                if not project_dir.is_dir():
-                    continue
-                files.extend(sorted(project_dir.glob("*.jsonl")))
-        codex_sessions = host_home / ".codex" / "sessions"
-        if codex_sessions.is_dir():
-            files.extend(sorted(codex_sessions.rglob("*.jsonl")))
 
     return files
 
@@ -2158,7 +2161,7 @@ def ingest_all_claude_code(
     return results
 
 
-def catch_up_sweep(*, force: bool = False) -> dict:
+def catch_up_sweep(*, force: bool = False, home: bool = False) -> dict:
     """Manifest-driven catch-up sweep (W4 §FS-4).
 
     Steady state (nothing changed since the last pass): scandir + stat
@@ -2170,6 +2173,9 @@ def catch_up_sweep(*, force: bool = False) -> dict:
     session ended and nothing further will change) are skipped by future
     passes unless ``force=True``, which also unseals anything it
     successfully re-ingests.
+
+    With *home* it takes in the operator's own conversations from their home
+    and nothing else.
 
     This is the function ``/api/graph/sessions --all`` and the CLI's
     ``graph sessions --all`` call — the replacement for
@@ -2188,7 +2194,7 @@ def catch_up_sweep(*, force: bool = False) -> dict:
         upsert_manifest_entry,
     )
 
-    files = _scan_session_files()
+    files = [f for found in home_session_files().values() for f in found] if home else _scan_session_files()
     scanned_paths: set[str] = set()
     sealed_paths = get_sealed_manifest_paths()
 
@@ -2242,7 +2248,12 @@ def catch_up_sweep(*, force: bool = False) -> dict:
     # ever change about it. Rows already sealed are left alone (no-op
     # UPDATE avoided).
     sealed = 0
+    # Each pass speaks for the files it looks at: those of the home, or the rest.
+    in_home = tuple(_normalize_session_path(HOST_HOME_MOUNT / d) + "/" for d in (".claude/projects", ".codex/sessions")) \
+        if _host_home_mount() is not None else ()
     for stale_path in get_active_manifest_paths() - scanned_paths:
+        if in_home and stale_path.startswith(in_home) != home:
+            continue
         seal_manifest_entry(stale_path)
         sealed += 1
 
@@ -2268,18 +2279,37 @@ def _extract_status_category(file_path: Path) -> str:
     return "unknown"
 
 
+def documents_at(path: str | Path) -> list[Path]:
+    """The documents that *path* names: that markdown file, or those in that folder."""
+    path = Path(path)
+    if path.is_file():
+        if path.suffix.lower() != ".md":
+            raise ValueError(f"{path} is not a markdown document (.md)")
+        return [path]
+    if not path.is_dir():
+        raise ValueError(f"{path} not found")
+    patterns = ("**/TOOL.md", "**/CLAUDE.md", "**/README.md", "**/ABOUT.md", "**/docs/**/*.md")
+    return list(dict.fromkeys(f for pattern in patterns for f in sorted(path.glob(pattern)) if f.is_file()))
+
+
 def ingest_doc_file(db: GraphDB, file_path: str | Path, force: bool = False) -> dict:
     """Ingest a documentation markdown file (TOOL.md, CLAUDE.md, README.md) as a searchable source."""
-    file_path = Path(file_path)
-    abs_path = str(file_path.resolve())
+    abs_path = str(Path(file_path).resolve())
+    return ingest_document(db, abs_path, Path(abs_path).read_text(encoding="utf-8", errors="replace"), force)
 
+
+def ingest_document(db: GraphDB, abs_path: str, text: str, force: bool = False) -> dict:
+    """Ingest the document *text*, known by *abs_path*, its place where it was
+    read. That is a name here: nothing is opened."""
+    file_path = Path(abs_path)
     existing = db.get_source_by_path(abs_path)
+    if existing and existing["type"] != "docs":
+        return {"status": "skipped", "reason": "something else goes by that name"}
     if existing and not force:
         return {"status": "skipped", "source_id": existing["id"], "reason": "already ingested"}
     if existing:
         db.delete_source(existing["id"])
 
-    text = file_path.read_text(encoding="utf-8", errors="replace")
     if len(text.strip()) < 10:
         return {"status": "skipped", "reason": "empty file"}
 
@@ -2323,25 +2353,6 @@ def ingest_doc_file(db: GraphDB, file_path: str | Path, force: bool = False) -> 
         "title": title,
         "thoughts": len(thoughts),
     }
-
-
-def ingest_docs_dir(db: GraphDB, dir_path: str | Path, force: bool = False) -> list[dict]:
-    """Recursively ingest documentation markdown files (TOOL.md, CLAUDE.md, README.md, etc.)."""
-    dir_path = Path(dir_path)
-    doc_patterns = ["**/TOOL.md", "**/CLAUDE.md", "**/README.md", "**/ABOUT.md", "**/docs/**/*.md"]
-    seen = set()
-    results = []
-
-    for pattern in doc_patterns:
-        for md_file in sorted(dir_path.glob(pattern)):
-            if str(md_file) in seen:
-                continue
-            seen.add(str(md_file))
-            result = ingest_doc_file(db, md_file, force=force)
-            result["file"] = str(md_file)
-            results.append(result)
-
-    return results
 
 
 def ingest_status_file(db: GraphDB, file_path: str | Path, authorship: str = "mixed", force: bool = False) -> dict:

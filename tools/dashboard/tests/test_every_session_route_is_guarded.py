@@ -245,42 +245,116 @@ def test_the_helper_that_names_the_caller_reads_the_request_only_in_the_mock(mon
 
 
 KINDS = api_auth.ApiPrincipalKind
-#: Who names a path on this machine to be taken in. Every other kind of caller is refused, one added later too.
-MAY_NAME_A_PATH = {KINDS.OPERATOR_COOKIE, KINDS.LOCAL_SESSION, KINDS.REMOTE_MACHINE}      # the operator, on this machine or another of theirs
+#: Who names a folder of this machine, or the operator's home, to be taken in.
+#: Every other kind of caller is refused, one added later too.
+MAY_NAME_A_FOLDER = {KINDS.OPERATOR_COOKIE, KINDS.LOCAL_SESSION, KINDS.REMOTE_MACHINE}      # the operator, on this machine or another of theirs
+
+
+@pytest.fixture
+def sweep(monkeypatch):
+    """The route as it is served, on a dashboard that has been set up; the
+    sweep itself is replaced."""
+    monkeypatch.setattr("tools.dashboard.unlock_routes.gate_enforced", lambda: True)
+    routes = [r for r in srv.routes if getattr(r, "path", "") == "/api/graph/sessions"]
+
+    def ask(who, body, result=("", "", 0)):
+        async def take(**kw):
+            ask.taken.append(kw)
+            return result
+        monkeypatch.setattr(srv, "_run_graph_sessions_ingest_cli", take)
+        return _client(who, routes).post("/api/graph/sessions", json=body)
+    ask.taken = []
+    return ask
 
 
 @pytest.mark.parametrize("kind", list(KINDS))
-def test_only_the_operator_and_a_host_terminal_name_a_path_to_take_in(monkeypatch, kind):
-    """By the routes as they are served, on a dashboard that has been set up."""
-    taken = []
-
-    async def take(**kw):
-        taken.append(kw)
-        return "", "", 0
-    monkeypatch.setattr(srv, "_run_graph_docs_ingest_cli", take)
-    monkeypatch.setattr(srv, "_run_graph_sessions_ingest_cli", take)
-    monkeypatch.setattr("tools.dashboard.unlock_routes.gate_enforced", lambda: True)
-    routes = [r for r in srv.routes if getattr(r, "path", "") in ("/api/graph/docs", "/api/graph/sessions")]
-    assert len(routes) == 2
+def test_only_the_operator_and_a_host_terminal_name_a_folder_to_take_in(sweep, kind):
     for org in ("alpha", "personal") if kind in (KINDS.ORG_SESSION, KINDS.REMOTE_MEMBER) else (None,):
         who = api_auth.ApiPrincipal(kind, subject="auto-1", org=org)
-        for path, body in (("/api/graph/docs", {"path": "/x"}), ("/api/graph/docs", {"path": "/x", "org": "beta"}),
-                           ("/api/graph/sessions", {"project": "/x"}), ("/api/graph/sessions", {"project": "/x", "all": True}),
-                           ("/api/graph/sessions", {"project": ["/x"]}), ("/api/graph/sessions", {"project": ""})):
-            said = _client(who, routes).post(path, json=body).status_code
-            if kind in MAY_NAME_A_PATH:
-                assert said == 200 and taken.pop()
+        for body in ({"project": "/x"}, {"project": "/x", "all": True}, {"project": ["/x"]}, {"project": ""},
+                     {"home": "say"}, {"home": "take in"}, {"home": True, "all": True}, {"home": ""}):
+            said = sweep(who, body).status_code
+            if kind in MAY_NAME_A_FOLDER:
+                assert said == 200 and sweep.taken.pop()
             else:
-                assert said == (403 if who.org_bound else 401) and taken == [], (org, path, body)
+                assert said == (403 if who.org_bound else 401) and sweep.taken == [], (org, body)
 
 
-def test_a_session_still_has_the_machines_sessions_taken_in(world, monkeypatch):
-    taken = []
+def test_a_session_has_the_machines_sessions_taken_in_and_is_told_numbers(world, sweep):
+    said = "  + abc: 1 thoughts, 0 derivations — A PRIVATE TITLE\n\nTotal: 1 new, 2 updated, 3 refreshed, 4 skipped\n"
+    host = api_auth.ApiPrincipal(KINDS.LOCAL_SESSION, subject="host-1")
+    for org in ("alpha", "personal"):
+        answer = sweep(api_auth.ApiPrincipal(KINDS.ORG_SESSION, subject="auto-1", org=org), {"all": True}, (said, "", 0))
+        assert answer.json() == {"ok": True, "output": "Total: 1 new, 2 updated, 3 refreshed, 4 skipped",
+                                 "counts": {"ingested": 1, "updated": 2, "refreshed": 3, "skipped": 4}}
+        assert sweep.taken.pop() == {"all_projects": True, "project": None, "force": False, "home": None}
+        assert "PRIVATE" not in sweep(ALPHA, {"all": True}, ("", "failed at A PRIVATE TITLE", 1)).text
+    assert "A PRIVATE TITLE" in sweep(host, {"all": True}, (said, "", 0)).text
 
-    async def take(**kw):
-        taken.append(kw)
-        return "", "", 0
-    monkeypatch.setattr(srv, "_run_graph_sessions_ingest_cli", take)
-    routes = [r for r in srv.routes if getattr(r, "path", "") == "/api/graph/sessions"]
-    assert _client(ALPHA, routes).post("/api/graph/sessions", json={"all": True}).status_code == 200
-    assert taken == [{"all_projects": True, "project": None, "force": False}]
+
+_OPERATORS = "asked of the operator and a host terminal alone"
+_OWN_RUN = "a name inside the named session's own folder, looked at after links are followed"
+_NO_FILE = "no file: "
+#: Where a caller's word names a file or a folder: (module, function, field),
+#: and why nothing is opened by it that the caller may not read. The folder a
+#: sweep is given is called ``project``, as a workspace is, so it isn't found
+#: here; the tests above ask for it.
+PATHS_FROM_A_CALLER = {
+    ("server.py", "api_graph_sessions", "home"): _OPERATORS,
+    ("server.py", "_resume_session", "file_path"): _OPERATORS + "; else it is this machine's own record",
+    ("server.py", "api_monitor_register", "jsonl_path"): "the dispatcher's route",
+    ("server.py", "api_monitor_register", "run_dir"): "the dispatcher's route",
+    ("server.py", "api_session_output", "path"): _OWN_RUN,
+    ("server.py", "_vm_output", "path"): _OWN_RUN,
+    ("server.py", "api_session_share", "rel_path"): _OWN_RUN + ", when it is shown",
+    ("server.py", "api_session_tail", "before_file"): "one of the session's own transcripts, by its name",
+    ("server.py", "api_session_tail", "after_file"): "one of the session's own transcripts, by its name",
+    ("server.py", "api_upload", "path"): "refused",
+    ("server.py", "api_upload", "file"): _NO_FILE + "what is sent",
+    ("server.py", "api_session_upload", "file"): _NO_FILE + "what is sent",
+    ("server.py", "api_graph_attach", "file"): _NO_FILE + "what is sent",
+    ("server.py", "_worktree_gh", "cwd"): "where a download goes inside the session's own worktree",
+    ("server.py", "_worktree_gh", "toplevel"): "where a download goes inside the session's own worktree",
+    ("github_write_central.py", "_plan", "cwd"): "as in _worktree_gh",
+    ("github_write_central.py", "_plan", "toplevel"): "as in _worktree_gh",
+    ("github_write_central.py", "build_request_planner", "cwd"): "as in _worktree_gh",
+    ("github_write_central.py", "build_request_planner", "toplevel"): "as in _worktree_gh",
+    ("server.py", "api_workspace_local_create", "working_dir"): _NO_FILE + "a stored workspace's",
+    ("migrate_session_uploads_to_machine.py", "_file_is_here", "rel_path"): _NO_FILE + "a stored row's",
+    ("session_harness.py", "_parse_codex_exec_end", "cwd"): _NO_FILE + "a transcript's line, shown",
+    ("session_harness.py", "_upconvert_viewer_attachment", "rel_path"): _NO_FILE + "a transcript's line, shown",
+    ("remote_api.py", "_dispatch", "path"): _NO_FILE + "a route",
+    ("session_relay.py", "dispatch", "path"): _NO_FILE + "a route",
+    ("shared_folder_commit_central.py", "_plan", "folder"): _NO_FILE + "a shared folder's id",
+    ("shared_folder_routes.py", "_caller", "folder"): _NO_FILE + "a shared folder's id",
+    ("shared_folder_host.py", "_declared_mount", "shared_folder"): _NO_FILE + "a shared folder's id",
+    ("shared_folder_view.py", "folder_view", "shared_folder"): _NO_FILE + "a shared folder's id",
+    ("shared_folder_host.py", "granted_body", "read_path"): _NO_FILE + "part of the answer",
+    ("shared_folder_host.py", "granted_body", "working_path"): _NO_FILE + "part of the answer",
+}
+
+
+def test_every_path_a_caller_names_is_decided_on():
+    """A new one: does the server open what it names? Then who may name it is
+    asked first, or better, the caller sends what it holds."""
+    import pathlib
+    named = re.compile(r"(^|_)(path|dir|directory|folder|file|cwd|toplevel|root|home)$")
+    found = set()
+    base = pathlib.Path(srv.__file__).parent
+    for source in base.rglob("*.py"):
+        if "tests" in source.parts:
+            continue
+        for function in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
+                    of, key = node.func.value, node.args[0]
+                elif isinstance(node, ast.Subscript):
+                    of, key = node.value, node.slice
+                else:
+                    continue
+                if isinstance(key, ast.Constant) and isinstance(key.value, str) and named.search(key.value) \
+                        and ast.unparse(of).split(".")[-1] in ("body", "query_params", "path_params", "form", "payload", "data"):
+                    found.add((str(source.relative_to(base)), function.name, key.value))
+    assert found == set(PATHS_FROM_A_CALLER), (sorted(found - set(PATHS_FROM_A_CALLER)), sorted(set(PATHS_FROM_A_CALLER) - found))

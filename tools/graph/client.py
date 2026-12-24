@@ -1533,7 +1533,7 @@ class HttpClient:
     def write_journal_entry(self, payload, *, org=None):
         return self._post("/api/graph/journal", payload, org=org) or {}
 
-    def ingest_sessions(self, *, all_projects=False, project=None, force=False, session=None, org=None):
+    def ingest_sessions(self, *, all_projects=False, project=None, force=False, session=None, org=None, home=False, yes=False):
         body = {}
         if session:
             body["session"] = session
@@ -1541,19 +1541,18 @@ class HttpClient:
             body["all"] = True
         if project:
             body["project"] = project
+        if home:
+            body["home"] = "take in" if yes else "say"
         if force:
             body["force"] = True
         return self._post("/api/graph/sessions", body, org=org) or {}
 
-    def ingest_docs(self, path, *, org=None, force=False):
-        """Ingest documentation files via the dashboard (host-side, RW DB).
-
-        Containers mount the per-org graph DBs read-only, so a direct
-        ``docs-ingest`` write raises ``attempt to write a readonly
-        database``. This routes the ingest through the dashboard, which runs
-        it host-side against the writable DB. Mirrors :meth:`ingest_sessions`.
-        """
-        body = {"path": str(path)}
+    def ingest_docs(self, files, *, org=None, force=False):
+        """Have the dashboard take in the documents *files*, read here: it is
+        sent their text and opens nothing itself. Containers mount the per-org
+        graph DBs read-only, so it does the writing."""
+        body = {"documents": [{"path": str(Path(f).resolve()), "text": Path(f).read_text(encoding="utf-8", errors="replace")}
+                              for f in files]}
         if org:
             body["org"] = org
         if force:

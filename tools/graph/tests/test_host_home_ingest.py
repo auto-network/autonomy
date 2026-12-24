@@ -1,5 +1,5 @@
-"""`graph sessions --all` ingests the operator's own transcripts from the
-read-only home mount (auto-4j8hm, graph://89d3c8df-544 §5, driver S8)."""
+"""`graph sessions --home --yes` ingests the operator's own transcripts from the
+read-only home mount, and nothing else does (auto-4j8hm, graph://89d3c8df-544 §5, driver S8)."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def _sources(org: str = "personal") -> list[dict]:
 def test_sweep_ingests_every_host_transcript_under_the_canonical_home(host_home_env):
     mount, files = host_home_env
 
-    result = catch_up_sweep()
+    result = catch_up_sweep(home=True)
 
     assert result["scanned"] == 3
     assert [r["status"] for r in result["results"]] == ["ingested"] * 3
@@ -103,8 +103,8 @@ def test_sweep_ingests_every_host_transcript_under_the_canonical_home(host_home_
 
 
 def test_second_sweep_ingests_nothing_new(host_home_env):
-    catch_up_sweep()
-    result = catch_up_sweep()
+    catch_up_sweep(home=True)
+    result = catch_up_sweep(home=True)
 
     assert result["unchanged"] == 3
     assert result["changed"] == 0
@@ -127,7 +127,7 @@ def test_a_transcript_recorded_by_the_native_path_is_matched(host_home_env):
         db.close()
     assert row["file_path"] == canonical
 
-    catch_up_sweep()
+    catch_up_sweep(home=True)
 
     rows = [s for s in _sources() if s["file_path"].endswith("aaaa.jsonl")]
     assert [r["id"] for r in rows] == [first["source_id"]]
@@ -138,7 +138,7 @@ def test_absent_mount_is_skipped_silently(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "HOST_HOME_MOUNT", tmp_path / "absent")
     monkeypatch.setattr(ingest, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(ingest.Path, "home", lambda: tmp_path / "node-home")
-    assert ingest._scan_session_files() == []
+    assert ingest._scan_session_files() == [] and ingest.home_session_files() == {}
 
 
 # ── a Codex rollout routes by the cwd it recorded (auto-ebcb9) ──
@@ -163,7 +163,7 @@ def test_a_rollout_whose_cwd_maps_to_an_org_ingests_there(mapped_repo):
     rollout = _rollout(mount, "dddd", f"{HOST_HOME}/workspace/widgets-ng")
 
     assert ingest.session_target_org(rollout) == "anchore"
-    catch_up_sweep()
+    catch_up_sweep(home=True)
     assert [s["file_path"] for s in _sources("anchore")] == [
         f"{HOST_HOME}/" + str(rollout.relative_to(mount))
     ]
@@ -180,3 +180,75 @@ def test_a_rollout_without_a_cwd_ingests_into_personal(mapped_repo):
     mount, _ = mapped_repo
     rollout = _rollout(mount, "ffff", None)
     assert ingest.session_target_org(rollout) == "personal"
+
+
+# ── only when it is asked for ──
+
+
+def _own_session(tmp_path: Path) -> Path:
+    run = tmp_path / "data" / "agent-runs" / "auto-1-20260501-100000"
+    _claude(run / "sessions" / "-w" / "dddd.jsonl", "a session of Autonomy's")
+    (run / "sessions" / ".session_meta.json").write_text(json.dumps({"org": "anchore"}))
+    return run
+
+
+def test_the_ordinary_sweep_leaves_the_home_alone(host_home_env, tmp_path):
+    _own_session(tmp_path)
+    for force in (False, True):
+        result = catch_up_sweep(force=force)
+        assert result["scanned"] == 1 and _sources() == [] and len(_sources("anchore")) == 1
+    assert len(ingest.ingest_all_claude_code()) == 1 and _sources() == []
+
+
+def test_one_sweep_doesnt_end_what_the_other_looks_after(host_home_env, tmp_path):
+    """A file that is gone is not looked at again. That one is only not this sweep's."""
+    mount, files = host_home_env
+    run = _own_session(tmp_path)
+    assert catch_up_sweep(home=True)["changed"] == 3 and catch_up_sweep()["changed"] == 1
+    assert catch_up_sweep(home=True)["sealed"] == catch_up_sweep()["sealed"] == 0
+    _claude(files[0], "it went on")
+    _claude(run / "sessions" / "-w" / "dddd.jsonl", "this one went on too")
+    assert catch_up_sweep()["changed"] == 1 and catch_up_sweep(home=True)["changed"] == 1
+    files[1].unlink()
+    assert catch_up_sweep()["sealed"] == 0 and catch_up_sweep(home=True)["sealed"] == 1
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_it_says_what_it_would_take_in_and_waits_for_the_word(mapped_repo, monkeypatch, capsys, yes):
+    from types import SimpleNamespace
+
+    from tools.graph import cli
+    mount, _ = mapped_repo
+    _rollout(mount, "dddd", f"{HOST_HOME}/workspace/widgets-ng")
+    monkeypatch.setattr(cli, "get_client", lambda: object())
+    cli.cmd_sessions(SimpleNamespace(status=False, session=None, all=False, project=None, home=True, yes=yes, force=False,
+                                     db=ingest.resolve_caller_db_path("personal")))
+    said = capsys.readouterr().out
+    before = said.partition("Nothing has been taken in")[0] if not yes else said.partition("scanned")[0]
+    assert f"2 in {HOST_HOME}/.claude/projects" in before and f"2 in {HOST_HOME}/.codex/sessions" in before
+    assert "3 go to your own space, which your other computers share" in before and "1 go to anchore" in before
+    assert (len(_sources()), len(_sources("anchore"))) == ((3, 1) if yes else (0, 0))
+    assert ("Nothing has been taken in" in said) is not yes and ("transcript" in before) is False
+
+
+def test_a_document_is_named_and_not_opened(host_home_env, tmp_path):
+    db = GraphDB(ingest.resolve_caller_db_path("personal"))
+    try:
+        assert ingest.ingest_document(db, "/nowhere/README.md", "# Of nowhere\n\nit is long enough")["title"] == "Of nowhere"
+        native = ingest.ingest_session_file(db, host_home_env[1][0])
+        name = db.get_source(native["source_id"])["file_path"]
+        assert ingest.ingest_document(db, name, "# Instead of it\n\nlong enough", force=True)["status"] == "skipped"
+        assert db.get_source(native["source_id"])["type"] == "session"
+    finally:
+        db.close()
+
+
+def test_documents_are_markdown(tmp_path):
+    (tmp_path / "a" / "docs").mkdir(parents=True)
+    for name in ("a/README.md", "a/docs/x.md", "a/other.md", "a/key"):
+        (tmp_path / name).write_text("text enough")
+    names = lambda p: [str(f.relative_to(tmp_path)) for f in ingest.documents_at(tmp_path / p)]
+    assert names("a") == ["a/README.md", "a/docs/x.md"] and names("a/other.md") == ["a/other.md"]
+    for p in ("a/key", "nothing"):
+        with pytest.raises(ValueError):
+            ingest.documents_at(tmp_path / p)

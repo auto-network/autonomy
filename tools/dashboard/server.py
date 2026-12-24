@@ -22614,6 +22614,7 @@ async def _run_graph_sessions_ingest_cli(
     all_projects: bool,
     project: str | None,
     force: bool,
+    home: str | None = None,
 ) -> tuple[str, str, int]:
     """Run CPU-heavy session ingest out-of-process.
 
@@ -22622,7 +22623,9 @@ async def _run_graph_sessions_ingest_cli(
     event loop, so this endpoint intentionally uses the graph CLI in host mode.
     """
     cmd = ["graph", "--force-host", "sessions"]
-    if all_projects:
+    if home:
+        cmd += ["--home", "--yes"] if home == "take in" else ["--home"]
+    elif all_projects:
         cmd.append("--all")
     elif project:
         cmd.extend(["--project", project])
@@ -22714,10 +22717,16 @@ async def api_graph_sessions(request):
 
     Anything else (``--all``/``--project``/bare) — unchanged: runs the
     graph CLI in a subprocess so CPU-bound parsing/FTS work cannot stall
-    the event loop.
+    the event loop. It takes in the sessions Autonomy started here.
+
+    ``{"home": "say"}`` tells how many conversations of the operator's own
+    are in their home folder, ``{"home": "take in"}`` takes them in.
+
+    Only the operator and a host terminal name a folder or the home, and only
+    they are told titles; anybody else gets numbers.
     """
     body = await request.json()
-    if "project" in body:                       # a path on this machine
+    if "project" in body or "home" in body:
         refusal = api_auth.require_global_api_authority(request)
         if refusal is not None:
             return refusal
@@ -22756,7 +22765,13 @@ async def api_graph_sessions(request):
             all_projects=all_flag,
             project=project,
             force=force,
+            home=str(body["home"]) if body.get("home") else None,
         )
+        principal = api_auth.principal_from_request(request)
+        told = principal.global_authority or not principal.authenticated      # nobody has set it up: the route let it in
+        if rc != 0 and not told:
+            logger.warning("taking in the sessions failed rc=%s: %s", rc, (stderr or stdout).strip()[-500:])
+            return JSONResponse({"error": "taking in the sessions failed", "rc": rc}, status_code=500)
         if rc != 0:
             return JSONResponse(
                 {"error": stderr.strip() or stdout.strip() or "graph sessions failed", "rc": rc},
@@ -22768,88 +22783,54 @@ async def api_graph_sessions(request):
             f"Total: {counts['ingested']} new, {counts['updated']} updated, "
             f"{counts['refreshed']} refreshed, {counts['skipped']} skipped"
         )
-        return JSONResponse({"ok": True, "output": stdout or summary, "counts": counts})
+        return JSONResponse({"ok": True, "output": (stdout if told else None) or summary, "counts": counts})
 
 
-async def _run_graph_docs_ingest_cli(
-    *,
-    path: str,
-    org: str | None,
-    force: bool,
-) -> tuple[str, str, int]:
-    """Run ``graph docs-ingest`` out-of-process, host-side.
-
-    Containers mount the per-org graph DBs read-only, so ``docs-ingest``
-    cannot write directly. This runs the CLI in ``--force-host`` mode against
-    the writable host DB, pinning the target org via ``GRAPH_ORG``. Parsing
-    markdown and rebuilding FTS indexes is CPU-bound, so — like the session
-    sweep — it runs in a subprocess rather than a worker thread to avoid
-    stalling the event loop under the GIL.
-    """
-    cmd = ["graph", "--force-host", "docs-ingest", path]
-    if force:
-        cmd.append("--force")
-
-    env = os.environ.copy()
-    # Defense in depth: --force-host bypasses HttpClient, and removing
-    # GRAPH_API prevents future CLI path changes from recursing into this API.
-    env.pop("GRAPH_API", None)
-    if org:
-        env["GRAPH_ORG"] = org
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(),
-            timeout=_GRAPH_SESSIONS_INGEST_TIMEOUT,
-        )
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.communicate()
-        return "", "graph docs-ingest timed out", -1
-    return stdout.decode(), stderr.decode(), proc.returncode
+#: What one call may bring: documents, and characters in all.
+_MAX_DOCUMENTS, _MAX_DOCUMENTS_CHARS = 1000, 20_000_000
 
 
 async def api_graph_docs(request):
-    """Ingest documentation files host-side (container-safe).
+    """POST /api/graph/docs: take in documentation.
 
-    Containers mount the per-org graph DBs read-only, so ``graph docs-ingest``
-    cannot write directly and crashes with ``attempt to write a readonly
-    database``. The container CLI POSTs here instead; we run the ingest in a
-    host subprocess (``--force-host``) against the writable DB. Mirrors
-    :func:`api_graph_sessions`.
-
-    Body: ``{"path": <file-or-dir>, "org": <slug?>, "force": <bool?>}``.
-    The path is resolved on the host filesystem — it must be visible to the
-    dashboard process (shared bind mount / worktree), not container-only.
-    So only the operator and a host terminal name one.
+    Body: ``{"documents": [{"path": <its place, a name>, "text": <str>}],
+    "org": <slug?>, "force": <bool?>}``. The caller reads its own files and
+    sends their text (``graph docs-ingest``); nothing on this machine is
+    opened. A session's go into its own organization's store.
     """
-    refusal = api_auth.require_global_api_authority(request)
-    if refusal is not None:
-        return refusal
-    body = await request.json()
-    path = body.get("path")
-    if not path:
-        return JSONResponse({"error": "path required"}, status_code=400)
-    org = body.get("org") or api_auth.organization_scope_from_request(request)
-    force = bool(body.get("force"))
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    documents = body.get("documents") if isinstance(body, dict) else None
+    if not isinstance(documents, list) or not documents or not all(
+            isinstance(d, dict) and isinstance(d.get("text"), str) and isinstance(d.get("path"), str)
+            and d["path"].startswith("/") and d["path"].lower().endswith(".md") and len(d["path"]) <= 1024 for d in documents):
+        return JSONResponse({"error": "documents required: a list of {path, text}, markdown each"}, status_code=400)
+    if len(documents) > _MAX_DOCUMENTS or sum(len(d["text"]) for d in documents) > _MAX_DOCUMENTS_CHARS:
+        return JSONResponse({"error": "too many or too large documents for one call"}, status_code=413)
+    named = body.get("org") if isinstance(body.get("org"), str) else None
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and named and named != principal.org:
+        return JSONResponse({"error": "a session's documents go into its own organization"}, status_code=403)
+    org = principal.org if principal.org_bound else named or api_auth.organization_scope_from_request(request) or "personal"
+    force = body.get("force") is True
+
+    def take_in() -> list[dict]:
+        from tools.graph.db import GraphDB
+        from tools.graph.ingest import ingest_document
+        db = GraphDB.open_org_db(org, mode="rw")
+        try:
+            return [{"path": d["path"], **ingest_document(db, d["path"], d["text"], force)} for d in documents]
+        finally:
+            db.close()
 
     async with _ingest_lock:
-        stdout, stderr, rc = await _run_graph_docs_ingest_cli(
-            path=str(path),
-            org=org,
-            force=force,
-        )
-    if rc != 0:
-        return JSONResponse(
-            {"error": stderr.strip() or stdout.strip() or "graph docs-ingest failed", "rc": rc},
-            status_code=500,
-        )
-    return JSONResponse({"ok": True, "output": stdout})
+        try:
+            results = await asyncio.to_thread(take_in)
+        except FileNotFoundError:
+            return JSONResponse({"error": f"no organization {org!r} here"}, status_code=404)
+    return JSONResponse({"ok": True, "results": results})
 
 
 async def api_graph_attach(request):

@@ -1,141 +1,88 @@
-"""Tests for POST /api/graph/docs — container-aware docs ingestion.
-
-Containers mount the per-org graph DBs read-only, so ``graph docs-ingest``
-cannot write directly (``attempt to write a readonly database``). The
-container CLI POSTs here instead; the dashboard runs the ingest in a
-``--force-host`` subprocess against the writable host DB. Mirrors
-``/api/graph/sessions``.
-"""
-import asyncio
-from unittest.mock import AsyncMock, patch
+"""POST /api/graph/docs: documentation is sent as text. Whoever sends it has
+read it; the dashboard opens nothing by a caller's word."""
+import sqlite3
 
 import pytest
+from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from tools.dashboard import api_auth
+from tools.dashboard import server as srv
+from tools.graph.db import GraphDB
+
+KIND = api_auth.ApiPrincipalKind
+TOOL = {"path": "/workspace/repo/TOOL.md", "text": "# The tool\n\nWhat it does, in a sentence."}
+
 
 @pytest.fixture
-def app():
-    from tools.dashboard.server import app
-    return app
+def ask(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
+        monkeypatch.delenv(name, raising=False)
+    GraphDB.close_all_pooled()
+    for org in ("alpha", "beta", "personal"):
+        GraphDB.create_org_db(org).close()
+
+    def call(body, org="alpha", kind=KIND.ORG_SESSION):
+        who = api_auth.ApiPrincipal(kind, subject="auto-1", org=org if kind is KIND.ORG_SESSION else None)
+
+        class Stamp:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                if scope["type"] == "http":
+                    scope.setdefault("state", {}).update(api_principal=who, api_organization=org)
+                await self.app(scope, receive, send)
+        app = Starlette(routes=[r for r in srv.routes if getattr(r, "path", "") == "/api/graph/docs"])
+        app.add_middleware(Stamp)
+        return TestClient(app, raise_server_exceptions=False).post("/api/graph/docs", json=body)
+
+    def held(org):
+        [path] = [p for p in tmp_path.rglob(f"{org}.db")]
+        with sqlite3.connect(path) as conn:
+            return conn.execute("SELECT type, title, file_path FROM sources").fetchall()
+    call.held = held
+    yield call
+    GraphDB.close_all_pooled()
 
 
-@pytest.fixture
-def client(app):
-    # No-op dispatch_db.init_db which tries to open data/dispatch.db
-    # (may not exist in test/read-only environments)
-    with patch("agents.dispatch_db.init_db"):
-        with TestClient(app) as c:
-            yield c
+def test_a_sessions_documents_go_into_its_own_organization(ask):
+    answer = ask({"documents": [TOOL]})
+    assert answer.status_code == 200
+    [result] = answer.json()["results"]
+    assert (result["path"], result["status"], result["title"]) == (TOOL["path"], "ingested", "The tool")
+    assert ask.held("alpha") == [("docs", "The tool", TOOL["path"])] and ask.held("beta") == ask.held("personal") == []
+    assert ask({"documents": [TOOL]}).json()["results"][0]["status"] == "skipped"
+    assert ask({"documents": [{**TOOL, "text": "# Another title\n\nand its text"}], "force": True}).json()["results"][0]["title"] == "Another title"
+    assert len(ask.held("alpha")) == 1
+    assert ask({"documents": [TOOL], "org": "beta"}).status_code == 403 and ask.held("beta") == []
 
 
-def test_docs_ingest_success(client):
-    """A POST with a path returns the subprocess output."""
-    output = "  + BlindHash TOOL: 4 sections\n\nTotal: 1 ingested, 0 skipped\n"
-    with patch(
-        "tools.dashboard.server._run_graph_docs_ingest_cli",
-        new=AsyncMock(return_value=(output, "", 0)),
-    ):
-        resp = client.post("/api/graph/docs", json={"path": "/workspace/repo/docs"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["ok"] is True
-    assert "1 ingested" in body["output"]
+def test_the_operator_says_where_they_go(ask):
+    assert ask({"documents": [TOOL], "org": "beta"}, org=None, kind=KIND.LOCAL_SESSION).status_code == 200
+    assert ask({"documents": [TOOL]}, org=None, kind=KIND.OPERATOR_COOKIE).status_code == 200
+    assert len(ask.held("beta")) == len(ask.held("personal")) == 1 and ask.held("alpha") == []
+    assert ask({"documents": [TOOL], "org": "nobody"}, org=None, kind=KIND.LOCAL_SESSION).status_code == 404
 
 
-def test_docs_ingest_requires_path(client):
-    """Missing path → 400, no subprocess."""
-    with patch(
-        "tools.dashboard.server._run_graph_docs_ingest_cli",
-        new=AsyncMock(),
-    ) as mock_ingest:
-        resp = client.post("/api/graph/docs", json={})
-    assert resp.status_code == 400
-    assert "path required" in resp.json()["error"]
-    mock_ingest.assert_not_awaited()
+@pytest.mark.parametrize("kind", [KIND.ORG_SESSION, KIND.OPERATOR_COOKIE, KIND.LOCAL_SESSION])
+def test_a_path_alone_is_nothing_to_anybody(ask, tmp_path, kind):
+    """A file is there, and the answer is the same as for one that isn't."""
+    (tmp_path / "there.md").write_text("# It is there\n\nand has a text")
+    said = [ask(body, kind=kind) for name in ("there.md", "not-there.md") for body in (
+        {"path": str(tmp_path / name)}, {"documents": [{"path": str(tmp_path / name)}]}, {"documents": [str(tmp_path / name)]})]
+    assert {(a.status_code, a.text) for a in said} == {(400, said[0].text)}
+    assert ask.held("alpha") == ask.held("personal") == []
 
 
-def test_docs_ingest_forwards_org_from_header_and_force(client):
-    """org (from X-Graph-Org) and force flow to the subprocess helper."""
-    mock_ingest = AsyncMock(return_value=("Total: 0 ingested, 1 skipped\n", "", 0))
-    with patch(
-        "tools.dashboard.server._run_graph_docs_ingest_cli",
-        new=mock_ingest,
-    ):
-        resp = client.post(
-            "/api/graph/docs",
-            json={"path": "/tmp/TOOL.md", "force": True},
-            headers={"X-Graph-Org": "blindhash"},
-        )
-    assert resp.status_code == 200
-    mock_ingest.assert_awaited_once_with(
-        path="/tmp/TOOL.md",
-        org="blindhash",
-        force=True,
-    )
+@pytest.mark.parametrize("body", [{}, [], {"documents": []}, {"documents": [{**TOOL, "path": "/x/key"}]}, {"documents": [{**TOOL, "path": "TOOL.md"}]},
+                                  {"documents": [{**TOOL, "text": 5}]}, {"documents": [TOOL, None]}])
+def test_only_documents_are_taken(ask, body):
+    assert ask(body).status_code == 400 and ask.held("alpha") == []
 
 
-def test_docs_ingest_body_org_overrides_header(client):
-    """An explicit body ``org`` wins over the header."""
-    mock_ingest = AsyncMock(return_value=("Total: 1 ingested, 0 skipped\n", "", 0))
-    with patch(
-        "tools.dashboard.server._run_graph_docs_ingest_cli",
-        new=mock_ingest,
-    ):
-        client.post(
-            "/api/graph/docs",
-            json={"path": "/tmp/x", "org": "blindhash"},
-            headers={"X-Graph-Org": "autonomy"},
-        )
-    _, kwargs = mock_ingest.call_args
-    assert kwargs["org"] == "blindhash"
-
-
-def test_docs_ingest_error_returns_500(client):
-    """Subprocess failure (e.g. path not found host-side) surfaces as 500."""
-    with patch(
-        "tools.dashboard.server._run_graph_docs_ingest_cli",
-        new=AsyncMock(return_value=("", "Error: /nope not found", 1)),
-    ):
-        resp = client.post("/api/graph/docs", json={"path": "/nope"})
-    assert resp.status_code == 500
-    assert "not found" in resp.json()["error"]
-
-
-def test_docs_ingest_cli_uses_host_mode_and_pins_org(monkeypatch):
-    """The subprocess bypasses GRAPH_API (no recursion) and pins GRAPH_ORG."""
-    from tools.dashboard import server
-
-    seen = {}
-
-    class FakeProc:
-        returncode = 0
-
-        async def communicate(self):
-            return b"Total: 2 ingested, 0 skipped\n", b""
-
-    async def fake_create_subprocess_exec(*cmd, stdout, stderr, env):
-        seen["cmd"] = cmd
-        seen["env"] = env
-        return FakeProc()
-
-    monkeypatch.setenv("GRAPH_API", "https://localhost:8080")
-    with patch("asyncio.create_subprocess_exec", new=fake_create_subprocess_exec):
-        stdout, stderr, rc = asyncio.run(
-            server._run_graph_docs_ingest_cli(
-                path="/workspace/repo/docs",
-                org="blindhash",
-                force=True,
-            )
-        )
-
-    assert rc == 0
-    assert "2 ingested" in stdout
-    assert seen["cmd"] == (
-        "graph",
-        "--force-host",
-        "docs-ingest",
-        "/workspace/repo/docs",
-        "--force",
-    )
-    assert "GRAPH_API" not in seen["env"]
-    assert seen["env"]["GRAPH_ORG"] == "blindhash"
+def test_there_is_a_limit(ask, monkeypatch):
+    monkeypatch.setattr(srv, "_MAX_DOCUMENTS_CHARS", 10)
+    assert ask({"documents": [TOOL]}).status_code == 413
+    assert ask({"documents": [TOOL] * (srv._MAX_DOCUMENTS + 1)}).status_code == 413

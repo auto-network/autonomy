@@ -202,7 +202,6 @@ from .ingest import (
     ingest_claude_code_project, ingest_all_claude_code, catch_up_sweep,
     ingest_session_file, refresh_session_source,
     ingest_status_file, ingest_status_dir, ingest_git_commits,
-    ingest_doc_file, ingest_docs_dir,
 )
 from .duration import parse_duration as _shared_parse_duration
 from .playbooks import get_catalog, get_playbook_status, save_playbook
@@ -2278,6 +2277,26 @@ def _print_session_status(since: str | None = None, show_topics: bool = False):
     )
 
 
+def _say_what_the_home_holds(yes: bool) -> bool:
+    """Say which conversations in the operator's home would be taken in, from
+    where and to where; whether to go on."""
+    from collections import Counter
+
+    from .ingest import _normalize_session_path, home_session_files, session_target_org
+    found = home_session_files()
+    if not found:
+        print("No conversations of yours are in this computer's home folder.")
+        return False
+    print("Your own conversations in this computer's home folder:")
+    for folder, files in found.items():
+        print(f"  {len(files)} in {_normalize_session_path(folder)}")
+    for org, n in Counter(session_target_org(f) for files in found.values() for f in files).items():
+        print(f"  {n} go to {'your own space, which your other computers share' if org == 'personal' else org}")
+    if not yes:
+        print("Nothing has been taken in. To do it: graph sessions --home --yes")
+    return yes
+
+
 def cmd_sessions(args):
     """Ingest Claude Code sessions."""
     if args.status:
@@ -2300,7 +2319,7 @@ def cmd_sessions(args):
     # scan — AUTONOMY_SESSION is only set inside a session container, so
     # host/CI invocations of bare `graph sessions` are unaffected.
     session_target = args.session
-    if not session_target and not args.all and not args.project:
+    if not session_target and not args.all and not args.project and not args.home:
         session_target = os.environ.get("AUTONOMY_SESSION") or None
 
     client = get_client()
@@ -2322,6 +2341,8 @@ def cmd_sessions(args):
             all_projects=bool(args.all),
             project=args.project,
             force=bool(getattr(args, "force", False)),
+            home=args.home,
+            yes=args.yes,
         ) or {}
         output = result.get("output") or ""
         if output:
@@ -2358,9 +2379,12 @@ def cmd_sessions(args):
     route_per_session = os.environ.get("GRAPH_DB") is None
     sessions_db = None if route_per_session else db
 
-    if args.all:
+    if args.home and not _say_what_the_home_holds(args.yes):
+        db.close()
+        return
+    if args.all or args.home:
         # W4: manifest-driven catch-up sweep, not the legacy full reparse.
-        sweep = catch_up_sweep(force=args.force)
+        sweep = catch_up_sweep(force=args.force, home=args.home)
         print(f"  scanned {sweep['scanned']}, changed {sweep['changed']}, "
               f"unchanged {sweep['unchanged']}, sealed {sweep['sealed']}, "
               f"db_opens {sweep['db_opens']} across {sweep['orgs_touched']} org(s)")
@@ -3019,48 +3043,35 @@ def cmd_ingest_session(args):
 def cmd_docs_ingest(args):
     """Ingest documentation files.
 
-    Container-aware: in HttpClient mode the per-org DBs are mounted
-    read-only, so a direct GraphDB write fails with ``attempt to write a
-    readonly database``. Route the ingest through the dashboard API (which
-    runs it host-side against the writable DB), mirroring ``cmd_move`` and
-    ``ingest_sessions``.
+    They are read here, by whoever runs the command. In HttpClient mode the
+    dashboard is sent their text, since the per-org DBs are mounted read-only.
     """
+    from .ingest import documents_at, ingest_doc_file
+    try:
+        files = documents_at(args.path)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not files:
+        print("No documents there.")
+        return
     client = get_client()
     if isinstance(client, HttpClient):
         try:
-            result = client.ingest_docs(args.path, org=args.org, force=args.force)
+            results = client.ingest_docs(files, org=args.org, force=args.force)["results"]
         except GraphHttpError as e:
             print(f"Error: docs-ingest via dashboard failed: {e}", file=sys.stderr)
             sys.exit(1)
-        output = (result or {}).get("output")
-        if output:
-            print(output.rstrip("\n"))
-        else:
-            print(json.dumps(result, indent=2))
-        return
-
-    db = GraphDB(_get_db_path(args.org) if args.org else args.db)
-    path = Path(args.path)
-
-    if path.is_file():
-        result = ingest_doc_file(db, path, force=args.force)
-        print(json.dumps(result, indent=2))
-    elif path.is_dir():
-        results = ingest_docs_dir(db, path, force=args.force)
-        ingested = [r for r in results if r["status"] == "ingested"]
-        skipped = [r for r in results if r["status"] == "skipped"]
-
-        for r in ingested:
-            print(f"  + {r.get('title', '?')[:60]}: {r.get('thoughts', 0)} sections")
-
-        if skipped:
-            print(f"  ({len(skipped)} already ingested)")
-        print(f"\nTotal: {len(ingested)} ingested, {len(skipped)} skipped")
     else:
-        print(f"Error: {path} not found", file=sys.stderr)
-        sys.exit(1)
-
-    db.close()
+        db = GraphDB(_get_db_path(args.org) if args.org else args.db)
+        try:
+            results = [ingest_doc_file(db, f, force=args.force) for f in files]
+        finally:
+            db.close()
+    ingested = [r for r in results if r["status"] == "ingested"]
+    for r in ingested:
+        print(f"  + {r.get('title', '?')[:60]}: {r.get('thoughts', 0)} sections")
+    print(f"\nTotal: {len(ingested)} ingested, {len(results) - len(ingested)} skipped")
 
 
 def cmd_status_ingest(args):
@@ -6615,6 +6626,8 @@ def main():
     p.add_argument("--session", help="Ingest only this tmux session (by name); bare `graph sessions` defaults to $AUTONOMY_SESSION when set")
     p.add_argument("--all", action="store_true", help="Catch-up sweep: manifest-driven, ingest all changed sessions across all projects")
     p.add_argument("--project", help="Specific project path")
+    p.add_argument("--home", action="store_true", help="Your own conversations from this computer's home folder: says how many and from where; with --yes takes them in (the operator or a host terminal)")
+    p.add_argument("--yes", action="store_true", help="With --home: take them in")
     p.add_argument("--force", action="store_true", help="Re-ingest existing sessions")
     p.add_argument("--status", action="store_true", help="Show session status table from dashboard.db (live-only unless --since)")
     p.add_argument("--since", help="With --status: include dead+live sessions active in the last duration (e.g. 10m, 2h, 12h, 3d)")

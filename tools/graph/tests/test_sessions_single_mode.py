@@ -24,7 +24,7 @@ def _args(**kw) -> argparse.Namespace:
         "session": None, "all": False, "project": None, "force": False,
     }
     defaults.update(kw)
-    return argparse.Namespace(**defaults)
+    return argparse.Namespace(**{"home": False, "yes": False, **defaults})
 
 
 class TestExplicitSessionFlag:
@@ -113,7 +113,7 @@ class TestAllRoutesThroughCatchUpSweep:
              patch("tools.graph.cli.ingest_all_claude_code") as mock_legacy:
             graph_cli.cmd_sessions(_args(all=True, force=True))
 
-        mock_sweep.assert_called_once_with(force=True)
+        mock_sweep.assert_called_once_with(force=True, home=False)
         mock_legacy.assert_not_called()
         out = capsys.readouterr().out
         assert "scanned 5" in out

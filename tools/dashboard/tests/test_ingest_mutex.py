@@ -58,6 +58,7 @@ def test_single_call_passes_flags(client):
         all_projects=True,
         project=None,
         force=True,
+        home=None,
     )
 
 

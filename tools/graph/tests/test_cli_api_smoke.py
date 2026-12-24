@@ -1114,62 +1114,48 @@ def test_cmd_move_routes_through_api(
         nc.close()
 
 
-def test_cmd_docs_ingest_routes_through_api(monkeypatch, capsys):
-    """In HttpClient mode ``graph docs-ingest`` must POST to the dashboard
-    instead of opening a read-only org DB directly (auto-wnj15).
-
-    The container mounts the per-org DBs read-only, so a direct write raises
-    ``attempt to write a readonly database``. This pins that the CLI routes
-    the ingest through ``HttpClient.ingest_docs`` and never touches GraphDB.
-    """
+def test_cmd_docs_ingest_routes_through_api(monkeypatch, capsys, tmp_path):
+    """In HttpClient mode ``graph docs-ingest`` must send the documents to the
+    dashboard instead of opening a read-only org DB directly (auto-wnj15)."""
     from tools.graph import client as client_mod
 
     captured: dict = {}
+    (tmp_path / "README.md").write_text("# Read me")
 
     class _StubHttpClient(client_mod.HttpClient):
         def __init__(self):
             pass
 
-        def ingest_docs(self, path, *, org=None, force=False):
-            captured["path"] = path
-            captured["org"] = org
-            captured["force"] = force
-            return {"ok": True, "output": "Total: 3 ingested, 0 skipped"}
+        def ingest_docs(self, files, *, org=None, force=False):
+            captured.update(files=files, org=org, force=force)
+            return {"ok": True, "results": [{"status": "ingested", "title": "Read me", "thoughts": 1}, {"status": "skipped"}]}
 
     monkeypatch.setattr(graph_cli, "get_client", lambda: _StubHttpClient())
+    graph_cli.cmd_docs_ingest(_cli_args(path=str(tmp_path), org="blindhash", force=True))
 
-    args = _cli_args(path="/workspace/repo/docs", org="blindhash", force=True)
-    graph_cli.cmd_docs_ingest(args)
-
-    assert captured == {
-        "path": "/workspace/repo/docs",
-        "org": "blindhash",
-        "force": True,
-    }
+    assert captured == {"files": [tmp_path / "README.md"], "org": "blindhash", "force": True}
     out = capsys.readouterr().out
-    assert "3 ingested" in out
+    assert "+ Read me: 1 sections" in out and "1 ingested, 1 skipped" in out
 
 
-def test_cmd_docs_ingest_http_error_exits_1(monkeypatch, capsys):
-    """A dashboard failure surfaces as a clean message + exit 1, never a
-    raw ``readonly database`` traceback (the reported symptom)."""
+def test_cmd_docs_ingest_http_error_exits_1(monkeypatch, capsys, tmp_path):
+    """A dashboard failure, or a file that is no document, surfaces as a clean
+    message + exit 1, never a raw traceback."""
     from tools.graph import client as client_mod
 
     class _StubHttpClient(client_mod.HttpClient):
         def __init__(self):
             pass
 
-        def ingest_docs(self, path, *, org=None, force=False):
+        def ingest_docs(self, files, *, org=None, force=False):
             raise client_mod.GraphHttpError("boom", 500)
 
     monkeypatch.setattr(graph_cli, "get_client", lambda: _StubHttpClient())
-
-    args = _cli_args(path="/tmp/x", org=None, force=False)
-    with pytest.raises(SystemExit) as exc_info:
-        graph_cli.cmd_docs_ingest(args)
-    assert exc_info.value.code == 1
-    err = capsys.readouterr().err
-    assert "docs-ingest via dashboard failed" in err
+    for name, said in (("x.md", "docs-ingest via dashboard failed"), ("x.key", "not a markdown document")):
+        (tmp_path / name).write_text("text")
+        with pytest.raises(SystemExit) as exc_info:
+            graph_cli.cmd_docs_ingest(_cli_args(path=str(tmp_path / name), org=None, force=False))
+        assert exc_info.value.code == 1 and said in capsys.readouterr().err
 
 
 # ── Read-command smoke for previously-bypassed commands ──────

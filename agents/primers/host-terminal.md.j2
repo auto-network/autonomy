@@ -69,11 +69,14 @@ operations (force push, dropping databases, removing volumes, killing sessions).
 
 `/host-home` is the operator's home directory on the machine, mounted
 read-only. Nothing here can be written; a write fails with a read-only
-filesystem error. Two bootstrap verbs read from it:
+filesystem error. Two bootstrap verbs read from it. The second says how many
+of the operator's own conversations are there, from which folders and where
+they would go, and takes in nothing. Tell the operator, and add `--yes` only
+when they say so:
 
 ```bash
 graph credentials import --home /host-home   # import the operator's existing Claude/Codex sign-ins
-graph sessions --all                         # ingest transcripts, including the operator's own under /host-home
+graph sessions --home                        # the operator's own conversations under /host-home
 ```
 
 ## Reaching the Host
