@@ -16703,7 +16703,7 @@ async def page_index(request):
     # Empty-state gate (bead auto-inpkd): once the harness is set up but the
     # machine still lacks an identity or an organization, the Welcome shell
     # renders — same server-side-decision pattern, one layer up.
-    if _welcome_gate_open():
+    if await asyncio.to_thread(_welcome_gate_open):
         return _welcome_page()
     # Home is where the operator's questions and their sessions' answers are.
     # Whether it goes straight back to the last session is the page's own rule
