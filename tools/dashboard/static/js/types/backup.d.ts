@@ -73,6 +73,8 @@ export interface BackupRunV1 {
   offsite?: 'complete' | 'incomplete' | 'failed' | 'skipped' | 'unknown';
   /** What the offsite copy went without: files (how many) and folders ([{folder, files}], at most 20). Never a file's own name */
   offsite_unread?: Record<string, unknown>;
+  /** Copies there after this run, this one among them; 0 when it doesn't say */
+  kept?: number;
   /** Files or folders that couldn't be read, or vanished meanwhile; stores names the first of them */
   unread?: number;
   /** Failure reasons, verbatim from the engine */

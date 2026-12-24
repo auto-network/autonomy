@@ -209,6 +209,7 @@ class BackupRunV1(SettingSchema):
         description="What the offsite copy went without: files (how many) "
                     "and folders ([{folder, files}], at most 20). Never a "
                     "file's own name")
+    kept: int = field(default=0, description="Copies there after this run, this one among them; 0 when it doesn't say")
     unread: int = field(default=0, description="Files or folders that couldn't be read, or vanished meanwhile; stores names the first of them")
     failures: list = field(
         default_factory=list, element=str,

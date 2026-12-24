@@ -108,7 +108,7 @@ def test_the_computers_own_disk_keeps_more_room(node, monkeypatch):
 
 def test_fewer_are_kept_where_there_is_little_room(node, monkeypatch):
     first = node()["bytes"]
-    need = min(portability.taken_sizes(node.volume, None)[0], 2 * first)
+    need = nb.next_takes(portability.taken_sizes(node.volume, None)[0], first)
     room = [nb.SPARE + need + first * 5 // 2]
 
     def usage(path):
@@ -339,6 +339,7 @@ def test_the_drives_of_windows_under_wsl(disks):
 def test_what_stays_free():
     gb = 2 ** 30
     assert (nb.reserve(50 * gb, True), nb.reserve(885 * gb, True), nb.reserve(885 * gb, False)) == (10 * gb, 885 * gb // 10, gb)
+    assert nb.reserve(2 * gb, False) == 2 * gb // 20
 
 
 def test_our_own_folder_on_a_disk(tmp_path):

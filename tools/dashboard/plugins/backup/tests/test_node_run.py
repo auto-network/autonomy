@@ -124,6 +124,7 @@ def test_only_places_that_took_a_test_write_are_offered_other_disks_first(monkey
     monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
     disks = [{"path": "/mnt/T7", "same_disk": False}, {"path": "/mnt/locked", "same_disk": False}, {"path": "/mnt/c", "same_disk": True}]
     monkeypatch.setattr(nr, "_place", lambda: PLACE)
+    monkeypatch.setattr(nr, "_runs", lambda: [])
 
     def call(verb, source, look_only=False, timeout=60, under=""):
         if verb[0] in ("disks", "size"):
@@ -141,6 +142,7 @@ def test_on_windows_its_drives_have_their_names_and_linux_no_more_room_than_c(mo
     from tools.graph import settings_ops
     monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
     monkeypatch.setattr(nr, "_place", lambda: None)
+    monkeypatch.setattr(nr, "_runs", lambda: [])
     monkeypatch.setattr(nr, "_node_name", lambda: PLACE["node"])
     rows = []
     monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, row, *, org: rows.append(row))
@@ -167,6 +169,7 @@ def test_linux_under_windows_whose_drive_cannot_be_asked(monkeypatch):
     """It would say a terabyte that isn't there: no number then, and the others first."""
     monkeypatch.setenv("AUTONOMY_HOST_HOME", "/home/ann")
     monkeypatch.setattr(nr, "_place", lambda: PLACE)
+    monkeypatch.setattr(nr, "_runs", lambda: [])
     for drives in ([], [{"path": "/mnt/c", "same_disk": True, "drive": "C:"}]):
         disks = [{"path": "/mnt/d", "same_disk": False, "drive": "D:"}, *drives]
         monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60, under="": {
@@ -199,6 +202,7 @@ def test_a_place_without_room_is_refused_and_one_with_little_keeps_fewer(monkeyp
     from tools.graph import settings_ops
     rows, free = [], [15]
     monkeypatch.setattr(nr, "_place", lambda: None)
+    monkeypatch.setattr(nr, "_runs", lambda: [])
     monkeypatch.setattr(nr, "_node_name", lambda: PLACE["node"])
     monkeypatch.setattr(settings_ops, "upsert_by_key", lambda set_id, rev, key, row, *, org: rows.append(row))
     monkeypatch.setattr(nr, "call", lambda verb, source, look_only=False, timeout=60, under="": {"ok": True, "taken": 10 * GB} if verb == ["size"] else
@@ -254,6 +258,29 @@ def test_the_last_good_copy_is_never_forgotten(rows):
     assert state.judge(list(rows.items()), [], NOW + 70 * 3600)["good_at"] > 0
     shown = nr.view()["backups"]
     assert [b["ok"] for b in shown] == [False, True]         # that it fails, and what there is
+
+
+def test_the_page_lists_the_copies_that_are_there(rows):
+    """Somebody who taps often sees no copy that has gone meanwhile."""
+    for second in range(6):
+        nr.record(datetime.fromtimestamp(NOW + second * 60, timezone.utc), {"ok": True, "bytes": 5 + second, "kept": min(3, second + 1)}, PLACE)
+    assert [b["bytes"] for b in nr.view()["backups"]] == [10, 9, 8]
+    nr.record(datetime.fromtimestamp(NOW + 999, timezone.utc), {"ok": False, "why": "full"}, PLACE)
+    assert [b["ok"] for b in nr.view()["backups"]] == [False, True, True, True]
+    from tools.dashboard.plugins.backup.entrypoints.schemas import BackupRunV1
+    for row in rows.values():
+        BackupRunV1.validate(row)
+
+
+def test_room_is_counted_by_the_copy_once_there_is_one(rows, monkeypatch):
+    mb = 2 ** 20
+    monkeypatch.setattr(nr, "call", lambda *a, **k: {"ok": True, "taken": 900 * mb})
+    assert nr._taken() == 900 * mb
+    nr.record(datetime.fromtimestamp(NOW, timezone.utc), {"ok": True, "bytes": 260 * mb, "kept": 1}, PLACE)
+    assert nr._taken() == 325 * mb
+    stick = {"free": 1900 * mb, "total": 1900 * mb, "mine": 0, "same_disk": False}
+    assert nr.room_for(stick, nr._taken()) == 4              # one more has to fit beside those kept
+    assert nr.room_for({**stick, "free": 1100 * mb, "total": 1100 * mb}, nr._taken()) == 2
 
 
 @pytest.mark.parametrize("digest,tag,has,link", [

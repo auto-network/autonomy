@@ -280,8 +280,14 @@ def find_disks(mountinfo: str, ours: tuple[str, str, str, str]) -> list[dict]:
 
 def reserve(total: int, same: bool) -> int:
     """What stays free. The computer's own disk needs room: a full one stops
-    Docker and every session."""
-    return max(10 * SPARE, total // 10) if same else SPARE
+    Docker and every session. Of a small other one a twentieth is enough."""
+    return max(10 * SPARE, total // 10) if same else min(SPARE, total // 20)
+
+
+def next_takes(taken: int, last: int) -> int:
+    """What the next copy takes at most: *taken* is the data's size as it lies
+    there, *last* what the newest copy takes, 0 without one."""
+    return min(taken, last + last // 4) if last else taken
 
 
 def _check_place(to: Path, place: str) -> None:
@@ -307,7 +313,7 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     before = _own(to, node)
     # A copy is about half the data; the first one has nothing to go by.
     taken, largest = portability.taken_sizes(volume, org_files)
-    need = min(taken, 2 * before[-1].stat().st_size) if before else taken
+    need = next_takes(taken, before[-1].stat().st_size if before else 0)
     disk = _room(to)
     spare = reserve(disk.total, same)
     if disk.free < need + spare:
@@ -337,7 +343,7 @@ def run(volume: Path, to: Path, *, node: str, place: str, keep: int, org_files: 
     copies = _own(to, node)
     # Room for the next one is made now that this one is whole. Two are left in
     # any case, where there was room for two: better no new one, which is said.
-    need = min(taken, 2 * target.stat().st_size)
+    need = next_takes(taken, target.stat().st_size)
     while len(copies) > max(1, keep) or (len(copies) > min(2, keep) and _room(to).free < need + spare):
         copies.pop(0).unlink(missing_ok=True)
     return {"file": target.name, "bytes": target.stat().st_size, "kept": len(_own(to, node)),

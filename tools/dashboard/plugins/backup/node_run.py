@@ -198,6 +198,7 @@ def record(started: datetime, ended: dict, place: dict) -> str:
            "origin": "node", "backup_root": place.get("label", ""), "total_bytes": int(ended.get("bytes") or 0),
            "offsite": "skipped", "exit_code": 0 if ended["ok"] else 1,
            "failures": [] if ended["ok"] else [SAID[why]], "unread": skipped if ended["ok"] else 0,
+           "kept": int(ended.get("kept") or 0),
            "stores": [{"name": name, "action": "copy", "status": "error", "reason": "couldn't be read"}
                       for name in (ended.get("skipped") or {}).get("first", [])[:20]] if ended["ok"] and skipped else []}
     key = f"daily:{started:%Y%m%d-%H%M%S}"
@@ -272,11 +273,15 @@ def room_for(place: dict, taken: int) -> int:
 
 
 def _taken() -> int:
-    """What a copy takes at most; it is about half of that where the data is text."""
+    """What the next copy takes at most, by the last one once there is one: it
+    is about half of the data where that is text. 0: not known."""
+    from tools.node_backup import next_takes
+    last = next((int(p.get("total_bytes") or 0) for _k, p in _runs() if p["verdict"] == "complete"), 0)
     try:
-        return int(call(["size"], "/", look_only=True, timeout=180).get("taken") or 0)
+        taken = int(call(["size"], "/", look_only=True, timeout=180).get("taken") or 0)
     except (subprocess.TimeoutExpired, RuntimeError):
-        return 0
+        taken = 0
+    return next_takes(taken, last) if taken else last + last // 4
 
 
 def _node() -> str:
@@ -389,7 +394,8 @@ def view() -> dict:
     newest = runs[0][1] if runs else None
     restore, releases = restore_lines()
     # What there is to go back to, and that the last try failed; not each of its tries.
-    shown = ([newest] if newest and newest["verdict"] == "failed" else []) + [p for _k, p in runs if p["verdict"] == "complete"][:7]
+    good = [p for _k, p in runs if p["verdict"] == "complete"]
+    shown = ([newest] if newest and newest["verdict"] == "failed" else []) + good[:(good[0].get("kept") if good else 0) or KEEP]
     return {
         "destination": {"id": place["source"], "name": place["label"], "path": _shown_on(place["label"], place["source"]),
                         "same_disk": place.get("same_disk", True), "keeps": place["keep"]} if place else None,
