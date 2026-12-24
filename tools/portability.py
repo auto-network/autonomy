@@ -18,6 +18,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -134,6 +135,7 @@ def _copy_directory(
             links.append({"path": _relative_to(item, root), "target": os.readlink(item)})
             continue
         elif item.is_symlink() or not (item.is_dir() or item.is_file()):
+            item.lstat()        # gone since it was listed: somebody is still writing
             not_files += 1
             continue
         if item.is_dir():
@@ -636,7 +638,10 @@ def restore_snapshot(
     ) as temporary:
         stage = Path(temporary)
         staged_beads_output: Path | None = None
-        _safe_extract(source, stage)
+        try:
+            _safe_extract(source, stage)
+        except (EOFError, zlib.error, tarfile.TarError) as exc:
+            raise PortabilityError(f"the copy is cut off or damaged: {exc}") from exc
         manifest = _load_and_validate_snapshot(stage)
         beads = manifest["beads"]
         requested_beads = Path(beads_output).resolve() if beads_output else None
@@ -845,6 +850,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="consistent beads.sql exported from the quiesced Dolt volume",
     )
 
+    snapshot.add_argument(
+        "--beside", action="append", default=[], metavar="PATH",
+        help="another volume of the node; it is not copied, and named when something is in it",
+    )
     restore = sub.add_parser("restore", help="restore into an absent fresh volume")
     restore.add_argument("artifact", help="snapshot .tar.gz")
     restore.add_argument("volume", help="fresh target volume path")
@@ -905,12 +914,23 @@ def main(argv: list[str] | None = None) -> int:
     except PortabilityError as exc:
         print(f"portability: {exc}", file=sys.stderr)
         return 2
+    except FileNotFoundError as exc:
+        if args.command != "snapshot":
+            raise
+        print("No copy was made: a session is still at work. Stop it and try again. "
+              f"({exc.filename} went away meanwhile.)", file=sys.stderr)
+        return 2
     print(json.dumps(result, sort_keys=True))
     if args.command == "snapshot":
         left = {row["name"].encode("utf-8", "replace").decode("utf-8"): _size(row["size"]) for row in result["left_out"]}
         if "repos" in left:
             print(f"NOT in this copy: your sessions' code (repos, {left.pop('repos')}). Commits that were never "
                   "pushed are only on this computer.", file=sys.stderr)
+        for beside in map(Path, args.beside):
+            size = sum(path.lstat().st_size for path in beside.rglob("*") if path.is_file() and not path.is_symlink())
+            if size:
+                print(f"NOT in this copy: files given to your organizations' workspaces (the volume "
+                      f"autonomy-{beside.name}, {_size(size)}).", file=sys.stderr)
         if left:
             print("Not in this copy: " + ", ".join(f"{name} ({size})" for name, size in left.items()), file=sys.stderr)
     if args.command == "snapshot" and result["links_left_out"]:

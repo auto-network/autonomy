@@ -497,9 +497,15 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
     (tmp_path / "old/logs").mkdir()
     (tmp_path / "old/logs/dashboard.log").write_bytes(b"x" * 2_500_000)
     (tmp_path / "old/personal.db-wal").write_bytes(b"")
+    (tmp_path / "orgs/shed").mkdir(parents=True)
     artifact = tmp_path / "copy.tar.gz"
-    assert main(["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced"]) == 0
+    command = ["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced", "--beside", str(tmp_path / "orgs")]
+    assert main(command) == 0
     assert capsys.readouterr().err == "Not in this copy: logs (2 MB)\n"
+    (tmp_path / "orgs/shed/plan.pdf").write_bytes(b"x" * 5_000)
+    artifact.unlink()
+    assert main(command) == 0
+    assert "NOT in this copy: files given to your organizations' workspaces (the volume autonomy-orgs, 5 KB)" in capsys.readouterr().err
     assert main(["restore", str(artifact), str(tmp_path / "new")]) == 0
     assert capsys.readouterr().err == ""
     for name, data in files.items():
@@ -623,6 +629,24 @@ def test_what_a_finder_could_sign_in_with_is_in_no_copy(tmp_path, capsys, monkey
     assert (tmp_path / "third/personal.db").is_file()
 
 
+def test_a_file_that_goes_away_meanwhile_means_a_session_at_work(tmp_path, capsys, monkeypatch):
+    from tools import portability
+
+    files = _small_node(tmp_path / "old")
+    copy = shutil.copy2
+
+    def gone(source, target, **more):
+        if str(source).endswith("u.jsonl"):
+            Path(source).unlink()
+        return copy(source, target, **more)
+
+    monkeypatch.setattr(portability.shutil, "copy2", gone)
+    assert "agent-runs/s/u.jsonl" in files
+    assert portability.main(["snapshot", str(tmp_path / "old"), str(tmp_path / "copy.tar.gz"), "--quiesced"]) == 2
+    assert "No copy was made: a session is still at work. Stop it and try again." in capsys.readouterr().err
+    assert not (tmp_path / "copy.tar.gz").exists() and not list(tmp_path.glob(".*"))
+
+
 def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
     from tools.portability import main
 
@@ -675,6 +699,10 @@ def test_torn_snapshot_is_detected_before_restore(tmp_path):
         archive.add(unpacked / "volume", arcname="volume")
 
     target = tmp_path / "target"
+    cut = tmp_path / "cut.tar.gz"
+    cut.write_bytes(artifact.read_bytes()[:900])
+    with pytest.raises(PortabilityError, match="cut off or damaged"):
+        restore_snapshot(cut, target)
     with pytest.raises(PortabilityError, match="hash mismatch"):
         restore_snapshot(torn, target)
     assert not target.exists()

@@ -24,6 +24,8 @@
 #                        same network reach it; without it a new node is reachable
 #                        from this computer only (.env: DASHBOARD_BIND)
 #   --only-this-computer closes it to them again
+#   --restore FILE       on a computer without Autonomy: bring back the one in this copy
+#                        (DEPLOY.md, "Portable snapshot and restore")
 #   --host-home PATH     the operator's home, where existing Claude/Codex/Grok
 #                        sign-ins are found (default: the .env value, else the
 #                        invoking user's home, also under sudo; never /root
@@ -83,7 +85,7 @@ sha256_check() {  # sha256_check <sha256> <file>
 }
 
 ARGS=("$@")
-LOCK="" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0 OPEN=""
+LOCK="" PORT="" HTTP_PORT="" INSTALL_DOCKER=0 YES=0 HOST_HOME="" ALLOW_DOWNGRADE=0 OPEN="" RESTORE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --lock) LOCK="$2"; shift 2 ;;
@@ -93,9 +95,10 @@ while [[ $# -gt 0 ]]; do
         --yes) YES=1; shift ;;
         --open-to-network) OPEN=1; shift ;;
         --only-this-computer) OPEN=0; shift ;;
+        --restore) RESTORE="$2"; shift 2 ;;
         --host-home) HOST_HOME="$2"; shift 2 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
-        -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -137,6 +140,10 @@ confirm() {
     read -r -p "$1 [y/N] " answer
     [[ "$answer" == y || "$answer" == Y ]]
 }
+declined() {  # a "no", or Enter, at a question ; what was done before it is said
+    echo "${AUTONOMY_DOCKER_INSTALLED:+Docker is installed now. }Nothing ${AUTONOMY_DOCKER_INSTALLED:+else }was changed."
+    exit 1
+}
 as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
 # The docker group reaches a shell only when it starts. This starts the installer
@@ -171,7 +178,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
         echo "Docker Engine + Compose are required (re-run with --install-docker on Ubuntu/Debian)." >&2
         exit 1
     }
-    confirm "Install Docker Engine + Compose from docker.com?" || exit 1
+    confirm "Install Docker Engine + Compose from docker.com?" || declined
     step "installing Docker Engine"
     # shellcheck disable=SC1091
     . /etc/os-release
@@ -184,6 +191,7 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
         | as_root tee /etc/apt/sources.list.d/docker.list >/dev/null
     as_root apt-get update -y -qq
     as_root apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null
+    export AUTONOMY_DOCKER_INSTALLED=1    # also after the restart in the docker group
     as_root systemctl enable --now docker >/dev/null 2>&1 || as_root service docker start
     if [[ $(id -u) -ne 0 ]]; then
         as_root usermod -aG docker "$USER"
@@ -394,6 +402,93 @@ check_port() {  # check_port <asked for, or empty> <written down, or empty>
 }
 check_port "$PORT" "$(recorded_port)" || exit 1
 
+# --restore: a computer without Autonomy becomes the one the copy was made of. Asked and
+# looked at before anything is fetched or built; the empty data volume is filled before
+# anything starts. The person's own word is needed each time, --yes doesn't give it.
+RESTORE_RUN="$$-$RANDOM-$RANDOM"   # on the volume this run makes: it removes no other
+restore_ask() {  # restore_ask <file> ; sets RESTORE to its whole path
+    local volumes answer
+    [[ -f "$1" ]] || { echo "There is no file $1 to restore from. Nothing was changed." >&2; exit 2; }
+    [[ -r "$1" ]] || { echo "You may not read $1. Nothing was changed. To make it yours: sudo chown \"\$(id -un)\" \"$1\"" >&2; exit 2; }
+    [[ "$1" != *'"'* ]] || { echo "Please give the file a name without quotation marks. Nothing was changed." >&2; exit 2; }
+    RESTORE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+    volumes="$(docker volume ls -q)"
+    # A data volume without a code volume may be a restore the power cut off: looked at below.
+    if grep -qx autonomy-code <<<"$volumes" || { grep -qx autonomy-data <<<"$volumes" \
+            && [[ -z "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' autonomy-data)" ]]; }; then
+        restore_refused; exit 2
+    fi
+    echo "This brings back the Autonomy in $RESTORE."
+    echo "Only go on if the old computer won't be used any more."
+    read -r -p 'Type "restore" to go on: ' answer || answer=""
+    [[ "$answer" == restore ]] || declined
+}
+restore_refused() {
+    echo "There is an Autonomy on this computer already, and --restore never overwrites one. Nothing was changed." >&2
+    echo "Remove it first (README, \"Removing it\"), or run this without --restore to go on with it." >&2
+}
+restore_unfinished() {  # restore_unfinished <node image> [<data folder>] ; stops where a restore broke off
+    if docker volume inspect autonomy-data >/dev/null 2>&1; then
+        docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint test "$1" -e /v/.restore-unfinished || return 0
+    else
+        [[ -n "${2:-}" && -e "$2/.restore-unfinished" ]] || return 0
+    fi
+    echo "A restore on this computer broke off, and what it left is not whole. Nothing was changed." >&2
+    echo "Take it away with this line:" >&2
+    echo "    docker volume rm autonomy-data" >&2
+    [[ -z "${2:-}" ]] || echo "and empty the folder $2" >&2
+    echo "Then run this again with --restore and the copy." >&2
+    exit 2
+}
+restore_undo() {  # restore_undo <node image> ; takes away what this run made, and only that
+    local n
+    trap '' INT TERM HUP    # a second Ctrl-C doesn't stop the tidying
+    for n in 1 2 3 4 5 6 7 8 9 10; do   # a container that is just going still holds the volume
+        docker rm -f "autonomy-restore-$RESTORE_RUN" >/dev/null 2>&1 || true
+        [[ "$(docker volume inspect -f '{{index .Labels "autonomy.restore"}}' autonomy-data 2>/dev/null)" == "$RESTORE_RUN" ]] || return 0
+        # The files too: a volume in a folder of the person's (--data-root) leaves them there.
+        # This run's own mark is only ever written into an empty volume.
+        docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint sh "$1" -c '
+            [ "$(cat /v/.restore-unfinished 2>/dev/null)" != "$1" ] || find /v -mindepth 1 -delete' sh "$RESTORE_RUN" >/dev/null 2>&1 || true
+        if docker volume rm autonomy-data >/dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+    echo "What this restore made could not all be taken away: the volume autonomy-data is still there." >&2
+}
+restore_fill() {  # restore_fill <node image> [<docker volume create options>...]
+    local image="$1"; shift
+    if docker volume inspect autonomy-data >/dev/null 2>&1; then restore_refused; exit 2; fi
+    trap 'restore_undo "$image"; echo; echo "Broken off. Nothing was installed." >&2; exit 130' INT TERM HUP
+    docker volume create "$@" --label autonomy.restore="$RESTORE_RUN" --label com.docker.compose.project=autonomy \
+        --label com.docker.compose.volume=autonomy-data autonomy-data >/dev/null
+    # nocopy: Docker would put the image's own files in first. The mark goes last of all,
+    # when nobody broke this off: while it is there, no installer starts on this volume. uploads/.gitkeep: a session's
+    # mount point.
+    if ! docker run --rm --name "autonomy-restore-$RESTORE_RUN" --network none --user 0:0 -v autonomy-data:/v:nocopy \
+        --mount "type=bind,\"source=$RESTORE\",target=/copy,readonly" --entrypoint sh "$image" -c '
+            set -e
+            [ -z "$(ls -A /v)" ] || { echo "the place for the data is not empty" >&2; exit 1; }
+            echo "$1" > /v/.restore-unfinished
+            python3 -m tools.portability restore /copy /v/.new >/dev/null
+            find /v/.new -mindepth 1 -maxdepth 1 -exec mv {} /v/ \;
+            rmdir /v/.new
+            mkdir -p /v/uploads && touch /v/uploads/.gitkeep
+            chown -hR 1000:1000 /v
+            # The day and door of the old computer: not on this sign-in page. As the owner, and
+            # never a reason to break off.
+            setpriv --reuid=1000 --regid=1000 --clear-groups \
+                python3 -m tools.dashboard.first_setup --forget-record /v >/dev/null 2>&1 \
+                || echo "The sign-in page may still say when the old computer was set up." >&2
+            sync' sh "$RESTORE_RUN"; then
+        restore_undo "$image"
+        echo "The copy could not be restored, for the reason above. Nothing was installed." >&2
+        exit 1
+    fi
+    trap - INT TERM HUP
+    docker run --rm --network none --user 0:0 -v autonomy-data:/v:nocopy --entrypoint rm "$image" /v/.restore-unfinished
+}
+[[ -z "$RESTORE" ]] || restore_ask "$RESTORE"
+
 # ── 4. Verify every signature, then pull ─────────────────────────────────────
 for name in $IMG_NAMES; do
     ref="$(img "$name")"
@@ -416,7 +511,8 @@ for name in $IMG_NAMES; do
     }
     step "signature verified: $ref"
 done
-confirm "Pull the verified images and start Autonomy?" || exit 1
+# Who has typed "restore" has said yes to this too.
+[[ -n "$RESTORE" ]] || confirm "Pull the verified images and start Autonomy?" || declined
 for name in $IMG_NAMES; do
     step "pulling $(img "$name")"
     docker pull -q "$(img "$name")" >/dev/null
@@ -542,6 +638,11 @@ fi
 # (Docker copies the image's /app into an empty volume when it is first
 # mounted), so the .env written next sits beside that image's code and compose
 # file. The labels are the ones Compose puts on a volume it creates itself.
+restore_unfinished "$(img AUTONOMY_NODE_IMAGE)"
+if [[ -n "$RESTORE" ]]; then
+    step "restoring"
+    restore_fill "$(img AUTONOMY_NODE_IMAGE)"
+fi
 if [[ $NODE_EXISTS -eq 0 ]]; then
     step "seeding the $CODE_VOLUME volume from the node image"
     docker volume create --label com.docker.compose.project=autonomy \
@@ -746,6 +847,7 @@ if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
     echo "Docker commands work in a new terminal window, not yet in this one."
 fi
 echo "Total time: $(( $(date +%s) - T0 )) s"
+[[ -z "$RESTORE" ]] || echo "Your Autonomy is back. Sign in with your password or your recovery code; a passkey of the old computer doesn't work here."
 if [[ -n "${AUTONOMY_FLEET_INVITE:-}" ]] && UNUSED="$(unused_code autonomy-dashboard-1)"; then
     printf '\n%s\n' "$UNUSED"
 fi

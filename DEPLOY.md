@@ -770,36 +770,54 @@ the volume is not.
 into one validated artifact. Version 1 is intentionally **quiesced-only**:
 SQLite can make each database internally consistent while it is live, but no
 cross-store writer barrier currently makes several databases plus TLS/key
-files share one coherent hot point. Stop the dashboard before acknowledging
+files share one coherent hot point. Stop everything that writes before acknowledging
 `--quiesced`; the tool refuses to create an artifact without that explicit
 acknowledgement.
 
-With the dashboard stopped, run the tool in a one-shot container that mounts
-the same volume:
+**Make the copy.** End the sessions at work first: everything that writes is stopped
+here, and they with it. On the computer Autonomy runs on (Linux, a Mac, or the Linux
+inside Windows), in a folder of your own, all of it as it stands:
 
 ```bash
-node_compose() {  # Compose in the code volume (see "Recreating the node's containers")
+node_compose() {
   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app \
     --entrypoint docker "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" compose "$@"
 }
-node_compose stop dashboard
-node_compose run --rm --no-deps --entrypoint python3 \
-  -v "$PWD:/backup" dashboard \
-  -m tools.portability snapshot /app/data /backup/node-snapshot.tar.gz \
-  --quiesced
+node_compose stop
+docker ps -q --filter volume=autonomy-data | while read -r left; do docker stop "$left"; done
+docker run --rm --network none -v autonomy-code:/app -v autonomy-data:/app/data -v autonomy-orgs:/app/orgs:ro \
+  --mount type=bind,source="$PWD",target=/backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" -c "
+    python3 -m tools.portability snapshot /app/data /backup/node-snapshot.tar.gz --quiesced --beside /app/orgs >/dev/null &&
+    chown $(id -u):$(id -g) /backup/node-snapshot.tar.gz" && made=yes || made=no
+node_compose start
+if [ "$made" = yes ]; then echo "The copy is node-snapshot.tar.gz."; else echo "There is NO copy. Why stands above, before the services started again."; fi
 ```
+
+It is readable by you alone, and what is not in it is said before the services start.
+Not in it is, among others, the volume `autonomy-orgs`: files given to your
+organizations' workspaces. Copy it by itself if there is something in it.
+
+**Bring it back** on a computer without Autonomy, once the old one won't be used any
+more: run the installer you would use anyway (README, "Install"), the same release or
+a newer one, with `--restore`. Either of
+
+```bash
+bash install-published.sh --lock <address of the .env file> --restore node-snapshot.tar.gz
+bash quickstart.sh --source https://github.com/auto-network/autonomy.git --restore node-snapshot.tar.gz
+```
+
+It never overwrites an Autonomy that is there, asks before it begins, and leaves
+nothing behind when the copy is refused. Sign in with your password or your recovery
+code; a passkey of the old computer does not work on the new one.
 
 Every SQLite store (including every `orgs/*.db`) is copied through SQLite's
 backup API; WAL sidecars are never copied. Every resulting file is recorded
 with its size, mode, and SHA-256 digest in the artifact manifest. Restore
 accepts only regular, traversal-free members, verifies the manifest identity,
 all file hashes, the exact `STORE_MANIFEST` shape, and SQLite integrity, then
-materializes into an **absent fresh** volume path:
-
-```bash
-python -m tools.portability restore \
-  node-snapshot.tar.gz /path/to/fresh-node-data
-```
+materializes into an **absent fresh** volume path. That is what `--restore` runs; by
+itself (`python -m tools.portability restore <copy> <empty path>`) it makes a folder,
+not a running node.
 
 A torn, altered, structurally incomplete, or newer-format artifact is refused;
 restore never overlays an existing volume.
