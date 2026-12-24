@@ -59,8 +59,7 @@ def fetch_image(image: str, *, runner=subprocess.run) -> None:
     result = runner(["docker", "pull", "--quiet", image], capture_output=True, text=True)
     if result.returncode != 0:
         raise su.SoftwareUpdateError(
-            "The new version's image could not be fetched; nothing was changed. "
-            + (result.stderr or result.stdout).strip()[-1500:])
+            f"docker pull {image}: " + (result.stderr or result.stdout).strip()[-1500:])
 
 
 #: Which Python: its version, and whether it is the free-threaded build.
@@ -106,10 +105,11 @@ def _go_back(result: dict, span: dict, *, runner) -> None:
     software_release.set_images(su._REPO_ROOT, result["images_before"])
     su._git("reset", "--hard", result["before"])
     back = runner(COMMANDS[su.RECREATE], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
-    said = ("The version from before runs again." if back.returncode == 0
-            else "Going back failed as well: " + (back.stderr or back.stdout).strip()[-800:])
-    su.record_phase("failed", step=su.RECREATE, went_back=back.returncode == 0,
-                    error=f"The new version could not be started. {said} {why}"[-2000:], **span)
+    worked = back.returncode == 0
+    su.record_phase("failed", step=su.RECREATE, went_back=worked,
+                    says="The new version could not be started. "
+                         + ("The version from before runs again." if worked else "Going back failed as well."),
+                    error=(why if worked else f"{why}\nand going back: {(back.stderr or back.stdout).strip()}")[-2000:], **span)
 
 
 def _installed_tag() -> str:
@@ -186,7 +186,8 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
             return False
         # A session image that failed is told as such; the node is the new one all the same.
         if not _answers(runner=runner, sleep=sleep):
-            su.record_phase("failed", step=STARTING, error=NOT_ANSWERING.format(was=was), **span)
+            su.record_phase("failed", step=STARTING, error="the dashboard did not become healthy",
+                            says=NOT_ANSWERING.format(was=was), **span)
             return False
         software_release.record_installed(su._last_update_path().parent.parent, release,
                                           datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

@@ -139,8 +139,10 @@ def test_an_update_that_ended_badly_or_was_cut_off_is_said(node):
     _next_release(node)
     su.update_status(fetch=True)
     here = _head(node)[:10]
-    su.record_phase("failed", id="t", step=su.FETCH_IMAGE, error="nothing was changed", **{"from": here})
-    assert su.update_status(fetch=False)["went_wrong"] == "nothing was changed"
+    su.record_phase("failed", id="t", step=su.FETCH_IMAGE, error="x", says="Nothing was changed.", **{"from": here})
+    assert su.update_status(fetch=False)["went_wrong"] == "Nothing was changed."
+    su.record_phase("failed", id="t", step=su.RECREATE, error="Error response from daemon", **{"from": here})
+    assert su.update_status(fetch=False)["went_wrong"] == su.NOT_FINISHED
     su.record_phase("done", id="t")
     status = su.update_status(fetch=False)
     assert (status["doing"], status["went_wrong"]) == (None, None)
@@ -155,7 +157,7 @@ def test_an_update_that_ended_badly_or_was_cut_off_is_said(node):
 ])
 def test_an_old_bad_end_is_said_only_while_it_is_true(node, step, places, said):
     here = _head(node)[:10]
-    su.record_phase("failed", id="t", step=step, error="long ago", **{k: here if v == "here" else v for k, v in places.items()})
+    su.record_phase("failed", id="t", step=step, says="long ago", **{k: here if v == "here" else v for k, v in places.items()})
     assert (su.update_status(fetch=True)["went_wrong"] == "long ago") is said
 
 
@@ -183,8 +185,20 @@ def test_an_image_that_cannot_be_fetched_changes_nothing(node):
     done, _asked = _update(node, lambda cmd: _Proc(1, stderr="no such host") if cmd[1] == "pull" else _Proc())
     assert not done and _head(node) == before and node["env"].read_text() == env
     phase = su.phase()
-    assert (phase["phase"], phase["step"]) == ("failed", su.FETCH_IMAGE) and "nothing was changed" in phase["error"]
-    assert su.update_status(fetch=False)["can_update"] is True         # and it can be tried again
+    assert (phase["phase"], phase["step"]) == ("failed", su.FETCH_IMAGE) and "no such host" in phase["error"]
+    status = su.update_status(fetch=False)
+    assert status["went_wrong"] == "It could not be fetched. Nothing was changed."      # no word of Docker's
+    assert status["can_update"] is True                                # and it can be tried again
+
+
+def test_a_state_that_cannot_be_read_is_recorded_as_a_bad_end(node, monkeypatch):
+    def unreadable(**_kw):
+        raise su.SoftwareUpdateError("git diff failed (128)")
+
+    monkeypatch.setattr(su, "update_status", unreadable)
+    done, asked = _update(node)
+    assert not done and asked == []
+    assert (su.phase()["phase"], su.phase()["step"], su.phase()["error"]) == ("failed", "fetching", "git diff failed (128)")
 
 
 def test_one_caught_half_way_is_offered_it_again_and_gets_out(node):
@@ -244,7 +258,8 @@ def test_services_that_cannot_be_made_bring_the_version_before_back(node):
     assert _head(node) == before and node["env"].read_text() == env
     phase = su.phase()
     assert phase["phase"] == "failed" and phase["went_back"] is True
-    assert "The version from before runs again." in phase["error"] and "port is taken" in phase["error"]
+    assert phase["says"].endswith("The version from before runs again.") and "port is taken" in phase["error"]
+    assert su.update_status(fetch=False)["went_wrong"] == phase["says"]
 
 
 def test_a_new_version_that_does_not_answer_says_how_to_go_back(node, monkeypatch):
@@ -254,8 +269,8 @@ def test_a_new_version_that_does_not_answer_says_how_to_go_back(node, monkeypatc
     done, _asked = _update(node, lambda cmd: _Proc(1) if cmd[1:2] == ["inspect"] else _Proc())
     phase = su.phase()
     assert not done and phase["step"] == apply_mod.STARTING
-    assert "2026.12.27-one" in phase["error"] and "--allow-downgrade" in phase["error"]
-    assert "data" not in phase["error"]                 # the new version may have changed it
+    assert "2026.12.27-one" in phase["says"] and "--allow-downgrade" in phase["says"]
+    assert "data" not in phase["says"]                 # the new version may have changed it
     assert "2026.12.27-one" in (node["tmp"] / "data" / "release" / "installed.env").read_text()
 
 

@@ -437,6 +437,11 @@ back. The code's HEAD is then one commit after the one in the image's
 signature is checked on this way: the digests come with the code, which isn't
 signed either. A file without `AUTONOMY_PLATFORMS`, or without this
 computer's processor, is not taken.
+A new version that starts but never answers is not taken back: `release/installed.env`
+is then still the file of the release before, and README's "If the page doesn't
+come back after an update" goes back with it. What Docker said about an
+update that failed stands in `software-update/phase.json` (`error`) in the data
+volume; the menu shows only `says`.
 
 **With the installer,** which checks the signatures. Download it again and run it with the newer
 release's lock:

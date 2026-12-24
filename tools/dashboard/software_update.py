@@ -85,6 +85,11 @@ _GIT_ENV = {
 }
 
 
+#: In the menu when an update ended badly and nothing plainer is known. What
+#: Docker or git said stands in the phase's ``error``.
+NOT_FINISHED = "It could not be finished."
+
+
 class SoftwareUpdateError(RuntimeError):
     """A git step failed in a way that blocks the update."""
 
@@ -224,7 +229,7 @@ def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
     if name in (None, "done"):
         return {"doing": None, "went_wrong": None}
     if name == "failed":
-        return {"doing": None, "went_wrong": str(record.get("error") or "")[:400] or None}
+        return {"doing": None, "went_wrong": record.get("says") or NOT_FINISHED}
     if not _update_runs():
         return {"doing": None, "went_wrong": "It was cut off before it was through. You can start it again."}
     return {"doing": _DOING.get(name, _AWAY), "went_wrong": None}
@@ -445,13 +450,14 @@ def apply_update(update_id: str, *, automatic: bool = False,
     """
     began = {"id": update_id, "from": _short(_git("rev-parse", "HEAD").strip())}
     record_phase("fetching", **began)
+    status: dict[str, Any] = {}
     try:
         status = update_status(fetch=True)
         if status.get("error") and not status.get("fetched"):
             raise SoftwareUpdateError(status["error"])
         _guard(status)
     except SoftwareUpdateError as exc:
-        record_phase("failed", step="fetching", error=str(exc), **began)
+        record_phase("failed", step="fetching", error=str(exc), says=status.get("refusal"), **began)
         raise
     if status.get("at_tip", True):
         record_phase("done", id=update_id,
@@ -479,14 +485,15 @@ def apply_update(update_id: str, *, automatic: bool = False,
             for image in release.images.values():
                 fetch_image(image)
         except SoftwareUpdateError as exc:
-            record_phase("failed", step=FETCH_IMAGE, error=str(exc)[-2000:], **began)
+            record_phase("failed", step=FETCH_IMAGE, error=str(exc)[-2000:],
+                         says="It could not be fetched. Nothing was changed.", **began)
             raise
     target = released.get("target", status["origin_ref"])
     if check_base is not None and release is None and REBUILD_NODE_IMAGE in actions_for(change_set(before, target)):
         try:
             check_base(_base_image(target))
         except SoftwareUpdateError as exc:
-            record_phase("failed", step=REBUILD_NODE_IMAGE, error=str(exc)[-2000:], **began)
+            record_phase("failed", step=REBUILD_NODE_IMAGE, error=str(exc)[-2000:], says=str(exc)[-600:], **began)
             raise
     _git("reset", "--hard", target)
     after = _git("rev-parse", "HEAD").strip()
