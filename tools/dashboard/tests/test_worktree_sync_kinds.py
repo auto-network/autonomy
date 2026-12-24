@@ -146,6 +146,24 @@ def test_a_container_sessions_sync_base_refreshes_the_clone_from_its_own_source(
     assert tokens == ([("acme", "acme-org")] if repo == "app" else [])
 
 
+@pytest.mark.parametrize("problem", ["absent", "locked", "unmapped"])
+def test_a_repository_without_a_usable_sign_in_says_so(kinds, route, monkeypatch, problem):
+    """GitHub wants a sign-in, and there is none for its owner: a sentence, no error 500."""
+    from agents.capabilities.github import service as github_service
+
+    said = "No GitHub sign-in for acme here."
+
+    def none_there(owner, org):
+        raise github_service.GithubCredentialError(said, owner=owner, problem=problem)
+
+    def wants_one(*_args, **_kw):
+        raise wm.WorkspaceError(f"git fetch failed: {wm._SIGN_IN_WANTED[0]}")
+    monkeypatch.setattr(github_service, "github_token_for_owner", none_there)
+    monkeypatch.setattr(wm, "_ensure_managed_clone_locked", wants_one)
+    resp = route("app")
+    assert resp.status_code == 409 and resp.json() == {"error": said}, resp.text
+
+
 @pytest.mark.parametrize("repo", ["autonomy", "notes", "app"])
 def test_a_vm_sessions_sync_base_refreshes_the_clone_and_sends_the_guest_what_it_lacks(
         kinds, route, monkeypatch, repo, tmp_path):

@@ -5920,7 +5920,7 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
         _sync_managed_clone_branch_ref(clone, local, target_branch)
         return target_branch
 
-    from agents.capabilities.github.service import github_token_for_owner
+    from agents.capabilities.github.service import GithubCredentialError, github_token_for_owner
 
     url = recorded_address(clone) or ""
     host, slug = parse_repo_url(url)
@@ -5928,14 +5928,17 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
         raise WorkspaceError(f"{repo_name!r}: origin is on {host!r}, not a GitHub repository")
     if not org:
         raise WorkspaceError(f"{repo_name!r}: the session's organization is not known")
-    token, missing = token_or_none(github_token_for_owner, slug.split("/", 1)[0], org)
+    try:
+        token, missing = token_or_none(github_token_for_owner, slug.split("/", 1)[0], org)
+    except GithubCredentialError as exc:
+        raise WorkspaceError(str(exc)) from exc
     try:
         with _clone_lock(clone):
             _ensure_managed_clone_locked(url, clone, git_timeout=300, limit=300,
                                          auth=_token_git_auth(host, token))
     except WorkspaceError as exc:
         if missing is not None and sign_in_wanted(exc):
-            raise missing from exc
+            raise WorkspaceError(str(missing)) from exc
         raise
     return _repo_default_branch(clone)
 
