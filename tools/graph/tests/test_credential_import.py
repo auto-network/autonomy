@@ -545,11 +545,14 @@ def test_an_inference_only_setup_token_is_keyed_by_its_anthropic_organization(wa
     first = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
     assert first.status == ci.STATUS_IMPORTED and first.account is None
     renewed = "sk-ant-oat01-" + "y" * 60
+    hv.write_account("claude", "org-uuid-1", {"error": "authentication_failed"})
+    assert not hv.list_public("claude")[0].usable()
     _write_setup_token(home, token=renewed)
     again = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
     accounts = hv.list_accounts("claude")
     assert [a.id for a in accounts] == ["org-uuid-1"] == [again.account_id]
     assert accounts[0].get("setup") == renewed  # the account id is the organization
+    assert accounts[0].get("error") is None and hv.list_public("claude")[0].usable()   # signed in anew
 
 
 def test_setup_token_with_profile_is_keyed_by_organization(warm_vault, tmp_path):

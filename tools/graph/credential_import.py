@@ -517,6 +517,8 @@ def _import_claude_setup_token(
         # The token's year is counted from when it landed on disk: never
         # later than its real minting, so freshness errs toward re-minting.
         "setup_minted_at": datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # What was wrong with the sign-in before says nothing about this one.
+        "error": None,
     }
     if identity is not None:
         parts["email"] = identity.account_email
