@@ -17379,10 +17379,6 @@ def _worktree_org_session_filter(org: str):
     return _match
 
 
-#: How long a hand-over waits for the first read of every worktree.
-WORKTREES_HANDOFF_WAIT_S = 240.0
-
-
 def _reading_headers() -> dict[str, str]:
     """``X-Worktrees: reading`` while the first scan since the start runs: what
     the list lacks then isn't absent, only not read yet."""
@@ -28638,11 +28634,10 @@ async def _on_startup():
         await asyncio.to_thread(load_row_cache, WORKTREE_ROW_CACHE_PATH)
     except Exception:
         logger.exception("worktree row-cache restore failed; continuing startup")
-    # A hand-over waits for the first read, since the old worker answers
-    # meanwhile, but not for ever: a git that hangs must not keep the old code
-    # serving. A cold start answers at once and says it is still reading.
-    await worktree_monitor.start(
-        wait_seconds=0 if worker_handoff.predecessor_pid() is None else WORKTREES_HANDOFF_WAIT_S)
+    # Nothing waits for the first read, a minute or two on a computer with many
+    # worktrees: it says that it is still reading. Nor does a hand-over, for as
+    # long as the old worker answers, pages get the new scripts from it.
+    await worktree_monitor.start(wait_seconds=0)
     _mark("worktree_monitor.start")
     # Resource collector: skip under mock/test servers — it polls the real
     # dashboard.db live-session set and attempts docker/tmux resolution per

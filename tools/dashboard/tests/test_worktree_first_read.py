@@ -115,7 +115,21 @@ def test_start_returns_while_the_first_read_runs_and_says_so(world):
     assert published[-1] == 2
 
 
-def test_a_handover_waits_for_the_first_read_but_not_for_ever(world):
+def test_no_start_of_the_dashboard_waits_for_the_first_read():
+    """SEEN: a hand-over took two minutes on a computer with many worktrees, and
+    for as long pages got the new scripts and the old server's answers."""
+    import ast
+    import inspect
+
+    from tools.dashboard import server
+
+    starts = [node for node in ast.walk(ast.parse(inspect.getsource(server)))
+              if isinstance(node, ast.Call) and ast.unparse(node.func) == "worktree_monitor.start"]
+    waits = [[ast.unparse(k.value) for k in node.keywords if k.arg == "wait_seconds"] for node in starts]
+    assert sorted(waits) == [[], ["0"]]                                                  # the bare one is the mock's
+
+
+def test_a_start_waits_as_long_as_it_is_told(world):
     async def main():
         await asyncio.wait_for(world.monitor.start(wait_seconds=0.1), 5)
         still = world.monitor.ready
