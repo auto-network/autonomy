@@ -57,7 +57,7 @@ from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
-from tools.data_paths import DATA_ROOT
+from tools.data_paths import DATA_ROOT, write_in_run_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCH_SCRIPT = Path(__file__).parent / "launch.sh"
@@ -1316,9 +1316,9 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
 
     # Write collection artifacts for consistency with foreground mode
     if commit_hash:
-        (Path(output_dir) / ".commit_hash").write_text(commit_hash)
-    (Path(output_dir) / ".worktree_path").write_text(agent.worktree_path)
-    (Path(output_dir) / ".branch").write_text(agent.branch)
+        write_in_run_dir(output_dir, ".commit_hash", commit_hash)
+    write_in_run_dir(output_dir, ".worktree_path", agent.worktree_path)
+    write_in_run_dir(output_dir, ".branch", agent.branch)
 
     # Capture docker stderr before removing the container (fallback for
     # fast crashes where session JSONL may not have been written yet)
@@ -1329,9 +1329,7 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
                 capture_output=True, text=True, timeout=10,
             )
             if logs_result.stderr.strip():
-                (Path(output_dir) / ".docker-stderr").write_text(
-                    logs_result.stderr[-4096:]  # cap at 4KB
-                )
+                write_in_run_dir(output_dir, ".docker-stderr", logs_result.stderr[-4096:])      # cap at 4KB
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             pass
 
@@ -1973,7 +1971,7 @@ def process_decision(dispatch_result: DispatchResult) -> str:
                         else {"pass": False, "error": "no output"}
                     )
                     if dispatch_result.output_dir:
-                        (Path(dispatch_result.output_dir) / "smoke_result.json").write_text(
+                        write_in_run_dir(dispatch_result.output_dir, "smoke_result.json", 
                             json.dumps(smoke)
                         )
                     if not smoke.get("pass"):

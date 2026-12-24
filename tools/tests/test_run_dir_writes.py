@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from tools.data_paths import write_in_run_dir
+from tools.data_paths import open_session_file, write_in_run_dir
 
 
 @pytest.fixture
@@ -64,3 +64,39 @@ def test_the_data_folder_may_be_behind_a_link_of_ours(run, tmp_path):
     (tmp_path / "data").symlink_to(tmp_path / "agent-runs")
     write_in_run_dir(tmp_path / "data" / "auto-1", "a/f", "x")
     assert (run / "a/f").read_text() == "x"
+
+
+# ── reading ──────────────────────────────────────────────────────────
+
+
+def test_a_file_of_the_run_directory_is_read(run, tmp_path):
+    (run / "a").mkdir()
+    (run / "a" / "f").write_text("one\ntwo\n")
+    (run / "inside").symlink_to("a/f")
+    (tmp_path / "data").symlink_to(tmp_path)
+    for path in (run / "a/f", str(run / "a/f"), run / "inside", tmp_path / "data/agent-runs/auto-1/a/f"):
+        with open_session_file(path) as f:
+            assert f.readline() == "one\n"
+    with open_session_file(run / "a/f", "rb") as f:
+        f.seek(4)
+        assert f.read() == b"two\n"
+
+
+def test_what_a_link_leads_to_elsewhere_is_not(run, tmp_path):
+    (tmp_path / "agent-runs" / "auto-1-2").mkdir()
+    (tmp_path / "agent-runs" / "auto-1-2" / "f").write_text("another run's")
+    (run / "file").symlink_to(tmp_path / "elsewhere" / "kept")
+    (run / "folder").symlink_to("../../elsewhere")
+    (run / "other").symlink_to("../auto-1-2/f")
+    (run / "twice").symlink_to("file")
+    os.mkfifo(run / "pipe")
+    (run / "dir").mkdir()
+    for name in ("file", "folder/kept", "other", "twice", "pipe", "dir", "../auto-1-2/../../elsewhere/kept", "not-there"):
+        with pytest.raises(OSError):
+            open_session_file(run / name)
+
+
+def test_other_files_open_as_usual(run, tmp_path):
+    (tmp_path / "link").symlink_to(tmp_path / "elsewhere" / "kept")
+    with open_session_file(tmp_path / "link") as f:
+        assert f.read() == "kept"

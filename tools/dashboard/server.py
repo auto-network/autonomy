@@ -10744,7 +10744,9 @@ def _record_exit(cmd_str: str, run_dir) -> str:
     if run_dir is None:
         return cmd_str
     target = shlex.quote(str(Path(run_dir) / ".exit"))
-    return (f"{cmd_str}; rc=$?; "
+    # The session wrote in that directory: a link or a pipe of that name is
+    # taken away first, its container is gone by then.
+    return (f"{cmd_str}; rc=$?; [ -f {target} ] && [ ! -L {target} ] || rm -f {target}; "
             f"echo \"$rc $(date -u +%Y-%m-%dT%H:%M:%SZ)\" >> {target}; exit $rc")
 
 
@@ -12010,8 +12012,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
         run_dir.mkdir(parents=True, exist_ok=True)
-        primer_path = run_dir / ".claude_md"
-        primer_path.write_text(render_workspace_primer(proj, where=where))
+        primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(proj, where=where))
         startup_script = workspace_settings.materialize_startup_script(
             proj, run_dir)
         working_dir = proj.working_dir or "/workspace/repo"
@@ -12331,8 +12332,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             where = _session_machine_context(tmux_name)
             extra_env.update(_machine_env(where))
             run_dir.mkdir(parents=True, exist_ok=True)
-            primer_path = run_dir / ".claude_md"
-            primer_path.write_text(render_workspace_primer(proj, where=where))
+            primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(proj, where=where))
             startup_script = workspace_settings.materialize_startup_script(
                 proj, run_dir)
             missing: list = []
@@ -14406,8 +14406,7 @@ def _host_terminal_command(
     if by_operator is not True:
         raise PermissionError("a host terminal starts only with the operator's authority")
     run_dir.mkdir(parents=True, exist_ok=True)
-    primer_path = run_dir / ".claude_md"
-    primer_path.write_text(render_host_terminal_primer())
+    primer_path = write_in_run_dir(run_dir, ".claude_md", render_host_terminal_primer())
     return launch_session(
         session_type="terminal",
         name=tmux_name,
@@ -25021,8 +25020,7 @@ def _prepare_agent_action_workspace(
         context=f"workspace {getattr(workspace, 'id', None) or workspace.graph_project}",
     )
     output_dir_path.mkdir(parents=True, exist_ok=True)
-    primer_path = output_dir_path / ".claude_md"
-    primer_path.write_text(render_workspace_primer(workspace))
+    primer_path = write_in_run_dir(output_dir_path, ".claude_md", render_workspace_primer(workspace))
     launch_metadata = dict(base_metadata)
     # Canonical org key only — see the launch_kwargs metadata at the call.
     launch_metadata["org"] = workspace.graph_project

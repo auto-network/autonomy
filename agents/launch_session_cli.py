@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
-from tools.data_paths import DATA_ROOT, resolve_store
+from tools.data_paths import DATA_ROOT, resolve_store, write_in_run_dir
 from agents.workspace_settings import load_workspaces
 
 
@@ -301,7 +301,7 @@ def main() -> int:
             meta_doc["harness_token"] = creds["harness_token"]
         if metadata:
             meta_doc.update(metadata)
-        (sessions_dir / ".session_meta.json").write_text(json.dumps(meta_doc, indent=2))
+        write_in_run_dir(run_dir, "sessions/.session_meta.json", json.dumps(meta_doc, indent=2))
 
         auth_args: list[str] = []
         if creds is not None:
@@ -448,8 +448,7 @@ def main() -> int:
                 cmd.extend(["-e", f"{k}={v}"])
 
         if prompt is not None:
-            prompt_in_output = run_dir / ".prompt.md"
-            prompt_in_output.write_text(prompt)
+            write_in_run_dir(run_dir, ".prompt.md", prompt)
             if args.harness == "grok":
                 cmd += [args.image, *signin_argv_prefix(signins), "sh", "-c", grok_launch_script(
                     grok_profile, prompt_file="/workspace/output/.prompt.md",

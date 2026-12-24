@@ -3396,3 +3396,92 @@ def test_a_workspaces_own_bash_env_is_read_after_the_sessions(
              "BASH_ENV": str(tmp_path / "run" / "cap-bin" / "oom-first.sh")},
         stdout=subprocess.PIPE, text=True)
     assert bash.communicate(timeout=20)[0].split() == ["500", "yes"]
+
+
+# ── a session's own folder, started again ────────────────────────────
+
+RESUMED = "rollout-2026-05-02T20-00-00-12345678-1234-1234-1234-123456789abc"
+
+
+def _start(tmp_path, harness, run, **kw):
+    """As a workspace session is started: with a primer, a set-up script and
+    a capability that brings a command and a skill."""
+    from types import SimpleNamespace
+
+    from agents import workspace_settings
+    from tools.data_paths import write_in_run_dir
+
+    primer = write_in_run_dir(run, ".claude_md", "the primer")
+    script = write_in_run_dir(run, "startup.sh", "#!/bin/sh", mode=0o755)
+    assert workspace_settings.write_in_run_dir is write_in_run_dir
+    return _run(output_dir=str(run), harness=harness, global_claude_md=str(primer), startup_script=str(script), **kw)
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()}
+
+
+@pytest.mark.parametrize("harness, prompt", [("claude", None), ("claude", "do it"), ("codex", None)])
+def test_wherever_links_in_a_sessions_folder_lead_starting_it_again_stays_inside(
+    tmp_path, fake_creds, fake_crosstalk, captured_run, harness, prompt,
+):
+    """Every place the launcher uses in there, laid as a link once: a folder,
+    a file, a link to nothing."""
+    import shutil
+
+    run, elsewhere = tmp_path / "agent-runs" / "auto-1", tmp_path / "elsewhere"
+    run.mkdir(parents=True)
+    _start(tmp_path, harness, run, prompt=prompt)
+    first = captured_run.pop()
+    places = [p.relative_to(run) for p in sorted(run.rglob("*"))]
+    assert {"sessions", "cap-bin", ".claude_md", "startup.sh", "sessions/.session_meta.json"} <= set(map(str, places))
+    shutil.copytree(run, tmp_path / "as-it-was")
+    refused, started = [], []
+    for place in places:
+        for target in ("there", "not there"):
+            shutil.rmtree(run)
+            shutil.copytree(tmp_path / "as-it-was", run)
+            shutil.rmtree(elsewhere, ignore_errors=True)
+            elsewhere.mkdir()
+            if target == "there":
+                (shutil.copytree if (run / place).is_dir() else shutil.copy)(run / place, elsewhere / "it")
+                if (elsewhere / "it").is_file():
+                    (elsewhere / "it").write_text('{"kept": "PRIVATE"}')
+            before = _tree(elsewhere)
+            (shutil.rmtree if (run / place).is_dir() else os.unlink)(run / place)
+            (run / place).symlink_to(elsewhere / "it")
+            try:
+                _start(tmp_path, harness, run, prompt=prompt, resume_uuid=RESUMED if harness == "codex" else "12345678-1234-1234-1234-123456789abc")
+            except (PermissionError, FileExistsError):
+                refused.append(str(place))
+                assert captured_run == []
+            else:
+                started.append(str(place))
+                assert len(captured_run.pop()) >= len(first) - 4
+                # What can't be read of the session's own notes isn't written again.
+                assert not (run / place).is_symlink() or place.name == ".session_meta.json"
+                assert "PRIVATE" not in str(_tree(run))
+            assert _tree(elsewhere) == before, (place, target)
+    assert {"sessions", "cap-bin"} <= set(refused) and {".claude_md", "startup.sh", "sessions/.session_meta.json"} <= set(started)
+    assert not set(refused) & set(started)
+
+
+def test_a_mount_out_of_a_run_directory_is_what_lies_there(tmp_path):
+    from tools.data_paths import leads_out_of_run_dir
+
+    run = tmp_path / "disk" / "agent-runs" / "auto-1"
+    (run / "sessions" / "a").mkdir(parents=True)
+    (run / "other").mkdir()
+    (tmp_path / "data").symlink_to(tmp_path / "disk")               # ours
+    (run / "out").symlink_to(tmp_path)
+    (run / "in").symlink_to("other")
+    (run / "sessions" / "a" / "up").symlink_to("../..")
+    for base in (tmp_path / "disk", tmp_path / "data"):
+        here = base / "agent-runs" / "auto-1"
+        assert not leads_out_of_run_dir(here) and not leads_out_of_run_dir(here / "sessions" / "a") and not leads_out_of_run_dir(here / "not-there")
+        for name in ("out", "in", "out/x", "sessions/a/up", "sessions/../../auto-2"):
+            assert leads_out_of_run_dir(here / name), name
+    assert not leads_out_of_run_dir(tmp_path / "data") and not leads_out_of_run_dir("/dev/null")
+    (tmp_path / "runs-by-another-name" / "r").mkdir(parents=True)
+    (tmp_path / "runs-by-another-name" / "r" / "l").symlink_to("/")
+    assert leads_out_of_run_dir(tmp_path / "runs-by-another-name/r/l", tmp_path / "runs-by-another-name/r")

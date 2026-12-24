@@ -81,7 +81,7 @@ from tools.graph.capability_chain import (
     CapabilityChainIssue,
     validate_capability_chain,
 )
-from tools.data_paths import DATA_ROOT
+from tools.data_paths import DATA_ROOT, write_in_run_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 #: Root of the dashboard-managed local repositories (``<root>/<org>/<id>``).
@@ -760,10 +760,7 @@ def materialize_startup_script(proj, run_dir: Path) -> Path | None:
     ).get("startup_script")
     if not content:
         return None
-    path = Path(run_dir) / "startup.sh"
-    path.write_text(content)
-    path.chmod(0o755)
-    return path
+    return write_in_run_dir(run_dir, "startup.sh", content, mode=0o755)
 
 
 def load_mounts(

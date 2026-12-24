@@ -29,6 +29,7 @@ B1 audit and both invisible to ``test_no_hardcoded_host_paths.py``
 from __future__ import annotations
 
 import os
+import stat
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -379,6 +380,7 @@ def write_in_run_dir(run_dir: str | Path, rel: str, data: bytes | str, *, new: b
     *folders, name = Path(rel).parts
     if Path(rel).is_absolute() or ".." in (*folders, name):
         raise ValueError(f"{rel!r} is not a place in a run directory")
+    os.makedirs(run_dir, exist_ok=True)
     at = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for folder in folders:
@@ -386,7 +388,10 @@ def write_in_run_dir(run_dir: str | Path, rel: str, data: bytes | str, *, new: b
                 os.mkdir(folder, dir_fd=at)
             except FileExistsError:
                 pass
-            inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+            try:
+                inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+            except OSError as exc:
+                raise PermissionError(f"{folder} in {run_dir} is no folder of its own") from exc
             os.close(at)
             at = inner
         if not new:
@@ -400,6 +405,59 @@ def write_in_run_dir(run_dir: str | Path, rel: str, data: bytes | str, *, new: b
     finally:
         os.close(at)
     return Path(run_dir) / rel
+
+
+def _run_dir_of(path: str | Path, run_dir: str | Path | None = None) -> tuple[str, tuple[str, ...]] | None:
+    """The run directory that *path* is in, links to it followed, and the way
+    from there: *run_dir*, else ``…/agent-runs/<run>`` or one of the store of
+    that name. None for a path in none."""
+    path = Path(path)
+    if run_dir is not None and path.is_relative_to(run_dir):
+        return os.path.realpath(run_dir), path.relative_to(run_dir).parts
+    parts = path.parts
+    if "agent-runs" in parts[:-1]:
+        end = parts.index("agent-runs") + 2
+    else:
+        try:
+            store = resolve_store("agent_runs")
+        except RealDataFallbackRefused:
+            return None                         # a test that has no such store
+        if not path.is_relative_to(store) or path == store:
+            return None
+        end = len(store.parts) + 1
+    return os.path.realpath(os.path.join(*parts[:end])), parts[end:]
+
+
+def leads_out_of_run_dir(path: str | Path, run_dir: str | Path | None = None) -> bool:
+    """Whether *path* names something in a session's run directory and a link
+    on the way there leads elsewhere, inside it too. The way to the run
+    directory is ours, and may be a link. For what is given to Docker, which
+    follows them."""
+    found = _run_dir_of(path, run_dir)
+    return found is not None and (".." in found[1] or os.path.realpath(path) != os.path.join(found[0], *found[1]).rstrip("/"))
+
+
+def open_session_file(path: str | Path, mode: str = "r", **kwargs):
+    """Open a file of a session for reading: a transcript, or what lies beside it.
+
+    A session writes in its own run directory, links too. What was opened has
+    to be a file in that directory, wherever the name led and whatever changed
+    on the way: it is asked of the open file. Otherwise
+    :class:`PermissionError`. A file in no run directory isn't a session's to
+    change and opens as usual."""
+    found = _run_dir_of(path)
+    if found is None:
+        return open(path, mode, **kwargs)
+    f = open(path, mode, opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK), **kwargs)      # a pipe doesn't wait
+    try:
+        opened = f"/proc/self/fd/{f.fileno()}"
+        real = os.readlink(opened) if os.path.islink(opened) else os.path.realpath(path)
+        if not real.startswith(found[0] + os.sep) or not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise PermissionError(f"{path} is no file of its run directory")
+    except BaseException:
+        f.close()
+        raise
+    return f
 
 
 def refuse_real_data_fallback_enabled() -> bool:

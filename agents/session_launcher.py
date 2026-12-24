@@ -39,7 +39,9 @@ from agents.env_sources import (
     parse_capability_env_source,
     parse_workspace_env_source,
 )
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store
+from tools.data_paths import (
+    DATA_ROOT, HOST_HOME_MOUNT, leads_out_of_run_dir, open_session_file, resolve_store, write_in_run_dir,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_IMAGE = "autonomy-session-platform"
@@ -266,15 +268,10 @@ def _capability_command_surface(
                 continue
             shims_to_emit[cmd] = f"{tt.target}/{cmd}"
     shim_dir = run_dir / "cap-bin"
-    shim_dir.mkdir(parents=True, exist_ok=True)
 
     for cmd, exec_target in shims_to_emit.items():
-        shim_path = shim_dir / cmd
-        shim_path.write_text(
-            f'#!/bin/sh\nexec {exec_target} "$@"\n'
-        )
         # 0755 — executable for everyone so the agent user can invoke it.
-        shim_path.chmod(0o755)
+        write_in_run_dir(run_dir, f"cap-bin/{cmd}", f'#!/bin/sh\nexec {exec_target} "$@"\n', mode=0o755)
     # The golden-rule close gate (auto-w41na) rides every session's cap-bin,
     # not just capability opt-ins: the gate script's CONTENT is copied in
     # (never an exec-wrapper — a wrapper's $0 would differ from cap-bin/bd
@@ -292,10 +289,8 @@ def _capability_command_surface(
     tools = GITHUB_SESSION_TOOLS + (GITHUB_BROKER_TOOLS if gh_broker else ())
     for name, src in (("bd", gate_src), *((n, github_bin / n) for n in tools)):
         if src.is_file():
-            dest = shim_dir / name
-            dest.write_text(src.read_text(encoding="utf-8"))
-            dest.chmod(0o755)
-    (shim_dir / OOM_FIRST_FILE).write_text(_OOM_FIRST)
+            write_in_run_dir(run_dir, f"cap-bin/{name}", src.read_text(encoding="utf-8"), mode=0o755)
+    write_in_run_dir(run_dir, f"cap-bin/{OOM_FIRST_FILE}", _OOM_FIRST)
     return (
         {str(shim_dir): f"{CAPABILITY_BIN_DIR}:ro"},
         {"AUTONOMY_CAPABILITY_BIN": CAPABILITY_BIN_DIR,
@@ -387,14 +382,13 @@ def _capability_skill_surface(capabilities, run_dir: Path, harness: str) -> dict
                 cap.implementation, name)
             continue
         dst_dir = run_dir / "cap-skills" / name
-        dst_dir.mkdir(parents=True, exist_ok=True)
         org_primer = getattr(cap, "org_primer", "").strip()
         if org_primer:
             text = (
                 f"{text.rstrip()}\n\n## Organization-specific guidance\n\n"
                 f"{org_primer}\n"
             )
-        (dst_dir / "SKILL.md").write_text(text)
+        write_in_run_dir(run_dir, f"cap-skills/{name}/SKILL.md", text)
         mounts[str(dst_dir)] = f"/home/agent/.claude/skills/{name}:ro"
     return mounts
 
@@ -714,12 +708,12 @@ def _tell_assistant_of_missing(missing: list[dict], global_claude_md, run_dir) -
         return
     names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in missing)
     # Written before anybody knew: they stand among the variables that are set.
-    before = Path(global_claude_md).read_text()
+    with open_session_file(global_claude_md) as f:
+        before = f.read()
     for key in missing:
         before = before.replace(f"- `{key['name']}=credential:{key['entry']}`\n", "")
     before = re.sub(r"\nThese environment variables are already exported[^:]*:\n\n(?!- )", "\n", before)
-    with open(global_claude_md, "w") as told:
-        told.write(before + "\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
+    write_in_run_dir(run_dir, Path(global_claude_md).name, before + "\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
                    f"have them when the session started, so these variables are not set:\n\n{names}\n\n"
                    "Don't search for them. The person is told on the session's page. If the work needs one, "
                    "say so and go on with what doesn't.\n")
@@ -1314,9 +1308,7 @@ def _generate_codex_config(base_config: Path, trusted: list[str], run_dir: Path)
             marker = f'[projects."{path}"]'
             if marker not in text:
                 text = text.rstrip("\n") + f'\n\n{marker}\ntrust_level = "trusted"\n'
-        out = run_dir / "codex-config.toml"
-        out.write_text(text)
-        return out
+        return write_in_run_dir(run_dir, "codex-config.toml", text)
     except Exception:
         return None
 
@@ -2132,9 +2124,7 @@ def _generate_grok_config(run_dir: Path, profile: GrokLaunchProfile) -> Path:
     """Write the session's Grok config into run_dir (mounted at
     /workspace/output); the launch script copies it into ``$GROK_HOME`` so
     Grok can still append its own bookkeeping keys to a writable file."""
-    out = Path(run_dir) / GROK_CONFIG_FILENAME
-    out.write_text(render_grok_config(profile))
-    return out
+    return write_in_run_dir(run_dir, GROK_CONFIG_FILENAME, render_grok_config(profile))
 
 
 def _grok_vault_key_available() -> bool:
@@ -2527,6 +2517,10 @@ def build_mount_plan(
     if startup_script is not None:
         plan.set(mount_spec(startup_script, "/startup.sh:ro"))
 
+    for spec in plan.specs():
+        if leads_out_of_run_dir(spec.source, run_dir):
+            raise PermissionError(f"{spec.source} is a link, or behind one. What a session is given out of its own folder "
+                                  "has to lie there, so it isn't started.")
     return plan, shim_env
 
 
@@ -3035,7 +3029,8 @@ def prepare_launch(
         # it naming gmail, SJC-2 2026-11-05). Everything else stays the
         # original launch's.
         try:
-            meta_doc = json.loads(meta_path.read_text())
+            with open_session_file(meta_path) as f:
+                meta_doc = json.load(f)
         except (OSError, ValueError):
             meta_doc = None
         if isinstance(meta_doc, dict) and launch_account:
@@ -3047,7 +3042,7 @@ def prepare_launch(
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 **(_own_selection(selection) if selection is not None else {}),
             }
-            meta_path.write_text(json.dumps(meta_doc, indent=2))
+            write_in_run_dir(run_dir, "sessions/.session_meta.json", json.dumps(meta_doc, indent=2))
     else:
         meta_doc: dict = {
             "type": session_type,
@@ -3075,7 +3070,7 @@ def prepare_launch(
             meta_doc["account_selection"] = _own_selection(selection)
         if metadata:
             meta_doc.update(metadata)
-        meta_path.write_text(json.dumps(meta_doc, indent=2))
+        write_in_run_dir(run_dir, "sessions/.session_meta.json", json.dumps(meta_doc, indent=2))
 
     if grok_profile is not None:
         # Config carries no secret (env var NAMES only), so writing it before
@@ -3307,8 +3302,7 @@ def prepare_launch(
     # Write prompt to file instead of passing on command line — avoids the
     # prompt text appearing in /proc/cmdline where pkill -f can match it.
     if prompt is not None:
-        prompt_file = run_dir / ".prompt.md"
-        prompt_file.write_text(prompt)
+        write_in_run_dir(run_dir, ".prompt.md", prompt)
         prompt_pipe = "cat /workspace/output/.prompt.md | "
         if harness == "claude":
             resume_flag = (

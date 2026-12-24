@@ -1268,6 +1268,26 @@ def test_pane_command_records_the_sessions_exit_code_in_its_run_dir(tmp_path):
     assert code == "3" and at.endswith("Z")
 
 
+@pytest.mark.parametrize("left", ["a link", "a link to nothing", "a pipe"])
+def test_and_in_no_other_file_whatever_the_session_left_there(tmp_path, left):
+    import os
+
+    from tools.dashboard import server
+
+    run = tmp_path / "it's a run"
+    run.mkdir()
+    (tmp_path / "kept").write_text("kept")
+    if left == "a pipe":
+        os.mkfifo(run / ".exit")
+    else:
+        (run / ".exit").symlink_to(tmp_path / ("kept" if left == "a link" else "new"))
+    cmd = server._record_exit("sh -c 'exit 3'", run)
+    for _ in range(2):
+        assert subprocess.run(["sh", "-c", cmd], timeout=10).returncode == 3
+    assert not (run / ".exit").is_symlink() and [line.split()[0] for line in (run / ".exit").read_text().splitlines()] == ["3", "3"]
+    assert (tmp_path / "kept").read_text() == "kept" and not (tmp_path / "new").exists()
+
+
 # ── a session that works before the poller sees its prompt (auto-xztgt) ──
 
 def _working_session(server, monkeypatch, tmp_path, *, turn_at, exists=True):
