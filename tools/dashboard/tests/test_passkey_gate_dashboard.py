@@ -524,3 +524,61 @@ def test_the_gate_redeems_a_handoff_once_for_its_own_host(gate_env, monkeypatch)
                             json={"token": minted["token"], "host": "dashboard.alex-0123.serve.auto.network"},
                             headers=headers)
         assert again.status_code == 403 and again.json()["error"] == "handoff_expired"
+
+
+# ── the helper finds its files whole ─────────────────────────────────────
+
+def test_a_rewritten_file_is_whole_at_every_moment(gate_env, monkeypatch):
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    before, seen = gate.cookie_key(), []
+    real = passkey_gate.os.replace
+    monkeypatch.setattr(passkey_gate.os, "replace", lambda a, b: seen.append(gate.cookie_key()) or real(a, b))
+    passkey_gate.rotate_cookie_secret()
+    assert gate.cookie_key() == passkey_gate.cookie_secret()
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert seen == [before] and gate.cookie_key() != before
+    assert sorted(p.name for p in gate.directory.iterdir()) == ["cookie-secret", "gate.json", "helper-secret"]
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in gate.directory.iterdir())
+
+
+@pytest.mark.parametrize("held", ["", "ab", "ab" * 31, "ab" * 33, "no hex"])
+def test_a_key_that_is_not_whole_signs_nothing_and_accepts_nothing(gate_env, held):
+    from tools.network.passkey_gate import GateApp
+
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    (gate.directory / "cookie-secret").write_text(held)
+    with pytest.raises(ValueError):
+        gate.cookie_key()
+    try:
+        key = bytes.fromhex(held)
+    except ValueError:
+        key = b""
+    import asyncio
+    app = GateApp.__new__(GateApp)
+    app.runtime = gate
+    request = SimpleNamespace(cookies={helper.COOKIE_NAME: helper.mint_cookie(key)})
+    assert asyncio.run(app.auth(request)).status_code == 503
+
+
+@pytest.mark.parametrize("fails", ["vault", "file", "record"])
+def test_removing_a_passkey_is_done_whole_or_can_be_done_again(gate_env, monkeypatch, fails):
+    minted = passkey_gate.open_enrollment(opened_by="onboarding")
+    passkey_gate.register_credential(_credential(token=minted["token"]))
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    session = helper.mint_cookie(gate.cookie_key())
+
+    def refuse(*a, **kw):
+        raise OSError("refused")
+
+    with monkeypatch.context() as broken:
+        where, name = {"vault": (settings_ops, "write_by_key"), "file": (passkey_gate, "_write_whole"),
+                       "record": (passkey_gate, "_save")}[fails]
+        broken.setattr(where, name, refuse)
+        with pytest.raises(OSError):
+            passkey_gate.revoke_credential("Y3JlZC0x")
+    assert passkey_gate.enrolled_count() == 1                   # still listed: it says that it isn't done
+    assert passkey_gate.revoke_credential("Y3JlZC0x")["credentials"] == []
+    assert not helper.cookie_valid(gate.cookie_key(), session)

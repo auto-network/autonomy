@@ -122,6 +122,10 @@ def _now() -> float:
     return clock.now_s()
 
 
+#: The cookie key has this length. The gate signs and accepts with no other.
+COOKIE_KEY_BYTES = 32
+
+
 class GateRuntime:
     """The helper's view of its runtime directory, read per request."""
 
@@ -136,7 +140,10 @@ class GateRuntime:
         return data if isinstance(data, dict) else {}
 
     def cookie_key(self) -> bytes:
-        return bytes.fromhex((self.directory / "cookie-secret").read_text().strip())
+        key = bytes.fromhex((self.directory / "cookie-secret").read_text().strip())
+        if len(key) != COOKIE_KEY_BYTES:
+            raise ValueError("the gate has no whole cookie key")
+        return key
 
     def helper_secret(self) -> str:
         return (self.directory / "helper-secret").read_text().strip()

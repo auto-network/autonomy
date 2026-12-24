@@ -364,15 +364,16 @@ def revoke_credential(credential_id: str) -> dict:
     """Drop the passkey AND rotate the gate cookie key: a gate cookie is not
     bound to a credential, so a lost device's session (U4) would otherwise
     keep access until its 12 hours ran out. Every existing cookie is refused
-    from the next request."""
+    from the next request. The key first: whatever fails, the passkey is still
+    listed and the same act can be done again."""
     with _record_lock:
         payload = record()
         kept = [row for row in payload["credentials"] if row.get("credential_id") != credential_id]
         if len(kept) == len(payload["credentials"]):
             raise GateRefusal("unknown_credential", 404)
+        rotate_cookie_secret()
         payload["credentials"] = kept
         saved = _save(payload)
-        rotate_cookie_secret()
         _rematerialize()
     return saved
 
@@ -388,6 +389,9 @@ def helper_authorized(request) -> bool:
 
 # ── secrets ───────────────────────────────────────────────────────────────
 
+COOKIE_FILE = "cookie-secret"
+
+
 def _machine_secret(key: str) -> str:
     row = settings_ops.read_set_key(MACHINE_VAULT_AUDITED_SET_ID, key, org="machine", peers=[])
     if row is None:
@@ -402,9 +406,21 @@ def cookie_secret() -> bytes:
 
 
 def rotate_cookie_secret() -> None:
-    """A fresh cookie key: every gate cookie minted so far stops verifying."""
+    """A fresh cookie key: every gate cookie minted so far stops verifying,
+    in the vault and in the file the helper reads. When this returns, that is
+    so; when it raises, the gate is closed or unchanged."""
+    value = secrets.token_hex(32)
     settings_ops.write_by_key(MACHINE_VAULT_AUDITED_SET_ID, 1, COOKIE_VAULT_KEY,
-                              {"value": secrets.token_hex(32)}, org="machine")
+                              {"value": value}, org="machine")
+    path = runtime_dir() / COOKIE_FILE
+    if not path.parent.is_dir():
+        return                              # no helper runs: the next materialization writes it
+    try:
+        assert_memory_backed(RUNTIME_ROOT.parent)
+        _write_whole(path, value.encode())
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def helper_secret(now: float | None = None) -> str:
@@ -540,6 +556,16 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
     }
 
 
+def _write_whole(path: Path, content: bytes) -> None:
+    """Written beside and renamed: the helper reads these files on every
+    request, and finds the one before or the new one, always whole."""
+    beside = path.with_name(f".{path.name}.new")
+    fd = os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
+    os.replace(beside, path)
+
+
 def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()):
     """Write the helper's runtime files and describe its container. Called by
     the gateway planner for the dashboard's personal route (``hostname``) and
@@ -551,7 +577,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     gated_hosts = tuple(sorted(set(gated_hosts)))
     files = {
         "gate.json": json.dumps(projection(hostname, dashboard_upstream, gated_hosts), sort_keys=True).encode(),
-        "cookie-secret": cookie_secret().hex().encode(),
+        COOKIE_FILE: cookie_secret().hex().encode(),
         "helper-secret": helper_secret().encode(),
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
@@ -562,9 +588,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
         path = directory / name
         digest.update(name.encode() + b"\0" + content)
         if not path.exists() or path.read_bytes() != content:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(content)
+            _write_whole(path, content)
     image, app_mount = own_runtime()
     revision = digest.hexdigest()
     service = helper.render_helper_service(directory, revision, image=image, port=port, app_mount=app_mount)

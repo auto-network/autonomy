@@ -4746,6 +4746,9 @@ async def delete_remote_access_gate_passkey(request: Request) -> JSONResponse:
         saved = await asyncio.to_thread(passkey_gate.revoke_credential, credential_id)
     except passkey_gate.GateRefusal as exc:
         return _service_publication_error(exc.code, exc.status)
+    except Exception:  # noqa: BLE001 - not done: the passkey is still listed, and it can be tried again
+        logger.warning("a gate passkey could not be removed", exc_info=True)
+        return _service_publication_error("passkey_not_removed", 503)
     return JSONResponse({"ok": True, "enrolled": len(saved.get("credentials") or [])},
                         headers={"Cache-Control": "no-store"})
 
