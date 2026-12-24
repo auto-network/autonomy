@@ -14,10 +14,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 TOOL = Path(__file__).resolve().parents[3] / "agents" / "capabilities" / "mailbox" / "tools" / "mail-send"
 
 
-def _run(tmp_path, replies):
+def _run(tmp_path, replies, name="mail-send", args=("--to", "a@example.com", "--subject", "Hi")):
     replies = list(replies)
     seen = []
 
@@ -50,10 +52,9 @@ def _run(tmp_path, replies):
                "CROSSTALK_TOKEN": "t"}
         # The first retry sleeps 5 s; shorten it so the test stays fast.
         shutil.copy(TOOL.parent / "_mail_lib.py", tmp_path)
-        tool = tmp_path / "mail-send"
-        tool.write_text(TOOL.read_text().replace("delay = 5\n", "delay = 0\n"))
-        proc = subprocess.run([sys.executable, str(tool), "--to", "a@example.com",
-                               "--subject", "Hi"], input="Hello\n", capture_output=True,
+        tool = tmp_path / name
+        tool.write_text(TOOL.with_name(name).read_text().replace("delay = 5\n", "delay = 0\n"))
+        proc = subprocess.run([sys.executable, str(tool), *args], input="Hello\n", capture_output=True,
                               text=True, env=env, timeout=30)
     finally:
         server.shutdown()
@@ -80,3 +81,11 @@ def test_a_client_error_still_fails_fast(tmp_path):
     proc, seen = _run(tmp_path, [(404, {"error": "not found"})])
     assert proc.returncode == 1 and "HTTP 404" in proc.stderr
     assert seen == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("name, args", [("mail-wait", ("--timeout", "5m")), ("mail-list", ())])
+def test_a_mailbox_that_waits_for_its_yes_ends_the_call_with_the_sentence(tmp_path, name, args):
+    waits = "this organization's mail servers wait for the operator's yes on this computer"
+    proc, seen = _run(tmp_path, [(502, {"error": waits})], name, args)
+    assert proc.returncode == 1 and waits in proc.stderr
+    assert seen == ["GET"]
