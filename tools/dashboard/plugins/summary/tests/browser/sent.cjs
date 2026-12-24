@@ -23,9 +23,11 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     out['answered: one line of mine, three of theirs'] = await high('.me') < 50 && await high('.you p') < 80;
     out['on a surface of its own'] = await t.js(`(c=>c.alpha===undefined&&/^(oklch|rgb)\\([^/]*\\)$/.test(c)&&!/rgba/.test(c))(getComputedStyle(document.querySelector('.say .th')).backgroundColor)`);
     if (process.env.SHOT) fs.writeFileSync(process.env.SHOT + '-short.png', Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
-    await t.js(`document.querySelector('.say .more_').click()`); await t.wait(200); out['a tap opens the whole reply, which scrolls'] = await high('.you p') > 150 && await high('.th') < 500 && await t.js(`document.querySelector('.say .more_').textContent==='Less'`);
-    await t.js(`(s=>{s.orgs[0].updated_at='2026-12-22T22:01:00Z';SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(1200); out['and stays open through a refresh'] = await high('.you p') > 150;
-    await t.js(`document.querySelector('.say .more_').click()`); await t.wait(100); out['and closes'] = await high('.you p') < 80;
+    // it has no room under the card, so it opens large (whole_reply.cjs has both ways)
+    const large = () => t.js(`(f=>{if(!f||f.hidden)return null;const w=f.querySelector('.words_'),p=w.querySelector('p:not(.me)');return {whole:p.scrollHeight<=p.clientHeight+1,high:p.offsetHeight,scrolls:w.scrollHeight>w.clientHeight||p.getBoundingClientRect().bottom<=innerHeight}})(document.querySelector('.file_'))`);
+    const low = await high('.you p'); await t.js(`document.querySelector('.say .more_').click()`); await t.wait(200); const l1 = await large(); out['a tap opens the whole reply, over the page'] = !!l1 && l1.whole && l1.high > 150 && l1.scrolls;
+    await t.js(`(s=>{s.orgs[0].updated_at='2026-12-22T22:01:00Z';SUMMARY_VIEW.replace(s)})(JSON.parse(JSON.stringify(SUMMARY_VIEW.state())))`); await t.wait(1200); const l2 = await large(); out['and stays open through a refresh'] = !!l2 && l2.high === l1.high;
+    await t.js(`document.querySelector('.file_ .back_').click()`); await t.wait(200); out['and closes, back to its first lines'] = await large() === null && await high('.you p') === low;
     await put(); await t.wait(200); out['dismissed answered'] = await gone();
     await go('photo');
     out['only a photo: it shows, and says so, on one line'] = await high('.me') < 50 && await t.js(`(p=>p.textContent==='A photo'&&p.querySelector('img').getAttribute('src')==='/shed.png')(document.querySelector('.say .me'))`);
