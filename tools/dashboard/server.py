@@ -11510,6 +11510,21 @@ def _waiting_start_again(row: dict) -> tuple[dict | None, str | None]:
     return _build_session_relaunch_config(row, attempt=1, event_loop=tmux_send._loop)
 
 
+def _asks_the_operator(exc: BaseException, job: LifecycleJob) -> BaseException:
+    """*exc*; for a start that waits for the operator's yes, the request is
+    open by now and named in it."""
+    from agents import machine_reach
+
+    if isinstance(exc, machine_reach.NeedsTheOperator) and exc.workspace is not None:
+        from tools.dashboard import workspace_reach_central
+        try:
+            exc.about["approval"] = workspace_reach_central.ask_for(
+                exc, by_person=job.config.get("by_person") is True)
+        except Exception:  # noqa: BLE001 - it isn't started either way
+            logger.exception("the request for %s could not be opened", exc)
+    return exc
+
+
 def _fail_lifecycle_start_with_cleanup(
     *,
     writer: SessionLifecycleStateWriter,
@@ -11797,6 +11812,7 @@ def _launch_job(definition: dict, holder: str, org: str) -> str | None:
         working_dir=proj.working_dir or "/workspace/repo",
         network_host=proj.network_host,
         memory_limit_mib=getattr(proj, "memory_limit_mib", None),
+        for_workspace=proj,
         capabilities=proj.capabilities,
         vault_links=getattr(proj, "vault_links", ()),
         credential_group=getattr(proj, "audience", None),
@@ -12050,6 +12066,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             working_dir=working_dir,
             network_host=proj.network_host,
             memory_limit_mib=getattr(proj, "memory_limit_mib", None),
+            for_workspace=proj,
             capabilities=proj.capabilities,
             vault_links=getattr(proj, "vault_links", ()),
             credential_group=getattr(proj, "audience", None),
@@ -12161,7 +12178,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            **launch_failures.told(exc),
+            **launch_failures.told(_asks_the_operator(exc, job)),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12173,7 +12190,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            **launch_failures.told(exc),
+            **launch_failures.told(_asks_the_operator(exc, job)),
             attempt=attempt,
             loop=loop,
             since=since,
@@ -12359,6 +12376,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 initial_message=launch_message,
                 network_host=proj.network_host,
                 memory_limit_mib=getattr(proj, "memory_limit_mib", None),
+                for_workspace=proj,
                 capabilities=proj.capabilities,
                 vault_links=getattr(proj, "vault_links", ()),
                 credential_group=getattr(proj, "audience", None),
@@ -12495,7 +12513,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            **launch_failures.told(exc),
+            **launch_failures.told(_asks_the_operator(exc, job)),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -12649,7 +12667,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             tmux_name=tmux_name,
             phase=phase,
             reason=launch_failures.raw_reason(exc),
-            **launch_failures.told(exc),
+            **launch_failures.told(_asks_the_operator(exc, job)),
             attempt=attempt,
             loop=loop,
             cleanup_worktrees=False,
@@ -14087,6 +14105,7 @@ async def _create_session_from_body(body: dict, request=None, provenance=None,
             "start",
             tmux_name,
             {
+                "by_person": _by_person(request),
                 "project_id": proj.id,
                 "primer_url": primer_url,
                 "attempt": 1,
@@ -14651,11 +14670,19 @@ async def _vm_resume(request, host):
     return _vm_relaunch(row, "start", "resuming")
 
 
+def _by_person(request) -> bool:
+    """Whether the operator starts it themselves, here or from another machine
+    of theirs. After their no to a workspace only that asks them again."""
+    return request is not None and api_auth.principal_from_request(request).kind in (
+        api_auth.ApiPrincipalKind.OPERATOR_COOKIE, api_auth.ApiPrincipalKind.REMOTE_MACHINE)
+
+
 def _host_start_refused(request, config: dict) -> JSONResponse | None:
     """A host terminal starts, or starts again, with the operator's authority.
     Asked with the final *config*, right before anything
     is started; None for every other session. It marks the *config* it lets
     through, and the worker starts no host terminal without that mark."""
+    config["by_person"] = _by_person(request)
     if config.get("session_type") == "host" or config.get("kind") == "host":
         if request is None:
             return JSONResponse({"error": "a host terminal starts only on the operator's request"}, status_code=403)
@@ -24954,6 +24981,31 @@ async def _drain_agentic_queue_once() -> int:
         return await _drain_agentic_queue_pass()
 
 
+def _operator_allows(workspace) -> bool | None:
+    """Whether a run in *workspace* can start. None: it needs the operator's
+    yes first, the request is open after this and the run stays queued. False:
+    they declined it."""
+    from agents import machine_reach
+    from tools.dashboard import workspace_reach_central
+
+    try:
+        stands = machine_reach.stands(workspace)
+        if stands is None:
+            workspace_reach_central.ask_for_workspace(workspace)
+        return stands
+    except Exception:  # noqa: BLE001 - it isn't known, so it waits
+        logger.exception("can't tell whether a run in %s may start", getattr(workspace, "id", None))
+        return None
+
+
+async def _end_declined_run(run_id: str) -> None:
+    from agents.dispatch_db import record_dispatch_failure
+
+    _pending_agentic_launches.pop(run_id, None)
+    await asyncio.to_thread(record_dispatch_failure, run_id, failure_class="declined",
+                            reason="Not started: you declined the rights of its workspace on this computer.")
+
+
 async def _drain_agentic_queue_pass() -> int:
     """Launch queued dispatches into free slots; returns launches started.
 
@@ -24993,6 +25045,11 @@ async def _drain_agentic_queue_pass() -> int:
         org, use = ctx["use_key"]
         if (org, use) in stopped or await asyncio.to_thread(use_gate.is_stopped, use, org=org):
             stopped.add((org, use))
+            continue
+        allowed = await asyncio.to_thread(_operator_allows, ctx.get("workspace")) if ctx.get("explicit_workspace") else True
+        if not allowed:
+            if allowed is False:
+                await _end_declined_run(run_id)
             continue
         if not await asyncio.to_thread(claim_queued_run, run_id):
             continue
@@ -25036,6 +25093,11 @@ async def _agentic_queue_drainer() -> None:
             await asyncio.to_thread(use_control.publish_pending)
         except Exception:
             logger.exception("publishing a stopped use failed")
+        try:
+            from tools.dashboard import workspace_reach_central
+            await asyncio.to_thread(workspace_reach_central.ask_for_the_waiting)
+        except Exception:
+            logger.exception("asking the operator for the waiting workspaces failed")
 
 
 def _prepare_agent_action_workspace(
@@ -25084,6 +25146,7 @@ def _prepare_agent_action_workspace(
         "runtime": workspace.session_runtime,
         "network_host": workspace.network_host,
         "memory_limit_mib": getattr(workspace, "memory_limit_mib", None),
+        "for_workspace": workspace,
         "capabilities": workspace.capabilities,
         "vault_links": workspace.vault_links,
     }

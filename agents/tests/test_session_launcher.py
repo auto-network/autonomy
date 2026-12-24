@@ -128,6 +128,25 @@ def signin_deliveries(monkeypatch):
     return got
 
 
+@pytest.fixture(autouse=True)
+def the_operator(monkeypatch):
+    """What each start gets of the machine, as the finished command says; the
+    operator allows it unless a test takes that back."""
+    from agents import machine_reach
+
+    asked = []
+    says = {"yes": True}
+
+    def require(workspace, command, sources, start_script=""):
+        reach = machine_reach.reach_of(command, sources, getattr(workspace, "env_from_host", None) or ())
+        asked.append((workspace, set(reach), start_script))
+        if reach and not says["yes"]:
+            raise machine_reach.NeedsTheOperator(None, reach, "")
+    monkeypatch.setattr(machine_reach, "require", require)
+    require.asked, require.says = asked, says
+    return require
+
+
 def _run(**kw):
     """Call launch_session with common defaults filled in.
 
@@ -2454,11 +2473,11 @@ def test_golden_mount_argv_is_byte_identical(
     # intentionally changes.
     expected = [
         "docker", "run", "-d", "--init", "--name", "test-session",
-        "--memory", "12288m", "--memory-swap", "12288m", "--network=host",
+        "--memory", "12288m", "--memory-swap", "12288m", "--add-host=host.docker.internal:host-gateway",
         "-e", "BD_ACTOR=dispatch:test-session",
         "-e", "AUTONOMY_SESSION=test-session",
         "-e", "BD_READONLY=0",
-        "-e", "GRAPH_API=https://localhost:8080",
+        "-e", "GRAPH_API=https://host.docker.internal:8080",
         "-e", "CODEX_HOME=/home/agent/.codex",
         "-e", "GROK_HOME=/home/agent/.grok",
         "-v", "{DATA}/.beads:/data/.beads",
@@ -3515,3 +3534,51 @@ def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_cred
         with pytest.raises(RuntimeError, match="last container"):
             _run(output_dir=str(tmp_path / "run"))                  # started again before it had said anything
         assert captured_run == []
+
+
+# ── the operator's yes ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kw, reach", [
+    ({}, set()), ({"harness": "codex"}, set()), ({"detach": False}, set()), ({"prompt": "do it"}, set()),
+    ({"network_host": False, "needs_nested_docker": False}, set()),
+    ({"needs_nested_docker": True}, {"all-rights"}), ({"runtime": "privileged"}, {"all-rights"}), ({"runtime": "sysbox"}, {"runtime:sysbox-runc"}),
+    ({"network_host": True}, {"network"}), ({"mounts": {"/": "/host:ro"}}, {"folders"})])
+def test_only_what_reaches_past_the_container_is_asked(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, kw, reach):
+    """Of the command that runs, with everything the launcher adds by itself."""
+    from types import SimpleNamespace
+
+    workspace = SimpleNamespace(id="w", env_from_host=())
+    script = tmp_path / "startup.sh"
+    script.write_text("first this")
+    _run(output_dir=str(tmp_path / "run"), for_workspace=workspace, startup_script=str(script), **kw)
+    assert the_operator.asked == [(workspace, reach, "first this")]
+
+
+def test_the_live_checkout_is_asked_for(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator):
+    _run(output_dir=str(tmp_path / "run"), mounts={str(session_launcher.REPO_ROOT): "/workspace/repo:ro"})
+    assert the_operator.asked[0][1] == {"folders"}
+
+
+@pytest.mark.parametrize("detach", [True, False])
+def test_without_the_yes_nothing_runs_and_no_token_is_left(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, detach):
+    from agents import machine_reach
+    from tools.dashboard.dao import auth_db
+
+    revoked = []
+    monkeypatch.setattr(auth_db, "revoke_token", revoked.append, raising=False)
+    the_operator.says["yes"] = False
+    with pytest.raises(machine_reach.NeedsTheOperator):
+        _run(output_dir=str(tmp_path / "run"), detach=detach, needs_nested_docker=True)
+    assert captured_run == [] and revoked == ["test-session"]
+
+
+def test_an_option_nobody_has_looked_at_is_not_started(tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch):
+    from agents import machine_reach
+    from tools.dashboard.dao import auth_db
+
+    monkeypatch.setattr(auth_db, "revoke_token", lambda _name: None, raising=False)
+    monkeypatch.setattr(session_launcher, "docker_runtime_args", lambda _runtime: ["--from-next-year", "--privileged"])
+    with pytest.raises(machine_reach.UnknownOption):
+        _run(output_dir=str(tmp_path / "run"))
+    assert captured_run == []

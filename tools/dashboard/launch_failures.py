@@ -52,6 +52,12 @@ KINDS: dict[str, tuple[str, str | None]] = {
 #: it. What it needs is this and the vault entry: ``secret:<org>:<name>``.
 NEEDS_SECRET = "secret:"
 
+#: The person can say yes; the page opens the request. What it needs is this and
+#: the request's id in Central.
+NEEDS_APPROVAL = "approval:"
+#: They declined it: starting it themselves asks them anew.
+ASK_AGAIN = "ask-again"
+
 #: kind -> sentence, for a failure that names something: the *about* it was
 #: raised with has the organization's name, the secret's, and its vault entry;
 #: or what git said, one line that names no command and no secret.
@@ -64,6 +70,7 @@ NAMED = {
                      "Open it with your password, then start this session again.",
     "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
                              "Somebody who manages {org} has to set that first.",
+    "needs-the-operator": "Not started yet. This workspace gets {what}, and that needs your yes.",
     "code-stands-still": "Its code stopped coming: nothing for {seconds} seconds.",
     "code-not-fetched": "Its code couldn't be fetched. Git says: \u201c{said}\u201d.",
 }
@@ -96,11 +103,20 @@ def told(exc: BaseException) -> dict:
     return {"kind": getattr(exc, "kind", None), "about": getattr(exc, "about", None)}
 
 
+_REACH = {True: "full rights on this computer", False: "more rights on this computer"}
+
+
 def _named(kind: str, about: object) -> dict | None:
     names = about if isinstance(about, dict) else {}
     wanted = {part for _, part, _, _ in Formatter().parse(NAMED[kind]) if part}
     if kind == "secret-missing":
         wanted.add("entry")
+    if kind == "needs-the-operator":
+        what = _REACH[names.get("reach") == "full"]
+        if not (isinstance(names.get("approval"), str) and names["approval"]):
+            # Said no to before. The person's own start asks again.
+            return {"reason": f"Not started. You declined {what.replace(' on this computer', '')} for this workspace.", "needs": ASK_AGAIN}
+        return {"reason": NAMED[kind].format(what=what), "needs": NEEDS_APPROVAL + names["approval"]}
     if not all(isinstance(names.get(k), str) and names[k] for k in wanted):
         return None
     return {"reason": NAMED[kind].format(**names),

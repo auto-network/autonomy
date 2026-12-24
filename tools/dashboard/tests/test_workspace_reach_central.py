@@ -1,0 +1,274 @@
+"""The operator's yes to what a workspace gets of the machine: who is asked
+about what, how often, and where the answer lies."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from agents import machine_reach
+from tools.dashboard import workspace_reach_central as reach
+from tools.dashboard.approval_kind_registry import build_production_registry
+from tools.dashboard.approval_service import ApprovalService, HumanApprovalActor, InMemoryApprovalStore
+from tools.graph import settings_ops
+from tools.graph.db import GraphDB
+
+
+def _workspace(name="grype", org="anchore", runtime="privileged", **kw):
+    return SimpleNamespace(**{"id": name, "name": name, "graph_project": org, "image": f"{org}/{name}", "session_runtime": runtime,
+                              "network_host": False, "env_from_host": (), "host_root_mount_reason": None, **kw})
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """One machine; ``world.machine(name)`` is another of the operator's, with a store of its own and the same approvals."""
+    from agents import mount_plan, workspace_settings
+    from tools import data_paths
+
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
+        monkeypatch.delenv(name, raising=False)
+    spaces = {("anchore", "grype"): _workspace(), ("anchore", "syft"): _workspace("syft"), ("autonomy", "plain"): _workspace("plain", "autonomy", "standard")}
+    recipe = {"dockerfile": "FROM a", "startup_script": "go"}
+    monkeypatch.setattr(workspace_settings, "resolve_provision", lambda _id, org: recipe)
+    monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: {w.id: w for w in spaces.values()})
+
+    def get(name, org=None):
+        return spaces[org, name]
+    monkeypatch.setattr(workspace_settings, "get_workspace", get)
+    monkeypatch.setattr(mount_plan, "discover_topology", lambda: SimpleNamespace(is_host_process=False, network="autonomy"))
+    monkeypatch.setattr(reach, "_machines", lambda: ("SJC", ["Home"]))
+    store = InMemoryApprovalStore()
+    service = ApprovalService(registry=build_production_registry(runtimes={reach.KIND: reach.build_approval_runtime()}), store=store,
+                              personal_root_resolver=lambda: "a" * 64)
+    monkeypatch.setattr(reach, "_approvals", lambda: service)
+    monkeypatch.setattr(reach, "_taken_in", False)
+    desk = reach.WorkspaceReachDesk(approvals=service)
+
+    def machine(name):
+        root = tmp_path / name
+        (root / "orgs").mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(root / "orgs"))
+        monkeypatch.setattr(data_paths, "DATA_ROOT", root)
+        GraphDB.close_all_pooled()
+        reach._taken_in = False                                             # its dashboard has just started
+
+    def answer(approval, *allowed):
+        actor = _actor()
+        service.decide(approval, actor, outcome="granted" if allowed else "declined", decision={"allowed": sorted(allowed)} if allowed else {})
+        desk.materialize(service.status(approval))
+    machine("sjc")
+    yield SimpleNamespace(spaces=spaces, recipe=recipe, service=service, desk=desk, machine=machine, answer=answer,
+                          open=lambda: [s for s in service.list_statuses() if s.state == "open"])
+    GraphDB.close_all_pooled()
+
+
+def _actor():
+    return HumanApprovalActor._verified(decider_ref="a" * 64)
+
+
+def _start(world, name="grype", org="anchore", script="go"):
+    w = world.spaces[org, name]
+    from agents.session_launcher import docker_runtime_args
+    machine_reach.require(w, ["docker", "run", *docker_runtime_args(w.session_runtime), w.image, "sh"], [], script)
+
+
+def _held_back(world, by_person=False, **kw):
+    with pytest.raises(machine_reach.NeedsTheOperator) as held:
+        _start(world, **kw)
+    return reach.ask_for(held.value, by_person=by_person)
+
+
+def test_a_start_asks_once_and_goes_on_after_the_yes(world):
+    _start(world, "plain", "autonomy")
+    asked = _held_back(world)
+    assert asked and _held_back(world) == asked and _held_back(world, script="") == asked and len(world.open()) == 1
+    review = world.open()[0].request.payload["safe_review"]
+    (row,) = review["workspaces"]
+    assert (row["org"], row["workspace"], row["name"], row["has"]) == ("anchore", "grype", "grype", ["all-rights"]) and row["org_name"]
+    world.answer(asked, "anchore:grype")
+    _start(world)
+    _start(world, script="")                                                # a task has no start script
+    assert _held_back(world, name="syft") != asked
+
+
+@pytest.mark.parametrize("change", ["image", "recipe", "script", "rights"])
+def test_another_image_recipe_script_or_right_asks_again_and_nothing_else_does(world, change):
+    world.answer(_held_back(world), "anchore:grype")
+    w = world.spaces["anchore", "grype"]
+    w.name, w.model = "Another name", "another"
+    _start(world)
+    if change == "image":
+        w.image = "anchore/other"
+    elif change == "rights":
+        w.session_runtime = "sysbox"
+    else:
+        world.recipe["dockerfile" if change == "recipe" else "startup_script"] = "changed"
+    assert machine_reach.stands(w) is None                                  # that is no "no" to it
+    again = _held_back(world, script=world.recipe["startup_script"])
+    assert again is not None and len(world.open()) == 1
+
+
+def test_after_a_no_only_a_person_asks_again(world):
+    world.answer(_held_back(world))
+    assert machine_reach.stands(world.spaces["anchore", "grype"]) is False
+    assert _held_back(world) is None and world.open() == []
+    assert _held_back(world, by_person=True) is not None and len(world.open()) == 1
+
+
+def test_the_list_is_asked_once_in_the_life_of_an_installation(world, tmp_path):
+    from tools import data_paths
+    reach.ask_for_the_waiting()
+    (asked,) = world.open()
+    assert asked.request.payload["safe_review"]["first"] and [w["workspace"] for w in asked.request.payload["safe_review"]["workspaces"]] == ["grype", "syft"]
+    assert _held_back(world) == asked.request.approval_id
+    world.answer(asked.request.approval_id, "anchore:syft")
+    _start(world, "syft")
+    assert _held_back(world) is None
+    world.spaces["new", "later"] = _workspace("later", "new")
+    reach.ask_for_the_waiting()
+    assert world.open() == []                                               # joined later: asked when somebody starts it
+    (data_paths.DATA_ROOT / reach.WAITS_FILE).write_text(json.dumps(["new:later", "gone:away", 5]))
+    reach.ask_for_the_waiting()
+    assert [w["workspace"] for w in world.open()[0].request.payload["safe_review"]["workspaces"]] == ["later"]
+
+
+def test_a_new_installation_is_asked_nothing(world):
+    for key in list(world.spaces):
+        if key[1] != "plain":
+            del world.spaces[key]
+    reach.ask_for_the_waiting()
+    world.spaces["anchore", "grype"] = _workspace()
+    reach.ask_for_the_waiting()
+    assert world.open() == []
+
+
+def test_each_machine_writes_its_own_and_only_for_the_same_workspace(world):
+    asked = _held_back(world)
+    world.answer(asked, "anchore:grype")
+    world.machine("home")
+    assert machine_reach.said("anchore", "grype") is None
+    world.recipe["dockerfile"] = "FROM another"
+    world.desk.materialize(world.service.status(asked))
+    assert machine_reach.said("anchore", "grype") is None
+    world.recipe["dockerfile"] = "FROM a"
+    world.desk.materialize(world.service.status(asked))
+    _start(world)
+
+
+def test_an_older_answer_doesnt_come_back(world):
+    first = _held_back(world)
+    world.answer(first, "anchore:grype")
+    row = machine_reach.said("anchore", "grype")
+    settings_ops.upsert_by_key("autonomy.machine.workspace-reach", 1, "anchore:grype", {**row, "may": [], "said_at": "2999-01-01T00:00:00+00:00"}, org="machine")
+    world.desk.materialize(world.service.status(first))
+    assert machine_reach.said("anchore", "grype")["may"] == []
+
+
+@pytest.mark.parametrize("decision", [{}, {"allowed": []}, {"allowed": ["anchore:syft"]}, {"allowed": ["anchore:grype", "x:y"]}, {"allowed": ["anchore:grype"], "more": 1}])
+def test_a_yes_is_for_what_was_asked(world, decision):
+    from tools.dashboard.approval_service import ApprovalServiceError
+    with pytest.raises(ApprovalServiceError):
+        world.service.decide(_held_back(world), _actor(), outcome="granted", decision=decision)
+
+
+def test_no_settings_call_writes_the_yes(world):
+    payload = {"may": ["all-rights"], "asked": ["all-rights"], "runs": "-:-:-", "said_at": "x", "approval_id": "x"}
+    with settings_ops.generic_write(), pytest.raises(settings_ops.ProtectedSettingError):
+        settings_ops.add_setting("autonomy.machine.workspace-reach", 1, "anchore:grype", payload, org="machine", state="raw")
+
+
+def test_before_anybody_has_set_the_machine_up_nothing_is_asked_nor_forgotten(world, monkeypatch):
+    from tools.dashboard.approval_service import ApprovalServiceError
+
+    def nobody(*_a, **_k):
+        raise ApprovalServiceError("not_configured")
+    monkeypatch.setattr(world.service, "create_from_producer", nobody)
+    reach.ask_for_the_waiting()
+    assert settings_ops.read_set_member("autonomy.machine.workspace-reach-asked", "default", org="machine") is None
+
+
+def test_a_start_that_waits_says_so_and_leads_to_the_request(world):
+    from tools.dashboard import launch_failures
+    from tools.dashboard import server as srv
+
+    with pytest.raises(machine_reach.NeedsTheOperator) as held:
+        _start(world)
+    told = launch_failures.told(srv._asks_the_operator(held.value, SimpleNamespace(config={})))
+    (asked,) = world.open()
+    row = {"lifecycle_detail": json.dumps({"kind": told["kind"], "about": told["about"], "failed_phase": "launching"})}
+    shown = launch_failures.shown(row, "FAILED")
+    assert shown["reason"] == "Not started yet. This workspace gets full rights on this computer, and that needs your yes."
+    assert shown["needs"] == "approval:" + asked.request.approval_id
+    world.answer(asked.request.approval_id)
+    told = launch_failures.told(srv._asks_the_operator(held.value, SimpleNamespace(config={"by_person": False})))
+    row = {"lifecycle_detail": json.dumps({"kind": told["kind"], "about": told["about"], "failed_phase": "launching"})}
+    shown = launch_failures.shown(row, "FAILED")
+    assert (shown["reason"], shown["needs"]) == ("Not started. You declined full rights for this workspace.", "ask-again")
+
+
+def test_a_queued_run_waits_and_opens_the_request(world):
+    from tools.dashboard import server as srv
+
+    w = world.spaces["anchore", "grype"]
+    assert srv._operator_allows(w) is None and srv._operator_allows(w) is None
+    (asked,) = world.open()
+    world.answer(asked.request.approval_id, "anchore:grype")
+    assert srv._operator_allows(w) is True and srv._operator_allows(world.spaces["autonomy", "plain"]) is True
+
+
+@pytest.mark.parametrize("kind, person", [("operator_cookie", True), ("remote_machine", True), ("local_session", False), ("org_session", False),
+                                          ("remote_member", False), ("compatibility", False)])
+def test_only_the_operators_own_start_is_a_persons(monkeypatch, kind, person):
+    from tools.dashboard import api_auth
+    from tools.dashboard import server as srv
+
+    monkeypatch.setattr(api_auth, "principal_from_request", lambda _r: api_auth.ApiPrincipal(api_auth.ApiPrincipalKind(kind), subject="x", org="o"))
+    config = {}
+    assert srv._host_start_refused(object(), config) is None and config == {"by_person": person}
+    assert srv._by_person(None) is False
+
+
+def test_a_start_in_a_vm_asks_only_for_what_is_packed_of_the_machine(world, monkeypatch):
+    """Its Docker and its rights are the VM's own."""
+    w = world.spaces["anchore", "grype"]
+    machine_reach.require(w, ["docker", "run", w.image], [], "go")
+    w.env_from_host = ("TOKEN",)
+    with pytest.raises(machine_reach.NeedsTheOperator) as held:
+        machine_reach.require(w, ["docker", "run", w.image], [], "go")
+    world.answer(reach.ask_for(held.value, by_person=False), "anchore:grype")
+    machine_reach.require(w, ["docker", "run", w.image], [], "go")
+    assert _held_back(world) is not None                                    # in a container it is more
+
+
+def test_a_machine_that_learns_of_it_after_the_answer_asks_nothing(world):
+    """Answered on one of them while the other was away, or still ran the version before."""
+    reach.ask_for_the_waiting()
+    (asked,) = world.open()
+    world.answer(asked.request.approval_id, "anchore:grype")
+    world.machine("home")
+    reach.ask_for_the_waiting()
+    assert world.open() == []
+    _start(world)
+    assert _held_back(world, name="syft") is None                           # that one they left out
+
+
+def test_what_was_answered_just_before_a_stop_is_written_after_the_start(world):
+    asked = _held_back(world)
+    world.service.decide(asked, _actor(), outcome="granted", decision={"allowed": ["anchore:grype"]})
+    assert machine_reach.said("anchore", "grype") is None
+    assert _held_back(world) == asked and world.open() == []                # taken in by the start itself: started again, it runs
+    _start(world)
+
+
+def test_a_queued_run_ends_with_the_reason_after_a_no(world, monkeypatch):
+    import asyncio
+
+    from agents import dispatch_db
+    from tools.dashboard import server as srv
+
+    world.answer(_held_back(world))
+    assert srv._operator_allows(world.spaces["anchore", "grype"]) is False
+    ended = []
+    monkeypatch.setattr(dispatch_db, "record_dispatch_failure", lambda run, **kw: ended.append((run, kw["reason"])))
+    monkeypatch.setitem(srv._pending_agentic_launches, "run-1", {})
+    asyncio.run(srv._end_declined_run("run-1"))
+    assert ended == [("run-1", "Not started: you declined the rights of its workspace on this computer.")] and "run-1" not in srv._pending_agentic_launches

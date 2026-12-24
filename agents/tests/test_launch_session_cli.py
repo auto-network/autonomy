@@ -80,8 +80,8 @@ def test_workspace_network_host_resolves_from_workspace(monkeypatch):
     monkeypatch.setattr(launch_session_cli, "load_workspaces", lambda: {"autonomy": ws})
 
     assert launch_session_cli._workspace_network_host("autonomy") is False
-    assert launch_session_cli._workspace_network_host("unknown-ws") is True
-    assert launch_session_cli._workspace_network_host("") is True
+    assert launch_session_cli._workspace_network_host("unknown-ws") is False
+    assert launch_session_cli._workspace_network_host("") is False
 
 
 def test_detach_forwards_workspace_network_host(tmp_path, monkeypatch):
@@ -138,6 +138,7 @@ def _run_foreground_capture(tmp_path, monkeypatch, *, network_host, topo):
         return types.SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(launch_session_cli.machine_reach, "require", lambda ws, cmd, sources: captured.update(asked=list(cmd)))
 
     monkeypatch.setattr(sys, "argv", [
         "launch_session_cli", "--harness", "claude", "--name", "t",

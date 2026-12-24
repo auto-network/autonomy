@@ -35,6 +35,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+from agents import machine_reach
 from agents.env_sources import (
     parse_capability_env_source,
     parse_workspace_env_source,
@@ -2356,6 +2357,23 @@ def _beads_credential_secret_env(org: str | None) -> dict[str, str]:
     return {"BEADS_DOLT_PASSWORD": password} if password else {}
 
 
+def docker_runtime_args(runtime: str) -> list[str]:
+    if runtime == "standard":
+        return []
+    if runtime == "privileged":
+        return ["--privileged"]
+    return [f"--runtime={'sysbox-runc' if runtime == 'sysbox' else runtime}"]
+
+
+def start_script_text(plan) -> str:
+    """What the container runs first (``/startup.sh``), "" without one."""
+    script = next((spec.source for spec in plan.specs() if spec.dest == "/startup.sh"), None)
+    if script is None:
+        return ""
+    with open_session_file(script, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def _refuse_a_live_predecessor(name: str) -> None:
     """A session started again gets its run directory back once its last
     container is gone: until then somebody could still change what is written
@@ -2863,16 +2881,7 @@ def prepare_launch(
             file=sys.stderr,
         )
         return None
-    runtime_args: list[str]
-    if resolved_runtime == "standard":
-        runtime_args = []
-    elif resolved_runtime == "privileged":
-        runtime_args = ["--privileged"]
-    else:
-        docker_runtime = (
-            "sysbox-runc" if resolved_runtime == "sysbox" else resolved_runtime
-        )
-        runtime_args = [f"--runtime={docker_runtime}"]
+    runtime_args = docker_runtime_args(resolved_runtime)
     resolved_model = model or (DEFAULT_OPUS_MODEL if harness == "claude" else None)
     # Grok: decide the request path from the workspace env before anything is
     # written, and pin the session UUID so the transcript directory is known
@@ -3453,7 +3462,7 @@ def launch_session(
     needs_nested_docker: bool = False,
     runtime: str | None = None,
     startup_script: str | Path | None = None,
-    network_host: bool = True,
+    network_host: bool = False,
     capabilities: tuple = (),
     host_terminal: bool = False,
     claude_alias: str | None = None,
@@ -3469,6 +3478,7 @@ def launch_session(
     github_alias_hosts: tuple = (),
     command: list | None = None,
     token_expires_at: float | None = None,
+    for_workspace=None,
     memory_limit_mib: int | None = None,
 ) -> str | None:
     """Launch an agent container session.
@@ -3482,6 +3492,9 @@ def launch_session(
         prompt: Prompt text for a non-interactive run. None for interactive sessions.
         mounts: Extra volume mounts {host_path: "container_path[:mode]"}.
                 Entries whose container path matches a default override it.
+        for_workspace: the workspace (WorkspaceV1) this start is for: whom the
+            operator's yes is asked about when it gets something of the
+            machine (agents/machine_reach.py); without one there is no yes
         metadata: Extra fields merged into .session_meta.json
                   (e.g. bead_id, job_id, context_id).
         detach: True  → docker run -d, returns container_id string on success.
@@ -3751,7 +3764,7 @@ def launch_session(
     #  server's compose-network DNS name instead (auto f25941a6-a15). Never edit
     #  the shared config: host-net sessions still need 172.17.0.1.
     if not _topo.is_host_process and _topo.network:
-        # DERIVED FROM TOPOLOGY, not the caller's network_host default: a
+        # DERIVED FROM TOPOLOGY, not the caller's network_host: a
         # CONTAINERIZED/Compose dashboard puts the session on the SAME compose
         # network and reaches the dashboard by its service DNS name. On such a
         # node --network=host + https://localhost:8080 is simply wrong — the
@@ -3878,6 +3891,16 @@ def launch_session(
     else:
         image_head = [image, *signin_argv_prefix(awaited)]
     cmd += [*image_head, *prep.command]
+
+    # The last word before it runs, asked of what runs. A host terminal is the
+    # operator's own act (server._host_start_refused).
+    if not host_terminal:
+        try:
+            machine_reach.require(for_workspace, cmd, [spec.source for spec in plan.specs()],
+                                  start_script_text(plan))
+        except BaseException:
+            auth_db.revoke_token(name)
+            raise
 
     _lap("docker_cmd_assembled")
 

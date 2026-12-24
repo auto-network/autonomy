@@ -295,6 +295,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import passkey_gate_central as passkey_gate
     from tools.dashboard import shared_folder_commit_central as shared_folder_commit
     from tools.dashboard import branch_fetch_central as branch_fetch
+    from tools.dashboard import workspace_reach_central as workspace_reach
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
     approval_registry = build_production_registry(runtimes={
         dashboard_access_central.KIND: dashboard_approval_runtime,
@@ -316,6 +317,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
         shared_folder_commit.KIND: shared_folder_commit.build_approval_runtime(),
         branch_fetch.KIND: branch_fetch.build_approval_runtime(),
+        workspace_reach.KIND: workspace_reach.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
     })
     approval_waiters = ApprovalWaitHub()
@@ -373,11 +375,14 @@ def build_production_runtime() -> AttentionRouteRuntime:
     passkey_gate_desk = passkey_gate.PasskeyGateDesk(approvals=approvals)
     passkey_gate_coordinator = passkey_gate.PasskeyGateCoordinator(
         desk=passkey_gate_desk, approvals=approvals)
+    workspace_reach_desk = workspace_reach.WorkspaceReachDesk(approvals=approvals)
+    workspace_reach_coordinator = workspace_reach.WorkspaceReachCoordinator(
+        desk=workspace_reach_desk, approvals=approvals)
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
         vault_seal_coordinator, serve_publish_coordinator, github_coordinator,
-        passkey_gate_coordinator,
+        passkey_gate_coordinator, workspace_reach_coordinator,
     )
     approval_http = ApprovalHttpBridge(
         approvals=approvals,
@@ -438,6 +443,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             passkey_gate.KIND: passkey_gate.inbox_text,
             shared_folder_commit.KIND: shared_folder_commit.inbox_text,
             branch_fetch.KIND: branch_fetch.inbox_text,
+            workspace_reach.KIND: workspace_reach.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
         },
         approval_http=approval_http,
@@ -453,6 +459,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     github_write.KIND: github_desk.operator_result,
                                     vault_seal.KIND: vault_seal.project_result,
                                     branch_fetch.KIND: branch_fetch.operator_result,
+                                    workspace_reach.KIND: workspace_reach_desk.operator_result,
                                     commit_sign.KIND: commit_sign_desk.operator_result,
                                     serve_publish.KIND: serve_publish_desk.operator_result,
                                     org_create.KIND: org_create_desk.operator_result,

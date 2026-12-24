@@ -99,6 +99,7 @@ from . import personal_fleet_reachability  # noqa: F401 — autonomy.personal.fl
 from . import fleet_diagnostic_target  # noqa: F401 — autonomy.fleet.diagnostic-target#1
 from . import workspace  # noqa: F401
 from . import dispatch_limits  # noqa: F401 — autonomy.dispatch.limits#1
+from . import workspace_reach  # noqa: F401 — autonomy.machine.workspace-reach#1
 from . import session_memory  # noqa: F401 — autonomy.session.memory-default#1, autonomy.session.memory-limit#1
 from . import use_control  # noqa: F401 — autonomy.use.limit#1, autonomy.use.stop#1
 from . import session_visibility  # noqa: F401 — dashboard.session.visibility#1

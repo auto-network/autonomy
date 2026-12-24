@@ -423,6 +423,10 @@ _PRODUCTION_ROWS = (
     # as the holder's lease does; the host cancels it when the lease ends.
     ("shared_folder_commit", "shared_folders", RequesterPolicy.SESSION_PRINCIPAL,
      AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
+    # A workspace gets something of the machine beyond its container
+    # (tools/dashboard/workspace_reach_central.py): asked by the launcher.
+    ("workspace_reach", "sessions", RequesterPolicy.INTERNAL_PRODUCER,
+     AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # One session may fetch other machines' branches of the autonomy
     # repository, read-only, until it ends (branch_fetch_central.py).
     ("branch_fetch", "worktrees", RequesterPolicy.SESSION_PRINCIPAL,

@@ -42,6 +42,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from agents import machine_reach
 from tools.data_paths import write_in_run_dir
 
 logger = logging.getLogger(__name__)
@@ -204,6 +205,10 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
     )
     if prep is None:
         raise RuntimeError(f"the launch of {proj.id} could not be prepared")
+    # Its Docker and its rights are the VM's own. What it can get of this
+    # machine is what is packed for it.
+    machine_reach.require(proj, ["docker", "run", proj.image], [spec.source for spec in prep.plan.specs()],
+                          session_launcher.start_script_text(prep.plan))
     bundle = tempfile.TemporaryFile(prefix="microvm-launch-")
     try:
         sha = launch_bundle.build(prep, bundle, session_type="terminal", name=name,

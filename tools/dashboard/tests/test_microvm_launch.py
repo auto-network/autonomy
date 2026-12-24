@@ -350,8 +350,12 @@ def test_the_bundle_is_the_workspace_launch_prepared_for_the_host(tmp_path, monk
              "placement": "a Firecracker microVM on the host SJC-3"}
     signin = session_launcher.CLAUDE_BUNDLE_FILENAME
     choice = {"account_id": "acct-1", "signins": [signin], "selection": None}
+    asked = []
+    monkeypatch.setattr(microvm_launch.machine_reach, "require", lambda proj, command, sources, script: asked.append(
+        microvm_launch.machine_reach.reach_of(command, sources, proj.env_from_host)))
     bundle_file, sha, prep = microvm_launch.build_bundle(
         proj, {"session": SESSION}, choice, where)
+    assert asked == [{"variable:HOST_PASSTHROUGH"}]             # all it gets of this machine
     with bundle_file:
         bundle_file.seek(0)
         bundle = bundle_file.read()

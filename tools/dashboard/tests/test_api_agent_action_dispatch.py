@@ -749,6 +749,9 @@ def test_dispatch_explicit_workspace_materializes_workspace_settings(
 
     prepare_calls: list[tuple[str, str, bool]] = []
 
+    # It has a Docker of its own, and the operator said yes to that.
+    monkeypatch.setattr("agents.machine_reach.stands", lambda _workspace: True)
+
     def fake_prepare_session_mounts(workspace, session_name, refresh_existing_worktree):
         prepare_calls.append(
             (workspace.id, session_name, bool(refresh_existing_worktree)),

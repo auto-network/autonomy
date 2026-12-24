@@ -102,3 +102,11 @@ it('put away it goes; a refusal is said and it stays', async () => {
   await v.putMissingKeysAway();
   assert.deepEqual([v.missingKeys, posted.join()], [null, '/api/session/auto-1/missing-keys/put-away']);
 });
+
+it('a start that waits for the person leads to the request; one they declined asks again', () => {
+  const { v } = page();
+  v._showNotStarted({ reason: 'Not started yet.', needs: 'approval:' + 'a'.repeat(32), start_again: true }, '', 'test');
+  assert.deepEqual([v.errorApproval, v.errorDeclined, v.errorSecret, v.errorAgain], ['a'.repeat(32), false, '', true]);
+  v._showNotStarted({ reason: 'Not started. You declined.', needs: 'ask-again', start_again: true }, '', 'test');
+  assert.deepEqual([v.errorApproval, v.errorDeclined, v.errorAgain], ['', true, true]);
+});

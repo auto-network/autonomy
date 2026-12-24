@@ -133,7 +133,7 @@
     'approval.visitor_token.review', 'approval.jira_write.review', 'approval.vault_seal.review',
     'approval.serve_publish.review', 'approval.github_write.review', 'approval.org_create.review',
     'approval.org_invite.review', 'approval.org_role_define.review', 'approval.org_join_request.review', 'approval.passkey_gate_enrollment.review', 'approval.shared_folder_commit.review',
-    'approval.branch_fetch.review']);
+    'approval.branch_fetch.review', 'approval.workspace_reach.review']);
   const COMMIT_SIGN_REVIEW = 'approval.commit_sign.review';
   // An approval whose result the server could not read (review_unavailable),
   // or whose review failed to open: its tile says so, and nothing else opens
@@ -542,6 +542,13 @@
               const { openSharedFolderCommitCentralApproval } = await import('./shared-folder-commit-central-approval.js');
               this._sharedApprovalItem = item;
               this._sharedApprovalDialog = await openSharedFolderCommitCentralApproval(item, {
+                onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
+                onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
+              });
+            } else if (item.rendererId === 'approval.workspace_reach.review') {
+              const { openWorkspaceReachCentralApproval } = await import('./workspace-reach-central-approval.js');
+              this._sharedApprovalItem = item;
+              this._sharedApprovalDialog = await openWorkspaceReachCentralApproval(item, {
                 onResolved: () => { this._sharedApprovalItem = null; this.refresh().catch(() => {}); },
                 onClose: () => { this._sharedApprovalItem = null; this._sharedApprovalDialog = null; this.popNextApproval(); },
               });

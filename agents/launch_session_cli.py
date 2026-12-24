@@ -28,6 +28,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from agents import machine_reach
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
 from tools.data_paths import DATA_ROOT, resolve_store, write_in_run_dir
 from agents.workspace_settings import load_workspaces
@@ -98,21 +99,18 @@ def _workspace_network_host(workspace_id: str) -> bool:
     bead-dispatch path must too, or a workspace flipped to ``network_host:
     false`` still comes up host-networked and can bind host ports (auto-0l7jg).
 
-    When ``workspace_id`` is empty or unknown we fall back to ``True`` — the
-    same default ``launch_session()`` uses today — so an unmatched bead's
-    networking is unchanged. A resolved workspace always states the field
-    explicitly (see ``WorkspaceConfig.from_setting``), so the fallback governs
-    only the no-workspace case.
+    Empty or unknown is False: the machine's network is something a workspace
+    has to ask for, and the operator allows (agents/machine_reach.py).
     """
     if not workspace_id:
-        return True
+        return False
     try:
         ws = load_workspaces().get(workspace_id)
         if ws is not None:
             return bool(ws.network_host)
     except Exception:
         pass
-    return True
+    return False
 
 
 def _workspace_memory_limit(workspace_id: str) -> int | None:
@@ -249,6 +247,7 @@ def main() -> int:
             vault_links=ws.vault_links if ws else (),
             extra_env=(dict(ws.env) or None) if ws else None,
             credential_group=ws.audience if ws else None,
+            for_workspace=ws,
         )
         if not container_id:
             return 1
@@ -498,6 +497,12 @@ def main() -> int:
                 ]
                 if resolved_model:
                     cmd += ["--model", resolved_model]
+
+        try:
+            machine_reach.require(ws, cmd, [spec.source for spec in plan.specs()])
+        except (machine_reach.NeedsTheOperator, machine_reach.UnknownOption) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
         # docker run blocks until the session ends, so the sign-ins follow
         # the container from a thread that waits for it to be running.
