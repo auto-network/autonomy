@@ -153,14 +153,14 @@ async function main(){
   state.status={...state.status,certificate:'pending',certificate_attempts:0,advertised:false};app.reachStatus=state.status;
   assert.equal(app.reachErrorLine(),'');
   await settle();
-  // 4. certificate ok + advertised but gate pending -> polling STOPS (that
-  //    state waits on the passkey helper, not on time) and Check again is offered
+  // 4. certificate ok + advertised but gate pending -> it goes on asking: after
+  //    a restart of the computer that is only a moment
   state.status={...state.status,certificate:'ok',advertised:true,failed_stage:null};
   await app.pollReach();
   assert.equal(app.reachStateLine(),'Starting the passkey check');
   assert.equal(app.reachProgress().map(r=>r.tone).join(','),'ok,ok,ok,');
-  assert.equal(app.reachTimer,null);
-  assert.equal(app.reachPollingStopped,true);
+  assert.ok(app.reachTimer);
+  assert.equal(app.reachPollingStopped,false);
   // 4b. a retried certificate is still "Setting up", never an error (M6)
   const retry={...state.status,certificate:'retrying',advertised:false};
   app.reachStatus=retry;

@@ -963,17 +963,13 @@ function welcomeApp() {
       this.reachTimer = null;
       this.reachPollingStopped = !!stopped;
     },
-    // The status polls while the publish converges: every 2 s for two
-    // minutes (the note's Q3 budget), then every 10 s, and it STOPS once the
-    // route is advertised with the gate still pending, the state that waits on
-    // the passkey helper, not on time. "Check again" polls once more.
+    // The status is asked every 2 s for the first two minutes, then every
+    // 10 s, for as long as the address is wanted. It must never stop before it
+    // is live: whatever it waits for may come later, and what isn't asked
+    // isn't redrawn either.
     async pollReach() {
       this.reachPolls += 1;
-      if (this.reachPolls === 60 && this.reachTimer) {
-        var self = this;
-        clearInterval(this.reachTimer);
-        this.reachTimer = setInterval(function () { self.pollReach(); }, 10000);
-      }
+      if (this.reachPolls === 60) this.pollReachSlowly();
       try {
         var response = await fetch('/api/network/remote-access/status', { cache: 'no-store' });
         var body = await response.json().catch(function () { return {}; });
@@ -986,14 +982,20 @@ function welcomeApp() {
           this.startHandoffCountdown();
           return;
         }
-        // A certificate attempt that the manager will retry (its first try
-        // often races the connector) is not a stop: keep polling.
-        if (body.status.mode !== 'autonomy' || this.reachLive() ||
-            (body.status.advertised && body.status.gate !== 'up') ||
-            body.status.certificate === 'failed') {
-          this.stopReachPolling(true);
-        }
+        // It never stops asking while the address is wanted. Advertised with
+        // its gate not up yet is a moment, after a restart of the computer
+        // above all; and a certificate given up on may come later. Only less
+        // often then, with "Check again" beside it.
+        if (body.status.mode !== 'autonomy') this.stopReachPolling(false);
+        else if (body.status.certificate === 'failed') this.pollReachSlowly();
       } catch (e) { /* keep polling; the next tick may answer */ }
+    },
+    pollReachSlowly() {
+      if (!this.reachTimer || this.reachPollingStopped) return;
+      var self = this;
+      clearInterval(this.reachTimer);
+      this.reachTimer = setInterval(function () { self.pollReach(); }, 10000);
+      this.reachPollingStopped = true;                 // no more every 2 s: the button stands
     },
     checkReachAgain() {
       this.pollReach();

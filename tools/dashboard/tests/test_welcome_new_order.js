@@ -357,3 +357,25 @@ it('after a restart of the computer the address is not called slow before the se
   p.heldUnfinished = false; p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), working_since: null };
   assert.equal(p.reachCanGoOnHere(), true, 'nobody is left without the way on');
 });
+
+it('the page never stops asking for an address that is still wanted: advertised without its gate is a moment', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { p } = page({});
+  let status = { mode: 'autonomy', recorded: true, origin: AT.origin, certificate: 'ok', advertised: true, gate: 'pending' }, asked = 0;
+  global.fetch = async () => { asked += 1; return { ok: true, json: async () => ({ status }) }; };
+  const later = async (ms) => { t.mock.timers.tick(ms); for (let i = 0; i < 9; i++) await null; };
+  p.goToFinal = () => {};
+  p.startReachPolling(); await later(0);
+  await later(2000); await later(2000);
+  assert.equal(asked, 3);
+  status = { ...status, certificate: 'failed' };              // given up on: less often, with the button beside it
+  await later(2000);
+  assert.equal(p.reachPollingStopped, true);
+  const before = asked;
+  await later(9000); assert.equal(asked, before);
+  await later(1000); assert.equal(asked, before + 1);
+  status = { ...status, certificate: 'ok', gate: 'up', gateway_state: 'healthy' };
+  await later(10000);
+  assert.equal(p.reachLive(), true);
+  assert.deepEqual([p.reachTimer, p.reachPollingStopped, p.handoffSeconds], [null, false, 5]);
+});
