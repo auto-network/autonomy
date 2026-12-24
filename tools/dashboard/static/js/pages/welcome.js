@@ -1445,7 +1445,7 @@ function welcomeApp() {
     assistantPick: '',
     assistantBusy: false,
     assistantError: '',
-    assistantNames: { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' },
+    assistantNames: { claude: 'Claude', codex: 'Codex', grok: 'Grok' },
     // The in-dashboard sign-in (the mechanics session's runner, 8515e0846):
     // the harness's own login runs on this dashboard, so nothing is
     // installed on the person's computer.
@@ -1490,7 +1490,7 @@ function welcomeApp() {
       return h.usable ? where : where + ' · needs signing in again';
     },
     assistantBlurb(h) {
-      return { claude: 'Anthropic’s assistant', codex: 'OpenAI’s assistant, with your ChatGPT account', grok: 'xAI’s assistant' }[h] || '';
+      return { claude: 'Claude Code, by Anthropic', codex: 'By OpenAI', grok: 'Grok Build, by xAI' }[h] || '';
     },
     async scanAssistants() {
       this.assistantError = '';
