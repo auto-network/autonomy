@@ -154,6 +154,10 @@ services:
       # Points at the optional `beads` profile service; unreachable is a
       # supported state (beads surfaces degrade to empty, one warning).
       DOLT_SQL_HOST: dolt
+      # The same server for the bd command, which reads neither DOLT_SQL_* nor
+      # the name above and would ask 127.0.0.1. .env may name another one.
+      BEADS_DOLT_SERVER_HOST: ${BEADS_DOLT_SERVER_HOST:-dolt}
+      BEADS_DOLT_SERVER_PORT: ${BEADS_DOLT_SERVER_PORT:-3306}
       # Reach the optional `voice` profile service on the project network.
       # Unset would default to loopback, which inside this container is the
       # container itself — dictation would fail with nothing obviously wrong.
@@ -454,6 +458,8 @@ services:
       DISPATCH_INTERVAL: ${DISPATCH_INTERVAL:-5}
       DISPATCH_MAX_CONCURRENT: ${DISPATCH_MAX_CONCURRENT:-2}
       DOLT_SQL_HOST: dolt
+      BEADS_DOLT_SERVER_HOST: ${BEADS_DOLT_SERVER_HOST:-dolt}
+      BEADS_DOLT_SERVER_PORT: ${BEADS_DOLT_SERVER_PORT:-3306}
       # The dispatcher is on the compose network (not host networking like session
       # containers), so localhost is itself: reach the dashboard by service name for
       # /api/monitor/register and dispatch status posts.
