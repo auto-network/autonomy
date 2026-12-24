@@ -640,7 +640,10 @@ def render_helper_service(runtime: Path, revision: str, *, image: str, port: int
     # The source is resolved by the Docker daemon: the key cache's path in its
     # frame (Docker Desktop: AUTONOMY_KEYCACHE_HOST), not this container's.
     volumes = [{"type": "bind", "source": keycache_daemon_source(runtime), "target": "/run/gate",
-                "read_only": True}]
+                "read_only": True,
+                # Refused when it is missing: Docker would make it itself, as
+                # root's, and the dashboard couldn't write into it.
+                "bind": {"create_host_path": False}}]
     if app_mount:
         volumes.append({**app_mount, "target": "/app", "read_only": True})
     return {

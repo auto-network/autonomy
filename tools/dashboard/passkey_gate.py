@@ -35,7 +35,7 @@ from pathlib import Path
 
 from tools.dashboard.api_auth import ApiPrincipalKind, principal_from_request
 from tools.dashboard.dao import auth_db
-from tools.dashboard.service_auth import RUNTIME_ROOT
+from tools.dashboard.service_auth import RUNTIME_ROOT, own_folder
 from tools.graph import settings_ops
 from tools.graph.schemas.dashboard_passkey_gate import (
     PASSKEY_GATE_KEY, PASSKEY_GATE_REVISION, PASSKEY_GATE_SET_ID,
@@ -651,9 +651,10 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
         HELPER_FILE: helper_secret().encode(),
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
-    directory = runtime_dir()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    digest = hashlib.sha256()
+    directory = own_folder(runtime_dir())
+    # A running helper holds on to the folder it was started with.
+    at = directory.stat()
+    digest = hashlib.sha256(f"{at.st_dev}:{at.st_ino}".encode())
     for name, content in files.items():
         path = directory / name
         digest.update(name.encode() + b"\0" + content)

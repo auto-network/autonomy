@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -328,6 +329,22 @@ def _route_fingerprint(value: dict) -> str:
     return hashlib.sha256(wire).hexdigest()
 
 
+_said_unavailable: dict[tuple[str, str], str] = {}
+
+
+def _say_unavailable(org: str, reservation_id: str) -> None:
+    """The reason in the log, as a warning once and again when it changes; the
+    planner comes by every half minute."""
+    error = sys.exc_info()[1]
+    # The kind of fault only: an OSError's text may name files.
+    reason = (f"its files couldn't be written ({error.strerror or type(error).__name__})"
+              if isinstance(error, OSError) else type(error).__name__)
+    new = _said_unavailable.get((org, reservation_id)) != reason
+    _said_unavailable[(org, reservation_id)] = reason
+    logger.log(logging.WARNING if new else logging.DEBUG,
+               "Service route %s/%s unavailable", org, reservation_id, exc_info=True)
+
+
 async def build_desired_state() -> GatewayDesiredState:
     """Derive one complete config, failing closed if authority is unreadable."""
     try:
@@ -482,6 +499,7 @@ async def _build_desired_state() -> GatewayDesiredState:
                     continue
                 hostname = stored_hostname
                 paused_hosts.append(hostname)
+                _said_unavailable.pop((org, reservation_id), None)
                 certificates[hostname] = pair
                 desired_routes.append(
                     DesiredRoute(
@@ -532,7 +550,7 @@ async def _build_desired_state() -> GatewayDesiredState:
                 # A route that cannot be resolved or gated renders the
                 # unavailable page; the reason is logged, never swallowed
                 # (a silent refusal here hid a planner fault, 2026-09-27).
-                logger.info("Service route %s/%s unavailable", org, reservation_id, exc_info=True)
+                _say_unavailable(org, reservation_id)
                 if stored_hostname is None:
                     continue
                 hostname = stored_hostname
@@ -553,6 +571,7 @@ async def _build_desired_state() -> GatewayDesiredState:
                 )
                 continue
 
+            _said_unavailable.pop((org, reservation_id), None)
             active_routes.append(route)
             certificates[route.hostname] = pair
             desired_routes.append(
@@ -677,8 +696,10 @@ class ComposeGatewayRuntime:
         # test runner where /run/autonomy-keycache is root-only): this runs at
         # import, and an unreadable record must not stop the dashboard loading.
         self.helpers_known = True
+        recorded = {}
         try:
-            prior = json.loads(self._helper_override.read_text())["services"]
+            recorded = json.loads(self._helper_override.read_text())
+            prior = recorded["services"]
         except FileNotFoundError:
             prior = {}
         except OSError as exc:
@@ -693,13 +714,21 @@ class ComposeGatewayRuntime:
                        service=service)
             for name, service in prior.items()
         )
-        self._helper_marker: str | None = None
+        # Which gateway they were started beside. The record lies in memory:
+        # it survives a new worker, whose helpers stay as they are, and is gone
+        # after a start of the computer, whose helpers are made anew.
+        self._helper_marker: str | None = recorded.get("x-gateway")
+        # A record isn't a running container: `up` once in each process, which
+        # leaves a running one alone and starts one that stands still.
+        self._helpers_started = False
 
     async def reconcile_helpers(self, helpers: tuple[AuthHelper, ...], marker: str) -> None:
-        if helpers == self._helpers and marker == self._helper_marker:
+        if self._helpers_started and helpers == self._helpers and marker == self._helper_marker:
             return
         if not helpers and not self._helpers:
-            self._helper_marker = marker
+            # The marker isn't kept: a container left from before this process
+            # may stand on folders that are gone, so the first helper that
+            # does come is made anew.
             return
         from tools.network.service_auth import render_helper_service
 
@@ -727,7 +756,8 @@ class ComposeGatewayRuntime:
             self._require(result, "start Service auth helpers")
         self._helpers = helpers
         self._helper_marker = marker
-        self._helper_override.write_text(json.dumps({"services": {
+        self._helpers_started = True
+        self._helper_override.write_text(json.dumps({"x-gateway": marker, "services": {
             helper.service_name: services[helper.service_name] for helper in helpers
         }}))
 
@@ -1104,7 +1134,13 @@ _worker = GatewayReconcileWorker(supervisor=_supervisor)
 
 def status() -> dict:
     """Return process-local observed state; durable rows remain authoritative."""
-    return _supervisor.status()
+    result = _supervisor.status()
+    # Loaded as 'unavailable', with the reason: the address answers, with a 503.
+    result["unavailable"] = {
+        reservation_id: reason for (_org, reservation_id), reason in _said_unavailable.items()
+        if reservation_id in result["advertised_routes"]
+    }
+    return result
 
 
 async def request_reload() -> dict:

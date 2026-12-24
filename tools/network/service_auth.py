@@ -145,7 +145,9 @@ def render_caddyfile(config: GateConfig) -> str:
 def _bind(source: Path, target: str) -> dict:
     from agents.secret_ramfs import keycache_daemon_source
 
-    return {"type": "bind", "source": keycache_daemon_source(source), "target": target, "read_only": True}
+    # A missing source is refused: Docker would make it itself, as root's.
+    return {"type": "bind", "source": keycache_daemon_source(source), "target": target, "read_only": True,
+            "bind": {"create_host_path": False}}
 
 
 def render_helper_service(runtime: Path, revision: str) -> dict:

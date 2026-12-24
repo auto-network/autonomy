@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -14,6 +15,8 @@ from tools.graph.schemas.service_auth import (
 from tools.graph.schemas.machine_vault import MACHINE_VAULT_AUDITED_SET_ID
 from tools.network.service_auth import GateConfig, render_auth_config
 from tools.network.storagekit.memory_cache import assert_memory_backed
+
+logger = logging.getLogger(__name__)
 
 RUNTIME_ROOT = Path("/run/autonomy-keycache/service-auth")
 
@@ -49,6 +52,32 @@ def cookie_secret(org: str) -> bytes:
     return bytes.fromhex(value)
 
 
+def own_folder(directory: Path) -> Path:
+    """A helper's folder and the one above it (RUNTIME_ROOT), our own.
+
+    The folders lie in memory and are gone after a start of the computer. When
+    Docker starts a helper before the dashboard has made them, Docker makes
+    them itself, the one above as well, as root's. The key cache above belongs
+    to the dashboard, so the topmost one that isn't ours is put aside and made
+    anew, whatever lies in it: nothing in it is ours."""
+    directory.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for path in (directory.parent, directory):
+        try:
+            ours = path.lstat().st_uid == os.geteuid()
+        except FileNotFoundError:
+            ours = True
+        if not ours:
+            aside = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+            path.rename(aside)
+            logger.warning("%s belonged to somebody else; made anew", path)
+            try:
+                aside.rmdir()
+            except OSError:
+                pass            # not empty, and not ours to empty
+        path.mkdir(mode=0o700, exist_ok=True)
+    return directory
+
+
 def materialize_helper(org: str, hostname: str, port: int):
     from tools.dashboard.web_gateway_supervisor import AuthHelper
 
@@ -61,9 +90,10 @@ def materialize_helper(org: str, hostname: str, port: int):
         "cookie-secret": cookie_secret(org),
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
-    directory = RUNTIME_ROOT / f"org-oidc-{org}"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    digest = hashlib.sha256()
+    directory = own_folder(RUNTIME_ROOT / f"org-oidc-{org}")
+    # A running helper holds on to the folder it was started with.
+    at = directory.stat()
+    digest = hashlib.sha256(f"{at.st_dev}:{at.st_ino}".encode())
     for name, content in files.items():
         path = directory / name
         digest.update(name.encode() + b"\0" + content)

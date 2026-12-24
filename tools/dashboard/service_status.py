@@ -318,6 +318,9 @@ def _gateway_advertises(reservation_id: str, gateway_status=None) -> tuple[bool,
         return False, f"gateway status unreadable ({exc})"
     routes = status.get("advertised_routes") if isinstance(status, dict) else None
     if isinstance(routes, (list, tuple, set)) and reservation_id in routes:
+        why = (status.get("unavailable") or {}).get(reservation_id)
+        if why:
+            return False, f"the address answers 'unavailable': {why}"
         return True, "local gateway advertises the route"
     state = (status or {}).get("state") if isinstance(status, dict) else None
     reason = (status or {}).get("reason") if isinstance(status, dict) else None
