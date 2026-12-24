@@ -64,6 +64,8 @@ class MessageService:
         #: The same for a kind whose session is reminded once: {kind: (after how
         #: many seconds, (row and its org, id) -> text)}.
         self.remind: dict[str, tuple[int, Callable[[dict, str], str]]] = {}
+        #: What a section is called, for the session that gets what was written there.
+        self.section_name: Callable[[str, str], str] = lambda org, ref: ""
         self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
 
     def _join(self, org: str, row: dict, said: dict | None) -> dict:
@@ -169,7 +171,7 @@ class MessageService:
                (_taken_back(row["place"], said) if (row.get("place") or {}).get("taken_back") else
                 ("Nobody has answered this comment of the operator's, so it is yours to answer. Written on their front page" if (row.get("comment") or {}).get("offered")
                 else "Message from the operator, written on their front page")
-               + (f", about \u201c{about}\u201d" if about else "") + f": {said}\n")
+               + (f", about \u201c{about}\u201d" if about else "") + self._where_it_stood(org, row) + f": {said}\n")
                + ("They are talking about that question, not answering it: it is still open, and its answer comes to you by itself.\n"
                   if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
@@ -193,6 +195,23 @@ class MessageService:
             fresh["delivered_at"] = asks.now_iso()
         self.store.write(org, key, fresh)
         return ok
+
+    def _where_it_stood(self, org: str, row: dict) -> str:
+        """Written to a section and to no question: which section, and whether
+        on its own card. One session gets it, of all that work there, and would
+        else take "this card" for one of its own."""
+        place = row.get("place") or {}
+        if place.get("kind") != "section" or row.get("comment"):
+            return ""
+        try:
+            name = self.section_name(org, str(place.get("ref") or ""))
+        except Exception:  # noqa: BLE001 — it goes out all the same
+            logger.info("summary: no name for the section %s", place.get("ref"), exc_info=True)
+            name = ""
+        if not name:
+            return ""
+        return (f", on the card of the section \u201c{name}\u201d. \u201cThis card\u201d is that one, about the whole section and written from what "
+                "all its sessions report; it is none of your questions. They wrote") if place.get("inside") else f", in the section \u201c{name}\u201d"
 
     # ---- the session ----------------------------------------------------
     def reply(self, org: str, mid: str, session_ref: str, text: str, found: tuple[str, dict] | None = None) -> dict:

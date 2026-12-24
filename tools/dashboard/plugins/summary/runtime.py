@@ -1294,10 +1294,16 @@ def message_service():
             follow=lambda org, ref: succession().follow(org, ref), follow_named=lambda org, ref: succession().follow_named(org, ref), hand=hand)
         # Here and not where documents are opened: the loop sends again what
         # waited, also after a restart, before anybody has opened one.
+        _MESSAGES.section_name = section_name
         _MESSAGES.compose["passage"] = documents.compose
         _MESSAGES.compose[better.KIND] = better.compose(ask_service())
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
+
+
+def section_name(org: str, ref: str) -> str:
+    """The name on the page of the section *ref*, when it is a project's; else ''."""
+    return str((page_projects(org).get(ref[2:]) or {}).get("name") or "")[:80] if ref.startswith("p-") else ""
 
 
 _COMMENTS = None

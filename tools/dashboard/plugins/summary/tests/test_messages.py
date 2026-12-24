@@ -420,3 +420,20 @@ def test_what_was_sent_inside_a_conversation_says_so_on_every_page(monkeypatch):
         assert p.post("message", {"to": {"ref": "s1@alpha"}, "ask": key, "about": "x", "text": text, **more}).status_code == 200
     assert {m["text"]: m["place"].get("inside") for m in runtime.build_state()["orgs"][0]["messages"]} == {"Below the card.": None, "Inside.": True}
     assert "inside" not in p.out[-1][1].lower().replace("inside.", "")           # the session has nothing to do with it
+
+
+def test_what_is_written_on_a_sections_own_card_says_so(m, monkeypatch):
+    monkeypatch.setattr(runtime, "page_projects", lambda org: {"desk": {"name": "Lending desk"}} if org == "autonomy" else {})
+    m.svc.section_name = runtime.section_name
+    m.send("Please shorten this card.", topic="p-desk", inside=True)
+    assert "on the card of the section “Lending desk”" in m.out[-1][1] and "none of your questions" in m.out[-1][1] and "Please shorten this card." in m.out[-1][1]
+    m.send("Who has the key?", topic="p-desk")                              # under the section's cards: which one, no more
+    assert "in the section “Lending desk”: Who has the key?" in m.out[-1][1] and "This card" not in m.out[-1][1]
+    for place in ({"topic": "s1@alpha", "inside": True}, {"topic": "p-gone", "inside": True}, {"ask": KEY, "about": "The key", "inside": True}, {"topic": "p-desk", "about": "a line"}):
+        m.send(**place)
+        assert "the section" not in m.out[-1][1]
+
+    def broken(org, ref):
+        raise OSError("unreadable")
+    m.svc.section_name = broken
+    assert m.send("Still there?", topic="p-desk", inside=True)["delivered"] is True and "Still there?" in m.out[-1][1]
