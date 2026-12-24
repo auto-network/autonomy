@@ -1712,7 +1712,6 @@ async def _bring_when_running(docs, org: str, note: str, name: str) -> None:
 
 _STARTS = None
 _STARTING_ONE: dict[str, asyncio.Lock] = {}
-FROM_THE_PAGE = "front-page"           # in ``launched_by`` of a session started here with a sentence
 
 
 def starts():
@@ -1863,6 +1862,7 @@ def first_session(org: str) -> dict | None:
 async def start_with(org: str, text: str, by: str, n: str) -> dict:
     """A session of *org*, started with their sentence. The same number again
     finds the one it started."""
+    from tools.dashboard.plugins.getting_started import first as first_text
     from tools.dashboard.plugins.summary import comments, messages, quiet
     text = (text or "").strip()
     if not text:
@@ -1886,7 +1886,7 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
             starts().forget()
         if not where["can"] or not workspace:
             raise quiet.CantStart(where.get("why") or quiet.NO_WORKSPACE)
-        name, why = await _launch(org, workspace, FROM_THE_PAGE)
+        name, why = await _launch(org, workspace, first_text.FROM_THE_PAGE)
         if not name:
             logger.warning("summary: no session started from the page in %s: %s", org, why)
             starts().forget()

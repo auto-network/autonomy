@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import jinja2
@@ -461,6 +462,7 @@ def _overlay_markdown(
     *,
     org: str | None = None,
     exclude_prefix: str | None = None,
+    without: str = "",
 ) -> str:
     """Resolve one primer overlay layer from its Setting rows.
 
@@ -504,7 +506,7 @@ def _overlay_markdown(
         row_key = member.key
         if set_id == ORG_PRIMER_SET_ID:
             row_key = org_primer_key_here(row_key, org if org is not None else config.graph_project)
-        if row_key != key and not row_key.startswith(prefix):
+        if row_key != key and not row_key.startswith(prefix) or row_key == without:
             continue
         if exclude_prefix and (row_key == exclude_prefix
                                or row_key.startswith(exclude_prefix + ":")):
@@ -649,7 +651,8 @@ def _vm_unavailable(capability_blocks: list[dict], org_mounts: list) -> tuple[li
 
 
 def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
-                            where: dict | None = None, microvm: bool = False) -> str:
+                            where: dict | None = None, microvm: bool = False,
+                            first_session: bool = True) -> str:
     """Render the workspace runtime primer for a given project config.
 
     Args:
@@ -667,6 +670,11 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
             shared folders, bd and the GitHub tools,
             and each host-installed capability, become one "Not available
             in a VM session yet" section. A container primer is unchanged.
+        first_session: False leaves out of Getting Started what is said to
+            somebody's first session only (plugins/getting_started/first.py):
+            its shipped block, the sentence on what the workspace is for,
+            how they finished the set-up, and what each organization wrote
+            for new members. No other workspace has any of it.
 
     Returns:
         The rendered markdown primer as a string.
@@ -683,6 +691,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         WORKSPACE_PRIMER_SET_ID,
         WORKSPACE_PRIMER_REVISION,
         config.id,
+        without="" if first_session or config.id != GETTING_STARTED_WORKSPACE_ID else config.id,
     )
     org_primer = _overlay_markdown(
         config,
@@ -699,7 +708,7 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
         # guidance through its own existing autonomy.org.primer#1 rows,
         # read from that organization's database (v11 §10.6, FR8).
         onboarding = onboarding_branch()
-        getting_started = getting_started_sections(config)
+        getting_started = getting_started_sections(config) if first_session else []
         if onboarding["org"] and not org_primer:
             org_primer = _overlay_markdown(
                 config,
@@ -712,6 +721,9 @@ def render_workspace_primer(config: WorkspaceV1, *, host_terminal: bool = False,
             )
             if org_primer:
                 org = onboarding["org"]
+        if not first_session:
+            onboarding = None
+            config = replace(config, description="")
     # This machine's own blocks for the org (autonomy.machine.primer#1):
     # machine-homed, so read from the machine store, never replicated.
     machine_primer = _overlay_markdown(

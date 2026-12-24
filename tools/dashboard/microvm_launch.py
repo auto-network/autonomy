@@ -161,6 +161,7 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
     from agents import launch_bundle, session_launcher, workspace_settings
     from agents.primer_renderer import render_workspace_primer
     from tools.dashboard import server
+    from tools.dashboard.plugins.getting_started.first import is_first
 
     name = launch["session"]
     harness = launch.get("harness") or proj.harness or "claude"
@@ -172,7 +173,8 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
                                 context=f"workspace {proj.id}")
     extra_env.update(server._machine_env(where))
     run_dir = _run_dir(name)
-    primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(proj, where=where, microvm=True))
+    primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(
+        proj, where=where, microvm=True, first_session=is_first(proj.id, name)))
     startup_script = workspace_settings.materialize_startup_script(proj, run_dir)
     launch_message = None
     if server._first_message_at_launch(harness):

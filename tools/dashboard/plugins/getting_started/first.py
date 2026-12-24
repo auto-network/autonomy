@@ -1,0 +1,58 @@
+"""Whether a session is the person's first, which alone gets the text for one.
+
+The set-up starts a session in the workspace Getting Started, and its primer
+says: greet them, and put a first question on their page. The same workspace is
+used again later, and nobody is asked twice what could use a hand first.
+"""
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+WORKSPACE = "getting-started"
+#: ``launched_by`` of a session started on the front page, which always is with
+#: a sentence of theirs; it is sent once the session runs.
+FROM_THE_PAGE = "front-page"
+
+
+def _with_words(name: str) -> bool:
+    """Whether *name* was started with something to do."""
+    from tools.dashboard.dao import dashboard_db
+
+    row = dashboard_db.get_session(name) or {}
+    chosen = dashboard_db.launch_choices(row) or {}
+    return row.get("launched_by") == FROM_THE_PAGE or bool(chosen.get("primer_text") or chosen.get("primer_url"))
+
+
+def _wrote_here() -> bool:
+    """Whether they wrote in a session on this computer, or started one with a sentence."""
+    from tools.dashboard.dao import dashboard_db
+
+    return dashboard_db.get_conn().execute(
+        "SELECT 1 FROM tmux_sessions WHERE last_input_at IS NOT NULL OR launched_by = ? LIMIT 1", (FROM_THE_PAGE,)).fetchone() is not None
+
+
+def _on_their_page() -> bool:
+    """Whether they answered a card of their own space or wrote from its page,
+    on any of their computers: both are Settings, which reach all of them."""
+    from tools.graph import settings_ops
+
+    rows = lambda set_id: [m.payload for m in settings_ops.read_set(set_id, org="personal", peers=[]).members]  # noqa: E731
+    return bool(rows("session.message")) or any(
+        a.get("option") and a["option"] != "dismissed" and not a.get("dismissal") for a in rows("session.ask.answer"))
+
+
+def is_first(workspace: str, name: str) -> bool:
+    """For the primer of session *name*. Where something can't be read it is
+    taken for the first: asking again is better than an empty page for
+    somebody new."""
+    if workspace != WORKSPACE:
+        return True                             # no other workspace has such a text
+    for known in (lambda: _with_words(name), _wrote_here, _on_their_page):
+        try:
+            if known():
+                return False
+        except Exception:  # noqa: BLE001
+            logger.warning("getting started: whether %s is their first session can't be told", name, exc_info=True)
+    return True

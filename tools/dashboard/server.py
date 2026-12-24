@@ -104,6 +104,7 @@ from agents.dispatch_db import (
 from agents.session_launcher import fetch_origin_repos, launch_session
 from agents import tasks_rest, workspace_settings
 from agents.primer_renderer import render_workspace_primer
+from tools.dashboard.plugins.getting_started.first import is_first as _is_first_session
 from agents.workspace_manager import (
     GitFileChange,
     github_host,
@@ -12112,7 +12113,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         run_dir = resolve_store("agent_runs") / f"{tmux_name}-{ts}"
         run_dir.mkdir(parents=True, exist_ok=True)
-        primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(proj, where=where))
+        primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(
+            proj, where=where, first_session=_is_first_session(proj.id, tmux_name)))
         startup_script = workspace_settings.materialize_startup_script(
             proj, run_dir)
         working_dir = proj.working_dir or "/workspace/repo"
@@ -12435,7 +12437,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             where = _session_machine_context(tmux_name)
             extra_env.update(_machine_env(where))
             run_dir.mkdir(parents=True, exist_ok=True)
-            primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(proj, where=where))
+            primer_path = write_in_run_dir(run_dir, ".claude_md", render_workspace_primer(
+                proj, where=where, first_session=_is_first_session(proj.id, tmux_name)))
             startup_script = workspace_settings.materialize_startup_script(
                 proj, run_dir)
             missing: list = []

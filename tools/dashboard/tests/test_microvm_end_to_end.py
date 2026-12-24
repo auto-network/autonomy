@@ -67,7 +67,7 @@ def world(test_app, keys, monkeypatch, tmp_path):  # noqa: F811
     (snapshot / "data" / "uploads").mkdir(parents=True)
     monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: str(snapshot))
     monkeypatch.setattr(primer_renderer, "render_workspace_primer",
-                        lambda proj, where=None, microvm=False: "# primer\n")
+                        lambda proj, where=None, microvm=False, first_session=True: "# primer\n")
     monkeypatch.setattr(workspace_settings, "materialize_startup_script",
                         lambda proj, run_dir: None)
 

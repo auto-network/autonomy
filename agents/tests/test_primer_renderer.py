@@ -1446,6 +1446,24 @@ def test_getting_started_primer_carries_the_orgs_own_primer(_turn_correction_org
     assert "Not yours." not in out
 
 
+def test_a_later_session_in_getting_started_is_not_told_that_it_is_the_first(_turn_correction_org_env, monkeypatch):
+    """What only a first session is told is gone, all else stays, also a block
+    somebody has added to the workspace themselves."""
+    write = lambda key, text: _write_overlay(  # noqa: E731
+        _WS_PRIMER_SET_ID, _WS_PRIMER_REV, key, {"markdown": text}, org="personal")
+    write("getting-started", "Put your first question on their page.")
+    write("getting-started:mine", "I like short answers.")
+    _write_overlay(_ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org", {"markdown": "Read the charter."})
+    _write_overlay(_ORG_PRIMER_SET_ID, _ORG_PRIMER_REV, "sample-org:getting-started", {"markdown": "For new members."})
+    _branch(monkeypatch, "founded", "sample-org")
+    config = _cfg(id="getting-started", graph_project="personal", description="the operator's first session")
+    only_first = ("Put your first question", "For new members.", "## Onboarding", "the operator's first session")
+    first, later = render_workspace_primer(config), render_workspace_primer(config, first_session=False)
+    assert all(text in first for text in only_first)
+    assert not any(text in later for text in only_first)
+    assert "I like short answers." in later and "## Org Conventions (sample-org)" in later
+
+
 def test_other_workspaces_have_no_onboarding_section(_turn_correction_org_env, monkeypatch):
     _branch(monkeypatch, "founded", "sample-org")
     out = render_workspace_primer(_cfg(id="sample", graph_project="sample-org"))
