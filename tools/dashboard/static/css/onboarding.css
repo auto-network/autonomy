@@ -541,3 +541,9 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 .ip-sheet { margin-top: 4px; }
 .ip-sheet .ip-label, .ip-sheet .ip-slide > span, .ip-sheet .ip-typed > span { font-size: 14px; font-weight: 400; color: #9ca3af; }
 
+/* On the welcome page its own button look (all !important) must not cover
+   the picture's; the picture paints its own grounds inline, as important. */
+.welcome.ob-theme .ip button { min-height: 0; padding: 0 !important; border-radius: 50% !important; background: transparent !important; color: var(--ob-ink3, #9ca3af) !important; font: inherit !important; box-shadow: none !important; }
+.welcome.ob-theme .ip .ip-alt.ip-empty { background: var(--ob-bg2) !important; }
+.welcome.ob-theme .ip .ip-type { border-radius: 14px !important; }
+.welcome.ob-theme .ip .ip-swap { border-radius: 8px !important; padding: 0 8px !important; min-height: 44px; color: var(--ob-link) !important; font-size: 15px !important; }

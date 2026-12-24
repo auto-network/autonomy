@@ -69,6 +69,15 @@ function welcomeApp() {
     inviteInitial: '?',
     fleetEnrollment: null,
     fleetSync: false,
+    // The set-up in the new order (onboarding.new_order, read by the server).
+    newOrder: false,
+    // New order: the name given at step 1 before any key exists, the picture
+    // chosen beside it, and whether the account is still unfinished (its key
+    // held until the password is saved at the final address).
+    heldName: '',
+    nameDraft: '',
+    picture: null,
+    heldUnfinished: false,
     localStoreSlugs: [],
     fleetSyncStatus: 'synchronizing',
     fleetSyncTimer: null,
@@ -122,10 +131,13 @@ function welcomeApp() {
     // your dashboard, which ends on the final address; 3 Secure your
     // account there; 4 Create an organization; 5 Software updates, then Get started opens the assistant.
     get step() {
-      if (!this.hasIdentity) return 1;
+      if (!this.hasIdentity) return this.newOrder && this.heldName ? 2 : 1;
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
-      if (this.needsSecure()) return 3;
+      // New order: the recovery code, the password and the passkey on one
+      // page at the final address (partials/welcome-ways.html).
+      if (this.newOrder) { if (this.heldUnfinished && !this.waysDone) return 'ways'; }
+      else if (this.needsSecure()) return 3;
       // Your vault follows Secure your account (operator, 2026-12-04).
       if (this.showVault() && !this.vaultRemote) return 'vault';
       if (!this.hasOrg && !this.orgSkipped) return 4;
@@ -378,6 +390,7 @@ function welcomeApp() {
       var data = (this.$root && this.$root.dataset) || {};
       try { this.fleetEnrollment = JSON.parse(data.fleetEnrollment || 'null'); } catch (e) {}
       this.fleetSync = data.fleetSync === 'true';
+      this.newOrder = data.newOrder === 'true';
       try { this.localStoreSlugs = JSON.parse(data.localStoreSlugs || '[]'); } catch (e) {}
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
@@ -488,6 +501,10 @@ function welcomeApp() {
           var recovery = await ob.hasRecoveryCode();   // true, false, or null when unreadable
           this.hasRecovery = recovery !== false;
           this.recoveryRead = recovery === true;
+        }
+        // New order: unfinished while the key is still held in this browser.
+        if (this.newOrder && this.hasIdentity && ob && ob.heldState) {
+          try { this.heldUnfinished = (await ob.heldState()).state === 'here'; } catch (e) { /* the come-back page says so */ }
         }
       } catch (e) { /* fresh install: no status yet → step 1 */ }
       try {
@@ -719,6 +736,15 @@ function welcomeApp() {
       if (this.reachBusy || !this.reachCanSubmit()) return;
       this.reachBusy = true;
       this.reachError = '';
+      // New order: the key is made here, at the choice, before anything is
+      // registered or published; one way for all three choices.
+      if (this.newOrder && !this.hasIdentity) {
+        try { await this.beginHeld(); } catch (e) {
+          this.reachError = (e && e.message) || 'That didn\u2019t work. Try again.';
+          this.reachBusy = false;
+          return;
+        }
+      }
       // The Autonomy Network needs this dashboard registered with
       // auto.network: the one opt-in for that is offered here, explained,
       // and declining keeps the dashboard on this machine with no error.
@@ -881,7 +907,7 @@ function welcomeApp() {
     getStarted() {
       try { localStorage.setItem(this._splashKey(), '1'); } catch (e) {}
       this.splashSeen = true;
-      this.beginIdentity();
+      if (!this.newOrder) this.beginIdentity();   // new order: the name page, no overlay
     },
     // Your vault appears once the address is chosen, on every path (the
     // question only on the Autonomy Network), so onboarding has six steps.
@@ -911,6 +937,7 @@ function welcomeApp() {
       this.vaultRemote = 'seen';
     },
     displayNo(n) {
+      if (n === 'ways') return 3;
       if (n === 'vault') return 4;
       return n >= 4 && this.showVault() ? n + 1 : n;
     },
@@ -920,9 +947,9 @@ function welcomeApp() {
     // The list beside each step: every step by its name, the ones before
     // the current one ticked, in the order they come.
     railRows() {
-      var order = [1, 2, 3, 'vault', 4, 5];
-      var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', vault: 'Your vault',
-                     4: 'Create an organization', 5: 'Software updates' };
+      var order = this.newOrder ? [1, 2, 'ways', 'vault', 4, 5] : [1, 2, 3, 'vault', 4, 5];
+      var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
+                     vault: 'Your vault', 4: 'Create an organization', 5: 'Software updates' };
       var self = this, now = order.indexOf(this.step);
       return order.filter(function (id) { return id !== 'vault' || self.showVault(); }).map(function (id) {
         var i = order.indexOf(id);
@@ -1185,6 +1212,36 @@ function welcomeApp() {
           setTimeout(() => location.replace('/'), 1400);
         }
       } catch (e) { /* the compact row stays synchronizing */ }
+    },
+
+    // New order, step 1: the name (and the picture) only; nothing is made yet.
+    nameContinue() {
+      var name = (this.nameDraft || '').trim();
+      if (!name) return;
+      this.heldName = name;
+      this.userName = name;
+      if (this.picture) this.picture.name = name;
+    },
+    mountPicture(host) {
+      var P = window.AutonomyInitialsPicture;
+      if (!P || !host) return;
+      if (!this.picture) this.picture = P.defaults(this.nameDraft);
+      var drawn = P.mount(host, this.picture);
+      this.$watch('nameDraft', (v) => { this.picture.name = v; drawn.show(); });
+    },
+    // The key, held until the password is saved (the key's part,
+    // network-onboarding.js); the picture is stored once it exists.
+    async beginHeld() {
+      var ob = window.AutonomyOnboarding;
+      if (!ob || !ob.beginHeld) throw new Error('This page didn\u2019t load completely. Reload it and try again.');
+      await ob.beginHeld({ name: this.heldName });
+      this.hasIdentity = true;
+      this.heldUnfinished = true;
+      var P = window.AutonomyInitialsPicture;
+      if (P && this.picture) {
+        this.picture.name = this.heldName;
+        P.save(this.picture).catch(function () { P.noteNotKept(true); });
+      }
     },
 
     // Step 1 → the delivered identity ceremony (network-onboarding.js).

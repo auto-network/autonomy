@@ -515,3 +515,25 @@ def test_the_install_codes_page_in_node():
     r = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_welcome_install_code.js"))],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_new_order_is_one_switch_and_the_page_gets_it_both_ways(test_client, monkeypatch):
+    from tools.dashboard import feature_flags
+    asked = []
+    for on in (False, True):
+        monkeypatch.setattr(feature_flags, "is_enabled",
+                            lambda name, default=False, _on=on: asked.append(name) or (_on if name == "onboarding.new_order" else default))
+        page = test_client.get("/pages/welcome").text
+        assert f"data-new-order='{str(on).lower()}'" in page
+    assert "onboarding.new_order" in asked
+
+
+def test_an_unreadable_new_order_switch_is_off(test_client, monkeypatch):
+    from tools.dashboard import feature_flags
+
+    def boom(name, default=False):
+        if name == "onboarding.new_order":
+            raise RuntimeError("no settings")
+        return default
+    monkeypatch.setattr(feature_flags, "is_enabled", boom)
+    assert "data-new-order='false'" in test_client.get("/pages/welcome").text

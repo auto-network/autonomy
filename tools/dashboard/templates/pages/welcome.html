@@ -100,6 +100,7 @@
 <div class="welcome ob-theme" x-data="welcomeApp()" x-init="init()" x-cloak data-testid="welcome"
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
+     data-new-order='{{ new_order|default(false)|tojson }}'
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
@@ -247,7 +248,30 @@
   </template>
 
   <!-- ── FRESH · no identity ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen">
+  <!-- New order (onboarding.new_order): the name and the picture first, no
+       password; the key is made at the next step's choice. -->
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && newOrder">
+    <div class="ob-two">
+      <div class="ob-left" data-testid="welcome-step-name">
+        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
+        <h1 class="ob-h1">What’s your name?</h1>
+        <form class="ob-name" @submit.prevent="nameContinue()" autocomplete="on">
+          <label class="ob-label" for="welcome-name">Your name</label>
+          <input id="welcome-name" data-testid="welcome-name" class="ob-field" autocomplete="name" maxlength="80" x-model="nameDraft">
+          <div class="ob-picture" data-testid="welcome-picture" x-ref="pictureHost" x-init="$nextTick(() => mountPicture($refs.pictureHost))"></div>
+          <p class="ob-note">You can change all of it later.</p>
+          <div class="ob-go"><button type="submit" data-testid="welcome-name-continue" :disabled="!(nameDraft || '').trim()">Continue</button></div>
+        </form>
+        <div class="second-computer" x-show="!invited" data-testid="welcome-second-computer">
+          <a href="#" class="link" role="button" :aria-expanded="secondOpen ? 'true' : 'false'" data-testid="welcome-second-computer-link" @click.prevent="secondOpen = !secondOpen">I already use Autonomy on another computer</a>
+          <p x-show="secondOpen" data-testid="welcome-second-computer-how">Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>.</p>
+        </div>
+      </div>
+      {{ rail() }}
+    </div>
+  </template>
+
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && !newOrder">
     <div class="ob-two">
       <div class="ob-left">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>

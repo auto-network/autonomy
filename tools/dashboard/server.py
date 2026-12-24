@@ -16653,6 +16653,17 @@ def _welcome_gate_open() -> bool:
         return False
 
 
+def _new_order() -> bool:
+    """Whether the set-up runs in the new order: the name and picture first,
+    the password only at the final address (onboarding.new_order). An
+    unreadable switch is off."""
+    try:
+        from tools.dashboard import feature_flags
+        return feature_flags.is_enabled("onboarding.new_order", default=False)
+    except Exception:
+        return False
+
+
 def _fleet_waiting() -> bool:
     """One's own second computer that hasn't got everything from the other
     one yet; finishes its set-up once it has. Unreadable reads as not."""
@@ -16766,6 +16777,9 @@ async def page_welcome_fragment(request):
             # menu then stays.
             "setup_open": await asyncio.to_thread(_welcome_setup_open),
             "local_store_slugs": sorted(LOCAL_STORE_SLUGS),
+            # The set-up in the new order (onboarding.new_order): one switch,
+            # read here only, carried to the page.
+            "new_order": await asyncio.to_thread(_new_order),
         },
         headers={"Cache-Control": "no-store"},
     )
