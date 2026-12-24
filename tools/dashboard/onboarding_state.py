@@ -120,8 +120,10 @@ def apply(body: dict) -> dict:
 
 
 def _setup_open() -> bool:
+    # The set-up as the Welcome page shows it: after an organization was made
+    # in it, its finish is still recorded.
     from tools.dashboard import server
-    return server._welcome_gate_open()
+    return server._welcome_setup_open()
 
 
 def _has_personal_identity() -> bool:

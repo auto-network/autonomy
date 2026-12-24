@@ -16402,6 +16402,23 @@ async def api_software_update(request):
     return JSONResponse(result)
 
 
+def _welcome_setup_open() -> bool:
+    """Whether the set-up is still under way, as the Welcome page shows it (the
+    shell's bars hidden, the step count): the gate below, and also after an
+    organization was made in this set-up until its finish is recorded. The
+    gate for "/" stays the gate below; a machine with no record of the set-up
+    is judged exactly as before."""
+    if _welcome_gate_open():
+        return True
+    try:
+        from tools.dashboard import onboarding_state
+        state = onboarding_state.read_state()
+        return state.get("org_step") == "created" and not state.get("finished_at") and _has_personal_identity()
+    except Exception:
+        logger.exception("could not read the record of the set-up")
+        return False
+
+
 def _welcome_gate_open() -> bool:
     """True when the onboarding empty-state still holds (bead auto-inpkd).
 
@@ -16533,7 +16550,7 @@ async def page_welcome_fragment(request):
             # While setup is unfinished the shell hides what leads nowhere yet
             # (onboarding.css). An unreadable gate reads as not open, so the
             # menu then stays.
-            "setup_open": await asyncio.to_thread(_welcome_gate_open),
+            "setup_open": await asyncio.to_thread(_welcome_setup_open),
             "local_store_slugs": sorted(LOCAL_STORE_SLUGS),
         },
         headers={"Cache-Control": "no-store"},
@@ -16717,7 +16734,7 @@ async def page_network_join_fragment(request):
     # server's gate decides, so the page itself stores nothing.
     return templates.TemplateResponse(
         request, "pages/network-join.html",
-        {"setup_open": await asyncio.to_thread(_welcome_gate_open)},
+        {"setup_open": await asyncio.to_thread(_welcome_setup_open)},
         headers={"Cache-Control": "no-store",
                  "Referrer-Policy": "no-referrer",
                  "X-Content-Type-Options": "nosniff"},

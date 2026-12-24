@@ -130,6 +130,15 @@ function welcomeApp() {
     needsSecure() {
       return !this.hasRecovery || this.reachNeedsPasskeyHere();
     },
+    async recordOrgCreated() {
+      try {
+        await fetch('/api/onboarding/state', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ org_step: 'created' }),
+        });
+      } catch (e) { /* only the bars after a reload depend on it */ }
+    },
     async justMe() {
       this.orgSkipped = true;
       this.orgSkipNote = '';
@@ -286,7 +295,11 @@ function welcomeApp() {
       // in view stays put: moving it hid the title and the step before it
       // (operator, on the Mac, 2026-12-23).
       var self = this;
-      if (this.$watch) this.$watch('step', function () {
+      if (this.$watch) this.$watch('step', function (now, before) {
+        // An organization made or joined in this set-up: the dashboard
+        // remembers it, so the set-up still shows as under way until its
+        // finish (server _welcome_setup_open).
+        if (before === 4 && now === 5 && self.hasOrg && self.setupOpen) self.recordOrgCreated();
         if (self.returnToFront && self.returnFrom !== null && self.step !== self.returnFrom) {
           location.assign('/summary');
           return;

@@ -434,6 +434,23 @@ def test_the_fragment_says_whether_setup_is_open(test_client, monkeypatch, gate_
     assert f'data-setup="{setup}"' in html
 
 
+@pytest.mark.parametrize("gate, state, open_", [
+    (True, {}, True),                                                    # before an organization
+    (False, {"org_step": "created"}, True),                              # made in this set-up, not finished
+    (False, {"org_step": "created", "finished_at": "2026-12-24T07:00:00Z"}, False),
+    (False, {}, False),                                                  # set up before this record: as before
+    (False, {"org_step": "skipped"}, False),                             # Just me: the gate decides by the finish
+], ids=["gate-open", "org-made-unfinished", "finished", "no-record", "skipped"])
+def test_the_set_up_shows_as_under_way_until_its_finish(monkeypatch, gate, state, open_):
+    # The gate for "/" closes with an organization; the Welcome page's bars
+    # and step count follow the set-up until it is finished.
+    from tools.dashboard import onboarding_state, server
+    monkeypatch.setattr(server, "_welcome_gate_open", lambda: gate)
+    monkeypatch.setattr(server, "_has_personal_identity", lambda: True)
+    monkeypatch.setattr(onboarding_state, "read_state", lambda: dict(state))
+    assert server._welcome_setup_open() is open_
+
+
 def test_the_app_bars_are_hidden_while_setup_is_open():
     # The operator, 2026-12-23, on the Mac: the empty side bar and the
     # 'Welcome' bar above it should be hidden. Hidden only while the server's
