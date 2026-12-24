@@ -24216,7 +24216,7 @@ async def api_graph_settings_migrate(request):
             set_id, to_rev, dry_run=dry_run,
             org=org or graph_ops.CALLER_ORG,
         ))
-    except store_saves.NotSaved:
+    except (store_saves.NotSaved, settings_ops.ProtectedSettingError):
         raise
     except Exception as e:  # noqa: BLE001 — mirror CLI surface
         return JSONResponse({"error": str(e)}, status_code=500)

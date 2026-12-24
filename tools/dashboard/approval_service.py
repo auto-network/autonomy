@@ -77,6 +77,10 @@ class ApprovalRequestRefused(ValueError):
     planner opts in message by message (auto-gf08k)."""
 
 
+#: How far the clocks of a person's computers may be apart.
+_CLOCKS_DIFFER_S = 900.0
+
+
 class ApprovalServiceError(RuntimeError):
     """Bounded domain failure; staged data and foreign records never appear."""
 
@@ -780,13 +784,13 @@ class ApprovalService:
     ) -> ApprovalRecord | None:
         with _ApprovalLocks.for_id(approval_id):
             request = self._require_request(approval_id)
-            resolution = self._store_call(self.store.get_resolution, approval_id)
+            resolution = self._answer(request)
             return resolution or self._expiry_locked(request, self._now(now))
 
     def status(self, approval_id: str, *, now: float | None = None) -> ApprovalStatus:
         with _ApprovalLocks.for_id(approval_id):
             request = self._require_request(approval_id)
-            resolution = self._store_call(self.store.get_resolution, approval_id)
+            resolution = self._answer(request)
             resolution = resolution or self._expiry_locked(request, self._now(now))
             return ApprovalStatus(
                 state="resolved" if resolution is not None else "open",
@@ -805,7 +809,7 @@ class ApprovalService:
         at = self._now(now)
         statuses = []
         for request in requests:
-            resolution = resolutions.get(request.approval_id) or self._derived_expiry(request, at)
+            resolution = self._belonging(request, resolutions.get(request.approval_id)) or self._derived_expiry(request, at)
             statuses.append(ApprovalStatus(
                 state="resolved" if resolution is not None else "open",
                 request=request,
@@ -829,7 +833,7 @@ class ApprovalService:
         with _ApprovalLocks.for_id(approval_id):
             request = self._require_request(approval_id)
             self._authorize_session_requester(request, principal)
-            resolution = self._store_call(self.store.get_resolution, approval_id)
+            resolution = self._answer(request)
             resolution = resolution or self._expiry_locked(
                 request, self._now(now),
             )
@@ -853,7 +857,7 @@ class ApprovalService:
             self._authorize_human(request, actor)
             if outcome not in ("granted", "declined") or not isinstance(decision, Mapping):
                 raise ApprovalServiceError("invalid_decision")
-            existing = self._store_call(self.store.get_resolution, approval_id)
+            existing = self._answer(request)
             if existing is not None:
                 return existing
             decision_time = self._now(now)
@@ -926,7 +930,7 @@ class ApprovalService:
             return self._cancel_locked(request, self._now(now))
 
     def _cancel_locked(self, request: ApprovalRecord, now: float) -> ApprovalRecord:
-        existing = self._store_call(self.store.get_resolution, request.approval_id)
+        existing = self._answer(request)
         if existing is not None:
             return existing
         expired = self._expiry_locked(request, now)
@@ -1015,10 +1019,22 @@ class ApprovalService:
             raise ApprovalServiceError("not_found")
         return request
 
+    def _answer(self, request: ApprovalRecord) -> ApprovalRecord | None:
+        return self._belonging(request, self._store_call(self.store.get_resolution, request.approval_id))
+
+    @staticmethod
+    def _belonging(request: ApprovalRecord, resolution: ApprovalRecord | None) -> ApprovalRecord | None:
+        """*resolution* if it can be the answer to *request*. One from before
+        there was a request answers nothing: it closes it and lets nothing
+        happen. Two machines' clocks may differ by a little."""
+        if resolution is None or resolution.payload["resolved_at"] >= request.payload["created_at"] - _CLOCKS_DIFFER_S:
+            return resolution
+        return ApprovalRecord(request.approval_id, {"outcome": "canceled", "resolved_at": request.payload["created_at"]})
+
     def _expiry_locked(
         self, request: ApprovalRecord, now: float,
     ) -> ApprovalRecord | None:
-        existing = self._store_call(self.store.get_resolution, request.approval_id)
+        existing = self._answer(request)
         return existing or self._derived_expiry(request, now)
 
     @staticmethod

@@ -19,6 +19,7 @@ from .registry import (
     field,
     home,
     publication_band,
+    written_by,
 )
 
 
@@ -214,6 +215,7 @@ def _bounded_json(
 
 
 @home("personal")
+@written_by("dashboard")
 @publication_band(min="raw", max="raw")
 @append_only_log(key="approval_id")
 class ApprovalRequestV1(SettingSchema):
@@ -324,6 +326,7 @@ class ApprovalRequestV1(SettingSchema):
 
 
 @home("personal")
+@written_by("dashboard")
 @publication_band(min="raw", max="raw")
 @append_only_log(key="approval_id")
 class ApprovalResolutionV1(SettingSchema):
