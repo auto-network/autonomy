@@ -89,10 +89,17 @@ def for_bead(bead_id: str, workspace_id: str) -> dict[str, bytes]:
     """``{filename: content}`` for the container of *bead_id*, read freshly.
     Raises :class:`Refused` or :class:`Waits`; their text names a secret,
     never its content."""
+    from agents import organization_trust
     from agents import session_launcher as sl
     from tools.graph import harness_credentials, settings_ops
 
     workspace = _workspace_of(bead_id, workspace_id)
+    # The container runs already: no last look at a start comes after this.
+    try:
+        if not organization_trust.is_full(workspace.graph_project):
+            workspace = organization_trust.boxed(workspace)
+    except organization_trust.CantTell as exc:
+        raise Waits(str(exc)) from exc
     links, keys = named_by(workspace)
     if not links and not keys:
         return {}

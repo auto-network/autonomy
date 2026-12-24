@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 import re as _re
 import unicodedata as _unicodedata
 from dataclasses import dataclass, field, replace
@@ -115,6 +116,10 @@ logger = logging.getLogger(__name__)
 _cache_lock = threading.RLock()
 _cache_context: tuple[str, str] | None = None
 _workspaces_cache_value: "dict[str, WorkspaceV1] | None" = None
+#: Until when the snapshot holds when it couldn't be told how far each
+#: organization is trusted; None: until one of its rows changes.
+_workspaces_cache_until: float | None = None
+UNSETTLED_S = 3.0
 _overrides_cache_value: "dict[str, OrgOverride] | None" = None
 #: Bumped on every invalidation of ``_overrides_cache_value``. Downstream
 #: caches derived from the overrides (org_identity's per-slug identity cache)
@@ -1280,19 +1285,19 @@ def load_workspaces() -> dict[str, WorkspaceV1]:
     Process-wide cached until a dependent ``setting.changed`` event. A
     single lock protects misses so concurrent callers share one rebuild.
     """
-    global _workspaces_cache_value
+    global _workspaces_cache_value, _workspaces_cache_until
     with _cache_lock:
         _ensure_cache_context()
+        if _workspaces_cache_until is not None and time.monotonic() >= _workspaces_cache_until:
+            _workspaces_cache_value = None
         if _workspaces_cache_value is None:
-            found, settled = _load_workspaces_uncached()
-            if not settled:
-                return found
-            _workspaces_cache_value = found
+            _workspaces_cache_value, settled = _load_workspaces_uncached()
+            _workspaces_cache_until = None if settled else time.monotonic() + UNSETTLED_S
         return _workspaces_cache_value
 
 
 def _load_workspaces_uncached() -> tuple[dict[str, WorkspaceV1], bool]:
-    """The workspaces, and whether they can be kept: not while it can't be
+    """The workspaces, and whether they can be kept: only for a moment while it can't be
     told how far an organization is trusted. Its own are as their rows say
     then; the last look at a start (machine_reach.require) asks again."""
     refs = org_ops.list_orgs()

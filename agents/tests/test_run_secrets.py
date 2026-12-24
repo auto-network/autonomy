@@ -248,3 +248,18 @@ def test_a_note_that_could_not_be_written_is_tried_again(waits):
     assert waits(*range(0, 65, 5)) == []
     waits.broken.clear()
     assert len(waits(65, 70)) == 1
+
+
+def test_a_running_container_gets_the_persons_own_key_only_for_a_trusted_organization(world, monkeypatch):
+    from agents import organization_trust
+    world.workspaces = {"shop": replace(SHOP, env={**SHOP.env, "MINE": "credential:own.key"})}
+    world.vault = {**world.vault, "own.key": "SECRET-M"}
+    assert run_secrets.for_bead("wid-1", "shop")["env.MINE"] == b"SECRET-M"
+    monkeypatch.setattr(organization_trust, "told", lambda _org: (False, True))
+    assert run_secrets.check("wid-1", "shop") == {"files": ["env.TOKEN", "vault.license"]}
+
+    def away(org):
+        raise organization_trust.CantTell(org)
+    monkeypatch.setattr(organization_trust, "told", away)
+    world.groups.clear()
+    assert "couldn't check" in run_secrets.check("wid-1", "shop")["waits"] and world.groups == []

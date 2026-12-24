@@ -150,6 +150,9 @@ def test_one_failed_read_is_not_kept_and_hides_no_workspace(world, monkeypatch):
         return whole(org)
     monkeypatch.setattr(trust, "_ids_of", ids)
     workspace_settings.invalidate_caches()
+    now, reads, read = [100.0], [], workspace_settings._rows_in_org
+    monkeypatch.setattr(workspace_settings.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(workspace_settings, "_rows_in_org", lambda slug: reads.append(slug) or read(slug))
 
     def runtimes():
         return {wid: w.session_runtime for wid, w in workspace_settings.load_workspaces().items()}
@@ -157,8 +160,17 @@ def test_one_failed_read_is_not_kept_and_hides_no_workspace(world, monkeypatch):
     with pytest.raises(workspace_settings.WorkspaceSettingsError, match="couldn't check"):
         workspace_settings.get_workspace("other", org="other")
     trust.joined(MINE)
+    workspace_settings._workspaces_cache_value = workspace_settings._workspaces_cache_until = None
+    reads.clear()
+    for _ in range(5):
+        runtimes()                                                          # a page asks for each of its rows
+    assert reads.count("other") == 1
     fails.clear()
-    assert runtimes()["other"] == "sysbox"                                  # read again, not remembered
+    now[0] += 5
+    assert runtimes()["other"] == "sysbox" and reads.count("other") == 2    # read again, not remembered
+    now[0] += 3600
+    runtimes()
+    assert reads.count("other") == 2
     workspace_settings.invalidate_caches()
 
 

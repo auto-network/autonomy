@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class CantTell(RuntimeError):
-    """The stores gave no answer just now. Never taken for a no, and not kept."""
+    """The stores gave no answer just now. Never taken for a no, and kept for a moment at most."""
 
     #: tools/dashboard/launch_failures.py
     kind = "trust-unknown"
