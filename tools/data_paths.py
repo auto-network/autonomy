@@ -593,6 +593,11 @@ def org_beads_dir(org: str | None):
     return None
 
 
+#: What a tracker's credentials.env may say to bd; nothing else in it counts.
+_BEADS_CLIENT_ENV = frozenset({"BEADS_DOLT_SERVER_USER", "BEADS_DOLT_PASSWORD",
+                               "BEADS_DOLT_SERVER_HOST", "BEADS_DOLT_SERVER_PORT"})
+
+
 def beads_client_env(beads_dir=None) -> dict:
     """Client env additions for one bd invocation against *beads_dir*.
 
@@ -606,8 +611,8 @@ def beads_client_env(beads_dir=None) -> dict:
     try:
         for line in (d / "credentials.env").read_text().splitlines():
             line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, _, v = line.partition("=")
+            k, _, v = line.partition("=")
+            if k.strip() in _BEADS_CLIENT_ENV:
                 out[k.strip()] = v.strip()
     except OSError:
         pass

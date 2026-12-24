@@ -1946,7 +1946,8 @@ def test_beads_credential_key_is_masked(
     _run(output_dir=str(tmp_path / "run"))
     specs = _mount_specs(captured_run[0])
     from tools.data_paths import resolve_store
-    assert f"{resolve_store('beads')}:/data/.beads" in specs
+    assert f"{resolve_store('beads')}:/data/.beads" not in specs
+    assert f"{session_launcher.DATA_ROOT}/trackers-of-sessions/no-org:/data/.beads" in specs
     assert "/dev/null:/data/.beads/.beads-credential-key:ro" in specs
 
 
@@ -2427,7 +2428,7 @@ def test_golden_mount_argv_is_byte_identical(
         "-e", "GRAPH_API=https://host.docker.internal:8080",
         "-e", "CODEX_HOME=/home/agent/.codex",
         "-e", "GROK_HOME=/home/agent/.grok",
-        "-v", "{DATA}/.beads:/data/.beads",
+        "-v", "{DATA}/trackers-of-sessions/no-org:/data/.beads",
         "-v", "/dev/null:/data/.beads/.beads-credential-key:ro",
         "-v", "{RUN}:/workspace/output",
         "-v", "{RUN}/sessions:/home/agent/.claude/projects",
@@ -2531,38 +2532,6 @@ def test_build_mount_plan_socket_via_global_claude_md_is_refused(tmp_path, monke
         mount_args(plan, NodeTopology(is_host_process=True))
 
 
-def test_build_mount_plan_routes_org_beads_dir(tmp_path, monkeypatch):
-    """An org with a provisioned tracker config gets it as /data/.beads;
-    everyone else (autonomy included) keeps the shared tracker."""
-    monkeypatch.setattr(session_launcher, "DATA_ROOT", tmp_path)
-    monkeypatch.setenv("BEADS_DIR", str(tmp_path / ".beads"))
-    (tmp_path / ".beads").mkdir()
-    org_dir = tmp_path / ".beads" / "orgs" / "anchore"
-    org_dir.mkdir(parents=True)
-    (org_dir / "metadata.json").write_text("{}")
-
-    def beads_source(org):
-        plan, _env = session_launcher.build_mount_plan(
-            run_dir=tmp_path / "run", sessions_dir=tmp_path / "sess",
-            harness="claude", working_dir="/workspace/repo", org=org)
-        return next(sp.source for sp in plan.specs()
-                    if sp.container_spec.split(":")[0] == "/data/.beads"
-                    and sp.source != "/dev/null")
-
-    assert beads_source("anchore") == str(org_dir)
-    assert beads_source("autonomy") == str(tmp_path / ".beads")
-    assert beads_source(None) == str(tmp_path / ".beads")
-    # What the mask lies on is there before Docker is asked: two first starts
-    # at once both made it, and one failed with "file exists" (2026-12-24).
-    key = tmp_path / ".beads" / ".beads-credential-key"
-    assert key.read_bytes() == b"" and (org_dir / ".beads-credential-key").is_file()
-    # The host's own key is never touched.
-    key.write_bytes(b"the host's")
-    key.chmod(0o400)
-    assert beads_source(None) == str(tmp_path / ".beads")
-    assert key.read_bytes() == b"the host's" and key.stat().st_mode & 0o777 == 0o400
-
-
 def test_beads_credential_env_args_follow_the_org_dir(tmp_path, monkeypatch):
     """Credential env pairs come from the same dir the mount resolves:
     per-org file for a provisioned org, shared file otherwise, no args
@@ -2588,6 +2557,8 @@ def test_beads_credential_env_args_follow_the_org_dir(tmp_path, monkeypatch):
     assert "BEADS_DOLT_SERVER_USER=beads_autonomy" in args
     args = session_launcher._beads_credential_env_args(None)
     assert "BEADS_DOLT_SERVER_USER=beads_autonomy" in args
+    assert session_launcher._beads_credential_env_args("new") == []       # no tracker, nobody else's password
+    assert session_launcher._beads_credential_secret_env("new") == {}
     (shared / "credentials.env").unlink()
     assert session_launcher._beads_credential_env_args(None) == []
     assert session_launcher._beads_credential_secret_env(None) == {}

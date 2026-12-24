@@ -16,6 +16,7 @@ or None on failure.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -35,7 +36,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-from agents import machine_reach
+from agents import machine_reach, session_tracker
 from agents.env_sources import (
     parse_capability_env_source,
     parse_workspace_env_source,
@@ -2286,25 +2287,28 @@ def _ensure_dind_volume(session: str, org: str | None) -> str | None:
     return volume
 
 
+def _tracker_credentials(org: str | None) -> dict[str, str]:
+    """Those of the tracker *org*'s session has; none without a tracker."""
+    from tools.data_paths import beads_client_env, org_beads_dir
+    own = org_beads_dir(org)
+    return beads_client_env(own) if own is not None or session_tracker.shared_is_its_own(org) else {}
+
+
 def _beads_credential_env_args(org: str | None) -> list[str]:
     """``-e`` args carrying the session's tracker SQL user name (not secret).
 
-    Reads credentials.env from the same beads dir build_mount_plan
-    mounts for this org (per-org dir when provisioned, else shared).
+    Of the same tracker build_mount_plan gives this org's session.
     No credentials file → no args: bd's defaults apply. The password is
     secret and goes through :func:`_beads_credential_secret_env`.
     """
-    from tools.data_paths import beads_client_env, org_beads_dir
-    env = beads_client_env(org_beads_dir(org))
-    user = env.get("BEADS_DOLT_SERVER_USER")
+    user = _tracker_credentials(org).get("BEADS_DOLT_SERVER_USER")
     return ["-e", f"BEADS_DOLT_SERVER_USER={user}"] if user else []
 
 
 def _beads_credential_secret_env(org: str | None) -> dict[str, str]:
     """The session's tracker SQL password, ``{"BEADS_DOLT_PASSWORD": ...}``
     or nothing. Delivered as an ``env.<NAME>`` file, never as argv."""
-    from tools.data_paths import beads_client_env, org_beads_dir
-    password = beads_client_env(org_beads_dir(org)).get("BEADS_DOLT_PASSWORD")
+    password = _tracker_credentials(org).get("BEADS_DOLT_PASSWORD")
     return {"BEADS_DOLT_PASSWORD": password} if password else {}
 
 
@@ -2385,60 +2389,17 @@ def build_mount_plan(
     # missing subpath, and NO CONTAINER WAS CREATED: every downstream symptom
     # on a fresh node, including a tmux session that looked like it died, was
     # this one mount (auto-qk4ip, found on sjc-2).
-    # Per-org beads sandbox (operator ruling 2026-08-24): an org whose
-    # tracker config exists at DATA_ROOT/.beads/orgs/<slug>/ gets THAT
-    # mounted as its /data/.beads — same shared Dolt server (port pinned
-    # in its config.yaml), its own database (named in metadata.json), its
-    # own issue prefix. Every other org — autonomy included — keeps the
-    # shared tracker (database "auto") via the fallback, so nothing
-    # changes for existing sessions until an org dir is provisioned.
-    # Launching a session for an org is a write: the session will file beads.
-    # Resolve its tracker, provisioning on first sight. A provisioning failure
-    # is not fatal here — the launch proceeds on the shared tracker with a loud
-    # log, because a session that cannot start is worse than one whose beads
-    # need re-homing, and the dashboard's own write path already refuses.
+    # Its organization's tracker only, as a folder of its own, or an empty one
+    # (agents/session_tracker.py). The host terminal has the whole data root
+    # and with it the originals.
     beads_root = resolve_store("beads")
-    beads_src = beads_root
-    if org:
-        org_beads = beads_root / "orgs" / str(org)
-        if (org_beads / "metadata.json").is_file():
-            beads_src = org_beads
-        else:
-            # First sight of this org. Provisioning is not fatal to a launch: a
-            # session that cannot start is worse than one whose beads need
-            # re-homing, and the dashboard's own write path already refuses.
-            try:
-                from tools.beads_provision import ensure_org_beads_dir
-                beads_src = ensure_org_beads_dir(
-                    str(org), orgs_root=beads_root / "orgs")
-            except Exception as exc:
-                logger.warning(
-                    "beads: no tracker for org %r and could not provision one "
-                    "(%s) — session launches on the shared tracker", org, exc,
-                )
-    # The mount source must EXIST or `--mount type=bind` refuses it and NO
-    # container is created (auto-qk4ip). On a fresh node DATA_ROOT/.beads does
-    # not exist yet — the shared tracker's local dir is state that accretes, not
-    # something the image ships or the optional `beads` profile creates — so
-    # every first session launch refused with "1 launch input missing" until
-    # someone hand-made it (sjc-2, 2026-09-08). Create it idempotently instead
-    # of hard-failing: a launcher must not require an optional subsystem's dir.
-    try:
-        Path(beads_src).mkdir(parents=True, exist_ok=True)
-    except Exception as exc:
-        logger.warning(
-            "beads: could not ensure mount source %s exists (%s); the launch "
-            "may refuse the .beads mount", beads_src, exc,
-        )
-    # The mask below needs a file to lie on. Left to Docker, two first starts
-    # at once both make it, and one ends in "file exists" (seen 2026-12-24).
-    try:
-        os.close(os.open(Path(beads_src) / ".beads-credential-key",
-                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        logger.warning("beads: could not make the masked file in %s (%s)", beads_src, exc)
+    if allow_docker_socket:
+        beads_src = beads_root
+        beads_src.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):       # what the mask lies on
+            os.close(os.open(beads_src / ".beads-credential-key", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    else:
+        beads_src = session_tracker.folder(org, beads_root=beads_root, data_root=DATA_ROOT)
     plan.set(own(beads_src, "/data/.beads"), replace=False)
     # ``.beads`` is rw for bd, but its dolt-remote credential is host-only
     # material no session reads; mask it with an empty ro device bind (auto-j3oj3).
