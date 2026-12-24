@@ -223,6 +223,23 @@ def test_restart_stops_the_vm_then_resumes_it_on_its_kept_disk(
     _assert_resumed_on_the_kept_disk(host)
 
 
+@pytest.mark.parametrize("kept, asked", [({}, (None, None)), ({"account_id": "a1"}, ("a1", None))])
+def test_a_resumed_vm_starts_with_the_account_that_is_kept(
+        test_client, queued, host, monkeypatch, tmp_path, kept, asked):
+    from agents import session_launcher
+    from tools.dashboard import refused_signin
+
+    _vm(monkeypatch, tmp_path, "ENDED")
+    seen = []
+    monkeypatch.setattr(refused_signin, "kept", lambda row: kept)
+    monkeypatch.setattr(session_launcher, "choose_launch_signins",
+                        lambda harness, account=None, org=None: seen.append((account, org)) or (None, [], {}))
+    host.replies.append(ACCEPTED)
+    assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    _run(queued)
+    assert seen == [asked]
+
+
 def test_two_queued_restarts_stop_and_relaunch_one_vm(
         test_client, queued, host, monkeypatch, tmp_path):
     """Both requests find the row ACTIVE and are admitted for its VM; the

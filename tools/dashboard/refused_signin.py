@@ -39,6 +39,25 @@ def _account(row: dict) -> dict:
             "alias": str(found.get("alias") or "") if found else "", "issued": issued, "renewed": issued is not None and began is not None and issued > began}
 
 
+def kept(row: dict | None) -> dict:
+    """``{account_id, account_org?}`` a session starts again with when it was
+    refused and its account has been signed in to since: that account, whichever
+    has more room. ``{}`` otherwise, then the start chooses as always."""
+    if (row or {}).get("blocked") != SIGNED_OUT:
+        return {}
+    try:
+        from agents import session_launcher
+
+        a = _account(row)
+        found = session_launcher.choose(a["harness"], account_id=a["account"], org=a["org"])[0] if a["renewed"] else None
+        if found is None or found.id != a["account"] or found.refused:
+            return {}
+    except Exception:  # noqa: BLE001 — then it starts as any other
+        logger.warning("the account of a session that starts again could not be read", exc_info=True)
+        return {}
+    return {"account_id": a["account"], **({"account_org": a["org"]} if a["org"] else {})}
+
+
 def way(harness: str, account: str) -> str:
     """Where that account is signed in again (pages/welcome.js)."""
     return "/welcome?assistant=1" + (f"&renew={quote(harness, safe='')}&account={quote(account, safe='')}" if account else "")

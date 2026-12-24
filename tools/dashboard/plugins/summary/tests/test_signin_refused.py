@@ -21,7 +21,7 @@ def signed(db, monkeypatch):  # noqa: F811
     """Two accounts of the operator's, signed in at 1,000; sessions that began at 2,000."""
     made, refused = {"a1": 1_000.0, "a2": 1_000.0}, {"a1"}
     monkeypatch.setattr(hv, "list_public", lambda harness, org=None: [hv.Account(harness, k, source=org or hv.PERSONAL, public={
-        "alias": n, **({"error": hv.REFUSED} if k in refused else {}), "setup_expires_at": (made[k] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000}) for k, n in (("a1", "Work"), ("a2", "Private"))])
+        "alias": n, "credential_state": "refresh_failed" if k in refused else "ok", **({"error": hv.REFUSED} if k in refused else {}), "setup_expires_at": (made[k] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000}) for k, n in (("a1", "Work"), ("a2", "Private"))])
     monkeypatch.setattr(hv, "organization_slugs", lambda: ["acorn"] if put.shared else [])
     monkeypatch.setattr(runtime, "MOCK", False)
     monkeypatch.setattr(runtime, "machine_label", lambda: "Here")
@@ -138,3 +138,16 @@ def test_whose_accounts_they_are_is_told_to_the_operators_computers_only(signed,
     monkeypatch.setattr(api_auth, "principal_from_request", lambda request: SimpleNamespace(kind=api_auth.ApiPrincipalKind[kind], org="acorn", org_bound=kind == "ORG_SESSION"))
     got = asyncio.run(getattr(api.get_signins_local, "__wrapped__", api.get_signins_local)(None))
     assert got.status_code == status and (b"s1" in got.body) == (status == 200)
+
+
+def test_it_starts_again_with_the_account_that_was_signed_in_to_again(signed):
+    signed("s1"), signed("s2", account="a2", blocked=""), signed("s3", shared="acorn")
+    kept = lambda name: refused_signin.kept(dashboard_db.get_session(name))  # noqa: E731
+    assert kept("s1") == {} and refused_signin.kept(None) == {}              # still refused: the start takes another
+    signed.made["a1"] = 3_000.0
+    assert kept("s1") == {}                                                  # signed in again, and refused again
+    signed.refused.clear()
+    assert kept("s1") == {"account_id": "a1"} and kept("s2") == {}
+    assert kept("s3") == {"account_id": "a1", "account_org": "acorn"}
+    dashboard_db.note_session_account("s1", "a1", since=4_000.0)
+    assert kept("s1") == {}                                                  # started since: nothing to keep

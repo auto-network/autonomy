@@ -705,6 +705,32 @@ def test_resume_start_handler_failure_preserves_worktrees(monkeypatch, tmp_path)
     assert wt_cleanups == []  # worktrees untouched
 
 
+@pytest.mark.parametrize("kind", ["project", "container"])
+@pytest.mark.parametrize("kept", [{}, {"account_id": "a1"}])
+def test_a_resume_starts_with_the_account_that_is_kept(monkeypatch, tmp_path, kind, kept):
+    from tools.dashboard import server
+
+    _init_db(tmp_path)
+    dashboard_db.insert_session(tmux_name="auto-life", session_type="container",
+                                project="blindhash-operations", harness="claude")
+    seen = []
+    monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _pid: _project())
+    monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda *_a: None)
+    monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
+    monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
+    monkeypatch.setattr(server.refused_signin, "kept", lambda row: kept if row["tmux_name"] == "auto-life" else None)
+    monkeypatch.setattr(server, "launch_session", lambda **kw: seen.append(kw) or "echo launched")
+    monkeypatch.setattr(server.subprocess, "run", lambda cmd, **_kw: SimpleNamespace(returncode=1, stderr=b"stop here"))
+    server._run_session_resume_start(
+        LifecycleJob("start", "auto-life", {
+            "resume": True, "kind": kind, "project_id": "blindhash-operations", "org": "autonomy",
+            "register_project": "autonomy", "output_dir": str(tmp_path / "run"),
+            "jsonl_path": str(tmp_path / "x.jsonl"), "resume_uuid": "abc", "harness": "claude", "revived": True}),
+        SessionLifecycleStateWriter())
+    assert [kw.get("account_id") for kw in seen] == [kept.get("account_id")]
+
+
 def test_stop_handler_reaches_dead_despite_step_errors(monkeypatch, tmp_path):
     """STOP runs stopping -> cleaning -> dead with bounded, idempotent
     steps; a failing step degrades to a warning and the session still

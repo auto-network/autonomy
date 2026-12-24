@@ -278,10 +278,11 @@ def run_relaunch(job, writer) -> None:
 
 async def _relaunch(name: str) -> None:
     from agents import workspace_settings
-    from tools.dashboard import microvm_launch, microvm_lifecycle
+    from tools.dashboard import microvm_launch, microvm_lifecycle, refused_signin
     from tools.dashboard.dao import dashboard_db
 
     row = await asyncio.to_thread(dashboard_db.get_session, name)
+    kept = await asyncio.to_thread(refused_signin.kept, row)
     placement = await asyncio.to_thread(dashboard_db.get_session_placement, name)
     proj = await asyncio.to_thread(workspace_settings.get_workspace, row.get("project") or "")
     host = {"org": proj.graph_project, "persona_pub": placement["host_persona_pub"],
@@ -292,7 +293,8 @@ async def _relaunch(name: str) -> None:
     # resume refused on readings from before the host counted its cache).
     launch = {"session": name, "project": proj.id, "harness": row.get("harness"),
               "model": row.get("model"), "operation_id": secrets.token_hex(16),
-              "resume_uuid": row.get("session_uuid") or None, "named": True}
+              "resume_uuid": row.get("session_uuid") or None, "named": True,
+              **({"account": kept["account_id"], "account_org": kept.get("account_org")} if kept else {})}
     # Row-prep for a relaunch, as a container retry does: the previous
     # process's tail offset and screen state are not this one's; this launch
     # gets its own start job.

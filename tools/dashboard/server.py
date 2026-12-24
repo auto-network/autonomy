@@ -12364,6 +12364,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
 
     phase = "start"
     try:
+        kept = refused_signin.kept(dashboard_db.get_session(tmux_name)) if kind != "host" else {}
         run_dir = Path(cfg["output_dir"]) if cfg.get("output_dir") else None
         startup_script: Path | None = None
         launch_message = (
@@ -12452,6 +12453,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 output_dir=str(run_dir),
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
+                **kept,
                 missing_out=missing,
                 initial_message=launch_message,
                 network_host=proj.network_host,
@@ -12474,6 +12476,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 output_dir=str(run_dir),
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
+                **kept,
                 initial_message=launch_message,
                 global_claude_md=_REPO_ROOT / "agents/shared/terminal/CLAUDE.md",
             )
