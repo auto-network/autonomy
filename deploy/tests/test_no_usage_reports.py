@@ -1,5 +1,6 @@
 """INSTALL.md promises: no telemetry. bd, gh and dolt report their use unless told not to."""
 
+import json
 import re
 from pathlib import Path
 
@@ -31,3 +32,12 @@ def test_every_container_of_a_session_image_build_says_whose_it_is():
     steps = [line for line in (ROOT / "agents/Dockerfile").read_text(encoding="utf-8").splitlines()
              if line and not line.startswith("#")]
     assert steps[:2] == ["FROM ubuntu:24.04", "LABEL autonomy.recipe=session"]
+
+
+def test_the_sessions_browser_has_its_policies_and_safe_browsing_is_left_alone():
+    text = (ROOT / "agents/Dockerfile").read_text(encoding="utf-8")
+    written = re.search(r"echo '(\{[^']*\})' > /etc/opt/chrome_for_testing/policies/managed/autonomy\.json", text)[1]
+    policies = json.loads(written.replace("\\\n", "\n"))
+    assert policies["MetricsReportingEnabled"] is False and policies["ComponentUpdatesEnabled"] is False
+    assert not [name for name in policies if "SafeBrowsing" in name]
+    assert "ENV AGENT_BROWSER_NO_VERSION_CHECK=1" in text

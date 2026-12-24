@@ -247,6 +247,21 @@ RUN mkdir -p /home/agent/.agent-browser \
     && echo '{"colorScheme":"dark","screenshotFormat":"png","screenshotDir":"/tmp/screenshots","args":"--no-sandbox,--disable-dev-shm-usage"}' \
        > /home/agent/.agent-browser/config.json \
     && chown -R agent:agent /home/agent/.agent-browser
+# By itself Chrome asks Google for updates, components, its search page and the
+# time, and may report its use. Its own policies end that; Safe Browsing stays
+# as it is. agent-browser reads a page of Google's to see whether this Chrome is
+# old, which only a new image could change.
+RUN install -d /etc/opt/chrome_for_testing/policies/managed \
+    && echo '{ \
+        "MetricsReportingEnabled": false, "UrlKeyedAnonymizedDataCollectionEnabled": false, "ComponentUpdatesEnabled": false, \
+        "BackgroundModeEnabled": false, "BrowserSignin": 0, "SyncDisabled": true, \
+        "NetworkPredictionOptions": 2, "SearchSuggestEnabled": false, "AlternateErrorPagesEnabled": false, \
+        "SpellCheckServiceEnabled": false, "TranslateEnabled": false, "PromotionsEnabled": false, \
+        "DomainReliabilityAllowed": false, "ChromeVariations": 1, "NewTabPageLocation": "about:blank", \
+        "BrowserNetworkTimeQueriesEnabled": false, "DefaultSearchProviderEnabled": false \
+        }' > /etc/opt/chrome_for_testing/policies/managed/autonomy.json \
+    && python3 -m json.tool /etc/opt/chrome_for_testing/policies/managed/autonomy.json > /dev/null
+ENV AGENT_BROWSER_NO_VERSION_CHECK=1
 # A browser nobody has talked to for 15 minutes closes itself: the upstream
 # daemon honours this and exits, taking Chrome (~1.2 GB RSS, 2 inotify
 # instances per browser) with it. Sessions that forgot `close` used to leave
