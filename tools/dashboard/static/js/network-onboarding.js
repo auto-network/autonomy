@@ -660,6 +660,14 @@
 
   // The Welcome page's count (six steps): the name and password are step 1,
   // Secure your account is step 3 (auto-ft7nt).
+  // The recovery code breaks only between its groups, never inside one, in
+  // the same reading order as on the PDF; its text stays exactly the code.
+  function _codeGroupsHtml(printable) {
+    return String(printable).split(/([\s-]+)/).map(function (part, i) {
+      return i % 2 ? _esc(part) + '<wbr>' : (part ? '<span class="ob-codegroup">' + _esc(part) + '</span>' : '');
+    }).join('');
+  }
+
   function _kickerHtml(step) {
     if (!window.__AUTONOMY_WELCOME_SHELL__ && step !== 1) return '';
     // The same quiet 'Step N of 6' as every step of the Welcome page.
@@ -747,9 +755,9 @@
       (_pendingRecovery && _pendingRecovery.renewed
         ? '<p class="ob-p" data-testid="onboarding-recovery-new"><strong>This is a new code. The one you saw before doesn’t work.</strong></p>' : '') +
       '<p class="ob-p">Save it in a password manager or on paper: it gets you back in if you forget your password.</p>' +
-      '<div style="display:flex;gap:10px;align-items:stretch">' +
+      '<div class="ob-coderow">' +
       '<code id="onboarding-recovery-code" data-testid="onboarding-recovery-code" class="ob-code">' +
-      _esc((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
+      _codeGroupsHtml((_pendingRecovery && _pendingRecovery.printable) || '') + '</code>' +
       '<button id="onboarding-recovery-copy" data-testid="onboarding-recovery-copy" class="ob-btn ghost">Copy</button>' +
       '<button id="onboarding-recovery-pdf" data-testid="onboarding-recovery-pdf" class="ob-btn ghost">Save as PDF</button>' +
       '</div>' +

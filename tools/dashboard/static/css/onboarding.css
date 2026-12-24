@@ -473,3 +473,14 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 .welcome.ob-theme .ob-ready-title { margin: 0 0 4px; font-weight: 600; font-size: 17px; color: var(--ob-ink); }
 .welcome.ob-theme .ob-ready button { margin-top: 10px; }
 .welcome.ob-theme [data-testid="welcome-reach-go-on"] .reach-note { margin: 4px 0 16px; }
+
+/* The recovery code: one row with its two buttons where there is room; on a
+   phone the code over the full width, the buttons side by side beneath it,
+   and a group of the code never broken. */
+.ob-theme .ob-coderow { display: flex; gap: 10px; align-items: stretch; }
+.ob-theme .ob-codegroup { white-space: nowrap; }
+@media (max-width: 899px) {
+  .ob-theme .ob-coderow { flex-wrap: wrap; }
+  .ob-theme .ob-coderow .ob-code { flex: 1 1 100%; }
+  .ob-theme .ob-coderow .ob-btn { flex: 1 1 0; min-height: 48px; }
+}
