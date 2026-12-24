@@ -70,7 +70,7 @@ from pathlib import Path
 
 from tools.graph import cross_org, ops
 
-from agents.workspace_settings import PROVISION_SET_ID, resolve_provision
+from agents.workspace_settings import PROVISION_SET_ID, image_here, resolve_provision
 
 IMAGE_BUILD_SET_ID = "autonomy.workspace.image-build"
 IMAGE_BUILD_REVISION = 1
@@ -714,7 +714,7 @@ def _image_drift(org: str, workspace_id: str, image: str) -> str:
     from tools.graph.schemas.workspace import WORKSPACE_SET_ID
     row = ops.read_set_key(WORKSPACE_SET_ID, workspace_id, org=org, peers=[])
     declared = ((row or {}).get("payload") or {}).get("image")
-    if declared and declared != image:
+    if declared and image_here(declared, org) != image:
         return (f"  DRIFT: workspace launches image {declared!r}, "
                 f"not the {image!r} just built")
     return ""

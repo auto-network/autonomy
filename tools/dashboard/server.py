@@ -13686,13 +13686,15 @@ _org_launch_lock: asyncio.Lock | None = None
 MAX_CARRIED_PRIMER_BYTES = 100 * 1024
 
 
-def _carried_from_body(raw) -> "session_launcher.CarriedCredentials | str":
+def _carried_from_body(raw, org: str) -> "session_launcher.CarriedCredentials | str":
     """The ``credentials`` of a member's launch request, or a refusal
-    detail. Shape: ``{credentials: {key: value}, env: {NAME: value},
+    detail. The keys come under the sender's name for *org* and are kept under
+    this computer's. Shape: ``{credentials: {key: value}, env: {NAME: value},
     signins: {filename: base64}}``. Never logs a value."""
     import base64
 
     from agents.session_launcher import CarriedCredentials
+    from tools.graph.schemas.github_credential import entry_here
 
     raw = raw if raw is not None else {}
     if not isinstance(raw, dict):
@@ -13710,7 +13712,8 @@ def _carried_from_body(raw) -> "session_launcher.CarriedCredentials | str":
                    for name, value in parts["signins"].items()}
     except (ValueError, TypeError):
         return "credentials.signins values must be base64"
-    return CarriedCredentials(parts["credentials"], parts["env"], signins)
+    credentials = {entry_here(key, org): value for key, value in parts["credentials"].items()}
+    return CarriedCredentials(credentials, parts["env"], signins)
 
 
 async def _create_org_member_session(body: dict, caller) -> JSONResponse:
@@ -13754,7 +13757,7 @@ async def _create_org_member_session(body: dict, caller) -> JSONResponse:
             and len(primer_text.encode()) <= MAX_CARRIED_PRIMER_BYTES):
         return refuse("request-malformed", "primer_text must be non-empty text "
                       f"of at most {MAX_CARRIED_PRIMER_BYTES} bytes", 400)
-    carried = _carried_from_body(body.get("credentials"))
+    carried = _carried_from_body(body.get("credentials"), caller.org)
     if isinstance(carried, str):
         return refuse("request-malformed", carried, 400)
 

@@ -902,18 +902,20 @@ _WORKSPACE_SET_ID = "autonomy.workspace"
 
 def _workspace_credential_names(org: str, payload: dict) -> list:
     """``(where, name)`` for each secret of *org* the workspace payload
-    names: a ``credential:<org>:<name>`` env value, or a vault link. A key
-    of another organization is not this organization's to judge."""
+    names: a ``credential:<org>:<name>`` env value, or a vault link. The part
+    before the colon means *org*, whatever the row's writer calls it."""
     from agents.env_sources import parse_workspace_env_source
+    from tools.graph.schemas.github_credential import entry_here
     from tools.graph.schemas.workspace import vault_link_key
 
     prefix = f"{org}:"
     out = []
     for env_name, value in sorted((payload.get("env") or {}).items()):
         parsed = parse_workspace_env_source(value) if isinstance(value, str) else None
-        if parsed is not None and parsed.kind == "credential" and parsed.valid \
-                and parsed.locator.startswith(prefix):
-            out.append((f"env {env_name}", parsed.locator[len(prefix):]))
+        if parsed is not None and parsed.kind == "credential" and parsed.valid:
+            key = entry_here(parsed.locator, org)
+            if key.startswith(prefix):
+                out.append((f"env {env_name}", key[len(prefix):]))
     for i, link in enumerate(payload.get("vault_links") or ()):
         if isinstance(link, dict) and isinstance(link.get("vault"), str):
             key = vault_link_key(org, link["vault"])

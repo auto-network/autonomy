@@ -35,7 +35,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from agents.env_sources import CREDENTIAL_ENV_PREFIX
 from tools.graph import ops, org_ops
+from tools.graph.schemas.github_credential import entry_here
 from tools.graph.schemas.registry import get_schema
 from tools.graph.schemas.workspace import (
     LOCAL_REPO_NAME_RE,
@@ -556,6 +558,64 @@ def _parse_repo(
     )
 
 
+#: An image as its writer names it: ``<organization>/<workspace>``, no registry
+#: and no tag, as image_builder.derive_image_name makes it.
+_WORKSPACE_IMAGE = _re.compile(r"([a-z0-9][a-z0-9_-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*)")
+#: Where a Dockerfile names an image: FROM, ``--from=`` and a mount's ``from=``.
+_NAMED_IMAGE = _re.compile(
+    r"^(\s*FROM\s+(?:--\S+\s+)*|\s*(?:COPY|ADD)\b.*?\s--from=|\s*RUN\s.*?--mount=\S*?\bfrom=)([^\s,]+)",
+    _re.IGNORECASE | _re.MULTILINE)
+
+
+def own_images(org: str | None) -> dict[str, str]:
+    """``{image as a shared row names it: as it is built here}`` for the images
+    that *org*'s workspaces build, where a row's writer calls *org* otherwise.
+
+    A writer's name is known from the rows themselves: a workspace that starts
+    ``<name>/<workspace>``, where *org* builds that workspace's image, and not
+    on an image of that very name. All else is somebody else's image. Empty
+    where every row uses this computer's name, and for the personal store."""
+    if not org or org in ("personal", "machine"):
+        return {}
+    recipes = {m.key: (m.payload or {}).get("dockerfile")
+               for m in ops.read_set(PROVISION_SET_ID, org=org, peers=[]).members}
+    recipes = {key: text for key, text in recipes.items() if text}
+    names = set()
+    for member in ops.read_set(WORKSPACE_SET_ID, org=org, peers=[]).members if recipes else ():
+        image = (member.payload or {}).get("image")
+        said = _WORKSPACE_IMAGE.fullmatch(image) if isinstance(image, str) else None
+        if said and said[1] != org and said[2] in recipes and image not in {
+                m[2] for m in _NAMED_IMAGE.finditer(recipes[said[2]])}:
+            names.add(said[1])
+    return {f"{name}/{key}": f"{org}/{key}" for name in names for key in recipes}
+
+
+def _names_another(image: object, org: str | None) -> bool:
+    said = _WORKSPACE_IMAGE.fullmatch(image) if isinstance(image, str) else None
+    return said is not None and said[1] != org
+
+
+def image_here(image: object, org: str | None) -> object:
+    """*image* of a workspace of *org*, as it is called on this computer."""
+    return own_images(org).get(image, image) if _names_another(image, org) else image
+
+
+def _dockerfile_here(dockerfile: str, workspace_id: str, org: str | None) -> str:
+    """*dockerfile* with the organization's own images as they are called here."""
+    if not any(_names_another(m[2], org) for m in _NAMED_IMAGE.finditer(dockerfile)):
+        return dockerfile
+    own = {said: here for said, here in own_images(org).items() if here != f"{org}/{workspace_id}"}
+    return _NAMED_IMAGE.sub(lambda m: m[1] + own.get(m[2], m[2]), dockerfile)
+
+
+def _source_here(value: str, org: str | None) -> str:
+    """An env value of *org*'s row: a ``credential:<org>:<name>`` with this
+    computer's name for *org* (github_credential.entry_here), else as it is."""
+    if not org or not value.startswith(CREDENTIAL_ENV_PREFIX):
+        return value
+    return CREDENTIAL_ENV_PREFIX + entry_here(value[len(CREDENTIAL_ENV_PREFIX):].strip(), org)
+
+
 def _workspace_from_setting(
     setting_payload: dict,
     workspace_id: str,
@@ -581,7 +641,10 @@ def _workspace_from_setting(
         for i, r in enumerate(repos_raw)
     )
     env_raw = setting_payload.get("env") or {}
-    env = {str(k): str(v) for k, v in env_raw.items()}
+    env = {str(k): _source_here(str(v), graph_project) for k, v in env_raw.items()}
+    capabilities = tuple(
+        replace(cap, env_bindings={k: _source_here(v, graph_project) for k, v in cap.env_bindings.items()})
+        for cap in capabilities)
     harness = setting_payload.get("harness") or "claude"
     if not isinstance(harness, str) or harness not in {"claude", "codex", "grok"}:
         raise WorkspaceSettingsError(
@@ -677,6 +740,8 @@ def resolve_provision(workspace_id: str, *, org: str | None) -> dict:
         for name, value in payload.items():
             if value is not None:
                 merged[name] = value
+    if isinstance(merged.get("dockerfile"), str):
+        merged["dockerfile"] = _dockerfile_here(merged["dockerfile"], workspace_id, org)
     return merged
 
 
@@ -1109,15 +1174,19 @@ def _compose_workspaces(
         workspace_ids, org=org, group_id=group_id,
     )
     out: dict[str, WorkspaceV1] = {}
+    images: dict[str, dict[str, str]] = {}  # read once for each organization
     for member in members:
+        owner = graph_project if graph_project is not None else member.org or ""
+        payload = member.payload
+        if _names_another(payload.get("image"), owner):
+            if owner not in images:
+                images[owner] = own_images(owner)
+            payload = {**payload, "image": images[owner].get(payload["image"], payload["image"])}
         try:
             out[member.key] = _workspace_from_setting(
-                member.payload,
+                payload,
                 workspace_id=member.key,
-                graph_project=(
-                    graph_project if graph_project is not None
-                    else member.org or ""
-                ),
+                graph_project=owner,
                 mounts=mounts[member.key],
                 capabilities=capabilities[member.key],
                 capability_issues=capability_issues[member.key],
