@@ -37,7 +37,7 @@ function makeBody() {
   };
 }
 
-function harness() {
+function harness(more = {}) {
   const docListeners = {};
   const stores = {};
   const components = {};
@@ -59,7 +59,7 @@ function harness() {
     window: windowObj, document, Alpine: alpine,
     fetch: () => Promise.resolve({ json: () => Promise.resolve([]) }),
     console, setTimeout, clearTimeout, setInterval, clearInterval,
-    URLSearchParams, JSON, Object, Array, Date, Math,
+    URLSearchParams, JSON, Object, Array, Date, Math, ...more,
   };
   vm.createContext(sandbox);
   // Disable the load-time SSE bootstrap (bare ident not bound in vm).
@@ -293,8 +293,9 @@ describe('/login is not sent (auto-gq26e)', () => {
 describe('a refused sign-in (auto-gq26e)', () => {
   const refused = { type: 'assistant_text', api_error: 'authentication_failed', content: 'Please run /login' }, user = { type: 'user', content: 'x' };
   const RENDERER_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/session-renderer.js');
-  const page = (...entries) => {
-    const h = harness(), sent = [], ids = [], store = h.windowObj.getSessionStore('auto-test'), box = { window: {}, document: { addEventListener() {} }, console, setTimeout };
+  const page = (...entries) => pageWith({}, ...entries);
+  const pageWith = (more, ...entries) => {
+    const h = harness(more), sent = [], ids = [], store = h.windowObj.getSessionStore('auto-test'), box = { window: {}, document: { addEventListener() {} }, console, setTimeout };
     vm.createContext(box); vm.runInContext(fs.readFileSync(RENDERER_JS, 'utf8'), box);
     const v = h.makeViewer('auto-test'); for (const f of ['isRefusedSignin', 'isUserNoise']) v[f] = box.window.SessionRenderer[f];
     store.entries = entries; store.isLive = true; v._refetchAfterTimeout = () => {};
@@ -342,5 +343,33 @@ describe('a refused sign-in (auto-gq26e)', () => {
     assert.deepEqual([sent, new Set(used).size], [['A short note?', 'And a list?'], 2]);
     const { v } = page(...all, by('A short note?')); v.refusedSignin = ready;
     assert.deepEqual([v.canSendAgain(line), v.refusedIsOver(line)], [false, true]);
+  });
+  it('a page that is open when it happens gets the way out, the restart, and then its peace', async () => {
+    let answer = { state: 'ready', since: since - 120 }, asked = 0, fails = false, timer = null;
+    const more = {
+      fetch: (url, o) => { if (o || url !== '/api/session/auto-test') return Promise.resolve({ ok: true, json: () => Promise.resolve([]) }); asked++; return fails ? Promise.reject(new Error('x')) : Promise.resolve({ ok: true, json: () => Promise.resolve({ refused_signin: answer }) }); },
+      setTimeout: (f, ms) => { if (ms < 1000) return setTimeout(f, ms); timer = { f, ms }; return timer; }, clearTimeout: (t) => { if (t && t === timer) timer = null; },
+    };
+    const { v } = pageWith(more, by('A short note?')), settle = () => new Promise((ok) => setImmediate(ok)), later = async () => { const t = timer; timer = null; t.f(); await settle(); };
+    // askSignin is what the line's x-effect runs, as often as anything it reads changes.
+    const look = async () => { v.askSignin(); v.askSignin(); await settle(); v.askSignin(); await settle(); };
+    await v._loadMissingKeys(); await look();
+    assert.deepEqual([asked, timer], [1, null]);                                     // well: asked at its opening only
+    v.entries.push(no()); await look();
+    assert.deepEqual([asked, timer.ms, v.refusedSignin.state], [2, 3000, 'ready']);  // not noted yet
+    answer = { state: 'refused', href: '/welcome' }; await later(); await look();
+    assert.deepEqual([asked, timer.ms, v.refusedSignin.href], [3, 20000, '/welcome']);
+    answer = { state: 'restart', label: 'Restart' }; await later(); await look();
+    assert.deepEqual([asked, timer.ms, v.refusedSignin.state, v.missingBusy], [4, 20000, 'restart', false]);
+    await v.restartSignedIn(); await settle(); await look();
+    assert.deepEqual([asked, timer.ms, v.missingBusy], [5, 3000, true]);              // still the old start: no second tap
+    answer = { state: 'ready', since }; await later(); await look();
+    assert.deepEqual([asked, timer, v.missingBusy, v.signinReady()], [6, null, false, true]);
+    // the next refusal, while the dashboard does not answer: a few times quickly, then every 20 s, never at once
+    fails = true; v.entries.push(yes, by('x'), no('2026-12-25T08:00:00Z')); await look();
+    const waits = [timer.ms]; for (let n = 0; n < 6; n++) { await later(); await look(); waits.push(timer.ms); }
+    assert.deepEqual([asked, waits], [13, [3000, 3000, 3000, 3000, 3000, 20000, 20000]]);
+    fails = false; answer = { state: 'refused', href: '/welcome' }; await later();
+    assert.equal(v.refusedSignin.href, '/welcome');
   });
 });

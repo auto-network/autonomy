@@ -64,6 +64,7 @@
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
       errorAccess: '',   // …or to the organization's workspace access (its short name)
       refusedSignin: null, // { state, text, label, href } (refused_signin.told)
+      _signinAsked: '', _signinTries: 0, _signinRestarting: false,   // askSignin
       sentAgain: '',       // the refused line whose message went out once more
       missingKeys: null,  // the keys it runs without: { text, add, again } (missing_keys.told)
       missingSaid: '', missingBusy: false,
@@ -3084,12 +3085,29 @@
           if (info) { this.missingKeys = info.missing_keys || null; this.missingSaid = ''; this.refusedSignin = info.refused_signin || null; }
         } catch (e) { /* as above */ }
         clearTimeout(this._missingTimer);
-        if ((this.missingKeys || this.signinRefused()) && this.sessionKey === key) {
+        var state = (this.refusedSignin || {}).state, out = this.signinRefused() && !this.signinReady(), soon = out && this._signinTries > 0 && state !== 'refused' && (state !== 'restart' || this._signinRestarting);
+        if (soon) this._signinTries--;
+        if (this._signinRestarting && (!soon || state === 'ready')) this._signinRestarting = this.missingBusy = false;
+        if ((this.missingKeys || out) && this.sessionKey === key) {
           this._missingTimer = setTimeout(function again() {
             if (document.hidden) self._missingTimer = setTimeout(again, 20000);
             else self._loadMissingKeys();
-          }, 20000);
+          }, soon ? 3000 : 20000);
         }
+      },
+
+      // For the line of a refused sign-in, while it stands: once for each
+      // refusal the page has no way out of yet. It may be noted a moment later,
+      // and a restart takes one, so the first few times follow quickly.
+      askSignin() {
+        if (!this.signinRefused()) return;
+        var i = this.entries.length - 1, r = this.refusedSignin;
+        while (!this.isRefusedSignin(this.entries[i])) i--;
+        var line = this.entries[i].timestamp || 'now';
+        if (r && r.state !== 'ready' || this._signinAsked === line) return;
+        this._signinAsked = line;
+        this._signinTries = 5;
+        this._loadMissingKeys();
       },
 
       // Whether the last thing this session has to say is that its sign-in was
@@ -3144,7 +3162,7 @@
         if (ok) this._refetchAfterTimeout(); else this.sentAgain = '';
       },
       async restartSignedIn() {
-        if (await this._missingPost('/restart')) { this.refusedSignin = null; clearTimeout(this._missingTimer); }
+        if (await this._missingPost('/restart')) { this._signinRestarting = true; this._signinAsked = ''; this.refusedSignin = null; this.askSignin(); }
       },
 
       addMissingKey(entry) {
@@ -3411,6 +3429,7 @@
         clearTimeout(this._missingTimer);
         this.missingKeys = null;
         this.refusedSignin = null;
+        this._signinAsked = ''; this._signinTries = 0; this._signinRestarting = false;
         this.missingSaid = '';
         this.missingBusy = false;
         this.sessionKey = '';
