@@ -18738,6 +18738,17 @@ async def api_sessions_presence(request):
 
 
 
+async def api_member_sessions(request):
+    """GET /api/sessions/members — the sessions other members run on their own
+    computers, for the Sessions page to list, never to open. Global authority."""
+    refused = api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import fleet_machines
+
+    return JSONResponse({"sessions": await asyncio.to_thread(fleet_machines.member_rows)})
+
+
 async def api_remote_machine_status(request):
     """The status of another fleet machine: its ``GET /api/machine/status``
     through the remote API (graph://9642ab99-bae T5a). Global authority
@@ -27432,6 +27443,7 @@ routes = [
     Route("/api/machine/collect", api_machine_collect),
     Route("/api/fleet/launch-targets", api_fleet_launch_targets),
     Route("/api/sessions/presence", api_sessions_presence),
+    Route("/api/sessions/members", api_member_sessions),
     Route("/api/worktrees", api_worktrees),
     Route("/api/worktrees/orgs", api_worktrees_orgs),
     Route("/api/worktrees/refresh", api_worktrees_refresh, methods=["POST"]),

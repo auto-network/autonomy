@@ -390,6 +390,24 @@
     </div>
   </section>
 
+  <!-- What other members run on their own computers: listed, never opened. -->
+  <template x-if="shownMemberSessions.length">
+    <section aria-label="Other members' sessions" class="mb-8" data-testid="member-sessions">
+      <h2 class="text-lg font-semibold text-gray-400 leading-none mb-3">Other members' sessions</h2>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <template x-for="m in shownMemberSessions" :key="m.id">
+          <button type="button" class="w-full text-left rounded-lg bg-gray-800 px-3 py-2" style="min-height:44px"
+                  :aria-expanded="memberSessionTapped === m.id" data-testid="member-session"
+                  @click="memberSessionTapped = memberSessionTapped === m.id ? '' : m.id">
+            <span class="block text-sm text-gray-200" style="overflow-wrap:anywhere" x-text="memberTitle(m)"></span>
+            <span class="block text-xs text-gray-400" style="overflow-wrap:anywhere" x-text="memberLine(m)"></span>
+            <span class="block text-xs text-gray-200 mt-1" style="overflow-wrap:anywhere" x-show="memberSessionTapped === m.id" x-text="memberSentence(m)"></span>
+          </button>
+        </template>
+      </div>
+    </section>
+  </template>
+
   <!-- Recent Sessions — design: Resume Button + Type Filter (combined) -->
   <section aria-label="Recent Sessions" data-testid="recent-sessions-section">
 

@@ -17,6 +17,7 @@ auto-mje3g, design 64906530 revision f984e30b).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -400,3 +401,35 @@ def presence_rows() -> list[dict]:
         "machine": r["machine"], "machine_pub": r["machine_pub"],
         "machine_reachable": bool(r.get("reachable")),
     } for r in session_presence.read_presence() if not r.get("local")]
+
+
+def member_rows() -> list[dict]:
+    """The sessions other members run on their own computers, from the lists
+    their computers sign into each organization: title, assistant, whose, and
+    whether it runs. Nothing here opens one, so no address and no machine key
+    leave with it. ``member`` is empty when their name isn't known here."""
+    from tools.dashboard import member_message_client, session_presence, session_visibility
+
+    names: dict[tuple[str, str], str] = {}
+    out = []
+    for org in sorted({sink.org for sink in session_presence.org_sinks()}):
+        try:
+            listed = session_presence.read_org_presence(org)
+        except Exception:
+            logger.warning("the members' sessions of %r could not be read", org, exc_info=True)
+            continue
+        for r in listed:
+            persona = str(r["persona_pub"])
+            if r["local"] or session_visibility.whose(persona, org) is session_visibility.OPERATOR:
+                continue
+            if (org, persona) not in names:
+                name = member_message_client.member_label(org, persona)
+                names[org, persona] = "" if name == persona[:12] else name
+            out.append({
+                "id": hashlib.sha256(f"{org}:{r['machine_pub']}:{r['tmux_name']}".encode()).hexdigest()[:16],
+                "org": org, "member": names[org, persona],
+                "label": r.get("label") or "", "harness": r.get("harness") or "",
+                "state": r["state"], "started_at": r.get("since"),
+                "reachable": bool(r["reachable"]),
+            })
+    return sorted(out, key=lambda r: (r["member"] == "", r["member"].lower(), -(r["started_at"] or 0)))

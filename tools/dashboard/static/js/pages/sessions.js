@@ -985,6 +985,64 @@
         return m === LOCAL_MACHINE_KEY ? !s.machine : s.machine === m;
       },
 
+      // --- Other members' sessions (GET /api/sessions/members) ---
+      // Listed below one's own and never opened. They stay out of the
+      // sessions store: counts, the board and the menus are about the
+      // operator's own.
+      memberSessions: [],
+      memberSessionTapped: '',
+
+      loadMemberSessions() {
+        var self = this;
+        return fetch('/api/sessions/members', { credentials: 'same-origin' })
+          .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+          .then(function(b) { self.memberSessions = b.sessions || []; })
+          .catch(function() {});   // the last list stays
+      },
+
+      // The page's filters: an organization, and the search. A machine
+      // choice names one of the operator's own, so none of these run there.
+      get shownMemberSessions() {
+        var self = this, tokens = this._searchTokens();
+        if (this.effectiveMachine) return [];
+        return this.memberSessions.filter(function(m) {
+          if (self.selectedOrg && m.org !== self.selectedOrg) return false;
+          var hay = [m.label, self.memberName(m), m.harness, m.org].join('\n').toLowerCase();
+          return tokens.every(function(t) { return hay.indexOf(t) !== -1; });
+        });
+      },
+
+      memberName(m) { return m.member || 'another member'; },
+
+      memberTitle(m) {
+        if (m.label) return m.label;
+        if (!m.started_at) return 'A session without a title';
+        // The day as the front page says it: none for today, yesterday, 1 January.
+        var at = new Date(m.started_at * 1000), before = new Date();
+        before.setDate(before.getDate() - 1);
+        var day = at.toDateString() === new Date().toDateString() ? ''
+          : at.toDateString() === before.toDateString() ? 'yesterday, '
+          : at.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) + ', ';
+        return 'A session from ' + day + at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      },
+
+      memberLine(m) {
+        var name = this.memberName(m), orgs = {};
+        this.memberSessions.forEach(function(o) { orgs[o.org] = true; });
+        var org = (this.orgFilterList || []).find(function(o) { return o.slug === m.org; });
+        return [
+          name.charAt(0).toUpperCase() + name.slice(1),
+          Object.keys(orgs).length > 1 ? (org && org.name) || m.org : '',
+          { claude: 'Claude', codex: 'Codex', grok: 'Grok' }[m.harness] || '',
+          !m.reachable ? (m.member ? m.member + "'s" : 'Their') + " computer can't be reached"
+            : { LAUNCHING: 'starting', STOPPING: 'stopping' }[m.state] || 'running',
+        ].filter(Boolean).join(' \u00b7 ');
+      },
+
+      memberSentence(m) {
+        return 'This is ' + this.memberName(m) + "'s session. You see its title and whether it's running, nothing more.";
+      },
+
       // --- Card helper methods (referenced by session-card.html partial) ---
       borderCls: _borderCls,
       typeBadge: _typeBadge,
@@ -1453,9 +1511,21 @@
           if (document.visibilityState === 'visible' && window.location.pathname === '/sessions') {
             self._updateFromStore();
             self.refreshActiveOrder();
+            self.loadMemberSessions();
           }
         };
         document.addEventListener('visibilitychange', this._onSessionsVisible);
+
+        // Read again when a member's list changes, and once a minute: a
+        // computer that goes out of reach changes no row.
+        this.loadMemberSessions();
+        this._memberClock = setInterval(function() {
+          if (document.visibilityState !== 'hidden') self.loadMemberSessions();
+        }, 60000);
+        if (window.dashboardEvents && window.dashboardEvents.onSettingChanged) {
+          this._offMemberList = window.dashboardEvents.onSettingChanged(
+            'autonomy.org.session-presence', function() { self.loadMemberSessions(); });
+        }
 
         // Active has already painted above. Adopt the persistent Recent
         // projection and start its one background snapshot only afterwards.
@@ -2535,6 +2605,8 @@
       destroy() {
         if (this._launchSweep) { clearInterval(this._launchSweep); this._launchSweep = null; }
         if (this._launchClock) { clearInterval(this._launchClock); this._launchClock = null; }
+        if (this._memberClock) { clearInterval(this._memberClock); this._memberClock = null; }
+        if (this._offMemberList) { this._offMemberList(); this._offMemberList = null; }
         if (this._onStoreChanged) window.removeEventListener('sessions:store-changed', this._onStoreChanged);
         if (this._onRecentHistoryChanged) window.removeEventListener('recent-sessions:changed', this._onRecentHistoryChanged);
         if (this._onSessionsNavigated) window.removeEventListener('app:navigated', this._onSessionsNavigated);
