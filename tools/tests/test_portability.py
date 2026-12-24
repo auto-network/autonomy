@@ -938,22 +938,46 @@ def test_an_attached_file_called_db_is_somebodys_file(tmp_path):
     assert (tmp_path / "restored/orgs/autonomy.db").is_file()
 
 
+def _all_names(root: Path) -> dict[bytes, bytes]:
+    """Every file, folder and link below *root*, by its raw name."""
+    out = {}
+    for base, dirs, files in os.walk(os.fsencode(root)):
+        for name in dirs + files:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, os.fsencode(root))
+            out[rel] = (b"-> " + os.readlink(path)) if os.path.islink(path) else \
+                b"/" if os.path.isdir(path) else open(path, "rb").read()
+    return out
+
+
+def _odd_names(folder: Path) -> None:
+    raw = os.fsencode(folder)
+    os.makedirs(os.path.join(raw, b"dir\xff"))
+    for name in (b"caf\xe9.txt", "caf\u00e9 \u273f.txt".encode(), b"dir\xff/inside", b"new\nline"):
+        with open(os.path.join(raw, name), "wb") as stream:
+            stream.write(b"in " + name)
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS has only text as names")
-def test_a_name_that_is_not_text_stops_no_copy(tmp_path):
+def test_names_that_are_not_text_come_back_byte_for_byte(tmp_path):
+    """They stopped the whole copy. Left out of a shared folder, one would
+    reach the whole organization, at the next edit, as a deletion."""
     volume = tmp_path / "node"
     _seed_node(volume)
-    run = os.fsencode(volume / "agent-runs" / "portable-run")
-    for name in (b"caf\xe9.txt", b"dir\xff"):
-        path = os.path.join(run, name)
-        if name.startswith(b"dir"):
-            os.mkdir(path)
-            path = os.path.join(path, b"inside")
-        with open(path, "wb") as stream:
-            stream.write(b"x")
-    (volume / "agent-runs/portable-run/é.txt").write_bytes(b"kept")
+    shared = volume / "shared-folders" / "o" / "f1" / "current"
+    for folder in (volume / "agent-runs" / "odd", shared):
+        _odd_names(folder)
+    os.symlink(b"caf\xe9.txt", os.path.join(os.fsencode(shared), b"li\xf1k"))
     os.mkdir(os.path.join(os.fsencode(volume), b"odd\xff"))
-    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", quiesced=True)
-    assert manifest["names_left_out"] == {"agent-runs": 3}
+    create_snapshot(volume, tmp_path / "copy.tar.gz", quiesced=True)
     restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
-    assert (tmp_path / "restored/agent-runs/portable-run/é.txt").read_bytes() == b"kept"
-    assert (tmp_path / "restored/agent-runs/portable-run/result.json").is_file()
+    for where in ("agent-runs/odd", "shared-folders"):
+        assert _all_names(tmp_path / "restored" / where) == _all_names(volume / where) != {}
+
+
+def test_the_list_of_a_copy_with_ordinary_names_is_unchanged():
+    """A copy's name is made from its list: older ones have to stay valid."""
+    from tools.portability import _canonical_json
+    listed = {"files": [{"path": "caf\u00e9 \u273f.txt"}]}
+    assert _canonical_json(listed) == json.dumps(
+        listed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
