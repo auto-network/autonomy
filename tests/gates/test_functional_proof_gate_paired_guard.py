@@ -267,6 +267,17 @@ def _make_run_bd(labels, notes=""):
     return _run_bd
 
 
+@pytest.fixture
+def finished_here(monkeypatch, tmp_path):
+    """What ended is written down (agents/finished_tasks.py): not into the checkout's data."""
+    from agents import finished_tasks
+
+    monkeypatch.setattr(finished_tasks, "PATH", tmp_path / "dispatch-finished.json")
+    monkeypatch.setattr(finished_tasks, "_here", {})
+    monkeypatch.setattr(finished_tasks, "_unwritten", False)
+
+
+@pytest.mark.usefixtures("finished_here")
 def test_release_bead_red_refuses_and_reopens_with_readiness_flip(monkeypatch):
     calls = {"run_bd": [], "retry_bd": []}
 
@@ -306,6 +317,7 @@ def test_release_bead_red_refuses_and_reopens_with_readiness_flip(monkeypatch):
                for c in note_calls)
 
 
+@pytest.mark.usefixtures("finished_here")
 def test_release_bead_green_closes_with_functional_proof_ref(monkeypatch):
     calls = {"run_bd": [], "retry_bd": []}
 
