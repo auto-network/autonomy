@@ -954,8 +954,8 @@ def test_the_session_images_are_not_the_updates_to_wait_for(fleet, monkeypatch):
 
 # ── The platform's managed clones follow the deployed commit (auto-7hfrn check 4) ──
 
-@pytest.fixture
-def platform(tmp_path, monkeypatch):
+@pytest.fixture(params=[True, False], ids=["tasks rest", "tasks run"])
+def platform(tmp_path, monkeypatch, request):
     """A platform checkout (detached at a commit no branch names) and a
     repos dir holding a managed clone of it and one of another repository."""
     from agents import workspace_manager as wm
@@ -987,9 +987,10 @@ def platform(tmp_path, monkeypatch):
         _git(path, "remote", "set-url", "origin", origin)
     monkeypatch.setattr(wm, "REPO_ROOT", checkout)
     monkeypatch.setattr(wm, "REPOS_DIR", repos)
+    monkeypatch.setattr(wm.tasks_rest, "resting", lambda: request.param)
     wm._platform_identity_memo.clear()
     wm._clone_target_repo_memo.clear()
-    yield {"wm": wm, "repos": repos, "clone": clone, "other": other, "deployed": deployed}
+    yield {"wm": wm, "repos": repos, "clone": clone, "other": other, "deployed": deployed, "checkout": checkout}
     wm._platform_identity_memo.clear()
     wm._clone_target_repo_memo.clear()
 
@@ -1002,6 +1003,16 @@ def test_the_platform_clone_moves_to_the_deployed_commit_with_its_marker(platfor
     assert _git(clone, "rev-parse", "master").strip() == platform["deployed"]
     assert _git(clone, "rev-parse", "refs/dashboard/synced-source/master").strip() == platform["deployed"]
     assert _git(other, "rev-parse", "master").strip() == before_other   # not the platform's
+
+
+def test_a_platform_clones_work_goes_into_the_checkout_whether_tasks_run_or_not(platform):
+    """A clone is asked about at every start of a workspace with its own code."""
+    wm, clone, other = platform["wm"], platform["clone"], platform["other"]
+    assert wm._platform_origin() == "https://github.com/auto-network/autonomy.git"
+    assert wm._platform_checkout_identity() == ("github.com", "auto-network/autonomy")
+    assert wm._worktree_target_repo(other) is None
+    _git(clone, "remote", "set-url", "origin", str(platform["checkout"]))
+    wm._worktree_target_repo(clone)                          # an answer, not an error
 
 
 def test_a_launch_keeps_the_synced_clone_on_the_deployed_commit(platform):

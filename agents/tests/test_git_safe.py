@@ -366,3 +366,25 @@ def test_settings(copy, tree, ran, tmp_path):
     with pytest.raises(git_safe.RefusedCopy):
         git_safe.write_setting(copy, "a.b", "c")
     assert os.listdir(ran) == []
+
+
+def test_nobody_asks_for_a_setting_with_a_git_command():
+    """:func:`git_safe.run` refuses that. Who asks about the platform's checkout
+    would find out only on a computer that runs tasks (workspace_manager._is_ours)."""
+    import ast
+    from pathlib import Path
+
+    asks = {"git_at", "_git_output", "_git_output_bytes", "_run_git", "_git_prepared", "run", "prepared"}
+    root, found = Path(git_safe.__file__).resolve().parents[1], []
+    for path in [*(root / "agents").rglob("*.py"), *(root / "tools" / "dashboard").rglob("*.py")]:
+        text = path.read_text()
+        if "tests" in path.parts or not ("git_safe" in text or "workspace_manager" in text):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.List)):
+                continue
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            words = [e.value for e in node.args[0].elts if isinstance(e, ast.Constant)]
+            if called in asks and (words[:1] == ["config"] or words[:1] == ["remote"] and words[1:2] != ["set-head"]):
+                found.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert found == []

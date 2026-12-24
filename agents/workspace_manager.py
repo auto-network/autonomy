@@ -422,13 +422,14 @@ def _git_prepared(args: list[str], cwd: Path | None, env: dict | None, origin: s
 
 
 @contextmanager
-def _to_fetch_from(repo: Path):
-    """The path another repository's git fetches *repo* from."""
+def _to_fetch_from(repo: Path, *, head: str | None = None):
+    """The path another repository's git fetches *repo* from. Who fetches its
+    HEAD says which commit that is."""
     if _is_ours(repo):
         yield str(repo)
     else:
         try:
-            with git_safe.lent(repo) as place:
+            with git_safe.lent(repo, head=head) as place:
                 yield place
         except git_safe.RefusedCopy as exc:
             raise WorkspaceError(str(exc)) from exc
@@ -3213,6 +3214,16 @@ def _local_workspace_target_for_clone(clone: Path) -> Path | None:
 _platform_identity_memo: dict = {}
 
 
+def _platform_origin() -> str | None:
+    """The origin that the live platform checkout's own config stores: the same
+    question whether sessions can write the checkout (:func:`_is_ours`) or not,
+    and without the url.insteadOf rewrites of whoever asks."""
+    try:
+        return (git_safe.read_setting(REPO_ROOT, "remote.origin.url") or "").strip() or None
+    except (git_safe.RefusedCopy, subprocess.TimeoutExpired, OSError):
+        return None
+
+
 def _platform_checkout_identity():
     """Comparable identity of the live platform checkout's origin.
 
@@ -3221,12 +3232,8 @@ def _platform_checkout_identity():
     """
     key = str(Path(REPO_ROOT).resolve())
     if key not in _platform_identity_memo:
-        rc, out, _ = _git_output(
-            ["remote", "get-url", "origin"], REPO_ROOT, timeout=15,
-        )
-        _platform_identity_memo[key] = (
-            _repo_identity(out.strip()) if rc == 0 and out.strip() else None
-        )
+        origin = _platform_origin()
+        _platform_identity_memo[key] = _repo_identity(origin) if origin else None
     return _platform_identity_memo[key]
 
 
@@ -3343,8 +3350,9 @@ def _sync_managed_clone_branch_ref(
     """
     temp_ref = "refs/tmp_sync"
     source_ref = source_ref or f"refs/heads/{branch}"
+    head = _run_git(["rev-parse", "--verify", "HEAD"], cwd=source_repo).strip() if source_ref == "HEAD" else None
     try:
-        with _to_fetch_from(source_repo) as place:
+        with _to_fetch_from(source_repo, head=head) as place:
             _run_git(["fetch", place, f"{source_ref}:{temp_ref}"], cwd=clone, timeout=timeout)
         _run_git(
             ["update-ref", f"refs/heads/{branch}", temp_ref],
@@ -3418,10 +3426,7 @@ def sync_platform_clones_to_checkout(*, repos_dir: Path | None = None,
     """
     repos_dir = REPOS_DIR if repos_dir is None else repos_dir
     head = _git_output(["rev-parse", "--verify", "HEAD"], REPO_ROOT, timeout=15)[1].strip()
-    # The stored origin, not ``remote get-url``: that applies url.insteadOf
-    # rewrites, which a session's git environment carries.
-    platform = _github_folded_identity(
-        _git_output(["config", "--get", "remote.origin.url"], REPO_ROOT, timeout=15)[1].strip())
+    platform = _github_folded_identity(_platform_origin() or "")
     moved = []
     for clone in sorted(repos_dir.glob("*/*/*.git")):
         origin = recorded_address(clone)

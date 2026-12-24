@@ -308,10 +308,15 @@ def run(args, *, copy: str | Path, work_tree: str | Path | None = None, origin: 
 
 
 @contextmanager
-def lent(copy: str | Path):
+def lent(copy: str | Path, *, head: str | None = None):
     """A repository that shows *copy*'s objects and refs under our config, for
-    another git to fetch from or to serve. Good while the context lasts."""
+    another git to fetch from or to serve. Good while the context lasts. Its
+    HEAD isn't the copy's: it is the commit *head*, or none."""
+    if head is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        raise ValueError(f"not a commit: {head!r}")
     with _ours(git_folder(copy), bare=True, every_object=True) as ours:
+        if head is not None:
+            Path(ours, "HEAD").write_text(head + "\n", encoding="utf-8")
         yield ours
 
 
