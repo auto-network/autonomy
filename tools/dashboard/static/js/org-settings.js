@@ -453,12 +453,19 @@
     // data, 23 rows for 6 facts — which hides the only thing worth knowing:
     // that fixing one clears several workspaces at once.
     if (things.length) {
-      wrap.appendChild(el('h3', 'orgset-things-head',
-        things.length === 1 ? '1 thing to install on this machine'
-                            : things.length + ' things to install on this machine'));
-      wrap.appendChild(el('p', 'orgset-frame',
-        'Checked on ' + (report.asked_in || 'this process')
-        + '. Fixing one clears it everywhere it is needed.'));
+      // Counted is only what is missing: not what comes by itself or isn't
+      // needed to start, nor what nobody could answer.
+      var missing = things.filter(function (t) {
+        return t.severity !== 'advisory' && t.kind !== 'unanswerable_here';
+      }).length;
+      if (missing) {
+        wrap.appendChild(el('h3', 'orgset-things-head',
+          missing === 1 ? '1 thing to install on this machine'
+                        : missing + ' things to install on this machine'));
+        wrap.appendChild(el('p', 'orgset-frame',
+          'Checked on ' + (report.asked_in || 'this process')
+          + '. Fixing one clears it everywhere it is needed.'));
+      }
       things.forEach(function (t) { wrap.appendChild(thingNode(t)); });
     } else if (!arriving) {     // before that, more may come that needs something
       wrap.appendChild(el('h3', 'orgset-things-head', 'Nothing to install'));
