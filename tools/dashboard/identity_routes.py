@@ -592,7 +592,7 @@ async def _create_personal(request: Request) -> JSONResponse:
                             status_code=500)
     response = JSONResponse({"ok": True, "label": label, "root_pub": root_pub,
                              "display_name": display_name})
-    first_setup.record(door)
+    await asyncio.to_thread(first_setup.record, door)
     # Creating the identity is the moment the unlock gate turns itself ON
     # (fail-open-then-enforce). The browser that created it — in the
     # fail-open window, by definition the operator's — gets the FIRST
