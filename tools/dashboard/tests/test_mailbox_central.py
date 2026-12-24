@@ -39,7 +39,7 @@ def _principal(subject="auto-0927-000001", org="acme"):
     return api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject=subject, org=org)
 
 
-def _service(*, enabled_workspaces=("ws1",), ids=None):
+def _service(*, enabled_workspaces=("ws1",), ids=None, servers_allowed=lambda org: None):
     ids = iter(ids or [f"central-email-{n:04d}" for n in range(1, 50)])
 
     def workspace_resolver(session):
@@ -51,6 +51,7 @@ def _service(*, enabled_workspaces=("ws1",), ids=None):
         destination_resolver=lambda: HERE,
         workspace_resolver=workspace_resolver,
         sender_resolver=lambda org: "agent@auto.network" if org == "acme" else "",
+        servers_allowed=servers_allowed,
     )
     return ApprovalService(
         registry=build_production_registry(runtimes={central.KIND: runtime}),
@@ -104,6 +105,17 @@ def test_request_freezes_sender_and_fits_central_limits():
     assert review["requester_label"] == "auto-0927-000001 · Writing an email"
     assert payload["staged"]["result_destination_id"] == HERE
     assert payload["staged"]["workspace"] == "ws1"
+
+
+def test_an_email_that_cant_leave_is_not_put_up_for_review():
+    def wait(org):
+        raise mail.MailboxError(f"the mail servers of {org} wait")
+
+    approvals = _service(servers_allowed=wait)
+    with pytest.raises(Exception) as err:
+        approvals.create_from_principal(central.KIND, _principal(), MESSAGE)
+    assert "the mail servers of acme wait" in f"{err.value} {getattr(err.value, 'detail', '')}"
+    assert approvals.list_statuses() == []
 
 
 def test_the_largest_allowed_message_still_fits():

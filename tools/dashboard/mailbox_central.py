@@ -43,6 +43,7 @@ from tools.dashboard.approval_kind_registry import (
     ApprovalRequestPlan,
 )
 from tools.dashboard.approval_service import (
+    ApprovalRequestRefused,
     ApprovalServiceError,
     ApprovalStatus,
     canonical_session_requester_id,
@@ -121,6 +122,7 @@ def build_request_planner(
     destination_resolver: Callable[[], str] = result_destination_id,
     workspace_resolver: Callable[[str], tuple[str, str | None]] | None = None,
     sender_resolver: Callable[[str | None], str] = mail.sender_address,
+    servers_allowed: Callable[[str | None], None] = mail.require_allowed,
     machine_label: Callable[[], str] | None = None,
 ):
     if machine_label is None:
@@ -142,6 +144,10 @@ def build_request_planner(
         session = _requesting_session(context)
         workspace, workspace_org = resolve_workspace(session)
         org = context.requester_org
+        try:
+            servers_allowed(org)    # an email that can't leave isn't put up for review
+        except mail.MailboxError as exc:
+            raise ApprovalRequestRefused(str(exc)) from None
         sender = sender_resolver(org)
         destination = destination_resolver()
         if not isinstance(destination, str) or len(destination) != 43:

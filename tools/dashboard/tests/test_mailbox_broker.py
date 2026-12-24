@@ -12,6 +12,7 @@ import asyncio
 import email.message
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -156,7 +157,127 @@ def test_missing_config_names_what_is_missing(monkeypatch):
         api.MailboxConfig.resolve(None)
 
 
+class Allowed:
+    """The person's answers on this computer, in place of the real store."""
+
+    def __init__(self, monkeypatch, *, answer="request-1"):
+        self.values, self.checked, self.asked, self.answer = set(), [], [], answer
+        monkeypatch.setitem(sys.modules, "agents.machine_reach",
+                            SimpleNamespace(mailbox_may=self._may))
+        monkeypatch.setitem(sys.modules, "tools.dashboard.workspace_reach_central",
+                            SimpleNamespace(ask_for_mailbox=self._ask))
+
+    def _may(self, org, values):
+        self.checked.append((org, values))
+        return values <= self.values
+
+    def _ask(self, org):
+        self.asked.append(org)
+        return self.answer
+
+
+@pytest.fixture
+def installed(monkeypatch):
+    """An organization's mailbox setting and its vault; returns the setting's
+    broker_config to change, and the vault entries that were opened."""
+    for var in list(os.environ):
+        if var.startswith("MAILBOX_"):
+            monkeypatch.delenv(var)
+    from tools.graph import ops as graph_ops, settings_ops
+    config = {"imap_host": "Mail.example.org", "username": "bot@example.org", "smtp_port": "2525"}
+    row = SimpleNamespace(payload={"contract": "mailbox", "broker_config": config})
+    monkeypatch.setattr(graph_ops, "read_set", lambda *a, **k: SimpleNamespace(members=[row]))
+    opened = []
+
+    def read_set_key(_set_id, key, **_kwargs):
+        opened.append(key)
+        return {"payload": {"value": PASSWORD}, "vault_error": None}
+
+    monkeypatch.setattr(settings_ops, "read_set_key", read_set_key)
+    return config, opened
+
+
+HERE = {"mailbox:mailbox_password@mail.example.org:993",
+        "mailbox:mailbox_password@mail.example.org:2525"}
+
+
+def test_the_password_waits_for_the_persons_yes(monkeypatch, installed):
+    _config, opened = installed
+    allowed = Allowed(monkeypatch)
+    assert api.servers_here("acme") == HERE and opened == [] and allowed.asked == []
+
+    with pytest.raises(api.MailboxError, match="wait for the operator's yes") as err:
+        api.MailboxConfig.resolve("acme")
+    assert opened == [] and allowed.asked == ["acme"]
+    assert "mailbox_password" not in str(err.value) and "example.org" not in str(err.value)
+
+    allowed.values |= HERE
+    cfg = api.MailboxConfig.resolve("acme")
+    assert (cfg.imap_host, cfg.imap_port, cfg.smtp_host, cfg.smtp_port, cfg.password) == (
+        "mail.example.org", 993, "mail.example.org", 2525, PASSWORD)
+    assert opened == ["acme:mailbox_password"] and allowed.asked == ["acme"]
+    assert allowed.checked[-1] == ("acme", frozenset(HERE))
+
+
+@pytest.mark.parametrize("change", [
+    {"imap_host": "mail.example.com"}, {"smtp_host": "smtp.example.com"},
+    {"imap_port": "994"}, {"smtp_port": "26"}, {"password_vault_key": "jira_token"},
+])
+def test_any_change_of_server_or_entry_asks_anew(monkeypatch, installed, change):
+    config, opened = installed
+    allowed = Allowed(monkeypatch)
+    allowed.values |= HERE
+    api.MailboxConfig.resolve("acme")
+    opened.clear()
+    config.update(change)
+    with pytest.raises(api.MailboxError, match="wait for the operator's yes"):
+        api.MailboxConfig.resolve("acme")
+    assert opened == [] and allowed.asked == ["acme"]
+
+
+def test_a_no_and_a_check_that_fails_both_leave_the_vault_closed(monkeypatch, installed):
+    _config, opened = installed
+    Allowed(monkeypatch, answer=None)
+    with pytest.raises(api.MailboxError, match="the operator said no"):
+        api.MailboxConfig.resolve("acme")
+
+    def fails(*_args):
+        raise RuntimeError("detail")
+
+    monkeypatch.setitem(sys.modules, "agents.machine_reach", SimpleNamespace(mailbox_may=fails))
+    with pytest.raises(api.MailboxError, match="nothing was connected") as err:
+        api.MailboxConfig.resolve("acme")
+    assert "detail" not in str(err.value) and opened == []
+
+
+@pytest.mark.parametrize("change", [
+    {"imap_host": "mail.example.org:993@example.com"}, {"imap_host": "a b"},
+    {"smtp_host": "user@example.com"}, {"imap_host": "example.com/x"},
+    {"password_vault_key": "a@example.com:1"}, {"password_vault_key": "other:entry"},
+    {"imap_port": "0"}, {"smtp_port": "70000"}, {"imap_port": "9 93"},
+])
+def test_a_setting_that_isnt_plain_names_and_ports_is_refused(monkeypatch, installed, change):
+    config, opened = installed
+    allowed = Allowed(monkeypatch)
+    config.update(change)
+    assert api.servers_here("acme") == frozenset()
+    with pytest.raises(api.MailboxError, match="setting isn't valid"):
+        api.MailboxConfig.resolve("acme")
+    assert opened == [] and allowed.asked == []
+
+
+def test_an_organization_without_a_mailbox_asks_nothing(monkeypatch, installed):
+    config, _opened = installed
+    allowed = Allowed(monkeypatch)
+    config.clear()
+    assert api.servers_here("acme") == frozenset() == api.servers_here(None)
+    api.require_allowed("acme")
+    assert allowed.checked == allowed.asked == []
+
+
 def test_config_comes_from_the_install_setting(monkeypatch, tmp_path):
+    Allowed(monkeypatch).values |= {"mailbox:this-computer@mail.example.org:993",
+                                    "mailbox:this-computer@mail.example.org:2525"}
     for var in ("MAILBOX_IMAP_HOST", "MAILBOX_USERNAME"):
         monkeypatch.delenv(var, raising=False)
     pw = tmp_path / "pw"

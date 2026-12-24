@@ -19,6 +19,11 @@ The password is read from the operator's audited vault at
 ``<org>:<password_vault_key>`` (seal it with ``graph vault seal <name> --org
 <org> --tier audited --from-file <path>``); a locked vault fails closed.
 ``MAILBOX_*`` environment variables override each value (the test seam).
+
+The servers a password goes to, and the vault entry it is taken from, are what
+the person allowed on this computer (``agents.machine_reach``): every
+connection is configured by :meth:`MailboxConfig.resolve`, which asks first
+and opens no vault before the yes.
 """
 
 from __future__ import annotations
@@ -71,6 +76,87 @@ def installed_config(org: str | None) -> dict:
     return {}
 
 
+_LABEL = r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?"
+_HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
+_ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+#: Stands for the vault entry when this computer names its own password file.
+OWN_FILE = "this-computer"
+
+
+@dataclass(frozen=True)
+class _Servers:
+    """Where one configuration connects, and which entry's password it uses."""
+
+    entry: str
+    imap_host: str
+    imap_port: int
+    smtp_host: str
+    smtp_port: int
+
+    def values(self) -> frozenset[str]:
+        """What the person allows: entry, host and port together, per server."""
+        return frozenset({f"mailbox:{self.entry}@{self.imap_host}:{self.imap_port}",
+                          f"mailbox:{self.entry}@{self.smtp_host}:{self.smtp_port}"})
+
+
+def _value(installed: dict, env: str, key: str, default: str = "") -> str:
+    return (os.environ.get(env) or str(installed.get(key) or "") or default).strip()
+
+
+def _servers(installed: dict) -> _Servers | None:
+    """The servers *installed* leads to on this computer; None without an IMAP
+    host. Raises MailboxError when a value isn't a plain name or port."""
+    imap_host = _value(installed, "MAILBOX_IMAP_HOST", "imap_host").lower()
+    if not imap_host:
+        return None
+    smtp_host = _value(installed, "MAILBOX_SMTP_HOST", "smtp_host", imap_host).lower()
+    entry = (OWN_FILE if os.environ.get("MAILBOX_PASSWORD_FILE") else
+             _value(installed, "MAILBOX_PASSWORD_VAULT_KEY", "password_vault_key", "mailbox_password"))
+    ports = (_value(installed, "MAILBOX_IMAP_PORT", "imap_port", "993"),
+             _value(installed, "MAILBOX_SMTP_PORT", "smtp_port", "587"))
+    if not (_HOST.fullmatch(imap_host) and _HOST.fullmatch(smtp_host) and _ENTRY.fullmatch(entry)
+            and all(re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 for port in ports)):
+        raise MailboxError("the mailbox's setting isn't valid: a server is a host name and a port, "
+                           "and the vault entry a plain name")
+    return _Servers(entry, imap_host, int(ports[0]), smtp_host, int(ports[1]))
+
+
+def servers_here(org: str | None) -> frozenset[str]:
+    """The values the person is asked about for *org*'s mailbox on this
+    computer; empty when it has none, or none that can be used. Reads the
+    setting only: no vault, no connection."""
+    try:
+        servers = _servers(installed_config(org)) if org else None
+    except MailboxError:
+        return frozenset()
+    return servers.values() if servers else frozenset()
+
+
+def _require_allowed(org: str, servers: _Servers) -> None:
+    """Raise unless the person allowed exactly these servers on this computer.
+    Without an answer they are asked, and the caller is told so."""
+    try:
+        from agents.machine_reach import mailbox_may
+        if mailbox_may(org, servers.values()) is True:
+            return
+        from tools.dashboard.workspace_reach_central import ask_for_mailbox
+        asked = ask_for_mailbox(org)
+    except Exception:
+        raise MailboxError("this computer couldn't check whether this organization's mail servers "
+                           "are allowed here; nothing was connected") from None
+    if asked:
+        raise MailboxError("this organization's mail servers wait for the operator's yes on this "
+                           "computer; the operator has been asked, try again after the answer")
+    raise MailboxError("the operator said no to this organization's mail servers on this computer")
+
+
+def require_allowed(org: str | None) -> None:
+    """Raise unless *org*'s mail servers are allowed on this computer."""
+    servers = _servers(installed_config(org)) if org else None
+    if servers is not None:
+        _require_allowed(org, servers)
+
+
 def sender_address(org: str | None) -> str:
     """The address this org's mailbox sends from, without touching the password."""
     cfg = installed_config(org)
@@ -112,14 +198,14 @@ class MailboxConfig:
 
     @classmethod
     def resolve(cls, org: str | None) -> "MailboxConfig":
+        # One read of the setting: what is allowed is what is connected to.
         installed = installed_config(org)
-
-        def value(env: str, key: str, default: str = "") -> str:
-            return (os.environ.get(env) or str(installed.get(key) or "") or default).strip()
-
-        imap_host = value("MAILBOX_IMAP_HOST", "imap_host")
-        username = value("MAILBOX_USERNAME", "username")
-        vault_key = value("MAILBOX_PASSWORD_VAULT_KEY", "password_vault_key", "mailbox_password")
+        servers = _servers(installed)
+        if org and servers is not None:
+            _require_allowed(org, servers)
+        imap_host = servers.imap_host if servers else ""
+        username = _value(installed, "MAILBOX_USERNAME", "username")
+        vault_key = servers.entry if servers else "mailbox_password"
         password, vault_locked = "", False
         env_file = os.environ.get("MAILBOX_PASSWORD_FILE")
         if env_file:
@@ -127,7 +213,7 @@ class MailboxConfig:
                 password = Path(env_file).expanduser().read_text().strip()
             except OSError:
                 pass
-        if not password and org:
+        elif org and servers is not None:
             try:
                 from tools.graph import settings_ops
                 from tools.graph.schemas.vault_credential import VAULT_AUDITED_SET_ID
@@ -154,13 +240,13 @@ class MailboxConfig:
             raise MailboxError(f"mailbox is not configured: missing {', '.join(missing)} ({hint})")
         return cls(
             imap_host=imap_host,
-            imap_port=int(value("MAILBOX_IMAP_PORT", "imap_port", "993")),
+            imap_port=servers.imap_port,
             username=username,
             password=password,
-            folder=value("MAILBOX_FOLDER", "folder", "INBOX"),
-            smtp_host=value("MAILBOX_SMTP_HOST", "smtp_host", imap_host),
-            smtp_port=int(value("MAILBOX_SMTP_PORT", "smtp_port", "587")),
-            from_addr=value("MAILBOX_FROM", "from_addr", username),
+            folder=_value(installed, "MAILBOX_FOLDER", "folder", "INBOX"),
+            smtp_host=servers.smtp_host,
+            smtp_port=servers.smtp_port,
+            from_addr=_value(installed, "MAILBOX_FROM", "from_addr", username),
         )
 
 
