@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from typing import Any
+from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
@@ -803,6 +804,80 @@ def _finder():
         return {fleet_machines._label(pub, roster, names): pub for pub in sorted(roster)
                 if mine is None or pub != mine.machine_pub}
     return previews.Finder(here=machine_label, peers=peers, run=lambda coro: _run(coro, timeout=previews.LOOKUP_TIMEOUT_S + 2))
+
+
+def _file_there(org: str, ref: str, path: str) -> bool | None:
+    """A file in the output folder of a session of *org*, on the machine that has it."""
+    from tools.dashboard import remote_api, server, session_address
+    name, _, machine = ref.partition("@")
+    if not server._TMUX_NAME_RE.match(name) or ".." in path.split("/"):
+        return False
+    if (not machine or machine.lower() == machine_label().lower()) and server._resolve_session_output(name, path) is not None:
+        return session_is_of(org, name)
+    found = _run(session_address.locate(ref), timeout=previews_timeout())
+    for place in found.places:
+        if place.here:
+            continue                            # looked at above
+
+        async def ask(place=place):
+            record, pieces = await remote_api.call((remote_api.FLEET, place.machine_pub), "GET", f"/api/session/{quote(name)}/output/{quote(path)}",
+                                                   timeout=previews_timeout() - 2, acting_org=org)
+            if pieces is not None:
+                await pieces.cancel()           # that it is there is enough
+            return int((record.get("result") or {}).get("status") or 0) if record.get("ok") else 0
+        status = _run(ask(), timeout=previews_timeout())
+        if status in (200, 206):
+            return True
+        if status != 404:
+            return None
+    return None if found.unanswered else False
+
+
+def previews_timeout() -> float:
+    from tools.dashboard.plugins.summary import previews
+    return previews.LOOKUP_TIMEOUT_S + 2
+
+
+def _page_there(_org: str, path: str) -> bool:
+    from starlette.routing import Match
+    from tools.dashboard import server
+    scope = {"type": "http", "method": "GET", "path": path, "root_path": "", "headers": [], "query_string": b""}
+    return path == "/" or any(r.matches(scope)[0] is Match.FULL for r in server.app.routes)
+
+
+def _session_there(_org: str, ref: str) -> bool | None:
+    from tools.dashboard import session_address
+    found = _run(session_address.locate(ref), timeout=previews_timeout())
+    return True if found.places else None if found.unanswered else False
+
+
+def _note_there(org: str, note: str) -> bool:
+    from tools.graph import ops
+    return bool(ops.get_source(note, org=org))
+
+
+def _task_there(org: str, task: str) -> bool:
+    return task in _read_task_statuses(org, [task])
+
+
+def _design_there(org: str, design: str, query: str) -> bool:
+    from urllib.parse import parse_qs
+    return _finder().find(org, {"id": design.lower(), "path": "", "machine": (parse_qs(query).get("machine") or [""])[0]}) is not None
+
+
+def _attachment_there(org: str, attachment: str) -> bool:
+    from tools.graph import ops
+    return ops.get_attachment(attachment, org=org) is not None
+
+
+def link_trouble(org: str, link: Any) -> str:
+    """Why the operator can't open the link a session offers for a card; '' when they can, or when it can't be told."""
+    href = str(link.get("href") or "").strip() if isinstance(link, dict) else ""
+    from tools.dashboard.plugins.summary import openable, updates
+    if MOCK or not href or not updates.safe_href(href):         # what isn't an address at all is said where the words are checked
+        return ""
+    return openable.trouble(org, href, {"file": _file_there, "attachment": _attachment_there, "page": _page_there, "note": _note_there,
+                                        "task": _task_there, "session": _session_there, "design": _design_there})
 
 
 def refresh_previews(org: str) -> None:

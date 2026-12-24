@@ -325,6 +325,8 @@ async def post_ask(request: Request) -> JSONResponse:
     if org not in rt.shown_orgs():
         return _not_shown(rt, org)
     ref = f"{session}@{rt.machine_label()}"
+    if problem := await asyncio.to_thread(rt.link_trouble, org, body.get("link")):
+        return _err(problem, 400)
     out = await asyncio.to_thread(rt.ask_service().submit, org, session, ref, _session_label(session), body,
                                   subject=librarian.subject(session))
     if out.get("status") == "review":
@@ -1791,6 +1793,8 @@ async def post_progress(request: Request) -> JSONResponse:
         step = int(body["step"]) if body.get("step") is not None else None
     except (TypeError, ValueError):
         return _err("step must be a number", 400)
+    if problem := await asyncio.to_thread(rt.link_trouble, org, body.get("link")):
+        return _err(problem, 400)
     out = await asyncio.to_thread(
         rt.ask_service().progress, org, key, step=step, done=bool(body.get("done")), failed=text("failed"),
         by=body.get("by") if isinstance(body.get("by"), str) else None,

@@ -556,7 +556,8 @@ def register(sub) -> None:
                         "120-400 characters: what you found or did, what it means for them, what's next")
     a.add_argument("--headline", help="progress: what is true now, one or two sentences (≤120 characters)")
     a.add_argument("--result", help="with --done: what the operator got (progress: the card's new title)")
-    a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report (a dashboard path, or https)")
+    a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report: a page of the dashboard, a file of a session's output, or https. "
+                                                         "It is looked at first; a picture is better shown with --design")
     a.add_argument("--design", metavar="ID", help="a design or deck to show as a picture that opens it, on the question "
                                                  "or on a report: its id or path; the rest comes from the dashboard")
     a.add_argument("--live", metavar="SOURCE[=REF]",
