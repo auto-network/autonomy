@@ -50,7 +50,11 @@
             <button type="button" class="way-show" @click="waysShown = !waysShown" x-text="waysShown ? 'Hide' : 'Show'" :aria-pressed="waysShown" data-testid="ways-password-show">Show</button>
           </div>
           {{ wrong }}
-          <p>At least 12 characters. Four words you make up are easy to keep and hard to guess. <span x-text="waysKeeps()" data-testid="ways-password-keeps"></span></p>
+          <div class="way-meter" :class="waysMeasured && waysMeter().level" data-testid="ways-password-meter">
+            <span class="way-bar" aria-hidden="true"><i :style="'transform:scaleX(' + waysMeter().fill + ')'"></i></span>
+            <span class="way-word" role="status" x-text="waysMeter().word" data-testid="ways-password-word"></span>
+          </div>
+          <p x-text="waysKeeps()" data-testid="ways-password-keeps"></p>
           <div class="way-line"><button type="submit" data-testid="ways-password-save" :disabled="!waysPasswordReady() || !!waysBusy" x-text="waysBusy === 'password' ? 'Saving…' : 'Save password'">Save password</button></div>
         </form></template>
       </div>

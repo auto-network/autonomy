@@ -13,6 +13,9 @@
   // more. Here and not on the page's state, which the page draws from; gone
   // with Continue or the tab.
   var typed = '';
+  // passwordStrength(), once it is loaded; without it only the length counts
+  // here, and the rule still decides when it is saved.
+  var measure = null;
   // When the passkey's row opened: a second tap meant for "Save password"
   // isn't one on what stands there now.
   var opened = 0;
@@ -25,6 +28,7 @@
     waysCodeSaved: false,
     waysCodeTick: false,
     waysPassword: '',
+    waysMeasured: false,      // set once the meter can measure: draws it anew
     waysShown: false,
     waysPasswordSet: false,
     waysPasskey: '',          // '', 'made', 'later'
@@ -38,6 +42,7 @@
     async openWays() {
       var ob = window.AutonomyOnboarding;
       this.waysError = '';
+      if (!measure && ob.passwordStrength) ob.passwordStrength().then((m) => { measure = m; this.waysMeasured = true; }, function () { /* the length */ });
       try {
         var held = await ob.heldState();
         this.waysPasswordSet = held.state === 'finished';
@@ -119,9 +124,14 @@
     waysKeeps() {
       var st = this.reachStatus || this.reach || {}, elsewhere = false;
       try { elsewhere = this.staying() && new URL(st.origin).origin !== location.origin; } catch (e) { /* no other address */ }
-      return elsewhere ? 'Your browser saves the password for this address only.' : 'Let your browser keep it for you.';
+      return 'We recommend a password manager, like your browser’s or Apple’s Keychain.' + (elsewhere ? ' Your browser saves the password for this address only.' : '');
     },
-    waysPasswordReady() { return Array.from(this.waysPassword || '').length >= 12; },
+    // The meter is the rule's own (ceremony/password-policy.js): what it
+    // refuses can't be saved, and is said while one types, not afterwards.
+    waysMeter() {
+      return measure ? measure(this.waysPassword, { name: this.userName }) : { level: 'none', word: '', fill: 0, may: Array.from((this.waysPassword || '').trim()).length >= 12 };
+    },
+    waysPasswordReady() { return this.waysMeter().may; },
     async waysSavePassword() {
       if (!this.waysPasswordReady()) return;
       await this.waysDo('password', async function () {

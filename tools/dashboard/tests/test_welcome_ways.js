@@ -12,13 +12,14 @@ const KEY = read('static/js/network-onboarding.js');
 const CODE = 'ABCDE-FGHJK-MNPQR';
 const PASSWORD = 'violet anchor teapot drum';
 
-function page({ held = {}, recovery = { printable: CODE, renewed: false }, store, save, passkey = { opens: true }, can = true, local = false, pdf, clipboard } = {}) {
+function page({ held = {}, recovery = { printable: CODE, renewed: false }, store, save, passkey = { opens: true }, can = true, local = false, pdf, clipboard, measure } = {}) {
   const asked = [], events = [];
   const answer = (what, value) => async (...a) => { asked.push([what, ...a]); if (value instanceof Error) throw value; return value; };
   const ob = {
     heldState: held instanceof Error ? answer('heldState', held) : answer('heldState', { state: 'here', recoverySaved: false, ...held }),
     newRecovery: answer('newRecovery', recovery), storeRecovery: answer('store', store || { saved: true }),
     savePassword: answer('save', save || { ok: true }), createPasskey: answer('passkey', passkey), canCreatePasskey: () => can,
+    passwordStrength: measure && (async () => measure),
   };
   const window = { AutonomyOnboarding: ob, AutonomyRecoveryPdf: pdf && { save: answer('pdf', pdf) },
     dispatchEvent: (e) => events.push(e.type), getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
@@ -121,18 +122,29 @@ describe('the password', () => {
   });
   it('says for which address the browser keeps it, where another one is still coming', async () => {
     const { p } = await toPassword();
-    const usual = 'Let your browser keep it for you.';
-    for (const [stays, origin, says] of [[false, 'https://studio.example.net', usual], [true, 'https://studio.example.net', 'Your browser saves the password for this address only.'],
+    const usual = 'We recommend a password manager, like your browser’s or Apple’s Keychain.';
+    for (const [stays, origin, says] of [[false, 'https://studio.example.net', usual], [true, 'https://studio.example.net', usual + ' Your browser saves the password for this address only.'],
       [true, 'https://maya.example.net', usual], [false, null, usual]]) {       // the third: arrived there after all
       p.staying = () => stays; p.reach = { origin };
       assert.equal(p.waysKeeps(), says);
     }
   });
-  it('the browser is told whose it is and that it is new; the hint is the rule’s own', () => {
+  it('the browser is told whose it is and that it is new', () => {
     assert.match(HTML, /name="username" autocomplete="username" :value="userName"/);
     assert.match(HTML, /name="password" autocomplete="new-password"/);
-    const hint = /PASSWORD_HINT = '([^']+)'/.exec(KEY)[1];
-    assert.ok(HTML.includes(hint));
+  });
+  it('the meter is the rule’s own, with the person’s name; what it refuses can’t be saved', async () => {
+    const { passwordStrength } = await import('../static/js/ceremony/password-policy.js');
+    const { p, names } = await toPassword({ measure: passwordStrength });
+    for (const [typed, word, may] of [['', '', false], ['too few', 'Too short', false], ['  elevenchars  ', 'Too short', false], ['Maya Chen Maya', 'Too easy to guess', false],
+      ['summerholiday2024', 'OK', true], [PASSWORD, 'Strong', true]]) {
+      p.waysPassword = typed;
+      assert.deepEqual([p.waysMeter().word, p.waysPasswordReady()], [word, may], typed);
+    }
+    p.waysPassword = 'Maya Chen Maya';
+    await p.waysSavePassword();
+    assert.ok(!names().includes('save'));
+    assert.match(KEY, /passwordStrength: async function/);
   });
 });
 

@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkNewPassword, passwordLength, PASSWORD_HINT, PASSWORD_TOO_EASY, PASSWORD_TOO_SHORT, PASSWORD_COMMON_WORDS }
+import { checkNewPassword, passwordLength, passwordStrength, PASSWORD_HINT, PASSWORD_TOO_EASY, PASSWORD_TOO_SHORT, PASSWORD_COMMON_WORDS }
   from '../static/js/ceremony/password-policy.js';
 import { createPasswordFactor, openPasswordFactor } from '../static/js/ceremony/root-factor-policy.js';
 import { openWithPassword } from '../static/js/ceremony/password-key.js';
@@ -105,4 +105,28 @@ test('an old secret sealed with the decomposed form still opens as typed', async
   });
   assert.deepEqual(Array.from(await open(DECOMPOSED)), [1, 2, 3]);
   await assert.rejects(open('wrong password!'));
+});
+
+test('the meter says what the rule decides, in one word', () => {
+  const says = (p, level, word, name = 'Maya Lind') => {
+    const seen = passwordStrength(p, { name });
+    assert.deepEqual([seen.level, seen.word], [level, word], JSON.stringify(p));
+    assert.equal(seen.may, level !== 'none' && checkNewPassword(p, { name }) === null, JSON.stringify(p));
+    assert.ok(seen.fill >= 0 && seen.fill <= 1);
+  };
+  for (const p of ['', '   ']) says(p, 'none', '');
+  for (const p of ['a', 'elevenchars', '  elevenchars  ']) says(p, 'short', 'Too short');     // spaces at the ends don't make twelve
+  for (const p of ['Password1234', 'qwertyuiop123456', 'aaaaaaaaaaaaaaaa', 'Maya Maya Maya!', '1234567890123']) says(p, 'easy', 'Too easy to guess');
+  for (const p of ['kitchentable', 'lamp river stone', 'summerholiday2024', 'Sunflowerfield2024!', 'MayaBerlin1987!!',
+    'kitchenkitchenkitchen', 'lamp stone lamp stone lamp stone']) says(p, 'ok', 'OK');          // said again adds nothing
+  for (const p of ['purple lamp river stone', 'Straßenbahn im Regen heute', 'дом река лампа стол',
+    'x7KpQ2mVz9RtWb4', 'dokvyt-6bysxy-wIkqof', 'q8Rt2ZvB5nXw1Lk']) says(p, 'strong', 'Strong');  // the last three as browsers propose them
+});
+
+test('the bar never goes back while one goes on typing words', () => {
+  let before = -1;
+  for (let n = 0; n <= 'purple lamp river stone'.length; n += 1) {
+    const { fill } = passwordStrength('purple lamp river stone'.slice(0, n));
+    assert.ok(fill >= before, String(n)); before = fill;
+  }
 });
