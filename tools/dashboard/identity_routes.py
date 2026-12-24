@@ -451,6 +451,7 @@ _KEY_CHANGES = asyncio.Lock()
 
 
 async def post_personal(request: Request) -> JSONResponse:
+    await request.body()        # kept by the request: a slow line holds up no turn
     async with _KEY_CHANGES:
         return await _create_personal(request)
 
@@ -1349,6 +1350,7 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
     """Atomically install one root-authorized factor-policy generation. Never
     beside a set-up that begins again: whichever came first counts, and the
     other one is refused with a sentence."""
+    await request.body()        # kept by the request: a slow line holds up no turn
     async with _KEY_CHANGES:
         if unfinished_setup.begins_again():
             return JSONResponse({"ok": False, "error": unfinished_setup.BEGINS_AGAIN_SENTENCE,

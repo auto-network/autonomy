@@ -475,6 +475,17 @@ def test_a_second_tap_waits_for_the_first_and_does_nothing(dashboard, monkeypatc
     assert sorted(a["name"] for a in said) == ["free", "none"] and all(a["ok"] for a in said) and given == [True]
 
 
+def test_a_line_that_breaks_in_the_middle_holds_up_nobody(dashboard):
+    port = int(dashboard.base.rpartition(":")[2])
+    _begun(dashboard)
+    cookies = "; ".join(f"{k}={v}" for k, v in dashboard.cookies.items())
+    with socket.create_connection(("localhost", port), 10) as half:
+        half.sendall((f"POST /api/identity/factor-policy/commit HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: {dashboard.base}\r\n"
+                      f"Cookie: {cookies}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{{").encode())
+        time.sleep(0.5)
+        assert dashboard.open(("savePassword", PASSWORD)) == [{"ok": True}]
+
+
 def test_it_begins_again_only_at_the_computer(dashboard):
     _begun(dashboard)
     assert _again(dashboard, {"x-forwarded-for": "10.0.0.9"}).status_code == 403
