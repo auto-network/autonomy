@@ -63,6 +63,16 @@ SYNOPSIS = {
 }
 
 
+def key_here(key: str, org: str) -> str:
+    """A row's *key* as this computer would write it. The rows of *org* are
+    everybody's, and the part before the colon is their writer's name for
+    *org*: it always means *org*, whatever it is called here."""
+    if org in ("personal", "machine"):
+        return key
+    _, colon, block = key.partition(":")
+    return f"{org}{colon}{block}"
+
+
 #: Not forced into any one store. This records that the question was
 #: ASKED -- must this live in the operator's own database, or on
 #: this machine alone? -- and answered no, which is different

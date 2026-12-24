@@ -110,3 +110,21 @@ def test_a_members_start_carries_its_secrets_under_the_senders_name(harbor):
 
     carried = _carried_from_body({"credentials": {"tools:api-key": "v", "grok.api-key": "g"}}, "harbor")
     assert carried.credentials == {"harbor:api-key": "v", "grok.api-key": "g"}
+
+
+def test_the_organizations_rules_reach_its_sessions(harbor, monkeypatch):
+    """Without them a session started and nothing said so. Its Getting Started
+    words stay in their own section there."""
+    from agents import primer_renderer
+
+    harbor("desk", "x")
+    for key, more in (("tools", {}), ("tools:words", {"order": 1}), ("harbor:here", {"order": 2}),
+                      ("tools:off", {"enabled": False}), ("tools:getting-started", {"order": 3})):
+        settings_ops.add_setting("autonomy.org.primer", 1, key, {"markdown": f"### Rule {key}", **more},
+                                 org="harbor", state="raw")
+    said = primer_renderer.render_workspace_primer(_loaded()["desk"])
+    at = [said.index(f"### Rule {key}\n") for key in ("tools:words", "harbor:here")]
+    assert at == sorted(at) and "### Rule tools\n" in said and "tools:off" not in said
+    # a new member's session, which runs in their own organization
+    [section] = primer_renderer.getting_started_sections(_loaded()["desk"])
+    assert section == {"org": "harbor", "markdown": "### Rule tools:getting-started"}

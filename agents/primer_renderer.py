@@ -32,6 +32,7 @@ from tools.graph.schemas.turn_correction import (
 from tools.graph.schemas.org_primer import (
     SCHEMA_REVISION as ORG_PRIMER_REVISION,
     SET_ID as ORG_PRIMER_SET_ID,
+    key_here as org_primer_key_here,
     resolve_markdown as resolve_primer_markdown,
     resolve_order as resolve_primer_order,
 )
@@ -500,10 +501,13 @@ def _overlay_markdown(
     prefix = f"{key}:"
     blocks: list[tuple[int, str, str]] = []
     for member in members.members:
-        if member.key != key and not member.key.startswith(prefix):
+        row_key = member.key
+        if set_id == ORG_PRIMER_SET_ID:
+            row_key = org_primer_key_here(row_key, org if org is not None else config.graph_project)
+        if row_key != key and not row_key.startswith(prefix):
             continue
-        if exclude_prefix and (member.key == exclude_prefix
-                               or member.key.startswith(exclude_prefix + ":")):
+        if exclude_prefix and (row_key == exclude_prefix
+                               or row_key.startswith(exclude_prefix + ":")):
             continue
         payload = member.payload if isinstance(member.payload, dict) else None
         body = resolve_primer_markdown(payload).rstrip()
