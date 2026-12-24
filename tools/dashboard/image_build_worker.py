@@ -120,6 +120,9 @@ _OWN_KIND = {image_builder.NOT_DOWNLOADED: "workspace-image-no-download",
 #: The builds a start waits for: (org, workspace) -> what became of it.
 _for_starts: dict[tuple[str, str], Future] = {}
 _for_starts_lock = threading.Lock()
+#: How long a start goes on waiting after a first and a second fault of
+#: Docker's own store; after a third it says that it failed.
+_START_WAITS_S = image_builder.STORE_RETRY_AFTER_S[:2]
 #: Builds for starts at once; each has the memory limit of any other.
 _side_by_side = threading.Semaphore(2)
 
@@ -142,6 +145,9 @@ def look(image: str, org: str, *, begins: bool = False) -> bool:
         if now["state"] == "building" or _trying or _asked or (begins and try_now()):
             try_now()
             return False
+        if _queue is not None and now.get("next_try_at") and now["tries"] <= len(_START_WAITS_S) \
+                and image_builder.store_fault(now["error_end"]):
+            return False  # tried again by itself in a moment
         raise launch_failures.LaunchFailure(_KIND_OF_REASON.get(now["reason"], "images-not-built"))
     if builder is None:
         if image_builder.images_here([image], timeout=image_builder.SESSION_LOOK_S) == image_builder.ABSENT:
@@ -181,8 +187,17 @@ def _one_process_builds(org: str, workspace_id: str):
 
 def _build_for_starts(org: str, workspace_id: str, build: Future) -> None:
     try:
-        with _side_by_side, _one_process_builds(org, workspace_id):
-            renew_for_start(org, workspace_id)
+        for wait in (*_START_WAITS_S, None):
+            try:
+                with _side_by_side, _one_process_builds(org, workspace_id):
+                    renew_for_start(org, workspace_id)
+                break
+            except RuntimeError as exc:
+                if wait is None or not image_builder.store_fault(str(exc)):
+                    raise
+                logger.warning("the image of %s/%s failed on Docker's own store; tried again in %d s",
+                               org, workspace_id, wait)
+                time.sleep(wait)
     except BaseException as exc:  # noqa: BLE001 — told to whoever waits
         build.set_exception(exc)
     else:
@@ -207,8 +222,12 @@ def renew_for_start(org: str, workspace_id: str) -> None:
             f" row {org}:{workspace_id}, machine store)")
 
 
-def _seconds_to_next_look() -> float:
-    due = image_builder.next_base_try(image_builder._base_row())
+def _seconds_to_next_look(results=()) -> float:
+    """Until the next try that is due by itself: the base's, or that of a
+    workspace's image in *results*."""
+    dues = (image_builder.next_base_try(image_builder._base_row()),
+            *(image_builder.next_base_try({"next_try_at": r.again_at}) for r in results))
+    due = min(filter(None, dues), default=None)
     if due is None:
         return _SWEEP_FALLBACK_SECONDS
     wait = (due - datetime.now(timezone.utc)).total_seconds() + 1
@@ -255,7 +274,7 @@ async def _run() -> None:
                             r.action, r.image, r.detail[-600:])
                     if any(r.tried for r in results[:1]):   # the base
                         _asked = False  # what was asked for meanwhile has run
-                    look_again = await asyncio.to_thread(_seconds_to_next_look)
+                    look_again = await asyncio.to_thread(_seconds_to_next_look, results)
                     if _note_waiting(results):
                         look_again = min(look_again, _WAITING_LOOK_S)
                 except Exception:

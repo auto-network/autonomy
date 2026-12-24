@@ -29,6 +29,9 @@ build is tried again: while a base image is absent, when no session can start
 (auto-4g2yv), after 1, 5 and 15 minutes and every hour, and when the dashboard
 or somebody's session starts; with the older ones there, on which sessions go
 on starting, a day after the last failure and when somebody asks (auto-u9a6r).
+A fault of Docker's own store (:func:`store_fault`) says nothing about what is
+built: after one, a base or a workspace build is tried again after a minute,
+five times at growing distances, whatever is there.
 Each workspace build records
 the image id its Dockerfile's FROM image resolved to (:func:`from_image_id`,
 auto-mun9m), and a workspace image whose FROM image has another id now is
@@ -98,6 +101,12 @@ BASE_BUILD_COMMAND = ["bash", "agents/build.sh", "--core-only"]
 BASE_RETRY_AFTER_S = (60, 300, 900, 3600)
 #: The same with the older images there: nobody waits, and a try is heavy.
 RENEWAL_RETRY_AFTER_S = 24 * 3600
+#: After a fault of Docker's own store, with an older image there or not: the
+#: same build goes through right after one (seen three times, 2026-12-23).
+STORE_RETRY_AFTER_S = (60, 300, 900, 3600, 3 * 3600)
+_STORE_FAULT = re.compile(
+    r"\blease\b[^\n]{0,90}(does not exist|not found)|failed to (commit|export (layer|image))|"
+    r"rename /var/lib/(docker|containerd)/[^\n]*no such file or directory", re.I)
 THERE, ABSENT, UNKNOWN = "there", "absent", "unknown"
 #: How long somebody who starts a session waits for Docker's answer.
 SESSION_LOOK_S = 5
@@ -126,6 +135,7 @@ class BuildResult:
     detail: str = ""
     tried: bool = False  # a build ran, whatever came of it
     overdue: bool = False  # it went ahead beside a full test pass
+    again_at: str = ""   # when a failed workspace build is tried again by itself
 
 
 logger = logging.getLogger(__name__)
@@ -253,6 +263,24 @@ def _failure(proc, limit: int) -> str:
     if re.search(r"(code|status):? 137\b", said[-limit:]):
         said += f"\n{KILLED}."
     return said[-limit:]
+
+
+def store_fault(error: str) -> bool:
+    """Whether a build failed on Docker's own store, not on what it builds."""
+    end = error[-2000:]
+    return bool(_STORE_FAULT.search(end)) and "no space left" not in end
+
+
+def _after_a_store_fault(last: dict, error: str) -> tuple[int, int | None]:
+    """Which failure in a row *error* is, of the build *last* tells of, and in
+    how many seconds it is tried again for being a fault of Docker's store."""
+    fault = store_fault(error)
+    tries = int(last.get("tries") or 0) + 1 if store_fault(str(last.get("error") or "")) == fault else 1
+    return tries, STORE_RETRY_AFTER_S[tries - 1] if fault and tries <= len(STORE_RETRY_AFTER_S) else None
+
+
+def _in(seconds: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
 def _status_row(org: str, workspace_id: str) -> dict:
@@ -470,14 +498,15 @@ def build_base(repo_root: Path, *, runner=subprocess.run, again: bool = False, a
         # asked again before the next try.
         there = images_here(BASE_IMAGES, runner=runner) == THERE
         same = failed_before and there == bool(last.get("failed_since"))
-        row["tries"] = tries = int(last.get("tries") or 0) + 1 if same and not (again or asked) else 1
+        series = last if same and not (again or asked) else {}
         if there:
-            wait = RENEWAL_RETRY_AFTER_S
+            tries, wait = _after_a_store_fault(series, row["error"])
+            wait = wait or RENEWAL_RETRY_AFTER_S
             row["failed_since"] = last.get("failed_since") or row["built_at"]
         else:
+            tries = int(series.get("tries") or 0) + 1
             wait = BASE_RETRY_AFTER_S[min(tries, len(BASE_RETRY_AFTER_S)) - 1]
-        row["next_try_at"] = (datetime.now(timezone.utc)
-                              + timedelta(seconds=wait)).isoformat(timespec="seconds")
+        row["tries"], row["next_try_at"] = tries, _in(wait)
         _write_base(row)
         return BuildResult("", "base", image, "failed", detail, tried=True, overdue=overdue)
     _write_base({"content_hash": content_hash, "built_at": _now(), "digest": identity})
@@ -617,8 +646,9 @@ def _build_locked(
     def is_absent() -> bool:
         return images_here([image], runner=runner) == ABSENT
 
-    if not force and last.get("content_hash") == content_hash \
-            and last.get("base") == base_before:
+    same = last.get("content_hash") == content_hash and last.get("base") == base_before
+    due = next_base_try(last)
+    if not force and same and not (due is not None and datetime.now(timezone.utc) >= due):
         if KILLED in (last.get("error") or "") and last.get("build_flags") == BUILD_NOFILE \
                 and not is_absent():
             return BuildResult(org, workspace_id, image, "waiting", KILLED)
@@ -632,7 +662,8 @@ def _build_locked(
             # recipe). It is retried when the recipe, its base or the build
             # flags change, or when forced.
             return BuildResult(org, workspace_id, image, "skipped",
-                               "failed before with these inputs")
+                               "failed before with these inputs",
+                               again_at=last.get("next_try_at") or "")
 
     absent = is_absent()
     low, overdue = background and not absent, False
@@ -672,6 +703,8 @@ def _build_locked(
         reason, memory = f"it was killed at its limit of {memory} GB", half
     if proc.returncode != 0:
         detail = _failure(proc, 4000)
+        tries, wait = _after_a_store_fault(last if same and not force else {}, detail)
+        again = {"tries": tries, "next_try_at": _in(wait)} if wait else {"tries": tries}
         _write_status(org, workspace_id, {
             "content_hash": content_hash,
             "base": base_before,
@@ -680,10 +713,12 @@ def _build_locked(
             "built_at": _now(),
             "memory_gb": memory,
             "error": detail or "docker build failed",
+            **again,
         })
         return BuildResult(org, workspace_id, image,
                            "waiting" if killed and not absent else "failed",
-                           KILLED if killed and not absent else detail, tried=True)
+                           KILLED if killed and not absent else detail, tried=True,
+                           again_at=again.get("next_try_at", ""))
 
     inspect = _docker(
         ["image", "inspect", "--format", "{{.Id}}", image],

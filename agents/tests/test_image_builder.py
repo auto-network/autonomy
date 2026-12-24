@@ -1228,3 +1228,73 @@ def test_a_label_only_saves_a_build(stores, repo):
     docker.ids = {name: "sha256:somebody-elses" for name in image_builder.BASE_IMAGES}
     refresh(repo, docker, background=True)
     assert set(stores.base["default"]) == {"content_hash", "built_at", "digest"}    # nothing says signed
+
+
+# ── a fault of Docker's own store is tried again soon ─────────────────────
+
+LEASE = 'failed to export layer: lease "moby-image-sha256:1b": does not exist'
+
+
+@pytest.mark.parametrize("said, fault", [
+    (LEASE, True),
+    ("ERROR: failed to solve: lease \"x1\": not found", True),
+    ("failed to commit: rename a b", True),
+    ("rename /var/lib/docker/tmp/a /var/lib/docker/image/b: no such file or directory", True),
+    (LEASE + ": no space left on device", False),
+    ("failed commit on ref \"layer-sha256:1\": unexpected EOF", False),
+    ("mv: cannot stat 'x': No such file or directory", False),
+    ("E: Package 'x' not found", False),
+])
+def test_what_counts_as_a_fault_of_dockers_own_store(said, fault):
+    assert image_builder.store_fault("Step 3/9 : RUN apt-get update\n" + said) is fault
+
+
+def _failing(docker, why):
+    """*docker*, whose builds fail with ``why[0]`` while there is one."""
+    def run(cmd, **kw):
+        done = docker(cmd, **kw)
+        build = cmd[:3] == image_builder.BASE_BUILD_COMMAND or cmd[1:2] == ["build"] and "--help" not in cmd
+        return SimpleNamespace(returncode=1, stdout="", stderr=why[0]) if build and why[0] else done
+    return run
+
+
+def test_with_older_images_there_a_store_fault_is_tried_again_after_a_minute_not_a_day(stores, repo, monkeypatch):
+    clock, why = Clock(monkeypatch), [LEASE]
+    docker = FakeDocker()
+    waits = []
+    for _ in range(7):
+        assert image_builder.build_base(repo, runner=_failing(docker, why)).action == "failed"
+        row = stores.base["default"]
+        waits.append((image_builder.next_base_try(row) - clock.now_).total_seconds())
+        clock.forward(waits[-1] - 1)
+        assert "tried again at" in image_builder.build_base(repo, runner=_failing(docker, why)).detail
+        clock.forward(1)
+    assert waits == [60, 300, 900, 3600, 10800, 86400, 86400]
+    why[0] = "apt failed"  # another failure keeps its day, and begins a new count
+    image_builder.build_base(repo, runner=_failing(docker, why))
+    assert image_builder.next_base_try(stores.base["default"]) == clock.now_ + image_builder.timedelta(days=1)
+    clock.forward(86400)
+    why[0] = LEASE
+    image_builder.build_base(repo, runner=_failing(docker, why))
+    assert image_builder.next_base_try(stores.base["default"]) == clock.now_ + image_builder.timedelta(seconds=60)
+
+
+def test_a_workspace_build_is_tried_again_by_itself_only_after_a_store_fault(stores, tmp_path, monkeypatch):
+    stores.provision[("anchore", "ng")] = {"dockerfile": "FROM a"}
+    clock, why, docker = Clock(monkeypatch), [LEASE], FakeDocker()
+    build = lambda **kw: image_builder.build_workspace("anchore", "ng", repo_root=tmp_path,
+                                                       runner=_failing(docker, why), **kw)
+    for wait in image_builder.STORE_RETRY_AFTER_S:
+        failed = build()
+        assert failed.action == "failed"
+        assert image_builder.next_base_try({"next_try_at": failed.again_at}) == clock.now_ + image_builder.timedelta(seconds=wait)
+        clock.forward(wait - 1)
+        assert (build().action, build().again_at) == ("skipped", failed.again_at)
+        clock.forward(1)
+    assert build().action == "failed" and not build().again_at  # five times, then no more
+    clock.forward(10 ** 6)
+    assert build().action == "skipped"
+    # a start asks for it: a series is not begun again, but it is built
+    why[0] = None
+    assert build(starting=True).action == "built"
+    assert not {"tries", "next_try_at", "error"} & set(stores.status["anchore:ng"])

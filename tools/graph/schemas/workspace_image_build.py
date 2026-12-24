@@ -106,6 +106,17 @@ class WorkspaceImageBuildV1(SettingSchema):
             "type": "integer",
             "description": "The build's memory limit in GB; the next one begins with it",
         },
+        "tries": {
+            "type": "integer",
+            "description": "Failures of this build in a row, on Docker's own store or otherwise",
+        },
+        "next_try_at": {
+            "type": "string",
+            "description": (
+                "UTC ISO-8601 time a build that failed on Docker's own store "
+                "is tried again by itself; absent after any other failure"
+            ),
+        },
         "waiting_since": {
             "type": "string",
             "description": (

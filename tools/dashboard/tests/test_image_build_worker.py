@@ -84,7 +84,7 @@ async def test_it_tries_when_due_and_when_asked_and_never_beside_a_running_one(m
     builds = [True]
     looks = iter([0.05] + [900] * 20)
     monkeypatch.setattr(image_build_worker.image_builder, "refresh", refresh)
-    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: next(looks))
+    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda *_: next(looks))
     assert image_build_worker.try_now() is False  # nothing builds here yet
     await image_build_worker.start_worker()
     try:
@@ -129,7 +129,7 @@ async def test_a_busy_dashboard_does_not_put_the_next_try_off(monkeypatch):
     asked = []
     monkeypatch.setattr(image_build_worker.image_builder, "refresh",
                         lambda *, repo_root, again, background, **_: asked.append(again) or [])
-    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda: 0.2)
+    monkeypatch.setattr(image_build_worker, "_seconds_to_next_look", lambda *_: 0.2)
     await image_build_worker.start_worker()
     try:
         for n in range(80):
@@ -428,3 +428,57 @@ def test_a_session_starts_on_the_present_image_only_without_space_or_memory(
     present = action == "waiting"
     assert image_build_worker._waiting == ({"o/w": detail} if present else {})
     assert ("starts on the present image o/w" in caplog.text) is present
+
+
+LEASE = 'failed to export layer: lease "moby-image-1b": does not exist'
+
+
+@pytest.mark.image_build_worker
+@pytest.mark.parametrize("faults, kind", [(2, None), (3, "workspace-image-not-built")])
+def test_a_start_waits_through_two_faults_of_dockers_own_store(images, monkeypatch, faults, kind):
+    left = [RuntimeError(f"workspace image library/desk could not be built: {LEASE}")] * faults
+
+    def build(org, key):
+        images.built.append(1)
+        if left:
+            raise left.pop()
+        images.there.add(f"{org}/{key}")
+    monkeypatch.setattr(image_build_worker, "renew_for_start", build)
+    monkeypatch.setattr(image_build_worker, "_START_WAITS_S", (0.01, 0.01))
+    if kind is None:
+        assert images.until()
+    else:
+        with pytest.raises(image_build_worker.launch_failures.LaunchFailure) as told:
+            images.until()
+        assert told.value.kind == kind
+    assert len(images.built) == 3
+
+
+@pytest.mark.image_build_worker
+def test_a_start_waits_through_two_such_faults_of_the_base_images_too(images, monkeypatch):
+    images.there.clear()
+    now = {"state": "failed", "reason": image_build_worker.image_builder.NOT_BUILT, "error_end": LEASE,
+           "tries": 2, "next_try_at": "2026-12-24T03:00:00+00:00"}
+    monkeypatch.setattr(image_build_worker, "state", lambda: now)
+    monkeypatch.setattr(image_build_worker, "_queue", object())
+    assert not image_build_worker.look("library/desk", "library")
+    for ends in ({"tries": 3}, {"tries": 1, "error_end": "apt failed"}):
+        now.update(ends)
+        with pytest.raises(image_build_worker.launch_failures.LaunchFailure):
+            image_build_worker.look("library/desk", "library")
+    # with nobody here to try it again there is nothing to wait for
+    now.update(error_end=LEASE)
+    monkeypatch.setattr(image_build_worker, "_queue", None)
+    with pytest.raises(image_build_worker.launch_failures.LaunchFailure):
+        image_build_worker.look("library/desk", "library")
+
+
+def test_a_workspaces_next_try_is_looked_at_when_it_is_due(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(image_build_worker.image_builder, "_base_row", dict)
+    due = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
+    results = [image_build_worker.image_builder.BuildResult("o", "w", "o/w", "failed", again_at=due),
+               image_build_worker.image_builder.BuildResult("o", "x", "o/x", "skipped")]
+    assert 55 < image_build_worker._seconds_to_next_look(results) <= 61
+    assert image_build_worker._seconds_to_next_look(results[1:]) == 900
