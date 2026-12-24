@@ -260,7 +260,8 @@ def test_helper_service_runs_the_dashboards_own_image_and_code_read_only(tmp_pat
     assert service["read_only"] is True and service["cap_drop"] == ["ALL"]
     assert "ports" not in service
     assert service["volumes"] == [
-        {"type": "bind", "source": str(tmp_path), "target": "/run/gate", "read_only": True},
+        {"type": "bind", "source": str(tmp_path), "target": "/run/gate", "read_only": True,
+         "bind": {"create_host_path": False}},
         {"type": "volume", "source": "autonomy_autonomy-code", "target": "/app", "read_only": True},
     ]
     assert service["labels"] == {"autonomy.auth-config": "rev1"}

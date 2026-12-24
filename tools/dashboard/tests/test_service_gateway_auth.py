@@ -95,4 +95,4 @@ async def test_dashboard_hot_reload_recovers_managed_helpers_for_removal(tmp_pat
     after = ComposeGatewayRuntime(runner=runner, helper_override=str(override))
     await after.reconcile_helpers((), "gateway-1")
     assert calls[-1][-4:] == ["rm", "-f", "-s", "org-oidc-anchore"]
-    assert json.loads(override.read_text()) == {"services": {}}
+    assert json.loads(override.read_text()) == {"x-gateway": "gateway-1", "services": {}}
