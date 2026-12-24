@@ -7,10 +7,12 @@ devices. What they learn stays with you, in notes that you and they can search.
 There is no account with us, and your work stays on your machines.
 
 > **Early.** Autonomy runs every day for the people who make it. Expect rough
-> edges, and keep a backup ([`DEPLOY.md`](DEPLOY.md), "Portable snapshot and
-> restore"): Autonomy doesn't make one by itself yet. An organization you
-> haven't shared yet can only be opened to others from the computer you created
-> it on. Without a backup of that computer it stays yours alone.
+> edges, and keep a backup: open **Backup** in the menu and choose where it
+> goes, best another disk. From then on Autonomy makes one a day; until you
+> choose, it makes none. How to bring one back: [`DEPLOY.md`](DEPLOY.md),
+> "Portable snapshot and restore". An organization you haven't shared yet can
+> only be opened to others from the computer you created it on. Without a backup
+> of that computer it stays yours alone.
 
 ## What you need
 
