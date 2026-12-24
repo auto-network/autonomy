@@ -58,7 +58,8 @@ def card(svc, q, state, days, *, op_days=None, **answer):
     aged(ASK_SET_ID, key, days)
     if state == "answered" or op_days is not None:
         d = days if op_days is None else op_days
-        svc.answers.write(ORG, key, {"option": "a", "label": "Yes", "text": "Yes", "at": iso(d), "by": "op"})
+        at = t if op_days is None else iso(d)               # one time: a second later would be a newer answer
+        svc.answers.write(ORG, key, {"option": "a", "label": "Yes", "text": "Yes", "at": at, "by": "op"})
         aged(ANSWER_SET_ID, key, d)
     return key
 
