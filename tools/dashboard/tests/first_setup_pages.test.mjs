@@ -87,11 +87,10 @@ test('"Not you?" is under Trouble signing in, and says it erases everything', as
   doc.getElementById('unlock-trouble-toggle').click();
   const text = doc.querySelector('[data-testid="unlock-not-you"]').textContent;
   assert.match(text, /^Not you\?This erases EVERYTHING stored on this dashboard, for good/);
-  // The same commands as the install guide.
-  const guide = fs.readFileSync(path.join(here, '../../../deploy/install/INSTALL.md'), 'utf8').replace(/\\\n\s*/g, '');
-  for (const command of doc.querySelector('[data-testid="unlock-not-you"] pre').textContent.split('\n')) {
-    assert.ok(guide.includes(command), command);
-  }
+  // The same commands as README's "Removing it", all of them.
+  const readme = fs.readFileSync(path.join(here, '../../../README.md'), 'utf8');
+  const [, commands] = readme.slice(readme.indexOf('## Removing it')).match(/```bash\n([^`]*)\n```/);
+  assert.equal(doc.querySelector('[data-testid="unlock-not-you"] pre').textContent, commands);
 });
 
 async function shell(status) {

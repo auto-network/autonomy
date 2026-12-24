@@ -637,11 +637,10 @@
         _esc(setup) + '</div>' : '');
   }
 
-  // The reset in deploy/install/INSTALL.md.
+  // README.md, "Removing it": two commands typed here before failed while a session was at work.
   var START_AGAIN =
-    'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v autonomy-code:/app -w /app ' +
-    '--entrypoint docker "$(docker inspect -f \'{{.Config.Image}}\' autonomy-dashboard-1)" compose down\n' +
-    'docker volume rm autonomy-code autonomy-data autonomy-orgs';
+    'curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/remove.sh\n' +
+    'bash remove.sh';
 
   function _troubleHtml() {
     var rows = '';
@@ -666,7 +665,7 @@
       '<p class="mt-2"><strong>This erases EVERYTHING stored on this dashboard, for good,</strong> its identity ' +
       'included. If somebody else set it up, run this on the computer it runs on:</p>' +
       '<pre class="mt-2 text-xs whitespace-pre-wrap break-all select-all">' + _esc(START_AGAIN) + '</pre>' +
-      '<p class="mt-2">Then run the installer again.</p></details>';
+      '<p class="mt-2">It shows what it would delete, and asks. Then run the installer again.</p></details>';
     return '<div id="unlock-trouble" data-testid="unlock-trouble" class="mt-4 ' + _BOX_CLS + ' p-4 text-left">' +
       '<div class="text-sm font-semibold mb-2">' +
       (U.mode === 'passkey' ? 'Face&nbsp;ID not working?' : 'Trouble signing in?') +
