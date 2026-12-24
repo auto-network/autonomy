@@ -1526,7 +1526,8 @@ def document_service():
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=patient(graph_ops.suggest_wording),
             keep=patient(graph_ops.keep_suggestion), undo=patient(graph_ops.undo_suggestion), me=my_persona, ended=_ended_here,
-            starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)))
+            starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)),
+            aloud=lambda: document_speech().aloud())
     return _DOCUMENTS
 
 
@@ -2899,6 +2900,17 @@ def _words(text: str) -> set[str]:
 
 RECEIPT_DAYS = asks.RECEIPT_DAYS
 _LOOK = None
+
+
+_SPEECH = None
+
+
+def document_speech():
+    global _SPEECH
+    if _SPEECH is None:
+        from tools.dashboard.plugins.summary import documents
+        _SPEECH = documents.MemorySpeech() if MOCK else documents.Speech()
+    return _SPEECH
 
 
 def look_book():

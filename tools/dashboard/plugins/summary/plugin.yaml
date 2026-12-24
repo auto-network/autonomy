@@ -34,6 +34,7 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAreasV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentSpeechV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1

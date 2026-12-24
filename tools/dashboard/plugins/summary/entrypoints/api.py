@@ -1055,12 +1055,36 @@ async def get_document(request: Request) -> JSONResponse:
         for org in rt.note_orgs(note, request.query_params.get("org") or ""):
             out = rt.document_service().view(org, note, rt.session_name)
             if out:
-                return out
+                return {**out, "aloud": _aloud(rt)}
         return None
     try:
         return _document_reply(await asyncio.to_thread(find))
     except (ValueError, LookupError) as exc:
         return _document_refused(exc)
+
+
+def _aloud(rt) -> bool:
+    """Whether answers are read aloud; quiet when that can't be told."""
+    try:
+        return rt.document_speech().aloud()
+    except Exception:  # noqa: BLE001 — the document opens without it
+        import logging
+        logging.getLogger(__name__).warning("summary: whether to read answers aloud is unreadable", exc_info=True)
+        return False
+
+
+async def post_document_speech(request: Request) -> JSONResponse:
+    """``{aloud}``: the operator switches reading aloud on or off, for every document."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        aloud = (await request.json()).get("aloud")
+    except (ValueError, AttributeError):
+        aloud = None
+    if not isinstance(aloud, bool):
+        return _err("aloud is true or false", 400)
+    return JSONResponse({"aloud": await asyncio.to_thread(_asks_runtime().document_speech().switch, aloud)})
 
 
 async def post_document_attend(request: Request) -> JSONResponse:
@@ -2163,6 +2187,7 @@ routes: list[Route] = [
     Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),
     Route("/api/summary/start", post_start, methods=["POST"]),
+    Route("/api/summary/document/speech", post_document_speech, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", post_document_attend, methods=["POST"]),
     Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),

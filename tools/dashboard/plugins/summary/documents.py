@@ -22,6 +22,7 @@ import threading
 from typing import Callable
 
 from tools.dashboard.plugins.summary import asks, updates
+from tools.dashboard.plugins.summary.entrypoints.schemas import SCHEMA_REVISION, SPEECH_KEY, SPEECH_SET_ID
 from tools.dashboard.plugins.summary.messages import MISSING, MessageService
 from tools.graph import note_passages, note_suggestions
 
@@ -39,9 +40,10 @@ class DocumentService:
     def __init__(self, messages: MessageService, writers, *, read: Callable[[str, str], dict | None],
                  suggest: Callable[..., dict], keep: Callable[..., dict], undo: Callable[..., dict], me: Callable[[str], str],
                  ended: Callable[[str], bool] = lambda ref: False, starting: Callable[[str], bool] = lambda ref: False,
-                 fresh: Callable[[str], bool] = lambda ref: False) -> None:
+                 fresh: Callable[[str], bool] = lambda ref: False, aloud: Callable[[], bool] = lambda: False) -> None:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
         self.me, self.ended, self.starting, self.fresh, self.undo_wording = me, ended, starting, fresh, undo
+        self.aloud = aloud
         self._deciding, self._attending = threading.Lock(), threading.Lock()
 
     def writer(self, org: str, note: str) -> str:
@@ -186,7 +188,7 @@ class DocumentService:
             return {"status": "missing", "error": "that document isn't here"}
         return self.messages.send(org, to=self.writer(org, document["note"]), text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
             "kind": "passage", "ref": document["note"], "about": "", "title": document["title"][:120], "version": version, "everything": True,
-            "start": 0, "end": 0, "source": "", "prefix": "", "suffix": ""})      # for a dashboard that doesn't know "everything" yet: a passage nowhere
+            "start": 0, "end": 0, "source": "", "prefix": "", "suffix": "", **self._heard()})      # for a dashboard that doesn't know "everything" yet: a passage nowhere
 
     def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
             files: list[dict] | None = None, part: str = "", n: str = "") -> dict:
@@ -222,7 +224,14 @@ class DocumentService:
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),
             **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {}),
-            **({"part": part} if part else {})})
+            **({"part": part} if part else {}), **self._heard()})
+
+    def _heard(self) -> dict:
+        """The answer will be read aloud to them; its session is told."""
+        try:
+            return {"aloud": True} if self.aloud() else {}
+        except Exception:  # noqa: BLE001 — what they say goes out all the same
+            return {}
 
     def decide(self, org: str, note: str, mid: str, *, keep: bool, persona_id: str | None = None) -> dict:
         """The operator keeps the new wording of remark *mid*, or puts it
@@ -321,6 +330,39 @@ class DocumentService:
         return {"status": "ok", "wording": wording is not None}
 
 
+HEARD = " Your sentence and the second line are read aloud to them, the new wording is not: write what sounds right when spoken."
+
+
+class Speech:
+    """Whether answers are read aloud (DocumentSpeechV1)."""
+
+    def read(self) -> dict:
+        from tools.graph import settings_ops
+        return dict((settings_ops.read_set_key(SPEECH_SET_ID, SPEECH_KEY, org="personal", peers=[]) or {}).get("payload") or {})
+
+    def write(self, row: dict) -> None:
+        from tools.graph import settings_ops
+        settings_ops.write_by_key(SPEECH_SET_ID, SCHEMA_REVISION, SPEECH_KEY, row, org="personal")
+
+    def aloud(self) -> bool:
+        return self.read().get("aloud") is True
+
+    def switch(self, aloud: bool) -> bool:
+        self.write({"aloud": aloud, "at": asks.now_iso()})
+        return aloud
+
+
+class MemorySpeech(Speech):
+    def __init__(self) -> None:
+        self.row: dict = {}
+
+    def read(self) -> dict:
+        return self.row
+
+    def write(self, row: dict) -> None:
+        self.row = row
+
+
 def compose(row: dict, mid: str) -> str:
     """How a remark reads to the session."""
     place = row["place"]
@@ -332,7 +374,7 @@ def compose(row: dict, mid: str) -> str:
             f"graph document say {mid} \"One sentence to them.\" --sub \"A second one, when it helps.\"\n"
             f"That is all they read: at most {SENTENCE_MAX} characters, and {SUB_MAX} for --sub, plain words, no ids. This is for talking: what it should say, "
             "what is missing, what comes first. No wording changes here. When you both know what should change, tell them which sentence to tap; "
-            "from there you can reword it."])
+            "from there you can reword it." + (HEARD if place.get("aloud") else "")])
     fence = "~" * max(3, 1 + max((len(m) for m in re.findall(r"~+", place["source"] + place.get("waiting", "") + (place.get("paragraph") or {}).get("source", ""))), default=0))
     out = [f"The operator is reading \u201c{place.get('title') or 'your document'}\u201d on their phone and chose this passage:",
            f"{fence}\n{place['source']}\n{fence}"]
@@ -350,7 +392,8 @@ def compose(row: dict, mid: str) -> str:
         + ("A tap says where, not how much. When what they said is about more than those words, add --paragraph and give the whole "
            "paragraph in its new wording; it then takes the paragraph's place.\n" if place.get("paragraph") else "") +
         f"The sentence is all they read: at most {SENTENCE_MAX} characters, plain words, no ids. --sub \"...\" adds a quieter second "
-        "line. Leave --wording out (and the <<EOF part) when the text shouldn't change, for example when they asked a question.")
+        "line. Leave --wording out (and the <<EOF part) when the text shouldn't change, for example when they asked a question."
+        + (HEARD if place.get("aloud") else ""))
     return "\n\n".join(out)
 
 

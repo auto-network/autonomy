@@ -1,5 +1,5 @@
 /* A document opened from a card, on a phone, with real touches: choose a sentence, talk, get new wording, push back, keep, undo. Who answers has its own
- * run, started by document_answers.cjs: nobody yet, somebody starting, somebody who ended. */
+ * run, started by document_answers.cjs: nobody yet, somebody starting, somebody who ended; and so has the voice, document_voice.cjs. */
 'use strict';
 const assert = require('assert/strict'), path = require('path'), {spawn} = require('child_process'), fs = require('fs');
 const server = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'document_server.py')], {stdio: ['ignore', 'pipe', 'inherit']});
@@ -17,7 +17,24 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
   const control = q => t.js(`fetch('/control?${q}').then(r=>r.json())`), source = async () => (await control('')).source, escape = () => t.js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
   const still = `!document.querySelector('w.del')&&!DocumentView.current().state().writing`;
   try {
-    if (process.env.DOCUMENT_PART !== 'answers') {
+    if (process.env.DOCUMENT_PART === 'voice') {
+    // the answer, read aloud: off until switched on, by a voice of the device's own, and never beside a microphone
+    const again = async () => { await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]'); await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480); await see('Its door'); await tap('Its door'); await t.wait(500); };
+    const spoken = () => t.js(`SPOKEN.join('|')`), sign = (q = '.dv-head') => t.js(`(b=>[b.getAttribute('aria-pressed'),b.getAttribute('aria-label'),b.classList.contains('on')].join())(document.querySelector('${q} .dv-v'))`), ten = 'The desk answers until ten./Near', shown = () => until(`/until ten/.test(document.querySelector('.dv-line').textContent)`);
+    await again(); out['off at first, and the sign says so'] = await sign() === 'false,Voice off, words shown,false' && await t.js(`document.querySelector('.dv-head .dv-v').offsetWidth>=44`);
+    await say('Who answers?'); await shown(); await t.wait(400); out['nothing here has touched the sound'] = await t.js('TOUCHED') === 0 && !/read aloud/.test((await control('')).heard);
+    await t.tap('.dv-head .dv-v'); await t.wait(200); out['a tap on the sign switches it on, and speaks at once'] = await sign() === 'true,Voice on,true' && await spoken() === 'Voice on./Near' && (await control('')).aloud === true; await t.js('NOW.onend();SPOKEN.length=0');
+    await say('Say it warmer.'); await until('SPOKEN.length'); out['the answer is read aloud, once, without the new wording'] = await spoken() === 'It sounds like help now, not a warning. I kept the part about the latch./Near' && /read aloud to them/.test((await control('')).heard);
+    await t.js('NOW.onend()'); out['and the sign rests when it has been said'] = await sign() === 'true,Voice on,false'; await until(`document.querySelector('.dv-fold.on .go')&&${still}`); await say('Put it back.'); await t.wait(500);
+    await t.js(`SPOKEN.length=0;(b=>{const m=document.createElement('button');m.className='mic';m.onclick=()=>{ORDER.push('listens')};b.appendChild(m)})(document.querySelector('.dv-tray .ed'));window.ORDER=[];(c=>{speechSynthesis.cancel=()=>{ORDER.push('silent');c()}})(speechSynthesis.cancel)`);
+    await say('Who answers?'); await until('SPOKEN.length'); await t.js('ORDER.length=0'); await t.js(`(m=>{m.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));m.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));m.click()})(document.querySelector('.dv-tray .mic'))`); out['pressing the microphone: silent first, then it listens'] = await t.js('ORDER.join()') === 'silent,listens' && await spoken() === ten;
+    await t.js(`SPOKEN.length=0;window.L=true;window.SUMMARY_VOICE={listening:()=>L}`); await say('Say it warmer.'); await until(`document.querySelector('.dv-fold.on .go')&&${still}`); await t.wait(300); out['while one listens nothing is said, and the words are there'] = await spoken() === '' && /sounds like help/.test(await words('.dv-line')); await say('Put it back.'); await t.wait(500);
+    await t.wait(1100); await control('delay=0.05'); await t.js('L=false'); await say('Who answers?'); await shown(); out['nor right after it has listened'] = await spoken() === ''; out['a moment later it is'] = await until(`SPOKEN.join('|')==='${ten}'`, 3000); await control('delay=0.25');
+    await again(); await t.js('SPOKEN.length=0'); out['on the next visit it is still on'] = /^true/.test(await sign()); await t.js(`(b=>{const m=document.createElement('button');m.className='mic';b.appendChild(m);m.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))})(document.querySelector('.dv-tray .ed'))`); out['the tap on a microphone never opens the sound'] = await spoken() === '';
+    await t.tap('.dv-x'); await t.wait(500); await t.js(`SPOKEN.length=0;(b=>{b.textContent='Who answers?';b.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.dv-any .send').click()})(document.querySelector('.dv-any .tx'))`); await until(`SPOKEN.join('|').includes('until ten')`); out['about the whole document as well, with its sign beside the X'] = await spoken() === ten && /^true/.test(await sign('.dv-all')); await t.js('HUSHED=0'); await t.tap('.dv-all .dv-x'); out['putting the answer away ends it'] = await t.js('HUSHED') === 1;
+    await see('Its door'); await tap('Its door'); await t.wait(500); await t.tap('.dv-head .dv-v'); await t.wait(300); out['switched off again'] = await sign() === 'false,Voice off, words shown,false' && (await control('')).aloud === false; await t.js('SPOKEN.length=0'); await say('Who answers?'); await shown(); await t.wait(300); out['then nothing is said'] = await spoken() === '';
+    await t.js(`VOICES.splice(1)`); await say('Next.'); await t.wait(200); await escape(); await t.wait(400); await t.js(`DocumentView.close()`); await until(`!document.querySelector('.dv')`); await t.tap('.card a[href*="document="]'); await until(s('Lock both')); await t.wait(500); await see('Its door'); await tap('Its door'); await t.wait(400); out['only a voice from somebody else\u2019s server: no sign, and silence'] = await t.js(`[...document.querySelectorAll('.dv-v')].every(b=>!b.offsetWidth)`);
+    } else if (process.env.DOCUMENT_PART !== 'answers') {
     await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
     out['a card opens it'] = await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480);
     out['reading starts nobody'] = (await control('')).asked === 0;
@@ -130,6 +147,6 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     out['no errors'] = (await t.js('ERR')).length === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
-    console.log('PASS front page document' + (process.env.DOCUMENT_PART ? ', who answers' : '') + ' (' + Object.keys(out).length + ' checks)');
+    console.log('PASS front page document' + ({answers: ', who answers', voice: ', read aloud'}[process.env.DOCUMENT_PART] || '') + ' (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); server.kill(); }
 })().catch(e => { console.error(e); process.exitCode = 1; server.kill(); });

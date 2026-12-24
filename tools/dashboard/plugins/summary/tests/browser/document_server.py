@@ -72,7 +72,7 @@ def start():
     service.compose["passage"] = documents.compose
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
-        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", ended=lambda _ref: not S["live"] and S.get("gone", False),
+        suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", aloud=lambda: S.get("aloud", False), ended=lambda _ref: not S["live"] and S.get("gone", False),
         starting=lambda _ref: S.get("starting", False))
     S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
     S["docs"].take("autonomy", S["note"], "w@a")
@@ -97,7 +97,10 @@ async def page(request):
     late = "late" in request.query_params                   # the document is here before the page knows what it shows
     return HTMLResponse(
         '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-        "<script>window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={upload:(to,f)=>new Promise(r=>"
+        "<script>window.SPOKEN=[];window.TOUCHED=0;window.HUSHED=0;window.VOICES=[{name:'Far',lang:'en-US',localService:false,default:true},{name:'Near',lang:'en-GB',localService:true}];"
+        "window.SpeechSynthesisUtterance=function(t){this.text=t};Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>VOICES,"
+        "speak:u=>{TOUCHED++;SPOKEN.push((u.volume===0?'silent':u.text)+'/'+(u.voice||{}).name);window.NOW=u},cancel:()=>{TOUCHED++;HUSHED++}}});"
+        "window.ERR=[];onerror=function(m,s,l){ERR.push(m+':'+l)};window.SUMMARY_TRANSPORT={upload:(to,f)=>new Promise(r=>"
         "setTimeout(()=>r(window.FAIL?Promise.reject(1):{name:f.name,path:'/up/'+f.name,rel_path:'uploads/'+f.name,mime:f.type,session:to}),200))};"
         + ("setTimeout(()=>{window.FIXTURE=" if late else "window.FIXTURE=") + json.dumps(front_page()) + ("},3000)" if late else "") + '</script><script src="/document.js"></script>' + (PAGE / "summary-view.html").read_text())
 
@@ -107,7 +110,12 @@ async def script(_request):
 
 
 async def read(request):
-    return JSONResponse(await asyncio.to_thread(S["docs"].view, "autonomy", request.path_params["note"], lambda _ref: "The keeper"))
+    return JSONResponse({**await asyncio.to_thread(S["docs"].view, "autonomy", request.path_params["note"], lambda _ref: "The keeper"), "aloud": S.get("aloud", False)})
+
+
+async def speech(request):
+    S["aloud"] = (await request.json())["aloud"]
+    return JSONResponse({"aloud": S["aloud"]})
 
 
 async def say(request):
@@ -169,7 +177,7 @@ async def control(request):
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "note": S["note"]})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"]})
 
 
 async def events(_request):
@@ -183,6 +191,7 @@ async def events(_request):
 app = Starlette(routes=[
     Route("/", page), Route("/summary", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
     Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
+    Route("/api/summary/document/speech", speech, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", attend, methods=["POST"]),
     Route("/api/summary/document/{note}/decide", decide, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", undo, methods=["POST"])])

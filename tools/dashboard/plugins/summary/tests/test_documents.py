@@ -633,3 +633,38 @@ def test_a_decision_waits_out_the_clock_and_says_when_it_wasnt_saved(monkeypatch
     refused[0] = 2
     yes = c.post(f"/api/summary/document/{d.note}/decide", json={"message": mid, "keep": True})
     assert yes.status_code == 200 and "Push gently." in d.source() and refused == [0]
+
+
+def test_reading_aloud_is_off_until_they_switch_it_on(d, monkeypatch):
+    from tools.dashboard.plugins.summary.entrypoints.schemas import DocumentSpeechV1
+    from tools.graph import settings_ops
+    speech, rows = documents.Speech(), {}
+
+    def write(set_id, revision, key, row, org):
+        DocumentSpeechV1.validate(row)
+        rows[(set_id, key, org)] = {"payload": row}
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda set_id, key, org, peers: rows.get((set_id, key, org)))
+    monkeypatch.setattr(settings_ops, "write_by_key", write)
+    c, _e = client(OPERATOR, monkeypatch)
+    monkeypatch.setattr(runtime, "document_service", lambda: d.docs)
+    monkeypatch.setattr(runtime, "document_speech", lambda: speech)
+    monkeypatch.setattr(runtime, "note_orgs", lambda note, named="": ["autonomy"])
+    aloud = lambda: c.get(f"/api/summary/document/{d.note}").json()["aloud"]  # noqa: E731
+    assert aloud() is False and rows == {}
+    assert c.post("/api/summary/document/speech", json={"aloud": True}).json() == {"aloud": True} and aloud() is True
+    assert list(rows) == [("document.speech", "speech", "personal")]
+    assert c.post("/api/summary/document/speech", json={"aloud": "no"}).status_code == 400 and aloud() is True
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: 1 / 0)
+    assert aloud() is False                                                  # it opens all the same, and quietly
+
+
+def test_the_session_is_told_when_its_answer_is_read_aloud(d):
+    d.say("Push hard.", "Softer.")
+    d.docs.say_of_all("autonomy", d.note, version=1, text="Too long?", by="op", machine_tag="tag")
+    assert not any("read aloud" in text for _ref, text in d.out) and "aloud" not in documents.SCREEN
+    d.docs.aloud = lambda: True
+    d.say("Both doors stick.", "Which door?")
+    d.docs.say_of_all("autonomy", d.note, version=1, text="Too long?", by="op", machine_tag="tag")
+    assert all(text.endswith("write what sounds right when spoken.") for _ref, text in d.out[-2:])
+    d.docs.aloud = lambda: 1 / 0
+    assert d.say("Then rest.", "Shorter.")["delivered"] and "read aloud" not in d.out[-1][1]

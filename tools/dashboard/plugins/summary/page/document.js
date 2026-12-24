@@ -48,6 +48,7 @@
     '.dv-tray>div{max-width:560px;margin:0 auto;background:var(--raise);border-radius:28px;padding:8px 12px 12px;box-shadow:0 -10px 40px rgb(0 0 0/.35),inset 0 1px 0 var(--rule)}',
     '.dv-grab{height:14px;display:grid;place-items:center}.dv-grab:after{content:"";width:38px;height:5px;border-radius:5px;background:var(--mute)}',
     '.dv-head{display:flex;align-items:center;min-height:44px;margin:-6px -4px 0 0;padding-left:10px;font-size:15px;color:var(--sub)}.dv-head>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sv .dv-more{min-height:44px;padding:0 10px;font-size:15px;font-weight:550;white-space:nowrap;color:var(--ink);text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px}#sv .dv-x{flex:none;width:44px;height:44px;display:grid;place-items:center}.dv-x svg{width:28px;height:28px;padding:8px;border-radius:28px;background:var(--rule);stroke:currentColor;stroke-width:2;stroke-linecap:round}',
+    '#sv .dv-v{flex:none;width:44px;height:44px;display:grid;place-items:center;color:var(--sub)}.dv-v svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.dv-v[aria-pressed=true] .n,.dv-v[aria-pressed=false] .y{display:none}#sv .dv-v.on{color:var(--tint)}.dv-ends{grid-column:2;grid-row:1/9;display:flex;margin:-4px 0}#sv .dv-ends .dv-x{margin:0}',
     '.dv-line{padding:6px 10px 10px}.dv-line p{font-size:18px;line-height:1.32;font-weight:550;text-wrap:pretty}.dv-line p+p{margin-top:4px;font-size:15px;font-weight:400;color:var(--sub)}.dv-line:empty{display:none}',
     '.dv-mode{display:flex;align-items:center;gap:9px;padding:4px 10px 8px;font-size:15px;color:var(--sub);min-height:30px}.dv-mode:empty{display:none}.dv-mode.wait:before{content:"";flex:none;width:14px;height:14px;border-radius:14px;border:2px solid var(--mute);border-top-color:var(--tint);animation:dvturn 1.1s linear infinite}@keyframes dvturn{to{transform:rotate(360deg)}}',
     '.dv-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s cubic-bezier(.22,.9,.28,1)}.dv-fold.on{grid-template-rows:1fr}.dv-fold>div{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s .3s}.dv-fold.on>div{visibility:visible;transition:none}.dv-two{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding-top:8px}',
@@ -124,7 +125,7 @@
     line.setAttribute('role', 'status'); mode.setAttribute('role', 'status'); tray.inert = true;
     add(scroll, text); add(bar, allAt, add(el('div', 'dv-row'), any, done)); add(now, add(el('div'), old)); add(choose, add(el('div'), add(el('div', 'dv-two'), back, keep)));
     shut.setAttribute('aria-label', 'Let go of this passage'); shut.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg>';
-    add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, shut), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
+    add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, voiceSign(), shut), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
     add(root, scroll, bar, tray, toast); host.appendChild(root);
 
     /* ---- the server ---- */
@@ -144,7 +145,7 @@
       load().then(function (d) { if (asked === epoch) arrived(d); else again = true; }, function () { /* keep what is shown; asked for again below */ }).then(function () { loading = false; if (again) { again = false; refresh(); } });
     }
     /* A reply is announced by the dashboard's event stream; asking now and then covers a missed one. */
-    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % (doc && doc.writer && doc.writer.starting ? 3 : 15) === 0)) refresh(); if (doc && sel && about(sel) && !about(sel).reply) talk(); }, 1000);
+    var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % (doc && doc.writer && doc.writer.starting ? 3 : 15) === 0)) refresh(); if (speaks() && (listens() || document.hidden)) hush(); if (doc && sel && about(sel) && !about(sel).reply) talk(); }, 1000);
     try { es = new EventSource('/api/events'); es.addEventListener('setting.changed', function (ev) { try { if (/^session\.message/.test(JSON.parse(ev.data).set_id)) refresh(); } catch (e) { /* not ours */ } }); } catch (e) { /* the clock covers it */ }
 
     /* ---- drawing ---- */
@@ -231,7 +232,7 @@
       text.classList.toggle('picked', !!sel); units.forEach(function (u) { u.el.classList.toggle('sel', list.indexOf(u) >= 0); u.el.classList.remove('keep', 'aimed'); });
     }
     function start() { touched = true; attend(); toast.classList.remove('on'); showOld = false; talk(); showTray(true); text.classList.add('room'); setTimeout(bring, 30); }
-    function letGo() { if (!sel) return; settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
+    function letGo() { if (!sel) return; hush(); settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
     var gliding = 0;
     function bring() {
       if (!sel || press) return; var a = sel.units[0].el.getBoundingClientRect(), b = sel.units[sel.units.length - 1].el.getBoundingClientRect(), h = root.getBoundingClientRect(), bot = h.bottom - tray.offsetHeight - 24 - lift, d = 0;
@@ -278,8 +279,8 @@
       if (!doc) return; var m = sents.filter(function (x) { return x.all; }).pop(); allAt.textContent = ''; if (m && m === put_away) m = null; allAt.classList.toggle('hint', !m);
       if (!m) { if (!touched && !put_away) allAt.textContent = 'Just talk, or tap a sentence'; allAt.style.display = allAt.textContent ? '' : 'none'; fit(); return; }
       var l = el('div', 'dv-line'), st = how(m), md = el('div', 'dv-mode' + (st.wait ? ' wait' : ''), m.reply ? '' : st.text), x = el('button', 'dv-x'); allAt.style.display = '';
-      if (m.reply) add(l, el('p', null, m.reply.text), m.reply.sub ? el('p', null, m.reply.sub) : null); x.setAttribute('aria-label', 'Put this answer away'); x.innerHTML = shut.innerHTML; x.onclick = function () { put_away = m; talkAll(); };
-      add(allAt, l, md); if (st.stuck) { var o = el('button', 'dv-link', other.textContent); o.onclick = function () { attend(true); }; add(allAt, o); } if (m.reply) add(allAt, x); fit();
+      if (m.reply) add(l, el('p', null, m.reply.text), m.reply.sub ? el('p', null, m.reply.sub) : null); x.setAttribute('aria-label', 'Put this answer away'); x.innerHTML = shut.innerHTML; x.onclick = function () { hush(); put_away = m; talkAll(); };
+      add(allAt, l, md); if (st.stuck) { var o = el('button', 'dv-link', other.textContent); o.onclick = function () { attend(true); }; add(allAt, o); } if (m.reply) add(allAt, add(el('span', 'dv-ends'), voiceSign(), x)); fit();
     }
     function fit() { text.style.setProperty('--dvb', bar.offsetHeight + 'px'); }
     if (window.ResizeObserver) new ResizeObserver(fit).observe(bar);
@@ -297,7 +298,7 @@
       line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
       var now_ = how(m), starting = now_.starting; mode.className = 'dv-mode' + (now_.wait ? ' wait' : ''); mode.textContent = now_.text;
       var all = mates(sel.units[0]), w = doc.writer, on = w && !w.ended && !starting;
-      whom.textContent = !on ? '' : w.fresh ? 'A new session answers' : w.label ? w.label + ' answers' : '';
+      whom.textContent = !on ? '' : w.fresh ? 'A new session' : w.label ? w.label + ' answers' : '';
       more.style.display = !g && all.length > 1 && !all.some(function (u) { return u.sug; }) ? '' : 'none'; more.textContent = sel.units.length > 1 ? 'One sentence' : 'Whole paragraph';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';
       other.style.display = now_.stuck ? '' : 'none';
@@ -339,14 +340,54 @@
     function hear(d) {
       var m = null;
       sents.forEach(function (s) { if (s.id && !s.reply) d.said.forEach(function (x) { if (x.id === s.id) { s.state = x.state === 'waiting' ? 'waiting' : 'delivered'; if (x.reply) { s.reply = x.reply; m = s; } } }); });
-      return m;
+      if (m) aloud(m.reply); return m;
     }
+    /* ---- the answer, read aloud ----
+     * Off until they switch it on with the speaker sign; before that nothing here touches the device's sound. Only a voice made on
+     * the device itself: some browsers offer others that are made on somebody else's server. Without one there is no sign.
+     * It never speaks while a microphone here listens, nor right after, and stops before one begins. The words stand on the page
+     * all the same, so nothing is lost where nothing speaks. */
+    var said_ = null, unlocked = false, switched = 0, heardAt = 0, later = 0, AFTER_MS = 1500;
+    function voice() {
+      if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== 'function') return null;
+      var own = speechSynthesis.getVoices().filter(function (v) { return v.localService === true && /^en/i.test(v.lang); });
+      return own.filter(function (v) { return /Ava|Zoe|Evan|Samantha/.test(v.name); })[0] || own.filter(function (v) { return v.default; })[0] || own[0] || null;
+    }
+    function listens() { var on = !!(window.SUMMARY_VOICE && window.SUMMARY_VOICE.listening && window.SUMMARY_VOICE.listening()); if (on) heardAt = Date.now(); return on; }
+    function speaks() { return !!(doc && doc.aloud === true); }
+    function voiceSign() {
+      var b = el('button', 'dv-v'); b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path class="y" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/><path class="n" d="M16 9.500l5 5M21 9.500l-5 5"/></svg>';
+      b.onclick = function () {
+        var was = speaks(); doc.aloud = !was; switched = Date.now(); hush(); if (!was && !listens()) { unlocked = true; utter('Voice on.'); } signs();      // this tap is what lets a phone's page speak
+        call('/api/summary/document/speech', { aloud: !was }).catch(function () { doc.aloud = was; hush(); signs(); notice('That didn\u2019t work. Try again.'); });
+      };
+      sign(b); return b;
+    }
+    function sign(b) { var on = speaks(); b.style.display = voice() ? '' : 'none'; b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', on ? 'Voice on' : 'Voice off, words shown'); b.classList.toggle('on', !!said_); }
+    function signs() { [].forEach.call(root.querySelectorAll('.dv-v'), sign); }
+    function hush() { clearTimeout(later); if (!said_) return; said_ = null; try { speechSynthesis.cancel(); } catch (e) { /* it is quiet */ } signs(); }
+    function utter(words, silent) {
+      var v = voice(); if (!v) return;
+      try {
+        var u = new SpeechSynthesisUtterance(words); u.voice = v; u.lang = v.lang; u.rate = 1.04; if (silent) u.volume = 0; else { u.onend = u.onerror = function () { if (said_ === u) { said_ = null; signs(); } }; said_ = u; }
+        speechSynthesis.speak(u);
+      } catch (e) { said_ = null; }
+    }
+    function aloud(r) {
+      if (!speaks() || document.hidden || listens()) return; hush(); var rest = heardAt + AFTER_MS - Date.now();
+      if (rest > 0) { later = setTimeout(function () { aloud(r); }, rest); return; }
+      utter([r.text, r.sub].filter(Boolean).join(' ')); signs();
+    }
+    /* Switched on in an earlier visit: a phone lets the page speak only after a tap in this one. Never the tap on a microphone. */
+    root.addEventListener('pointerup', function (e) { if (unlocked || !speaks() || listens() || e.target.closest('.mic,.dv-v')) return; unlocked = true; utter(' ', true); }, true);
+    root.addEventListener('pointerdown', function (e) { if (e.target.closest('.mic')) heardAt = Date.now(); if (e.target.closest('.mic,.send,.dv-send')) hush(); }, true);
+    if (window.speechSynthesis && speechSynthesis.addEventListener) speechSynthesis.addEventListener('voiceschanged', signs);
     /* Opened again: what is still on its way is shown where it was said. */
     function waitingFrom(d) {
       d.said.forEach(function (x) { if ((x.start != null || x.everything) && !x.reply) sents.push({ id: x.id, all: x.everything, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
     }
     function arrived(d) {
-      if (closed) return; var was = doc, m = null; doc = d;
+      if (closed) return; var was = doc, m = null; doc = d; if (was && was.aloud !== d.aloud && Date.now() - switched < 5000) d.aloud = was.aloud; signs();
       if (was && !attending && !alone && d.writer && d.writer.ended && sents.some(function (x) { return !x.reply; })) { alone = true; attend(); }      // it ended while they talked: once by itself for each remark, then it is theirs to ask
       if (!was) { waitingFrom(d); render(); return; }
       m = hear(d);
@@ -448,13 +489,13 @@
     /* ---- opening and leaving ---- */
     function shapeFrom() { var r = from && from.isConnected && from.getBoundingClientRect(), h = root.getBoundingClientRect(); if (!r || !r.width) r = { top: h.height * .3, bottom: h.height * .7, left: 40, right: h.width - 40 }; root.style.setProperty('--t', Math.max(0, r.top) + 'px'); root.style.setProperty('--l', Math.max(0, r.left) + 'px'); root.style.setProperty('--r', Math.max(0, h.width - r.right) + 'px'); root.style.setProperty('--b', Math.max(0, h.height - r.bottom) + 'px'); }
     this.close = function (at_once) {
-      if (closed) return; closed = true; settle(); clearInterval(beat); if (es) es.close(); if (vv) { vv.removeEventListener('resize', keyboard); vv.removeEventListener('scroll', keyboard); } document.removeEventListener('keydown', keys);
+      if (closed) return; closed = true; hush(); if (window.speechSynthesis && speechSynthesis.removeEventListener) speechSynthesis.removeEventListener('voiceschanged', signs); settle(); clearInterval(beat); if (es) es.close(); if (vv) { vv.removeEventListener('resize', keyboard); vv.removeEventListener('scroll', keyboard); } document.removeEventListener('keydown', keys);
       shapeFrom(); root.classList.remove('open'); setTimeout(function () { root.remove(); }, at_once || calm ? 0 : 440); if (view === self) view = null; if (from && from.focus) from.focus({ preventScroll: true }); if (opts.onclose) opts.onclose({ note: note, kept: kept });
     };
     function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    load().then(function (d) { if (closed) return; doc = d; waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
+    load().then(function (d) { if (closed) return; doc = d; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }

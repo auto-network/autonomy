@@ -409,6 +409,26 @@ class SummaryLookV1(SettingSchema):
                 raise SchemaValidationError(f"dials: {name!r} must be one of {', '.join(DIALS)}, from 0 to 1")
 
 
+SPEECH_SET_ID = "document.speech"
+SPEECH_KEY = "speech"
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@singleton(key=SPEECH_KEY)
+@written_by("dashboard")
+class DocumentSpeechV1(SettingSchema):
+    """Whether the answers they get while talking about a document are read
+    aloud. Theirs, so personal: one switch for every device. Without a row
+    they are not: it is off until it is switched on. The last switch counts."""
+
+    set_id = SPEECH_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    aloud: bool = field(required=True, description="true = read aloud; false = the words are only shown")
+    at: str = field(required=True, description="ISO-8601, when it was switched")
+
+
 MESSAGE_SET_ID = "session.message"
 
 
@@ -437,7 +457,7 @@ class SessionMessageV1(SettingSchema):
                                     "{kind: check | closed, ref: request id, about, of, back} (lines.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
-                                    "everything: true, with an empty passage, when it is about the whole document")
+                                    "everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them")
     showing: dict = field(default_factory=dict,
                           description="The question on the card when they began to write: {ask: its key, revision: when it was last "
                                       "worded}, so that an answer that crosses a new question belongs to what they saw")
