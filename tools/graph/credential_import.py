@@ -164,6 +164,7 @@ class HarnessResult:
     status: str
     detail: str
     account: str | None = None
+    account_id: str | None = None        # the row it lies in, where one was found or written
 
 
 @dataclass
@@ -374,6 +375,9 @@ def _http_fetch_claude_identity(access_token: str) -> ClaudeIdentity:
 # ── Claude: payload build + import ───────────────────────────
 
 
+#: Begins the id of an account whose owner Anthropic didn't name: only its
+#: token is known, so it can't be compared with another.
+UNKNOWN_ACCOUNT = "setup-"
 CLAUDE_SETUP_TOKEN_RELPATH = ".claude/.setup-token"
 
 
@@ -473,9 +477,10 @@ def _import_claude_setup_token(
     if identity is None:
         # Already sealed under any key: found by the token itself, without a
         # network call.
-        if any(a.get("setup") == token for a in hv.list_accounts("claude", org=org)):
+        here = next((a for a in hv.list_accounts("claude", org=org) if a.get("setup") == token), None)
+        if here is not None:
             return HarnessResult(
-                "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label,
+                "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label, here.id,
             )
     if dry_run:
         # A scan never spends the token: no organization probe (a billed
@@ -497,11 +502,11 @@ def _import_claude_setup_token(
         # No email for an inference-only token. Key by the Anthropic
         # organization its requests answer for, so a renewed token replaces
         # this account; never show "setup token" as the person's name.
-        account_id = fetch_org_id(token) or ("setup-" + hashlib.sha256(token.encode()).hexdigest()[:16])
+        account_id = fetch_org_id(token) or (UNKNOWN_ACCOUNT + hashlib.sha256(token.encode()).hexdigest()[:16])
     existing = hv.read_account("claude", account_id, org=org)
     if existing is not None and existing.get("setup") == token:
         return HarnessResult(
-            "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label,
+            "claude", STATUS_UNCHANGED, f"setup token already sealed ({shown})", label, account_id,
         )
     try:
         mtime = os.stat(os.path.join(home, CLAUDE_SETUP_TOKEN_RELPATH)).st_mtime
@@ -522,7 +527,7 @@ def _import_claude_setup_token(
         )
     hv.write_account("claude", account_id, parts, org=org)
     logger.info("credential import: claude setup token sealed account=%s", account_id)
-    return HarnessResult("claude", STATUS_IMPORTED, f"sealed the setup token ({shown})", label)
+    return HarnessResult("claude", STATUS_IMPORTED, f"sealed the setup token ({shown})", label, account_id)
 
 
 def import_claude(

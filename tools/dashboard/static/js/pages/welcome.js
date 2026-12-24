@@ -422,7 +422,9 @@ function welcomeApp() {
         // page; during onboarding it returns to step 6 as before.
         this.assistantReturn = data.setup === 'done';
         this.assistantStart = wantsStart;
-        this.goToWorkspace();
+        // &renew=claude&account=<id>: one account's sign-in was refused.
+        if (this.assistantReturn && !wantsStart && this.assistantNames[q.get('renew')] && q.get('account')) this.goRenew(q.get('renew'), q.get('account'));
+        else this.goToWorkspace();
       } else if (this.hasIdentity) {
         this.resumeSignin().then(() => { if (this.signin) this.splashSeen = this.assistantOpen = true; });
       }
@@ -1224,6 +1226,7 @@ function welcomeApp() {
     // The in-dashboard sign-in (the mechanics session's runner, 8515e0846):
     // the harness's own login runs on this dashboard, so nothing is
     // installed on the person's computer.
+    renewing: null,            // {harness, account}: opened to renew this one
     signin: null,              // the runner's view {id, harness, state, link, code, needs_paste, account, detail}
     // The assistant that is ready (connected or imported). Then the sheet
     // closes, every step shows checked, and the last button launches the
@@ -1298,7 +1301,8 @@ function welcomeApp() {
       this.assistantPick = this.assistantPick || 'claude';
       this.assistantError = '';
     },
-    assistantBack() {
+    async assistantBack() {
+      if (this.renewing) { await this.cancelSignin(); location.assign('/summary'); return; }
       if (this.signin) { this.cancelSignin(); return; }
       if (this.assistantMode === 'setup' && this.assistantFound().length) {
         this.assistantMode = 'found';
@@ -1310,7 +1314,34 @@ function welcomeApp() {
       // page, not to the finished set-up list.
       if (this.assistantReturn) location.assign('/summary');
     },
+    // ── one account's sign-in, renewed ──
+    // Straight to the assistant's own sign-in. Nothing found on this computer
+    // is offered: that may be the very one that was refused.
+    async goRenew(harness, account) {
+      this.renewing = { harness: harness, account: account };
+      this.assistantMode = 'setup';
+      this.assistantPick = harness;
+      this.assistantOpen = true;
+      await this.resumeSignin();              // a page read anew goes on with its own
+      if (this.renewing && !this.signin) await this.startSignin();
+    },
+    renewName() {
+      return (this.signin && this.signin.renews && this.signin.renews.name) || '';
+    },
+    // Only when the server knows it; where the provider didn't say whose
+    // sign-in it is, nothing is claimed.
+    renewOther() {
+      return !!(this.renewing && this.signin && this.signin.state === 'connected' && this.signin.same === false);
+    },
+    renewTitle() {
+      var st = this.signin && this.signin.state;
+      if (this.renewOther()) return 'That was another account.';
+      if (st === 'expired') return 'That sign-in expired';
+      if (st === 'failed') return this.signin.reason ? 'Not ready yet' : this.signinName() + ' didn\u2019t finish signing in';
+      return 'Sign in to ' + this.signinName();
+    },
     signinName() {
+      if (this.renewing) return this.renewing.harness === 'claude' ? 'Claude' : this.assistantNames[this.renewing.harness];
       return (this.signin && this.assistantNames[this.signin.harness]) || '';
     },
     signinOver() {
@@ -1332,9 +1363,16 @@ function welcomeApp() {
         var response = await fetch('/api/plugins/getting_started/signin', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ harness: this.assistantPick, purpose: 'onboarding' }),
+          body: JSON.stringify(this.renewing ? { harness: this.renewing.harness, purpose: 'renew', account: this.renewing.account }
+            : { harness: this.assistantPick, purpose: 'onboarding' }),
         });
         var body = await response.json().catch(function () { return {}; });
+        if (this.renewing && response.status === 404) {
+          // That account isn't here (any more): the choice, as without it.
+          this.renewing = null;
+          this.assistantOpen = this.assistantBusy = false;
+          return this.goToWorkspace();
+        }
         if (!response.ok) throw new Error(this.signinRefusal(response.status, body));
         this.signin = body;
         this.watchSignin();
@@ -1348,7 +1386,7 @@ function welcomeApp() {
     async resumeSignin() {
       if (this.signin) return;
       try {
-        var response = await fetch('/api/plugins/getting_started/signin', { cache: 'no-store', credentials: 'same-origin' });
+        var response = await fetch('/api/plugins/getting_started/signin' + (this.renewing ? '?account=' + encodeURIComponent(this.renewing.account) : ''), { cache: 'no-store', credentials: 'same-origin' });
         var body = response.ok ? await response.json() : null;
         if (!body || !body.id || this.signin) return;
         this.assistantMode = 'setup';
@@ -1384,7 +1422,7 @@ function welcomeApp() {
         if (this.signinOver()) this.stopSigninWatch();
         // Connected is not a screen (operator, Mac run 5): back to the step
         // list, everything checked, ready to launch.
-        if (body.state === 'connected') this.assistantConnected(body.harness);
+        if (body.state === 'connected' && !this.renewOther()) this.assistantConnected(body.harness);
       } catch (e) { /* the next tick may answer */ }
     },
     async pasteSignin() {

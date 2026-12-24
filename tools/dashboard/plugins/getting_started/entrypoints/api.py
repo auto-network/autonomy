@@ -75,7 +75,7 @@ async def harnesses_import(request: Request):
 # ── sign in inside Autonomy (tools/dashboard/harness_signin.py) ─────────
 
 async def signin_start(request: Request):
-    """POST {harness, purpose?, org?} — start the harness's own login in a
+    """POST {harness, purpose?, org?, account?} — start the harness's own login in a
     throwaway container; answers the sign-in's view. Operator authority: it
     adds a credential to the operator's vault (or an organization's)."""
     refused = require_global_api_authority(request)
@@ -94,11 +94,23 @@ async def signin_start(request: Request):
     if purpose not in ("onboarding", "renew", "deposit"):
         return JSONResponse({"error": "purpose must be onboarding, renew or deposit"}, status_code=400)
     org = body.get("org") if purpose == "deposit" else None
+    renews = None
+    if purpose == "renew" and body.get("account") is not None:
+        # For exactly one of the operator's own accounts; its name is theirs.
+        renews = await asyncio.to_thread(_own_account, harness, body["account"])
+        if renews is None:
+            return JSONResponse({"error": "no such account"}, status_code=404)
     try:
-        signin = await asyncio.to_thread(harness_signin.runner().start, harness, org=org, purpose=purpose)
+        signin = await asyncio.to_thread(harness_signin.runner().start, harness, org=org, purpose=purpose, renews=renews)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=429)
     return JSONResponse(signin.view(), headers={"Cache-Control": "no-store"})
+
+
+def _own_account(harness: str, account_id) -> tuple[str, str | None] | None:
+    from tools.graph import harness_credentials as hv
+
+    return next(((acct.id, acct.get("alias")) for acct in hv.list_public(harness) if acct.id == account_id), None)
 
 
 def _signin_or_404(signin_id: str):
@@ -115,7 +127,7 @@ async def signin_current(request: Request):
         return refused
     from tools.dashboard import harness_signin
 
-    signin = harness_signin.runner().current()
+    signin = harness_signin.runner().current(request.query_params.get("account"))
     return JSONResponse(signin.view() if signin else None, headers={"Cache-Control": "no-store"})
 
 

@@ -526,8 +526,10 @@ def test_setup_token_without_profile_is_sealed_under_a_hash_key(warm_vault, tmp_
     assert result.account is None
     assert result.status in ci.USABLE_STATUSES
     # A second scan finds it already sealed.
-    assert ci.import_claude(str(home), fetch_identity=_inference_only,
-                            fetch_org_id=no_org).status == ci.STATUS_UNCHANGED
+    again = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=no_org)
+    assert again.status == ci.STATUS_UNCHANGED
+    assert again.account_id == result.account_id == accounts[0].id
+    assert accounts[0].id.startswith(ci.UNKNOWN_ACCOUNT)
 
 
 def test_an_inference_only_setup_token_is_keyed_by_its_anthropic_organization(warm_vault, tmp_path):
@@ -544,9 +546,9 @@ def test_an_inference_only_setup_token_is_keyed_by_its_anthropic_organization(wa
     assert first.status == ci.STATUS_IMPORTED and first.account is None
     renewed = "sk-ant-oat01-" + "y" * 60
     _write_setup_token(home, token=renewed)
-    ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
+    again = ci.import_claude(str(home), fetch_identity=_inference_only, fetch_org_id=org)
     accounts = hv.list_accounts("claude")
-    assert [a.id for a in accounts] == ["org-uuid-1"]
+    assert [a.id for a in accounts] == ["org-uuid-1"] == [again.account_id]
     assert accounts[0].get("setup") == renewed  # the account id is the organization
 
 

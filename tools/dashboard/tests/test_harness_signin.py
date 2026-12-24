@@ -355,3 +355,52 @@ async def test_docker_and_the_pause_before_enter_dont_hold_the_dashboard_up(monk
     request = SimpleNamespace(path_params={"signin_id": "one"}, json=body)
     answer = await getattr(api, f"signin_{what}")(request)
     assert answer.status_code == 200 and on and on[0] != threading.get_ident()
+
+
+# ── one account's sign-in, renewed ────────────────────────────────────────
+
+@pytest.mark.parametrize("asked,became,same", [
+    ("org-a", "org-a", True), ("org-a", "org-b", False), ("setup-1", "setup-1", True),
+    ("org-a", "setup-2", None), ("setup-1", "org-a", None), ("org-a", None, None)])
+def test_a_renewal_says_whether_it_was_the_same_account_only_where_that_is_known(asked, became, same):
+    signin = hs.SignIn(id="x", harness="claude", org=None, purpose="renew", started_at=0, renews=(asked, "Work"), became=became)
+    view = signin.view()
+    assert view["same"] is same and view["renews"] == {"account_id": asked, "name": "Work"}
+    assert hs.SignIn(id="y", harness="claude", org=None, purpose="onboarding", started_at=0).view()["renews"] is None
+
+
+def test_a_renewal_is_found_again_by_its_account_and_never_taken_for_the_set_ups():
+    runner = hs.Runner(spawn=lambda argv: (_ for _ in ()).throw(OSError()), image_ready=lambda **_k: False)
+    renewal = runner.start("claude", purpose="renew", renews=("org-a", "Work"))
+    assert runner.start("claude", purpose="renew", renews=("org-a", "Work")) is renewal
+    assert runner.start("claude", purpose="renew", renews=("org-b", "Home")) is not renewal
+    assert runner.current("org-a") is renewal and runner.current("org-c") is None and runner.current() is None
+    for one in list(runner._open):
+        runner.cancel(one)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account,status", [("org-a", 200), ("org-z", 404), (7, 404), (None, 200)])
+async def test_the_page_names_the_account_and_only_one_of_the_operators_own_is_taken(monkeypatch, account, status):
+    from tools.dashboard.plugins.getting_started.entrypoints import api
+    from tools.graph import harness_credentials as hv
+
+    began = []
+    own = [SimpleNamespace(id="org-a", get=lambda part: {"alias": "Work"}[part])]
+    monkeypatch.setattr(api, "require_global_api_authority", lambda request: None)
+    monkeypatch.setattr(hv, "list_public", lambda harness, **_k: own)
+    monkeypatch.setattr(hs, "runner", lambda: SimpleNamespace(
+        start=lambda harness, **more: began.append(more) or SimpleNamespace(view=dict)))
+
+    async def body():
+        return {"harness": "claude", "purpose": "renew", **({"account": account} if account is not None else {})}
+    assert (await api.signin_start(SimpleNamespace(json=body))).status_code == status
+    assert began == ([{"org": None, "purpose": "renew", "renews": ("org-a", "Work") if account else None}] if status == 200 else [])
+
+
+def test_a_finished_renewal_knows_the_account_it_was_saved_as():
+    runner = hs.Runner(seal=lambda *a, **k: credential_import.HarnessResult(
+        "claude", credential_import.STATUS_IMPORTED, "sealed", None, "org-b"))
+    signin = hs.SignIn(id="x", harness="claude", org=None, purpose="renew", started_at=0, renews=("org-a", "Work"))
+    runner._finish(signin, token=TOKEN, auth_json=None)
+    assert (signin.state, signin.view()["same"]) == ("connected", False)

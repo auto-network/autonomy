@@ -581,7 +581,7 @@
       <div class="assistant-card">
         <!-- No step count here: a second "Step 6 of 6" read as a seventh page
              (operator, on the Mac, 2026-12-23). -->
-        <h2 id="assistant-title" class="assistant-title" x-text="!signin ? 'Choose your assistant'
+        <h2 id="assistant-title" class="assistant-title" x-text="renewing ? renewTitle() : !signin ? 'Choose your assistant'
             : signin.state === 'connected' ? 'Starting ' + signinName() + '\u2026'
             : signin.state === 'expired' ? 'That sign-in expired'
             : signin.state === 'failed' && signin.reason ? 'Not ready yet'
@@ -601,7 +601,16 @@
             </template>
           </div>
         </template>
-        <template x-if="assistantMode === 'setup' && !signin">
+        <template x-if="renewing && !signin && assistantBusy">
+          <p class="assistant-state" role="status"><span class="spin"></span><span x-text="'Opening ' + signinName() + '\u2019s sign-in\u2026'"></span></p>
+        </template>
+        <template x-if="renewOther()">
+          <div data-testid="welcome-renew-other">
+            <p class="assistant-lede" x-text="(renewName() || 'The one you came for') + ' still isn\u2019t signed in.'"></p>
+            <p class="assistant-lede">The other one is kept as an account of its own, and new sessions may use it.</p>
+          </div>
+        </template>
+        <template x-if="assistantMode === 'setup' && !signin && !renewing">
           <div>
             <p class="assistant-lede">Sign in to one of these to start.</p>
             <template x-for="h in ['claude', 'codex', 'grok']" :key="h">
@@ -616,7 +625,7 @@
           </div>
         </template>
         <!-- The sign-in, running on this dashboard: one view per state. -->
-        <template x-if="signin">
+        <template x-if="signin && !renewOther()">
           <div data-testid="welcome-signin" :data-state="signin.state">
             <template x-if="signin.state === 'preparing'">
               <p class="assistant-state" role="status" data-testid="welcome-signin-preparing"><span class="spin"></span>Your computer is still preparing the assistant.</p>
@@ -626,6 +635,7 @@
             </template>
             <template x-if="signin.state === 'link'">
               <div>
+                <p class="assistant-lede" x-show="renewing && renewName()" x-text="'Use the account you call ' + renewName() + '.'" data-testid="welcome-renew-account"></p>
                 <p class="assistant-lede" x-show="signin.code || signin.needs_paste" x-text="signin.code ? 'Enter this code on the page that opens.'
                     : 'Paste the code ' + signinName() + ' shows when you finish signing in.'"></p>
                 <template x-if="signin.code">
@@ -633,7 +643,7 @@
                     <button type="button" class="secondary" @click="copySigninCode()">Copy</button></div>
                   <p class="reach-state" role="status" x-show="signinCopied" x-text="signinCopied" data-testid="welcome-signin-copied"></p>
                 </template>
-                <p><a class="assistant-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="'Open ' + signinName() + '\u2019s sign-in'"></a></p>
+                <p><a class="assistant-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="renewing ? 'Go to ' + signinName() : 'Open ' + signinName() + '\u2019s sign-in'"></a></p>
                 <template x-if="signin.needs_paste">
                   <div class="reach-field">
                     <label for="welcome-signin-paste" x-text="'Code from ' + signinName()"></label>
@@ -667,7 +677,7 @@
               <template x-for="p in (assistantPick ? [assistantPick] : [])" :key="p"><img class="assistant-go-icon" :class="p" :src="assistantIcon(p)" alt=""></template>
               <span x-text="assistantBusy ? 'Starting your assistant…' : assistantPick ? 'Use ' + assistantNames[assistantPick] : 'Choose an assistant'"></span></button>
           </template>
-          <template x-if="assistantMode === 'setup' && !signin">
+          <template x-if="assistantMode === 'setup' && !signin && !renewing">
             <button class="assistant-go" data-testid="welcome-assistant-signin" :disabled="assistantBusy || !assistantPick" @click="startSignin()">
               <template x-for="p in (assistantPick ? [assistantPick] : [])" :key="p"><img class="assistant-go-icon" :class="p" :src="assistantIcon(p)" alt=""></template>
               <span x-text="assistantBusy ? 'Opening…' : assistantPick ? 'Sign in with ' + assistantNames[assistantPick] : 'Choose an assistant'"></span></button>
@@ -675,13 +685,13 @@
           <template x-if="signin && signin.state === 'link' && signin.needs_paste">
             <button data-testid="welcome-signin-connect" :disabled="assistantBusy || !signinPaste.trim()" @click="pasteSignin()">Connect</button>
           </template>
-          <template x-if="signin && (signin.state === 'expired' || signin.state === 'failed')">
-            <button data-testid="welcome-signin-again" @click="signinStartOver()" x-text="signin.state === 'expired' ? 'Start over' : 'Try again'"></button>
+          <template x-if="signin && (signin.state === 'expired' || signin.state === 'failed') || renewOther() || renewing && !signin && !assistantBusy">
+            <button data-testid="welcome-signin-again" @click="signinStartOver()" x-text="signin && signin.state === 'expired' ? 'Start over' : 'Try again'"></button>
           </template>
           <a href="#" class="link" x-show="assistantMode === 'found' && !signin" data-testid="welcome-assistant-setup" @click.prevent="assistantSetUp()">Set up a different one</a>
-          <a href="#" class="link" x-show="signin && (signin.state === 'expired' || signin.state === 'failed')" data-testid="welcome-signin-other" @click.prevent="cancelSignin()">Choose a different one</a>
-          <a href="#" class="link" x-show="!(signin && signin.state === 'connected')" data-testid="welcome-assistant-back" @click.prevent="assistantBack()">Back</a>
-          <p style="margin:.9rem 0 0" x-show="!(signin && signin.state === 'connected')"><a href="/" data-testid="welcome-assistant-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="assistantOpen = false; goOnWithoutSession()">Go to your dashboard without a session</a></p>
+          <a href="#" class="link" x-show="!renewing && signin && (signin.state === 'expired' || signin.state === 'failed')" data-testid="welcome-signin-other" @click.prevent="cancelSignin()">Choose a different one</a>
+          <a href="#" class="link" x-show="!(signin && signin.state === 'connected') || renewOther()" data-testid="welcome-assistant-back" @click.prevent="assistantBack()">Back</a>
+          <p style="margin:.9rem 0 0" x-show="!renewing && !(signin && signin.state === 'connected')"><a href="/" data-testid="welcome-assistant-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="assistantOpen = false; goOnWithoutSession()">Go to your dashboard without a session</a></p>
         </div>
       </div>
     </div>

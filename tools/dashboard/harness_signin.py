@@ -163,6 +163,8 @@ class SignIn:
     account: str | None = None
     detail: str | None = None
     reason: str | None = None        # why it failed, in words for people
+    renews: tuple[str, str | None] | None = None   # the one account it is for: (id, the person's name for it)
+    became: str | None = None        # the account it was saved as
     seen_at: float = 0.0             # when its page last asked
     _pid: int | None = None
     _fd: int | None = None
@@ -173,7 +175,22 @@ class SignIn:
     def view(self) -> dict:
         return {"id": self.id, "harness": self.harness, "state": self.state, "link": self.link,
                 "code": self.code, "needs_paste": self.needs_paste, "account": self.account,
-                "detail": self.detail, "reason": self.reason, "purpose": self.purpose}
+                "detail": self.detail, "reason": self.reason, "purpose": self.purpose,
+                "renews": self.renews and {"account_id": self.renews[0], "name": self.renews[1]},
+                "same": self.same()}
+
+    def same(self) -> bool | None:
+        """Whether the account that was to be renewed is the one signed in to;
+        None where that isn't known: not finished, or the provider didn't
+        say whose sign-in one of the two is."""
+        from tools.graph.credential_import import UNKNOWN_ACCOUNT
+
+        if self.renews is None or self.became is None:
+            return None
+        if self.renews[0] == self.became:
+            return True
+        unknown = any(one.startswith(UNKNOWN_ACCOUNT) for one in (self.renews[0], self.became))
+        return None if unknown else False
 
 
 def _image_ready(*, begins: bool = False) -> bool:
@@ -239,19 +256,20 @@ class Runner:
         self._open: dict[str, SignIn] = {}
         self._lock = threading.Lock()
 
-    def start(self, harness: str, *, org: str | None = None, purpose: str = "onboarding") -> SignIn:
+    def start(self, harness: str, *, org: str | None = None, purpose: str = "onboarding",
+              renews: tuple[str, str | None] | None = None) -> SignIn:
         if harness not in COMMANDS:
             raise ValueError("harness must be claude, codex or grok")
         with self._lock:
             for key in [k for k, s in self._open.items() if s.state in _OVER]:
                 self._open.pop(key, None)
             for waiting in self._open.values():
-                if waiting.state == "preparing" and (waiting.harness, waiting.org, waiting.purpose) == (harness, org, purpose):
+                if waiting.state == "preparing" and (waiting.harness, waiting.org, waiting.purpose, waiting.renews) == (harness, org, purpose, renews):
                     waiting.seen_at = self._now()
                     return waiting
             if len(self._open) >= MAX_OPEN:
                 raise RuntimeError("too many sign-ins in progress")
-            signin = SignIn(id=secrets.token_urlsafe(12), harness=harness, org=org, purpose=purpose,
+            signin = SignIn(id=secrets.token_urlsafe(12), harness=harness, org=org, purpose=purpose, renews=renews,
                             started_at=self._now(), seen_at=self._now(), state="preparing")
             self._open[signin.id] = signin
         if self._looks_ready(signin, begins=True):
@@ -310,9 +328,11 @@ class Runner:
             signin.seen_at = self._now()
         return signin
 
-    def current(self) -> SignIn | None:
-        """The set-up's sign-in that is under way, for a page opened again."""
-        under_way = [s for s in list(self._open.values()) if s.purpose == "onboarding" and s.state not in _OVER]
+    def current(self, renews: str | None = None) -> SignIn | None:
+        """The sign-in that is under way, for a page opened again: the set-up's,
+        or the one that renews the account *renews*."""
+        under_way = [s for s in list(self._open.values()) if s.state not in _OVER and (
+            s.purpose == "onboarding" if renews is None else s.renews is not None and s.renews[0] == renews)]
         return self.get(under_way[-1].id) if under_way else None
 
     def paste(self, signin_id: str, code: str) -> SignIn:
@@ -437,6 +457,7 @@ class Runner:
         from tools.graph import credential_import
 
         if result is not None and result.status in credential_import.USABLE_STATUSES:
+            signin.became = getattr(result, "account_id", None)
             signin.state, signin.account = "connected", result.account
         else:
             signin.state = "failed"
