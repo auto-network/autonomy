@@ -117,6 +117,8 @@ def _row(what="ok", good=1, since=1, every=24, why="", reported=0, unread=0):
     (_row(good=24 * 5), "The last backup of Cellar is from 5 days ago."),              # it is off, or its timer stopped
     (_row("offsite-failed", since=24 * 21), "The offsite copy of Cellar has failed for 21 days. The local backup is fine."),
     (_row("offsite-incomplete", since=24 * 3), "The offsite copy of Cellar has been missing some files for 3 days."),
+    (_row("offsite-incomplete", since=24 * 3, unread=9), "The offsite copy of Cellar has been missing 9 files for 3 days."),
+    (_row("offsite-incomplete", since=0, unread=1), "The last offsite copy of Cellar is missing 1 file."),
     (_row("drill-failed", since=24 * 9), "The last test restore of Cellar failed 9 days ago."),
 ])
 def test_what_the_front_page_says(store, row, said):
@@ -150,11 +152,11 @@ def test_files_that_stay_closed_on_purpose_may_be_fine_until_more_are_missing(st
     assert (said["fine"], said["unread"]) == (True, 9)
     state.put_away(said["about"], NOW, fine=True, unread=9)
     state.put_away(f"{ME}:failed", NOW)                      # putting another one away doesn't bring it back
-    assert state.warning(NOW + 90 * 24 * HOUR + 1) is None or "missing some files" not in state.warning(NOW + 90 * 24 * HOUR)["text"]
+    assert "missing" not in (state.warning(NOW + 90 * 24 * HOUR) or {"text": ""})["text"]
     store.state[OTHER] = _row("offsite-incomplete", since=72, unread=8)
     assert state.warning(NOW + 48 * HOUR) is None
     store.state[OTHER] = _row("offsite-incomplete", since=72, unread=10)
-    assert "missing some files" in state.warning(NOW + 48 * HOUR)["text"]
+    assert "missing 10 files" in state.warning(NOW + 48 * HOUR)["text"]
 
 
 def test_a_failed_backup_is_never_fine(store):
@@ -168,3 +170,24 @@ def test_a_failed_backup_is_never_fine(store):
 def test_how_many_files_are_missing_comes_from_the_last_run():
     run = [(k, {**p, "offsite_unread": {"files": 9}}) for k, p in (_run("daily", h, offsite="incomplete") for h in (1, 25))]
     assert state.judge(run, [], NOW)["unread"] == 9 and state.judge([_run("daily", 1)], [], NOW)["unread"] == 0
+
+
+def test_a_trouble_older_than_the_hourly_runs_that_are_kept():
+    hourly = [_run("hourly", h, offsite="failed") for h in range(1, 50)]
+    daily = [_run("daily", 6 + 24 * d, offsite="failed") for d in range(21)]
+    fine = _run("daily", 6 + 24 * 21, offsite="complete")
+    row = state.judge(hourly + daily + [fine], [], NOW)
+    assert row["state"] == "offsite-failed" and row["since"] == NOW - (6 + 24 * 20) * HOUR
+    # Repaired today but for some files: that is how long the copy hasn't been whole.
+    now = [_run("hourly", 0, offsite="incomplete")] + hourly
+    assert state.judge(now + daily + [fine], [], NOW)["since"] == NOW - (6 + 24 * 20) * HOUR
+    # A daily run that was whole meanwhile: only the hourly ones count.
+    whole = [_run("daily", 6, offsite="complete")] + daily[1:]
+    assert state.judge(hourly + whole, [], NOW)["since"] == NOW - 49 * HOUR
+
+
+def test_it_says_when_the_page_that_tells_more_is_on_another_computer(store):
+    store.state[OTHER] = _row("failed", why="full")
+    assert state.warning(NOW)["elsewhere"] == "Cellar"
+    store.state = {ME: _row("failed", why="full")}
+    assert "elsewhere" not in state.warning(NOW)

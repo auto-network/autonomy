@@ -223,7 +223,8 @@ function backupPage() {
       const files = unread.files === 1 ? 'one file' : `${unread.files || 'some'} files`;
       const folders = (unread.folders || []).map((f) => f.folder);
       return `the offsite copy is missing ${files} it could not read`
-        + (folders.length ? ` (in ${folders.slice(0, 3).join(', ')}${folders.length > 3 ? ' and others' : ''})` : '');
+        + (folders.length ? ` (in ${folders.slice(0, 3).join(', ')}${folders.length > 3 ? ' and others' : ''})` : '')
+        + '; the files themselves are untouched on this computer';
     },
 
     credentialsLabel() {

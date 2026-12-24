@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime
+from itertools import takewhile
 
 from tools.dashboard.plugins.backup.entrypoints.schemas import AWAY_SET_ID, DRILL_SET_ID, RUN_SET_ID
 from tools.graph.schemas.backup_state import SCHEMA_REVISION, SET_ID, WHY
@@ -51,19 +52,21 @@ def judge(runs: list[tuple[str, dict]], drills: list[tuple[str, dict]], now: flo
     if not runs:
         return None
     tier = "hourly" if any(k.startswith("hourly:") for k, _p in runs) else "daily"
-    ours = sorted(((k, p) for k, p in runs if k.startswith(tier + ":")), reverse=True)
-    ended = [(p, _at(p.get("finished_at") or p.get("started_at"))) for _k, p in ours]
+
+    def of(which: str) -> list[tuple[dict, float]]:
+        ours = sorted(((k, p) for k, p in runs if k.startswith(which + ":")), reverse=True)
+        return [(p, _at(p.get("finished_at") or p.get("started_at"))) for _k, p in ours]
+    ended, daily = of(tier), of("daily")
     good_at = max((t for p, t in ended if p["verdict"] == "complete"), default=0.0)
 
     def since(bad) -> float | None:
         """When an unbroken row of at least two bad runs, the newest among
-        them, began."""
-        row = []
-        for p, t in ended:
-            if not bad(p):
-                break
-            row.append(t)
-        return row[-1] if len(row) >= 2 else None
+        them, began. Hourly runs are kept for two days, daily ones for weeks:
+        those say it when they were bad all the while."""
+        def row(of_these: list[tuple[dict, float]]) -> list[float]:
+            return [t for p, t in takewhile(lambda run: bad(run[0]), of_these)]
+        these = row(ended)
+        return min([these[-1], *row(daily)[-1:]]) if len(these) >= 2 else None
 
     state, began, why, unread = "ok", good_at or now, "", 0
     # Without a snapshot nothing was tried: the program was missing, or its place.
@@ -118,9 +121,10 @@ _ORDER = ("failed", "late", "offsite-failed", "offsite-incomplete", "drill-faile
 
 
 def warning(now: float | None = None) -> dict | None:
-    """What the front page says about backups: ``{text, about, unread, fine}`` for
-    the worst that stands on any of the person's computers and isn't put away,
-    or None. *fine*: it may be left as it is."""
+    """What the front page says about backups: ``{text, about, unread, fine,
+    elsewhere?}`` for the worst that stands on any of the person's computers and isn't put away,
+    or None. *fine*: it may be left as it is. *elsewhere*:
+    the other computer whose Backup page tells more."""
     from tools.dashboard import session_presence, tokens_rollup
     from tools.graph import settings_ops
     now = time.time() if now is None else now
@@ -146,17 +150,20 @@ def warning(now: float | None = None) -> dict | None:
         of = "" if len(known) < 2 else f" of {names.get(m.key) or 'one of your computers'}"
         last, since = _day(p["good_at"], now), _day(p["since"], now)
         began = "today" if since == "today" else f"since {since}" if since == "yesterday" else f"for {since.removesuffix(' ago')}"
+        files = {0: "some files", 1: "1 file"}.get(p.get("unread", 0), f"{p.get('unread', 0)} files")
         found.append((_ORDER.index(state), p["good_at"], about, p.get("unread", 0), {
             "failed": f"The last backup{of} failed" + (f": {_FAILED[p['why']]}" if p["why"] in _FAILED else "") + ".",
             "late": f"The last backup{of} is from {last}.",
             "offsite-failed": f"The offsite copy{of} has failed {began}. The local backup is fine.",
-            "offsite-incomplete": f"The offsite copy{of} has been missing some files {began}.",
+            "offsite-incomplete": f"The last offsite copy{of} is missing {files}." if since == "today"
+            else f"The offsite copy{of} has been missing {files} {began}.",
             "drill-failed": f"The last test restore{of} failed {since}.",
         }[state]))
     if not found:
         return None
     worst, _good, about, unread, text = min(found)
-    return {"text": text, "about": about, "unread": unread, "fine": _ORDER[worst] == MAY_BE_FINE}
+    return {"text": text, "about": about, "unread": unread, "fine": _ORDER[worst] == MAY_BE_FINE,
+            **({} if about.startswith(f"{mine}:") else {"elsewhere": names.get(about.partition(":")[0]) or "that computer"})}
 
 
 def _away() -> dict:

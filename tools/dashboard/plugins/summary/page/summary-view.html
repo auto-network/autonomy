@@ -1671,7 +1671,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* one time, at the foot */
  /* a machine of theirs runs out of disk: one line under the first card's headline. Nothing to tap, nothing that needs them */
  /* a backup that fails on one of their computers (plugins/backup/state.py): it goes by itself after the next good one */
- function backup_(){if(!state.backup)return null;var p=el('p','why backup_',state.backup.text+' '),r=el('span','acts_'),a=el('a','away_','Open Backup');a.href='/backup';a.target='_top';a.onclick=function(e){e.stopPropagation()};r.appendChild(a);r.appendChild(document.createTextNode(' '));
+ function backup_(){if(!state.backup)return null;var on_=state.backup.elsewhere,p=el('p','why backup_',state.backup.text+(on_?' The Backup page on '+on_+' says more. ':' ')),r=el('span','acts_'),a;
+  if(!on_){a=el('a','away_','Open Backup');a.href='/backup';a.target='_top';a.onclick=function(e){e.stopPropagation()};r.appendChild(a);r.appendChild(document.createTextNode(' '))}
   function put(label,more){var b=el('button','away_',label);b.type='button';b.onclick=function(e){e.stopPropagation();var was=state.backup;state.backup=null;[].forEach.call(document.querySelectorAll('.backup_'),function(x){x.remove()});wire('backupAway',Object.assign({about:was.about},more)).catch(function(){state.backup=was})};r.appendChild(b);r.appendChild(document.createTextNode(' '))}
   put('Remind me tomorrow');if(state.backup.fine)put('Fine as it is',{fine:true,unread:state.backup.unread});p.appendChild(r);return p}
  function disk_(){return state.disk?el('p','why disk_',state.disk.text):null}
