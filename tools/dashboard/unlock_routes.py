@@ -492,6 +492,8 @@ _enforce_cache: dict = {"at": 0.0, "value": None}
 
 
 def bust_enforce_cache() -> None:
+    from tools.dashboard import unfinished_setup
+    unfinished_setup.bust()
     _enforce_cache["at"] = 0.0
 
 
@@ -1297,6 +1299,13 @@ class HumanGateMiddleware:
             await self.app(scope, receive, send)
             return
         if not gate_enforced():
+            await self.app(scope, receive, send)
+            return
+        # The set-up's own page, while there is no password to ask for: the
+        # browser it was begun in signs in there by itself (unfinished_setup.py).
+        # The page holds nothing; what it reads is guarded under /api.
+        from tools.dashboard import unfinished_setup
+        if path in unfinished_setup.PAGES and scope["type"] == "http" and await asyncio.to_thread(unfinished_setup.unfinished):
             await self.app(scope, receive, send)
             return
         if verify_session_token(_cookie_from_scope(scope)) is not None:

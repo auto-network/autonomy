@@ -201,6 +201,10 @@ async def api_onboarding_state(request: Request) -> JSONResponse:
         if not signed_in or not await asyncio.to_thread(_has_personal_identity):
             return JSONResponse({"ok": False, "error": "the vault answer needs the signed-in operator"},
                                 status_code=403)
+    if "finished" in body or "org_step" in body:
+        from tools.dashboard import unfinished_setup
+        if await asyncio.to_thread(unfinished_setup.unfinished):
+            return JSONResponse({"ok": False, "error": unfinished_setup.SENTENCE, "code": unfinished_setup.ERROR}, status_code=409)
     if "finished" in body and not await asyncio.to_thread(_setup_open):
         # Only an onboarding in progress records a finish: the operator's own
         # /welcome on a machine set up long ago never writes one.

@@ -155,7 +155,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import crosstalk_delivery, session_harness
-from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, waiting_starts, worker_handoff
+from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -29821,6 +29821,8 @@ app = Starlette(
         # to the dashboard's own org instead. It sits inside _CSPMiddleware
         # so its redirect/401 responses still carry the standard headers.
         Middleware(unlock_routes.HumanGateMiddleware),
+        # A set-up without a password yet: only what it needs is answered.
+        Middleware(unfinished_setup.UnfinishedSetupMiddleware),
         # A remote target (X-Autonomy-Machine / _machine) on a route that is
         # not @remote is refused rather than run here (remote_api).
         Middleware(remote_api.RemoteTargetGuard),

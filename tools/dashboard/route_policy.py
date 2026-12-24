@@ -73,6 +73,13 @@ PUBLIC_EXCEPTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/identity/unlock/password/options"):
         "Issues the one-use password-unlock challenge. The caller has no "
         "session yet — obtaining one is the point of the call.",
+    ("GET", "/api/identity/unfinished/start-again"):
+        "What would become of the chosen name; the same refusals as the next.",
+    ("POST", "/api/identity/unfinished/start-again"):
+        "Begins the set-up again while it has no password yet, where the "
+        "browser that could go on is gone and so nobody can sign in. The "
+        "route itself refuses unless it is asked at the computer, the set-up "
+        "is unfinished and nothing was made here yet (start_again.py).",
     ("GET", "/api/identity/unlock/preparation"):
         "Root-ceremony preparation sealed to the existing personal audited "
         "recipient. Only ciphertext is exposed before authentication.",

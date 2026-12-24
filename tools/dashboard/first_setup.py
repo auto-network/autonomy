@@ -292,6 +292,11 @@ def _by_the_computer_itself(scope) -> bool:
         os.environ.get(BIND_ENV) in LOOPBACK and _host_name(_header(scope, b"host")) in LOCAL_NAMES)
 
 
+def at_the_computer(scope) -> bool:
+    """Whether the person sits at this computer, set up already or not."""
+    return not _other_site(scope) and _by_the_computer_itself(scope)
+
+
 def door(scope) -> str | None:
     """How this caller is allowed to set the dashboard up: ``local``,
     ``code``, or not at all."""

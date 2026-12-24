@@ -56,6 +56,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import uuid
 import tempfile
 import time
@@ -67,7 +68,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools.graph import settings_ops
-from tools.dashboard import api_auth
+from tools.dashboard import api_auth, first_setup, unfinished_setup
 from tools.dashboard.network_routes import _mock_mode
 from tools.dashboard import personal_profile
 from tools.dashboard.personal_profile import personal_identity_member
@@ -301,7 +302,6 @@ async def get_status(request: Request) -> JSONResponse:
         human_auth_enrolled,
         session_from_request,
     )
-    from tools.dashboard import first_setup
     disabled = gate_disabled()
     if _mock_mode():
         # The mock dashboard has no settings DB; land deterministically
@@ -378,7 +378,13 @@ async def get_status(request: Request) -> JSONResponse:
         from tools.dashboard import passkey_gate
         with contextlib.suppress(Exception):    # only a sentence of the Credentials page
             gate = await asyncio.to_thread(passkey_gate.in_use)
+    # Name and key are here, the password isn't yet (unfinished_setup.py).
+    setup = None
+    if identity is not None and await asyncio.to_thread(unfinished_setup.held, personal.payload["armored_private_key"]):
+        setup = {"unfinished": True, "at_computer": first_setup.at_the_computer(request.scope),
+                 "recovery_saved": _factor_policy_state(personal)["recovery"] is not None}
     return JSONResponse({
+        **({"setup": setup} if setup else {}),
         # Removing a passkey ends the gate's sessions: Credentials says so.
         **({"gate_in_use": True} if gate else {}),
         **({"sign_in_first": True} if sign_in_first else {}),
@@ -472,19 +478,22 @@ async def post_personal(request: Request) -> JSONResponse:
         )}, status_code=400)
     display_name = display_name.strip()
 
-    from tools.dashboard import first_setup
     door = first_setup.door_name(request.scope)
 
     from tools.network.idkit.armor import (
         ArmorError,
         armor_root_pub,
+        armor_version,
         canonicalize_armor,
     )
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
     try:
         # Either armor version: existing identities are v1, new ones are v2.
         canonical_armor = canonicalize_armor(body["armored_private_key"])
         armor_data = {"root_pub": armor_root_pub(canonical_armor)}
-    except ArmorError as e:
+        if armor_version(canonical_armor) == 3:
+            unfinished_setup.no_longer_a_hold(parse_armored_envelope(canonical_armor)["factors"])
+    except (ArmorError, ValueError) as e:
         return JSONResponse({"ok": False, "error": (
             f"refusing to store: not a canonical password-encrypted key "
             f"armor (I1 — plaintext key material must never be persisted): {e}"
@@ -515,6 +524,16 @@ async def post_personal(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "delegate_audited_public_key must be the root-derived X25519 public key as 64 lowercase hex characters"
         )}, status_code=400)
+    # A key that only the browser's hold opens: the person may have to begin
+    # again, so the stores are copied as they are now (start_again.py).
+    if armor_version(canonical_armor) == 3 and unfinished_setup.held(canonical_armor):
+        from tools.dashboard import start_again
+        try:
+            await asyncio.to_thread(start_again.keep)
+        except Exception:
+            _LOG.exception("the set-up can't be made repeatable; no key stored")
+            return JSONResponse({"ok": False, "error": "This computer couldn\u2019t store what it needs. Nothing was made; try again."},
+                                status_code=500)
     payload = {
         "armored_private_key": canonical_armor,
         "root_pub": root_pub,
@@ -1160,6 +1179,7 @@ async def post_factor_policy_preview(request: Request) -> JSONResponse:
             ), "generation": state["generation"]}, status_code=409)
         projected = _project_factor_policy(state, body["operations"])
         _validate_passkey_bindings(projected)
+        unfinished_setup.no_longer_a_hold(projected["factors"], before=state["factors"])
     except (TypeError, ValueError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({
@@ -1259,6 +1279,47 @@ def _refresh_passkey_gate(*, removed: bool = False) -> None:
         _LOG.warning("passkey gate not refreshed", exc_info=True)
 
 
+def _onto_the_disk() -> None:
+    """What was just stored in the person's store survives a power cut."""
+    from contextlib import closing
+
+    from tools.graph.db import _org_db_path
+    try:
+        with closing(sqlite3.connect(str(_org_db_path("personal")), timeout=15)) as conn:
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA wal_checkpoint(FULL)")
+    except sqlite3.Error:
+        _LOG.warning("the finished key is stored; when it reaches the disk is left to SQLite", exc_info=True)
+
+
+async def start_setup_again(request: Request) -> JSONResponse:
+    """GET: what would become of the chosen name. POST {"start_again": true}:
+    begin the unfinished set-up again (start_again.py). Only at the computer."""
+    from starlette.background import BackgroundTask
+
+    from tools.dashboard import start_again
+    if not first_setup.at_the_computer(request.scope):
+        return JSONResponse({"ok": False, "error": "Go to the computer Autonomy runs on. It can begin again only there."}, status_code=403)
+    if not await asyncio.to_thread(unfinished_setup.unfinished):
+        return JSONResponse({"ok": False, "error": "This account is finished. There is nothing to begin again."}, status_code=409)
+    if request.method == "GET":
+        return JSONResponse({"ok": True, "name": await asyncio.to_thread(start_again.name_after)})
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if body != {"start_again": True}:
+        return JSONResponse({"ok": False, "error": "send start_again"}, status_code=400)
+    try:
+        name = await asyncio.to_thread(start_again.start_again)
+    except start_again.Refused as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except Exception:
+        _LOG.exception("the set-up could not begin again")
+        return JSONResponse({"ok": False, "error": "That didn\u2019t work. Try again."}, status_code=500)
+    return JSONResponse({"ok": True, "name": name}, background=BackgroundTask(start_again.end_worker))
+
+
 async def post_factor_policy_commit(request: Request) -> JSONResponse:
     """Atomically install one root-authorized factor-policy generation."""
     try:
@@ -1292,6 +1353,7 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
             ), "generation": state["generation"]}, status_code=409)
         projected = _project_factor_policy(state, body["operations"])
         _validate_passkey_bindings(projected)
+        unfinished_setup.no_longer_a_hold(projected["factors"], before=state["factors"])
 
         from tools.network.idkit.armor import canonicalize_armor
         from tools.network.idkit.canonical import canonical_json
@@ -1352,6 +1414,12 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             f"could not store factor-policy generation: {exc}"
         )}, status_code=500)
+    if unfinished_setup.held(member.payload["armored_private_key"]) and not unfinished_setup.held(canonical_armor):
+        # The password took the hold's place, and the browser forgets the hold
+        # once this is answered: so it is on the disk before.
+        from tools.dashboard import start_again
+        await asyncio.to_thread(_onto_the_disk)
+        await asyncio.to_thread(start_again.forget)
     # The enrollment row and the armor's factor go together: a credential the
     # new policy no longer names loses its row in the same request. After the
     # armor is stored, so a refused or failed commit removes nothing.
@@ -2431,6 +2499,7 @@ ROUTES = [
     Route("/api/identity/unlock-state", get_unlock_state, methods=["GET"]),
     Route("/api/identity/personal", get_personal, methods=["GET"]),
     Route("/api/identity/personal", post_personal, methods=["POST"]),
+    Route("/api/identity/unfinished/start-again", start_setup_again, methods=["GET", "POST"]),
     Route("/api/identity/profile", get_profile, methods=["GET"]),
     Route("/api/identity/profile", patch_profile, methods=["PATCH"]),
     Route("/api/identity/profile/avatar", post_avatar, methods=["POST"]),

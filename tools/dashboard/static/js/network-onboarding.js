@@ -178,11 +178,20 @@
 
   async function _createIdentity(name, password, confirm) {
     await _checkStep1(name, password, confirm);
+    var armor = await _storeIdentity(name, function (pair) { return _idI().armorSeed(pair.seed, pair.pubHex, password); });
+    // The identity exists from here on: nothing below may send the person
+    // back to step 1, where Continue would only meet "already exists".
+    return _finishSetup(armor, password);
+  }
+
+  // Make the person's key, seal it with *seal* and store it with this
+  // computer's own entry. Returns the sealed key.
+  async function _storeIdentity(name, seal) {
     var I = _idI();
     var pair = await I.generateEd25519();
     var armor, auditedPublic, localRosterEntry;
     try {
-      armor = await I.armorSeed(pair.seed, pair.pubHex, password);
+      armor = await seal(pair);
       var vault = await _deps.load('./ceremony/vault-unlock.js');
       auditedPublic = (await vault.deriveAuditedRecipient(pair.seed)).publicKeyHex;
       var fleet = await _deps.load('./ceremony/fleet-enrollment.js');
@@ -201,16 +210,198 @@
       pair.seed.fill(0);
       pair.seed = null;
     }
-    await _postJson('/api/identity/personal', {
+    var body = {
       display_name: name,
       armored_private_key: armor,
       root_pub: pair.pubHex,
       delegate_audited_public_key: auditedPublic,
       local_roster_entry: localRosterEntry,
-    });
-    // The identity exists from here on: nothing below may send the person
-    // back to step 1, where Continue would only meet "already exists".
-    return _finishSetup(armor, password);
+    };
+    try {
+      await _postJson('/api/identity/personal', body);
+    } catch (e) {
+      // The answer may be what was lost, not the key.
+      var there = await _fetchJson('/api/identity/personal').catch(function () { return {}; });
+      if (there.armored_private_key !== armor) throw e;
+    }
+    return armor;
+  }
+
+  // ── the new order: the password only at the final address ──────────
+  // What the pages of the set-up call. The key's part is in
+  // ceremony/setup-hold.js, which says what a hold is and where it lies.
+
+  function _hold() { return _deps.load('./ceremony/setup-hold.js'); }
+
+  // {state, name, recoverySaved, atComputer}. state: 'none' (nobody yet),
+  // 'here' (unfinished, and this browser can go on), 'elsewhere' (unfinished,
+  // begun in another browser), 'finished'. Rejects when it can't be read:
+  // that is none of the four.
+  async function heldState() {
+    var H = await _hold();
+    var status = await _fetchJson('/api/identity/status');
+    var person = status.personal_identity;
+    var setup = status.setup || {};
+    var said = { state: 'none', name: (person || {}).display_name || '',
+      recoverySaved: !!setup.recovery_saved, atComputer: !!setup.at_computer };
+    if (!person) return said;
+    if (!setup.unfinished) {
+      H.forgetHold();              // it opens nothing any more; nothing stays
+      said.state = 'finished';
+      return said;
+    }
+    said.state = await _holdFits(H) ? 'here' : 'elsewhere';
+    // No sign-in came along (My Tailnet), or it ended: the hold signs in.
+    if (said.state === 'here' && !status.signed_in) await _signInUnfinished();
+    return said;
+  }
+
+  // The unfinished key, opened by what this page has; the caller zeroes the seed.
+  async function _openUnfinished() {
+    var armor = (await _fetchJson('/api/identity/personal')).armored_private_key;
+    var H = await _hold();
+    return H.openWithHold(armor, H.keptHold());
+  }
+
+  async function _holdFits(H) {
+    if (!H.keptHold()) return false;
+    try {
+      (await _openUnfinished()).seed.fill(0);
+      return true;
+    } catch (e) {
+      if (e && e.message === H.HOLD_ELSEWHERE) return false;
+      throw e;
+    }
+  }
+
+  // Step 2, the choice confirmed: the key is made and sealed with a hold
+  // this browser keeps. The hold is kept before the key is stored, so there
+  // is never a key that nobody opens.
+  var _beginning = null;
+  function beginHeld(opts) {
+    _beginning = _beginning || _begin(opts || {}).finally(function () { _beginning = null; });
+    return _beginning;
+  }
+
+  async function _begin(opts) {
+    var name = String(opts.name || '').trim();
+    if (!name) throw new Error('enter your name');
+    var H = await _hold();
+    var now = await heldState();
+    if (now.state === 'here') return { ok: true };         // a second tap, or the page came back
+    if (now.state === 'elsewhere') throw new Error(H.HOLD_ELSEWHERE);
+    if (now.state === 'finished') throw new Error('Autonomy is set up here already.');
+    var hold = H.newHold();
+    if (!H.keepHold(hold)) throw new Error(H.NOT_KEPT);
+    var armor;
+    try {
+      armor = await _storeIdentity(name, function (pair) {
+        return H.sealWithHold({ rootSeed: pair.seed, rootPub: pair.pubHex, hold: hold });
+      });
+    } catch (e) {
+      // Kept when it can't be told whether the key was stored.
+      var after = await heldState().catch(function () { return null; });
+      if (after && after.state === 'none') H.forgetHold();
+      if (!after || after.state !== 'here') throw e;
+      armor = (await _fetchJson('/api/identity/personal')).armored_private_key;
+    }
+    _ceremonyRoot = null;          // the passkey comes later, at another address
+    return { ok: true, setupFailures: await _finishSetup(armor, hold) };
+  }
+
+  // The link of "Open it": today's sign-in (once, ten minutes) with the hold
+  // beside it, both behind the #. On a Tailnet there is no sign-in to carry;
+  // the hold signs in there.
+  async function handOverLink() {
+    var H = await _hold();
+    var hold = H.keptHold();
+    if (!hold) throw new Error(H.HOLD_ELSEWHERE);
+    var st = await _fetchJson('/api/network/remote-access/status');
+    if (st.mode === 'tailscale' && st.origin) return H.linkWithHold(st.origin.replace(/\/$/, '') + '/welcome', hold);
+    var link = await _postJson('/api/network/remote-access/handoff', {});
+    return H.linkWithHold(link.url, hold);
+  }
+
+  async function takeHold() { return (await _hold()).takeHold(window); }
+
+  // The sign-in of an unfinished set-up; nothing is typed. The same proof as
+  // a password's (unlock.js): the key signs the challenge.
+  async function _signInUnfinished(open) {
+    var phases = await _deps.load('./ceremony/signon-phases.js');
+    var minted = await _postJson('/api/identity/unlock/password/options', {});
+    var encrypted = await phases.fetchPreparation(window.fetch.bind(window));
+    var opened = await (open || _openUnfinished)();
+    var signature, prepared;
+    try {
+      signature = _signI().bytesToHex(await crypto.subtle.sign('Ed25519', opened.signingKey, new TextEncoder().encode(
+        'autonomy.identity.unlock.v1\n' + _signI().canonicalJson({ v: 1, challenge: minted.challenge, origin: minted.origin }))));
+      prepared = await phases.prepareSignon(opened.seed, encrypted, window.AutonomyNetworkSession);
+    } finally { opened.seed.fill(0); }
+    await _postJson('/api/identity/unlock/password', { challenge: minted.challenge, signature: signature });
+    await phases.submitSignon(prepared, window.fetch.bind(window));
+  }
+
+  // Three ways back in, 1: a new code is made and shown; it is stored, and
+  // tried, only when the person says it is saved.
+  async function newRecovery() {
+    if ((await heldState()).recoverySaved) return { saved: true };
+    if (!_pendingRecovery) {
+      var fresh = await (await _hold()).newRecoveryCode();
+      var before = false;           // shown here once and not said to be saved: that one counts for nothing
+      try { before = localStorage.getItem(_shownKey()) === '1'; localStorage.setItem(_shownKey(), '1'); } catch (e) { /* not known */ }
+      _pendingRecovery = { code: fresh.code, printable: fresh.printable, renewed: before };
+    }
+    return { printable: _pendingRecovery.printable, renewed: !!_pendingRecovery.renewed };
+  }
+
+  async function storeRecovery() {
+    if (!_pendingRecovery) return { saved: true };
+    var H = await _hold();
+    await H.storeRecovery({ hold: H.keptHold(), code: _pendingRecovery.code });
+    try { localStorage.removeItem(_shownKey()); } catch (e) { /* a stale notice at worst */ }
+    _dropRecovery();
+    return { saved: true };
+  }
+
+  // "Use my recovery code", where the browser of the set-up is gone: the code
+  // signs in and gives this browser a hold of its own; the steps go on as
+  // if the set-up had been begun here.
+  async function resumeWithRecovery(printable) {
+    var recovery = await _deps.load('./ceremony/recovery.js');
+    var H = await _hold();
+    var code;
+    try { code = await recovery.decodeRecoveryCode(String(printable || '').trim()); }
+    catch (e) { throw new Error('That isn\u2019t a recovery code. Check the characters.'); }
+    var open = function () { return H.openWithCode({ code: code }); };
+    var opened;
+    try { opened = await open(); }
+    catch (e) {
+      if (e && e.name === 'TypeError') throw e;             // the connection, not the code
+      throw new Error('That isn\u2019t the recovery code of this set-up.');
+    }
+    try {
+      if (!(await _fetchJson('/api/identity/status')).signed_in) await _signInUnfinished(open);
+      await H.takeOver({ opened: opened });
+    } finally { opened.seed.fill(0); code.fill(0); }
+    return { ok: true };
+  }
+
+  // 2: the password comes in, the hold goes out, in one signed change.
+  async function savePassword(password) {
+    var H = await _hold();
+    var status = await _fetchJson('/api/identity/status');
+    await H.savePassword({ hold: H.keptHold(), password: password, name: (status.personal_identity || {}).display_name || '' });
+    H.forgetHold();
+    return { ok: true };
+  }
+
+  // Begin again from nothing: only at the computer, only while unfinished.
+  // The page has asked before.
+  async function restartUnfinished() {
+    await _postJson('/api/identity/unfinished/start-again', { start_again: true });
+    (await _hold()).forgetHold();
+    _dropRecovery();
+    return { ok: true };
   }
 
   // Finish the personal domain locally, as a sign-in does but without the
@@ -968,6 +1159,15 @@
     openSecret: openSecret,
     canCreatePasskey: _canMakePasskey,
     hasRecoveryCode: hasRecoveryCode,
+    beginHeld: beginHeld,
+    heldState: heldState,
+    handOverLink: handOverLink,
+    takeHold: takeHold,
+    newRecovery: newRecovery,
+    storeRecovery: storeRecovery,
+    resumeWithRecovery: resumeWithRecovery,
+    savePassword: savePassword,
+    restartUnfinished: restartUnfinished,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.
     _internals: {

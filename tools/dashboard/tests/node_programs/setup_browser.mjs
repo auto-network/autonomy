@@ -1,0 +1,57 @@
+/* One browser at the set-up's page, with the real ceremony code against a
+ * real dashboard (test_setup_new_order.py). Reads {base, url, local, session,
+ * cookies, steps} on stdin; each step is [function of AutonomyOnboarding,
+ * argument]. Prints what each answered and what the browser holds then. */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const js = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../static/js');
+const { JSDOM } = createRequire(import.meta.url)('jsdom');
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const q = JSON.parse(Buffer.concat(chunks).toString());
+
+const dom = new JSDOM('<!doctype html><body></body>', { url: q.url || q.base + '/welcome', runScripts: 'outside-only' });
+const w = dom.window;
+w.__AUTONOMY_WELCOME_SHELL__ = true;
+Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
+w.TextEncoder = TextEncoder; w.Uint8Array = Uint8Array;
+for (const [name, held] of [['localStorage', q.local], ['sessionStorage', q.session]]) {
+  if (held === null) Object.defineProperty(w, name, { get() { throw new Error('denied'); } });
+  else for (const [k, v] of Object.entries(held || {})) w[name].setItem(k, v);
+}
+const cookies = { ...(q.cookies || {}) };
+const asked = [];
+const lose = new Set(q.lose || []);          // answers that never arrive
+const fetchHere = async (url, options = {}) => {
+  const where = String(url).startsWith('http') ? String(url) : q.base + url;
+  const headers = { Origin: q.base, ...(options.headers || {}), Cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') };
+  const answer = await fetch(where, { method: options.method || 'GET', headers, body: options.body, redirect: 'manual' });
+  for (const line of answer.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); cookies[pair.slice(0, i)] = pair.slice(i + 1); }
+  const route = `${options.method || 'GET'} ${String(url).split('?')[0]}`;
+  asked.push(`${route} ${answer.status}`);
+  if (lose.delete(route)) throw new TypeError('Failed to fetch');
+  return answer;
+};
+w.fetch = fetchHere;
+const native = globalThis.fetch;
+globalThis.window = w;
+for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(globalThis, name, { configurable: true, get: () => w[name] });
+await import(path.join(js, 'network-signon.mjs'));
+w.eval(fs.readFileSync(path.join(js, 'network-identity.js'), 'utf8'));
+w.eval(fs.readFileSync(path.join(js, 'network-onboarding.js'), 'utf8'));
+const O = w.AutonomyOnboarding;
+O._internals.deps.load = (p) => import(path.join(js, p));
+globalThis.fetch = (url, options) => (String(url).startsWith('/') ? fetchHere(url, options) : native(url, options));
+
+const said = [];
+for (const [name, argument] of q.steps) {
+  try { said.push({ ok: await O[name](argument) }); }
+  catch (e) { said.push({ error: (e && e.message) || String(e), where: q.trace ? e.stack : undefined }); }
+}
+const dump = (name) => { try { return { ...w[name] }; } catch (e) { return null; } };
+process.stdout.write(JSON.stringify({ said, asked, cookies, local: dump('localStorage'), session: dump('sessionStorage'),
+  url: w.location.href }));
+process.exit(0);

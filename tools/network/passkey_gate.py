@@ -297,6 +297,8 @@ class GateApp:
 
     async def start(self, request: Request) -> Response:
         record = self.runtime.record()
+        if record.get("setup_unfinished"):
+            return _html(_unfinished_page())
         rd = self._redirect_target(record, request.query_params.get("rd"))
         enrolled = self._rp_for(record, self._request_host(request)) is not None
         return _html(_login_page(rd, enrolled=enrolled))
@@ -381,6 +383,8 @@ class GateApp:
     async def enroll_page(self, request: Request) -> Response:
         record = self.runtime.record()
         token = request.query_params.get("token")
+        if record.get("setup_unfinished"):
+            return _html(_unfinished_page())
         if token is None:
             # First use: the registration waits for the operator's Central approval.
             rd = self._redirect_target(record, request.query_params.get("rd"))
@@ -399,6 +403,8 @@ class GateApp:
         body = await _json_body(request)
         token = body.get("token") if isinstance(body, dict) else None
         record = self.runtime.record()
+        if record.get("setup_unfinished"):
+            return JSONResponse({"ok": False, "error": "the set-up isn't finished"}, status_code=403)
         # No token is a first use, which the dashboard holds for Central approval.
         if token is not None and not enrollment_open(record, token):
             return JSONResponse({"ok": False, "error": "enrollment is closed"}, status_code=403)
@@ -823,15 +829,38 @@ document.getElementById('go').addEventListener('click',enroll);
 """)
 
 
+#: Said wherever an address opens before its set-up has a password.
+GO_ON_THERE = ("Go on at your computer.", "Open Autonomy there. It brings you back here with a new link.")
+ON_A_PHONE = "The set-up was begun there. When it\u2019s finished, you can sign in here."
+
+
+def _unfinished_page() -> str:
+    title, line = GO_ON_THERE
+    return _page("Autonomy", f'<div data-testid="gate-go-on-at-computer"><h1>{title}</h1><p id="line">{line}</p></div>', f"""
+if(/Android|iPhone|iPad|Mobile/.test(navigator.userAgent))document.getElementById('line').textContent={_js_string(ON_A_PHONE)};
+""")
+
+
 def _handoff_page() -> str:
     return _page("Autonomy", (
         "<h1>Opening your dashboard</h1><p id=\"wait\">Signing you in…</p>"), """
 (function(){
-  var m=/[#&]t=([A-Za-z0-9_-]+)/.exec(location.hash||'');
+  var hash=location.hash||'';
+  var m=/[#&]t=([A-Za-z0-9_-]+)/.exec(hash);
   var token=m?m[1]:'';
   // The token never stays in the address bar or the history.
   try{history.replaceState(null,'',location.pathname);}catch(e){}
+  // A set-up without its password yet hands over what opens it, for this tab
+  // (static/js/ceremony/setup-hold.js). It is never sent anywhere.
+  var h=/[#&]h=([A-Za-z0-9_-]{43})(?:&|$)/.exec(hash);
+  if(h){try{sessionStorage.setItem('autonomy.setup.hold',h[1]);}catch(e){}}
   function expired(){
+    if(h){
+      try{sessionStorage.removeItem('autonomy.setup.hold');}catch(e){}
+      document.querySelector('h1').textContent="""+_js_string(GO_ON_THERE[0])+""";
+      document.getElementById('wait').textContent="""+_js_string(GO_ON_THERE[1])+""";
+      return;
+    }
     document.querySelector('h1').textContent='This link has expired';
     document.getElementById('wait').textContent='Go back to your dashboard on the computer you set it up on and choose Open your new dashboard again.';
   }

@@ -590,6 +590,11 @@ def identity_credentials(rp_id: str, exclude: set | frozenset = frozenset()) -> 
         return []
 
 
+def _setup_unfinished() -> bool:
+    from tools.dashboard import unfinished_setup
+    return unfinished_setup.unfinished()
+
+
 def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()) -> dict:
     """What the helper reads: public credential data and the enrollment
     hash, never the token, never the vault. The relying party is the
@@ -620,6 +625,8 @@ def projection(hostname: str, dashboard_upstream: str, gated_hosts: tuple[str, .
             {"open": True, "token_sha256": enrollment["token_sha256"], "expires_at": enrollment["expires_at"]}
             if enrollment and enrollment.get("open") else None
         ),
+        # No password yet: nobody registers here, they go on at the computer.
+        "setup_unfinished": _setup_unfinished(),
         # Only ids: the helper reports "waiting for approval" to the page
         # that registered one, and nothing pending ever signs in.
         "pending": sorted(row["credential_id"] for row in payload.get("pending") or []),

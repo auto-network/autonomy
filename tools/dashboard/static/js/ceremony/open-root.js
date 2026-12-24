@@ -502,6 +502,12 @@ export async function openRoot({ title = 'Approve', detail = '', mount, signal, 
   injectStyles();
   const model = await loadModel();
   if (signal?.aborted) return null;
+  // The set-up before its password: nothing can be asked for yet, and the
+  // browser it was begun in opens the key by itself.
+  if (model.v3 && model.envelope.factors.some((f) => f.factor_id === 'hold')) {
+    const setup = await import('./setup-hold.js');
+    return setup.openWithHold(model.armor, setup.keptHold());
+  }
   if (model.v3) return openRootPolicy(model, { title, detail, mount, signal, view });
   // loadModel refuses every non-v3 armor, so this line is unreachable; it
   // exists so a future model shape fails loudly instead of silently.
