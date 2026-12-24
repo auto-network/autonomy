@@ -447,9 +447,15 @@ def test_compose_passes_on_what_the_installer_found():
 def test_the_guides_send_the_first_visit_to_the_local_door():
     guide = (REPO_ROOT / "deploy" / "install" / "INSTALL.md").read_text()
     assert "Open `https://localhost:8080`" not in guide
-    assert "-p 127.0.0.1:80:8081" in guide
-    for text in (guide, (REPO_ROOT / "DEPLOY.md").read_text()):
-        assert "# → https://localhost:8080" not in text
+    assert guide.count("# → http://localhost  (or :8088 / :8089") == 2      # after each installer
+    guides = [REPO_ROOT / "README.md", REPO_ROOT / "DEPLOY.md", *(REPO_ROOT / "deploy" / "install").rglob("*.md")]
+    for path in guides:
+        text = path.read_text()
+        assert "# → https://localhost:8080" not in text, path
+        # A container started by hand opens the local door as well.
+        for block in re.findall(r"```.*?```", text, re.S):
+            if re.search(r"docker run\b", block) and re.search(r"(-p|--publish)[ =]\S*:8080\b", block):
+                assert re.search(r"(-p|--publish)[ =]127\.0\.0\.1:\d+:8081\b", block), path
 
 
 @BOTH
