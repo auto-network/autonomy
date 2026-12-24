@@ -198,6 +198,26 @@ def test_two_who_ask_at_once_get_a_connection_each(monkeypatch):
     assert beads._dials == {}
 
 
+@pytest.mark.parametrize("known, limit", [(False, 0.2), (True, 0.5)])
+def test_whoever_always_comes_second_waits_no_longer_either(monkeypatch, known, limit):
+    """Several threads and the loop dial at once, and the connection the loop
+    waited for is another's each time."""
+    tracker = Tracker(monkeypatch, takes=0.15)
+    monkeypatch.setattr(beads, "LOOP_WAITS_FOR_KNOWN_S", 0.5)
+    monkeypatch.setattr(beads.pymysql, "connect", lambda **kw: tracker.connect(**kw) and None)  # taken already
+    if known:
+        beads._answered.add(("tracker", 3307))
+
+    async def ask():
+        with pytest.raises(OSError):
+            for _ in range(20):
+                beads._connect(None)
+            raise AssertionError("it never ended")
+    began = time.monotonic()
+    silence, _ = _longest_silence(ask)
+    assert silence < limit + 0.1 and time.monotonic() - began < limit + 0.5
+
+
 def test_the_watcher_asks_beside_the_loop():
     from tools.dashboard import server
 

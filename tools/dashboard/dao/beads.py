@@ -299,6 +299,7 @@ def _connect(org: str | None) -> pymysql.Connection:
     server = (str(p["host"]), int(p["port"]))
     key = (server, org or "")
     limit = CONNECT_S if not _on_a_loop() else LOOP_WAITS_FOR_KNOWN_S if server in _answered else LOOP_WAITS_S
+    asked = time.monotonic()
     while True:
         with _unreachable_lock:
             until, _backoff = _unreachable.get(server, (0.0, 0.0))
@@ -310,7 +311,7 @@ def _connect(org: str | None) -> pymysql.Connection:
             dial = _dials.get(key)
             if dial is None:
                 dial = _dials[key] = _Dial(p, server, key)
-        if not dial.done.wait(max(0.0, dial.began + limit - time.monotonic())):
+        if not dial.done.wait(max(0.0, min(asked, dial.began) + limit - time.monotonic())):
             raise OSError(f"dolt at {server[0]}:{server[1]} has not answered yet")
         if dial.failed is not None:
             raise dial.failed
@@ -318,7 +319,8 @@ def _connect(org: str | None) -> pymysql.Connection:
             conn, dial.conn = dial.conn, None
             if _dials.get(key) is dial:
                 del _dials[key]
-        # None: somebody else who waited has it. One that has lain here for
+        # None: somebody else who waited has it, and this caller goes on with
+        # what is left of its time. One that has lain here for
         # long may be dead by now.
         if conn is not None and (time.monotonic() - dial.made < 60 or _alive(conn)):
             return conn
