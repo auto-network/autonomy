@@ -361,6 +361,15 @@ def _resolve_entrypoints(
 # ── Public load_enabled ──────────────────────────────────────────────
 
 
+def register_all_schemas() -> None:
+    """Import every plugin's settings schemas, enabled or not: for a process
+    that runs no plugin but must know what their sets declare. One that can't
+    be imported raises, since the caller would otherwise act without knowing."""
+    for plugin in discover():
+        for spec in plugin.manifest.entrypoints.schemas or []:
+            _resolve_attr(spec)
+
+
 def load_enabled(
     *,
     plugins_dir: Path | None = None,

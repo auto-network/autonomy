@@ -29,6 +29,7 @@ import re
 from urllib.parse import urlsplit
 
 from tools.graph.schemas.registry import (
+    own_computers_only,
     append_only_log,
     publication_band,
     SchemaValidationError,
@@ -377,6 +378,7 @@ class MissionContentV1(SettingSchema):
 
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @append_only_log(key="mission_id:pillar_id:uuid")
 class MissionChatV1(SettingSchema):
     """One chat MESSAGE. Key: ``<mission_id>:<pillar_id>:<uuid>``.

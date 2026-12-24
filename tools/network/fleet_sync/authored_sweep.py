@@ -121,19 +121,22 @@ _LIVE_SETTINGS = (
 )
 
 
-def count_live_rows(conn: sqlite3.Connection) -> int:
-    """How many rows a whole copy of this store has, for its share on a page.
+def count_live_rows(conn: sqlite3.Connection, projection: Projection = Projection.FULL) -> int:
+    """How many rows a whole copy of this store has, for its share on a page:
+    for another member's computer, of what it is given.
 
     The sender counts once, before its first page, and a receiver counts its
     own with the same function: a finished copy holds as many. Only for
     showing; nothing is decided by it. Attachments are left out, because a row
     of theirs lands only with its bytes, which are fetched after the copy.
     """
+    def where(table: str) -> str:
+        said = [f"({predicate_sql(projection, table)})"] if projection is not Projection.FULL else []
+        if table == "settings":
+            said.append(_LIVE_SETTINGS)
+        return " WHERE " + " AND ".join(said) if said else ""
     return sum(
-        int(conn.execute(
-            f'SELECT COUNT(*) FROM "{table}"'
-            + (f" WHERE {_LIVE_SETTINGS}" if table == "settings" else "")
-        ).fetchone()[0])
+        int(conn.execute(f'SELECT COUNT(*) FROM "{table}"{where(table)}').fetchone()[0])
         for table in _sweepable_tables() if table != "attachments"
     )
 

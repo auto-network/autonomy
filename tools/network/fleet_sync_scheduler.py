@@ -1664,11 +1664,11 @@ class _ServeSession:
                 return True
         return False
 
-    def count_live_rows(self) -> int:
+    def count_live_rows(self, projection: Projection = Projection.FULL) -> int:
         from tools.network.fleet_sync.authored_sweep import count_live_rows
 
         conn, _catalog = self._bound()
-        return count_live_rows(conn)
+        return count_live_rows(conn, projection)
 
     # -- from the event loop --
 
@@ -2981,9 +2981,9 @@ class FleetSyncScheduler:
         #: cannot cover this store's pinned bootstrap is not pulled again,
         #: and those already said once (auto-hv2u5).
         self._bootstrap_waits: dict[tuple[str, str], float] = {}
-        #: scope -> (rows in all, count again from then on): a peer that stays
+        #: (scope, who asks) -> (rows in all, count again from then on): a peer that stays
         #: without one author asks every round, and a large store reads much.
-        self._row_totals: dict[str, tuple[int, float]] = {}
+        self._row_totals: dict[tuple[str, Projection], tuple[int, float]] = {}
         #: scope -> (organization, operation) of a relay pull still running in
         #: the connector after this scheduler went on with its round.
         self._left_running: dict[str, tuple[str, str]] = {}
@@ -3594,12 +3594,15 @@ class FleetSyncScheduler:
         projection (design of record graph://5f2f5a49-00d §10.2). An org peer
         whose proved persona holds the host role in the fold now: the HOST
         projection, the ledger and nothing else (auto-yhsbs.4, T4), chosen
-        here and never asked for. Every other fleet or org peer: the full
-        replicated surface, byte-identical to before."""
+        here and never asked for. Another member's computer: everything but
+        the sessions of a person (MEMBER, auto-y6v2v). One's own computers,
+        through whichever hello: the full replicated surface."""
         if follow_admission:
             return Projection.PUBLIC
         if admitted_org is not None and self._host_admission(admitted_org, peer_pub):
             return Projection.HOST
+        if admitted_org is not None and not self._own_person(admitted_org, peer_pub):
+            return Projection.MEMBER
         return Projection.FULL
 
     def _own_person(self, genesis: str, peer_pub: str) -> bool:
@@ -3858,7 +3861,7 @@ class FleetSyncScheduler:
                         yield refusal
                         return
                 total_frame = None
-                if server_has_content and projection is Projection.FULL:
+                if server_has_content and projection in (Projection.FULL, Projection.MEMBER):
                     # How much there is in all, so that the other side can
                     # show a share, whether its first copy goes as a sweep or
                     # as a delta (one that holds rows of its own). The reader
@@ -3868,10 +3871,10 @@ class FleetSyncScheduler:
                     # goes on as before.
                     try:
                         if bootstrap or (await session.run(session.much_to_send, origin_watermarks))[0]:
-                            total, again_at = self._row_totals.get(scope, (0, 0.0))
+                            total, again_at = self._row_totals.get((scope, projection), (0, 0.0))
                             if time.monotonic() >= again_at:
-                                total, _waited_s, ran_s = await session.run(session.count_live_rows)
-                                self._row_totals[scope] = (total, time.monotonic() + max(5.0, 100 * ran_s))
+                                total, _waited_s, ran_s = await session.run(session.count_live_rows, projection)
+                                self._row_totals[scope, projection] = (total, time.monotonic() + max(5.0, 100 * ran_s))
                                 logger.info("fleet sync serve %s scope %r: %d row(s) in all, counted in %.2fs",
                                             peer_pub[:12], scope, total, ran_s)
                             total_frame = canonical_json({"v": protocol_version, "kind": "keepalive", "total": total})
@@ -4433,9 +4436,14 @@ class FleetSyncScheduler:
         # scope's backlog asked -- for a personal-admitted peer. An
         # org-admitted peer is answered from that organization's scope only.
         db_paths = self._blob_paths(admitted_org)
+        may_have = None
+        if self._projection_for(False, admitted_org, peer_pub) is Projection.MEMBER:
+            from tools.network.fleet_sync.blob_transport import member_may_have
+
+            may_have = member_may_have
 
         async def response():
-            frames = iter_blob_frames(db_paths, digests)
+            frames = iter_blob_frames(db_paths, digests, may_have=may_have)
             while True:
                 authorize(peer_pub)
                 frame = await asyncio.to_thread(next, frames, None)

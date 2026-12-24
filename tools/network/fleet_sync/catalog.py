@@ -42,6 +42,8 @@ from .projection import (
     host_address_ranges,
     settings_row_is_public,
     source_row_is_public,
+    member_admits,
+    member_may_know_of,
 )
 from .snapshot import _logical_address, _logical_values, _row_timestamp
 from .streaming import ensure_streaming_indexes, iter_indexed_snapshot_mutations
@@ -1941,6 +1943,27 @@ class MutationCatalog:
                        _logical_values(TABLE_POLICIES[table], row))
 
     @classmethod
+    def _projected_member_mutations(
+        cls,
+        conn: sqlite3.Connection,
+        table: str,
+        address: tuple[object, ...],
+        timestamp: int,
+        catalog_tombstone: bool,
+    ) -> Iterator[Mutation]:
+        """The MEMBER projection of one catalog entry (auto-y6v2v): the entry
+        as it is, or nothing for what stays on a person's own computers. What
+        was really deleted goes out as deleted; nothing else ever does."""
+        if catalog_tombstone:
+            if member_may_know_of(conn, table, address):
+                yield Mutation(table, address, timestamp, True, ())
+            return
+        row = cls._live_row(conn, table, address)
+        if member_admits(conn, table, row):
+            yield Mutation(table, address, timestamp, False,
+                           _logical_values(TABLE_POLICIES[table], row))
+
+    @classmethod
     def _projected_mutations(
         cls,
         conn: sqlite3.Connection,
@@ -1950,16 +1973,25 @@ class MutationCatalog:
         timestamp: int,
         catalog_tombstone: bool,
     ) -> Iterator[Mutation]:
-        """One catalog entry under a filtering projection (PUBLIC or HOST)."""
+        """One catalog entry under a filtering projection."""
+        if projection is Projection.MEMBER:
+            return cls._projected_member_mutations(conn, table, address, timestamp,
+                                                   catalog_tombstone)
         if projection is Projection.HOST:
             return cls._projected_host_mutations(conn, table, address, timestamp,
                                                  catalog_tombstone)
         return cls._projected_public_mutations(conn, table, address, timestamp,
                                                catalog_tombstone)
 
-    @staticmethod
-    def _parked_admitted(projection: Projection, mutation: Mutation) -> bool:
+    def _parked_admitted(self, projection: Projection, mutation: Mutation) -> bool:
         """Whether a parked mutation may enter a filtering projection."""
+        if projection is Projection.MEMBER:
+            values = dict(mutation.values)
+            if mutation.table == "settings":
+                values["set_id"] = mutation.address[0]
+            if mutation.tombstone:
+                return member_may_know_of(self.conn, mutation.table, mutation.address)
+            return member_admits(self.conn, mutation.table, values)
         if projection is Projection.HOST:
             return host_address_admitted(mutation.table, mutation.address)
         return mutation.table in PROJECTED_TABLES
@@ -2379,8 +2411,8 @@ class MutationCatalog:
                     continue
                 items.append(AuthoredMutation(
                     incarnation, transaction_id,
-                    projected_operation_index(int(operation), 0)
-                    if projection is not Projection.FULL else int(operation),
+                    int(operation) if projection in (Projection.FULL, Projection.MEMBER)
+                    else projected_operation_index(int(operation), 0),
                     parked,
                 ))
         # One row past the slice decides ``more``. Judging it by "the slice
@@ -2409,7 +2441,9 @@ class MutationCatalog:
                         self.conn, projection, table, address, int(raw[1]), bool(raw[2]),
                     ))
                 except WatermarkError as exc:
-                    if table == "settings" and str(address[4]) == "base":
+                    if projection is Projection.MEMBER and not member_may_know_of(self.conn, table, address):
+                        projected = []
+                    elif table == "settings" and str(address[4]) == "base":
                         logger.warning(
                             "fleet sync: catalog cites a settings base with "
                             "no live row; serving a tombstone: address=%r "
@@ -2427,7 +2461,9 @@ class MutationCatalog:
                 for k, mutation in enumerate(projected):
                     items.append(AuthoredMutation(
                         incarnation, transaction_id,
-                        projected_operation_index(int(raw[3]), k), mutation,
+                        # One entry stays one: a member's copy names it as ours does.
+                        int(raw[3]) if projection is Projection.MEMBER
+                        else projected_operation_index(int(raw[3]), k), mutation,
                     ))
                 continue
             if bool(raw[2]):

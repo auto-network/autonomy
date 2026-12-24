@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from tools.graph.schemas.registry import (
+    own_computers_only,
     SchemaValidationError,
     SettingSchema,
     field,
@@ -30,6 +31,7 @@ SYNOPSIS = {
 
 @home("organization")
 @publication_band(max="raw")
+@own_computers_only
 @keyed_per_entity(key_strategy="note_id")
 class VoiceNoteV1(SettingSchema):
     """One private organization-local note. Key: ``note_id``."""
@@ -65,6 +67,7 @@ class VoiceNoteV1(SettingSchema):
 
 @home("organization")
 @publication_band(max="raw")
+@own_computers_only
 @keyed_per_entity(key_strategy="note_id")
 class VoiceNoteV2(SettingSchema):
     """One private organization-local note. Key: ``note_id``; the payload no

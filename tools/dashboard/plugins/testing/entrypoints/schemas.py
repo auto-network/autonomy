@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from tools.graph.schemas.registry import (
+    own_computers_only,
     SchemaValidationError,
     SettingSchema,
     append_only_log,
@@ -231,6 +232,7 @@ class AgentTestObservationV1(SettingSchema):
 
 @home("organization")
 @publication_band(max="raw")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_id")
 class AgentTestTelemetryV1(SettingSchema):
     """Cumulative bounded Agent Test event counters for one session."""
@@ -262,6 +264,7 @@ class AgentTestTelemetryV1(SettingSchema):
 
 @home("organization")
 @publication_band(max="raw")
+@own_computers_only
 @append_only_log(strict=True)
 class AgentTestUsageEventV1(SettingSchema):
     """One immutable, argument-free Agent Test product-usage event."""
@@ -290,6 +293,7 @@ class AgentTestUsageEventV1(SettingSchema):
 
 @home("organization")
 @publication_band(max="raw")
+@own_computers_only
 @append_only_log(strict=True)
 class AgentTestErrorEventV1(SettingSchema):
     """One bounded operational error; test assertion failures remain run evidence."""

@@ -1379,6 +1379,30 @@ def host_readable_set_ids() -> frozenset[str]:
 _HOST_READABLE_CACHE: tuple[int, frozenset[str]] = (-1, frozenset())
 
 
+def own_computers_only(target: type) -> type:
+    """Schema decorator: rows of this organization set are a person's own
+    words to or from their sessions. They synchronize between that person's
+    computers and never go to another member's (the MEMBER projection,
+    ``tools/network/fleet_sync/projection.py``, is derived from this)."""
+    target._own_computers_only = True
+    return target
+
+
+def own_computers_only_set_ids() -> frozenset[str]:
+    """The set ids at least one registered revision of which declares
+    :func:`own_computers_only`."""
+    global _OWN_COMPUTERS_CACHE
+    if _OWN_COMPUTERS_CACHE[0] != len(SCHEMAS):
+        _OWN_COMPUTERS_CACHE = (len(SCHEMAS), frozenset(
+            key.split("#", 1)[0] for key, cls in SCHEMAS.items()
+            if cls.__dict__.get("_own_computers_only") is True
+        ))
+    return _OWN_COMPUTERS_CACHE[1]
+
+
+_OWN_COMPUTERS_CACHE: tuple[int, frozenset[str]] = (-1, frozenset())
+
+
 def declared_signer(set_id: str, revision: int) -> str:
     """The signing tier governing rows of ``set_id`` AT ``revision``.
 

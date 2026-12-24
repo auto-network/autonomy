@@ -115,7 +115,8 @@ def _scheduler(is_host):
     scheduler = object.__new__(fss.FleetSyncScheduler)
     scheduler.config = SimpleNamespace(is_host=is_host)
     scheduler._host_check_failing = {}
-    channel = _Channel({"host-machine": "host-persona", "home-machine": "home-persona"})
+    channel = _Channel({"host-machine": "host-persona", "home-machine": "home-persona", "my-other": "own-persona"})
+    channel.persona_pub = "own-persona"
     scheduler._org_channel_for_genesis = lambda genesis: channel if genesis == "G" else None
     return scheduler
 
@@ -124,11 +125,13 @@ def test_the_server_chooses_host_from_the_fold_never_from_the_request():
     hosts = {("G", "host-persona")}
     s = _scheduler(lambda genesis, persona: (genesis, persona) in hosts)
     assert s._projection_for(False, "G", "host-machine") is Projection.HOST
-    assert s._projection_for(False, "G", "home-machine") is Projection.FULL
+    assert s._projection_for(False, "G", "home-machine") is Projection.MEMBER  # another person
+    assert s._projection_for(False, "G", "my-other") is Projection.FULL        # one's own computer
+    assert s._projection_for(False, "G", "never-seen") is Projection.MEMBER    # unknown is another
     assert s._projection_for(False, None, "host-machine") is Projection.FULL   # personal
     assert s._projection_for(True, "G", "host-machine") is Projection.PUBLIC   # a follow
     hosts.clear()                                     # the role revoked at the head
-    assert s._projection_for(False, "G", "host-machine") is Projection.FULL
+    assert s._projection_for(False, "G", "host-machine") is Projection.MEMBER
 
 
 def test_a_host_pull_walks_only_the_transactions_it_is_sent_rows_of(tmp_path: Path):

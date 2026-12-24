@@ -29,6 +29,7 @@ from tools.graph.schemas.registry import (
     home,
     keyed_per_entity,
     publication_band,
+    own_computers_only,
 )
 
 ORG_SESSION_PRESENCE_SET_ID = "autonomy.org.session-presence"
@@ -57,6 +58,7 @@ STATES = ("LAUNCHING", "ACTIVE", "STOPPING")
 
 
 @home("organization")
+@own_computers_only
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="machine_pub:tmux_name")
 class OrgSessionPresenceV1(SettingSchema):

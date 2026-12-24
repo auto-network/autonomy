@@ -62,6 +62,7 @@ from __future__ import annotations
 from typing import Any
 
 from tools.graph.schemas.registry import (
+    own_computers_only,
     publication_band,
     home,
     home,
@@ -167,6 +168,7 @@ SYNOPSIS = {
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @singleton(key="default")
 class CoordinatorV1(SettingSchema):
     """Singleton live coordinator binding. Key: ``default``."""
@@ -212,6 +214,7 @@ class CoordinatorV1(SettingSchema):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name")
 class CoordinatorCanvasV1(SettingSchema):
     """``{ageMin, question, context, quickReplies[]}`` — coordinator's banger."""
@@ -293,6 +296,7 @@ class CoordinatorCanvasV1(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @singleton(key="default")
 class OperatorMessageToCoordinatorV1(SettingSchema):
     """``{text, sentAt}`` — operator's latest message back to coordinator."""
@@ -379,6 +383,7 @@ def _validate_tile_common(cls, payload: Any) -> None:
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name[:tile_id]")
 class CoordinatorTileV1(SettingSchema):
     """Per-(coordinator, peer) tile. Key: ``<coord>:<peer-session>``.
@@ -422,6 +427,7 @@ class CoordinatorTileV1(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name[:tile_id]")
 class CoordinatorTileV2(SettingSchema):
     """Per-peer-session tile. Key: ``<peer-session>``.
@@ -512,6 +518,7 @@ class CoordinatorTileV2(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name[:tile_id]")
 class CoordinatorTileV3(SettingSchema):
     """Per-peer-session tile, ``ageMin``-free. Key: ``<peer-session>``.
@@ -655,6 +662,7 @@ def _validate_thread_common(cls, payload: Any) -> None:
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name")
 class CoordinatorThreadV1(SettingSchema):
     """Per-(coordinator, peer) thread. Key: ``<coord>:<peer-session>``.
@@ -702,6 +710,7 @@ class CoordinatorThreadV1(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name")
 class CoordinatorThreadV2(SettingSchema):
     """Per-peer-session thread. Key: ``<peer-session>``.
@@ -762,6 +771,7 @@ class CoordinatorThreadV2(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @keyed_per_entity(key_strategy="session_name")
 class CoordinatorThreadV3(SettingSchema):
     """Per-peer-session thread, ``ageMin``-free. Key: ``<peer-session>``.
@@ -858,6 +868,7 @@ class CoordinatorThreadV3(SettingSchema):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @append_only_log(key="uuid_v4")
 class CoordinatorDecisionV1(SettingSchema):
     """Append-only operator decision row. Key: uuid, payload describes the tap.
@@ -998,6 +1009,7 @@ class Custom(CoordinatorDecisionV1):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="sprint_id")
 class CoordinatorSprintV1(SettingSchema):
     """Per-sprint-id editorial card. Key: ``<sprint-id>``.
@@ -1100,6 +1112,7 @@ class CoordinatorSprintV1(SettingSchema):
 
 
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @keyed_per_entity(key_strategy="sprint_id")
 class CoordinatorSprintV2(SettingSchema):
     """Per-sprint-id editorial card, ``ageMin``-free. Key: ``<sprint-id>``.
@@ -1214,6 +1227,7 @@ class CoordinatorSprintV2(SettingSchema):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="bead_id")
 class CoordinatorBeadV1(SettingSchema):
     """Coordinator-curated bead summary. Key: ``<bead-id>``."""
@@ -1278,6 +1292,7 @@ class CoordinatorBeadV1(SettingSchema):
 #: things; reading this as "anywhere but personal" refuses
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
+@own_computers_only
 @home("organization")
 @keyed_per_entity(key_strategy="decision_id")
 class CoordinatorConvergentDecisionV1(SettingSchema):
@@ -1333,6 +1348,7 @@ class CoordinatorConvergentDecisionV1(SettingSchema):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="followup_id")
 class CoordinatorOpenFollowupV1(SettingSchema):
     """Coordinator-curated open follow-up. Key: uuid."""
@@ -1381,6 +1397,7 @@ class CoordinatorOpenFollowupV1(SettingSchema):
 #: writes that are correct.
 @publication_band(min="raw", max="curated")
 @home("organization")
+@own_computers_only
 @singleton(key="default")
 class CoordinatorDocsV1(SettingSchema):
     """Singleton coord-map + walkthrough doc pointers. Key: ``default``."""

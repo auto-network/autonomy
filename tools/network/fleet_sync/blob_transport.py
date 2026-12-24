@@ -213,6 +213,25 @@ def locate_blob(db_path: Path, digest: str) -> Path | None:
     return None
 
 
+def member_may_have(db_path: Path, digest: str) -> bool:
+    """Whether another member's computer may have this file: some attachment
+    it may see names it (projection.member_admits). A file that only a session
+    has is answered like one that isn't here."""
+    from .projection import member_predicate_sql
+
+    if not Path(db_path).exists():
+        return False
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return conn.execute(
+            f"SELECT 1 FROM attachments WHERE hash=? AND {member_predicate_sql('attachments')} LIMIT 1",
+            (digest,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def _digest_of(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -224,7 +243,7 @@ def _digest_of(path: Path) -> str:
 
 
 def iter_blob_frames(
-    db_paths: "Path | list[Path]", digests: list[str]
+    db_paths: "Path | list[Path]", digests: list[str], *, may_have=None,
 ) -> Iterator[bytes]:
     """Serve requested digests as a bounded frame stream.
 
@@ -232,7 +251,8 @@ def iter_blob_frames(
     candidate index — digests are self-certifying). Reads each file chunk
     by chunk — memory is bounded by one chunk regardless of object size.
     Digests nothing local satisfies are reported in the terminal frame
-    rather than failing the stream.
+    rather than failing the stream. *may_have* ``(db_path, digest)`` says
+    whether the reader may have it from there.
     """
     paths = [db_paths] if isinstance(db_paths, Path) else list(db_paths)
     found: list[str] = []
@@ -240,6 +260,8 @@ def iter_blob_frames(
     for digest in digests:
         path = None
         for candidate in paths:
+            if may_have is not None and not may_have(candidate, digest):
+                continue
             path = locate_blob(candidate, digest)
             if path is not None:
                 break

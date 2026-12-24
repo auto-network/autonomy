@@ -43,6 +43,7 @@ from tools.graph.schemas.registry import (
     field,
     home,
     keyed_per_entity,
+    own_computers_only,
     publication_band,
     singleton,
     written_by,
@@ -65,6 +66,7 @@ OUTCOMES = ("ok", "escalated", "drift", "error", "rejected")
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:rev")
 @written_by("dashboard")
 class SessionOverviewV1(SettingSchema):
@@ -86,6 +88,7 @@ class SessionOverviewV1(SettingSchema):
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:gen")
 @written_by("dashboard")
 class SummaryGenerationV1(SettingSchema):
@@ -197,6 +200,7 @@ ASK_STATES = ("review", "returned", "shown", "answered", "withdrawn", "decided")
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:ask_id")
 @written_by("dashboard")
 class SessionAskV1(SettingSchema):
@@ -321,6 +325,7 @@ class _StatusRecord(SettingSchema):
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="slug")
 @written_by("dashboard")
 class SummaryProjectV1(_StatusRecord):
@@ -338,6 +343,7 @@ class SummaryProjectV1(_StatusRecord):
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @singleton(key=OVERVIEW_KEY)
 @written_by("dashboard")
 class SummaryOverviewV1(_StatusRecord):
@@ -356,6 +362,7 @@ AREAS_KEY = "areas"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @singleton(key=AREAS_KEY)
 @written_by("dashboard")
 class SummaryAreasV1(SettingSchema):
@@ -435,6 +442,7 @@ MESSAGE_SET_ID = "session.message"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:message")
 @written_by("dashboard")
 class SessionMessageV1(SettingSchema):
@@ -480,6 +488,7 @@ ANSWER_SET_ID = "session.ask.answer"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:ask_id")
 @written_by("dashboard")
 class AskAnswerV1(SettingSchema):
@@ -521,6 +530,7 @@ MESSAGE_REPLY_SET_ID = "session.message.reply"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:message")
 @written_by("dashboard")
 class SessionMessageReplyV1(SettingSchema):
@@ -542,6 +552,7 @@ REQUEST_SET_ID = "session.request"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject:request")
 @written_by("dashboard")
 class SessionRequestV1(SettingSchema):
@@ -578,6 +589,7 @@ SUCCESSOR_SET_ID = "session.successor"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject")
 @written_by("dashboard")
 class SessionSuccessorV1(SettingSchema):
@@ -602,6 +614,7 @@ WAITING_STATES = ("starting", "open", "done", "failed")
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="started_at")
 @written_by("dashboard")
 class WaitingReviewV1(SettingSchema):
@@ -635,6 +648,7 @@ ATTENTION_SET_ID = "summary.attention"
 
 @publication_band(min="raw", max="raw")
 @home("organization")
+@own_computers_only
 @keyed_per_entity(key_strategy="subject")
 @written_by("dashboard")
 class AttentionRecordV1(SettingSchema):
@@ -677,6 +691,7 @@ SAY_SET_ID = "session.say"
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="subject")
+@own_computers_only
 @written_by("dashboard")
 class SessionSayV1(SettingSchema):
     """What one session said to the operator on their front page (say.py): its
@@ -699,6 +714,7 @@ SAY_READ_SET_ID = "session.say.read"
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="subject:line")
+@own_computers_only
 @written_by("dashboard")
 class SessionSayReadV1(SettingSchema):
     """The long text behind one line, opened with "Read on". Key:
@@ -717,6 +733,7 @@ WRITER_SET_ID = "document.writer"
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="persona:note")
+@own_computers_only
 @written_by("dashboard")
 class DocumentWriterV1(SettingSchema):
     """The session that answers one person when they talk about a document from
@@ -737,6 +754,7 @@ ANSWERING_SET_ID = "session.answering"
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="persona")
+@own_computers_only
 @written_by("dashboard")
 class SessionAnsweringV1(SettingSchema):
     """Which session answers one person who writes to the organization from their
