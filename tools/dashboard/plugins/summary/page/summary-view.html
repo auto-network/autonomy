@@ -78,6 +78,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .was.one{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}.said.short b{display:inline}.said.short{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .news{margin-top:12px}.news .head{font-size:18px;line-height:1.32;font-weight:600;text-wrap:pretty}.news .more{margin-top:8px;color:var(--sub);line-height:1.42;text-wrap:pretty}.body .news .head{font-size:20px}.body .news .more{font-size:17px}.body .news+.said{margin-top:22px}
 .card:focus{outline:none}
+/* before the first state */
+#sv .loading_{position:fixed;inset:0;margin:0;display:grid;place-items:center;pointer-events:none;font-size:17px;color:var(--sub);animation:came_ .4s ease-out}#sv .loading_[hidden]{display:none}@keyframes came_{from{opacity:0}}
 /* the areas (areas.py): a name with its sentence under it, on a wide page beside it */
 #sv .over .deed.area_,#sv .deed.area_{grid-template-columns:20px minmax(0,1fr);gap:0 11px;padding:3px 0;min-height:44px;align-items:center}#sv .deed.area_{width:100%;margin:0}.deed.area_ .pips{grid-row:1/3}#sv .deed.area_ b{font-size:16.5px;font-weight:620;line-height:1.25}#sv .deed.area_ em{grid-column:2;font-size:14.5px;line-height:1.3;white-space:normal;color:var(--sub);text-wrap:pretty}.areas_{margin-top:12px}@media(min-width:900px){#sv .big .deed.area_{grid-template-columns:20px 112px minmax(0,1fr)}#sv .big .deed.area_ .pips{grid-row:1}#sv .big .deed.area_ em{grid-column:3;font-size:15.5px}}
 .lines{margin-top:16px;display:grid;gap:9px}.lines h3{font-size:15px;font-weight:600;color:var(--sub);letter-spacing:0}.lines li{list-style:none;line-height:1.35;padding-left:16px;position:relative;text-wrap:pretty}.lines li:before{content:"";position:absolute;left:1px;top:.58em;width:5px;height:5px;border-radius:5px;background:var(--mute)}
@@ -248,12 +250,12 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 <div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><p class="signin_" role="status" hidden></p><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
 <div class="say"></div>
 <div class="sheet" tabindex="-1" role="dialog" aria-modal="true"><div class="scroll"><div class="body"></div></div><button class="x">Back to the cards</button><div class="foot"><div></div></div></div>
-<div class="toast" role="status"><span></span></div></div>
+<div class="toast" role="status"><span></span></div><p class="loading_" role="status" hidden></p></div>
 <script>
-(function boot(n){
- var root=document.getElementById('sv');
- if(!window.FIXTURE||!window.FIXTURE.orgs){setTimeout(boot,n<60?100:500,n+1);return}        /* a busy computer may take long for the first state; the page starts whenever it comes */
- if(root.dataset.init)return;root.dataset.init=1;
+(function boot(n,since){
+ var root=document.getElementById('sv');since=since||Date.now();
+ if(!window.FIXTURE||!window.FIXTURE.orgs){var wait_=root.querySelector('.loading_');if(wait_&&Date.now()-since>=4000){wait_.textContent=window.SUMMARY_SIGNED_OUT?'You\u2019re signed out.':window.SUMMARY_WAITING&&SUMMARY_WAITING()?'Waiting for the server.':'Still loading\u2026';wait_.hidden=false}setTimeout(boot,n<60?100:500,n+1,since);return}        /* a busy computer may take long for the first state; the page starts whenever it comes, and says so meanwhile */
+ if(root.dataset.init)return;root.dataset.init=1;[].forEach.call(root.querySelectorAll('.loading_'),function(e){e.remove()});
 
  /* the seam: production supplies SUMMARY_TRANSPORT and calls SUMMARY_VIEW.replace(state) */
  /* why the server can't take something right now, when it has said so (a 503 with a word): while it waits, and when it is given back */

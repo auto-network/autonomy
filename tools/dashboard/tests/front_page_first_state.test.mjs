@@ -9,13 +9,13 @@ const page = fs.readFileSync(new URL('../plugins/summary/page/summary-view.html'
 
 /** When the page's script starts, in ms, if its first state is there after *ms*; null if it never does. */
 function startsAt(ms) {
-  const script = page.match(/<script>\s*(\(function boot\(n\)\{[\s\S]*?)<\/script>/)[1];
+  const script = page.match(/<script>\s*(\(function boot\(n,since\)\{[\s\S]*?)<\/script>/)[1];
   const marked = script.replace('if(root.dataset.init)return;', 'started();return;');
   assert.notEqual(marked, script, 'the line after the wait is another one');
   const window = { FIXTURE: null };
   let clock = 0, at = null, waiting = [];
   new Function('window', 'document', 'setTimeout', 'started', marked)(
-    window, { getElementById: () => ({ dataset: {} }) },
+    window, { getElementById: () => ({ dataset: {}, querySelector: () => null }) },
     (f, delay, ...args) => { waiting.push([clock + delay, () => f(...args)]); },
     () => { at = clock; });
   while (at === null && waiting.length && clock < 120000) {
