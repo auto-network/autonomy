@@ -486,3 +486,28 @@ def test_an_enrolled_machine_is_answered_as_before(fresh, monkeypatch):
 def _at_local_door_opened(monkeypatch):
     monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
     return _at_local_door()
+
+
+def test_a_restored_copy_forgets_how_it_was_set_up_and_still_refuses_a_second_set_up(fresh, monkeypatch):
+    # A copy restored on another computer (the installer's --restore calls
+    # forget_record()): the sign-in page no longer says "Set up on ..., on this
+    # computer", and whether anybody may set it up depends on the identity, not
+    # on that record: refused by every door.
+    monkeypatch.setenv(first_setup.LOCAL_DOOR_ENV, "checked")
+    local = _at_local_door()
+    _set_up(local)
+    assert first_setup.recorded()["door"] == "local"
+    assert first_setup.forget_record() is True
+    assert first_setup.recorded() is None
+    assert first_setup.forget_record() is False            # nothing left to forget
+    assert first_setup.applies() is False
+    assert "first_setup" not in local.get("/api/identity/status").json() or \
+        not local.get("/api/identity/status").json()["first_setup"]
+    # The local door, the wide listener, a code, the command: none sets it up again.
+    assert local.get(first_setup.PAGE).headers["location"] == "/"
+    stranger = _wide()
+    assert stranger.get("/").headers["location"].startswith("/unlock")
+    assert stranger.get(first_setup.PAGE).headers["location"] == "/"
+    assert stranger.post(first_setup.PAGE, json={"code": first_setup.new_code()}).status_code != 200
+    assert stranger.get("/").headers["location"].startswith("/unlock")
+    assert first_setup.main([]) == 3

@@ -435,6 +435,22 @@ def record(how: str) -> None:
         logger.exception("how this dashboard was set up could not be recorded")
 
 
+def forget_record() -> bool:
+    """A restored copy came to another computer: when and by which door it
+    was set up isn't true here, so the sign-in page says nothing about it.
+    Whether anybody may set this computer up depends on the identity
+    (applies()), not on this record. -> whether a record was there."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.machine_first_setup import FIRST_SETUP_KEY, FIRST_SETUP_SET_ID
+
+    member = settings_ops.read_owned_set(FIRST_SETUP_SET_ID, org="machine").to_dict().get(FIRST_SETUP_KEY)
+    if member is None:
+        return False
+    with settings_ops.identity_write_context():
+        settings_ops.remove_setting(member.id, org="machine")
+    return True
+
+
 def recorded() -> dict | None:
     from tools.graph import settings_ops
     from tools.graph.schemas.machine_first_setup import FIRST_SETUP_KEY, FIRST_SETUP_SET_ID
