@@ -50,6 +50,13 @@ RUN arch="$(dpkg --print-architecture)" \
     && rm -f /tmp/docker-compose \
     && docker compose version | grep -F "v${DOCKER_COMPOSE_VERSION}"
 
+# Every program fetched above is for this image's own processor: under a
+# translation a wrong one may answer here and fail on somebody's machine.
+RUN own="$(od -An -tu2 -j18 -N2 /bin/sh)"; for program in docker /usr/local/lib/docker/cli-plugins/docker-compose; do \
+        [ "$(od -An -tu2 -j18 -N2 "$(command -v "$program")")" = "$own" ] \
+            || { echo "$program is not for this image's processor" >&2; exit 1; }; \
+    done
+
 USER agent
 
 RUN docker --version && docker compose version

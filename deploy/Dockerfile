@@ -278,6 +278,13 @@ RUN printf '#!/bin/sh\nexec python3 -m tools.graph "$@"\n' > /usr/local/bin/grap
     && mkdir -p /app/data \
     && chown autonomy:autonomy /app/data
 
+# Every program fetched above is for this image's own processor: under a
+# translation a wrong one may answer here and fail on somebody's machine.
+RUN own="$(od -An -tu2 -j18 -N2 /bin/sh)"; for program in tailwindcss docker /usr/local/lib/docker/cli-plugins/docker-compose bd gh dolt desync; do \
+        [ "$(od -An -tu2 -j18 -N2 "$(command -v "$program")")" = "$own" ] \
+            || { echo "$program is not for this image's processor" >&2; exit 1; }; \
+    done
+
 # Persistent state: per-org DBs (identity + credential Settings — the
 # secret store), graph.db, auth.db, TLS keypair. Its own volume, mounted at
 # /app/data over the code volume. (The code volume is declared in compose, not

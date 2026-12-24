@@ -262,6 +262,13 @@ RUN codex --version > /dev/null 2>&1 || echo "WARN: codex not functional" \
     && grok --version > /dev/null 2>&1 || echo "WARN: grok not functional" \
     && agent-browser --version > /dev/null 2>&1 || echo "WARN: agent-browser not functional"
 
+# Every program fetched above is for this image's own processor: under a
+# translation a wrong one may answer here and fail on somebody's machine.
+RUN own="$(od -An -tu2 -j18 -N2 /bin/sh)"; for program in bd dolt desync; do \
+        [ "$(od -An -tu2 -j18 -N2 "$(command -v "$program")")" = "$own" ] \
+            || { echo "$program is not for this image's processor" >&2; exit 1; }; \
+    done
+
 COPY session-entrypoint.sh /usr/local/bin/autonomy-entrypoint.sh
 RUN chmod +x /usr/local/bin/autonomy-entrypoint.sh
 
