@@ -651,6 +651,52 @@ def test_no_token_named_is_said_only_when_github_asks_for_one(monkeypatch, tmp_p
     assert getattr(_needs(monkeypatch, tmp_path, rows={}, git_says=git_says), "kind", None) == kind
 
 
+NO_KEY = "Host key verification failed.\nfatal: Could not read from remote repository."
+WANTS_ONE = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+OFFLINE = "fatal: unable to access 'https://github.com/': Could not resolve host: github.com"
+
+
+@pytest.mark.parametrize("url, over_ssh, over_https, kind, tries", [
+    # a new computer has no SSH key, and a public repository needs none
+    ("git@github.com:library/widgets.git", NO_KEY, None, "fetched", 2),
+    ("git@github-library:library/widgets.git", NO_KEY, None, "fetched", 2),
+    ("git@github.com:library/widgets.git", None, None, "fetched", 1),
+    ("git@github.com:library/widgets.git", NO_KEY, WANTS_ONE, "github-no-token-named", 2),
+    ("git@github.com:library/widgets.git", NO_KEY, OFFLINE, None, 2),
+    # asked without a sign-in already, or not GitHub's to answer
+    ("https://github.com/library/widgets.git", WANTS_ONE, None, "github-no-token-named", 1),
+    ("git@gitlab.example.com:library/widgets.git", NO_KEY, None, None, 1),
+    ("git@github.com:library/widgets.git", OFFLINE, None, None, 1),
+])
+def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
+        monkeypatch, tmp_path, url, over_ssh, over_https, kind, tries):
+    from tools.graph import org_ops, settings_ops
+
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **kw: None)
+    monkeypatch.setattr(org_ops, "show_org", lambda slug: None)
+    seen = []
+
+    def git(args, **kw):
+        if args[0] == "config":
+            return ""
+        seen.append(kw.get("env"))
+        said = over_https if kw.get("env") else over_ssh
+        if said:
+            raise wm.WorkspaceError(f"git {args[0]} failed (rc=128): {said}")
+        return ""
+    monkeypatch.setattr(wm, "_run_git", git)
+    try:
+        wm.ensure_managed_clone(url, repos_dir=tmp_path, org="library")
+        got = "fetched"
+    except wm.WorkspaceError as failed:
+        got = getattr(failed, "kind", None)
+    assert (got, len(seen)) == (kind, tries)
+    if tries == 2:
+        env = seen[1]
+        given = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+        assert given["credential.helper"] == "" and not any(v for k, v in given.items() if "extraHeader" in k)
+
+
 def test_run_git_scrubs_secrets_from_errors(tmp_path):
     with pytest.raises(wm.WorkspaceError) as exc:
         wm._run_git(["fetch", "https://x-access-token:tok-sekrit@127.0.0.1:1/r.git"],

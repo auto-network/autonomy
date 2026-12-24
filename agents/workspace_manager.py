@@ -505,7 +505,17 @@ def ensure_managed_clone(
     except WorkspaceError as exc:
         if needed is not None and sign_in_wanted(exc):
             raise needed from exc
-        raise (exc if auth else _without_a_named_token(url, org, exc))
+        said = exc if auth else _without_a_named_token(url, org, exc)
+        if not isinstance(said, SecretNeeded) or _SIGN_IN_WANTED[0] in str(exc):
+            raise said
+        # Refused over ssh, where every repository wants a key. A public one is
+        # there for anybody over https, so GitHub is asked that way once.
+        try:
+            with _clone_lock(clone_path):
+                return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                                    auth=_token_git_auth(parse_repo_url(url)[0], None))
+        except WorkspaceError as again:
+            raise (said if sign_in_wanted(again) else again) from exc
 
 
 def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int,
