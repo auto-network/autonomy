@@ -190,7 +190,7 @@ def push_signed(session: str, repo: str, branch: str, *,
                 policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
                 head: str | None = None, target: str | None = None,
-                commit: str | None = None, _publishing: bool = False) -> dict:
+                commit: str | None = None, _publishing: bool = False, replace: bool = False) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError.
     *clone* is the managed clone to push from when the session has no
     worktree here: a microVM session's, its commits imported into it
@@ -201,9 +201,8 @@ def push_signed(session: str, repo: str, branch: str, *,
     the commit to push there (default: *branch*'s tip), a full id contained in
     *branch* (``graph software publish``, auto-fz19l). A target the commit
     policy lists in ``deploy_refs`` is leased on the tip the remote reports
-    just before the push, and may move to a commit that does not descend from
-    it, whatever ref_update_permissions says: successive publishes from
-    different machines need not share a line (R15)."""
+    just before the push. It moves to a commit that does not descend from it
+    only with *replace*, whatever ref_update_permissions says (R15)."""
     if org_for is None:
         from tools.dashboard.worktree_monitor import org_for_session as org_for
     if token_for is None:
@@ -278,6 +277,13 @@ def push_signed(session: str, repo: str, branch: str, *,
     refused = _intent_errors(policy, slug, ref, operation)
     if refused:
         raise Refused(*refused)
+    if deploy and not fast_forward and not replace:
+        # What machines build from is replaced only when the caller says so.
+        if _git(clone, "cat-file", "-e", f"{before}^{{commit}}")[0]:
+            raise Refused(f"{target} is at {before[:12]} on GitHub, which this copy does not have yet; "
+                          "run fetch-origin first, then publish a commit that contains it")
+        raise Refused(f"{target} has moved on to {before[:12]}, which {head[:12]} does not contain; "
+                      f"rebase onto it, or say --replace to put {head[:12]} in its place")
     shas = _new_commits(clone, head, heads.values())
     if slug == PUBLISH_REPO and _disclosure_gate_on():
         from tools.disclosure import verdicts
@@ -341,14 +347,15 @@ def publish_origin(session: str, repo: str, *, worktrees_dir: Path = wm.WORKTREE
 
 
 def publish(session: str, repo: str, commit: str, *, clone: Path | None = None,
-            head: str | None = None, **kw) -> dict:
+            head: str | None = None, replace: bool = False, **kw) -> dict:
     """``graph software publish`` (auto-fz19l): push *commit*, a full id on
     the session's own branch, to dev on :data:`PUBLISH_REPO`, through
     push_signed's one push transaction; the commit policy permits it by
-    listing that ref in ``deploy_refs`` (R15). Raises Refused or PushError."""
+    listing that ref in ``deploy_refs`` (R15). A commit that does not contain
+    dev's tip is refused unless *replace*. Raises Refused or PushError."""
     worktrees_dir = kw.get("worktrees_dir", wm.WORKTREES_DIR)
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
     publish_origin(session, repo, clone=clone)
     return push_signed(session, repo, f"session/{session}", clone=clone, head=head,
-                       target=PUBLISH_BRANCH, commit=commit, _publishing=True, **kw)
+                       target=PUBLISH_BRANCH, commit=commit, _publishing=True, replace=replace, **kw)

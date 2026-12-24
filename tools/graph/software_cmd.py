@@ -1,11 +1,12 @@
-"""``graph software publish [commit] [--machine NAME]`` (auto-fz19l).
+"""``graph software publish [commit] [--machine NAME] [--replace]`` (auto-fz19l).
 
 Publish a development build: this session's dashboard pushes COMMIT (default:
 the session's HEAD) to dev on GitHub, then tells every dashboard of the fleet
 and every host of the organization to update now, or only NAME
 (graph://2018893a-478 §3.1). Any agent session may run it, with no approval
 (R15). It prints each machine's receipt and exits; it does not wait for the
-updates (R14): each machine's update-status shows its phase.
+updates (R14): each machine's update-status shows its phase. A commit that
+does not contain dev's tip is refused unless --replace is given.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ def cmd_publish(args) -> None:
     except subprocess.CalledProcessError as exc:
         print(f"  ✗ {(exc.stderr or '').strip() or exc}", file=sys.stderr)
         sys.exit(1)
-    body = {"commit": commit, "machine": args.machine}
+    body = {"commit": commit, "machine": args.machine, "replace": args.replace}
     out = _dashboard_json("POST", f"/api/worktrees/{session}/{repo}/publish", body, timeout=600)
     if out.get("refused") or not out.get("pushed"):
         for reason in out.get("reasons") or [out.get("error") or "not published"]:
@@ -63,4 +64,6 @@ def register(subparsers) -> None:
         "publish", help="Push a commit to dev and tell the machines to update now")
     publish.add_argument("commit", nargs="?", default="HEAD", help="commit to publish (default: HEAD)")
     publish.add_argument("--machine", help="notify only this machine (a dashboard or a host)")
+    publish.add_argument("--replace", action="store_true",
+                         help="publish although the commit does not contain dev's tip")
     publish.set_defaults(func=cmd_publish)

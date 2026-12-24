@@ -74,8 +74,37 @@ def test_two_publishes_of_unrelated_commits_both_apply(w):
     _publish(w, first)
     git(w.wt, "reset", "-q", "--hard", w.main0)          # the session rebased
     second = _ours(w, "b")                               # does not descend from first
-    result = _publish(w, second)
+    result = _publish(w, second, replace=True)
     assert result["remote_sha_before"] == first and w.remote_sha("dev") == second
+
+
+def test_a_commit_that_does_not_contain_dev_is_refused_unless_replacing(w):
+    first = _ours(w, "a")
+    _publish(w, first)
+    git(w.wt, "reset", "-q", "--hard", w.main0)
+    second = _ours(w, "b")
+    with pytest.raises(push_signed.Refused, match="dev has moved on.*does not contain"):
+        _publish(w, second)
+    assert w.remote_sha("dev") == first
+
+
+def test_an_older_commit_does_not_take_dev_back_unasked(w):
+    first = _ours(w, "a")
+    second = _ours(w, "b")
+    _publish(w, second)
+    with pytest.raises(push_signed.Refused, match="dev has moved on"):
+        _publish(w, first)
+    assert w.remote_sha("dev") == second
+
+
+def test_a_dev_tip_this_copy_lacks_is_refused_and_says_to_fetch(w, tmp_path):
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(w.remote), str(other))
+    elsewhere = commit(other, "elsewhere")
+    git(other, "push", "-q", "origin", f"{elsewhere}:refs/heads/dev")
+    with pytest.raises(push_signed.Refused, match="does not have yet.*fetch-origin"):
+        _publish(w, _ours(w, "a"))
+    assert w.remote_sha("dev") == elsewhere
 
 
 def test_a_publish_seen_late_is_leased_against_github_not_the_clone(w, tmp_path):
@@ -86,7 +115,7 @@ def test_a_publish_seen_late_is_leased_against_github_not_the_clone(w, tmp_path)
     elsewhere = commit(other, "elsewhere")
     git(other, "push", "-q", "origin", f"{elsewhere}:refs/heads/dev")
     sha = _ours(w, "a")
-    assert _publish(w, sha)["remote_sha_before"] == elsewhere
+    assert _publish(w, sha, replace=True)["remote_sha_before"] == elsewhere
     assert w.remote_sha("dev") == sha
 
 
@@ -202,7 +231,7 @@ def test_the_intent_validated_is_the_concrete_ref_update(w, monkeypatch):
     second = _ours(w, "b")
     _publish(w, second)
     git(w.wt, "reset", "-q", "--hard", w.main0)
-    _publish(w, _ours(w, "c"))
+    _publish(w, _ours(w, "c"), replace=True)
     # each push first asks for all three whether any is allowed at all
     assert seen[3::4] == [(SLUG, "refs/heads/dev", "create_new_ref"),
                     (SLUG, "refs/heads/dev", "fast_forward_existing_ref"),
@@ -303,8 +332,8 @@ def _route(monkeypatch, *, publish=None, targets=None, origin=None):
     monkeypatch.setattr(software_publish, "targets",
                         targets or (lambda org, slug, machine: [{"machine": "SJC-2"}]))
 
-    def fake_publish(session, repo, commit, clone=None, head=None):
-        pushed.append((session, repo, commit))
+    def fake_publish(session, repo, commit, clone=None, head=None, replace=False):
+        pushed.append((session, repo, commit, replace))
         return {"pushed": True, "branch": "dev", "remote_sha_after": commit}
 
     async def fake_notify(chosen):
@@ -322,7 +351,26 @@ def test_the_route_pushes_then_notifies(monkeypatch):
     body = json.loads(resp.body)
     assert resp.status_code == 200 and body["remote_sha_after"] == "abc"
     assert body["notified"][0]["machine"] == "SJC-2"
-    assert pushed == [("auto-x", "autonomy", "abc")] and notified == [[{"machine": "SJC-2"}]]
+    assert pushed == [("auto-x", "autonomy", "abc", False)] and notified == [[{"machine": "SJC-2"}]]
+
+
+def test_the_route_replaces_only_when_told(monkeypatch):
+    server, pushed, _ = _route(monkeypatch)
+    asyncio.run(server._publish_and_notify("auto-x", "autonomy", {"commit": "abc", "replace": True}))
+    assert pushed == [("auto-x", "autonomy", "abc", True)]
+
+
+@pytest.mark.parametrize("replace, status", [(True, None), (False, None), ("yes", 400), (None, 400)])
+def test_replace_is_a_yes_or_no(replace, status):
+    from tools.dashboard import server
+
+    class Request:
+        async def body(self):
+            return json.dumps({"commit": "abc", "replace": replace}).encode()
+
+    body, error = asyncio.run(server._publish_body(Request()))
+    assert (error.status_code if error else None) == status
+    assert status or body["replace"] is replace
 
 
 def test_an_unknown_machine_refuses_before_anything_is_pushed(monkeypatch):
@@ -376,11 +424,22 @@ def test_the_cli_publishes_head_by_default_and_passes_machine(w, monkeypatch, ca
                              {"machine": "SJC-3", "kind": "host", "ok": True, "reply": {"queued": True}}]}
 
     monkeypatch.setattr(cli, "_dashboard_json", fake_json)
-    software_cmd.cmd_publish(SimpleNamespace(commit="HEAD", machine="SJC-2"))
-    assert sent == [("POST", f"/api/worktrees/{SESSION}/autonomy/publish", {"commit": sha, "machine": "SJC-2"})]
+    software_cmd.cmd_publish(SimpleNamespace(commit="HEAD", machine="SJC-2", replace=False))
+    assert sent == [("POST", f"/api/worktrees/{SESSION}/autonomy/publish", {"commit": sha, "machine": "SJC-2", "replace": False})]
     out = capsys.readouterr().out
     assert f"published {sha[:12]} to dev (1 new commit(s)" in out
     assert "dashboard SJC-2: started" in out and "host SJC-3: queued" in out
+
+
+def test_the_command_takes_replace():
+    import argparse
+
+    from tools.graph import software_cmd
+
+    parser = argparse.ArgumentParser()
+    software_cmd.register(parser.add_subparsers())
+    assert parser.parse_args(["software", "publish"]).replace is False
+    assert parser.parse_args(["software", "publish", "--replace"]).replace is True
 
 
 # ── The check for private information before anything becomes public ─────────
@@ -453,7 +512,7 @@ def test_a_named_machine_that_was_not_told_is_a_failure(monkeypatch, capsys, mac
     monkeypatch.setattr("agents.capabilities.github.bin.worktree_repo.repo_name", lambda: "autonomy")
     monkeypatch.setattr(software_cmd, "_git", lambda *_a: "a" * 40)
     monkeypatch.setattr(cli, "_dashboard_json", lambda *_a, **_k: {"pushed": True, "branch": "dev", "notified": notified})
-    args = SimpleNamespace(commit="HEAD", machine=machine)
+    args = SimpleNamespace(commit="HEAD", machine=machine, replace=False)
     if code is None:
         software_cmd.cmd_publish(args)
     else:

@@ -18131,14 +18131,15 @@ async def api_worktree_push_signed(request):
 
 
 async def _publish_body(request) -> tuple[dict | None, JSONResponse | None]:
-    """The publish request's ``{commit, machine?}``, or the 400 to return."""
+    """The publish request's ``{commit, machine?, replace?}``, or the 400 to return."""
     try:
         body = json.loads(await request.body() or b"{}")
     except ValueError:
         body = None
     if (not isinstance(body, dict) or not isinstance(body.get("commit"), str) or not body["commit"]
-            or not isinstance(body.get("machine"), (str, type(None)))):
-        return None, JSONResponse({"error": "body must be {commit, machine?}"}, status_code=400)
+            or not isinstance(body.get("machine"), (str, type(None)))
+            or not isinstance(body.get("replace", False), bool)):
+        return None, JSONResponse({"error": "body must be {commit, machine?, replace?}"}, status_code=400)
     return body, None
 
 
@@ -18161,7 +18162,8 @@ async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
         return JSONResponse({"refused": True, "reasons": [str(exc)]}, status_code=404)
     try:
         result = await asyncio.to_thread(push_signed.publish, session_name, repo_name,
-                                         body["commit"], clone=clone, head=head)
+                                         body["commit"], clone=clone, head=head,
+                                         replace=body.get("replace", False))
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
     except push_signed.PushError as exc:
@@ -18195,10 +18197,11 @@ async def _vm_publish(request, host: str) -> JSONResponse:
 @remote_api.remote("fleet", session_field="session", runtime=True,
                    runtime_forward=_vm_publish)
 async def api_worktree_publish(request):
-    """POST /api/worktrees/{session}/{repo}/publish ``{commit, machine?}`` --
+    """POST /api/worktrees/{session}/{repo}/publish ``{commit, machine?, replace?}`` --
     ``graph software publish`` (auto-fz19l, graph://2018893a-478 §3.1): push
     *commit* of the session's repository to dev on GitHub, as the commit
-    policy's ``deploy_branches`` allows with no approval (R15), then notify
+    policy's ``deploy_branches`` allows with no approval (R15); a commit that
+    does not contain dev's tip only with *replace*. Then notify
     every dashboard of the fleet roster and every host of the session's
     organization to update now, or only *machine*. Returns the push and each
     machine's receipt; it does not wait for the updates (R14). A session's own
