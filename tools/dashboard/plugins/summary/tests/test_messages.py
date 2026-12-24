@@ -46,6 +46,17 @@ def test_a_message_arrives_is_answered_and_the_reply_is_news(m):
     assert m.page()[0]["reply"]["text"] == "It started."
 
 
+def test_every_answer_to_one_message_reaches_the_page_in_order(m):
+    r = m.send(ask=KEY)
+    m.svc.reply("autonomy", r["id"], "s1@alpha", "Part 0.")
+    assert "earlier" not in m.page()[0]
+    for i in range(1, 6):
+        m.svc.reply("autonomy", r["id"], "s1@alpha", f"Part {i}.")
+    p = m.page()[0]
+    assert [x["text"] for x in p["earlier"]] == [f"Part {i}." for i in range(5)] and p["reply"]["text"] == "Part 5."
+    assert all(x["at"] for x in p["earlier"])
+
+
 @pytest.mark.parametrize("kind", ["later", "something-later"])
 def test_a_kind_of_a_later_version_is_left_alone(m, kind, caplog):
     """Two machines run different versions for a while at every update, and a way back meets what the newer one wrote."""

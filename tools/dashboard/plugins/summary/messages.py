@@ -30,6 +30,7 @@ REPLY_MAX = 400
 KEEP_S = 7 * 86400
 SHOWN = 3                       # per place
 BEHIND = 200                    # how many older ones it names
+REPLIES = 9                     # how many answers to one message are kept, all of them on the page
 QUIET_S = 10 * 60
 KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed")
 UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobody replies to them (better.py, lines.py)
@@ -292,7 +293,7 @@ class MessageService:
         """Add a checked reply to the message *key*."""
         said = self.answers.get(org, key) or {}
         self.answers.write(org, key, {**said, "returned": False, "replies": (
-            list(said.get("replies") or []) + [{**reply, "at": asks.now_iso()}])[-3:]})
+            list(said.get("replies") or []) + [{**reply, "at": asks.now_iso()}])[-REPLIES:]})
 
     def unanswered(self, org: str, *refs: str) -> list[dict]:
         """What the operator wrote to the sessions *refs*, or to one they carry
@@ -338,7 +339,8 @@ class MessageService:
     def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str],
                  away: dict[str, str] | None = None) -> list[dict]:
         """``org.messages``, newest first, at most three for each place:
-        {id, place, to, text, at, state, reply?, updated_at, seen_at?}. The
+        {id, place, to, text, at, state, reply?, earlier? [the answers before
+        that one], updated_at, seen_at?}. The
         first of a place also names the older ones that are left out: behind
         {id: when it last moved}, unread [ids of those with an unread answer]."""
         now, count, first, out = self.clock(), {}, {}, []
@@ -367,6 +369,8 @@ class MessageService:
                 m["files"] = attached.for_page(row["files"])
             if last:
                 m["reply"] = {"text": last["text"], "at": last["at"]}
+                if len(row["replies"]) > 1:            # a later answer adds to the one before, it doesn't replace it
+                    m["earlier"] = [{"text": r["text"], "at": r["at"]} for r in row["replies"][:-1]]
             if seen is not None:                            # only a reply is news; their own words are not
                 m["seen_at"] = seen.get(m["id"]) if last else row["at"]
             first.setdefault(where, m)
