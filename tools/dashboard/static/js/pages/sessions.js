@@ -687,6 +687,10 @@
       // filter without discarding the full fetched registry.
       projects: [],
       orgGroups: [],
+      // 'loading' before the first answer, 'ready', 'away' (no answer: the
+      // dashboard starts anew, or the network is gone), 'failed' (its own error).
+      projectsState: 'loading',
+      projectsError: '',
 
       get visibleOrgGroups() {
         var selectedOrg = this.selectedOrg || (this.launchOrgStrip ? this.effectiveLaunchOrg : '');
@@ -1741,7 +1745,7 @@
         return this.launchTargets.filter(function(t) { return !t.local; });
       },
 
-      async _fetchLaunchTargets(org) {
+      async _fetchLaunchTargets(org, again) {
         // The machine step must know whether other machines exist BEFORE a
         // workspace is picked; while this is loading or has failed, picking
         // a workspace opens the chooser in that state instead of launching
@@ -1750,21 +1754,55 @@
         // (auto-q8gyj). The page's All-Orgs filter does not widen it.
         org = org || '';
         this.launchTargetsOrg = org;
-        this.launchTargetsState = 'loading';
+        if (!again) this.launchTargetsState = 'loading';
         this.launchTargetsError = '';
+        var said = await this._askForMenu('/api/fleet/launch-targets' + (org ? '?org=' + encodeURIComponent(org) : ''));
+        if (this.launchTargetsOrg !== org) return;     // a later pick asked for another
+        this.launchTargets = said.data && Array.isArray(said.data.targets) ? said.data.targets : [];
+        this.launchTargetsState = said.away ? 'away' : said.error ? 'failed' : 'ready';
+        this.launchTargetsError = said.error || '';
+        if (said.away) this._askAgainSoon();
+      },
+
+      // {data}, {error}: the server's own words, or {away: true}: nobody
+      // answered, or only what stands in front of the dashboard did. A small or
+      // busy computer can take many seconds, and is not away.
+      async _askForMenu(url) {
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 20000) : null;
         try {
-          var res = await fetch('/api/fleet/launch-targets' + (org ? '?org=' + encodeURIComponent(org) : ''));
-          var data = await res.json().catch(function() { return {}; });
-          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-          if (this.launchTargetsOrg !== org) return;     // a later pick asked for another
-          this.launchTargets = Array.isArray(data.targets) ? data.targets : [];
-          this.launchTargetsState = 'ready';
+          var res = await fetch(url, ctrl ? {signal: ctrl.signal} : undefined);
+          var data = await res.json().catch(function() { return null; });
+          if (!data && [502, 503, 504].indexOf(res.status) !== -1) return {away: true};
+          if (!res.ok) return {error: (data && data.error) || ('HTTP ' + res.status), data: data};
+          return {data: data || {}};
         } catch (e) {
-          if (this.launchTargetsOrg !== org) return;
-          this.launchTargets = [];
-          this.launchTargetsState = 'failed';
-          this.launchTargetsError = String((e && e.message) || e);
+          return {away: true};
+        } finally {
+          clearTimeout(timer);
         }
+      },
+
+      _launchMenuIsOpen() {
+        var menu = this.$root && this.$root.querySelector('.sessions-launch-menu');
+        return !!(menu && menu.offsetHeight);
+      },
+
+      // While the menu stands open, what got no answer is asked again.
+      _askAgainSoon() {
+        clearTimeout(this._awayTimer);
+        this._awayTimer = setTimeout(async () => {
+          if (!this._launchMenuIsOpen()) return;
+          var waited = this.projectsState === 'away';
+          var asks = [];
+          if (waited) asks.push(this._fetchProjects());
+          if (this.launchTargetsState === 'away') asks.push(this._fetchLaunchTargets(this.launchTargetsOrg, true));
+          await Promise.all(asks);
+          if (waited && this.projectsState === 'ready') {
+            this.$nextTick(() => this._revealLaunchOrg());
+            this._fetchLaunchAccounts();
+          }
+        }, 2000);
       },
 
       _workspaceOrg(w) {
@@ -2177,8 +2215,12 @@
       },
 
       async _fetchProjects() {
+        const said = await this._askForMenu('/api/projects');
+        this.projectsState = said.away ? 'away' : said.error ? 'failed' : 'ready';
+        this.projectsError = said.error || '';
+        if (said.away) return this._askAgainSoon();   // the list stays as it was, unseen
         try {
-          const data = await fetch('/api/projects').then(r => r.json());
+          const data = said.data || {};
           const projects = Array.isArray(data.projects) ? data.projects : [];
           this.projects = projects;
           // Group by graph_project, preserving first-seen order. Each
@@ -2603,6 +2645,7 @@
       },
 
       destroy() {
+        clearTimeout(this._awayTimer);
         if (this._launchSweep) { clearInterval(this._launchSweep); this._launchSweep = null; }
         if (this._launchClock) { clearInterval(this._launchClock); this._launchClock = null; }
         if (this._memberClock) { clearInterval(this._memberClock); this._memberClock = null; }

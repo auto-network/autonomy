@@ -38,7 +38,10 @@
         <!-- Under All Orgs: one org at a time. The chosen org's glyph expands
              to its name; the rest stay glyphs and scroll when they overflow.
              A page-level org choice hides the strip (one group, as before). -->
-        <div x-show="launchOrgStrip" class="launch-org-strip" data-testid="launch-org-strip">
+        <p x-show="projectsState === 'away'" x-cloak class="lmt-status lmt-away" data-testid="launch-away">Autonomy is away for a moment.</p>
+        <p x-show="projectsState === 'failed'" x-cloak class="lmt-status lmt-status-error" data-testid="launch-projects-failed"
+           x-text="'Could not read the workspaces: ' + projectsError"></p>
+        <div x-show="launchOrgStrip && projectsState !== 'away'" class="launch-org-strip" data-testid="launch-org-strip">
           <div class="launch-org-strip-scroll" :class="launchStripAtEnd && 'at-end'"
                role="tablist" aria-label="Organization"
                data-testid="launch-org-strip-scroll"
@@ -74,7 +77,7 @@
              Host Terminal stays outside this loop so it is available for
              every filter. -->
         <template x-for="group in visibleOrgGroups" :key="group.org.slug">
-          <div class="py-1" :data-testid="'org-group-' + group.org.slug"
+          <div class="py-1" x-show="projectsState !== 'away'" :data-testid="'org-group-' + group.org.slug"
                :role="launchOrgStrip ? 'tabpanel' : null">
             <div x-show="!launchOrgStrip"
                  class="px-3 py-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider"
@@ -114,11 +117,11 @@
         </template>
 
         <!-- Separator -->
-        <div class="border-t border-gray-700"></div>
+        <div class="border-t border-gray-700" x-show="projectsState === 'ready' || projectsState === 'failed'"></div>
 
         <!-- Host Terminal (standalone, not a workspace). Prompt glyph styled as sc-org
              so the picker column aligns with the workspace entries above. -->
-        <div class="py-1">
+        <div class="py-1" x-show="projectsState === 'ready' || projectsState === 'failed'">
           <button @click="$dispatch('create-terminal', {type: 'host'}); open = false"
                   class="w-full px-3 py-2 text-left hover:bg-gray-700 transition-colors"
                   data-testid="host-terminal-option">
@@ -146,6 +149,13 @@
             </div>
             <div class="lmt-status" x-show="launchTargetsState === 'loading'"
                  data-testid="launch-machines-loading">Checking machines&hellip;</div>
+            <!-- Nobody answers: neutral, and the start here only when the
+                 workspaces did answer, so that just this list is missing. -->
+            <div class="lmt-status lmt-away" x-show="launchTargetsState === 'away'" x-cloak data-testid="launch-machines-away">
+              <span x-text="projectsState === 'away' ? 'Autonomy is away for a moment.' : 'Your other computers can\u2019t be read just now.'"></span>
+              <button type="button" class="lmt-status-action" x-show="projectsState === 'ready'" @click.stop="if (launchHere()) open = false"
+                      data-testid="launch-here-away">Launch on this machine</button>
+            </div>
             <div class="lmt-status lmt-status-error" x-show="launchTargetsState === 'failed'"
                  data-testid="launch-machines-failed">
               <span x-text="'Could not read the machine list: ' + launchTargetsError"></span>
