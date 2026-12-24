@@ -204,6 +204,7 @@ _DOING = {
     "fetching": "Looking for the new version…",
     "fetching_image": f"Getting the new version. {_SOME_MINUTES}",
     "managed_clone": "Installing the new version…",
+    "going_back": "The new version didn't start. The one before is being brought back.",
     "rebuild_node_image": f"Building the new version. {_SOME_MINUTES}",
     "rebuild_base_images": f"Preparing new sessions. {_SOME_MINUTES}",
     "rebuild_workspace_images": f"Preparing new sessions. {_SOME_MINUTES}",
@@ -226,7 +227,7 @@ def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
     """``doing``, what the update under way does, and ``went_wrong``, why the
     last one ended without the new version; both None when neither is so."""
     name = (record or {}).get("phase")
-    if name in (None, "done"):
+    if name in (None, "done", ENDED):
         return {"doing": None, "went_wrong": None}
     if name == "failed":
         return {"doing": None, "went_wrong": record.get("says") or NOT_FINISHED}
@@ -403,6 +404,11 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
                         and not dirty and not refusal),
         release=released["release"].tag if released.get("release") else None,
         refusal=refusal,
+        # Shown by the page that stands open when nothing answers any more.
+        way_back=software_release.WAY_BACK_LINES if released else None,
+        # It was tried here and the version from before came back: only a
+        # person tries it again.
+        came_back_from=(status["phase"] or {}).get("release") if (status["phase"] or {}).get("went_back") else None,
         mode="author" if ahead > 0 and not moving else "follower",
         at_tip=at_tip,
         incoming=_commit_list(f"HEAD..{target}"),
@@ -603,6 +609,8 @@ def start_apply(update_id: str, *, automatic: bool = False) -> None:
 
 #: The phase in which a release's images come, before anything is touched.
 FETCH_IMAGE = "fetching_image"
+#: The last phase of an update that somebody took over by hand.
+ENDED = "ended"
 REBUILD_NODE_IMAGE = "rebuild_node_image"
 RECREATE = "recreate"
 HAND_OVER = "hand_over"
@@ -770,7 +778,9 @@ async def run_poller(
         try:
             if awaiting is not None:
                 current = await asyncio.to_thread(phase_fn)
-                if current and current.get("id") == awaiting and current.get("phase") in ("done", "failed"):
+                if current and current.get("id") == awaiting and current.get("phase") == ENDED:
+                    awaiting = None
+                elif current and current.get("id") == awaiting and current.get("phase") in ("done", "failed"):
                     awaiting = None
                     status = await asyncio.to_thread(status_fn, fetch=False)
                     last_behind = status.get("behind")
@@ -783,7 +793,8 @@ async def run_poller(
             if pref.get("auto_check") and (last_fetch is None or clock() - last_fetch >= interval_s):
                 last_fetch = clock()
                 status = await asyncio.to_thread(status_fn, fetch=True)
-                if pref.get("auto_install") and status.get("can_update") and awaiting is None:
+                tried = status.get("release") and status.get("came_back_from") == status["release"]
+                if pref.get("auto_install") and status.get("can_update") and awaiting is None and not tried:
                     try:
                         result = await asyncio.to_thread(update_fn, automatic=True)
                     except SoftwareUpdateError as exc:

@@ -761,3 +761,23 @@ header[data-app-chrome] .identity-avatar {
   background: #b91c1c; color: #fff;
   font-size: 13px; font-weight: 600; line-height: 1.35; text-align: center;
 }
+
+.identity-update-lines {
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-size: 11px;
+}
+
+.identity-update-copy {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: #1f2937;
+  color: #f3f4f6;
+  font-size: 12px;
+}

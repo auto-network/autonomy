@@ -477,15 +477,27 @@
       .then(function (body) {
         if (!body) return;
         updateStatus = body;
+        updateAnswered = Date.now();
         if (panelOpen) render();
       })
       .catch(function () { /* no tile is fine — never block the panel */ })
-      .then(function () { updateLoading = false; followUpdate(); });
+      .then(function () {
+        updateLoading = false;
+        if (panelOpen && updateLost()) render();
+        followUpdate();
+      });
   }
 
   // While an update runs, an open panel says where it stands. The dashboard
   // goes away and comes back in between, so a failed read is asked again.
   var updateFollow = null;
+  // Nothing has answered for so long that a person needs the way back. The
+  // page still holds it from the last answer: there is nobody left to ask.
+  var LOST_AFTER_MS = 6 * 60 * 1000;
+  var updateAnswered = 0;
+  function updateLost() {
+    return !!(updateStatus && updateStatus.doing && updateStatus.way_back && Date.now() - updateAnswered > LOST_AFTER_MS);
+  }
   function followUpdate() {
     clearTimeout(updateFollow);
     updateFollow = panelOpen && updateStatus && updateStatus.doing ? setTimeout(function () {
@@ -1036,6 +1048,28 @@
       var wrong = el('div', 'identity-panel-error', "The last update didn't work. " + updateStatus.went_wrong);
       wrong.setAttribute('data-testid', 'identity-software-went-wrong');
       panel.appendChild(wrong);
+    }
+    if (updateLost()) {
+      var lost = el('div', 'identity-panel-notice',
+        "The new version isn't answering yet. A slow computer can need longer. To go back to the version you had, "
+        + 'run this in a terminal on the computer Autonomy runs on. Your data stays.');
+      lost.setAttribute('data-testid', 'identity-software-way-back');
+      var lines = el('pre', 'identity-update-lines', updateStatus.way_back);
+      lines.setAttribute('tabindex', '0');
+      lost.appendChild(lines);
+      var copy = el('button', 'identity-update-copy', 'Copy');
+      copy.type = 'button';
+      copy.addEventListener('click', function () {
+        var mark = function () {
+          var range = document.createRange(), sel = root.getSelection();
+          range.selectNodeContents(lines); sel.removeAllRanges(); sel.addRange(range);
+          copy.textContent = 'Selected: now choose Copy';
+        };
+        if (!root.navigator || !root.navigator.clipboard) { mark(); return; }
+        root.navigator.clipboard.writeText(lines.textContent).then(function () { copy.textContent = 'Copied'; }, mark);
+      });
+      lost.appendChild(copy);
+      panel.appendChild(lost);
     }
     if (updateResult) {
       var result = el('div', 'identity-panel-error', updateResult);

@@ -90,6 +90,31 @@ describe('software update tile', () => {
     assert.equal(requests.length, closed);
   });
 
+  it('nothing answers for six minutes: the way back, from what the page holds', async () => {
+    const running = Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true,
+      doing: 'Starting the new version. This page may be away for a moment.', way_back: 'line one\nline two' });
+    const { dom, w, ind } = boot(running);
+    const real = Date.now;
+    try {
+      await openPanel(dom, ind);
+      w.fetch = global.fetch = () => Promise.reject(new Error('gone'));
+      await new Promise((resolve) => setTimeout(resolve, 4300));
+      assert.equal(panel(dom).querySelector('[data-testid="identity-software-way-back"]'), null);   // not after seconds
+      Date.now = () => real() + 7 * 60 * 1000;
+      await new Promise((resolve) => setTimeout(resolve, 4300));
+      const said = panel(dom).querySelector('[data-testid="identity-software-way-back"]');
+      assert.match(said.textContent, /isn't answering yet/);
+      assert.equal(said.querySelector('pre').textContent, 'line one\nline two');
+      let copied = null;
+      Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: (x) => { copied = x; return Promise.resolve(); } } });
+      said.querySelector('button').click();
+      await settle();
+      assert.equal(copied, 'line one\nline two');
+      assert.equal(said.querySelector('button').textContent, 'Copied');
+      dom.window.document.querySelector('#identity-indicator button').click();
+    } finally { Date.now = real; }
+  });
+
   it('why the last update did not work', async () => {
     const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true, went_wrong: 'Nothing was changed.' }));
     await openPanel(dom, ind);

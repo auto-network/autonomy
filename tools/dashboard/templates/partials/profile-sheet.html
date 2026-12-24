@@ -249,6 +249,11 @@
                   </span>
                   <span x-show="profUpdate.role === 'update' && !profBusy" class="h-8 px-3 flex items-center rounded-lg bg-indigo-600 text-white text-xs font-semibold">Update</span>
                 </button>
+                <div x-show="profLost" data-testid="profile-way-back" class="px-3.5 py-2 border-t border-gray-800 text-xs text-gray-300">
+                  The new version isn't answering yet. A slow computer can need longer. To go back to the version you had, run this in a terminal on the computer Autonomy runs on. Your data stays.
+                  <pre x-ref="profWayBack" tabindex="0" class="mt-2 p-2 rounded bg-black/40 whitespace-pre-wrap break-words select-all" x-text="profLost ? profUpdate.status.way_back : ''"></pre>
+                  <button type="button" data-testid="profile-way-back-copy" @click="profCopyWayBack()" class="mt-2 h-11 px-4 rounded-lg bg-gray-800 text-gray-100 text-sm font-medium" x-text="profCopied"></button>
+                </div>
                 <div x-show="profResult || profWentWrong" class="px-3.5 py-2 border-t border-gray-800 text-xs" :class="profWentWrong ? 'text-amber-300' : 'text-emerald-400'" x-text="profResult || profWentWrong"></div>
               </div>
             </div>

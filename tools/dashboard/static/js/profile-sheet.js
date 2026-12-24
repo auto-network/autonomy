@@ -67,7 +67,7 @@
     var sheet = {
       menuOpen: false,
       profPage: null, profSub: null, profTile: null, profErr: null, profConfirm: null,
-      profBusy: null, profRowErr: {}, profResult: '', profError: '',
+      profBusy: null, profRowErr: {}, profResult: '', profError: '', profAnswered: 0, profLost: false, profCopied: 'Copy',
       status: null, profFlags: [], profFailures: [], profOrgs: [], profOrg: 'personal',
       profIconFailed: {}, profProfiles: {}, profUpdate: { role: 'check', behind: 0, checked: '', status: null },
       profEditing: null, userName: '', userInitial: '',
@@ -214,9 +214,13 @@
         return json('/api/software/update-status?fetch=0').then(function (r) {
           if (!r.ok) return;
           var s = r.body;
+          self.profAnswered = Date.now(); self.profLost = false;
           self.profUpdate = { status: s, behind: s.behind || 0, checked: s.checked_at || '',
             role: s.doing ? 'doing' : s.can_update ? 'update' : 'check', fetched: !!s.fetched };
         }).catch(function () { /* the dashboard is starting anew */ }).then(function () {
+          var held = self.profUpdate.status;
+          // Nothing has answered for six minutes: the way back, from what the page still holds.
+          self.profLost = !!(self.profUpdate.role === 'doing' && held && held.way_back && Date.now() - self.profAnswered > 360000);
           // While an update runs, the open sheet says where it stands.
           clearTimeout(self._profFollow);
           if (self.menuOpen && self.profUpdate.role === 'doing') self._profFollow = setTimeout(function () { self.loadUpdate(); }, 4000);
@@ -508,6 +512,18 @@
         var d = new Date(u.checked);
         var when = isNaN(d.getTime()) ? u.checked : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
         return (u.fetched ? 'Up to date as of ' : 'Last checked ') + when;
+      },
+      // Copied where the browser allows it (https or localhost); else the
+      // lines are selected, for the browser's own Copy.
+      profCopyWayBack: function () {
+        var self = this, box = this.$refs.profWayBack;
+        var mark = function () {
+          var range = document.createRange(), sel = root.getSelection();
+          range.selectNodeContents(box); sel.removeAllRanges(); sel.addRange(range);
+          self.profCopied = 'Selected: now choose Copy';
+        };
+        if (!root.navigator || !root.navigator.clipboard) { mark(); return; }
+        root.navigator.clipboard.writeText(box.textContent).then(function () { self.profCopied = 'Copied'; }, mark);
       },
       profRunUpdate: function () {
         var self = this;

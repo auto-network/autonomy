@@ -35,6 +35,8 @@ class Release:
     platforms: tuple[str, ...]
     images: dict[str, str] = field(default_factory=dict)      # by the name in .env
     text: str = ""              # the file as it is
+    #: The releases that were SEEN to run on data this one has touched.
+    way_back: tuple[str, ...] = ()
 
 
 def env_values(root: Path) -> dict[str, str]:
@@ -59,7 +61,8 @@ def _read(tag: str, commit: str, text: str) -> Release | None:
     if not values.get("AUTONOMY_PLATFORMS") or NODE_IMAGE not in images \
             or not all(_DIGEST.fullmatch(image) for image in images.values()):
         return None
-    return Release(tag, commit, tuple(values["AUTONOMY_PLATFORMS"].split()), images, text)
+    return Release(tag, commit, tuple(values["AUTONOMY_PLATFORMS"].split()), images, text,
+                   tuple(values.get("AUTONOMY_WAY_BACK", "").split()))
 
 
 def newest(ref: str, git: Callable[..., str]) -> Release | None:
@@ -100,6 +103,23 @@ def set_images(root: Path, images: dict[str, str]) -> dict[str, str]:
     os.chmod(fresh, path.stat().st_mode & 0o7777)
     os.replace(fresh, path)
     return {name: before[name] for name in images if name in before}
+
+
+def installed_tag(data_root: Path) -> str:
+    """The release this node says it runs (``release/installed.env``); empty when it doesn't."""
+    try:
+        text = (data_root / "release" / "installed.env").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("AUTONOMY_RELEASE_TAG=")), "")
+
+
+#: How a node gets back to the release that last answered, as README says it.
+#: Its file stays the installed one until a new version has answered.
+WAY_BACK_LINES = """\
+docker run --rm -v autonomy-data:/data alpine cat /data/release/installed.env > before.env
+curl -fsSLO https://raw.githubusercontent.com/auto-network/autonomy/master/deploy/install-published.sh
+bash install-published.sh --lock before.env --allow-downgrade"""
 
 
 def record_installed(data_root: Path, release: Release, at: str) -> None:

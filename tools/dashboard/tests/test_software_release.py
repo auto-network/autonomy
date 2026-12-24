@@ -19,9 +19,10 @@ OLD_GATE, NEW_GATE = "ghcr.io/x/gate@sha256:" + "c" * 64, "ghcr.io/x/gate@sha256
 HERE = "linux/amd64"
 
 
-def _file(node, gate, platforms="linux/amd64 linux/arm64", tag="t"):
+def _file(node, gate, platforms="linux/amd64 linux/arm64", tag="t", way_back=""):
     return (f"AUTONOMY_IMAGE_LOCK_VERSION=1\nAUTONOMY_RELEASE_TAG={tag}\n"
             + (f"AUTONOMY_PLATFORMS={platforms}\n" if platforms else "")
+            + (f"AUTONOMY_WAY_BACK={way_back}\n" if way_back else "")
             + f"AUTONOMY_NODE_IMAGE={node}\nAUTONOMY_SERVICE_GATEWAY_IMAGE={gate}\n")
 
 
@@ -69,7 +70,7 @@ def _update(node, answer=lambda cmd: _Proc()):
         reply = answer(cmd)
         if cmd[0] == "sh" and reply.returncode == 0:
             node["running"]["image"] = rel.env_values(node["checkout"])["AUTONOMY_IMAGE"]
-        return _Proc(stdout="healthy\n") if reply.returncode == 0 and cmd[1:2] == ["inspect"] else reply
+        return _Proc(stdout=f"{node['running']['image']} 0 healthy\n") if reply.returncode == 0 and not reply.stdout and cmd[1:2] == ["inspect"] else reply
 
     done = apply_mod.update("t", runner=runner, sync_clones=lambda: None, sleep=lambda _s: None)
     return done, asked
@@ -120,7 +121,7 @@ def test_an_update_cut_off_before_the_services_were_made_is_not_up_to_date(node)
 
 @pytest.mark.parametrize("name, says", [
     ("fetching", "Looking for"), (su.FETCH_IMAGE, "some minutes"), (apply_mod.STARTING, "away for a moment"),
-    (apply_mod.MANAGED_CLONE, "Installing"), (su.RECREATE, "away for a moment"), (su.HAND_OVER, "away for a moment"),
+    (apply_mod.MANAGED_CLONE, "Installing"), (apply_mod.GOING_BACK, "being brought back"), (su.RECREATE, "away for a moment"), (su.HAND_OVER, "away for a moment"),
     *((phase, "Preparing new sessions") for phase in apply_mod.image_builder.REFRESH_PHASES)])
 def test_the_menu_has_words_for_every_phase(node, name, says):
     _next_release(node)
@@ -272,6 +273,82 @@ def test_a_new_version_that_does_not_answer_says_how_to_go_back(node, monkeypatc
     assert "2026.12.27-one" in phase["says"] and "--allow-downgrade" in phase["says"]
     assert "data" not in phase["says"]                 # the new version may have changed it
     assert "2026.12.27-one" in (node["tmp"] / "data" / "release" / "installed.env").read_text()
+
+
+def _crashing(way_back, node):
+    """Release two starts and ends again and again; one came before it."""
+    rel.record_installed(node["tmp"] / "data", rel.newest("origin/master", su._git), "2026-12-27T20:00:00Z")
+    node["push"]("deploy/Dockerfile", "FROM two\n")
+    node["push"]("deploy/releases/2026.12.29-two.env", _file(NEW, NEW_GATE, tag="2026.12.29-two", way_back=way_back))
+    starts = iter(range(100))
+    return lambda cmd: _Proc(stdout=f"{NEW} {next(starts)} starting\n") if cmd[1:2] == ["inspect"] else _Proc()
+
+
+def test_a_version_that_crashes_is_taken_back_where_that_was_tried(node):
+    before, env = _head(node), node["env"].read_text()
+    done, asked = _update(node, _crashing("2026.12.20-x 2026.12.27-one", node))
+    assert not done and _head(node) == before and node["env"].read_text() == env
+    assert len([cmd for cmd, *_ in asked if cmd[1:2] == ["inspect"]]) == apply_mod.CRASHED_AFTER + 1
+    status = su.update_status(fetch=False)
+    assert status["went_wrong"].endswith("The version from before runs again.")
+    assert (status["can_update"], status["came_back_from"], status["release"]) == (True, "2026.12.29-two", "2026.12.29-two")
+
+
+@pytest.mark.parametrize("way_back", ["", "2026.12.20-x"])
+def test_without_a_tried_way_back_it_stays_and_says_how(node, way_back):
+    done, asked = _update(node, _crashing(way_back, node))
+    assert not done and NEW in node["env"].read_text()
+    assert len([1 for cmd, *_ in asked if cmd[0] == "sh"]) == 1
+    assert su.phase()["step"] == apply_mod.STARTING and "--allow-downgrade" in su.phase()["says"]
+
+
+def test_a_slow_computer_is_waited_for(node):
+    _next_release(node)
+    looks = iter(["0 starting"] * 200 + ["0 unhealthy"] * 20 + ["2 starting", "2 healthy"])
+    done, _asked = _update(node, lambda cmd: _Proc(stdout=f"{NEW} {next(looks)}\n") if cmd[1:2] == ["inspect"] else _Proc())
+    assert done and next(looks, None) is None
+
+
+@pytest.mark.parametrize("by_hand", [f"{OLD} 0 healthy", f"{OLD} 5 starting"])
+def test_whoever_went_back_by_hand_meanwhile_is_left_alone(node, by_hand):
+    """The page shows the way back after six minutes, and the updater waits longer."""
+    rel.record_installed(node["tmp"] / "data", rel.newest("origin/master", su._git), "2026-12-27T20:00:00Z")
+    installed = node["tmp"] / "data" / "release" / "installed.env"
+    was = installed.read_text()
+    node["push"]("deploy/Dockerfile", "FROM two\n")
+    node["push"]("deploy/releases/2026.12.29-two.env",
+                 _file(NEW, NEW_GATE, tag="2026.12.29-two", way_back="2026.12.27-one"))
+    looks = iter([_Proc(stdout=f"{NEW} 0 starting\n"), _Proc(1, stderr="No such object"), _Proc(stdout=by_hand + "\n")])
+    done, asked = _update(node, lambda cmd: next(looks) if cmd[1:2] == ["inspect"] else _Proc())
+    assert not done and installed.read_text() == was
+    assert len([1 for cmd, *_ in asked if cmd[0] == "sh"]) == 1        # nothing was brought back over it
+    status = su.update_status(fetch=False)
+    assert (status["phase"]["phase"], status["doing"], status["went_wrong"]) == (su.ENDED, None, None)
+
+
+def test_what_came_back_is_not_installed_again_by_itself(node):
+    import asyncio
+
+    _update(node, _crashing("2026.12.27-one", node))
+    started = []
+
+    async def run():
+        async def publish(_payload):
+            raise asyncio.CancelledError                    # one look is enough
+
+        await su.run_poller(publish, read_preference=lambda: {"auto_check": True, "auto_install": True},
+                            update_fn=lambda **kw: started.append(kw) or {"id": "x"}, phase_fn=lambda: None)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+    assert started == []
+
+
+def test_the_page_holds_the_way_back_as_the_readme_says_it(node):
+    lines = su.update_status(fetch=False)["way_back"]
+    assert lines.count("\n") == 2 and "before.env" in lines
+    node["env"].write_text("")
+    assert su.update_status(fetch=False)["way_back"] is None
 
 
 def test_on_a_moving_branch_it_follows_until_a_new_image_is_needed(node, monkeypatch):

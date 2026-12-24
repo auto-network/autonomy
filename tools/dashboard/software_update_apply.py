@@ -37,6 +37,8 @@ from tools.dashboard import software_update as su
 MANAGED_CLONE = "managed_clone"
 #: The phase in which a new release's dashboard starts.
 STARTING = "starting"
+#: The phase in which the version from before is brought back.
+GOING_BACK = "going_back"
 
 COMMANDS: dict[str, list[str]] = {
     su.REBUILD_NODE_IMAGE: ["docker", "compose", "build", "dashboard"],
@@ -47,8 +49,12 @@ COMMANDS: dict[str, list[str]] = {
 }
 
 
-#: How long a dashboard on a new release's image may take until it answers.
-ANSWERS_WITHIN_S = 300
+#: A dashboard on a new release's image is waited for as long as it is still
+#: starting, but not for ever.
+ANSWERS_WITHIN_S = 1800
+#: Its container ended and was started again this often without ever answering:
+#: that is a crash, and not a slow computer.
+CRASHED_AFTER = 3
 NOT_ANSWERING = (
     "The new version was installed, but it doesn't answer. To go back to {was}, run "
     "install-published.sh again with that release's file and --allow-downgrade.")
@@ -86,48 +92,52 @@ def check_base(base: str, *, runner=subprocess.run) -> None:
             "Set AUTONOMY_BASE_IMAGE in .env to an image with the Python it runs.")
 
 
-def _answers(*, runner, sleep=time.sleep, clock=time.monotonic) -> bool:
-    """Wait until the new dashboard is healthy."""
+def _answers(image: str, *, runner, sleep=time.sleep, clock=time.monotonic) -> str:
+    """Wait for the dashboard made from *image*: ``healthy``, ``crashes`` or
+    ``silent``; ``not ours`` once it is made from another, because somebody
+    went back by hand meanwhile."""
     end = clock() + ANSWERS_WITHIN_S
     while clock() < end:
-        state = runner(["docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{end}}",
+        state = runner(["docker", "inspect", "-f",
+                        "{{.Config.Image}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
                         su._DASHBOARD_CONTAINER], capture_output=True, text=True)
-        if state.returncode == 0 and state.stdout.strip() == "healthy":
-            return True
+        if state.returncode == 0:               # gone for a moment while somebody makes it anew: look again
+            runs, restarts, health = (state.stdout.strip() + "  ").split(" ")[:3]
+            if runs != image:
+                return "not ours"
+            if health == "healthy":
+                return "healthy"
+            if int(restarts) >= CRASHED_AFTER:
+                return "crashes"
         sleep(5)
-    return False
+    return "silent"
 
 
-def _go_back(result: dict, span: dict, *, runner) -> None:
-    """The services could not be made with the new images: the ones before,
-    and their code. Says in the phase whether that worked."""
-    why = (su.phase() or {}).get("error", "")
+def _go_back(result: dict, span: dict, *, runner, sync_clones, why: str, step: str) -> None:
+    """The new version could not be started: the images before, and their
+    code. Says in the phase whether that worked."""
+    su.record_phase(GOING_BACK, **span)
     software_release.set_images(su._REPO_ROOT, result["images_before"])
     su._git("reset", "--hard", result["before"])
     back = runner(COMMANDS[su.RECREATE], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
     worked = back.returncode == 0
-    su.record_phase("failed", step=su.RECREATE, went_back=worked,
+    if worked:
+        try:
+            sync_clones()                       # sessions start from the code that runs
+        except wm.WorkspaceError as exc:
+            why = f"{why}\n{exc}"
+    su.record_phase("failed", step=step, went_back=worked, release=result["release"].tag,
                     says="The new version could not be started. "
                          + ("The version from before runs again." if worked else "Going back failed as well."),
                     error=(why if worked else f"{why}\nand going back: {(back.stderr or back.stdout).strip()}")[-2000:], **span)
 
 
-def _installed_tag() -> str:
-    """The release this node says it runs, for whoever wants it back."""
-    try:
-        text = (su._last_update_path().parent.parent / "release" / "installed.env").read_text(encoding="utf-8")
-    except OSError:
-        return "the release you had"
-    return next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("AUTONOMY_RELEASE_TAG=")),
-                "the release you had")
-
-
-def run(actions: list[str], span: dict, *, runner=subprocess.run, last: str = "done") -> bool:
+def run(actions: list[str], span: dict, *, runner=subprocess.run, then=None) -> bool:
     """Run *actions* in order from /app, recording each phase; stop at the
     first that fails, recording ``failed`` with its step. Then, every time,
     the session images' refresh (auto-eamj8), its two phases recorded; a
     failed base or workspace build is ``failed`` at its phase. True when all
-    ran, and then the phase is *last*."""
+    ran. *then* is asked between the two: False ends it, having said why."""
     for action in actions:
         su.record_phase(action, **span)
         result = runner(COMMANDS[action], cwd=str(su._REPO_ROOT), capture_output=True, text=True)
@@ -135,6 +145,8 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run, last: str = "d
             su.record_phase("failed", step=action,
                             error=(result.stderr or result.stdout).strip()[-2000:], **span)
             return False
+    if then is not None and not then():
+        return False
     # auto-eamj8's staleness check, after the actions, every time
     # (graph://2018893a-478 §3.3 step 2, last row).
     # What waits (auto-r26li) the dashboard's worker builds later.
@@ -146,7 +158,7 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run, last: str = "d
         su.record_phase("failed", step=step,
                         error="; ".join(f"{r.image}: {r.detail}" for r in failed)[-2000:], **span)
         return False
-    su.record_phase(last, **span)
+    su.record_phase("done", **span)
     return True
 
 
@@ -179,21 +191,33 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         release = result.get("release")
         if release is None:
             return run(result["actions"], span, runner=runner)
-        was = _installed_tag()
-        ran = run(result["actions"], span, runner=runner, last=STARTING)
-        if not ran and (su.phase() or {}).get("step") == su.RECREATE:
-            _go_back(result, span, runner=runner)
+        data_root = su._last_update_path().parent.parent
+        was = software_release.installed_tag(data_root)
+
+        def it_answers() -> bool:
+            su.record_phase(STARTING, **span)
+            state = _answers(release.images[software_release.NODE_IMAGE], runner=runner, sleep=sleep)
+            if state == "not ours":
+                su.record_phase(su.ENDED, **span)       # nothing to note, nothing to bring back, nothing to say
+                return False
+            if state == "healthy":
+                software_release.record_installed(data_root, release,
+                                                  datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                return True
+            why = "the new dashboard ended again and again" if state == "crashes" else "the new dashboard did not become healthy"
+            if state == "crashes" and was and was in release.way_back:
+                _go_back(result, span, runner=runner, sync_clones=sync_clones, why=why, step=STARTING)
+            else:
+                su.record_phase("failed", step=STARTING, error=why, says=NOT_ANSWERING.format(was=was or "the release you had"),
+                                **span)
             return False
-        # A session image that failed is told as such; the node is the new one all the same.
-        if not _answers(runner=runner, sleep=sleep):
-            su.record_phase("failed", step=STARTING, error="the dashboard did not become healthy",
-                            says=NOT_ANSWERING.format(was=was), **span)
-            return False
-        software_release.record_installed(su._last_update_path().parent.parent, release,
-                                          datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        if ran:
-            su.record_phase("done", **span)
-        return ran
+
+        if run(result["actions"], span, runner=runner, then=it_answers):
+            return True
+        ended = su.phase() or {}
+        if ended.get("step") == su.RECREATE:
+            _go_back(result, span, runner=runner, sync_clones=sync_clones, why=ended.get("error", ""), step=su.RECREATE)
+        return False
 
 
 def main(argv: list[str]) -> int:
