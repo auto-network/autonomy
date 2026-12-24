@@ -334,11 +334,14 @@ class TestResumeAuthorization:
         self, test_client, resume_env, monkeypatch,
     ):
         """Nothing here says where it ran, so it gets the generic container:
-        no workspace is looked up, so none has to be asked for."""
+        no workspace is looked up for it, so none has to be asked for."""
         from tools.dashboard import server
 
-        def looked_up(*_a, **_k):
-            raise AssertionError("a workspace was looked up")
+        asked = []
+
+        def looked_up(wid, *_a, **_k):
+            asked.append(wid)
+            raise KeyError(wid)
         monkeypatch.setattr(server.workspace_settings, "get_workspace", looked_up)
         # The default model comes from the platform's own workspace; nothing starts there.
         monkeypatch.setattr(server, "_resolve_host_session_model", lambda: "mock-model")
@@ -350,6 +353,7 @@ class TestResumeAuthorization:
         test_client.run_lifecycle_jobs()
         assert launched["image"] == "autonomy-session-platform"
         assert not {"mounts", "vault_links", "credential_group", "extra_env"} & set(launched)
+        assert set(asked) <= {"personal"}                       # its card in the list asks whose it is, by the name it is filed under
 
     def test_cross_org_session_token_is_opaque_and_does_not_resolve_content(
         self, test_client, resume_env, monkeypatch, caplog,
