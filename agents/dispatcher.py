@@ -53,7 +53,7 @@ from agents.git_status import (
     working_tree_clean_and_summary, has_working_tree_changes,
 )
 from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job, list_jobs, return_job
-from agents import tasks_rest, use_gate
+from agents import refused_sign_in, tasks_rest, use_gate
 from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
@@ -515,15 +515,6 @@ def _retry_bd(args: list[str], max_retries: int = 2, timeout: int = 15) -> str:
 
 # ── Failure classification ────────────────────────────────────────
 
-_AUTH_ERROR_PATTERNS = re.compile(
-    # The number alone also stands in ids, times and token counts.
-    r"authentication_error|OAuth token has expired|Invalid authentication credentials|"
-    r"(?:API Error|HTTP(?:/[0-9.]+)?|status(?:[ _]?code)?)[^0-9A-Za-z]{1,4}401(?![0-9A-Za-z])|"
-    r"(?<![0-9A-Za-z.:-])401 Unauthorized",
-    re.IGNORECASE,
-)
-
-
 def _mark_of_run(output_dir: str | Path, name: str) -> str:
     """What stands in the file *name* of a run, "" without one. One that is no
     file of its run directory is an error: OSError."""
@@ -533,48 +524,12 @@ def _mark_of_run(output_dir: str | Path, name: str) -> str:
         return ""
 
 
-def _has_auth_error(output_dir: str) -> bool:
-    """Check session JSONL tail and docker stderr for auth error patterns.
-
-    Reads the last 4KB of the session JSONL file and the .docker-stderr
-    file (captured before container removal) looking for known auth
-    failure signatures.
-    """
-    # Check session JSONL (last 4KB)
-    session_dir = Path(output_dir) / "sessions"
-    if session_dir.exists():
-        jsonl_files = list(session_dir.glob("**/*.jsonl"))
-        if jsonl_files:
-            try:
-                fsize = jsonl_files[0].stat().st_size
-                with open_session_file(jsonl_files[0], "rb") as fh:
-                    offset = max(0, fsize - 4096)
-                    fh.seek(offset)
-                    tail = fh.read().decode("utf-8", errors="replace")
-                if _AUTH_ERROR_PATTERNS.search(tail):
-                    return True
-            except OSError:
-                pass
-
-    # Check docker stderr (fallback for 5-second crash runs)
-    stderr_path = Path(output_dir) / ".docker-stderr"
-    if stderr_path.exists():
-        try:
-            stderr_text = read_session_file(stderr_path, errors="replace")
-            if _AUTH_ERROR_PATTERNS.search(stderr_text):
-                return True
-        except OSError:
-            pass
-
-    return False
-
-
 def classify_failure(output_dir: str, duration_secs: float) -> str:
     """Classify an agent failure into one of: auth, fast_crash, timeout, agent_failure.
 
     Called after collecting results from a non-zero exit or missing/failed decision.
     """
-    if _has_auth_error(output_dir):
+    if refused_sign_in.was_refused(output_dir):
         return "auth"
 
     if duration_secs < 15:
