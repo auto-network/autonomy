@@ -169,6 +169,30 @@ def no_longer_a_hold(factors: list[dict], *, before: list[dict] | None = None) -
         raise ValueError("a finished key takes no hold")
 
 
+# ── while it begins again ─────────────────────────────────────────────
+
+BEGINS_AGAIN = "setup_begins_again"
+BEGINS_AGAIN_SENTENCE = "The set-up is beginning again."
+_again = {"begins": False}
+
+
+def begins_again(value: bool | None = None) -> bool:
+    """Whether start_again.py is at work. From then on nothing is written for
+    any request, and no password is saved into a key that is going: until this
+    worker has ended, or it broke off before anything was changed."""
+    if value is not None:
+        _again["begins"] = value
+    return _again["begins"]
+
+
+def _meanwhile(method: str, path: str) -> bool:
+    """What the page asks that waits for the next worker, and a second tap."""
+    if path == "/api/identity/unfinished/start-again":
+        return method == "POST"
+    return method in ("GET", "HEAD") and (
+        path in PAGES or path.startswith("/static/") or path in ("/api/ping", "/api/identity/status"))
+
+
 # ── the gate ──────────────────────────────────────────────────────────
 
 
@@ -183,6 +207,14 @@ class UnfinishedSetupMiddleware:
             await self.app(scope, receive, send)
             return
         path, method = scope.get("path", ""), scope.get("method", "GET")
+        if begins_again():
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 4403})
+            elif _meanwhile(method, path):
+                await self.app(scope, receive, send)
+            else:
+                await JSONResponse({"ok": False, "error": BEGINS_AGAIN_SENTENCE, "code": BEGINS_AGAIN}, status_code=409)(scope, receive, send)
+            return
         if scope["type"] == "http" and allows(method, path):
             await self.app(scope, receive, send)
             return

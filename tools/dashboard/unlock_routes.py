@@ -482,6 +482,20 @@ def end_passkey_session(sid: str) -> bool:
     return True
 
 
+def end_all_others(own: str | None) -> bool:
+    """The set-up's hold opens nothing any more, and neither does what was
+    signed in with it: every sign-in but *own*, and the links that carry one."""
+    from tools.dashboard import session_handoff
+
+    session_handoff.void_sign_ins()
+    try:
+        _ended_sids.update(identity_sessions.revoke_others(own, reason="the set-up's hold is gone", now=_now()))
+    except identity_sessions.SessionStoreError:
+        logger.exception("the sign-ins from before the password could not be ended")
+        return False
+    return True
+
+
 # ── fail-open-then-enforce ────────────────────────────────────────────
 
 #: Enrollment state is read at most once per TTL; identity_routes busts

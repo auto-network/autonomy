@@ -16702,12 +16702,14 @@ def _has_collaborative_org() -> bool:
     fresh node follows Autonomy from first run, so counting it sent every
     fresh node past onboarding (compose simulation, 2026-09-27).
     """
+    return bool(_collaborative_orgs())
+
+
+def _collaborative_orgs() -> list[str]:
     from tools.graph import org_ops
     from tools.graph.db import LOCAL_STORE_SLUGS
-    return any(
-        ref.slug not in LOCAL_STORE_SLUGS and ref.type != "followed"
-        for ref in org_ops.list_orgs()
-    )
+    return [ref.slug for ref in org_ops.list_orgs()
+            if ref.slug not in LOCAL_STORE_SLUGS and ref.type != "followed"]
 
 
 def _fleet_enrollment_first_render() -> dict | None:

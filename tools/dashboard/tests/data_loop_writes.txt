@@ -6,7 +6,7 @@ identity_routes:patch_factor_metadata
 identity_routes:patch_factor_recipient_metadata
 identity_routes:patch_profile
 identity_routes:post_ceremony_error
-identity_routes:post_factor_policy_commit
+identity_routes:_commit_factor_policy
 identity_routes:post_personal_persona
 identity_routes:post_register
 layout_recordings:post_layout_recording

@@ -368,6 +368,22 @@ def revoke_all(*, reason: str, now: float) -> int:
         raise SessionStoreError(f"could not revoke dashboard sessions: {exc}") from exc
 
 
+def revoke_others(keep: str | None, *, reason: str, now: float) -> list[str]:
+    """Revoke every active session but *keep*; those that were."""
+    reason = _validate_text(reason, "reason", required=True, limit=128)  # type: ignore[assignment]
+    try:
+        with _connect() as conn:
+            _expire_active(conn, now)
+            others = [row["sid"] for row in conn.execute(
+                "SELECT sid FROM identity_sessions WHERE status = 'active' AND sid IS NOT ?", (keep,))]
+            conn.executemany(
+                "UPDATE identity_sessions SET status = 'revoked', end_reason = ?, ended_at = ?"
+                " WHERE sid = ? AND status = 'active'", [(reason, now, sid) for sid in others])
+            return others
+    except sqlite3.Error as exc:
+        raise SessionStoreError(f"could not revoke dashboard sessions: {exc}") from exc
+
+
 def active_passkey_sessions(*, now: float) -> list[tuple[str, str | None, bool | None]]:
     """``(sid, credential_id, root_proof)`` of every active session a passkey
     opened; the last two are None where nothing says so."""

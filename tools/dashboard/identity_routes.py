@@ -446,11 +446,12 @@ async def get_personal(request: Request) -> JSONResponse:
 
 #: One new key at a time: the look whether somebody is here already, the copy
 #: of the stores and the write belong together, and the copy takes its time.
-_CREATING = asyncio.Lock()
+#: A change of the key and beginning again take the same turn.
+_KEY_CHANGES = asyncio.Lock()
 
 
 async def post_personal(request: Request) -> JSONResponse:
-    async with _CREATING:
+    async with _KEY_CHANGES:
         return await _create_personal(request)
 
 
@@ -1317,8 +1318,9 @@ async def start_setup_again(request: Request) -> JSONResponse:
     if await asyncio.to_thread(_personal_member) is None:
         # Begun again already: a second tap, or the first one's answer was lost.
         return JSONResponse({"ok": True, "name": "none"})
+    unfinished_setup.bust()
     if not await asyncio.to_thread(unfinished_setup.unfinished):
-        return JSONResponse({"ok": False, "error": "This account is finished. There is nothing to begin again."}, status_code=409)
+        return JSONResponse({"ok": False, "error": "Your password is saved already, so nothing begins again."}, status_code=409)
     if request.method == "GET":
         return JSONResponse({"ok": True, "name": await asyncio.to_thread(start_again.name_after)})
     try:
@@ -1327,18 +1329,38 @@ async def start_setup_again(request: Request) -> JSONResponse:
         body = None
     if body != {"start_again": True}:
         return JSONResponse({"ok": False, "error": "send start_again"}, status_code=400)
-    try:
-        name = await asyncio.to_thread(start_again.start_again)
-    except start_again.Refused as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
-    except Exception:
-        _LOG.exception("the set-up could not begin again")
-        return JSONResponse({"ok": False, "error": "That didn\u2019t work. Try again."}, status_code=500)
+    async with _KEY_CHANGES:
+        # Our turn: nothing changes the key now, and from the mark on nothing
+        # else is written for a request. Only then is it looked at again.
+        if unfinished_setup.begins_again():     # a second tap; the first one is through
+            return JSONResponse({"ok": True, "name": "none"})
+        unfinished_setup.begins_again(True)
+        try:
+            name = await asyncio.to_thread(start_again.start_again)
+        except start_again.Refused as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+        except Exception:
+            _LOG.exception("the set-up could not begin again")
+            return JSONResponse({"ok": False, "error": "That didn\u2019t work. Try again."}, status_code=500)
     return JSONResponse({"ok": True, "name": name}, background=BackgroundTask(start_again.end_worker))
 
 
 async def post_factor_policy_commit(request: Request) -> JSONResponse:
-    """Atomically install one root-authorized factor-policy generation."""
+    """Atomically install one root-authorized factor-policy generation. Never
+    beside a set-up that begins again: whichever came first counts, and the
+    other one is refused with a sentence."""
+    async with _KEY_CHANGES:
+        if unfinished_setup.begins_again():
+            return JSONResponse({"ok": False, "error": unfinished_setup.BEGINS_AGAIN_SENTENCE,
+                                 "code": unfinished_setup.BEGINS_AGAIN}, status_code=409)
+        return await _commit_factor_policy(request)
+
+
+def _hold_of(state: dict) -> dict | None:
+    return next((f for f in state["factors"] if f["factor_id"] == unfinished_setup.HOLD_FACTOR), None)
+
+
+async def _commit_factor_policy(request: Request) -> JSONResponse:
     try:
         body = await request.json()
     except Exception:
@@ -1437,6 +1459,9 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
         from tools.dashboard import start_again
         await asyncio.to_thread(_onto_the_disk)
         await asyncio.to_thread(start_again.forget)
+    if _hold_of(state) not in (None, _hold_of(projected)):
+        from tools.dashboard import unlock_routes
+        await asyncio.to_thread(unlock_routes.end_all_others, unlock_routes.request_sid(request))
     # The enrollment row and the armor's factor go together: a credential the
     # new policy no longer names loses its row in the same request. After the
     # armor is stored, so a refused or failed commit removes nothing.

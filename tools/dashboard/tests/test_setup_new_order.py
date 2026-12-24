@@ -13,6 +13,7 @@ import socket
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,8 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     unfinished_setup.bust()
     ended = []
     monkeypatch.setattr(start_again, "ANSWER_WITHIN_S", 0.3)
-    monkeypatch.setattr(start_again, "end_worker", lambda: (start_again.open_again(), ended.append(True)))
+    monkeypatch.setattr(start_again, "end_worker", lambda: (
+        start_again.open_again(), unfinished_setup.begins_again(False), ended.append(True)))
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -80,6 +82,7 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     if start_again._clock is not None:
         start_again._clock.cancel()             # it would end this process
     start_again.open_again()
+    unfinished_setup.begins_again(False)
     unfinished_setup.bust()
 
 
@@ -363,15 +366,83 @@ def test_something_made_here_is_never_put_back(dashboard, monkeypatch, made):
 
     _begun(dashboard)
     if made == "session":
-        monkeypatch.setattr(auth_db, "any_session_started", lambda: True)
+        auth_db.insert_token("1" * 64, "a-new-session", None)
     elif made == "organization":
-        monkeypatch.setattr(server, "_has_collaborative_org", lambda: True)
+        monkeypatch.setattr(server, "_collaborative_orgs", lambda: ["acme"])
     else:
-        monkeypatch.setattr(identity_routes, "_passkey_rows", lambda: [object()])
+        monkeypatch.setattr(identity_routes, "_passkey_rows", lambda: [SimpleNamespace(key="a-new-one")])
     key = _key()
     with pytest.raises(start_again.Refused):
         start_again.start_again()
     assert _key() == key
+    # Nothing was changed, so the set-up goes on.
+    assert dashboard.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True}
+
+
+def test_whoever_signed_in_with_the_hold_is_out_once_it_is_gone(dashboard, monkeypatch):
+    from tools.dashboard import remote_access, session_handoff
+
+    _begun(dashboard)
+    monkeypatch.setattr(remote_access, "current", lambda: {"mode": "autonomy", "origin": "https://home.maya.example"})
+    there = Browser(dashboard.base)                 # the same person at the final address
+    there.local = dict(dashboard.local)
+    _code, _stored, link = there.open("newRecovery", "storeRecovery", "handOverLink")
+    assert _signed_in(dashboard) and _signed_in(there)
+    assert there.open(("savePassword", PASSWORD)) == [{"ok": True}]
+    assert _signed_in(there) and not _signed_in(dashboard)
+    token = link.partition("#t=")[2].partition("&")[0]
+    assert token and session_handoff.redeem(token, "home.maya.example") is None
+
+
+def test_the_first_browser_is_out_once_the_code_was_used_elsewhere(dashboard):
+    _begun(dashboard)
+    code, _stored = dashboard.open("newRecovery", "storeRecovery")      # a change, too, but not of the hold
+    assert _signed_in(dashboard)
+    other = Browser(dashboard.base)
+    assert other.open(("resumeWithRecovery", code["printable"])) == [{"ok": True}]
+    assert _signed_in(other) and not _signed_in(dashboard) and other.open("heldState")[0]["state"] == "here"
+
+
+def test_a_photo_goes_with_the_set_up_it_was_chosen_in(dashboard, tmp_path):
+    from tools.graph import ops
+
+    def attach(name, text):
+        (tmp_path / name).write_text(text)
+        return start_again.Path(ops.attach_file(str(tmp_path / name), org="personal")["file_path"])
+    before = attach("before.webp", "before")
+    _begun(dashboard)
+    photo = attach("photo.webp", "a photo")
+    assert photo.is_file() and before.is_file()
+    start_again.start_again()
+    assert not photo.exists() and before.is_file()
+
+
+def test_while_it_begins_again_only_the_waiting_page_is_answered(dashboard):
+    import httpx
+
+    _begun(dashboard)
+    unfinished_setup.begins_again(True)
+    get = lambda path: httpx.get(dashboard.base + path, cookies=dashboard.cookies, timeout=30).status_code  # noqa: E731
+    assert [get(p) for p in ("/api/ping", "/api/identity/status", "/welcome", "/static/js/schemas.js")] == [200] * 4
+    for path in ("/api/identity/personal", "/api/orgs", "/api/network/remote-access/status", "/summary"):
+        assert get(path) == 409, path
+    for path in ("/api/identity/factor-policy/commit", "/api/identity/unlock/password", "/api/network/remote-access/publish"):
+        said = httpx.post(dashboard.base + path, json={}, cookies=dashboard.cookies, headers={"origin": dashboard.base}, timeout=30)
+        assert (said.status_code, said.json()["error"]) == (409, "The set-up is beginning again."), path
+
+
+def test_a_second_tap_waits_for_the_first_and_does_nothing(dashboard, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tools.dashboard import own_name
+
+    _begun(dashboard)
+    given = []
+    monkeypatch.setattr(start_again, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(own_name, "give_back", lambda **_kw: (time.sleep(0.5), given.append(True), "free")[2])
+    with ThreadPoolExecutor(2) as pool:
+        said = [a.json() for a in pool.map(lambda _: _again(dashboard), range(2))]
+    assert sorted(a["name"] for a in said) == ["free", "none"] and all(a["ok"] for a in said) and given == [True]
 
 
 def test_it_begins_again_only_at_the_computer(dashboard):

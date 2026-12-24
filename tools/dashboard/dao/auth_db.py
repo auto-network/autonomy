@@ -270,6 +270,12 @@ def any_session_started() -> bool:
     return _row("SELECT 1 FROM session_tokens WHERE kind IS NULL LIMIT 1") is not None
 
 
+def sessions_ever_started() -> list[str]:
+    """Every session this dashboard ever gave its token, ended ones too."""
+    return [name for name, in get_conn().execute(
+        "SELECT DISTINCT tmux_name FROM session_tokens WHERE kind IS NULL").fetchall()]
+
+
 def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
     """Resolve a non-revoked SESSION token hash to ``(tmux_name, org)``.
 

@@ -12,11 +12,17 @@ it gave up (own_name.py). Then the worker ends, so that nothing of the old key
 stays in memory; the supervisor starts another.
 
 It refuses unless the set-up is unfinished by the key itself and nothing was
-made here: a computer with a session or an organization is somebody's.
+made here since: a session or an organization is somebody's. What was there
+before the key stands in no way: it is in the copies too, or in stores of its
+own, which stay as they are.
+
+While it is at work nothing else is (unfinished_setup.begins_again): a password
+saved meanwhile would finish a key that goes.
 """
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import os
 import shutil
@@ -59,6 +65,7 @@ def keep() -> None:
     folder = _folder()
     forget()
     folder.mkdir(mode=0o700, parents=True)
+    (folder / BEFORE).write_text(json.dumps(_there()))
     for store in STORES:
         if not _path(store).exists():       # nobody has needed it on this computer yet
             GraphDB(_path(store), create=True).close()
@@ -75,12 +82,23 @@ def forget() -> None:
     shutil.rmtree(_folder(), ignore_errors=True)
 
 
-def _something_was_made() -> bool:
+#: What was on this computer before the key, beside the copies.
+BEFORE = "before.json"
+
+
+def _there() -> dict[str, list[str]]:
     from tools.dashboard import identity_routes, passkey_gate, server
     from tools.dashboard.dao import auth_db
 
-    return (auth_db.any_session_started() or server._has_collaborative_org()
-            or bool(identity_routes._passkey_rows()) or passkey_gate.enrolled_count() > 0)
+    return {"sessions": auth_db.sessions_ever_started(), "organizations": server._collaborative_orgs(),
+            "passkeys": [row.key for row in identity_routes._passkey_rows()],
+            "passkeys at the address": [row["credential_id"] for row in passkey_gate.record().get("credentials") or []]}
+
+
+def _something_was_made() -> bool:
+    """Whether there is anything that wasn't there before the key."""
+    before = json.loads((_folder() / BEFORE).read_text())
+    return any(set(now) - set(before[what]) for what, now in _there().items())
 
 
 def _ticket() -> list[tuple[int, str, dict]]:
@@ -103,9 +121,39 @@ def _put_back(store: str) -> None:
         live.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
-#: What the store has and its copy doesn't, but for the ticket.
-_ONLY_IN_THE_STORE = ("SELECT 1 FROM (SELECT set_id, key, payload FROM main.settings WHERE set_id != ?"
-                      " EXCEPT SELECT set_id, key, payload FROM copy.settings)")
+def _files_since() -> list[str]:
+    """The files stored since the key, a photo chosen for the person. Their
+    rows go with the store, so nobody would find them again. One that another
+    store names too stays."""
+    from tools.graph.cross_org import all_store_slugs
+
+    def named(path: Path) -> set[str]:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=15)) as conn:
+            return {file for file, in conn.execute("SELECT file_path FROM attachments")}
+    since = named(_path("personal")) - named(_folder() / "personal.db")
+    for slug in all_store_slugs() if since else ():
+        if slug != "personal":
+            since -= named(_path(slug))
+    return sorted(since)
+
+
+def _slipped_in(conn: sqlite3.Connection) -> str | None:
+    """The first table of the store with something its copy doesn't have, but
+    for the ticket. The search index is left out: it only repeats the others."""
+    tables = conn.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'").fetchall()
+    copied = {name for name, in conn.execute("SELECT name FROM copy.sqlite_master WHERE type = 'table'")}
+    index = tuple(name for name, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL"))
+    for name, _sql in tables:
+        if name in index or name.startswith(tuple(f"{one}_" for one in index)) or name.startswith("sqlite_"):
+            continue
+        what, but, args = "*", "", ()
+        if name == "settings":                  # a time written anew says nothing
+            what, but, args = "set_id, key, payload", " WHERE set_id != ?", (TICKET_SET,)
+        table = '"' + name.replace('"', '""') + '"'
+        more = f" EXCEPT SELECT {what} FROM copy.{table}" if name in copied else ""
+        if conn.execute(f"SELECT 1 FROM (SELECT {what} FROM main.{table}{but}{more}) LIMIT 1", args).fetchone():
+            return name
+    return None
 
 
 def _shut_the_stores() -> None:
@@ -120,8 +168,8 @@ def _shut_the_stores() -> None:
         _shut.append(conn)
         conn.execute("ATTACH DATABASE ? AS copy", (str(_folder() / f"{store}.db"),))
         conn.execute("BEGIN IMMEDIATE")
-        if conn.execute(_ONLY_IN_THE_STORE, (TICKET_SET,)).fetchone():
-            raise _SlippedIn(store)
+        if table := _slipped_in(conn):
+            raise _SlippedIn(f"{store}: {table}")
 
 
 class _SlippedIn(Exception):
@@ -180,62 +228,77 @@ def start_again() -> str:
     """Do it. Returns what becomes of the name: "free", "stays" or "none".
     The worker ends soon after; the caller ends it as soon as the answer is
     out (:func:`end_worker`)."""
-    from tools.dashboard import link_serving_supervisor, unfinished_setup, unlock_routes
+    from tools.dashboard import unfinished_setup, unlock_routes
     from tools.dashboard.dao import identity_sessions
-    from tools.graph import settings_ops
 
     with _LOCK:
-        unfinished_setup.bust()
-        if not unfinished_setup.unfinished():
-            raise Refused("This account is finished. There is nothing to begin again.")
-        if _something_was_made():
-            raise Refused("There is something in Autonomy already, so it can't begin again.")
-        if not all((_folder() / f"{store}.db").is_file() for store in STORES):
-            raise Refused("This set-up can't begin again by itself. Remove Autonomy and install it once more.")
-        # The sign-ins lie in a store of their own, which isn't put back: none
-        # of the old key's may be there for the next person. First of all,
-        # before the name is given back: if this fails nothing is changed.
-        # Whoever still has the hold signs in again.
-        identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
-        name = "none"
+        unfinished_setup.begins_again(True)
         try:
-            from tools.dashboard import own_name
-            name = own_name.give_back()
-        except Exception:       # noqa: BLE001 - the name stays taken; that stops nothing
-            logger.warning("start again: the name was not given back", exc_info=True)
-            name = "stays"
-        tickets = _ticket()
-        link_serving_supervisor.get_supervisor().stop_all()
+            unfinished_setup.bust()
+            if not unfinished_setup.unfinished():
+                raise Refused("Your password is saved already, so nothing begins again.")
+            if not all((_folder() / name).is_file() for name in (BEFORE, *(f"{store}.db" for store in STORES))):
+                raise Refused("This set-up can't begin again by itself. Remove Autonomy and install it once more.")
+            if _something_was_made():
+                raise Refused("There is something in Autonomy already, so it can't begin again.")
+            # The sign-ins lie in a store of their own, which isn't put back:
+            # none of the old key's may be there for the next person. If this
+            # fails nothing is changed. Whoever still has the hold signs in again.
+            identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
+        except BaseException:
+            unfinished_setup.begins_again(False)        # nothing was changed; it goes on
+            raise
         # From here on there is one way out: this worker ends, whatever is
         # raised and whoever has gone away before the answer. Its memory
         # belongs to the old key, and the stores stay shut as long as it lives.
-        _end_in(PUT_BACK_WITHIN_S)
+        _end_in(DONE_WITHIN_S)
         try:
-            # This computer's store first: a key without it can begin again
-            # once more, while a computer's entry without its key could not.
-            for attempt in range(3):
-                open_again()
-                for store in STORES:
-                    _put_back(store)
-                for revision, key, payload in tickets:
-                    settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
-                try:
-                    _shut_the_stores()
-                    break
-                except _SlippedIn:
-                    if attempt == 2:
-                        raise
-            _left_lying(forget)
+            return _begin_again()
         finally:
             # Also when it broke off: the key may be gone by then.
+            _left_lying(_stop_the_connections)
             _left_lying(_forget_in_memory)
-            # Once more: a page with the hold signs in by itself, also in the
-            # seconds since.
             _left_lying(lambda: identity_sessions.revoke_all(reason="set-up begun again", now=time.time()))
             _left_lying(unlock_routes.bust_enforce_cache)
             _end_in(ANSWER_WITHIN_S)
-        logger.warning("start again: the unfinished set-up is gone (name: %s)", name)
-        return name
+
+
+def _begin_again() -> str:
+    from tools.graph import settings_ops
+
+    name = "none"
+    try:
+        from tools.dashboard import own_name
+        name = own_name.give_back()
+    except Exception:       # noqa: BLE001 - the name stays taken; that stops nothing
+        logger.warning("start again: the name was not given back", exc_info=True)
+        name = "stays"
+    tickets, files = _ticket(), _files_since()
+    _stop_the_connections()
+    # This computer's store first: a key without it can begin again once more,
+    # while a computer's entry without its key could not.
+    for attempt in range(3):
+        open_again()
+        for store in STORES:
+            _put_back(store)
+        for revision, key, payload in tickets:
+            settings_ops.upsert_by_key(TICKET_SET, revision, key, payload, org="machine")
+        try:
+            _shut_the_stores()
+            break
+        except _SlippedIn:
+            if attempt == 2:
+                raise
+    for path in files:
+        _left_lying(functools.partial(Path(path).unlink, missing_ok=True))
+    _left_lying(forget)
+    logger.warning("start again: the unfinished set-up is gone (name: %s)", name)
+    return name
+
+
+def _stop_the_connections() -> None:
+    from tools.dashboard import link_serving_supervisor
+    link_serving_supervisor.get_supervisor().stop_all()
 
 
 def _left_lying(clear) -> None:
@@ -246,9 +309,9 @@ def _left_lying(clear) -> None:
         logger.exception("start again: something of the old set-up was left lying")
 
 
-#: How long putting the copies back may take at most, and how long the answer
+#: How long all of it may take at most (the name's network has 25 s of it), and how long the answer
 #: may take to go out afterwards.
-PUT_BACK_WITHIN_S, ANSWER_WITHIN_S = 60.0, 2.0
+DONE_WITHIN_S, ANSWER_WITHIN_S = 90.0, 2.0
 _clock: threading.Timer | None = None
 
 
@@ -269,5 +332,9 @@ def end_worker() -> None:
 
     try:
         unlock_routes._clear_vault_snapshot()
+        # One begun in between would outlive this worker, with the old key.
+        last = threading.Thread(target=_left_lying, args=(_stop_the_connections,), daemon=True)
+        last.start()
+        last.join(5)
     finally:
         os._exit(0)

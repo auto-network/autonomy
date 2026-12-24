@@ -89,6 +89,13 @@ def redeem(token: str, host: str, *, now: float | None = None) -> dict | None:
     return {"method": row["method"], "session_expires_at": row["session_expires_at"], "sign_in": row["sign_in"]}
 
 
+def void_sign_ins() -> None:
+    """The open links that sign in are worth nothing any more."""
+    with _lock:
+        for key in [k for k, row in _open.items() if row["sign_in"]]:
+            _open.pop(key)
+
+
 def reset_for_tests() -> None:
     with _lock:
         _open.clear()
