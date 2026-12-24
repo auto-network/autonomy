@@ -16,6 +16,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from tools.data_paths import open_session_file
+
 logger = logging.getLogger(__name__)
 KEPT_S = 20.0
 LATELY = 4
@@ -38,7 +40,7 @@ def running_since(row: dict) -> float:
     time, which a restart of the dashboard doesn't change. Claude Code and Codex
     write a date there, Grok a number. 0: it has written nothing yet."""
     try:
-        with open(row.get("jsonl_path") or "", encoding="utf-8") as f:
+        with open_session_file(row.get("jsonl_path") or "", encoding="utf-8") as f:
             for line in (x for _, x in zip(range(50), f)):
                 try:
                     at = json.loads(line).get("timestamp")

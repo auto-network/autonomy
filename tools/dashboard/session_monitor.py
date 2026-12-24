@@ -94,6 +94,7 @@ from agents.workspace_manager import (
 
 logger = logging.getLogger(__name__)
 from tools.dashboard.log_throttle import StateChangeLogger
+from tools.data_paths import open_session_file, read_session_file
 _preserved = StateChangeLogger(
     interval_s=60.0,
     summary="session_monitor: worktree preserved: {keys} worktree(s) unchanged "
@@ -263,7 +264,7 @@ def _classify_codex_rollout(jsonl_path: Path) -> _CodexRolloutClassification:
         return _CodexRolloutClassification("unknown", "stat_failed", None)
 
     try:
-        with open(jsonl_path, encoding="utf-8") as f:
+        with open_session_file(jsonl_path, encoding="utf-8") as f:
             line = f.readline().strip()
     except OSError:
         return _CodexRolloutClassification("unknown", "read_failed", size_bytes)
@@ -311,7 +312,7 @@ def _classify_transcript(path: Path) -> _CodexRolloutClassification:
 def _first_line(path: Path) -> dict | None:
     """The first record of a transcript; None while it is not wholly written."""
     try:
-        with open(path, "rb") as f:
+        with open_session_file(path, "rb") as f:
             line = f.readline()
         entry = json.loads(line) if line.endswith(b"\n") else None
     except (OSError, ValueError):
@@ -365,7 +366,7 @@ def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
 def _written_before(path: Path, moment: str) -> int:
     """Bytes of the complete lines before the first record stamped *moment* or later."""
     offset = 0
-    with open(path, "rb") as f:
+    with open_session_file(path, "rb") as f:
         for line in f:
             stamp = _TIMESTAMP.search(line)
             if not line.endswith(b"\n") or stamp and stamp[1].decode() >= moment:
@@ -453,7 +454,7 @@ def _read_latest_msg_from_tail(jsonl: Path) -> str:
     """Seed initial last_message by reading tail of JSONL (seeding only)."""
     try:
         size = jsonl.stat().st_size
-        with open(jsonl, "rb") as f:
+        with open_session_file(jsonl, "rb") as f:
             f.seek(max(0, size - 4000))
             chunk = f.read().decode("utf-8", errors="replace")
     except OSError:
@@ -474,7 +475,7 @@ def count_tool_uses(jsonl_path: Path) -> int:
     """Count tool_use blocks in a subagent JSONL file."""
     count = 0
     try:
-        with open(jsonl_path) as f:
+        with open_session_file(jsonl_path) as f:
             for line in f:
                 try:
                     raw = json.loads(line)
@@ -1366,7 +1367,7 @@ def _read_harness_token_from_meta(
         candidates.append(resolution_dir / ".session_meta.json")
     for path in candidates:
         try:
-            text = path.read_text()
+            text = read_session_file(path)
         except OSError:
             continue
         try:
@@ -2969,7 +2970,7 @@ class SessionMonitor:
         began = []
         for path in {linked, *(_claude_transcript(u, linked) for u in uuids)} - {None}:
             if _claude_own_file(path, uuids) == own:
-                with open(path, "rb") as f:
+                with open_session_file(path, "rb") as f:
                     stamp = _TIMESTAMP.search(f.read(65536))
                 began += [stamp[1].decode()] if stamp else []
         track = self._get_track(tmux_name, own)
@@ -3364,7 +3365,7 @@ class SessionMonitor:
         total order over verified mains with ≥1 complete line. Returns
         None when the file has no complete first line yet."""
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_session_file(path, encoding="utf-8", errors="replace") as fh:
                 first = fh.readline()
             if not first.endswith("\n"):
                 return None
@@ -3452,7 +3453,7 @@ class SessionMonitor:
         if size == 0:
             return 0
         try:
-            with open(str(path), "rb") as fh:
+            with open_session_file(str(path), "rb") as fh:
                 pos = size
                 while pos > 0:
                     start = max(0, pos - 65536)
@@ -3864,7 +3865,7 @@ class SessionMonitor:
         if st.st_size <= file_offset:
             return None
         try:
-            with open(jsonl_path, "rb") as fh:
+            with open_session_file(jsonl_path, "rb") as fh:
                 fh.seek(file_offset)
                 data = _read_line_bounded(fh)
         except OSError:
@@ -3914,7 +3915,7 @@ class SessionMonitor:
         if st.st_size <= start_offset:
             return None
         try:
-            with open(p, "rb") as fh:
+            with open_session_file(p, "rb") as fh:
                 fh.seek(start_offset)
                 data = _read_line_bounded(fh)
         except OSError:
@@ -4379,7 +4380,7 @@ class SessionMonitor:
             return True
 
         try:
-            with open(appender.file_path, "rb") as fh:
+            with open_session_file(appender.file_path, "rb") as fh:
                 fh.seek(offset)
                 data = fh.read()
         except OSError:
@@ -5238,7 +5239,7 @@ class SessionMonitor:
             try:
                 if not jsonl_path.exists():
                     return []
-                with open(jsonl_path, "rb") as fh:
+                with open_session_file(jsonl_path, "rb") as fh:
                     data = fh.read(file_offset)
             except OSError:
                 return []
@@ -5330,7 +5331,7 @@ class SessionMonitor:
                     if str(meta_path) in ts.claimed_subagents:
                         continue
                     try:
-                        meta = json.loads(meta_path.read_text())
+                        meta = json.loads(read_session_file(meta_path))
                     except (json.JSONDecodeError, OSError):
                         continue
                     if meta.get("description") == target_desc:
@@ -5959,7 +5960,7 @@ class SessionMonitor:
                 if not meta_path.exists():
                     continue
                 try:
-                    meta = json.loads(meta_path.read_text())
+                    meta = json.loads(read_session_file(meta_path))
                 except (json.JSONDecodeError, OSError):
                     continue
 

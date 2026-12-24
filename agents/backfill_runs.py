@@ -17,7 +17,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.data_paths import resolve_store
+from tools.data_paths import read_session_file, resolve_store
 from agents.dispatch_db import (
     DB_PATH,
     REPO_ROOT,
@@ -115,7 +115,7 @@ def backfill_one(run_dir: Path, *, dry_run: bool = False) -> dict:
     decision_path = run_dir / "decision.json"
     if decision_path.exists():
         try:
-            decision = json.loads(decision_path.read_text())
+            decision = json.loads(read_session_file(decision_path))
         except (json.JSONDecodeError, OSError):
             pass
 

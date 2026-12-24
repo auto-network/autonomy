@@ -460,6 +460,21 @@ def open_session_file(path: str | Path, mode: str = "r", **kwargs):
     return f
 
 
+def is_session_file(path: str | Path) -> bool:
+    """Whether :func:`open_session_file` opens *path*."""
+    try:
+        open_session_file(path, "rb").close()
+    except OSError:
+        return False
+    return True
+
+
+def read_session_file(path: str | Path, *, encoding: str | None = None, errors: str | None = None) -> str:
+    """The text of a file of a session (:func:`open_session_file`)."""
+    with open_session_file(path, encoding=encoding, errors=errors) as f:
+        return f.read()
+
+
 def refuse_real_data_fallback_enabled() -> bool:
     """Return whether repository-local fallback paths must be refused."""
     value = os.environ.get(REFUSE_REAL_DATA_FALLBACK_ENV, "")

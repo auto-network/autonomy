@@ -57,7 +57,7 @@ from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
 from agents.session_launcher import launch_session, DEFAULT_OPUS_MODEL
-from tools.data_paths import DATA_ROOT, write_in_run_dir
+from tools.data_paths import DATA_ROOT, open_session_file, read_session_file, write_in_run_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCH_SCRIPT = Path(__file__).parent / "launch.sh"
@@ -535,7 +535,7 @@ def _has_auth_error(output_dir: str) -> bool:
         if jsonl_files:
             try:
                 fsize = jsonl_files[0].stat().st_size
-                with open(jsonl_files[0], "rb") as fh:
+                with open_session_file(jsonl_files[0], "rb") as fh:
                     offset = max(0, fsize - 4096)
                     fh.seek(offset)
                     tail = fh.read().decode("utf-8", errors="replace")
@@ -548,7 +548,7 @@ def _has_auth_error(output_dir: str) -> bool:
     stderr_path = Path(output_dir) / ".docker-stderr"
     if stderr_path.exists():
         try:
-            stderr_text = stderr_path.read_text(errors="replace")
+            stderr_text = read_session_file(stderr_path, errors="replace")
             if _AUTH_ERROR_PATTERNS.search(stderr_text):
                 return True
         except OSError:
@@ -1297,7 +1297,7 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
     decision_path = Path(output_dir) / "decision.json"
     if decision_path.exists():
         try:
-            decision = json.loads(decision_path.read_text())
+            decision = json.loads(read_session_file(decision_path))
         except json.JSONDecodeError:
             pass
 
@@ -1428,7 +1428,7 @@ def functional_check_proven(dispatch_result) -> bool:
     if not out:
         return False
     try:
-        smoke = json.loads((Path(out) / "smoke_result.json").read_text())
+        smoke = json.loads(read_session_file(Path(out) / "smoke_result.json"))
     except Exception:
         return False
     fn = smoke.get("functional") or {}
@@ -2353,7 +2353,7 @@ def _has_running_tool(jsonl_file: Path) -> bool:
     ``tool_use`` line returned False before this change.
     """
     try:
-        with open(jsonl_file, "rb") as f:
+        with open_session_file(jsonl_file, "rb") as f:
             size = f.seek(0, 2)
             window, chunk = 8192, b""
             while True:
@@ -2555,7 +2555,7 @@ def _run_org(output_dir, jsonl_file: Path) -> str:
     if output_dir:
         try:
             meta = json.loads(
-                (Path(output_dir) / "sessions" / ".session_meta.json").read_text())
+                read_session_file(Path(output_dir) / "sessions" / ".session_meta.json"))
         except (OSError, ValueError, TypeError):
             meta = {}
         if isinstance(meta, dict):
@@ -2633,7 +2633,7 @@ def _register_agentic_session(
     if output_dir:
         meta_path = Path(output_dir) / "sessions" / ".session_meta.json"
         try:
-            meta = json.loads(meta_path.read_text())
+            meta = json.loads(read_session_file(meta_path))
         except (OSError, json.JSONDecodeError, TypeError):
             meta = {}
         if isinstance(meta, dict):
@@ -3430,7 +3430,7 @@ def _agentic_jsonl_metrics(jsonl_file: Path) -> tuple[str, int, int, str | None]
     tool_count = 0
     last_ts: str | None = None
     try:
-        with open(jsonl_file, "r", encoding="utf-8", errors="replace") as f:
+        with open_session_file(jsonl_file, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -3586,7 +3586,7 @@ def poll_and_collect_agentic() -> None:
             decision_path = Path(output_dir) / "decision.json"
             if decision_path.exists():
                 try:
-                    parsed = json.loads(decision_path.read_text())
+                    parsed = json.loads(read_session_file(decision_path))
                     if isinstance(parsed, dict):
                         decision = parsed
                 except (json.JSONDecodeError, OSError):
@@ -4018,7 +4018,7 @@ def _collect_completed_run(row: dict) -> None:
         base_file = Path(output_dir) / ".branch_base"
         if base_file.exists():
             try:
-                branch_base = base_file.read_text().strip()
+                branch_base = read_session_file(base_file).strip()
             except OSError:
                 pass
     worktree_path = ""
@@ -4026,7 +4026,7 @@ def _collect_completed_run(row: dict) -> None:
         wt_file = Path(output_dir) / ".worktree_path"
         if wt_file.exists():
             try:
-                worktree_path = wt_file.read_text().strip()
+                worktree_path = read_session_file(wt_file).strip()
             except OSError:
                 pass
 
@@ -4156,7 +4156,7 @@ def reconcile_orphaned_runs() -> None:
             decision_path = Path(output_dir) / "decision.json"
             if decision_path.exists():
                 try:
-                    decision = json.loads(decision_path.read_text())
+                    decision = json.loads(read_session_file(decision_path))
                 except (OSError, json.JSONDecodeError):
                     decision = None
 
@@ -4446,7 +4446,7 @@ def reconcile_state(running: list[RunningAgent]) -> None:
                 if run_candidates:
                     base_file = run_candidates[0] / ".branch_base"
                     if base_file.exists():
-                        branch_base = base_file.read_text().strip()
+                        branch_base = read_session_file(base_file).strip()
 
             if not branch_base:
                 print(f"  WARNING: reconcile: no branch_base for worktree {name}, "
@@ -4526,17 +4526,17 @@ def recover_running_agents() -> list[RunningAgent]:
             branch_base = ""
             base_file = Path(output_dir) / ".branch_base"
             if base_file.exists():
-                branch_base = base_file.read_text().strip()
+                branch_base = read_session_file(base_file).strip()
 
             worktree_path = ""
             wt_file = Path(output_dir) / ".worktree_path"
             if wt_file.exists():
-                worktree_path = wt_file.read_text().strip()
+                worktree_path = read_session_file(wt_file).strip()
 
             branch = ""
             branch_file = Path(output_dir) / ".branch"
             if branch_file.exists():
-                branch = branch_file.read_text().strip()
+                branch = read_session_file(branch_file).strip()
             else:
                 branch = f"agent/{bead_id}"
 

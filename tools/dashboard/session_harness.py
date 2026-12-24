@@ -25,6 +25,7 @@ import shlex
 import sqlite3
 from typing import Protocol, Any
 
+from tools.data_paths import open_session_file, read_session_file
 from tools.codex_transcript import (
     CodexTranscriptVersionError,
     TranscriptVersionError,
@@ -1523,7 +1524,7 @@ def enrich_claude_entries(entries: list[dict], session_dir: Path | None = None) 
                 if str(meta_path) in claimed:
                     continue
                 try:
-                    meta = json.loads(meta_path.read_text())
+                    meta = json.loads(read_session_file(meta_path))
                 except (json.JSONDecodeError, OSError):
                     continue
                 if meta.get("description") == target_desc:
@@ -3563,7 +3564,8 @@ def classify_grok_transcript(path: Path | str) -> tuple[str, str]:
         return "main", "not_grok_transcript"
     summary = p.parent / "summary.json"
     try:
-        doc = json.loads(summary.read_text(encoding="utf-8"))
+        with open_session_file(summary, encoding="utf-8") as f:
+            doc = json.load(f)
     except FileNotFoundError:
         return "unknown", "summary_missing"
     except (OSError, json.JSONDecodeError):
@@ -4118,7 +4120,7 @@ def _read_session_meta(path: Path) -> dict[str, Any]:
         if not meta_path.exists():
             continue
         try:
-            payload = json.loads(meta_path.read_text())
+            payload = json.loads(read_session_file(meta_path))
         except (json.JSONDecodeError, OSError):
             return {}
         return payload if isinstance(payload, dict) else {}
@@ -4142,7 +4144,7 @@ def _detect_harness_for_path(path: str | Path | None) -> SessionHarness:
         return CLAUDE_HARNESS
     try:
         if p.is_file():
-            with open(p, encoding="utf-8", errors="replace") as fh:
+            with open_session_file(p, encoding="utf-8", errors="replace") as fh:
                 first_line = fh.readline().strip()
             if first_line:
                 raw = json.loads(first_line)

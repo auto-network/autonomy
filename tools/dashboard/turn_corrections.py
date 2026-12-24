@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from tools.graph import similarity
+from tools.data_paths import open_session_file
 
 
 logger = logging.getLogger(__name__)
@@ -222,7 +223,8 @@ def read_recent_canonical_user_turns(
         return []
     try:
         path = Path(jsonl_path)
-        all_lines = path.read_text(errors="replace").splitlines()
+        with open_session_file(path, errors="replace") as f:
+            all_lines = f.read().splitlines()
         lines = all_lines[-line_limit:]
     except OSError:
         return []

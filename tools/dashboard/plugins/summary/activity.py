@@ -22,6 +22,8 @@ import logging
 import time
 import uuid
 
+from tools.data_paths import open_session_file
+
 logger = logging.getLogger(__name__)
 LIBRARIAN_TYPE = "ask_review"
 USE = "summary.question-review"
@@ -152,7 +154,7 @@ def _today_runs() -> list[dict]:
     out = []
     for (out_dir,) in rows:
         try:
-            with open(f"{out_dir}/results.json") as fh:
+            with open_session_file(f"{out_dir}/results.json") as fh:
                 out.append(json.load(fh))
         except (OSError, ValueError):
             continue
@@ -356,7 +358,7 @@ def local_entries(cutoff: str | None, limit: int = 200) -> list[dict]:
     out = []
     for run_id, status, reason, started, completed, duration, out_dir, kind in rows:
         try:
-            with open(f"{out_dir}/results.json") as fh:
+            with open_session_file(f"{out_dir}/results.json") as fh:
                 review = json.load(fh)
         except (OSError, ValueError):
             review = None

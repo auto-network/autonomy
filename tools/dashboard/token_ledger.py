@@ -37,6 +37,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from tools.data_paths import open_session_file, read_session_file
+
 logger = logging.getLogger(__name__)
 
 #: Sessions active within this window are swept every tick.
@@ -97,7 +99,7 @@ def read_launch_meta(resolution_dir: Path) -> dict[str, Any]:
     for path in (resolution_dir / ".session_meta.json",
                  resolution_dir.parent / ".session_meta.json"):
         try:
-            doc = json.loads(path.read_text())
+            doc = json.loads(read_session_file(path))
         except (OSError, ValueError, TypeError):
             continue
         if isinstance(doc, dict):
@@ -204,7 +206,7 @@ def _read_new_lines(path: Path, offset: int) -> tuple[bytes, int, int]:
         offset = 0
     if size == offset:
         return b"", offset, offset
-    with open(path, "rb") as fh:
+    with open_session_file(path, "rb") as fh:
         fh.seek(offset)
         data = fh.read(_READ_CHUNK)
         while b"\n" not in data:

@@ -14,7 +14,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.data_paths import DATA_ROOT, resolve_store
+from tools.data_paths import DATA_ROOT, read_session_file, resolve_store
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DISPATCH_DB", str(DATA_ROOT / "dispatch.db")))
@@ -186,7 +186,7 @@ def org_of_run_dir(output_dir: str | None) -> str | None:
         return None
     for name in ("sessions/.session_meta.json", "results.json"):
         try:
-            org = json.loads((Path(output_dir) / name).read_text()).get("org")
+            org = json.loads(read_session_file(Path(output_dir) / name)).get("org")
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(org, str) and org.strip():

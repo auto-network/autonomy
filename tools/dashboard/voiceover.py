@@ -19,6 +19,8 @@ from typing import Any
 from urllib import error as urllib_error, request as urllib_request
 
 from tools.dashboard.org_identity import session_org_slug
+
+from tools.data_paths import open_session_file
 from tools.dashboard.session_harness import (
     resolve_harness_for_path,
 )
@@ -55,7 +57,7 @@ class VoiceoverAnswer:
 def _tail_text(path: Path, max_bytes: int = MAX_TRANSCRIPT_BYTES) -> str:
     """Read a bounded suffix without loading a long-running session in full."""
     size = path.stat().st_size
-    with path.open("rb") as handle:
+    with open_session_file(path, "rb") as handle:
         if size > max_bytes:
             handle.seek(size - max_bytes)
             handle.readline()  # discard the partial JSONL record at the boundary

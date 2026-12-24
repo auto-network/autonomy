@@ -2356,6 +2356,22 @@ def _beads_credential_secret_env(org: str | None) -> dict[str, str]:
     return {"BEADS_DOLT_PASSWORD": password} if password else {}
 
 
+def _refuse_a_live_predecessor(name: str) -> None:
+    """A session started again gets its run directory back once its last
+    container is gone: until then somebody could still change what is written
+    and mounted there."""
+    try:
+        listed = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^/{name}$", "--format", "{{.Names}}"],
+                                capture_output=True, text=True, timeout=30)
+        failed = (listed.stderr or "").strip()[-200:] if listed.returncode != 0 else None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        failed = str(exc)
+    if failed is not None:
+        raise RuntimeError(f"not started: Docker doesn't say whether the last container of {name} is gone ({failed})")
+    if name in listed.stdout.split():
+        raise RuntimeError(f"the last container of {name} is still there; try again when it is gone")
+
+
 def build_mount_plan(
     *,
     run_dir,
@@ -2517,6 +2533,7 @@ def build_mount_plan(
     if startup_script is not None:
         plan.set(mount_spec(startup_script, "/startup.sh:ro"))
 
+    # Asked while nobody else has the directory: _refuse_a_live_predecessor.
     for spec in plan.specs():
         if leads_out_of_run_dir(spec.source, run_dir):
             raise PermissionError(f"{spec.source} is a link, or behind one. What a session is given out of its own folder "
@@ -3003,6 +3020,8 @@ def prepare_launch(
         ))
         run_dir = base / f"{name}-{ts}"
 
+    if resume_uuid:
+        _refuse_a_live_predecessor(name)
     run_dir.mkdir(parents=True, exist_ok=True)
     sessions_dir = run_dir / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)

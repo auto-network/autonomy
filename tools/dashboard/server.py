@@ -80,7 +80,7 @@ def _code_at_start() -> dict:
 _RUNNING_CODE = _code_at_start()
 
 from tools.graph import sqlite_defaults
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, resolve_store, write_in_run_dir
+from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, open_session_file, read_session_file, resolve_store, write_in_run_dir
 from tools.dashboard import tmux_route
 
 from starlette.applications import Starlette
@@ -2337,7 +2337,7 @@ def _enrich_dispatch_runs(runs: list[dict]) -> None:
             exp_path = Path(output_dir) / "experience_report.md"
             try:
                 if exp_path.exists():
-                    lines = exp_path.read_text().strip().split("\n")[:5]
+                    lines = read_session_file(exp_path).strip().split("\n")[:5]
                     run["experience_summary"] = "\n".join(lines)
             except OSError:
                 pass
@@ -3103,7 +3103,7 @@ def _read_review_from_session(output_dir: str) -> dict | None:
 
     last_summary: str | None = None
     try:
-        with open(jsonl_files[0]) as f:
+        with open_session_file(jsonl_files[0]) as f:
             for raw_line in f:
                 raw_line = raw_line.strip()
                 if not raw_line:
@@ -3147,7 +3147,7 @@ def _read_librarian_results(output_dir: str | None) -> dict | None:
 
     # 1. Structured results.json (preferred)
     try:
-        with open(base / "results.json") as f:
+        with open_session_file(base / "results.json") as f:
             data = json.load(f)
         if isinstance(data, dict):
             return data
@@ -3161,7 +3161,7 @@ def _read_librarian_results(output_dir: str | None) -> dict | None:
 
     # 3. Fallback to decision.json
     try:
-        with open(base / "decision.json") as f:
+        with open_session_file(base / "decision.json") as f:
             data = json.load(f)
         if isinstance(data, dict):
             return data
@@ -3177,7 +3177,7 @@ def _read_smoke_result(output_dir: str | None) -> dict | None:
         return None
     smoke_path = Path(output_dir) / "smoke_result.json"
     try:
-        return json.loads(smoke_path.read_text()) if smoke_path.exists() else None
+        return json.loads(read_session_file(smoke_path)) if smoke_path.exists() else None
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -3680,20 +3680,20 @@ async def api_dispatch_trace(request):
         commit_hash = ""
         commit_path = run_dir / ".commit_hash"
         if commit_path.exists():
-            commit_hash = commit_path.read_text().strip()
+            commit_hash = read_session_file(commit_path).strip()
         branch = ""
         branch_path = run_dir / ".branch"
         if branch_path.exists():
-            branch = branch_path.read_text().strip()
+            branch = read_session_file(branch_path).strip()
         branch_base = ""
         base_path = run_dir / ".branch_base"
         if base_path.exists():
-            branch_base = base_path.read_text().strip()
+            branch_base = read_session_file(base_path).strip()
         decision = None
         decision_path = run_dir / "decision.json"
         if decision_path.exists():
             try:
-                decision = json.loads(decision_path.read_text())
+                decision = json.loads(read_session_file(decision_path))
             except json.JSONDecodeError:
                 pass
         duration_secs = None
@@ -3778,7 +3778,7 @@ async def api_dispatch_trace(request):
     if run_dir.exists():
         exp_path = run_dir / "experience_report.md"
         if exp_path.exists():
-            experience = exp_path.read_text()
+            experience = read_session_file(exp_path)
 
     # Git diff (computed on demand)
     diff = ""
@@ -7156,7 +7156,7 @@ async def _read_session_jsonl(
 
     reader = session_harness.resolve_harness_for_path(session_file)
     harness = reader.harness
-    with open(session_file, "rb") as f:
+    with open_session_file(session_file, "rb") as f:
         f.seek(after)
         data = f.read()
     # Never advance the cursor past a partial trailing line — a mid-write
@@ -7337,7 +7337,7 @@ async def api_dispatch_tail(request):
     # mint a fresh synthetic ref per delivery and duplicate tiles.
     reader = session_harness.resolve_harness_for_path(session_file)
     harness = reader.harness
-    with open(session_file, "rb") as f:
+    with open_session_file(session_file, "rb") as f:
         f.seek(after)
         data = f.read()
     last_nl = data.rfind(b"\n")
@@ -7530,7 +7530,7 @@ async def api_dispatch_latest(request):
     # Read last ~4KB to find latest assistant text
     file_size = session_file.stat().st_size
     read_from = max(0, file_size - 4096)
-    with open(session_file, "rb") as f:
+    with open_session_file(session_file, "rb") as f:
         f.seek(read_from)
         data = f.read().decode("utf-8", errors="replace")
 
@@ -7786,7 +7786,7 @@ def _last_complete_offset_in(path: Path) -> int:
     never a wrong answer.
     """
     try:
-        with open(path, "rb") as fh:
+        with open_session_file(path, "rb") as fh:
             fh.seek(0, 2)
             size = fh.tell()
             pos = size
@@ -7846,7 +7846,7 @@ def _read_chain_forward(
                 break
             take = min(complete - start, budget)
             try:
-                with open(path, "rb") as fh:
+                with open_session_file(path, "rb") as fh:
                     fh.seek(start)
                     data = fh.read(take)
             except OSError:
@@ -7863,7 +7863,7 @@ def _read_chain_forward(
                 if line_end <= start:
                     break
                 try:
-                    with open(path, "rb") as fh:
+                    with open_session_file(path, "rb") as fh:
                         fh.seek(start)
                         data = fh.read(line_end - start)
                 except OSError:
@@ -7887,7 +7887,7 @@ def _read_chain_forward(
 def _next_line_end(path: Path, start: int, limit: int) -> int:
     """Offset just past the first newline at/after ``start`` (≤ limit)."""
     try:
-        with open(path, "rb") as fh:
+        with open_session_file(path, "rb") as fh:
             fh.seek(start)
             pos = start
             while pos < limit:
@@ -8085,7 +8085,7 @@ def _reconstruct_read_state_uncounted(
             if limit <= begin:
                 continue
             try:
-                with open(path, "rb") as fh:
+                with open_session_file(path, "rb") as fh:
                     fh.seek(begin)
                     data = fh.read(limit - begin)
             except OSError:
@@ -8956,7 +8956,7 @@ async def api_session_tail(request):
             data, base_offset=window_start,
         )
     else:
-        with open(session_file, "rb") as f:
+        with open_session_file(session_file, "rb") as f:
             f.seek(after)
             data = f.read()
         # Never advance the cursor past a partial trailing line — the old
@@ -8988,7 +8988,7 @@ async def api_session_tail(request):
         history_reader = session_harness.resolve_harness_for_path(
             session_file,
         )
-        with open(session_file, "rb") as f:
+        with open_session_file(session_file, "rb") as f:
             history_data = f.read(after)
         for line in history_data.decode("utf-8", errors="replace").split("\n"):
             line = line.strip()
@@ -10870,13 +10870,13 @@ def _wait_for_setup_complete(
     tick = 0
     while time.monotonic() < deadline:
         if setup_exit.exists():
-            exit_code = setup_exit.read_text().strip()
+            exit_code = read_session_file(setup_exit).strip()
             if exit_code == "0":
                 return
             log_tail = ""
             setup_log = run_dir / ".setup.log"
             try:
-                log_tail = "\n".join(setup_log.read_text(errors="replace").splitlines()[-20:])
+                log_tail = "\n".join(read_session_file(setup_log, errors="replace").splitlines()[-20:])
             except FileNotFoundError:
                 pass
             detail = f"setup exited {exit_code}"
@@ -19155,7 +19155,7 @@ def _diag_janitor_sweep(now: float | None = None) -> None:
 def _read_jsonl_tail(path: Path, n: int = 10) -> list[dict]:
     """Return the last n parsed JSONL lines as (type, timestamp, identity) tuples."""
     try:
-        with open(path, "rb") as fh:
+        with open_session_file(path, "rb") as fh:
             try:
                 fh.seek(0, 2)
                 size = fh.tell()
@@ -19224,7 +19224,7 @@ def _read_jsonl_tail_window(
     if n <= 0:
         return b"", 0, 0
     try:
-        with open(path, "rb") as fh:
+        with open_session_file(path, "rb") as fh:
             try:
                 fh.seek(0, 2)
                 size = fh.tell()
@@ -19281,7 +19281,7 @@ def _read_jsonl_tail_window(
 def _count_lines_in_window(path: Path, *, head: bool, window: int = 1024) -> int | None:
     """Count newline-terminated lines in the first or last ``window`` bytes."""
     try:
-        with open(path, "rb") as fh:
+        with open_session_file(path, "rb") as fh:
             if head:
                 buf = fh.read(window)
             else:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .models import Source, Thought, Derivation, Entity, Edge, now_iso
 from .db import GraphDB, resolve_caller_db_path
-from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT
+from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, is_session_file, open_session_file, read_session_file
 
 logger = logging.getLogger(__name__)
 
@@ -474,7 +474,7 @@ def parse_claude_code_session(file_path: Path) -> tuple[dict, list[dict]]:
     extractor = ClaudeTurnExtractor()
     turns: list[dict] = []
 
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open_session_file(file_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -705,7 +705,7 @@ def parse_codex_session(file_path: Path) -> tuple[dict, list[dict]]:
     extractor = CodexTurnExtractor()
     turns: list[dict] = []
 
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open_session_file(file_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -896,7 +896,7 @@ def parse_grok_session(file_path: Path) -> tuple[dict, list[dict]]:
     }
     extractor = GrokTurnExtractor()
     turns: list[dict] = []
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open_session_file(file_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -936,7 +936,7 @@ def _load_session_meta(file_path: Path) -> dict:
         meta_file = current / ".session_meta.json"
         if meta_file.exists():
             try:
-                return json.loads(meta_file.read_text())
+                return json.loads(read_session_file(meta_file))
             except (json.JSONDecodeError, OSError):
                 return {}
         if current.name == "agent-runs" or current.parent == current:
@@ -1030,7 +1030,7 @@ def _org_from_codex_rollout_cwd(file_path: Path) -> str | None:
     if detect_session_format(file_path) != "codex":
         return None
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open_session_file(file_path, "r", encoding="utf-8") as f:
             raw = json.loads(f.readline())
     except (OSError, ValueError):
         return None
@@ -1368,7 +1368,7 @@ def detect_session_format(file_path: Path) -> str:
     if file_path.name == GROK_TRANSCRIPT_NAME:
         return "grok"
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open_session_file(file_path, "r", encoding="utf-8") as f:
             first_line = f.readline().strip()
     except OSError:
         return "claude"
@@ -2127,7 +2127,7 @@ def _scan_session_files() -> list[Path]:
             sessions_dir = run_dir / "sessions"
             if not sessions_dir.is_dir():
                 continue
-            files.extend(sorted(sessions_dir.rglob("*.jsonl")))
+            files.extend(f for f in sorted(sessions_dir.rglob("*.jsonl")) if is_session_file(f))
 
     return files
 
@@ -2226,7 +2226,10 @@ def catch_up_sweep(*, force: bool = False, home: bool = False) -> dict:
         db_opens += 1
         try:
             for f in org_files:
-                result = ingest_session_file(db, f, force=force)
+                try:
+                    result = ingest_session_file(db, f, force=force)
+                except OSError as exc:          # gone, or no file of its run any more: the others go on
+                    result = {"status": "skipped", "reason": str(exc)}
                 result["file"] = str(f)
                 results.append(result)
                 try:

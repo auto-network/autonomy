@@ -3485,3 +3485,29 @@ def test_a_mount_out_of_a_run_directory_is_what_lies_there(tmp_path):
     (tmp_path / "runs-by-another-name" / "r").mkdir(parents=True)
     (tmp_path / "runs-by-another-name" / "r" / "l").symlink_to("/")
     assert leads_out_of_run_dir(tmp_path / "runs-by-another-name/r/l", tmp_path / "runs-by-another-name/r")
+
+
+@pytest.mark.parametrize("says, started", [("", True), ("another-session\n", True), ("test-session\n", False), (None, False), ("no answer", False)])
+def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_creds, fake_crosstalk, captured_run, monkeypatch, says, started):
+    """Not knowing isn't "it is gone"."""
+    import subprocess
+    from types import SimpleNamespace
+
+    run = session_launcher.subprocess.run
+
+    def docker(argv, **kw):
+        if argv[:2] != ["docker", "ps"]:
+            return run(argv, **kw)
+        if says == "no answer":
+            raise subprocess.TimeoutExpired(argv, 30)
+        return SimpleNamespace(returncode=1 if says is None else 0, stdout=says or "", stderr="the daemon is away")
+    monkeypatch.setattr(session_launcher.subprocess, "run", docker)
+    again = dict(output_dir=str(tmp_path / "run"), resume_uuid="12345678-1234-1234-1234-123456789abc")
+    if started:
+        _run(**again)
+        assert len(captured_run) == 1
+    else:
+        with pytest.raises(RuntimeError, match="last container"):
+            _run(**again)
+        assert captured_run == [] and not (tmp_path / "run").exists()
+        _run(output_dir=str(tmp_path / "run"))                      # a new session has none to wait for

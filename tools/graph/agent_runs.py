@@ -21,6 +21,8 @@ from .models import Source, Thought, Derivation, Edge, new_id, now_iso
 from .db import GraphDB
 from .ingest import SYSTEM_NOISE, REQUEST_INTERRUPTED
 
+from tools.data_paths import open_session_file
+
 
 # ── AgentRun Dataclass ────────────────────────────────────────
 
@@ -61,7 +63,7 @@ def parse_agent_trace(trace_path: Path) -> AgentRun:
     first_ts = None
     last_ts = None
 
-    with open(trace_path, "r", encoding="utf-8") as f:
+    with open_session_file(trace_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -296,7 +298,7 @@ def ingest_agent_run(db: GraphDB, run: AgentRun, force: bool = False) -> dict:
 def _is_agent_trace(path: Path) -> bool:
     """Check if a file is a JSONL agent trace (not cached tool output)."""
     try:
-        with open(path) as fh:
+        with open_session_file(path) as fh:
             first_line = fh.readline().strip()
         if not first_line or first_line[0] != "{":
             return False

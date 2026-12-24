@@ -252,3 +252,33 @@ def test_documents_are_markdown(tmp_path):
     for p in ("a/key", "nothing"):
         with pytest.raises(ValueError):
             ingest.documents_at(tmp_path / p)
+
+
+def test_a_sessions_conversation_is_a_file_of_its_own_run(host_home_env, tmp_path):
+    """Whatever it links to. And one that can't be read doesn't stop the others."""
+    mount, files = host_home_env
+    run = _own_session(tmp_path)
+    projects = run / "sessions" / "-w"
+    (projects / "linked.jsonl").symlink_to(files[0])
+    (projects / "inside.jsonl").symlink_to("dddd.jsonl")
+    (run / "sessions" / "folder").symlink_to(files[0].parent)
+    (run / "sessions" / "-out").symlink_to(files[1].parent, target_is_directory=True)
+    result = catch_up_sweep()
+    assert result["scanned"] == 2 and "transcript" not in str(result["results"])
+    assert all("host-home" not in s["file_path"] for s in _sources("anchore")) and _sources() == []
+
+
+def test_a_file_that_becomes_a_link_meanwhile_is_left_out(host_home_env, tmp_path, monkeypatch):
+    mount, files = host_home_env
+    run = _own_session(tmp_path)
+    (run / "sessions" / "-w" / "aaaa.jsonl").write_text((run / "sessions" / "-w" / "dddd.jsonl").read_text())
+    find = ingest._scan_session_files
+
+    def then_swapped():
+        found = find()
+        (run / "sessions" / "-w" / "aaaa.jsonl").unlink()
+        (run / "sessions" / "-w" / "aaaa.jsonl").symlink_to(files[0])
+        return found
+    monkeypatch.setattr(ingest, "_scan_session_files", then_swapped)
+    results = catch_up_sweep()["results"]
+    assert sorted(r["status"] for r in results) == ["ingested", "skipped"] and len(_sources("anchore")) == 1
