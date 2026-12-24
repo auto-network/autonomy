@@ -3094,8 +3094,23 @@ def build_state(selected: dict | None = None) -> dict:
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk = setup_left(orgs), disk_warning()
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"sign_in": list(again)} if again else {}),
+    waiting = address_waiting()
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
+
+
+
+def address_waiting() -> str:
+    """The address somebody went on without in the set-up ('Go on here'):
+    the page then asks how it stands and says when it is ready; '' otherwise,
+    and then nothing is asked at all."""
+    if MOCK:
+        return ""
+    try:
+        from tools.dashboard import onboarding_state
+        return str(onboarding_state.read_state().get("address_waiting") or "")
+    except Exception:  # noqa: BLE001 - unreadable: no line, nothing asked
+        return ""
 
 
 # --------------------------------------------------------------------------

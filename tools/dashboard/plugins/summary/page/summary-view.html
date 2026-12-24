@@ -200,9 +200,9 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 /* ---- a big screen: still one thing at a time. The question and its answers are on the left, and what the phone keeps
    behind a tap is beside them on the right. Scrolling brings the next one. Only what has something to say is listed. ---- */
 .wall{display:none}
-#sv .trouble_{padding:0 22px 12px;font-size:15px;color:var(--sub);text-wrap:pretty}#sv .trouble_[hidden],#sv .signin_[hidden]{display:none}#sv .signin_{flex:none;padding:0 22px 12px;font-size:15px;line-height:1.4;color:var(--sub);text-wrap:wrap}#sv .signin_ .link_{z-index:1;min-height:0;font-size:inherit;position:relative;white-space:nowrap}.signin_ .link_:after{content:"";position:absolute;inset:-13px -10px}#sv .big a.opt{width:auto;justify-self:start;align-self:flex-start}.clear a.opt,.big a.opt{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;min-height:52px;margin-top:20px;padding:6px 26px}.offer_{margin-top:22px}.offer_ h3{font-size:17px;font-weight:600;color:var(--ink);margin:0}#sv .offer_ .why{margin-top:6px}#sv .offer_ .opt{min-height:48px;margin-top:16px;padding:6px 22px}.sums_{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}#sv .sums_ button{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;min-height:48px;text-align:left;font-size:15px;color:var(--ink)}.sums_ b{font-weight:600;color:var(--soft)}.sums_ [aria-checked=true] b{color:var(--good)}#sv .sums_ button:disabled{opacity:.55;cursor:default}.sums_ p{font-size:13px;color:var(--sub);padding-bottom:6px}
+#sv .trouble_{padding:0 22px 12px;font-size:15px;color:var(--sub);text-wrap:pretty}#sv .trouble_[hidden],#sv .signin_[hidden]{display:none}.address_[hidden]{display:none}.address_{flex:none;padding:0 22px 12px;font-size:15px;line-height:1.4;color:var(--ink);text-wrap:wrap}.address_ b{font-weight:600}.address_ .link_{z-index:1;min-height:0;font-size:inherit;position:relative;white-space:nowrap;margin-left:12px}.address_ .link_:after{content:"";position:absolute;inset:-13px -6px}.address_ .away_{color:var(--sub);margin-left:18px}#sv .signin_{flex:none;padding:0 22px 12px;font-size:15px;line-height:1.4;color:var(--sub);text-wrap:wrap}#sv .signin_ .link_{z-index:1;min-height:0;font-size:inherit;position:relative;white-space:nowrap}.signin_ .link_:after{content:"";position:absolute;inset:-13px -10px}#sv .big a.opt{width:auto;justify-self:start;align-self:flex-start}.clear a.opt,.big a.opt{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;min-height:52px;margin-top:20px;padding:6px 26px}.offer_{margin-top:22px}.offer_ h3{font-size:17px;font-weight:600;color:var(--ink);margin:0}#sv .offer_ .why{margin-top:6px}#sv .offer_ .opt{min-height:48px;margin-top:16px;padding:6px 22px}.sums_{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}#sv .sums_ button{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;min-height:48px;text-align:left;font-size:15px;color:var(--ink)}.sums_ b{font-weight:600;color:var(--soft)}.sums_ [aria-checked=true] b{color:var(--good)}#sv .sums_ button:disabled{opacity:.55;cursor:default}.sums_ p{font-size:13px;color:var(--sub);padding-bottom:6px}
 @media(min-width:900px){
- #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto auto auto minmax(0,1fr)/minmax(0,1fr)}#sv .top{grid-row:1}#sv .signin_{grid-row:2;padding:4px var(--edge) 10px}#sv .topics{grid-row:3}#sv .wall{grid-row:5}#sv .trouble_{grid-row:4;padding:0 var(--edge) 12px}.stack,.under,.say,.sheet{display:none!important}
+ #sv{--edge:max(48px,calc((100vw - 1240px)/2));max-width:none;height:100vh;padding:0;display:grid;grid-template:auto auto auto auto auto minmax(0,1fr)/minmax(0,1fr)}#sv .top{grid-row:1}#sv .signin_{grid-row:2;padding:4px var(--edge) 10px}#sv .address_{grid-row:3;padding:4px var(--edge) 10px}#sv .topics{grid-row:4}#sv .wall{grid-row:6}#sv .trouble_{grid-row:5;padding:0 var(--edge) 12px}.stack,.under,.say,.sheet{display:none!important}
  .orgs,.topics{align-items:center;-webkit-mask:none;mask:none}
  .top{padding:6px var(--edge) 0}.orgs{padding:0;gap:24px}.orgs:after{display:none}#sv .orgs button{font-size:20px;min-height:44px}#sv .orgs button:hover{color:var(--ink)}
  #sv .orgs .rest{font-size:15px;font-weight:500;color:oklch(calc(var(--p) + var(--q)*0.55) var(--nc) var(--nh))}
@@ -247,7 +247,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 #sv .look .again{width:100%;min-height:44px;margin-top:6px;color:var(--soft);font-size:15px}
 @media(prefers-reduced-motion:reduce){#sv *{transition-duration:.01ms!important}}
 </style>
-<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><p class="signin_" role="status" hidden></p><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
+<div id="sv"><div class="top"><div class="orgs" role="tablist" aria-label="Organizations"></div></div><p class="signin_" role="status" hidden></p><p class="address_" role="status" data-testid="address-ready" hidden></p><div class="topics" role="tablist" aria-label="Topics"></div><p class="trouble_" role="status" hidden></p><div class="stack"></div><div class="under"></div><div class="wall"></div>
 <div class="say"></div>
 <div class="sheet" tabindex="-1" role="dialog" aria-modal="true"><div class="scroll"><div class="body"></div></div><button class="x">Back to the cards</button><div class="foot"><div></div></div></div>
 <div class="toast" role="status"><span></span></div><p class="loading_" role="status" hidden></p></div>
@@ -320,6 +320,25 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* an organization came to this computer after they signed in here: one line for all of them, whichever is open. It goes when the server
     says that it is cured, not when the sign-in says so; it takes its own room, and what is below glides */
  var signing_=0;
+ // Your address is ready: the set-up's promise to whoever tapped 'Go on
+ // here' (state.address_waiting, from the server). Only while that stands is
+ // the address asked about, every 30 s; 'Open it', 'Put away' or opening the
+ // page at that address end it. Nobody else is asked anything.
+ var awaited_={live:'',timer:0};
+ function addressEnd_(){fetch('/api/onboarding/state',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({address_waiting:''})}).catch(function(){});state.address_waiting='';awaited_.live='';address_()}
+ function address_(){var p=$('.address_'),o=state.address_waiting||'',here='';try{here=window.top.location.origin}catch(x){here=location.origin}
+   if(o&&o===here){addressEnd_();return}
+   if(o&&!awaited_.timer){addressLook_();awaited_.timer=setInterval(addressLook_,30000)}
+   if(!o&&awaited_.timer){clearInterval(awaited_.timer);awaited_.timer=0}
+   var on=!!o&&awaited_.live===o;if(on===!!p._on)return;p._on=on;p.textContent='';p.hidden=!on;if(!on)return;
+   p.append(el('b',null,'Your address is ready:'),' '+o.replace(/^https?:\/\//,''));
+   var away=link_('Put away',addressEnd_);away.className+=' away_';
+   p.append(link_('Open it',function(){var to=o;addressEnd_();window.top.location.href=to}),away)}
+ function addressLook_(){fetch('/api/network/remote-access/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(v){
+     var st=v&&v.status||{},live=!!(st.advertised&&st.gate==='up'&&st.gateway_state==='healthy')||(st.mode==='tailscale'&&st.recorded&&st.origin_verified);
+     // Another address chosen since: the wait was for that one, it ends.
+     if(st.recorded&&st.origin&&state.address_waiting&&st.origin!==state.address_waiting){addressEnd_();return}
+     awaited_.live=live&&st.origin||'';address_()}).catch(function(){})}
  function signin_(){var p=$('.signin_'),on=!!state.sign_in,b,h,a;if(on===!!p._on)return;p._on=on;if(p._a)p._a.cancel();
    if(on){p.textContent='';p.append('Sign in here once more, so your other computers can see this one\u2019s sessions. ',b=el('button','link_','Sign in'));b.onclick=function(e){e.stopPropagation();signInAgain_(b)}}
    p.hidden=false;function rest(){p._a=null;p.style.overflow='';p.hidden=!p._on}
@@ -915,7 +934,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
    aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th:not(.ghost_)');       /* nobody to write to: no box; what was said there stands all the same */
    if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
- function draw(){trouble_();signin_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
+ function draw(){trouble_();signin_();address_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
     What the wide page's first card says, from the same lists and in the same words; it scrolls inside itself. It lies on the first

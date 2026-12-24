@@ -11,7 +11,7 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
 async function main(){
   const calls=[];let navigated=null;
   const unrecorded=()=>({mode:null,origin:null,recorded:false,bound_label:null,tailnet_origin:'https://desktop.tail1234.ts.net:8080',default_machine:'macbook-air'});
-  const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null};
+  const state={status:unrecorded(),labelChecks:{},publish:null,handoff:null,onboarding:{}};
   const sandbox={
     window:{addEventListener(){},dispatchEvent(){}},
     document:{addEventListener(){},querySelector(){return null;},visibilityState:'visible',documentElement:{classList:{add(){},remove(){},contains(){return false;}}}},
@@ -25,6 +25,11 @@ async function main(){
       const json=async(v)=>v;
       if(url==='/api/identity/status')return{ok:true,json:()=>json({personal_identity:{display_name:'Alice'}})};
       if(url==='/api/orgs')return{ok:true,json:()=>json({orgs:[]})};
+      // The set-up's record on the dashboard: 'Go on here' keeps the address waited for there.
+      if(url==='/api/onboarding/state'){
+        if(options.method==='POST'){const b=JSON.parse(options.body);if('address_waiting' in b){if(b.address_waiting)state.onboarding.address_waiting=b.address_waiting;else delete state.onboarding.address_waiting;}}
+        return{ok:true,json:()=>json({ok:true,state:{...state.onboarding}})};
+      }
       if(url==='/api/network/remote-access/status')return{ok:true,json:()=>json({ok:true,status:state.status})};
       if(url.startsWith('/api/network/remote-access/label/check?app_label=')){
         const label=decodeURIComponent(url.split('=')[1]);
@@ -296,7 +301,8 @@ async function main(){
     assert.equal(again.reachAwayFromFinal(),false);
     again.reach={...g.reach,origin:'https://dashboard.other-0123456789abcdef0123.serve.auto.network'};
     assert.equal(again.staying(),false);           // a later, different address asks again
-    sandbox.localStorage._m.clear();
+    assert.equal(state.onboarding.address_waiting,g.reach.origin);   // kept on the dashboard, not in the browser
+    sandbox.localStorage._m.clear();state.onboarding={};
   }
   // ?return=summary: opened from the front page's set-up card; once the open
   // step is done, back to the front page. Only that one word; never an

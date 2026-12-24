@@ -279,7 +279,9 @@ function welcomeApp() {
     // itself. Offered from the start of setting up, not only once it is live,
     // so nobody waits on a certificate (the weekly limit can mean hours), and
     // kept across a reload or the next day.
-    _stayKey() { return 'autonomy.welcome.stayHere:' + location.host; },
+    // Go on here: the dashboard keeps the address waited for (no browser
+    // storage), so a reload stays here, and the front page says when it is
+    // ready, only to whoever tapped it, until it is opened or put away.
     stayOnThisAddress() {
       this.stopHandoffCountdown();
       this.handoffError = '';
@@ -287,7 +289,11 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       if (st.origin) {
         this.stayOrigin = st.origin;
-        try { localStorage.setItem(this._stayKey(), st.origin); } catch (e) {}
+        fetch('/api/onboarding/state', {
+          method: 'POST', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address_waiting: st.origin }),
+        }).catch(function () { /* this page stays here all the same */ });
       }
     },
     // Staying holds for the address it was chosen for, not for a later one.
@@ -355,7 +361,6 @@ function welcomeApp() {
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
       this.setupOpen = data.setup !== 'done';
-      try { this.stayOrigin = localStorage.getItem(this._stayKey()) || ''; } catch (e) {}
       // The page has said whether set-up is open: from here the bars follow
       // that (onboarding.css), not the before-load guess (base.html).
       document.documentElement.classList.remove('welcome-shell');
@@ -442,6 +447,7 @@ function welcomeApp() {
           var state = (ob && ob.state) || {};
           if (state.org_step === 'skipped') this.orgSkipped = true;
           if (state.vault_remote_unlock) this.vaultRemote = state.vault_remote_unlock;
+          if (state.address_waiting) this.stayOrigin = state.address_waiting;
         } catch (e) { /* no record yet: the step stays */ }
         var ob = window.AutonomyOnboarding;
         if (this.hasIdentity && ob && ob.hasRecoveryCode) {

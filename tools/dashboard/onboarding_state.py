@@ -81,8 +81,8 @@ def _now() -> str:
 def _check(body: object) -> dict:
     """``body`` if it is a valid change; raises ValueError otherwise."""
     if not isinstance(body, dict) or not body:
-        raise ValueError("send org_step, finished or vault_remote_unlock")
-    unknown = set(body) - {"org_step", "finished", "vault_remote_unlock"}
+        raise ValueError("send org_step, finished, vault_remote_unlock or address_waiting")
+    unknown = set(body) - {"org_step", "finished", "vault_remote_unlock", "address_waiting"}
     if unknown:
         raise ValueError(f"unknown field(s): {sorted(unknown)}")
     if "org_step" in body and body["org_step"] not in ORG_STEPS:
@@ -91,6 +91,11 @@ def _check(body: object) -> dict:
         raise ValueError("finished can only be true")
     if "vault_remote_unlock" in body and body["vault_remote_unlock"] not in VAULT_REMOTE_UNLOCK:
         raise ValueError(f"vault_remote_unlock must be one of {list(VAULT_REMOTE_UNLOCK)}")
+    # The address waited for ('' when it was opened or put away).
+    waiting = body.get("address_waiting")
+    if "address_waiting" in body and not (isinstance(waiting, str) and len(waiting) <= 300 and (
+            waiting == "" or waiting.startswith(("https://", "http://")))):
+        raise ValueError("address_waiting must be the address, https://…, or empty")
     return body
 
 
@@ -103,6 +108,11 @@ def _merge(state: dict, body: dict) -> dict:
         merged.setdefault("finished_at", now)
     if "vault_remote_unlock" in body:
         merged["vault_remote_unlock"], merged["vault_remote_unlock_at"] = body["vault_remote_unlock"], now
+    if "address_waiting" in body:
+        if body["address_waiting"]:
+            merged["address_waiting"] = body["address_waiting"]
+        else:
+            merged.pop("address_waiting", None)
     return merged
 
 

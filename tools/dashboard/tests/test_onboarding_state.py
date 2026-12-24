@@ -62,6 +62,8 @@ def test_operator_records_each_step(test_client, monkeypatch, store):
     {"org_step": "later"},
     {"finished": False},
     {"enabled": True},
+    {"address_waiting": "javascript:alert(1)"},
+    {"address_waiting": 5},
     {},
 ])
 def test_unknown_fields_and_values_are_refused(test_client, monkeypatch, store, body):
@@ -148,6 +150,18 @@ def test_an_organization_made_in_the_set_up_is_recorded_by_the_server(monkeypatc
     assert store == {}
     onboarding_state.note_org_made(True)
     assert onboarding_state.read_state()["org_step"] == "created"
+
+
+def test_the_address_waited_for_is_kept_until_opened_or_put_away(test_client, monkeypatch, store):
+    # 'Go on here' records the address waited for (no browser storage); the
+    # front page asks and speaks only while it stands; opening it or putting
+    # it away clears it.
+    _as(monkeypatch, OPERATOR)
+    origin = "https://home.maya12.serve.auto.network"
+    r = test_client.post(URL, json={"address_waiting": origin}, headers=SAME_ORIGIN)
+    assert r.status_code == 200 and r.json()["state"]["address_waiting"] == origin
+    r = test_client.post(URL, json={"address_waiting": ""}, headers=SAME_ORIGIN)
+    assert r.status_code == 200 and "address_waiting" not in r.json()["state"]
 
 
 def test_schema_refuses_what_the_route_refuses():
