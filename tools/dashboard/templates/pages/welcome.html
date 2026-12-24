@@ -353,6 +353,7 @@
         </div></template>
         <template x-if="reachChosen()"><div data-testid="welcome-reach-chosen">
           <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
+          <p class="reach-note" x-show="reachChoice !== 'local' && (reach || {}).mode !== 'local'" data-testid="welcome-reach-restart">After this computer restarts, sign in on it once. Until then your address doesn’t answer.</p>
           <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
             <template x-for="row in reachPhases()" :key="row.id">
               <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="row.detail"></span></span></li>
