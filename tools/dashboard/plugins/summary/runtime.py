@@ -2933,6 +2933,18 @@ def disk_warning() -> dict | None:
         return None
 
 
+def backup_warning() -> dict | None:
+    """The line about a backup that fails on one of their computers; None when none does."""
+    if MOCK:
+        return None
+    try:
+        from tools.dashboard.plugins.backup import state
+        return state.warning()
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: the backups' state is unreadable", exc_info=True)
+        return None
+
+
 def page_look() -> dict:
     try:
         return look_book().for_page()
@@ -3227,10 +3239,10 @@ def build_state(selected: dict | None = None) -> dict:
     first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
-    left, disk = setup_left(orgs), disk_warning()
+    left, disk, backup = setup_left(orgs), disk_warning(), backup_warning()
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
     waiting = address_waiting()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 
