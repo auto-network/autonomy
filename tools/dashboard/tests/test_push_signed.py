@@ -50,15 +50,16 @@ def fake_verify(repo, shas, org):
 
 
 class World:
-    def __init__(self, tmp: Path, monkeypatch, fake: bool = True):
+    def __init__(self, tmp: Path, monkeypatch, fake: bool = True, slug: str = "acme/app"):
         self.remote = tmp / "remote.git"
         seed = tmp / "seed"
         git(tmp, "init", "-q", "-b", "main", str(seed))
         self.main0 = commit(seed, "BAD base already on the remote")
         git(tmp, "clone", "-q", "--bare", str(seed), str(self.remote))
-        self.clone = tmp / "repos" / "app"
+        monkeypatch.setattr(ps.wm, "REPOS_DIR", tmp / "repos")
+        self.clone = tmp / "repos" / "github.com" / f"{slug}.git"
         git(tmp, "clone", "-q", str(self.remote), str(self.clone))
-        git(self.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+        git(self.clone, "remote", "set-url", "origin", f"https://github.com/{slug}.git")
         self.worktrees = tmp / "worktrees"
         self.wt = self.worktrees / SESSION / f"app-{SESSION}"
         git(self.clone, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(self.wt))
@@ -77,6 +78,13 @@ class World:
         self.tokens_asked: list[tuple[str, str]] = []
         self.policy = dict(POLICY)
         self.policies_asked: list[tuple[str, str, str]] = []
+
+    def move_clone(self, place):
+        """The clone was made from another address: that is its place."""
+        place = self.clone.parents[2] / place
+        place.parent.mkdir(parents=True)
+        self.clone = self.clone.rename(place)
+        git(place, "worktree", "repair", str(self.wt))
 
     def token_for(self, owner, *, org):
         self.tokens_asked.append((owner, org))
@@ -124,22 +132,22 @@ def test_new_branch_pushes_only_commits_not_on_the_remote(w):
     assert w.tokens_asked == [("acme", "acme-org")]
     assert w.policies_asked == [(SESSION, "acme/app", "acme-org")]
     assert git(w.clone, "rev-parse", "refs/remotes/origin/feat") == b
-    # the range is computed locally: the push is the only network call
-    (net,) = w.network_calls()
-    assert "push" in net and not any("ls-remote" in a or "fetch" in a for a, _ in w.calls)
+    # GitHub is asked once what it has, then pushed to
+    asked, pushed = w.network_calls()
+    assert "ls-remote" in asked and "push" in pushed
 
 
-def test_unsigned_commit_is_refused_before_any_network_call(w):
+def test_unsigned_commit_is_refused_before_the_push(w):
     a, bad, c = w.branch("feat", "one", "BAD two", "three")
     with pytest.raises(ps.Refused) as e:
         w.push("feat")
     assert len(e.value.reasons) == 1 and bad[:12] in e.value.reasons[0]
     assert "unsigned" in e.value.reasons[0]
-    assert w.network_calls() == [] and w.tokens_asked == []
+    assert not any("push" in call for call in w.network_calls())
     assert w.remote_sha("feat") is None
 
 
-def test_remote_default_branch_is_refused_before_network(w):
+def test_remote_default_branch_is_refused(w):
     w.branch("main", "signed on main")
     with pytest.raises(ps.Refused, match="default branch"):
         w.push("main")
@@ -149,9 +157,10 @@ def test_remote_default_branch_is_refused_before_network(w):
     assert w.remote_sha("main") == w.main0
 
 
-def test_default_branch_follows_origin_head(w):
-    git(w.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-    git(w.clone, "update-ref", "refs/remotes/origin/trunk", w.main0)
+def test_the_default_branch_is_the_one_github_names(w):
+    git(w.remote, "branch", "trunk", w.main0)
+    git(w.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
+    git(w.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     w.branch("trunk", "x")
     with pytest.raises(ps.Refused, match="default branch"):
         w.push("trunk")
@@ -159,12 +168,52 @@ def test_default_branch_follows_origin_head(w):
     assert w.push("main")["remote_sha_after"] == m
 
 
-def test_missing_origin_head_is_a_refusal_naming_it(w):
-    git(w.clone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+def test_github_that_names_no_default_branch(w):
+    git(w.remote, "symbolic-ref", "HEAD", "refs/heads/gone")
     w.branch("feat", "one")
-    with pytest.raises(ps.Refused, match="refs/remotes/origin/HEAD"):
+    with pytest.raises(ps.Refused, match="no default branch"):
         w.push("feat")
-    assert w.network_calls() == [] and w.tokens_asked == []
+
+
+def test_a_repository_without_a_branch_on_github(w):
+    git(w.remote, "update-ref", "-d", "refs/heads/main")
+    w.branch("feat", "one")
+    with pytest.raises(ps.Refused, match="no branch on GitHub yet"):
+        w.push("feat")
+    assert w.remote_sha("feat") is None
+
+
+def test_what_the_copy_says_is_on_github_takes_no_commit_out_of_the_check(w):
+    bad, b = w.branch("feat", "BAD one", "two")
+    git(w.clone, "update-ref", "refs/remotes/origin/seen", b)
+    with pytest.raises(ps.Refused, match="unsigned"):
+        w.push("feat")
+    assert w.remote_sha("feat") is None
+
+
+def test_a_history_the_copy_ends_early_is_no_push(w):
+    bad, b = w.branch("feat", "BAD one", "two")
+    (w.clone / ".git" / "shallow").write_text(b + "\n")
+    with pytest.raises(ps.Refused):
+        w.push("feat")
+    assert w.remote_sha("feat") is None
+
+
+def test_a_head_of_github_the_copy_lacks_takes_nothing_away(w):
+    other = git(w.remote, "commit-tree", f"{w.main0}^{{tree}}", "-m", "someone else")
+    git(w.remote, "update-ref", "refs/heads/other", other)
+    (a,) = w.branch("feat", "one")
+    assert [c["sha"] for c in w.push("feat")["commits"]] == [a]
+    git(w.remote, "update-ref", "refs/heads/feat", other)
+    with pytest.raises(ps.Refused, match="run `fetch-origin` first"):
+        w.push("feat")
+
+
+def test_github_that_does_not_answer_is_no_push(w, monkeypatch):
+    monkeypatch.setattr(ps, "remote_url", lambda slug: "/nonexistent")
+    w.branch("feat", "one")
+    with pytest.raises(ps.PushError, match="nothing was pushed"):
+        w.push("feat")
 
 
 def test_policy_that_forbids_pushing_is_a_refusal(w):
@@ -194,7 +243,7 @@ def test_no_registered_key_is_a_refusal(w, monkeypatch):
     w.branch("feat", "one")
     with pytest.raises(ps.Refused, match="no commit-signing key"):
         w.push("feat")
-    assert w.network_calls() == []
+    assert not any("push" in call for call in w.network_calls())
 
 
 def test_missing_credential_is_a_refusal_before_network(w):
@@ -288,7 +337,7 @@ def test_token_only_in_the_environment_never_argv_logs_or_results(w, caplog):
 def test_an_alias_origin_pushes_to_github(w, monkeypatch):
     """An origin on a github-* ssh-config alias (coordinator ruling P2 = A,
     2026-11-01) pushes to https://github.com/<slug> with the owner's token."""
-    git(w.clone, "remote", "set-url", "origin", "git@github-autonomy:acme/app.git")
+    w.move_clone("github-autonomy/acme/app.git")
     urls = []
 
     def bare(slug):

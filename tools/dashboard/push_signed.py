@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from typing import Iterable
 
 from agents import git_safe, workspace_manager as wm
 from tools.dashboard import commit_verify
@@ -58,9 +59,9 @@ def remote_url(slug: str) -> str:
     return f"https://github.com/{slug}.git"
 
 
-def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tuple[int, str, str]:
+def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=(), **more) -> tuple[int, str, str]:
     try:
-        p = wm.git_at(list(args), repo, timeout=timeout, env=env)
+        p = wm.git_at(list(args), repo, timeout=timeout, env=env, **more)
     except git_safe.RefusedCopy as exc:
         raise Refused(str(exc)) from exc
     out, err = p.stdout, p.stderr
@@ -78,9 +79,35 @@ def _auth(token: str) -> tuple[dict, tuple[str, str]]:
     return env, (token, basic)
 
 
-def _new_commits(clone: Path, head: str) -> list[str]:
-    """Commits of *head* not on any of origin's tracking refs, oldest first."""
-    rc, out, err = _git(clone, "rev-list", "--reverse", head, "--not", "--remotes=origin")
+#: What a push can do to a branch.
+_OPERATIONS = ("create_new_ref", "fast_forward_existing_ref", "force_update_existing_ref")
+
+
+def _on_github(clone: Path, url: str, env: dict, secrets) -> tuple[str | None, dict[str, str]]:
+    """``(default branch, {ref: commit})`` as GitHub names them now. What the
+    copy says about them isn't asked."""
+    rc, out, err = _git(clone, "ls-remote", "--symref", url, "HEAD", "refs/heads/*", env=env,
+                        timeout=_NET_TIMEOUT_S, secrets=secrets)
+    if rc:
+        raise PushError(f"GitHub could not be asked what it has, so nothing was pushed: {err or out}")
+    default, heads = None, {}
+    for line in out.splitlines():
+        what, _, ref = line.partition("\t")
+        if what.startswith("ref: ") and ref == "HEAD":
+            default = what[len("ref: "):].removeprefix("refs/heads/")
+        elif ref.startswith("refs/heads/"):
+            heads[ref] = what
+    return default, heads
+
+
+def _new_commits(clone: Path, head: str, there: Iterable[str]) -> list[str]:
+    """Commits of *head* that none of *there*, GitHub's own heads, contains,
+    oldest first. One of those that isn't in the copy takes nothing away."""
+    listed = _git(clone, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                  input="".join(f"{sha}\n" for sha in sorted(set(there))))[1]
+    known = [f"^{line.split()[0]}" for line in listed.splitlines() if line.endswith(" commit")]
+    rc, out, err = _git(clone, "rev-list", "--reverse", "--stdin", whole=True,
+                        input="".join(f"{word}\n" for word in [head, *known]))
     if rc:
         raise Refused(f"could not list the branch's commits: {err}")
     return out.split()
@@ -121,21 +148,14 @@ def _managed_clone(session: str, repo: str, worktrees_dir: Path) -> Path:
     return clone
 
 
-def _github_origin(clone: Path, branch: str) -> str:
-    """The GitHub slug of *clone*'s origin; refuses an origin off github.com
-    and *branch* when it is the remote's default branch."""
+def _github_origin(clone: Path) -> str:
+    """The GitHub slug of *clone*'s origin; refuses an origin off github.com."""
     try:
         host, slug = wm.parse_repo_url(wm.recorded_address(clone) or "")
     except wm.WorkspaceError as exc:
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
     if not wm.github_host(host):
         raise Refused(f"origin is on {host!r}; push-signed pushes to github.com only")
-    default = _git(clone, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")[1]
-    if not default:
-        raise Refused("the clone has no refs/remotes/origin/HEAD, so the remote's default branch "
-                      "is unknown; pushes are refused until it is set")
-    if branch == default.removeprefix("origin/"):
-        raise Refused(f"{branch!r} is the remote's default branch; pushes to it are refused")
     return slug
 
 
@@ -213,7 +233,7 @@ def push_signed(session: str, repo: str, branch: str, *,
         if _git(clone, "merge-base", "--is-ancestor", commit, head)[0]:
             raise Refused(f"{commit[:12]} is not on {branch}")
         head = commit
-    slug = _github_origin(clone, target)
+    slug = _github_origin(clone)
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
@@ -228,36 +248,37 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(f"{target!r} is a branch machines build from; publish to it with "
                       f"`graph software publish`, not push-signed")
     url = remote_url(slug)
-    env = secrets = None
-
-    def credential():
-        try:
-            token = (deploy_token_for if deploy else token_for)(slug.split("/", 1)[0], org=org)
-        except GithubCredentialError as exc:
-            raise Refused(str(exc)) from exc
-        return _auth(token)
-
-    if deploy:
-        # The remote's own tip: another machine may have published since this
-        # clone last saw the branch.
-        env, secrets = credential()
-        rc, out, err = _git(clone, "ls-remote", url, ref, env=env, timeout=_NET_TIMEOUT_S,
-                            secrets=secrets)
-        if rc:
-            raise PushError(f"could not read {target!r} on the remote: {err or out}")
-        before = out.split()[0] if out else None
-    else:
-        rc, before, _ = _git(clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{target}")
-        before = before if rc == 0 else None
+    # What the policy forbids in every case is refused before any credential.
+    forbidden = [_intent_errors(policy, slug, ref, operation) for operation in _OPERATIONS]
+    if all(forbidden):
+        raise Refused(*forbidden[0])
+    try:
+        token = (deploy_token_for if deploy else token_for)(slug.split("/", 1)[0], org=org)
+    except GithubCredentialError as exc:
+        raise Refused(str(exc)) from exc
+    env, secrets = _auth(token)
+    # GitHub's own word on what it has: another machine may have pushed since
+    # this clone last saw it, and a session can write the clone's refs.
+    default, heads = _on_github(clone, url, env, secrets)
+    if not heads:
+        raise Refused("this repository has no branch on GitHub yet, and the first one pushed would become "
+                      "its default branch; make that one on GitHub first")
+    if not default:
+        raise Refused("GitHub names no default branch, so it can't be told apart; pushes are refused")
+    if target == default:
+        raise Refused(f"{target!r} is the remote's default branch; pushes to it are refused")
+    before = heads.get(ref)
+    if before and not deploy and _git(clone, "cat-file", "-e", f"{before}^{{commit}}")[0]:
+        raise Refused(f"{target!r} is at {before[:12]} on GitHub, which this copy doesn't have yet; "
+                      "run `fetch-origin` first")
     fast_forward = before is None or _git(clone, "merge-base", "--is-ancestor", before, head)[0] == 0
-    # The concrete ref update, validated before anything is written: a
-    # forbidden push is refused here, before any signature check or credential.
+    # The concrete ref update, validated before anything is written.
     operation = ("create_new_ref" if before is None else
                  "fast_forward_existing_ref" if fast_forward else "force_update_existing_ref")
     refused = _intent_errors(policy, slug, ref, operation)
     if refused:
         raise Refused(*refused)
-    shas = _new_commits(clone, head)
+    shas = _new_commits(clone, head, heads.values())
     if slug == PUBLISH_REPO and _disclosure_gate_on():
         from tools.disclosure import verdicts
 
@@ -272,14 +293,12 @@ def push_signed(session: str, repo: str, branch: str, *,
         raise Refused(f"non-fast-forward: the remote branch is at {before}, which {head[:12]} does not "
                       f"contain; the workspace's commit policy ({profile}) allows fast-forward "
                       f"updates only")
-    if env is None:
-        env, secrets = credential()
-
     # The one write: the push.
     args = ["push", "--porcelain"]
     if not fast_forward or deploy:
         args.append(f"--force-with-lease={ref}:{before or ''}")
-    rc, out, err = _git(clone, *args, url, f"{head}:{ref}", env=env, timeout=None, secrets=secrets)
+    rc, out, err = _git(clone, *args, url, f"{head}:{ref}", env=env, timeout=None, secrets=secrets,
+                        whole=True)
     if rc:
         raise PushError(f"git push failed: {err or out}")
     _git(clone, "update-ref", f"refs/remotes/origin/{target}", head)
@@ -315,7 +334,7 @@ def publish_origin(session: str, repo: str, *, worktrees_dir: Path = wm.WORKTREE
     is :data:`PUBLISH_REPO` (security review, auto-fz19l)."""
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
-    slug = _github_origin(clone, PUBLISH_BRANCH)
+    slug = _github_origin(clone)
     if slug != PUBLISH_REPO:
         raise Refused(f"development builds are published to {PUBLISH_REPO} only, not {slug}")
     return slug

@@ -23,8 +23,7 @@ def w(tmp_path, monkeypatch):
     """test_push_signed's World (a bare 'GitHub', a managed clone and the
     session's worktree), its origin auto-network/autonomy, under the
     autonomy.direct-master policy."""
-    world = World(tmp_path, monkeypatch)
-    git(world.clone, "remote", "set-url", "origin", f"https://github.com/{SLUG}.git")
+    world = World(tmp_path, monkeypatch, slug=SLUG)
     world.policy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
     git(world.wt, "checkout", "-q", f"session/{SESSION}")
     return world
@@ -121,9 +120,10 @@ def test_only_a_full_sha_on_the_sessions_own_branch_is_published(w):
     assert _publish(w, ours)["remote_sha_after"] == ours
 
 
-def test_only_auto_network_autonomy_is_published_to(w):
+def test_only_auto_network_autonomy_is_published_to(tmp_path, monkeypatch):
     """Security review: the destination is pinned, whatever the clone's origin names."""
-    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    w = World(tmp_path, monkeypatch)
+    git(w.clone, "remote", "set-url", "origin", f"https://github.com/{SLUG}.git")
     sha = _ours(w, "a")
     with pytest.raises(push_signed.Refused, match="auto-network/autonomy only"):
         _publish(w, sha)
@@ -141,8 +141,9 @@ def test_direct_master_still_refuses_a_branch_push_before_any_credential(w):
     assert w.network_calls() == [] and w.tokens_asked == [] and w.remote_sha("feat") is None
 
 
-def test_direct_master_refuses_dev_by_push_signed_on_another_repository(w):
-    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+def test_direct_master_refuses_dev_by_push_signed_on_another_repository(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch)
+    w.policy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
     w.branch("dev", "one")
     with pytest.raises(push_signed.Refused, match="forbids pushing refs/heads/dev on acme/app"):
         w.push("dev")
@@ -202,7 +203,8 @@ def test_the_intent_validated_is_the_concrete_ref_update(w, monkeypatch):
     _publish(w, second)
     git(w.wt, "reset", "-q", "--hard", w.main0)
     _publish(w, _ours(w, "c"))
-    assert seen == [(SLUG, "refs/heads/dev", "create_new_ref"),
+    # each push first asks for all three whether any is allowed at all
+    assert seen[3::4] == [(SLUG, "refs/heads/dev", "create_new_ref"),
                     (SLUG, "refs/heads/dev", "fast_forward_existing_ref"),
                     (SLUG, "refs/heads/dev", "force_update_existing_ref")]
 
@@ -430,7 +432,7 @@ def test_with_the_switch_off_nothing_is_asked(w, gate):
 
 
 def test_another_repositorys_push_is_not_checked(w, gate):
-    git(w.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    w.move_clone("github.com/acme/app.git")
     w.policy = {**w.policy, "push_requirement": "required", "ref_update_permissions": "direct_target_allowed"}
     _ours(w, "a")
     assert push_signed.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=w.worktrees,
