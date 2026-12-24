@@ -96,4 +96,8 @@ it('while it is being opened the button stands there, off; other states keep the
   for (const [state, own] of [['starting', true], ['link', true], ['preparing', false], ['waiting', false], ['expired', false], ['failed', false], ['connected', false]]) {
     v.signin = view(state); assert.equal(v.renewLink(), own, state);
   }
+  v.renewing = { harness: 'codex', account: 'acc 1' };
+  v.signin = view('link', { harness: 'codex', needs_paste: false, code: 'HU6W-SPTGA', link: 'https://auth.openai.com/codex/device' });
+  assert.deepEqual([v.renewLink(), v.renewPastes(), v.renewTitle()], [false, false, 'Sign in to Codex']);
+  assert.match(HTML, /x-if="signin && !renewOther\(\) && !renewLink\(\)"/, 'the view with its code and Copy');
 });

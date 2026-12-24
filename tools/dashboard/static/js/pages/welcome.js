@@ -1557,9 +1557,11 @@ function welcomeApp() {
       return !!(this.renewing && this.signin && this.signin.state === 'connected' && this.signin.same === false);
     },
     // Being opened, or waiting for the code: one view, the button off until
-    // there is a link.
+    // there is a link. One that gives a code to enter there (Codex, Grok)
+    // keeps the view that shows it.
     renewLink() {
       var st = this.signin && this.signin.state;
+      if (this.signin && this.signin.code) return false;
       return !!this.renewing && (this.signin ? st === 'starting' || st === 'link' : this.assistantBusy);
     },
     // Claude always gives a code: its field stands there from the start.
