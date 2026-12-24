@@ -83,22 +83,13 @@ from .settings_ops import (  # noqa: F401 — re-exported as ops.* surface
 
 
 def _title_from_content(content: str) -> str:
-    """Pick a clean human-readable title from the start of note content.
-
-    If the content begins with a markdown ``# heading`` (any depth), the
-    leading ``#`` markers and whitespace are stripped — the body itself is
-    not modified. Otherwise the first 80 chars of the raw content are used,
-    matching the legacy behavior. Always returns a string (possibly empty).
+    """A title from the start of note content: its first line with words, as
+    one reads it (:func:`note_passages.first_words`). A note without words
+    (only code or a table) keeps the first 80 characters as they
+    are. The body is not modified. Always returns a string (possibly empty).
     """
-    if not content:
-        return ""
-    stripped = content.lstrip()
-    first_line = stripped.split("\n", 1)[0]
-    if first_line.startswith("#"):
-        body = first_line.lstrip("#").strip()
-        if body:
-            return body[:80]
-    return content[:80]
+    content = content or ""
+    return note_passages.first_words(content)[:80].strip() or content[:80]
 
 
 # ── Cross-org write-rejection error ──────────────────────────
@@ -3650,9 +3641,9 @@ def create_note(
     output fields so callers can render the same echo lines.
 
     Title resolution: explicit ``title`` (non-empty) wins. Otherwise the
-    body's leading ``# heading`` is the lazy-fallback (the leading
-    marker is stripped). If neither is available the column stores the
-    first 80 chars of content. The body is never modified.
+    body's first line with words is the lazy-fallback, as one reads it:
+    without marks, pictures and the addresses of links. The body is never
+    modified.
 
     ``short_description`` is stored as-is when provided; absent, the
     column stays NULL.

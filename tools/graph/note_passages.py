@@ -113,6 +113,30 @@ def shown(markdown: str) -> list[dict]:
     return out
 
 
+_ANY_PICTURE = re.compile(r"!\[[^\]]*\]\([^)\n]*\)|<img\b[^>\n]*>", re.I)
+_DESCRIBED = re.compile(r"!\[([^\]]*)\]\([^)\n]*\)")
+_ADDRESS = re.compile(rf"(?<!\]\()(?:{_BARE})")
+
+
+def first_words(body: str) -> str:
+    """The first line of prose that has words, as one reads it: without marks,
+    pictures and the addresses of links; without such a line what the first
+    described picture shows. '' when there is neither."""
+    body = body[:8000]
+    for kind, _level, _marker, start, end in _blocks(body):
+        if kind in ("code", "table", "rule"):
+            continue
+        for line in body[start:end].splitlines():
+            line = _ADDRESS.sub("", _ANY_PICTURE.sub("", line))
+            if kind == "other" and re.match(r"\s*<", line):
+                continue
+            words = "".join(s["t"] for s in _spans(re.sub(r"^\s*(?:\[[ xX]\]\s+|>\s*)", "", line)))
+            words = re.sub(r"\s+([,.;:!?)])", r"\1", " ".join(words.replace("**", "").split()))
+            if re.search(r"\w", words):
+                return words
+    return next((" ".join(alt.split()) for alt in _DESCRIBED.findall(body) if re.search(r"\w", alt)), "")
+
+
 def _unit_table(body: str):
     """String index to UTF-16 position."""
     wide = [i for i, c in enumerate(body) if ord(c) > 0xFFFF]

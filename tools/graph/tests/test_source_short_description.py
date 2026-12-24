@@ -140,6 +140,22 @@ def test_note_title_no_heading_falls_back_to_first_chars(graph_db_env):
     assert src["title"] == content[:80]
 
 
+@pytest.mark.parametrize("content, title", [
+    ("The roof leaks ![the shed]({1}), see there.\nMore.", "The roof leaks, see there."),
+    ("![the shed]({1})\n\nThe roof leaks.", "The roof leaks."),
+    ("![the shed]({1})", "the shed"),
+    ("# **Two** `doors` and [the rules](https://library.example/rules?x=1)", "Two doors and the rules"),
+    ("See [the note](graph://1234abcd-12)", "See the note"),
+    ("https://library.example/a\nRead this first.", "Read this first."),
+    ("- [ ] Buy *milk*\n- Bread", "Buy milk"), ("> Somebody **said**\n> this", "Somebody said"),
+    ("```\nx = 1\n```\nWhat it does", "What it does"), ("a snake_case_name, 3 * 4", "a snake_case_name, 3 * 4"),
+    ("https://library.example/a", "https://library.example/a"), ("```\nx = 1\n```", "```\nx = 1\n```"), ("w" * 100, "w" * 80)])
+def test_a_note_without_a_title_is_called_what_one_reads_first(graph_db_env, content, title):
+    source = ops.create_note(content)["source_id"]
+    assert ops.get_source(source)["title"] == title
+    assert ops.read_source_full(source)["entries"][0]["content"] == content      # the note itself stays as it is
+
+
 def test_note_update_can_set_short_description(graph_db_env):
     """update_note(..., short_description="Y") overwrites the column."""
     created = ops.create_note("# Initial\n\nbody", short_description="X")
