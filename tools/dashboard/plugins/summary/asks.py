@@ -869,6 +869,15 @@ class AskService:
         ops, now = self.answers.all(org), self.clock()
         return [(k, answers_mod.join(r, ops.get(k), now)) for k, r in self.store.rows(org, prefix)]
 
+    def of_session(self, org: str, subject: str, session: str) -> list[tuple[str, dict]]:
+        """:meth:`view`, only of what *session* holds: the cards it asked and
+        that nobody took over, and those it took over itself."""
+        read = getattr(self.store, "of_session", None)
+        rows = [(k, r) for k, r in (read(org, subject, session) if read else self.store.rows(org))
+                if (r.get("adopted_by") == session if r.get("adopted_by") else k.startswith(subject + ":"))]
+        ops, now = self._ops(org, [k for k, _r in rows]), self.clock()
+        return [(k, answers_mod.join(r, ops.get(k), now)) for k, r in rows]
+
     def _current_rows(self, org: str) -> list[tuple[str, dict]]:
         read = getattr(self.store, "current", None)
         return read(org) if read else self.store.rows(org)

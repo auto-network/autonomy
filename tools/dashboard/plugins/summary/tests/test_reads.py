@@ -168,3 +168,36 @@ def test_only_the_newest_overview_of_a_session_is_read(page, reads, org):  # noq
     finally:
         db.close()
     assert "key>?" in plan and "key<?" in plan               # it goes straight to them
+
+
+def test_the_live_rings_and_a_sessions_own_cards_leave_the_old_ones_unread(page, reads):  # noqa: F811
+    from tools.dashboard.plugins.summary import asks
+    from tools.dashboard.plugins.summary.entrypoints.schemas import ANSWER_SET_ID, ASK_SET_ID
+    work = {"state": "working", "title": "x", "steps": [], "live_from": {"source": "tests", "ref": {}}}
+    card(page, "lit", "answered", 1, work=work)
+    card(page, "new", "answered", 1)
+    for i in range(10):
+        card(page, f"old{i}", "answered", 30, work=work if i % 2 else {"state": "done", "title": "x", "steps": []})
+    now = page.clock()
+    assert [k for k, r in page.view(ORG) if runtime.on_page(r, now) and asks.card_state(r) == "working"] == ["s1@tag:lit"]
+    reads.clear()
+    assert [c["key"] for c in runtime.live_cards()] == ["s1@tag:lit"]
+    assert dict(reads) == {ASK_SET_ID: 2, ANSWER_SET_ID: 2}
+
+    def put(key, **more):
+        page.store.write(ORG, key, {**page.store.get(ORG, "s1@tag:new"), "ask_id": key.split(":")[1], **more})
+    put("s2@tag:own")
+    put("s2@tag:given", adopted_by="s3")
+    put("s3@tag:taken", adopted_by="s2")
+    put("s2@other:elsewhere")                               # a session of that name on another computer
+    page.answers.write(ORG, "s2@tag:own", {"option": "a", "label": "Yes", "text": "Yes", "at": iso(0), "by": "op"})
+
+    def before(session):                                    # as it was read until now
+        return [(k, r) for k, r in page.view(ORG) if (r.get("adopted_by") == session if r.get("adopted_by") else k.startswith(f"{session}@tag:"))]
+    for session, cards in (("s1", 12), ("s2", 2), ("s3", 1), ("s", 0)):
+        reads.clear()
+        got = page.of_session(ORG, f"{session}@tag", session)
+        checked = dict(reads)
+        assert got == before(session) and len(got) == cards
+        assert checked[ASK_SET_ID] <= cards + 1             # and the one it gave away
+        assert checked[ANSWER_SET_ID] <= cards

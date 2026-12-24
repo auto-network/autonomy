@@ -337,9 +337,7 @@ async def post_ask(request: Request) -> JSONResponse:
 def _own_rows_for(rt, org: str, session: str) -> list[tuple[str, dict]]:
     """The caller's asks: the ones it asked and still holds, and the ones it
     carries on for another session (those keep that session's key)."""
-    mine = librarian.subject(session) + ":"
-    return [(k, r) for k, r in rt.ask_service().view(org)
-            if (r.get("adopted_by") == session if r.get("adopted_by") else k.startswith(mine))]
+    return rt.ask_service().of_session(org, librarian.subject(session), session)
 
 
 def _own_key(rt, org: str, session: str, ask_id: str) -> str:

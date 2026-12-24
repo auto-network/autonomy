@@ -572,6 +572,10 @@ class SettingsAskStore:
     def rows(self, org: str, prefix: str | None = None) -> list[tuple[str, dict]]:
         return own_rows(org, ASK_SET_ID, key_prefix=prefix)
 
+    def of_session(self, org: str, subject: str, session: str) -> list[tuple[str, dict]]:
+        """What the session *subject* asked, and what *session* took over from others."""
+        return own_rows(org, ASK_SET_ID, only=(f"({_UNDER}) OR json_extract(payload, '$.adopted_by') = ?", (*_under(subject), session)))
+
     def get(self, org: str, key: str) -> dict | None:
         found = own_rows(org, ASK_SET_ID, key=key)
         return dict(found[0][1]) if found else None
@@ -1066,7 +1070,7 @@ def live_cards(now: float | None = None) -> list[dict]:
     out: list[dict] = []
     latest: dict[str, tuple[str, str, dict]] = {}
     for org in shown_orgs():
-        for key, row in ask_service().view(org):
+        for key, row in ask_service().current(org):
             if not row.get("session_ref") or not on_page(row, now) or asks.card_state(row) != "working":
                 continue
             card = {"key": key, "org": org, "session_ref": row["session_ref"],
@@ -1192,7 +1196,7 @@ def _member_org(org: str, member: str) -> str | None:
     if (name, machine_id) in _present_sessions(org):
         return org
     prefix = f"{name}@{machine_id[:12]}:"                 # librarian.subject of that machine
-    return org if any(k.startswith(prefix) for k, _r in ask_service().view(org)) else None
+    return org if any(k.startswith(prefix) for k, _r in ask_service().store.rows(org, prefix[:-1])) else None
 
 
 def newest_revisions(org: str, set_id: str, subject: str | None = None) -> list[tuple[str, dict]]:
