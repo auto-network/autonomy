@@ -743,7 +743,7 @@ async function prepareFounding({ slug, type, identity, orgId, approvalId, openRo
   const fetchImpl = transport.fetch.bind(transport);
   const encrypted = await phases.fetchPreparation(fetchImpl);
   const opened = await openRoot({
-    title: 'Enter your password to create the organization.',
+    title: 'Create the organization',
     detail: '',
   });
   if (!opened) throw new Error('Organization setup was cancelled.');
