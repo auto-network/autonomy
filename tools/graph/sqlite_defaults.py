@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from tools.network.sqlite_defaults import (  # noqa: F401 — re-exported
     SYNCHRONOUS,
+    NothingLeftOpen,
     add_column,
     apply,
     use_wal,
 )
 
-__all__ = ["SYNCHRONOUS", "add_column", "apply", "install", "use_wal"]
+__all__ = ["SYNCHRONOUS", "NothingLeftOpen", "add_column", "apply", "install", "use_wal"]
 
 
 def install() -> None:

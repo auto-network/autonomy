@@ -154,7 +154,7 @@ from tools.dashboard import log_channels as _log_channels
 _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
-from tools.dashboard import session_harness
+from tools.dashboard import crosstalk_delivery, session_harness
 from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
@@ -6196,8 +6196,8 @@ async def api_crosstalk_send(request):
                 delivered.append(m)
             except Exception as exc:
                 logger.warning("group crosstalk delivery to %s failed: %s", m, exc)
-        await asyncio.to_thread(
-            auth_db.insert_message, sender, sender_label, target,
+        await crosstalk_delivery.note_delivered(
+            sender, sender_label, target,
             sender_source_id or None, sender_turn, message, time.time(), 1 if delivered else 0)
         return JSONResponse({"delivered": bool(delivered), "from": sender, "label": sender_label,
                              "target": target, "group": slug, "members": delivered})
@@ -6224,8 +6224,8 @@ async def api_crosstalk_send(request):
         reply = await member_message_client.remote_crosstalk(
             name, machine, message, from_session=sender, from_label=sender_label)
         accepted, queued = bool(reply.get("ok")), member_message_client.is_queued(reply)
-        await asyncio.to_thread(
-            auth_db.insert_message, sender, sender_label, target,
+        await crosstalk_delivery.note_delivered(
+            sender, sender_label, target,
             None, None, message, time.time(), 1 if accepted and not queued else 0)
         if not accepted:
             refusal = reply.get("refusal")
@@ -6257,9 +6257,10 @@ async def api_crosstalk_send(request):
                 status_code=403)
         reply_row = dashboard_db.get_session(sender)
         reply_label = (reply_row or {}).get("label", "") or sender
-        await asyncio.to_thread(
-            auth_db.insert_message, sender, reply_label, target,
-            None, None, message, time.time(), 0)
+        try:
+            await crosstalk_delivery.keep_for_reader(sender, reply_label, target, message)
+        except crosstalk_delivery.NotKept as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
         return JSONResponse({"delivered": False, "queued": True, "from": sender,
                              "label": reply_label, "target": target})
 
@@ -6295,8 +6296,7 @@ async def api_crosstalk_send(request):
     await tmux_send(target, await asyncio.to_thread(_names_its_person, envelope, sender_row, target))
 
     # Store in crosstalk_messages
-    await asyncio.to_thread(
-        auth_db.insert_message,
+    await crosstalk_delivery.note_delivered(
         sender, sender_label, target,
         sender_source_id or None, sender_turn,
         message, time.time(),
@@ -6405,8 +6405,10 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
         if chat is not None:
             if not await asyncio.to_thread(_chat_wrote_to_remote, chat["openai_session"], claimed, caller.machine_pub):
                 return refuse(mmc.NO_CHANNEL, f"no approved crosstalk channel with {name}", 403)
-            await asyncio.to_thread(
-                auth_db.insert_message, sender, label[:200], name, None, None, text, time.time(), 0)
+            try:
+                await crosstalk_delivery.keep_for_reader(sender, label[:200], name, text)
+            except crosstalk_delivery.NotKept as exc:
+                return refuse("not-kept", str(exc), 503)
             logger.info("remote crosstalk to=%s from=%s waits for the chat", name, sender)
             return JSONResponse({"delivered": False, "queued": True, "tmux_name": name})
         iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6419,8 +6421,7 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
             f'</crosstalk>'
         )
     await tmux_send(name, envelope)
-    await asyncio.to_thread(
-        auth_db.insert_message, sender, sender, name, None, None, text, time.time())
+    await crosstalk_delivery.note_delivered(sender, sender, name, None, None, text, time.time())
     logger.info("remote crosstalk to=%s from=%s caller=%s %s", name, sender,
                 caller.kind, (caller.persona or caller.machine_pub)[:12])
     return JSONResponse({"delivered": True, "tmux_name": name})
@@ -6589,8 +6590,7 @@ async def api_crosstalk_broadcast(request):
     for target in targets:
         try:
             await tmux_send(target, await asyncio.to_thread(_names_its_person, envelope, sender_row, target))
-            await asyncio.to_thread(
-                auth_db.insert_message,
+            await crosstalk_delivery.note_delivered(
                 sender, sender_label, target,
                 sender_source_id or None, sender_turn,
                 message, time.time(),
@@ -17165,8 +17165,7 @@ async def _send_dashboard_ui_crosstalk(
         await tmux_send_awaited(target_session, envelope)
     else:
         await tmux_send(target_session, envelope)
-    await asyncio.to_thread(
-        auth_db.insert_message,
+    await crosstalk_delivery.note_delivered(
         sender,
         label,
         target_session,
@@ -24589,15 +24588,11 @@ async def _send_to_via_crosstalk(
             "agent-actions Send-To: tmux_send failed target=%s", target_session,
         )
         return False, f"tmux_send failed: {exc}"
-    try:
-        await asyncio.to_thread(
-            auth_db.insert_message,
-            sender_session, sender_label, target_session,
-            sender_source_id or None, sender_turn,
-            primer, time.time(),
-        )
-    except Exception:
-        logger.exception("agent-actions Send-To: crosstalk log insert failed")
+    await crosstalk_delivery.note_delivered(
+        sender_session, sender_label, target_session,
+        sender_source_id or None, sender_turn,
+        primer, time.time(),
+    )
     return True, None
 
 
@@ -29498,6 +29493,13 @@ class _SecretPathLogFilter(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(_SecretPathLogFilter())
 
 
+def _innermost(exc: BaseException) -> str:
+    """The kind of what really failed, inside the groups it was passed on in."""
+    while isinstance(exc, BaseExceptionGroup):
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__} {getattr(exc, 'sqlite_errorname', '')}".strip()
+
+
 class _RequestDurationMiddleware(BaseHTTPMiddleware):
     # A request slower than this almost always means the event loop was
     # blocked (sync work on the loop, or CPU-bound to_thread holding the GIL),
@@ -29524,7 +29526,14 @@ class _RequestDurationMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         t0 = time.monotonic()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            # Answered with a 500 further out; its traceback goes to dashboard.log
+            # (uvicorn.error), and this line says which request it was.
+            _http_logger.error("%s %s %d %.1fms client=%s — %s", *self._describe(
+                request, 500, (time.monotonic() - t0) * 1000), _innermost(exc))
+            raise
         dur_ms = (time.monotonic() - t0) * 1000
         # A long-poll handler declares how long it deliberately held the
         # request (request.state.held_ms); only the time beyond that hold

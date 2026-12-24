@@ -20,6 +20,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ def init_db(db_path: Path | None = None) -> None:
     global _conn, _conn_owner, _opened
     path = db_path or _DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    _conn = sqlite3.connect(str(path), check_same_thread=False)
+    _conn = sqlite3.connect(str(path), check_same_thread=False, factory=sqlite_defaults.NothingLeftOpen)
     _conn_owner = threading.get_ident()
     _opened = (_conn, str(path))
     _conn.row_factory = sqlite3.Row
@@ -126,23 +127,41 @@ def get_conn() -> sqlite3.Connection:
     same file (init_db puts auth.db in WAL mode, which makes that safe), as
     dashboard_db does. A handle is referenced only by its thread's local
     storage and is closed when the thread exits (no list may hold them).
+
+    A handle is handed out clean: every write here ends its own transaction
+    (:func:`_write`), and one that is still open ends here. So what is read is
+    the file as it is now.
     """
     if _conn is None:
         init_db()
     assert _conn is not None
-    if threading.get_ident() == _conn_owner:
-        return _conn
     if _opened is None or _opened[0] is not _conn:  # injected from outside init_db (tests)
         return _conn
+    if threading.get_ident() == _conn_owner:
+        return _clean(_conn)
     path = _opened[1]
     holder = getattr(_thread_local, "holder", None)
     if holder is not None and holder.path == path:
-        return holder.conn
+        return _clean(holder.conn)
     if holder is not None:
         holder.close()
     holder = _ThreadConn(path)
     _thread_local.holder = holder
     return holder.conn
+
+
+def _open(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=False, factory=sqlite_defaults.NothingLeftOpen)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def _clean(conn: sqlite3.Connection) -> sqlite3.Connection:
+    if conn.in_transaction:
+        logger.warning("auth_db: a transaction was left open on this thread's connection; ended")
+        conn.rollback()
+    return conn
 
 
 class _ThreadConn:
@@ -155,9 +174,7 @@ class _ThreadConn:
 
     def __init__(self, path: str):
         self.path = path
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn = _open(path)
 
     def close(self) -> None:
         try:
@@ -168,6 +185,63 @@ class _ThreadConn:
     def __del__(self) -> None:
         # Runs at thread exit; a failing close must not crash or print there.
         self.close()
+
+
+def _rows(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    """Everything *sql* finds, as the file is now. Read to the end: a read that
+    is left half done holds its connection to the moment it began."""
+    return get_conn().execute(sql, params).fetchall()
+
+
+def _row(sql: str, params: tuple = ()) -> sqlite3.Row | None:
+    return next(iter(_rows(sql, params)), None)
+
+
+def _write(work: Callable[[sqlite3.Connection], Any]) -> Any:
+    """``work(conn)`` in one transaction: all of it is in the file, or nothing.
+
+    Every write of this module goes through here. One that is refused is tried
+    once more on a new connection of its own, and this thread gives up the one
+    it had, so that no thread stays with a connection that can't write.
+    """
+    conn = get_conn()
+    try:
+        return _in_one(conn, work)
+    except sqlite3.OperationalError as exc:
+        opened = _opened
+        if opened is None or opened[0] is not _conn:   # injected (tests): there is no file to open
+            raise
+        logger.warning("auth_db: a write was refused (%s: %s); once more on a new connection",
+                       getattr(exc, "sqlite_errorname", "?"), exc)
+    holder = getattr(_thread_local, "holder", None)
+    if holder is not None and holder.conn is conn:
+        _thread_local.holder = None
+        holder.close()
+    own = _open(opened[1])
+    try:
+        return _in_one(own, work)
+    except sqlite3.OperationalError as exc:
+        logger.error("auth_db: the write was refused again (%s: %s)",
+                     getattr(exc, "sqlite_errorname", "?"), exc)
+        raise
+    finally:
+        own.close()
+
+
+def _in_one(conn: sqlite3.Connection, work: Callable[[sqlite3.Connection], Any]) -> Any:
+    # The place to write is taken first, so whoever is writing is waited for.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        result = work(conn)
+        conn.commit()
+        return result
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _write_one(sql: str, params: tuple) -> None:
+    _write(lambda conn: conn.execute(sql, params) and None)
 
 
 # -- Token operations ----------------------------------------------------------
@@ -184,19 +258,16 @@ def insert_token(token_hash: str, tmux_name: str, org: str | None, *,
     ``expires_at`` (epoch seconds) bounds the token's life: a job's token
     (auto-9grfd); None, every session's, does not expire.
     """
-    conn = get_conn()
-    conn.execute(
+    _write_one(
         "INSERT INTO session_tokens (token_hash, tmux_name, created_at, org, expires_at)"
         " VALUES (?, ?, ?, ?, ?)",
         (token_hash, tmux_name, time.time(), org, expires_at),
     )
-    conn.commit()
 
 
 def any_session_started() -> bool:
     """Whether this dashboard ever gave a session its token, ended ones too."""
-    return get_conn().execute(
-        "SELECT 1 FROM session_tokens WHERE kind IS NULL LIMIT 1").fetchone() is not None
+    return _row("SELECT 1 FROM session_tokens WHERE kind IS NULL LIMIT 1") is not None
 
 
 def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
@@ -215,13 +286,12 @@ def resolve_token(token_hash: str) -> tuple[str, str | None] | None:
     :func:`resolve_service_token` and generic API-scoped tokens with
     :func:`resolve_scoped_service_token`.
     """
-    conn = get_conn()
-    row = conn.execute(
+    row = _row(
         "SELECT tmux_name, org FROM session_tokens"
         " WHERE token_hash=? AND revoked_at IS NULL AND kind IS NULL"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (token_hash, time.time()),
-    ).fetchone()
+    )
     return (row["tmux_name"], row["org"]) if row else None
 
 
@@ -249,8 +319,7 @@ def insert_service_token(
     ``name`` is a stable identity label (e.g. ``mcp-relay-service``) used only
     for display and revocation.
     """
-    conn = get_conn()
-    conn.execute(
+    _write_one(
         "INSERT INTO session_tokens "
         "(token_hash, tmux_name, created_at, org, kind, expires_at, service_scope)"
         " VALUES (?, ?, ?, NULL, ?, ?, ?)",
@@ -260,7 +329,6 @@ def insert_service_token(
             if service_scope is not None else None,
         ),
     )
-    conn.commit()
 
 
 def resolve_service_token(token_hash: str, kind: str = MCP_SERVICE_KIND) -> str | None:
@@ -271,13 +339,12 @@ def resolve_service_token(token_hash: str, kind: str = MCP_SERVICE_KIND) -> str 
     this lookup; generic external credentials use
     :func:`resolve_scoped_service_token`. :func:`resolve_token` can see neither.
     """
-    conn = get_conn()
-    row = conn.execute(
+    row = _row(
         "SELECT tmux_name FROM session_tokens"
         " WHERE token_hash=? AND revoked_at IS NULL AND kind=?"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (token_hash, kind, time.time()),
-    ).fetchone()
+    )
     return row["tmux_name"] if row else None
 
 
@@ -348,13 +415,9 @@ def rotate_scoped_service_token(
     """
     scope = _scoped_service_scope(capabilities, application_scope, resource_audience,
                                   source_approval_id)
-    conn = get_conn()
     now = time.time()
-    # Every caller commits its own writes, so no implicit transaction is open
-    # here; a caller holding uncommitted DML on this handle would make this
-    # raise "cannot start a transaction within a transaction".
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+
+    def rotate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "UPDATE session_tokens SET revoked_at=?"
             " WHERE tmux_name=? AND kind=? AND revoked_at IS NULL",
@@ -366,41 +429,34 @@ def rotate_scoped_service_token(
             " VALUES (?, ?, ?, NULL, ?, ?, ?)",
             (token_hash, name, now, EXTERNAL_SERVICE_KIND, expires_at, scope),
         )
-    except BaseException:
-        conn.rollback()
-        raise
-    conn.commit()
+    _write(rotate)
 
 
 def scoped_service_token_minted(name: str) -> bool:
     """Whether any external bearer, live or revoked, was ever named ``name``."""
-    conn = get_conn()
-    return conn.execute(
+    return _row(
         "SELECT 1 FROM session_tokens WHERE tmux_name=? AND kind=? LIMIT 1",
         (name, EXTERNAL_SERVICE_KIND),
-    ).fetchone() is not None
+    ) is not None
 
 
 # -- External service enrollments ----------------------------------------------
 
 
 def insert_service_enrollment(poll_hash: str, approval_id: str) -> None:
-    conn = get_conn()
-    conn.execute(
+    _write_one(
         "INSERT INTO service_enrollments (poll_hash, approval_id, created_at)"
         " VALUES (?, ?, ?)",
         (poll_hash, approval_id, time.time()),
     )
-    conn.commit()
 
 
 def service_enrollment_for(poll_hash: str) -> str | None:
     """The approval id a device's poll-secret hash opened, or None."""
-    conn = get_conn()
-    row = conn.execute(
+    row = _row(
         "SELECT poll_hash, approval_id FROM service_enrollments WHERE poll_hash=?",
         (poll_hash,),
-    ).fetchone()
+    )
     if row is None or not hmac.compare_digest(row["poll_hash"], poll_hash):
         return None
     return row["approval_id"]
@@ -408,15 +464,12 @@ def service_enrollment_for(poll_hash: str) -> str | None:
 
 def service_enrollment_approvals() -> list[str]:
     """Every enrollment's approval id (never a poll hash)."""
-    conn = get_conn()
-    return [r["approval_id"] for r in conn.execute(
-        "SELECT approval_id FROM service_enrollments ORDER BY created_at").fetchall()]
+    return [r["approval_id"] for r in _rows(
+        "SELECT approval_id FROM service_enrollments ORDER BY created_at")]
 
 
 def delete_service_enrollment(approval_id: str) -> None:
-    conn = get_conn()
-    conn.execute("DELETE FROM service_enrollments WHERE approval_id=?", (approval_id,))
-    conn.commit()
+    _write_one("DELETE FROM service_enrollments WHERE approval_id=?", (approval_id,))
 
 
 def normalize_api_capabilities(
@@ -454,13 +507,12 @@ def resolve_scoped_service_token(
     token_hash: str, *, method: str, path: str,
 ) -> dict | None:
     """Resolve a generic service bearer only when its exact API scope allows it."""
-    conn = get_conn()
-    row = conn.execute(
+    row = _row(
         "SELECT tmux_name,service_scope FROM session_tokens"
         " WHERE token_hash=? AND revoked_at IS NULL AND kind=?"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (token_hash, EXTERNAL_SERVICE_KIND, time.time()),
-    ).fetchone()
+    )
     if row is None or row["service_scope"] is None:
         return None
     try:
@@ -485,10 +537,10 @@ def org_for_session(tmux_name: str) -> str | None:
 
     The authoritative record of which organization a launched session acts
     for: written by the launcher, never by the session (E12)."""
-    row = get_conn().execute(
+    row = _row(
         "SELECT org FROM session_tokens WHERE tmux_name = ? "
         "ORDER BY created_at DESC LIMIT 1", (tmux_name,),
-    ).fetchone()
+    )
     return row[0] if row else None
 
 
@@ -496,21 +548,19 @@ def first_org_for_session(tmux_name: str) -> str | None:
     """The org the session was first launched for. A later start that lost its
     workspace minted a token for no such organization, and that one counts for
     nothing when it goes on."""
-    row = get_conn().execute(
+    row = _row(
         "SELECT org FROM session_tokens WHERE tmux_name = ? AND kind IS NULL AND org IS NOT NULL "
         "ORDER BY created_at LIMIT 1", (tmux_name,),
-    ).fetchone()
+    )
     return row[0] if row else None
 
 
 def revoke_token(tmux_name: str) -> None:
     """Revoke all tokens for a given tmux session."""
-    conn = get_conn()
-    conn.execute(
+    _write_one(
         "UPDATE session_tokens SET revoked_at=? WHERE tmux_name=? AND revoked_at IS NULL",
         (time.time(), tmux_name),
     )
-    conn.commit()
 
 
 # -- Message operations --------------------------------------------------------
@@ -533,17 +583,14 @@ def insert_message(
     (e.g. a ChatGPT chat) that will collect it later. A queued row flips to 1 when
     its owner collects it.
     """
-    conn = get_conn()
-    cur = conn.execute(
+    return _write(lambda conn: conn.execute(
         "INSERT INTO crosstalk_messages"
         " (sender_session, sender_label, target_session, source_id, turn, message,"
         " timestamp, delivered)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (sender_session, sender_label, target_session, source_id, turn, message,
          timestamp, delivered),
-    )
-    conn.commit()
-    return cur.lastrowid
+    ).lastrowid)
 
 
 def collect_inbox(target_session: str, limit: int = 100) -> list[dict]:
@@ -552,26 +599,22 @@ def collect_inbox(target_session: str, limit: int = 100) -> list[dict]:
     repeat call returns nothing new because the rows are now delivered. The rows
     are kept (one copy, still visible in the log) — collection sets the flag, it
     does not delete."""
-    conn = get_conn()
-    rows = conn.execute(
-        "SELECT * FROM crosstalk_messages"
-        " WHERE target_session = ? AND delivered = 0 ORDER BY id ASC LIMIT ?",
-        (target_session, limit),
-    ).fetchall()
-    if rows:
-        ids = [r["id"] for r in rows]
-        conn.execute(
-            "UPDATE crosstalk_messages SET delivered = 1 WHERE id IN (%s)"
-            % ",".join("?" * len(ids)),
-            ids,
-        )
-        conn.commit()
-    return [dict(r) for r in rows]
+    waiting = ("SELECT * FROM crosstalk_messages"
+               " WHERE target_session = ? AND delivered = 0 ORDER BY id ASC LIMIT ?")
+    if not _rows(waiting, (target_session, limit)):
+        return []
+
+    def collect(conn: sqlite3.Connection) -> list[dict]:
+        rows = conn.execute(waiting, (target_session, limit)).fetchall()
+        conn.executemany("UPDATE crosstalk_messages SET delivered = 1 WHERE id = ?",
+                         [(r["id"],) for r in rows])
+        return [dict(r) for r in rows]
+    return _write(collect)
 
 
 def who_wrote_to(session: str) -> set[str]:
     """Every session that sent *session* a message by name, as the log names it."""
-    return {row[0] for row in get_conn().execute(
+    return {row[0] for row in _rows(
         "SELECT DISTINCT sender_session FROM crosstalk_messages WHERE target_session = ?", (session,))}
 
 
@@ -587,7 +630,6 @@ def get_messages(
         since: Unix epoch — only messages after this time.
         session: Filter to messages sent by or to this session.
     """
-    conn = get_conn()
     query = "SELECT * FROM crosstalk_messages WHERE 1=1"
     params: list = []
     if since is not None:
@@ -598,5 +640,4 @@ def get_messages(
         params.extend([session, session])
     query += " ORDER BY timestamp DESC LIMIT ?"
     params.append(limit)
-    rows = conn.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(r) for r in _rows(query, tuple(params))]

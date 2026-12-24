@@ -408,7 +408,10 @@ async def relay_crosstalk(request: Request) -> JSONResponse:
 
     await _reconcile_crosstalk(osession, to)
     if db.crosstalk_allowed(osession, to):
-        result = await crosstalk_delivery.deliver_from_chat(handle, to, message)
+        try:
+            result = await crosstalk_delivery.deliver_from_chat(handle, to, message)
+        except crosstalk_delivery.NotKept as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
         return JSONResponse({"status": "delivered", "from": handle, **result})
     grant = db.get_crosstalk_grant(osession, to)
     if grant and grant.get("status") == db.DENIED:

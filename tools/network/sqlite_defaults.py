@@ -46,6 +46,46 @@ def apply(conn: sqlite3.Connection) -> sqlite3.Connection:
     return conn
 
 
+class NothingLeftOpen(sqlite3.Connection):
+    """A connection that a failed statement leaves as it found it.
+
+    Python begins a transaction by itself before a statement that writes. Here
+    that transaction ends with the statement when it is refused, so the next
+    one on the same connection starts anew: it reads the file as it is then,
+    and can write. One that was there before is its owner's to end; a commit
+    that is refused ends its own."""
+
+    def execute(self, sql, *args, **kwargs):
+        before = self.in_transaction
+        try:
+            return super().execute(sql, *args, **kwargs)
+        except BaseException:
+            self._end(before)
+            raise
+
+    def executemany(self, sql, *args, **kwargs):
+        before = self.in_transaction
+        try:
+            return super().executemany(sql, *args, **kwargs)
+        except BaseException:
+            self._end(before)
+            raise
+
+    def commit(self):
+        try:
+            return super().commit()
+        except BaseException:
+            self._end(False)
+            raise
+
+    def _end(self, before: bool) -> None:
+        try:
+            if self.in_transaction and not before:
+                self.rollback()
+        except sqlite3.Error:           # closed meanwhile: what failed is what is told
+            pass
+
+
 #: How long an opener tries to put a new file into WAL mode.
 WAL_SWITCH_S = 5.0
 

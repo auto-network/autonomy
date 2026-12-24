@@ -16,17 +16,51 @@ to any non-live target (another chat's handle, an offline participant) is stored
 from __future__ import annotations
 
 import asyncio
+import logging
+import sqlite3
 import time
 
 from tools.dashboard.dao import auth_db
 from tools.dashboard.tmux_send import tmux_send
 from tools.dashboard import tmux_route
 
+logger = logging.getLogger(__name__)
+
 
 def _tmux_session_exists(name: str) -> bool:
     """Whether text can be delivered into *name*: a pane here, or a microvm
     session whose host takes it through the forwarded send (auto-q92rg)."""
     return tmux_route.deliverable(name)
+
+
+class NotKept(RuntimeError):
+    """The message waits for its reader in our store, and the store refused it."""
+
+    def __init__(self) -> None:
+        super().__init__("The message was not sent: it couldn't be stored. Send it again.")
+
+
+async def note_delivered(*row) -> None:
+    """The log's line for a message that is with its reader already
+    (:func:`auth_db.insert_message`'s arguments). If it can't be written, our
+    own log says so. The sender is not told that the message failed: it didn't,
+    and they would send it twice."""
+    try:
+        await asyncio.to_thread(auth_db.insert_message, *row)
+    except Exception:  # noqa: BLE001 — the message is there
+        logger.exception("crosstalk from %s to %s was delivered, but is missing in the message log",
+                         row[0], row[2])
+
+
+async def keep_for_reader(sender: str, label: str, target: str, message: str) -> None:
+    """Store a message that its reader fetches. This row is the message, so a
+    failure is one: :class:`NotKept`."""
+    try:
+        await asyncio.to_thread(
+            auth_db.insert_message, sender, label, target, None, None, message, time.time(), 0)
+    except sqlite3.Error as exc:
+        logger.exception("crosstalk from %s to %s couldn't be stored", sender, target)
+        raise NotKept from exc
 
 
 def render_envelope(*, from_id: str, label: str, message: str,
@@ -52,7 +86,7 @@ async def deliver_from_chat(handle: str, to: str, message: str) -> dict:
     delivered=1. Non-live target → store delivered=0 (queued) for collection. The
     source is always `handle`, never the relay's launching identity.
     """
-    live = _tmux_session_exists(to)
+    gone = live = _tmux_session_exists(to)
     if live:
         await tmux_send(to, render_envelope(from_id=handle, label=handle, message=message))
     elif "@" in to:
@@ -64,8 +98,10 @@ async def deliver_from_chat(handle: str, to: str, message: str) -> dict:
         name, _, machine = to.rpartition("@")
         reply = await member_message_client.remote_crosstalk(
             name, machine, message, from_session=handle, from_label=handle)
-        live = bool(reply.get("ok")) and not member_message_client.is_queued(reply)
-    await asyncio.to_thread(
-        auth_db.insert_message, handle, handle, to, None, None, message, time.time(),
-        1 if live else 0)
+        gone = bool(reply.get("ok"))            # a chat over there fetches it from there
+        live = gone and not member_message_client.is_queued(reply)
+    if gone:
+        await note_delivered(handle, handle, to, None, None, message, time.time(), 1 if live else 0)
+    else:
+        await keep_for_reader(handle, handle, to, message)
     return {"delivered": live, "queued": not live}
