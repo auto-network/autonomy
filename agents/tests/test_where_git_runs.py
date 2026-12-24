@@ -25,7 +25,7 @@ PLACES = {
         tools/dashboard/microvm_worktrees.py:_own tools/dashboard/microvm_worktrees.py:_origin_bundle
         tools/fleet/acceptance/node/s2_verify.py:""",
     "no repository": """
-        agents/workspace_manager.py:_pending_patch_ids tools/dashboard/microvm_worktrees.py:_branch_name
+        agents/workspace_manager.py:_pending_patch_ids agents/workspace_manager.py:_who_commits tools/dashboard/microvm_worktrees.py:_branch_name
         tools/parity/probe.py:push_signed""",
     "the platform's own checkout": """
         agents/backfill_runs.py:_git_commit_epoch agents/dispatch_db.py:_git_diff_stats

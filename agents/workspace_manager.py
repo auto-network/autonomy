@@ -397,11 +397,17 @@ def git_at(args: list[str], cwd: Path, *, origin: str | None = None, **more) -> 
 
 def _who_commits(cwd: Path) -> list[str]:
     """The platform's checkout is where the dashboard makes commits; its own
-    config names who by. In a copy it makes none."""
+    config names who by, else the user's. In a copy it makes none. What nobody
+    has said anywhere is Autonomy's: git merges no work that has moved apart
+    without a name."""
     if Path(cwd).resolve() != Path(REPO_ROOT).resolve():
         return []
-    named = [(key, git_safe.read_setting(REPO_ROOT, key)) for key in ("user.name", "user.email")]
-    return [word for key, value in named if value for word in ("-c", f"{key}={value}")]
+    said = []
+    for key, stand_in in (("user.name", "Autonomy"), ("user.email", "autonomy@localhost.invalid")):
+        value = git_safe.read_setting(REPO_ROOT, key) or subprocess.run(
+            ["git", "config", "--global", "--get", key], cwd="/", capture_output=True, text=True, timeout=10).stdout.strip()
+        said += ["-c", f"{key}={value or stand_in}"]
+    return said
 
 
 @contextmanager
