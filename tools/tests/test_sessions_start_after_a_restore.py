@@ -41,10 +41,17 @@ class Node:
         self.mp = monkeypatch
         self.own = str(volume / "workspace-repos" / "shed" / "notes")
 
+    def _here(self, m) -> None:
+        """Git runs only in copies that lie where this computer keeps them."""
+        m.setattr(wm, "REPOS_DIR", self.repos)
+        m.setattr(wm, "LOCAL_WORKSPACE_REPOS_DIR", self.volume / "workspace-repos")
+        m.setattr(wm, "REPO_ROOT", self.app)
+
     def snapshot(self) -> Path:
         """What every session has at /workspace/repo."""
         real = wm.ensure_managed_clone
         with self.mp.context() as m:
+            self._here(m)
             m.setattr(session_launcher, "REPO_ROOT", self.app)
             m.setattr(wm, "ensure_managed_clone", lambda url, **kw: real(url, **{"repos_dir": self.repos, **kw}))
             # The app's folder lies at the same place on every computer.
@@ -53,9 +60,11 @@ class Node:
             return Path(session_launcher._ensure_platform_snapshot())
 
     def session(self, url: str, name: str) -> Path:
-        clone = wm.ensure_managed_clone(url, repos_dir=self.repos)
-        worktree = self.volume / "worktrees" / name / Path(url).stem
-        wm.create_worktree(clone, worktree, f"session/{name}")
+        with self.mp.context() as m:
+            self._here(m)
+            clone = wm.ensure_managed_clone(url, repos_dir=self.repos)
+            worktree = self.volume / "worktrees" / name / Path(url).stem
+            wm.create_worktree(clone, worktree, f"session/{name}")
         return worktree
 
 
