@@ -9,10 +9,12 @@ const state = {version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
 const T = `window.sent=[];window.ups=[];window.mode='ok';window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return Promise.resolve({ok:true,delivered:true})},answer:m=>{if(window.lost){lost=0;return Promise.reject(1)}sent.push(m);return Promise.resolve({})},
   upload:(ref,f)=>new Promise((ok,no)=>{const u={ref,name:f.name,ok:()=>ok({name:f.name,path:'/tmp/'+f.name,rel_path:'.uploads/'+f.name,mime:f.type,size:f.size,session:ref}),no:()=>no(new Error('x'))};ups.push(u);if(mode==='ok')u.ok();if(mode==='no')u.no()})};`;
 const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + ';' + T + '</script>' + page;
+let down = '';
 const got = [], server = http.createServer((q, r) => {
   let b = ''; q.on('data', d => b += d); q.on('end', () => {
     if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(html); }
     if (q.url === '/seam') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end('<!doctype html><script>' + seam + '</script><script>window.SUMMARY_VIEW={state:()=>({orgs:[]}),replace(){},work(){}}</script>'); }
+    if (/\/output\//.test(q.url)) { if (down === 'cut') return q.socket.destroy(); if (down) { r.writeHead(503); return r.end(); } const there = !/gone/.test(q.url); r.writeHead(there ? 200 : 404, {'Content-Type': there ? 'image/svg+xml' : 'text/plain'}); return r.end(there ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' : ''); }
     got.push([q.method, decodeURIComponent(q.url), b]); r.setHeader('Content-Type', 'application/json');
     r.end(JSON.stringify(q.url.endsWith('/upload') ? {ok: true, files: [{path: '/tmp/a.png', rel_path: '.uploads/a.png', filename: 'a.png', mime: 'image/png', size: 3}]} : q.url.split('?')[0] === '/api/summary/state' ? state : {ok: true}));
   });
@@ -75,6 +77,24 @@ const got = [], server = http.createServer((q, r) => {
     // the page is closed while it is on its way: the words are kept, and that the picture isn't is said
     await t.js(`mode='wait';ups=[]`); await pick(S, 'closed.png'); await type(S, 'Closed meanwhile'); await t.tap('.say .send'); await t.wait(1200); const was = await t.js(`JSON.stringify(sent)`); await t.go(url, 402, 874); await t.wait(400);
     out['closed while it was on its way: the words, and that the picture is gone'] = (s => s.n === 0 && s.words.trim() === 'Closed meanwhile')(await strips(S)) && await t.js(`/photo isn’t here any more/.test(document.querySelector('.say .lost_').textContent)`); await t.js(`window.sent=JSON.parse(${JSON.stringify(was)});document.querySelector('.say .ed').value='';0`); await t.wait(100);
+    // uploaded, and the page is closed before Send: both are there again, with the words, and go to the session they lie with; sent once, they don't come back
+    const again = async () => { await t.wait(1300); await t.go(url, 402, 874); await t.wait(500); }, lostIs = () => t.js(`(e=>!!e&&!e.hidden)(document.querySelector('.say .lost_'))`), here = () => t.js(`[...document.querySelectorAll('.say .strip span')].map(e=>(e.querySelector('img')||{}).alt||e.textContent.trim()).join()`);
+    await t.js(`mode='ok'`); await pick(S, 'door.png', 'list.pdf'); await type(S, 'Both stay'); await again();
+    out['closed after the upload: photo, file and words are there again'] = await here() === 'door.png,list.pdf' && (s => s.up === 0 && s.bad === 0 && s.send && s.words === 'Both stay')(await strips(S)) && !await lostIs() && await t.js(`(i=>i.complete&&i.naturalWidth>0)(document.querySelector('.say .strip img'))`);
+    await t.js('ups=[]'); await t.tap('.say .send'); await t.wait(300); out['sent from there, without uploading again'] = await t.js(`ups.length===0&&sent.length===1&&sent[0].text==='Both stay'&&sent[0].to.ref==='s1@alpha'&&sent[0].files.map(f=>f.path+f.session).join()==='/tmp/door.pngs1@alpha,/tmp/list.pdfs1@alpha'`);
+    await again(); out['sent, it does not come back'] = (s => s.n === 0 && s.words === '' && !s.send)(await strips(S)) && !await lostIs();
+    await pick(S, 'one.png', 'two.png'); await t.js(`document.querySelector('.say .strip button').click()`); await again(); out['taken off, it stays off; and without words too'] = await here() === 'two.png' && (await strips(S)).send;
+    await t.tap('.topics [data-id=b]'); await t.wait(500); out['it stays with the session it was added for'] = await t.js(`document.querySelector('.say .ed').to()==='s1@alpha'&&!!document.querySelector('.whose_')`); await t.tap('.topics [data-id=a]'); await t.wait(500);
+    // the dashboard starts anew, or there is no connection, just as the page opens: that says nothing about the file
+    for (const how of ['503', 'cut']) { down = how; await again(); await t.wait(500); out[how + ': they stay, and nothing is said'] = await here() === 'two.png' && !await lostIs(); down = ''; await t.js(`dispatchEvent(new Event('online'))`); await t.wait(400);
+      out[how + ': shown once it answers again'] = await here() === 'two.png' && await t.js(`(i=>i.complete&&i.naturalWidth>0)(document.querySelector('.say .strip img'))`); }
+    down = '503'; await again(); await type(S, 'Sent all the same'); await t.tap('.say .send'); await t.wait(400); out['sent while the file can\'t be asked for'] = await t.js(`sent.length===1&&sent[0].files[0].path==='/tmp/two.png'`); down = '';
+    // only a clear no takes one out, a photo or any other file
+    for (const [name, says] of [['gone.png', 'The photo isn’t here any more, please add it again.'], ['gone.pdf', 'A file isn’t here any more, please add it again.']]) { await pick(S, name); await type(S, 'Without it'); await again();
+      out[name + ': its session has it no longer: that is said, and the words stay'] = (s => s.n === 0 && s.words === 'Without it')(await strips(S)) && await lostIs() && await t.js(`document.querySelector('.say .lost_').textContent.trim()`) === says; await t.js(`document.querySelector('.say .ed').value='';0`); await t.wait(100); }
+    // not known yet, and gone when they send: nothing goes out without it
+    down = '503'; await pick(S, 'gone.png'); await type(S, 'With it'); await again(); down = ''; await t.tap('.say .send'); await t.wait(500); out['gone when they send: nothing goes out, the words are back, and it is said'] = await t.js('sent.length') === 0 && (s => s.n === 0 && s.words.trim() === 'With it')(await strips(S)) && await lostIs();
+    await t.js(`window.sent=JSON.parse(${JSON.stringify(was)});document.querySelector('.say .ed').value='';0`); await t.wait(100);
     // on an opened card, as the answer
     await t.js(`mode='ok'`); await t.tap('.card h2'); await t.wait(800); await pick(F, 'answer.png'); await shot('card'); await type(F, 'Like this one'); await t.tap('.foot .send'); await t.wait(900);
     out['an answer carries it'] = await t.js(`(m=>m.ask==='qa'&&m.asked==='Question qa?'&&m.option==='own-words'&&m.text==='Like this one'&&m.files[0].session==='s1@alpha')(sent[3])`);
