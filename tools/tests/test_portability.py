@@ -498,6 +498,7 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
     (tmp_path / "old/logs/dashboard.log").write_bytes(b"x" * 2_500_000)
     (tmp_path / "old/personal.db-wal").write_bytes(b"")
     (tmp_path / "orgs/shed").mkdir(parents=True)
+    (tmp_path / "old/computer_boot.state").write_text("the old computer's\n")
     artifact = tmp_path / "copy.tar.gz"
     command = ["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced", "--beside", str(tmp_path / "orgs")]
     assert main(command) == 0
@@ -507,6 +508,7 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
     assert main(command) == 0
     assert "NOT in this copy: files given to your organizations' workspaces (the volume autonomy-orgs, 5 KB)" in capsys.readouterr().err
     assert main(["restore", str(artifact), str(tmp_path / "new")]) == 0
+    assert not (tmp_path / "new/computer_boot.state").exists()          # it would call the new computer restarted
     assert capsys.readouterr().err == ""
     for name, data in files.items():
         assert (tmp_path / "new" / name).read_bytes() == data, name

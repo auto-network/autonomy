@@ -183,11 +183,16 @@ def _file_rows(payload_root: Path) -> list[dict]:
     return rows
 
 
+#: True of this computer alone and wrong on any other, so it is in no snapshot,
+#: and not worth a word to the person: the boot id (dashboard/computer_restart.py).
+OF_THIS_COMPUTER = ("computer_boot.state",)
+
+
 def _left_out(root: Path) -> list[dict]:
     """What lies in the volume and is in no snapshot, by name and size: a
     person who relies on the copy has to be told, in names of folders only."""
     taken = {PurePosixPath(store.relative).parts[0] for store in STORE_MANIFEST}
-    taken |= {*ATTACHED_FILE_DIRS, *ATTACHED_DBS, VOLUME_STAMP}
+    taken |= {*ATTACHED_FILE_DIRS, *ATTACHED_DBS, VOLUME_STAMP, *OF_THIS_COMPUTER}
     taken |= {f"{db}{end}" for db in (*ATTACHED_DBS, *(store.relative for store in STORE_MANIFEST if store.kind == "db"))
               for end in ("-wal", "-shm", "-journal")}
     rows = []
