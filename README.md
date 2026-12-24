@@ -33,6 +33,8 @@ own. Install it only on a machine where that is acceptable to you.
 
 ## Install
 
+Already using Autonomy on another computer? Don’t start here. On that computer, open "Synchronization" and choose "Add another computer".
+
 From the source, built on your machine:
 
 ```bash

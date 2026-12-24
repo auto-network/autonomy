@@ -59,6 +59,7 @@ function welcomeApp() {
     // rides the URL exactly as /network/join reads it (auto-yw5gz) — this
     // shell only detects it and hands it on, one source of truth.
     invited: false,
+    secondOpen: false,
     inviteName: '',
     inviteInitial: '?',
     fleetEnrollment: null,

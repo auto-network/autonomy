@@ -37,3 +37,17 @@ def test_only_the_steps_before_it_are_ticked():
     block = _ready_block()
     assert block.count('class="step done"') == 5
     assert block.count('class="step done" x-show="showVault()"') == 1
+
+
+def test_ones_own_second_computer_is_told_before_anything_is_made():
+    # Whoever begins here becomes another person, and an install code given
+    # afterwards is not used: the way for one's own second computer stands
+    # under Begin, before the name and the password, and not with an invitation.
+    text = TEMPLATE.read_text()
+    start = text.index("step === 1 && splashSeen")
+    block = text[start:text.index("\n  </template>", start)]
+    begin = block.index('data-testid="welcome-begin"')
+    link = block.index('data-testid="welcome-second-computer"')
+    assert begin < link
+    assert 'x-show="!invited" data-testid="welcome-second-computer"' in block
+    assert "Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>." in block

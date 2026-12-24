@@ -182,6 +182,13 @@
         <h2>You</h2>
         <p>Your name and a password.</p></div>
         <button data-testid="welcome-begin" @click="beginIdentity()">Begin</button></div>
+      <!-- One's own second computer joins from the first one: whoever begins
+           here becomes another person, and an install code given later is
+           not used. Not shown with an invitation link. -->
+      <div class="second-computer" x-show="!invited" data-testid="welcome-second-computer">
+        <a href="#" class="link" role="button" :aria-expanded="secondOpen ? 'true' : 'false'" data-testid="welcome-second-computer-link" @click.prevent="secondOpen = !secondOpen">I already use Autonomy on another computer</a>
+        <p x-show="secondOpen" data-testid="welcome-second-computer-how">Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>.</p>
+      </div>
       <div class="step locked"><div class="n">2</div><div class="body">
         <h2>Reach your dashboard</h2>
         <p>Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p></div></div>

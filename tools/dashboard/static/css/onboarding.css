@@ -366,3 +366,8 @@ body:has([data-testid="welcome"][data-setup="open"]) { background: #F6F1E8 !impo
 }
 html.welcome-shell body:not(:has([data-testid="welcome"])) #sidebar,
 html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrome] { visibility: hidden; }
+
+/* One's own second computer: a quiet link under Begin, opening in place. */
+.welcome.ob-theme .second-computer { padding: 12px 0 18px 4px; border-top: 0; }
+.welcome.ob-theme .second-computer a.link { font-size: 15px; color: var(--ob-link) !important; text-decoration: underline; text-underline-offset: 3px; }
+.welcome.ob-theme .second-computer p { margin: 8px 0 0; font-size: 15px; line-height: 1.45; color: var(--ob-ink2); max-width: 34em; }
