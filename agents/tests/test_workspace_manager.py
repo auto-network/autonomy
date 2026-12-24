@@ -773,6 +773,11 @@ def test_prepare_session_mounts_writable_and_readonly(tmp_path, monkeypatch):
     # in the worktree can write to ``<clone>/.git/worktrees/<name>/``.
     assert mounts_w[str(clone)] == str(clone)
     assert ":ro" not in mounts_w[str(clone)]
+    # The copy, its git folder and the protected folder in it are each a mount,
+    # from the outside in: a mount can't be moved, so neither can what is below it.
+    inside = [m for m in mounts_w if m.startswith(str(clone))]
+    assert inside[:3] == [str(clone), f"{clone}/.git", f"{clone}/.git/worktrees"] and len(inside) == 4
+    assert [mounts_w[m] for m in inside[:3]] == [str(clone), f"{clone}/.git", f"{clone}/.git/worktrees:ro"]
     assert worktree.exists()
     # Worktree should be on a fresh session branch.
     branch = subprocess.run(

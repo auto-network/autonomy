@@ -1810,6 +1810,9 @@ def prepare_session_mounts(
             # write the worktree's per-worktree git state (index, refs) that
             # lives at ``<clone>/.git/worktrees/<name>/``.
             mounts[Ours(clone)] = str(clone)
+            # Its git folder is a mount of its own, so that nobody in the
+            # container can move it, with the protected folder below in it.
+            mounts[Ours(clone / ".git")] = str(clone / ".git")
             # Protect the bare clone's shared worktree metadata from cross-
             # container corruption (e.g. an in-container ``git worktree prune``
             # that decides every sibling session's host path is missing).
