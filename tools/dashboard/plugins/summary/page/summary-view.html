@@ -938,16 +938,25 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function check_(){var i=el('i','ck_');i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';return i}
  function startBox_(o){var k=o.quiet.start;if(!k)return null;var w=el('div','start_');
    if(!k.can){w.appendChild(el('p','why',curly_(k.why)));if(k.needs==='assistant')w.appendChild(way_('Connect an assistant',ASSISTANT_));return w}
-   var f=editor(function(v){return startWith_(state.orgs.find(function(x){return x.id===o.id})||o,v)});f.to=function(){return null};f.draft('start:'+o.id);f.placeholder='What should happen next?';f.classList.add('plain_');
-   ['pointerdown','touchstart'].forEach(function(n){f.addEventListener(n,function(e){e.stopPropagation()},{passive:true})});add(w,f,el('p','hint_','Starts a session in '+o.name+'.'));w.ed=f;return w}
+   var f=sayBox_(o);add(w,f,el('p','hint_','Starts a session in '+o.name+'.'));w.ed=f;return w}
+ function sayBox_(o){var f=editor(function(v){return startWith_(state.orgs.find(function(x){return x.id===o.id})||o,v)});f.to=function(){return null};f.draft('start:'+o.id);f.placeholder='What should happen next?';f.classList.add('plain_');
+   ['pointerdown','touchstart'].forEach(function(n){f.addEventListener(n,function(e){e.stopPropagation()},{passive:true})});return f}
  function row_(mark,title,small,more,go){var b=el('button','row_q');add(b,mark,el('b',null,title),small?el('small',null,small):null);if(go)b.onclick=function(e){e.stopPropagation();go()};
    else if(more){b.setAttribute('aria-expanded','false');b.onclick=function(e){e.stopPropagation();var p=b.querySelector('p');if(p)p.remove();else b.appendChild(el('p',null,more));b.setAttribute('aria-expanded',String(!p));if(!wide.matches)fit()}}else b.disabled=true;return b}
+ function conversation_(ref,go){var b=el('a','opt '+(go?'go':''),'Open the conversation');b.href='/session/'+ref;b.target='_top';b.onclick=function(e){toSession(e,ref)};return b}
+ /* the minute after the set-up: the first session is there, its first question isn't yet. The server says how it stands (quiet.first_session) */
+ var FIRST_={ready:['Your first session is getting ready.','Its first question comes here.'],late:['Nothing has come yet.','Say what you\u2019d like done.'],ended:['Your first session has ended.','It ended before its first question came.'],failed:['Your first session didn\u2019t start.','']};
+ function firstMinute_(o,f,l){var w=FIRST_[f.state],p=el('p','state_q'),b;l.appendChild(el('h2','q',w[0]));
+   if(f.state==='ready'){p.appendChild(el('i','turn_'));p.appendChild(el('span',null,w[1]));l.appendChild(p)}else if(f.why||w[1])l.appendChild(el('p','why',curly_(f.why||w[1])));
+   if(f.state==='late'){b=el('div','start_');b.appendChild(sayBox_(o));l.appendChild(b);l.appendChild(conversation_(f.ref))}else if(f.state==='ready')l.appendChild(conversation_(f.ref));
+   else{b=el('a','opt go','Start another one');b.href=START_;b.target='_top';l.appendChild(b)}return l}
  /* -> [what stands first, what stands beside or under it] */
  function calm_(o,where){var q=asked_(o),l=el('div','calm_'),full_=disk_(),r=el('div','calm_ side_'),k,b,first_=o.sessions==='none'&&!o.quiet.lately.length&&!where&&!o.box;
    if(q){add(l,el('h2','q',q.state==='has'?'It\u2019s under way.':q.state==='failed'?'That didn\u2019t start.':'One moment.'),el('p','mine_q',q.text));k=el('p','state_q');
      if(q.state==='has')k.appendChild(check_());else if(q.state!=='failed')k.appendChild(el('i','turn_'));k.appendChild(el('span',null,q.state==='has'?'A session has it. The answer comes here.':q.state==='failed'?curly_(q.why||'The session could not be started.'):'A session is starting'));l.appendChild(k);if(full_)l.appendChild(full_);
      if(q.state==='failed'){b=el('button','opt','Take the words back');b.onclick=function(e){e.stopPropagation();delete asks_[o.id];lose_(o,{id:q.id});wire('dismissMessage',{id:q.id});drafts['start:'+o.id]=q.text;drawCalm_()};l.appendChild(b)}
-     if(q.ref){b=el('a','opt '+(q.state==='has'?'go':''),'Open the conversation');b.href='/session/'+q.ref;b.target='_top';b.onclick=function(e){toSession(e,q.ref)};l.appendChild(b)}return [l,null]}
+     if(q.ref)l.appendChild(conversation_(q.ref,q.state==='has'));return [l,null]}
+   if(o.quiet.first)return [firstMinute_(o,o.quiet.first,l),null];
    k=startBox_(o);b=!!(k&&k.ed);add(l,el('h2','q',where||(first_?'Where do we start?':'All quiet.')),!where&&first_&&b?el('p','why','Say it in your own words.'):null,full_,k);
    if(!where&&o.quiet.lately.length){r.appendChild(el('h3',null,'Lately'));o.quiet.lately.forEach(function(x){r.appendChild(row_(check_(),x.what,(x.who?x.who+', ':'')+ago(x.at),x.more))})}
    return [l,r.children.length?r:null]}

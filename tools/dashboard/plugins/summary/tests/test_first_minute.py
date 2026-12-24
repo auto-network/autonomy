@@ -1,0 +1,119 @@
+"""The minute after the set-up: the first session is there, its first question isn't yet."""
+import json
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+from tools.dashboard import server  # noqa: F401  (server first: its import resets the process's signer)
+from tools.dashboard.plugins.summary import quiet, runtime
+from tools.dashboard.plugins.summary.tests.test_quiet import patient, web  # noqa: F401
+from tools.dashboard.plugins.summary.tests.test_setup_left import page  # noqa: F401
+
+NOW = 1_800_000_000.0
+
+
+@pytest.fixture
+def row(tmp_path):
+    def make(name="auto-1", state="ACTIVE", ran=None, created=60, **kw):
+        """*ran*, *created*: seconds ago; ran None: nothing written yet."""
+        path = tmp_path / f"{name}.jsonl"
+        if ran is not None:
+            at = datetime.fromtimestamp(NOW - ran, timezone.utc).isoformat().replace("+00:00", "Z")
+            path.write_text(json.dumps({"type": "summary"}) + "\n" + json.dumps({"timestamp": at}) + "\n" + json.dumps({"timestamp": "2000-01-01T00:00:00Z"}) + "\n")
+        return {"tmux_name": name, "project": quiet.FIRST, "state": state, "created_at": NOW - created, "jsonl_path": str(path), **kw}
+    return make
+
+
+def stands(*rows, spoke=()):
+    return quiet.first_session(list(rows), lambda r: r["state"], lambda names: bool(names & set(spoke)), NOW)
+
+
+@pytest.mark.parametrize("state,ran,created,says", [
+    ("LAUNCHING", None, 20, "ready"), ("LAUNCHING", None, 900, "ready"),        # its start says itself when it fails
+    ("ACTIVE", 5, 300, "ready"), ("ACTIVE", 299, 900, "ready"),                 # from its running, not from its launch
+    ("ACTIVE", 301, 320, "late"), ("ACTIVE", 86400, 86500, "late"),
+    ("ACTIVE", None, 100, "ready"), ("ACTIVE", None, 601, "late"),
+    ("ENDED", 400, 500, "ended"), ("FAILED", None, 500, "failed"),              # never "it is taking longer"
+])
+def test_what_is_said_until_the_first_question(row, state, ran, created, says):
+    assert stands(row(state=state, ran=ran, created=created)) == {"name": "auto-1", "state": says}
+
+
+def test_it_says_nothing_once_there_is_anything_else(row):
+    first = row(ran=400)
+    assert stands() is None and stands({**first, "project": "desk"}) is None
+    assert stands(first, spoke=["auto-1"]) is None                              # its card, its overview, or a word to it
+    assert stands({**first, "last_input_at": NOW - 5}) is None                  # they talk with it in its own view
+    assert stands(first, row("auto-2", project="desk")) is None and stands(row(state="STOPPING")) is None
+
+
+def test_two_that_were_started_are_one_the_first_that_is_there(row):
+    one, two = row("auto-1", ran=400, created=420), row("auto-2", ran=10, created=20)
+    assert stands(two, one) == {"name": "auto-1", "state": "late"}
+    assert stands(one, two, spoke=["auto-2"]) is None
+    for over in ("ENDED", "FAILED"):
+        assert stands({**one, "state": over}, two) == {"name": "auto-2", "state": "ready"}                  # started another one
+    assert stands({**one, "state": "ENDED"}, {**two, "state": "FAILED"}) == {"name": "auto-2", "state": "failed"}
+
+
+@pytest.mark.parametrize("chosen,opens", [(None, "personal"), ("acorn", "acorn")])
+def test_the_page_opens_where_its_question_will_stand(page, monkeypatch, chosen, opens):  # noqa: F811
+    """Founded or joined an organization a minute ago: its own session runs in their own space, and there is the question."""
+    was = runtime._org_state
+    monkeypatch.setattr(runtime, "_org_state", lambda org, seen, now: {**was(org, seen, now), **({"quiet": {"lately": [], "first": {"state": "ready", "ref": "auto-1@x"}}} if org == "personal" else {})})
+    shown, opened, _ = page("acorn", "birch", "personal", **({"org": chosen} if chosen else {}))
+    assert "personal" in shown and opened == opens
+
+
+def test_but_a_question_elsewhere_comes_first(page, monkeypatch):  # noqa: F811
+    was = runtime._org_state
+
+    def state(org, seen, now):
+        s = was(org, seen, now)
+        if org == "birch":
+            s["topics"] = [{"id": "desk", "asks": [{"id": "q"}]}]
+        return {**s, **({"quiet": {"lately": [], "first": {"state": "ready", "ref": "auto-1@x"}}} if org == "personal" else {})}
+    monkeypatch.setattr(runtime, "_org_state", state)
+    assert page("acorn", "birch", "personal")[1] == "acorn"                     # as before
+
+
+@pytest.mark.parametrize("state,starts", [("late", False), ("ready", False), ("ended", True), ("failed", True)])
+def test_what_they_write_then_goes_to_that_session_and_starts_no_second_one(web, monkeypatch, state, starts):  # noqa: F811
+    monkeypatch.setattr(runtime, "first_session", lambda org: {"state": state, "ref": "auto-7@x"})
+    web.state = "ACTIVE"
+    r = web.say("Sort my photos.")
+    assert r.status_code == 200 and bool(web.started) is starts
+    if not starts:
+        assert [ref for ref, _t in web.heard] == ["auto-7@x"] and "Sort my photos." in web.heard[0][1]
+        assert web.say("Sort my photos.").json()["id"] == r.json()["id"] and len(web.heard) == 1            # the same tap again
+
+
+def test_from_the_records_of_this_computer(monkeypatch, tmp_path):
+    """The real reader over a real record: another organization's session changes nothing, and a card ends it."""
+    from types import SimpleNamespace
+
+    from tools.dashboard import session_presence
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "machine_label", lambda: "Here")
+    monkeypatch.setattr(session_presence, "session_org", lambda r: "acorn" if r["project"] == "desk" else None)
+    rows = [{"tmux_name": "auto-0", "project": "desk", "state": "ACTIVE", "created_at": time.time() - 900},
+            {"tmux_name": "auto-1", "project": quiet.FIRST, "state": "ACTIVE", "created_at": time.time() - 20}]
+    monkeypatch.setattr(dashboard_db, "get_conn", lambda: SimpleNamespace(execute=lambda q: rows))
+    asks_, words = [], []
+    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(current=lambda org: asks_))
+    monkeypatch.setattr(runtime, "message_service", lambda: SimpleNamespace(current=lambda org: words))
+    monkeypatch.setattr(runtime, "newest_overviews", lambda org: {})
+    assert runtime.first_session("personal") == {"state": "ready", "ref": "auto-1@Here"} and runtime.first_session("acorn") is None
+    rows[1].update(state="FAILED", lifecycle_detail=json.dumps({"reason": "The assistant isn't signed in."}))
+    assert runtime.first_session("personal")["state"] == "failed"
+    rows[1]["state"] = "ACTIVE"
+    for said in (asks_, words):
+        said.append(("k", {"session_ref": "auto-1@Here", "to": "auto-1@Here"}))
+        assert runtime.first_session("personal") is None
+        said.clear()
+    monkeypatch.setattr(runtime, "newest_overviews", lambda org: {"auto-1": {}})
+    assert runtime.first_session("personal") is None
+    monkeypatch.setattr(runtime, "newest_overviews", lambda org: 1 / 0)
+    assert runtime.first_session("personal") is None                            # the page stands without it

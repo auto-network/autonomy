@@ -1631,6 +1631,35 @@ async def _launch(org: str, workspace: str, launched_by: str, text: str | None =
     return ("", str(said.get("error") or "")) if response.status_code >= 300 else (said["tmux_name"], "")
 
 
+def first_session(org: str) -> dict | None:
+    """What stands on the page until the first session's first question is
+    there (quiet.first_session), with who it is: {state, ref, why?}."""
+    if MOCK or org != PERSONAL:
+        return None
+    from tools.dashboard import launch_failures, session_presence
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import quiet
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    try:
+        rows = {r["tmux_name"]: r for r in map(dict, dashboard_db.get_conn().execute("SELECT * FROM tmux_sessions"))
+                if (session_presence.session_org(r) or PERSONAL) == org}
+        if not any(r["project"] == quiet.FIRST for r in rows.values()):
+            return None
+
+        def spoke(names: set[str]) -> bool:
+            refs = [r.get("session_ref") or "" for _k, r in ask_service().current(org)] + [r["to"] for _k, r in message_service().current(org)] \
+                + list(newest_overviews(org))
+            return any(ref.partition("@")[0] in names for ref in refs)
+        got = quiet.first_session(list(rows.values()), derive_lifecycle_state, spoke, time.time())
+        if got is None:
+            return None
+        why = launch_failures.shown(rows[got["name"]], "FAILED")["reason"] if got["state"] == "failed" else ""
+        return {"state": got["state"], "ref": f"{got['name']}@{machine_label()}", **({"why": why} if why else {})}
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: how the first session stands can't be told", exc_info=True)
+        return None
+
+
 async def start_with(org: str, text: str, by: str, n: str) -> dict:
     """A session of *org*, started with their sentence. The same number again
     finds the one it started."""
@@ -1644,6 +1673,12 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
         again = await asyncio.to_thread(message_service().sent, org, n, text) if n else None
         if again:
             return again
+        first = await asyncio.to_thread(first_session, org)
+        if first and first["state"] in ("ready", "late"):      # it is there and waits: the words are for it, and no second one starts
+            now = comments.iso(time.time())
+            return await asyncio.to_thread(functools.partial(
+                message_service().send, org, to=first["ref"], text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,
+                machine_tag=librarian.machine_tag(), n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
         where = await asyncio.to_thread(starts().now, org)
         workspace = where.get("workspace") or (await asyncio.to_thread(document_workspace, org) if where["can"] else "")
         if not workspace and where.get("makes"):        # with the first sentence, never by opening the page
@@ -2980,6 +3015,9 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     from tools.dashboard.plugins.summary import quiet
     calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
                                      **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
+    first = first_session(org) if calm and not over and not talk else None
+    if first:                                                     # it stands alone: nobody else is at work yet, and nothing is done
+        calm, box = {"quiet": {"lately": [], "first": first}}, {"box": None}
     return ({"id": org, **_org_face(org), **calm, **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
@@ -3034,7 +3072,7 @@ def build_state(selected: dict | None = None) -> dict:
         if org != PERSONAL and org in without_keys(got.shown):
             one["joining"] = True
         # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
-        if org == PERSONAL and orgs and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
                 and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
@@ -3045,7 +3083,9 @@ def build_state(selected: dict | None = None) -> dict:
         orgs = [_only_a_line("", page_orgs.NO_LIST if not got.known else "No organization is shown here.", "unreadable" if not got.known else "none")]
     sel = selected or {}
     # It opens where something is: not on an organization without a session while there is one elsewhere.
-    org0 = next((o for o in orgs if o["id"] == sel.get("org")), next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
+    # On the first day where the first session's question will stand, as long as nothing else needs them.
+    first = next((o for o in orgs if (o.get("quiet") or {}).get("first")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
+    org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk = setup_left(orgs), disk_warning()
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))

@@ -9,6 +9,7 @@ so that nothing fails after the tap for a reason that was known.
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -24,6 +25,45 @@ IMAGES_MIN = 10                        # what preparing the sessions takes on a 
 OLD_S = 14 * 86400
 NO_ASSISTANT = "No assistant is connected yet, so no session can start."
 NO_WORKSPACE = "No workspace is ready here yet."
+
+
+#: The set-up's own session, which puts the first question on the page (plugins/getting_started).
+FIRST = "getting-started"
+FIRST_S = 5 * 60                       # from when it runs; after that it is said that nothing came
+
+
+def running_since(row: dict) -> float:
+    """When a session began to run: the first entry of its transcript, which a
+    restart of the dashboard doesn't change. 0: it has written nothing yet."""
+    try:
+        with open(row.get("jsonl_path") or "", encoding="utf-8") as f:
+            for line in (x for _, x in zip(range(20), f)):
+                at = (json.loads(line) or {}).get("timestamp")
+                if at:
+                    return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    except (OSError, ValueError, AttributeError):
+        pass
+    return 0.0
+
+
+def first_session(rows: list[dict], state: Callable[[dict], str], spoke: Callable[[set[str]], bool], now: float) -> dict | None:
+    """The minute after the set-up: what the page says of the first session
+    until its first question is there. ``{name, state}``: ready, it runs or
+    starts; late, nothing came in FIRST_S; ended, or failed, before anything
+    came. *rows*: the sessions of the person's own space on this computer.
+    None once there is anything else to stand on: another session, a word to
+    it, or a card or an overview of its own (*spoke*). Of two the first that is
+    still there counts."""
+    mine = sorted((r for r in rows if r.get("project") == FIRST), key=lambda r: r.get("created_at") or 0)
+    if not mine or len(mine) < len(rows) or any(r.get("last_input_at") for r in mine) or spoke({r["tmux_name"] for r in mine}):
+        return None
+    there = [r for r in mine if state(r) in ("LAUNCHING", "ACTIVE")]
+    if not there:
+        last = mine[-1]
+        return {"name": last["tmux_name"], "state": "failed" if state(last) == "FAILED" else "ended"} if state(last) in ("FAILED", "ENDED") else None
+    it = there[0]
+    since = running_since(it) or (it.get("created_at") or now) + FIRST_S       # it has written nothing: its start may take as long again
+    return {"name": it["tmux_name"], "state": "late" if state(it) == "ACTIVE" and now - since >= FIRST_S else "ready"}
 
 
 class CantStart(RuntimeError):
