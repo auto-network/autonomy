@@ -318,7 +318,7 @@ async def test_datachannel_refuses_unbounded_or_nonbinary_input_before_buffering
         modules=modules,
     )
 
-    async def held_channel(**kwargs):
+    async def held_channel(_key, _cert, **kwargs):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", held_channel)
@@ -341,16 +341,17 @@ async def test_datachannel_refuses_unbounded_or_nonbinary_input_before_buffering
             raise AssertionError("unexpected send")
 
     channel = Channel()
-    task = asyncio.create_task(responder._serve_datachannel(channel))
+    task = responder._channel_task = asyncio.create_task(responder._serve_datachannel(channel))
     await asyncio.sleep(0)
+    assert not responder._closed and not task.done(), "open until the input is refused"
     channel.callbacks["message"](bad_message)
     for _ in range(10):
         if responder._closed:
             break
         await asyncio.sleep(0)
     assert responder._closed
-    await asyncio.gather(task, return_exceptions=True)
-    assert runtime.active == 0
+    await asyncio.gather(task, *responder._close_tasks, return_exceptions=True)
+    assert task.cancelled() and runtime.active == 0
 
 
 @pytest.mark.asyncio
@@ -373,7 +374,7 @@ async def test_datachannel_input_queue_is_bounded(monkeypatch, session_key, sess
         modules=modules,
     )
 
-    async def held_channel(**kwargs):
+    async def held_channel(_key, _cert, **kwargs):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(aiortc_responder, "serve_certificate_channel", held_channel)
@@ -393,8 +394,9 @@ async def test_datachannel_input_queue_is_bounded(monkeypatch, session_key, sess
             return register
 
     channel = Channel()
-    task = asyncio.create_task(responder._serve_datachannel(channel))
+    task = responder._channel_task = asyncio.create_task(responder._serve_datachannel(channel))
     await asyncio.sleep(0)
+    assert not responder._closed and not task.done(), "open until the input is refused"
     for _ in range(DATA_CHANNEL_QUEUE_RECORDS + 1):
         channel.callbacks["message"](b"bounded-record")
     for _ in range(10):
@@ -402,8 +404,8 @@ async def test_datachannel_input_queue_is_bounded(monkeypatch, session_key, sess
             break
         await asyncio.sleep(0)
     assert responder._closed
-    await asyncio.gather(task, return_exceptions=True)
-    assert runtime.active == 0
+    await asyncio.gather(task, *responder._close_tasks, return_exceptions=True)
+    assert task.cancelled() and runtime.active == 0
 
 
 @pytest.mark.asyncio
