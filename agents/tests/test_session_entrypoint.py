@@ -16,7 +16,7 @@ def _run(tmp_path, *, dockerd: bool, sudo_rc: int = 0):
     bin_dir.mkdir()
     log = tmp_path / "log"
     log.touch()
-    tools = {"sudo": f'#!/bin/sh\necho "$@" >> "{log}"\nexit {sudo_rc}\n'}
+    tools = {"sudo": f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexit {sudo_rc}\n'}
     if dockerd:
         tools["dockerd"] = "#!/bin/sh\n"
     for name, body in tools.items():
