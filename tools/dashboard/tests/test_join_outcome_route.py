@@ -441,3 +441,19 @@ def test_another_computer_that_follows_says_nothing_of_its_own(monkeypatch, trus
     trust.say(slug, True)
     assert org_ops.remove_org(slug, kick=False).removed
     assert trust._is_full(sim.genesis_id, None) is True
+
+
+@pytest.mark.real_organization_trust
+def test_the_choice_made_while_asking_is_used_when_the_joining_ends(monkeypatch, trust):
+    from tools.dashboard import attention_routes
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    client, where = _client(), f"/api/network/join/workspace-access?invite_ref={invite_id}"
+    monkeypatch.setattr(attention_routes, "operator_mutation_guard", lambda _request: None)
+    assert client.get(where).json() == {"full": None}
+    assert client.put(where, json={"full": "yes"}).status_code == 400
+    assert client.put("/api/network/join/workspace-access?invite_ref=x", json={"full": True}).status_code == 400
+    assert client.put(where, json={"full": True}).json() == client.get(where).json() == {"full": True}
+    out = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()
+    assert out["ok"] is True and trust.is_full(out["org"])

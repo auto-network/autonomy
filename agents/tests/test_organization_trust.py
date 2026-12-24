@@ -109,6 +109,39 @@ def test_a_joining_that_breaks_off_leaves_it_untrusted_and_is_raised_only_for_it
     assert trust.is_full("theirs")
 
 
+@pytest.mark.parametrize("full", [True, False])
+def test_what_they_chose_when_they_asked_counts_once_the_joining_is_through(world, full):
+    trust.look_once()
+    invite, other = "a" * 64, "b" * 64
+    trust.choose(invite, full)
+    world.arrives("theirs", NEW)
+    assert not trust.is_full("theirs") and trust.chosen(other) is None
+    trust.joined(NEW, other)
+    assert not trust.is_full("theirs")
+    trust.joined(NEW, invite)
+    trust.joined_their_own(NEW)
+    assert trust.is_full("theirs") is full
+    trust.joined(NEW)                                                       # joined once more, without a choice
+    assert trust.is_full("theirs") is full
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_later_word_counts_when_a_joining_ends_once_more(world, first):
+    trust.look_once()
+    invite = "a" * 64
+    trust.choose(invite, first)
+    trust.joined(NEW, invite)
+    world.arrives("theirs", NEW)
+    assert trust.is_full("theirs") is first
+    trust.say("theirs", not first)                                          # on the organization's page
+    trust.joined(NEW, invite)                                               # the invitation is opened again
+    trust.joined_their_own(NEW)
+    assert trust.is_full("theirs") is not first
+    trust.choose(invite, first)                                             # and asked anew
+    trust.joined(NEW, invite)
+    assert trust.is_full("theirs") is first
+
+
 def test_what_the_person_said_stands_above_everything(world):
     world.arrives("mine", MINE)
     world.founded(MINE)

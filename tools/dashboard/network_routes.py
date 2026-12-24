@@ -1005,6 +1005,33 @@ async def post_membership_checkpoint_adopt(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
 
+async def join_workspace_access(request: Request) -> JSONResponse:
+    """GET and PUT /api/network/join/workspace-access?invite_ref=: how far the
+    person will trust the organization they ask to join (PUT ``{full}``). Kept
+    by the invitation, and counts once the joining is through
+    (organization_trust.joined). ``{full: null}``: nothing chosen yet."""
+    from agents import organization_trust
+    from tools.dashboard import api_auth
+    from tools.dashboard.attention_routes import operator_mutation_guard
+
+    put = request.method == "PUT"
+    refused = operator_mutation_guard(request) if put else api_auth.require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    invite_ref = request.query_params.get("invite_ref") or ""
+    if not re.fullmatch(r"[0-9a-f]{64}", invite_ref):
+        return JSONResponse({"error": "invite_ref is required"}, status_code=400)
+    if put:
+        try:
+            full = (await request.json())["full"]
+        except Exception:
+            full = None
+        if not isinstance(full, bool):
+            return JSONResponse({"error": "full must be true or false"}, status_code=400)
+        await asyncio.to_thread(organization_trust.choose, invite_ref, full)
+    return JSONResponse({"full": await asyncio.to_thread(organization_trust.chosen, invite_ref)})
+
+
 async def post_join_outcome(request: Request) -> JSONResponse:
     """Install an organization this node was just ADMITTED to (punch list 34).
 
@@ -1099,7 +1126,7 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     def _install():
         from agents import organization_trust
         # First of all, before anything of it lies here: how far it is trusted.
-        organization_trust.joined(genesis_id)
+        organization_trust.joined(genesis_id, invite_ref)
         slug = org_ops.local_slug_for_org(org_name, stable_id, own=body.get("org_slug"))
         identity = {"name": org_name}
         for key, limit in (("byline", 300), ("description", 300), ("color", 16)):
@@ -5025,6 +5052,7 @@ ROUTES = [
     Route("/api/network/ledger/claim", post_ledger_claim, methods=["POST"]),
     Route("/api/network/ledger/admission", post_ledger_admission, methods=["POST"]),
     Route("/api/network/join/outcome", post_join_outcome, methods=["POST"]),
+    Route("/api/network/join/workspace-access", join_workspace_access, methods=["GET", "PUT"]),
     Route("/api/network/membership-checkpoint/adopt", post_membership_checkpoint_adopt, methods=["POST"]),
     Route(
         "/api/network/ledger/claim/context",

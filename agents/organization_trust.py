@@ -104,13 +104,38 @@ def say(org: str, full: bool) -> None:
     _say(genesis or made, full, "person")
 
 
-def joined(genesis: str) -> None:
-    """The person is about to join the organization with that id: not trusted
-    fully, and said before anything of it lies here, so that no computer of
-    theirs takes it for one that was here before. What is said already stays."""
+def choose(invite_ref: str, full: bool) -> None:
+    """The person's choice while they ask to join by that invitation."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.organization_trust import ASKED_SET_ID, SCHEMA_REVISION
+
+    settings_ops.upsert_by_key(ASKED_SET_ID, SCHEMA_REVISION, invite_ref, {"full": full, "at": _now()}, org="personal")
+
+
+def chosen(invite_ref: str) -> bool | None:
+    said = _choice(invite_ref)
+    return None if said is None else said.get("full") is True
+
+
+def _choice(invite_ref: str) -> dict | None:
+    from tools.graph.schemas.organization_trust import ASKED_SET_ID
+
+    return _row(ASKED_SET_ID, invite_ref)
+
+
+def joined(genesis: str, invite_ref: str | None = None) -> None:
+    """The person is about to join the organization with that id: as they chose
+    when they asked by *invite_ref*, else not trusted fully. Said before
+    anything of it lies here, so that no computer of theirs takes it for one
+    that was here before. Of two words of their own the later one counts, for
+    a joining can end more than once."""
     from tools.graph.schemas.organization_trust import SET_ID
 
-    if _row(SET_ID, genesis) is None:
+    choice, said = _choice(invite_ref) if invite_ref else None, _row(SET_ID, genesis)
+    if choice is not None and (said is None or said.get("by") != "person"
+                               or datetime.fromisoformat(choice["at"]) > datetime.fromisoformat(said["said_at"])):
+        _say(genesis, choice.get("full") is True, "person")
+    elif said is None:
         _say(genesis, False, "join")
 
 
@@ -136,7 +161,7 @@ def left(org: str) -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _say(genesis: str, full: bool, by: str) -> None:

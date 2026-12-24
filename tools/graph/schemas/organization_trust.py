@@ -19,6 +19,7 @@ from tools.graph.schemas.registry import (
 
 SET_ID = "autonomy.organization-trust"
 BEFORE_SET_ID = "autonomy.organization-trust.before"
+ASKED_SET_ID = "autonomy.organization-trust.asked"
 BEGAN_SET_ID = "autonomy.machine.organization-trust-began"
 SCHEMA_REVISION = 1
 
@@ -58,6 +59,22 @@ class OrganizationTrustBeforeV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     at: str = field(required=True, description="When it was found here (ISO time)")
+
+
+@publication_band(max="raw")
+@written_by("dashboard")
+@home("personal")
+@keyed_per_entity(key_strategy="invite_ref")
+class OrganizationTrustAskedV1(SettingSchema):
+    """What the person chose when they asked to join by an invitation. It counts
+    for nothing until that joining is through: which organization it is about is
+    proven only then, so it is kept by the invitation."""
+
+    set_id = ASKED_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    full: bool = field(required=True, description="Whether they chose full trust")
+    at: str = field(required=True, description="When (ISO time)")
 
 
 @publication_band(max="raw")
