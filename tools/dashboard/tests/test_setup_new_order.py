@@ -6,6 +6,7 @@ middleware: from the name to the saved password, and closed in between at
 every place."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -69,6 +70,7 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
+    monkeypatch.setattr(identity_routes, "_KEY_CHANGES", asyncio.Lock())        # it belongs to one loop, a dashboard's
     run = uvicorn.Server(uvicorn.Config(_local(server.app), port=port, log_level="error", lifespan="off"))
     thread = threading.Thread(target=run.run, daemon=True)
     thread.start()
@@ -362,21 +364,26 @@ def test_a_finished_account_never_begins_again_also_from_an_old_page(dashboard):
 
 @pytest.mark.parametrize("made", ["session", "organization", "passkey"])
 def test_something_made_here_is_never_put_back(dashboard, monkeypatch, made):
+    _begun(dashboard)
+    key = _key()
+    with monkeypatch.context() as since:
+        _make(since, made)
+        with pytest.raises(start_again.Refused):
+            start_again.start_again()
+    assert _key() == key
+    # Nothing was changed, so the set-up goes on.
+    assert dashboard.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True}
+
+
+def _make(monkeypatch, made):
     from tools.dashboard.dao import auth_db
 
-    _begun(dashboard)
     if made == "session":
         auth_db.insert_token("1" * 64, "a-new-session", None)
     elif made == "organization":
         monkeypatch.setattr(server, "_collaborative_orgs", lambda: ["acme"])
     else:
         monkeypatch.setattr(identity_routes, "_passkey_rows", lambda: [SimpleNamespace(key="a-new-one")])
-    key = _key()
-    with pytest.raises(start_again.Refused):
-        start_again.start_again()
-    assert _key() == key
-    # Nothing was changed, so the set-up goes on.
-    assert dashboard.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True}
 
 
 def test_whoever_signed_in_with_the_hold_is_out_once_it_is_gone(dashboard, monkeypatch):
@@ -853,10 +860,13 @@ def test_a_sign_in_while_the_name_is_given_back_does_not_outlive_the_key(dashboa
     late = Browser(dashboard.base)
     late.local = dict(dashboard.local)
 
+    asked = []
+
     def give_back(**_kw):
-        assert late.open("heldState")[0]["state"] == "here" and _signed_in(late)
+        asked.append(late.open("heldState")[0])
         return "free"
     monkeypatch.setattr(own_name, "give_back", give_back, raising=False)
     assert start_again.start_again() == "free"
     _wait_for_the_end(dashboard)
+    assert asked == ["The set-up is beginning again."]
     assert identity_routes._personal_member() is None and not _signed_in(late)
