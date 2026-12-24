@@ -432,6 +432,15 @@ def test_what_a_session_goes_without_is_told_to_the_launch_and_to_the_assistant(
     assert told.startswith("# Books\n") and "- `TILL` (vault entry `library:till.code`)" in told
     assert "DOOR" not in told and "v-SECRET" not in told
     assert shared.read_text() == "# Books"  # not this session's own file
+    # and no longer among the variables its instructions call set
+    listed = (session_launcher.REPO_ROOT / "agents/primers/workspace.md.j2").read_text()
+    listed = listed[listed.index("\nThese environment variables are already exported"):listed.index("{% for key, val in config.env.items() %}")]
+    for others, left in (("- `DOOR=credential:library:door.code`\n", True), ("", False)):
+        ours.write_text(f"# Books\n{listed}- `TILL=credential:library:till.code`\n{others}\n## Next\n")
+        _run(output_dir=str(run), extra_env=env, global_claude_md=ours)
+        told = ours.read_text()
+        assert "TILL=" not in told and told.count("TILL") == 1 and "\n## Next\n" in told
+        assert ("already exported" in told, others in told) == (left, True)
     ours.write_text("# Books")
     _run(output_dir=str(run), extra_env={"DOOR": env["DOOR"]}, global_claude_md=ours)
     assert ours.read_text() == "# Books"

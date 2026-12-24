@@ -713,8 +713,13 @@ def _tell_assistant_of_missing(missing: list[dict], global_claude_md, run_dir) -
     if global_claude_md is None or Path(global_claude_md).parent != Path(run_dir):
         return
     names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in missing)
-    with open(global_claude_md, "a") as told:
-        told.write("\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
+    # Written before anybody knew: they stand among the variables that are set.
+    before = Path(global_claude_md).read_text()
+    for key in missing:
+        before = before.replace(f"- `{key['name']}=credential:{key['entry']}`\n", "")
+    before = re.sub(r"\nThese environment variables are already exported[^:]*:\n\n(?!- )", "\n", before)
+    with open(global_claude_md, "w") as told:
+        told.write(before + "\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
                    f"have them when the session started, so these variables are not set:\n\n{names}\n\n"
                    "Don't search for them. The person is told on the session's page. If the work needs one, "
                    "say so and go on with what doesn't.\n")
