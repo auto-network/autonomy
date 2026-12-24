@@ -237,9 +237,12 @@ def current() -> dict | None:
     chose. A legacy row at the shared key counts only when it is attributably
     this machine's (:func:`_legacy_row_is_ours`): it replicated to every
     machine, and on all but its writer it names another machine's origin."""
+    return _recorded_by(_this_machine_id())
+
+
+def _recorded_by(machine_id: str | None) -> dict | None:
     from tools.graph.schemas.dashboard_remote_access import REMOTE_ACCESS_KEY
 
-    machine_id = _this_machine_id()
     if machine_id is None:
         return _read_row(REMOTE_ACCESS_KEY)
     own = _read_row(machine_id)
@@ -634,8 +637,11 @@ async def status(*, enrollment_link: bool = False) -> dict:
 
 def stored() -> dict:
     """What :func:`status` says of the choice itself, without looking whether
-    it works: from the recorded row alone. Raises when that can't be read."""
-    row = current() or {}
+    it works: from the recorded row alone. Raises when that, or which machine
+    this is, can't be read just now."""
+    from tools.dashboard import service_publication
+
+    row = _recorded_by(service_publication._read_local_machine_id()) or {}
     return {"mode": row.get("mode"), "origin": row.get("origin"), "recorded": bool(row)}
 
 

@@ -340,10 +340,13 @@ def test_what_is_recorded_is_said_without_trying_the_address(remote_api, monkeyp
         remote_api.client.get(path).status_code in (401, 403))
 
 
-def test_a_choice_that_cannot_be_read_is_not_called_none(remote_api, monkeypatch):
-    def unreadable():
+@pytest.mark.parametrize("what", ["the machine", "the row"])
+def test_a_choice_that_cannot_be_read_is_not_called_none(remote_api, monkeypatch, what):
+    def unreadable(*_args):
         raise OSError("the disk is away")
-    monkeypatch.setattr(remote_api.remote_access, "current", unreadable)
+    where, name = ((remote_api.service, "_read_local_machine_id") if what == "the machine"
+                   else (remote_api.remote_access, "_read_row"))
+    monkeypatch.setattr(where, name, unreadable)
     with pytest.raises(OSError):
         remote_api.remote_access.stored()
 
