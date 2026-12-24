@@ -1,5 +1,6 @@
 """A stopped session monitor gives its inotify instance back: a user has 128
 for all their sessions and dashboards (2026-12-23: a test run used them up)."""
+import gc
 import os
 
 import pytest
@@ -19,6 +20,7 @@ def _instances() -> int:
 
 def test_an_app_that_was_started_and_stopped_holds_none(test_app):
     from starlette.testclient import TestClient
+    gc.collect()                                # what earlier tests in this process left behind
     before = _instances()
     for _ in range(3):
         with TestClient(test_app):
