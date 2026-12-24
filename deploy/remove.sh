@@ -26,11 +26,14 @@ case "${1:-}" in
 esac
 docker info >/dev/null 2>&1 || { echo "Docker does not answer. Start it, or run this with sudo if your account may not use Docker." >&2; exit 2; }
 
-containers() {  # a session carries no project label: it is known by the volumes it uses
+containers() {  # a session carries no project label: it is known by the volumes it uses;
+    # an open sign-in to an assistant has neither: its whole name and our image say it
     local v by=()
     for v in $VOLUMES; do by+=(--filter "volume=$v"); done
     { docker ps -a --format '{{.Names}}' --filter "$PROJECT"
       docker ps -a --format '{{.Names}}' ${by[@]+"${by[@]}"}
+      docker ps -a --format '{{.Names}} {{.Image}}' \
+          | sed -nE 's/^(autonomy-signin-[0-9a-f]{8,12}) autonomy-session(:latest)?$/\1/p'
       docker ps -a --format '{{.Names}}' --filter "network=$LEASES"; } | sed "/^$/d" | sort -u
 }
 volumes() {

@@ -28,7 +28,8 @@ def fits(o):
     return all(any(v) for v in by.values())  # one kind: OR; different kinds: AND
 def out(kind): print("\n".join(o["name"] for o in state[kind] if fits(o)))
 if a[0] == "info": sys.exit(0)
-if a[0] == "ps": out("containers")
+if a[0] == "ps" and "{{.Names}} {{.Image}}" in a: print("\n".join(o["name"] + " " + o.get("image", "x") for o in state["containers"]))
+elif a[0] == "ps": out("containers")
 elif a[:2] == ["volume", "ls"]: out("volumes")
 elif a[:2] == ["network", "ls"]: out("networks")
 elif a[1] == "inspect":
@@ -54,13 +55,15 @@ def _o(name, labels=None, **more):
 OURS, SECOND = {PROJECT: "autonomy"}, {PROJECT: "autonomy-trial"}
 MINE = {
     "containers": [_o("autonomy-dashboard-1", OURS, volumes=["autonomy-data"]), _o("autonomy-dolt-1", OURS, volumes=["autonomy_dolt-data"]),
-                   _o("auto-1223-1", volumes=["autonomy-data", "auto-1223-1-dind"]), _o("lease-7", networks=["autonomy_leases"])],
+                   _o("auto-1223-1", volumes=["autonomy-data", "auto-1223-1-dind"]), _o("lease-7", networks=["autonomy_leases"]),
+                   _o("autonomy-signin-0a1b2c3d4e5f", image="autonomy-session:latest")],   # SEEN on Windows: it held the image
     "volumes": [_o("autonomy-code"), _o("autonomy-data", OURS), _o("autonomy_dolt-data", OURS), _o("auto-1223-1-dind", {"autonomy.session": "auto-1223-1"})],
     "networks": [_o("autonomy_default", OURS), _o("autonomy_leases")],
     "images": [_o("autonomy-node:local"), _o("autonomy-session:latest"), _o("ghcr.io/auto-network/autonomy-node:1")],
 }
 OTHERS = {
-    "containers": [_o("autonomy-music", volumes=["autonomy-music"]), _o("autonomy-trial-dashboard-1", SECOND, volumes=["autonomy-trial_data"])],
+    "containers": [_o("autonomy-signin-0a1b2c3d", image="somebody/tool"), _o("autonomy-signin-page", image="autonomy-session:latest"),
+                   _o("autonomy-music", volumes=["autonomy-music"]), _o("autonomy-trial-dashboard-1", SECOND, volumes=["autonomy-trial_data"])],
     "volumes": [_o("autonomy-music"), _o("autonomy-trial_data", SECOND)],
     "networks": [_o("autonomy-music"), _o("autonomy-trial_default", SECOND), _o("bridge")],
     "images": [_o("autonomy-music:1"), _o("autonomy-session-shop:1"), _o("myorg/workspace:latest"), _o("ghcr.io/somebody/autonomy-node:1")],
@@ -140,6 +143,9 @@ def test_the_exact_names_are_those_the_code_gives():
     images = set(re.findall(r":-(autonomy-[\w-]+):local\}", compose)) | set(
         re.findall(r"-t (autonomy-[\w-]+) context/", (root / "agents" / "build.sh").read_text()))
     assert images and images <= listed["IMAGES"]
+    signin = (root / "tools" / "dashboard" / "harness_signin.py").read_text()
+    assert set(re.findall(r'"autonomy-signin-\{([^}]*)\}"', signin)) == {"secrets.token_hex(4)", "secrets.token_hex(6)"}
+    assert re.search(r'^IMAGE = "autonomy-session"$', signin, re.M) and "autonomy-signin-[0-9a-f]{8,12}" in script
 
 
 # ── the entry among Windows' start-up programs ────────────────────────────
