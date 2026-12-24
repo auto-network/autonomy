@@ -247,8 +247,8 @@ check_port() {  # check_port <asked for, or empty> <written down, or empty>
     p="${want##*:}"
     ours="$(docker port autonomy-dashboard-1 8080/tcp 2>/dev/null | sed -n 's/.*://p' | head -1)" || true
     if [[ "$p" == "$ours" ]] || port_is_free "$p"; then return 0; fi
-    for next in 8080 8081 8082 8083 8084 8085 8086 8087; do
-        [[ "$next" == "$p" ]] || ! port_is_free "$next" || break
+    for next in 8080 8081 8082 8083 8084 8085 8086 8087 "and a free number"; do
+        [[ "$next" == "$p" ]] || { [[ "$next" == 8* ]] && ! port_is_free "$next"; } || break
     done
     echo "Port $p is in use on this computer. Nothing was changed. Run the same command again with --port $next." >&2
     return 1
@@ -385,6 +385,8 @@ record_bind "$OPEN"
 BIND="$(sed -n 's/^DASHBOARD_BIND=//p' .env | tail -1)"
 # --port counts whenever it is given, also over one an earlier run wrote down. A plain
 # number keeps the address in front of it: a new port never opens a closed door.
+# Asked once more: an earlier run's container may be gone, and what it wrote down not.
+check_port "$PORT" "$(sed -n 's/^DASHBOARD_PORT=//p' .env | tail -1)" || exit 1
 PORT_ADDRESS="$(port_address)"
 [[ -n "$PORT" ]] || PORT="$(sed -n 's/^DASHBOARD_PORT=//p' .env | tail -1)"
 [[ "$PORT" != *:* ]] || PORT_ADDRESS="${PORT%:*}"

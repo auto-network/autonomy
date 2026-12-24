@@ -487,6 +487,10 @@ def test_the_dashboards_port_is_looked_at_first(script):
             named = re.fullmatch(rf"Port {busy} is in use on this computer. Nothing was changed. "
                                  r"Run the same command again with --port (\d+)\.\n", said)
             assert named and int(named[1]) != busy, said
+        # None of the ones it would name is free: then no number, never a taken one.
+        none_free = ("\nport_is_free() { return 1; }\ndocker() { :; }\ncheck_port 8080 ''")
+        run = subprocess.run(["bash", "-euc", _functions(script, names) + none_free], capture_output=True, text=True, timeout=30)
+        assert run.returncode == 1 and run.stderr.endswith("again with --port and a free number.\n")
         assert check(free, busy) == (True, "")                         # --port counts, also the second time
         assert check("", busy, ours=f"127.0.0.1:{busy}") == (True, "")   # held by our own running node
         assert check("", f"100.64.0.1:{busy}") == (True, "")           # not this computer's own address: can't be asked

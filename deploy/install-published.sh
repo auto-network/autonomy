@@ -375,8 +375,8 @@ check_port() {  # check_port <asked for, or empty> <written down, or empty>
     p="${want##*:}"
     ours="$(docker port autonomy-dashboard-1 8080/tcp 2>/dev/null | sed -n 's/.*://p' | head -1)" || true
     if [[ "$p" == "$ours" ]] || port_is_free "$p"; then return 0; fi
-    for next in 8080 8081 8082 8083 8084 8085 8086 8087; do
-        [[ "$next" == "$p" ]] || ! port_is_free "$next" || break
+    for next in 8080 8081 8082 8083 8084 8085 8086 8087 "and a free number"; do
+        [[ "$next" == "$p" ]] || { [[ "$next" == 8* ]] && ! port_is_free "$next"; } || break
     done
     echo "Port $p is in use on this computer. Nothing was changed. Run the same command again with --port $next." >&2
     return 1
@@ -439,6 +439,8 @@ port_address() {  # port_address ; echoes the address or nothing
 }
 # The address stays when --port gives only a number: a new port never opens a
 # closed door. An address in --port is the person's own word.
+# Asked once more: an earlier run's container may be gone, and what it wrote down not.
+check_port "$PORT" "$(env_value DASHBOARD_PORT)" || exit 1
 PORT_ADDRESS="$(port_address)"
 [[ -n "$PORT" ]] || PORT="$(env_value DASHBOARD_PORT)"
 [[ "$PORT" != *:* ]] || PORT_ADDRESS="${PORT%:*}"
