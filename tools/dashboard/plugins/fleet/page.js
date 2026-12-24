@@ -1073,6 +1073,15 @@ function remoteAccessControl(machine) {
     // Beside the passkey, and until it is tried again: the page's own error
     // line is cleared by the next look, five seconds later.
     revokeError: '',
+    // A passkey from the set-up opens the gate too, but belongs to the
+    // identity: it is removed in the profile's Credentials, which ends the
+    // gate's sessions as Revoke does.
+    openCredentials() {
+      var S = window.AutonomyProfileSheet;
+      try { if (!S && window.parent !== window) S = window.parent.AutonomyProfileSheet; } catch (e) { /* another origin */ }
+      if (S && S.openCredentials) S.openCredentials();
+      else if (S && S.open) S.open();
+    },
     async revoke(p) {
       this.busy = 'revoke';
       this.revokeError = '';

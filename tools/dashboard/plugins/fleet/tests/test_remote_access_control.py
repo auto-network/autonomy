@@ -56,6 +56,7 @@ global.fetch = async (url, init) => {
     if (step === 'close') await c.closeEnrolment();
     if (step === 'revoke') { c.confirmRevoke = c.passkeys[0].credential_id; await c.revoke(c.passkeys[0]); }
     if (step === 'look') await c.refresh({ quiet: true });
+    if (step === 'credentials') { window.AutonomyProfileSheet = { openCredentials() { out.credentials = (out.credentials || 0) + 1; } }; c.openCredentials(); }
     if (step.mode) { c.choosing = true; c.draft = step.mode; await c.applyMode(); }
   }
   out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing, revokeError: c.revokeError, asked: c.confirmRevoke };
@@ -177,3 +178,14 @@ def test_a_passkey_that_was_not_removed_says_so_beside_it_until_it_is():
     assert out["asked"] == "Y3JlZC0x" and out["passkeys"] == 1          # also after the next look
     done = _run({"machine": LOCAL, "status": LIVE, "replies": {path: {"ok": True, "enrolled": 0}}, "steps": ["revoke"]})["after_steps"]
     assert done["revokeError"] == "" and done["asked"] is None
+
+
+def test_a_passkey_from_the_set_up_is_removed_in_credentials():
+    # The identity's passkey opens the gate too, but has no Revoke here: its
+    # row opens the profile's Credentials, where removing it ends the gate's
+    # sessions as Revoke does. Nothing is called at the gate from this page.
+    status = {**LIVE, "gate_passkeys": [{"credential_id": "aWQtMQ", "created_at": None, "transports": ["internal"],
+                                         "sign_count": 1, "source": "identity"}]}
+    out = _run({"machine": LOCAL, "status": status, "replies": {}, "steps": ["credentials"]})
+    assert out["credentials"] == 1
+    assert [c for c in out["calls"] if c["method"] == "DELETE"] == []

@@ -76,6 +76,8 @@
       init: function () {
         var self = this;
         root.AutonomyProfileSheet = { open: function () { self.openProfile(); }, close: function () { self.closeProfile(); },
+          // Straight to the profile's Credentials (a passkey from the set-up is removed there).
+          openCredentials: function () { self.openProfile(); self.$nextTick(function () { self.profGo({ kind: 'credentials' }); }); },
           leave: function () { if (self.menuOpen) self.closeNow(); },
           handlePopstate: function (e) { return self.onPopstate(e); },
           // Joined while they weren't looking: one unlock makes the keys this computer needs. Without the restart, which would end
