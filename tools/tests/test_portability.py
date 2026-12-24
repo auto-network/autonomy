@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tarfile
 import time
@@ -450,13 +451,13 @@ def test_snapshot_refuses_an_uninitialized_directory(tmp_path):
 def _small_node(volume: Path) -> dict[str, bytes]:
     """The least a snapshot takes for a node, with attached files where the app puts them."""
     (volume / "orgs").mkdir(parents=True)
-    for name in ("personal.db", "dashboard.db", "orgs/shed.db"):
+    for name in ("personal.db", "dashboard.db", "experiments.db", "orgs/shed.db"):
         db = sqlite3.connect(volume / name)
         db.execute("create table t (x)")
         db.commit()
         db.close()
     files = {name: os.urandom(300) for name in (
-        "attachments/ab/ab12.png", "uploads/fleet/cd/cd34.pdf", "uploads/pasted.png",
+        "attachments/ab/ab12.png", "experiments/d1/screenshot.png", "uploads/fleet/cd/cd34.pdf", "uploads/pasted.png",
         "orgs/attachments/ef/ef56.png", "orgs/uploads/fleet/01/0123.png", "agent-runs/s/u.jsonl")}
     for name, data in files.items():
         path = volume / name
@@ -502,14 +503,58 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
         assert (tmp_path / "new" / name).read_bytes() == data, name
     assert (tmp_path / "new/attachments/ab/ab12.png").stat().st_mode & 0o777 == 0o600
     assert not (tmp_path / "new/logs").exists()
+    assert sqlite3.connect(tmp_path / "new/experiments.db").execute("select x from t").fetchall() == []
+
+
+def test_a_node_that_takes_part_in_sync_is_restored(tmp_path):
+    """SEEN 2026-12-24: every such copy was refused, "unknown function: fleet_sha256_text()",
+    and only at the restore. A signed-in person's stores are in that state."""
+    _small_node(tmp_path / "old")
+    for name in ("personal.db", "orgs/shed.db"):
+        (tmp_path / "old" / name).unlink()
+        db = GraphDB(tmp_path / "old" / name)
+        try:
+            db.migrate_fleet_sync_catalog("ab" * 32)
+            db.activate_fleet_sync_writers("ab" * 32)
+        finally:
+            db.close()
+    GraphDB.close_all_pooled()
+    create_snapshot(tmp_path / "old", tmp_path / "copy.tar.gz", quiesced=True)
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "new")
+    for name in ("personal.db", "orgs/shed.db"):
+        db = sqlite3.connect(tmp_path / "new" / name)
+        assert db.execute("select count(*) from sqlite_master where type='trigger' and name like 'fleet_sync_%'").fetchone()[0]
+        db.close()
+    assert not list((tmp_path / "new").rglob("*.db-*"))
+
+
+def test_a_link_in_a_sessions_folder_stops_no_copy(tmp_path, capsys):
+    """SEEN 2026-12-24: one link anywhere among the sessions' files and there was no copy at all."""
+    from tools.portability import main
+
+    _small_node(tmp_path / "old")
+    secret = tmp_path / "elsewhere"
+    secret.write_text("not the node's")
+    (tmp_path / "old/agent-runs/s/link").symlink_to(secret)
+    (tmp_path / "old/agent-runs/s/folder").symlink_to(tmp_path, target_is_directory=True)
+    os.mkfifo(tmp_path / "old/uploads/pipe")
+    assert main(["snapshot", str(tmp_path / "old"), str(tmp_path / "copy.tar.gz"), "--quiesced"]) == 0
+    assert capsys.readouterr().err == "Links are not copied: 2 in agent-runs, 1 in uploads\n"
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "new")
+    assert sorted(p.name for p in (tmp_path / "new/agent-runs/s").iterdir()) == ["u.jsonl"]
+    # Among the organizations' stores nothing may be missing without a refusal.
+    (tmp_path / "old/orgs/garden.db").symlink_to(secret)
+    with pytest.raises(PortabilityError, match="refusing symlink"):
+        create_snapshot(tmp_path / "old", tmp_path / "second.tar.gz", quiesced=True)
 
 
 def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
     from tools.portability import main
 
     _small_node(tmp_path / "old")
-    for name in ("attachments", "uploads"):
-        __import__("shutil").rmtree(tmp_path / "old" / name)
+    for name in ("attachments", "uploads", "experiments"):
+        shutil.rmtree(tmp_path / "old" / name)
+    (tmp_path / "old/experiments.db").unlink()
     artifact = tmp_path / "copy.tar.gz"
     create_snapshot(tmp_path / "old", artifact, quiesced=True)
 
@@ -519,7 +564,7 @@ def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
 
     assert main(["restore", str(_rewritten(artifact, tmp_path / "older.tar.gz", older)), str(tmp_path / "new")]) == 0
     said = capsys.readouterr().err
-    assert "did not have pictures and files attached" in said and "start empty: shared_folders" in said
+    assert "did not have designs, presentations, and pictures and files attached" in said and "start empty: shared_folders" in said
     assert (tmp_path / "new/personal.db").is_file()
 
     def newer(manifest):

@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from tools import sqlite_snapshot
 from tools.data_paths import (
+    ATTACHED_DBS,
     ATTACHED_FILE_DIRS,
     REFUSE_REAL_DATA_FALLBACK_ENV,
     STORE_MANIFEST,
@@ -106,13 +107,22 @@ def _copy_directory(
     *,
     root: Path,
     sqlite_children: bool,
-) -> None:
+) -> int:
+    """Copy *source*'s files and folders. A link is never followed, and neither
+    it nor a socket or pipe is copied: assistants leave them in their folders.
+    Returns how many there were. Among
+    the organizations' stores one is refused: nothing may be missing there."""
     _assert_no_symlink(source, root=root)
+    not_files = 0
     target.mkdir(parents=True, exist_ok=True)
     for item in sorted(source.rglob("*")):
         relative = item.relative_to(source)
         destination = target / relative
-        _assert_no_symlink(item, root=root)
+        if sqlite_children:
+            _assert_no_symlink(item, root=root)
+        elif item.is_symlink() or not (item.is_dir() or item.is_file()):
+            not_files += 1
+            continue
         if item.is_dir():
             destination.mkdir(parents=True, exist_ok=True)
             shutil.copymode(item, destination)
@@ -131,6 +141,7 @@ def _copy_directory(
             _sqlite_backup(item, destination)
         else:
             _copy_regular(item, destination, root=root)
+    return not_files
 
 
 def _resolved_store_path(volume_root: Path, key: str, relative: str) -> Path:
@@ -161,8 +172,8 @@ def _left_out(root: Path) -> list[dict]:
     """What lies in the volume and is in no snapshot, by name and size: a
     person who relies on the copy has to be told, in names of folders only."""
     taken = {PurePosixPath(store.relative).parts[0] for store in STORE_MANIFEST}
-    taken |= {*ATTACHED_FILE_DIRS, VOLUME_STAMP}
-    taken |= {f"{store.relative}{end}" for store in STORE_MANIFEST if store.kind == "db"
+    taken |= {*ATTACHED_FILE_DIRS, *ATTACHED_DBS, VOLUME_STAMP}
+    taken |= {f"{db}{end}" for db in (*ATTACHED_DBS, *(store.relative for store in STORE_MANIFEST if store.kind == "db"))
               for end in ("-wal", "-shm", "-journal")}
     rows = []
     for entry in sorted(root.iterdir()):
@@ -251,6 +262,7 @@ def create_snapshot(
         payload = stage / VOLUME_PAYLOAD
         payload.mkdir()
         stores: list[dict] = []
+        not_files: dict[str, int] = {}
 
         for store in STORE_MANIFEST:
             source = _resolved_store_path(root, store.key, store.relative)
@@ -270,7 +282,7 @@ def create_snapshot(
             elif store.kind == "file":
                 _copy_regular(source, destination, root=root)
             elif store.kind == "dir":
-                _copy_directory(
+                not_files[store.relative] = _copy_directory(
                     source,
                     destination,
                     root=root,
@@ -282,11 +294,16 @@ def create_snapshot(
                 )
 
         attached: list[dict] = []
-        for name in ATTACHED_FILE_DIRS:
+        for name in (*ATTACHED_DBS, *ATTACHED_FILE_DIRS):
             source = root / name
             attached.append({"relative": name, "present": source.exists()})
-            if source.exists():
-                _copy_directory(source, payload / name, root=root, sqlite_children=False)
+            if not source.exists():
+                continue
+            if name in ATTACHED_DBS:
+                _assert_no_symlink(source, root=root)
+                _sqlite_backup(source, payload / name)
+            else:
+                not_files[name] = _copy_directory(source, payload / name, root=root, sqlite_children=False)
 
         stamp = root / VOLUME_STAMP
         if stamp.exists():
@@ -312,6 +329,7 @@ def create_snapshot(
             "stores": stores,
             "attached": attached,
             "left_out": _left_out(root),
+            "links_left_out": {name: count for name, count in not_files.items() if count},
             "files": _file_rows(payload),
             "beads": beads,
         }
@@ -462,10 +480,11 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
         declared.append((store.relative, store.kind, row.get("present")))
     attached = manifest.get("attached", [])
     if not isinstance(attached, list) or not all(
-        isinstance(row, dict) and row.get("relative") in ATTACHED_FILE_DIRS for row in attached
+        isinstance(row, dict) and row.get("relative") in (*ATTACHED_DBS, *ATTACHED_FILE_DIRS) for row in attached
     ):
         raise PortabilityError("snapshot has an invalid list of attached files")
-    declared += [(row["relative"], "dir", row.get("present")) for row in attached]
+    declared += [(row["relative"], "db" if row["relative"] in ATTACHED_DBS else "dir", row.get("present"))
+                 for row in attached]
     for relative, kind, present in declared:
         if not isinstance(present, bool):
             raise PortabilityError(
@@ -509,7 +528,7 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
         store.relative
         for store in STORE_MANIFEST
         if store.kind == "db"
-    }
+    } | set(ATTACHED_DBS)
     sqlite_paths.update(
         relative
         for relative in actual_files
@@ -522,17 +541,15 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
                 uri=True,
             )
             try:
-                result = conn.execute("PRAGMA integrity_check").fetchone()
+                sqlite_snapshot.verify(conn, relative)
             finally:
                 conn.close()
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, sqlite_snapshot.SnapshotError) as exc:
             raise PortabilityError(
                 f"restored SQLite store is unreadable: {relative}: {exc}"
             ) from exc
-        if result is None or result[0] != "ok":
-            raise PortabilityError(
-                f"restored SQLite integrity check failed: {relative}"
-            )
+        for end in ("-wal", "-shm"):    # made by looking; the copy brings none
+            Path(f"{actual_files[relative]}{end}").unlink(missing_ok=True)
 
     beads = manifest.get("beads")
     if not isinstance(beads, dict) or not isinstance(beads.get("present"), bool):
@@ -802,7 +819,7 @@ def lacking(manifest: dict) -> list[str]:
     """What a restored copy did not have, in a person's words."""
     said = []
     if "attached" not in manifest:
-        said.append("pictures and files attached to your own notes and to sessions "
+        said.append("designs, presentations, and pictures and files attached to your own notes and to sessions "
                     "(copies made before the end of December 2026 have none)")
     missing = {store.key for store in STORE_MANIFEST} - {row["key"] for row in manifest["stores"]}
     if missing:
@@ -837,6 +854,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "snapshot" and result["left_out"]:
         print("Not in this copy: " + ", ".join(
             f"{row['name']} ({_size(row['size'])})" for row in result["left_out"]), file=sys.stderr)
+    if args.command == "snapshot" and result["links_left_out"]:
+        print("Links are not copied: " + ", ".join(
+            f"{count} in {name}" for name, count in result["links_left_out"].items()), file=sys.stderr)
     if args.command == "restore":
         for what in lacking(result):
             print(f"This copy did not have {what}.", file=sys.stderr)

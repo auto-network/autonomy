@@ -129,7 +129,6 @@ _OPTIONAL = {"beads"} | set(
 # volume contract. Best-effort offsite coverage; absence is not an error.
 _OFF_MANIFEST_DATA_DIRS = (
     *ATTACHED_FILE_DIRS,
-    "experiments",
     "voice-captures",
     "voice-traces",
     "chatgpt",
