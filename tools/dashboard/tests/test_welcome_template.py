@@ -45,11 +45,11 @@ def test_ones_own_second_computer_is_told_before_anything_is_made():
     # Whoever begins here becomes another person, and an install code given
     # afterwards is not used: the way for one's own second computer stands
     # under Begin, before the name and the password, and not with an invitation.
+    # In either order of the set-up (onboarding.new_order).
     text = TEMPLATE.read_text()
-    start = text.index("step === 1 && splashSeen")
-    block = text[start:text.index("\n  </template>", start)]
-    begin = block.index('data-testid="welcome-begin"')
-    link = block.index('data-testid="welcome-second-computer"')
-    assert begin < link
-    assert 'x-show="!invited" data-testid="welcome-second-computer"' in block
-    assert "Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>." in block
+    for order, on in (("newOrder", "welcome-name-continue"), ("!newOrder", "welcome-begin")):
+        start = text.index(f'step === 1 && splashSeen && {order}"')
+        block = text[start:text.index("\n  </template>", start)]
+        assert block.index(f'data-testid="{on}"') < block.index('data-testid="welcome-second-computer"')
+        assert 'x-show="!invited" data-testid="welcome-second-computer"' in block
+        assert "Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>." in block
