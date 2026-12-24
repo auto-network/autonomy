@@ -649,7 +649,10 @@ def _helper_code() -> bytes:
     """The helper's own program, as this worker has it: another one is another
     helper, so its container is made anew with an update, whatever was updated
     by whom. Read once: a changed file brings a new worker."""
-    return hashlib.sha256(Path(helper.__file__).read_bytes()).digest()
+    digest = hashlib.sha256()
+    for module in (helper, helper.clock):       # all it has of ours
+        digest.update(Path(module.__file__).read_bytes())
+    return digest.digest()
 
 
 def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_hosts: tuple[str, ...] = ()):
