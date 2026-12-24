@@ -37,6 +37,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
     "wait-not-kept": ("It was still being prepared when the dashboard started anew.", None),
     "image-not-here": ("The image this workspace starts from isn't on this computer, and nothing here "
                        "builds it. Somebody who manages the workspace has to set that right.", None),
+    "sandbox-not-here": ("This workspace runs its sessions inside a protection that isn't installed on "
+                         "this computer, so it wasn't started. It starts on a computer that has it.", None),
     "tools-not-ready": ("The tools your sessions work with could not be prepared. Start this one "
                         "again in a moment.", None),
     "assistant-ended": ("Its assistant ended as soon as it had started.", None),

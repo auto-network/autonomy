@@ -75,6 +75,19 @@ def test_a_store_that_cannot_be_read_is_not_no_sign_in(monkeypatch):
     assert "could not be read" in server._host_credential_refusal()
 
 
+@pytest.mark.parametrize("runtime,here,kind", [
+    ("sysbox", False, "sandbox-not-here"), ("sysbox", True, "assistant-none"), ("sysbox", None, "assistant-none"),
+    ("privileged", False, "assistant-none"), ("standard", False, "assistant-none"), (None, False, "assistant-none"),
+])
+def test_a_computer_without_the_workspaces_protection(monkeypatch, runtime, here, kind):
+    """It says so before anything else, and only where Docker is sure."""
+    from agents import launch_preflight
+
+    _accounts(monkeypatch)
+    monkeypatch.setattr(launch_preflight, "runtime_available", lambda name: here)
+    assert server._no_launch_command({}, "claude", "no", runtime).kind == kind
+
+
 def test_every_sentence_is_plain():
     for kind, (sentence, needs) in [*launch_failures.KINDS.items(),
                                     *((k, (s, None)) for k, s in launch_failures.NAMED.items())]:

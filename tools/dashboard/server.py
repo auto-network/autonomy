@@ -11510,9 +11510,17 @@ def _assistant_sign_in_missing(harness: str = "claude") -> str | None:
     return "assistant-locked" if any(not a.openable for a in accounts) else "assistant-run-out"
 
 
-def _no_launch_command(cfg: dict, harness: str | None, otherwise: str) -> RuntimeError:
+def _no_launch_command(cfg: dict, harness: str | None, otherwise: str,
+                       runtime: str | None = None) -> RuntimeError:
     """The error for a launch the launcher gave up on. It names a missing
-    sign-in only when the launcher was to pick one itself."""
+    sign-in only when the launcher was to pick one itself. *runtime*: the
+    workspace's ``session_runtime``; one Docker doesn't have here comes first."""
+    from agents import launch_preflight
+    from agents.session_launcher import docker_runtime_args
+
+    needed = launch_preflight.runtime_name(docker_runtime_args(runtime)) if runtime else None
+    if needed and launch_preflight.runtime_available(needed) is False:
+        return launch_failures.LaunchFailure("sandbox-not-here")
     if not any(cfg.get(k) for k in ("account", "account_org", "claude_alias", "carried")):
         kind = _assistant_sign_in_missing(harness or "claude")
         if kind:
@@ -12148,7 +12156,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
             raise _no_launch_command({**job.config, "carried": by_member}, resolved_harness,
-                                     f"launch_session failed for project '{proj.id}'")
+                                     f"launch_session failed for project '{proj.id}'",
+                                     proj.session_runtime)
 
         tmux_cmd = [
             "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120",
@@ -12462,7 +12471,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
             raise _no_launch_command(cfg, cfg.get("harness"),
-                                     f"failed to build resume command for '{tmux_name}'")
+                                     f"failed to build resume command for '{tmux_name}'",
+                                     proj.session_runtime if kind == "project" else None)
 
         # Resume reuses the original run_dir: leftover markers from the
         # prior boot would read as instantly-completed setup. Clear before
