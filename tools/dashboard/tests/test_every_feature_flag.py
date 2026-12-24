@@ -27,6 +27,8 @@ FLAGS = {
     "layout.css_app_height": (False, "a trial for the installed iPhone app"),
     "layout.follow_keyboard": (False, "a trial for the installed iPhone app"),
     "layout.recorder_enabled": (False, "records how a page was laid out, for us, when we look for a fault"),
+    "front_page.words_above": (False, "a trial of where the front page's words stand"),
+    "front_page.words_wide": (False, "a trial of a wider text box"),
     "disclosure.publish_gate": (False, "asks the operator of this project before a push"),
 }
 
@@ -49,13 +51,15 @@ def _asked_in_python() -> dict[str, set[bool]]:
         assert isinstance(name, str) and isinstance(given, ast.Constant), f"{where}: which switch, and what without a row?"
         out.setdefault(name, set()).add(given.value)
     for path, tree in trees.items():
+        called = {name.asname or name.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                  for name in node.names if name.name == "feature_flags"}
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for call in ast.walk(function):
                 if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                         and call.func.attr == "is_enabled" and isinstance(call.func.value, ast.Name)
-                        and "feature_flags" in call.func.value.id):
+                        and call.func.value.id in called):
                     continue
                 first = call.args[0]
                 if isinstance(first, ast.Name) and first.id in {a.arg for a in function.args.args}:
@@ -69,12 +73,23 @@ def _asked_in_python() -> dict[str, set[bool]]:
 
 
 def _asked_in_the_page() -> set[str]:
+    """Every name asked for in a script or a page, the plugins' too."""
     out = set()
-    for base, ending in (("static/js", "*.js"), ("templates", "*.html")):
-        for path in (REPO / "tools/dashboard" / base).rglob(ending):
-            text = re.sub(r"(?m)^\s*(//|\*).*$", "", path.read_text(encoding="utf-8", errors="replace"))
-            out |= set(re.findall(r"_FLAG\s*=\s*['\"]([a-z_]+\.[a-z_]+)['\"]", text))
-            out |= set(re.findall(r"flags(?:'\))?\.get\(\s*['\"]([a-z_]+\.[a-z_]+)['\"]", text))
+    for path in (REPO / "tools").rglob("*"):
+        if path.suffix not in (".js", ".mjs", ".html") or {"tests", "vendor", "node_modules"} & set(path.parts) \
+                or path.name.endswith((".test.js", ".min.js")):
+            continue
+        text = re.sub(r"(?m)^\s*(//|\*).*$", "", path.read_text(encoding="utf-8", errors="replace"))
+        # Whoever takes hold of the switches names at least one, whatever it
+        # calls the thing it asks.
+        if not re.search(r"store\(\s*['\"]flags['\"]\s*\)|\bAutonomy\.flags\b", text) \
+                or path.name == "feature-flags.js":
+            continue
+        kept = dict(re.findall(r"\b([A-Z][A-Z_]*)\s*=\s*['\"]([a-z_]+\.[a-z_]+)['\"]", text))
+        asked = {name[1:-1] if name[0] in "'\"" else kept.get(name)
+                 for name in re.findall(r"\.get\(\s*(['\"][a-z_]+\.[a-z_]+['\"]|[A-Z][A-Z_]*)\s*\)", text)}
+        assert asked and None not in asked, f"{path.relative_to(REPO)}: which switches does it ask for?"
+        out |= asked
     return out
 
 
