@@ -16,6 +16,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -124,7 +125,35 @@ def publish(registry_db, target_uuid: str, target_type: str) -> str:
                         target_type=target_type)
 
 
-def cache_grant(settings_ops, schema, token: str, target_uuid: str, target_type: str):
+def link_fragment(key: KeyPair) -> str:
+    """The link's own public key, as it stands behind the # of its address."""
+    return base64.urlsafe_b64encode(bytes.fromhex(key.public_hex)).decode().rstrip("=")
+
+
+def run_connector(config_path: str) -> None:
+    """The serving connector, in a process of its own (``--connector``), with
+    the production handler. Each link's key comes from the harness's file, not
+    from a vault; everything a viewer meets is the real thing."""
+    import asyncio
+
+    from tools.dashboard import link_serving
+    from tools.network.idkit import DelegationCert
+    from tools.network.relaykit.connector import TunnelConnector
+
+    config = json.loads(Path(config_path).read_text())
+    keys = {token: KeyPair.from_private_hex(seed) for token, seed in config["links"].items()}
+    connector = TunnelConnector(
+        config["relay"], ORG_UUID,
+        KeyPair.from_private_hex(config["key"]), DelegationCert.from_json(config["cert"]),
+        handler=link_serving.make_grant_handler(GRAPH_ORG),
+        channel_authorization_for=lambda token: {"protocol": "public-link", "key": keys[token]},
+        machine_key=KeyPair.generate(), min_backoff=0.1, max_backoff=1.0,
+    )
+    asyncio.run(connector.run())
+
+
+def cache_grant(settings_ops, schema, token: str, target_uuid: str, target_type: str,
+                channel_pub: str):
     settings_ops.add_setting(
         schema.NETWORK_LINK_GRANT_SET_ID,
         schema.NETWORK_LINK_GRANT_REVISION,
@@ -135,6 +164,7 @@ def cache_grant(settings_ops, schema, token: str, target_uuid: str, target_type:
             "target_uuid": target_uuid,
             "target_type": target_type,
             "meta": {},
+            "channel_pub": channel_pub,
             "subject": {"kind": "operator", "id": "browser-harness"},
             "issued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         },
@@ -144,11 +174,8 @@ def cache_grant(settings_ops, schema, token: str, target_uuid: str, target_type:
 
 def main() -> int:
     tmp = Path("/tmp/autonet-rich-harness")
-    tmp.mkdir(exist_ok=True)
-    for name in ("registry.db", "graph.db", "designs.db"):
-        path = tmp / name
-        if path.exists():
-            path.unlink()
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "orgs").mkdir(parents=True)
 
     remote_port = free_port()
     remote = ThreadingHTTPServer(("127.0.0.1", remote_port), RemoteHandler)
@@ -158,16 +185,22 @@ def main() -> int:
     # The viewer is a build artifact (relay_viewer/.build), never checked in.
     from tools.dashboard.scripts import build_relay_note_viewer
     RemoteHandler.viewer_bytes = build_relay_note_viewer.build().encode()
+    # The connector serves the same bytes from there.
+    build_relay_note_viewer.main()
 
     env = {
         **os.environ,
         "PYTHONPATH": str(REPO),
-        "GRAPH_DB": str(tmp / "graph.db"),
+        "AUTONOMY_DATA_ROOT": str(tmp),
+        "AUTONOMY_ORGS_DIR": str(tmp / "orgs"),
         "GRAPH_ORG": GRAPH_ORG,
         "EXPERIMENTS_DB": str(tmp / "designs.db"),
     }
+    env.pop("GRAPH_DB", None)
+    os.environ.pop("GRAPH_DB", None)
     os.environ.update({
-        "GRAPH_DB": env["GRAPH_DB"],
+        "AUTONOMY_DATA_ROOT": env["AUTONOMY_DATA_ROOT"],
+        "AUTONOMY_ORGS_DIR": env["AUTONOMY_ORGS_DIR"],
         "GRAPH_ORG": GRAPH_ORG,
         "EXPERIMENTS_DB": env["EXPERIMENTS_DB"],
     })
@@ -181,6 +214,7 @@ def main() -> int:
     from agents import workspace_settings
 
     GraphDB.close_all_pooled()
+    GraphDB.create_org_db(GRAPH_ORG, type_="shared", path=tmp / "orgs" / f"{GRAPH_ORG}.db").close()
     design_db.DB_PATH = tmp / "designs.db"
     design_db._initialized = False
     settings_ops.add_setting(
@@ -280,17 +314,19 @@ print('highlighted')
         note_token = publish(registry_db, note["id"], "note")
         design_token = publish(registry_db, design, "design")
 
-        cache_grant(settings_ops, schema, note_token, note["id"], "note")
-        cache_grant(settings_ops, schema, design_token, design, "design")
+        note_key, design_key = KeyPair.generate(), KeyPair.generate()
+        cache_grant(settings_ops, schema, note_token, note["id"], "note", note_key.public_hex)
+        cache_grant(settings_ops, schema, design_token, design, "design", design_key.public_hex)
 
-        key_file, cert_file = tmp / "key.hex", tmp / "cert.json"
-        key_file.write_text(serve_key.private_hex)
-        cert_file.write_text(serve_cert.to_json().decode("ascii"))
+        config = tmp / "connector.json"
+        config.write_text(json.dumps({
+            "relay": f"ws://127.0.0.1:{reg_port}",
+            "key": serve_key.private_hex, "cert": serve_cert.to_json().decode("ascii"),
+            "links": {note_token: note_key.private_hex, design_token: design_key.private_hex},
+        }))
         connector = subprocess.Popen(
-            [sys.executable, "-m", "tools.dashboard.link_serving",
-             "--relay", f"ws://127.0.0.1:{reg_port}", "--org", ORG_UUID,
-             "--key-file", str(key_file), "--cert-file", str(cert_file),
-             "--graph-org", GRAPH_ORG, "--min-backoff", "0.1"],
+            [sys.executable, "-m", "tools.network.relaykit.tests.bootloader_harness",
+             "--connector", str(config)],
             cwd=str(REPO), env=env,
             stdout=open(tmp / "connector.log", "wb"), stderr=subprocess.STDOUT,
         )
@@ -298,6 +334,8 @@ print('highlighted')
         time.sleep(2)
 
         base = f"http://127.0.0.1:{reg_port}"
+        note_url = f"{base}/l/{note_token}#{link_fragment(note_key)}"
+        design_url = f"{base}/l/{design_token}#{link_fragment(design_key)}"
 
         # First exercise the exact generated viewer as a top-level page, where
         # its DOM is directly inspectable. The full relay run below proves the
@@ -319,9 +357,11 @@ print('highlighted')
             f"const raw=atob({json.dumps(png_b64)});"
             "const bytes=new Uint8Array(raw.length);"
             "for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);"
-            "window.postMessage({v:1,op:'content',"
-            f"title:'Direct Viewer',markdown:{json.dumps(direct_markdown)},"
-            "parts:[{ref:'own',mime:'image/png',bytes:bytes.buffer}]},'*',[bytes.buffer]);"
+            "const text=(value)=>new TextEncoder().encode(value).buffer;"
+            "window.postMessage({v:1,op:'parts',parts:["
+            "{ref:'note',mime:'application/json',bytes:text('{\"title\":\"Direct Viewer\"}')},"
+            f"{{ref:'markdown',mime:'text/markdown',bytes:text({json.dumps(direct_markdown)})}},"
+            "{ref:'own',mime:'image/png',bytes:bytes.buffer}]},'*');"
             "return true;})()"
         )
         direct = None
@@ -367,7 +407,7 @@ print('highlighted')
         if direct != direct_expected:
             failures.append(f"direct viewer behavior mismatch: {direct}")
 
-        ab("open", f"{base}/l/{note_token}")
+        ab("open", note_url)
         state = wait_main_phase("rendered")
         if state.get("phase") != "rendered":
             failures.append(f"note outer frame did not render: {state}")
@@ -430,7 +470,7 @@ print('highlighted')
                 elif tabs_after > tabs_before:
                     ab("tab", "close")
 
-        RemoteHandler.embed_url = f"{base}/l/{note_token}"
+        RemoteHandler.embed_url = note_url
         ab("open", f"http://127.0.0.1:{remote_port}/embed.html")
         time.sleep(1)
         framed_snapshot = ab("snapshot")
@@ -445,7 +485,7 @@ print('highlighted')
         elif any(ref is not None for ref in image_requests):
             failures.append(f"remote request leaked Referer: {RemoteHandler.requests}")
 
-        ab("open", f"{base}/l/{design_token}")
+        ab("open", design_url)
         state = wait_main_phase("rendered")
         if state.get("phase") != "rendered":
             failures.append(f"design outer frame did not render: {state}")
@@ -457,7 +497,7 @@ print('highlighted')
         connector.terminate()
         connector.wait(timeout=5)
         time.sleep(0.5)
-        ab("open", f"{base}/l/{note_token}")
+        ab("open", note_url)
         offline = wait_main_phase("error")
         offline_view = ab_eval(
             "JSON.stringify({phase:window.autonet.state.phase,"
@@ -515,4 +555,7 @@ print('highlighted')
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:2] == ["--connector"]:
+        run_connector(sys.argv[2])
+    else:
+        sys.exit(main())
