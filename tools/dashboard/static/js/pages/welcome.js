@@ -380,7 +380,7 @@ function welcomeApp() {
           return;
         }
       } catch (e) {
-        this.handoffError = (e && e.message) || 'This dashboard could not open your new address. Try again in a moment.';
+        this.handoffError = this.saidPlainly(e);
         return;
       } finally { this.handoffBusy = false; }
       return this.goToFinal();
@@ -607,7 +607,9 @@ function welcomeApp() {
           }
         } catch (e) { /* the full answer, or asking again */ }
       }
-      this.reachSettle();
+      // What the choice proposes comes with the full answer only; before it
+      // there would be nothing but the stopgap names.
+      if (this.reach && this.reach.recorded) this.reachSettle();
       this.readFullReach().then((read) => this.reachAnswered(read));
     },
     // An answer that didn't come is not "nothing chosen yet": while nothing
@@ -904,7 +906,7 @@ function welcomeApp() {
         if (this.reachChoice === 'autonomy' && this.reachLive()) this.startHandoffCountdown();
         window.dispatchEvent(new Event('autonomy:remote-access-changed'));
       } catch (error) {
-        this.reachError = (error && error.message) || String(error);
+        this.reachError = this.saidPlainly(error);
       } finally {
         this.reachBusy = false;
       }
@@ -1342,14 +1344,13 @@ function welcomeApp() {
     async beginHeld() {
       var ob = window.AutonomyOnboarding;
       if (!ob || !ob.beginHeld) throw new Error('This page didn\u2019t load completely. Reload it and try again.');
+      // Before there is a key nothing can be recorded. Said before it is made:
+      // making it lets the page look again, and the choice has to stay where
+      // it is (never 'One moment…' in the middle of the tap). What it proposes
+      // is asked for behind it.
+      if (!this.reach) this.reach = { recorded: false };
       await ob.beginHeld({ name: this.heldName });
-      // Whoever has just made the key on this page knows nothing is recorded:
-      // the choice stays where it is (never 'One moment…' in the middle of the
-      // tap), and what it proposes is asked for behind it.
-      if (!this.reach) {
-        this.reach = { recorded: false };
-        this.refreshReach();
-      }
+      this.refreshReach();
       this.hasIdentity = true;
       this.heldUnfinished = true;
       var P = window.AutonomyInitialsPicture;

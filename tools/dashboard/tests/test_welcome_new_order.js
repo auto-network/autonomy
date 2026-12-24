@@ -222,3 +222,82 @@ it('Continue on the name asks what the choice proposes, and the choice stands wh
   assert.equal(asked, 1);
   assert.equal(p.step, 2, 'never One moment before there is a key');
 });
+
+/** A new person at the choice, name given, nothing made yet; the real submitReach() and beginHeld(). */
+function atTheChoice({ offer = 'chosen', names = null, publish }) {
+  const { p } = page({ held: 'here', key: { beginHeld: async () => { await p.refresh(); return { ok: true }; } } });
+  const steps = [];
+  p.refreshReach = require('../static/js/pages/welcome.js').welcomeApp().refreshReach;
+  p.reachAwayFromFinal = () => false;
+  p.later = () => 0; p.forget = () => {};
+  window.AutonomyRegistry = { offer: async () => { steps.push(p.step); return offer; } };
+  global.fetch = async (url) => {
+    if (url.startsWith('/api/network/remote-access/status')) { steps.push(p.step); return url.endsWith('stored=1') ? { ok: true, json: async () => ({ status: { recorded: false } }) } : new Promise(() => {}); }
+    if (url === '/api/network/remote-access/publish') { steps.push(p.step); return publish(); }
+    return { ok: true, json: async () => (url === '/api/identity/status' ? { personal_identity: { display_name: 'Maya Chen' } } : {}) };
+  };
+  p.loadNames = async function () { if (names) this.names = names; };
+  p.nameDraft = 'Maya Chen'; p.nameContinue();
+  p.reachChoice = 'autonomy'; p.reachCanSubmit = () => true;
+  return { p, steps };
+}
+
+it('Not now at Register: the choice never went away and can be tapped again', async () => {
+  const { p, steps } = atTheChoice({ offer: 'declined' });
+  await p.submitReach();
+  assert.deepEqual([p.step, p.reachBusy, p.reachChoice, p.hasIdentity], [2, false, 'local', true]);
+  assert.ok(steps.length && steps.every((s) => s === 2), steps.join());
+});
+
+it('a name has to be chosen: its field stands on the page', async () => {
+  const { p } = atTheChoice({});
+  p.namesMode = () => true; p.reachNameOk = () => false;
+  await p.submitReach();
+  assert.deepEqual([p.step, p.reachBusy], [2, false]);
+});
+
+it('publishing is refused: its sentence is seen, and nothing proposed was made up meanwhile', async () => {
+  const { p } = atTheChoice({ publish: async () => ({ ok: false, status: 503, json: async () => ({ ok: false, error: 'not_published' }) }) });
+  p.namesMode = () => false;
+  await p.submitReach();
+  assert.deepEqual([p.step, p.reachBusy, p.reachMachine || ''], [2, false, '']);
+  assert.ok(p.reachError);
+});
+
+it('a broken connection at the choice and at Open it is said in the pages\u2019 own words', async () => {
+  const { p } = page({ held: 'finished', key: { openAddress: async () => { throw new TypeError('Failed to fetch'); } } });
+  p.hasIdentity = true; p.newOrder = false; p.reach = { recorded: false }; p.reachChoice = 'local'; p.reachCanSubmit = () => true;
+  p.names = { mode: '' };
+  global.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  await p.submitReach();
+  assert.match(p.reachError, /didn\u2019t answer/);
+  await p.openReadyAddress();
+  assert.match(p.handoffError, /didn\u2019t answer/);
+});
+
+it('the choice proposes this computer\u2019s name before there is a key; what was typed stays', async () => {
+  for (const [typed, stands] of [['', 'studio'], ['atelier', 'atelier']]) {
+    const { p } = page({ held: 'none' });
+    p.checkReachMachine = () => {};
+    p.refreshReach = require('../static/js/pages/welcome.js').welcomeApp().refreshReach;
+    global.fetch = async () => ({ ok: true, json: async () => ({ status: { recorded: false, default_machine: 'studio', address: null } }) });
+    p.nameDraft = 'Maya Chen'; p.reachMachine = typed;
+    p.nameContinue();
+    assert.equal(p.step, 2);
+    await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([p.reachMachine, p.step, p.hasIdentity], [stands, 2, false]);
+  }
+});
+
+it('known before the key that nothing is recorded: the address to propose is still asked for after it', async () => {
+  const { p } = atTheChoice({ offer: 'declined' });
+  const before = global.fetch;
+  global.fetch = async (url) => (url === '/api/network/remote-access/status'
+    ? { ok: true, json: async () => ({ status: { recorded: false, default_machine: 'studio', address: p.hasIdentity ? { default_slug: 'maya-chen', app: 'studio' } : null } }) } : before(url));
+  p.checkReachMachine = p.checkReachLabel = () => {};
+  await new Promise((done) => setTimeout(done, 5));
+  p.reach = { recorded: false, address: null };
+  await p.submitReach();
+  await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual([p.step, p.reachLabel, p.reachAddress && p.reachAddress.app], [2, 'maya-chen', 'studio']);
+});
