@@ -21,7 +21,9 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 FOLDER = "trackers-of-sessions"
-FILES = ("metadata.json", "config.yaml", "credentials.env")
+#: Only the password's is closed. Were the others not readable in a session, its
+#: bd would ask the dashboard without a word.
+FILES = {"metadata.json": 0o644, "config.yaml": 0o644, "credentials.env": 0o600}
 _ORG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 _MOST = 1 << 20
 
@@ -46,11 +48,12 @@ def folder(org: str | None, *, beads_root: Path, data_root: Path) -> Path:
     if org and not _ORG.fullmatch(str(org)):
         raise ValueError(f"no organization is called {org!r}")
     given = data_root / FOLDER / (f"org-{org}" if org else "no-org")
-    given.mkdir(mode=0o700, parents=True, exist_ok=True)
+    given.mkdir(parents=True, exist_ok=True)
+    given.chmod(0o755)
     source = original(org, beads_root)
-    for name in FILES:
+    for name, mode in FILES.items():
         try:
-            _put(given, name, None if source is None else _read(source / name))
+            _put(given, name, None if source is None else _read(source / name), mode)
         except OSError as exc:
             logger.warning("beads: %s of the sessions of %r could not be written: %s", name, org, exc)
     # A mask lies on it (build_mount_plan). Left to Docker, two first starts at
@@ -74,7 +77,7 @@ def _read(file: Path) -> bytes | None:
         return opened.read(_MOST)
 
 
-def _put(given: Path, name: str, content: bytes | None) -> None:
+def _put(given: Path, name: str, content: bytes | None, mode: int) -> None:
     """*content* as *name*, whatever a session left in its place."""
     if content is None:
         (given / name).unlink(missing_ok=True)
@@ -83,6 +86,7 @@ def _put(given: Path, name: str, content: bytes | None) -> None:
     try:
         with open(os.open(beside, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "wb") as f:
             f.write(content)
+            os.fchmod(f.fileno(), mode)
         os.replace(beside, given / name)
     finally:
         beside.unlink(missing_ok=True)

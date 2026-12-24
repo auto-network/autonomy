@@ -43,7 +43,9 @@ def test_a_session_has_its_own_organizations_tracker_in_a_folder_of_its_own(trac
     given = _given(trackers, "shed")
     assert _database(given) == "shed" and "pw-shed" in (given / "credentials.env").read_text()
     assert trackers / ".beads" not in (given, *given.parents)
-    assert not (given / "orgs").exists() and (given / "credentials.env").stat().st_mode & 0o077 == 0
+    assert not (given / "orgs").exists()
+    modes = {p.name: p.stat().st_mode & 0o777 for p in (given, given / "metadata.json", given / "credentials.env")}
+    assert modes == {given.name: 0o755, "metadata.json": 0o644, "credentials.env": 0o600}
     assert (given / ".beads-credential-key").read_bytes() == b""
 
 
