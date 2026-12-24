@@ -59,3 +59,78 @@ def test_the_handovers_are_read_once_for_all_requests(page, reads, monkeypatch):
     reads.clear()
     assert sorted(v["ref"] for v in svc.view(ORG)) == ["s0@alpha", "s2@alpha", "s2@alpha", "s3@alpha", "s4@alpha", "s5@alpha"]
     assert times(reads, SUCCESSOR_SET_ID) == 1
+
+
+@pytest.fixture
+def requests(page, monkeypatch):  # noqa: F811
+    """Lines of every kind, new and old, in a store and beside one that leaves nothing out."""
+    from tools.dashboard.plugins.summary import asked
+
+    monkeypatch.setattr(runtime, "_ASKED", None)
+    svc = runtime.asked_service()
+    landed = ({"p-old": iso(50), "p-new": iso(3)}, {"p-waits": iso(40)}, {"p-gone": iso(45)})
+    svc.code = type("Code", (), {"read": lambda self: landed})()
+    svc.tasks = asked.Tasks(lambda org, ids: {i: "closed" if "closed" in i else "open" for i in ids})  # noqa: F811
+
+    def add(rid, days, updated=None, **more):
+        svc.store.write(ORG, f"s1@tag:{rid}", {"session_ref": "s1@alpha", "line": rid, "words": rid, "at": iso(days),
+                                               "updated_at": iso(days if updated is None else updated), **more})
+
+    def commits(*patches):
+        return [{"id": "c", "patch": p} for p in patches]
+    for age, days in (("new", 2), ("old", 60)):
+        add(f"{age}-heard", days)
+        add(f"{age}-declined", days, declined="no")
+        add(f"{age}-done", days, result="yes")
+        add(f"{age}-repeats", days, same_as="old-heard")
+        add(f"{age}-live", days, commits=commits("p-old"))
+        add(f"{age}-live-since-days", days, commits=commits("p-old", "p-new"))
+        add(f"{age}-one-piece", days, commits=commits("p-old", "p-other"))
+        add(f"{age}-built", days, commits=commits("p-waits"))
+        add(f"{age}-taken-out", days, commits=commits("p-gone"))
+        add(f"{age}-begun", days, begun=iso(days), commits=commits("p-old"))
+        add(f"{age}-task-open", days, bead="x-open", commits=commits("p-old"))
+        add(f"{age}-task-closed", days, bead="x-closed", commits=commits("p-old"))
+    add("old-declined-today", 60, 0, declined="no")
+    add("old-said-of-late", 60, result="yes", said_at=iso(70))
+    svc.refresh_tasks(ORG)
+    every = runtime._SetStore(svc.store.set_id)             # reads all of them, as it was before
+    plain = asked.AskedService(every, code=svc.code, tasks=svc.tasks, message=svc.message, follow=svc.follow)
+    return svc, plain, add
+
+
+def test_finished_requests_are_not_read_and_the_page_says_the_same(requests, reads):
+    svc, plain, add = requests
+    was = plain.view(ORG)
+    left_out = {"old-declined", "old-done", "old-live", "old-said-of-late", "old-task-closed"}
+    assert {v["id"] for v in was} == {k.split(":")[1] for k, _r in plain.store.rows(ORG)} - left_out - {"new-repeats", "old-repeats"}
+    reads.clear()
+    assert svc.view(ORG) == was
+    checked = dict(reads)[svc.store.set_id]
+    assert checked == len(was) + 1                          # and the one whose task only the tracker knows
+    for i in range(20):
+        add(f"done{i}", 60, result="yes")
+        add(f"live{i}", 60, commits=[{"id": "c", "patch": "p-old"}])
+    reads.clear()
+    assert svc.view(ORG) == was and dict(reads)[svc.store.set_id] == checked
+    reads.clear()
+    svc.refresh_tasks(ORG)
+    assert dict(reads)[svc.store.set_id] == 4               # those with a task
+
+
+def test_one_request_is_found_by_its_id_however_old_it_is(requests, reads, monkeypatch):
+    svc, plain, _add = requests
+    for rid in ("old-done", "new-repeats", "old-live", "none", "done"):
+        assert svc.one(ORG, rid) == plain.one(ORG, rid)
+    reads.clear()
+    assert svc.one(ORG, "old-done") and dict(reads)[svc.store.set_id] == 1
+    # The marks of what they put away stay while the line is there.
+    from tools.dashboard.plugins.summary import lines, seen
+    book = seen.SeenBook(seen.MemorySeenStore())
+    monkeypatch.setattr(runtime, "_SEEN", book)
+    keep = {runtime.ASKED_AWAY + "old-done": iso(60), lines.AWAY + "old-repeats": iso(60) + "/closed"}
+    book.store.rows.update({**keep, runtime.ASKED_AWAY + "none": iso(60)})
+    book.mark("s1@tag:q", iso(0))
+    reads.clear()
+    runtime.flush_seen()
+    assert set(book.store.rows) == {*keep, "s1@tag:q"} and dict(reads)[svc.store.set_id] == 2

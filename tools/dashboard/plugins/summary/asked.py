@@ -261,7 +261,15 @@ class AskedService:
         return found
 
     def _row(self, org: str, rid: str) -> tuple[str, dict] | None:
-        return next(((k, r) for k, r in self.store.rows(org) if k.rpartition(":")[2] == rid), None)
+        return next(iter(self.with_ids(org, [rid])), None)
+
+    def with_ids(self, org: str, ids) -> list[tuple[str, dict]]:
+        """The rows of the lines *ids*, repeated ones too."""
+        ids = set(ids)
+        if not ids:
+            return []
+        read = getattr(self.store, "with_ids", None)
+        return [(k, r) for k, r in (read(org, ids) if read else self.store.rows(org)) if k.rpartition(":")[2] in ids]
 
     def one(self, org: str, rid: str) -> dict | None:
         """The line *rid* as :meth:`view` has it, however old it is."""
@@ -298,7 +306,7 @@ class AskedService:
             problems.append(f"{holder} is not a running session of this organization.")
         if said_at and (not asks._ts(said_at) or said_at > row["updated_at"]):
             problems.append("--said-at takes a past time in UTC, such as 2026-12-23T01:00:00Z.")
-        if same_as and (key.endswith(":" + same_as) or not any(k.endswith(":" + same_as) and not r.get("same_as") for k, r in self.store.rows(org))):
+        if same_as and (key.endswith(":" + same_as) or not any(not r.get("same_as") for _k, r in self.with_ids(org, [same_as]))):
             problems.append(f"--same-as takes the id of another request that is on the page; {same_as} isn't one.")
         if bead and not re.fullmatch(r"[a-z0-9]+-[a-z0-9.]{2,20}", bead):
             problems.append("--bead takes one task id.")
@@ -367,13 +375,17 @@ class AskedService:
 
     def refresh_tasks(self, org: str) -> None:
         """The asks loop: read every linked task again, new ones too."""
-        self.tasks.refresh(org, sorted({r["bead"] for _k, r in self.store.rows(org) if r.get("bead") and not r.get("same_as")}))
+        self.tasks.refresh(org, sorted({r["bead"] for _k, r in getattr(self.store, "with_tasks", self.store.rows)(org) if r.get("bead") and not r.get("same_as")}))
 
     def view(self, org: str) -> list[dict]:
-        """Every request, newest first."""
-        now = self.clock()
-        rows = [(k, r) for k, r in self.store.rows(org) if not r.get("same_as")]
-        code, status, closed = self._code(), self._statuses(org, [r for _k, r in rows]), self.closed()
+        """Every request, newest first, without those finished over a month ago."""
+        now, code, read = self.clock(), self._code(), getattr(self.store, "current", None)
+        if read:                                # a day more than KEEP_S: the last word on what is left out is below
+            before = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(now - KEEP_S - 86400))
+            rows = read(org, before, [p for p, at in code[0].items() if at < before])
+        else:
+            rows = [(k, r) for k, r in self.store.rows(org) if not r.get("same_as")]
+        status, closed = self._statuses(org, [r for _k, r in rows]), self.closed()
         follow = self.follows(org)
         out = [{**v, "ref": follow(org, v["ref"])} for v in (self._view(k, r, code, status, closed.get(k.rpartition(":")[2], "")) for k, r in rows)]
         return sorted((v for v in out if v["state"] not in DONE or now - asks._ts(v["since"]) < KEEP_S or now - asks._ts(v["at"]) < KEEP_S),

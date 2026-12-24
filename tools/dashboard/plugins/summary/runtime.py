@@ -1341,6 +1341,32 @@ class _SetStore:
         ready(org)
 
 
+class _RequestStore(_SetStore):
+    """The lines of "You asked for". What each read leaves out, the database
+    passes over; MemorySetStore, which has none of these, gives every row."""
+
+    def with_ids(self, org: str, ids) -> list[tuple[str, dict]]:
+        return own_rows(org, self.set_id, only=(
+            """substr("key", instr("key", ':') + 1) IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(ids)),)))
+
+    def with_tasks(self, org: str) -> list[tuple[str, dict]]:
+        return own_rows(org, self.set_id, only=("ifnull(json_extract(payload, '$.bead'), '') != ''", ()))
+
+    def current(self, org: str, before: str, landed) -> list[tuple[str, dict]]:
+        """Without the lines that repeat another, and without those that were
+        named and finished before *before*: declined, done, or by commits that
+        are all among *landed*, the patches live since before then. One with a
+        task or only begun may still change, so it is read."""
+        old = "max(ifnull(json_extract(payload, '$.said_at'), ''), json_extract(payload, '$.at')) < ?"
+        def none(name):
+            return f"ifnull(json_extract(payload, '$.{name}'), '') = ''"
+        return own_rows(org, self.set_id, only=(
+            f"{none('same_as')} AND NOT ({old} AND CASE WHEN {none('declined')} AND {none('result')} THEN {none('bead')} AND {none('begun')}"
+            " AND ifnull(json_array_length(payload, '$.commits'), 0) > 0"
+            " AND NOT EXISTS (SELECT 1 FROM json_each(payload, '$.commits') c WHERE json_extract(c.value, '$.patch') NOT IN (SELECT value FROM json_each(?)))"
+            " ELSE json_extract(payload, '$.updated_at') < ? END)", (before, json.dumps(sorted(landed)), before)))
+
+
 class MemorySetStore:
     def __init__(self, schema: str) -> None:
         self._rows: dict[tuple[str, str], dict] = {}
@@ -2091,7 +2117,7 @@ def asked_service():
     if _ASKED is None:
         from tools.dashboard.plugins.summary import asked, lines
         _ASKED = asked.AskedService(
-            MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
+            MemorySetStore("SessionRequestV1") if MOCK else _RequestStore(REQUEST_SET_ID), code=asked.RUNNING,
             tasks=asked.Tasks((lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _read_task_statuses),
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
             follow=lambda org, ref: succession().follow(org, ref), follows=lambda org: succession().follows(org)[0], known=_running_ref,
@@ -2696,7 +2722,8 @@ def flush_seen() -> int:
             return set()
         cards = {k: r for org in got.members for k, r in ask_service().current(org)}
         from tools.dashboard.plugins.summary import lines
-        requests = {mark + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().store.rows(org) for mark in (ASKED_AWAY, lines.AWAY)}
+        marked = {k[len(mark):] for k in stored for mark in (ASKED_AWAY, lines.AWAY) if k.startswith(mark)}
+        requests = {mark + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().with_ids(org, marked) for mark in (ASKED_AWAY, lines.AWAY)}
         return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
             not on_page(cards[k], now) if k in cards else at < old)}
     return seen_book().flush(gone)
