@@ -33,7 +33,9 @@ def test_the_server_accepts_the_passkey_as_an_alternative_root_factor():
                           "credentialId": "Y3JlZGVudGlhbC1pZA"}),
     )
     out = json.loads(proc.stdout)
-    assert "PRF" in out["refused"]  # a passkey with no PRF cannot hold the identity
+    # Without PRF: the entry Credentials writes, and what opens the key untouched.
+    assert out["signsIn"] == [{"op": "enroll_passkey", "access": True, "factor": {
+        "factor_id": "pk.def456", "type": "passkey", "credential_id": "Y3JlZGVudGlhbC1pZA", "recipients": []}}]
     env = parse_armored_envelope(out["armor"])
     projected = project_operations({
         "generation": env["generation"], "root_pub": env["root_pub"], "factors": env["factors"],

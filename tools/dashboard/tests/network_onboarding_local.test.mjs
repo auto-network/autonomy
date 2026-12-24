@@ -207,7 +207,7 @@ async function secureWithPasskey(w) {
 
 test('a new passkey is granted as a root factor with the same password', async () => {
   const grants = [];
-  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async (opts) => { grants.push([opts.password, opts.enrolled.credential_id]); } } });
+  const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async (opts) => { grants.push([opts.password, opts.enrolled.credential_id]); return { holds: true }; } } });
   await secureWithPasskey(w);
   assert.deepEqual(calls.enrolled, ['This device']);
   assert.deepEqual(grants, [['correct-horse-battery', 'cred-1']]);
@@ -217,7 +217,7 @@ test('a new passkey is granted as a root factor with the same password', async (
 // Only the signed policy lets a passkey in. One that isn't entered there
 // opens nothing, so it is taken back and said; nobody goes on with it.
 test('a passkey that could not be entered is taken back, and the step says so', async () => {
-  for (const [why, said] of [['this passkey has no PRF, so it can sign in', /can.t open Autonomy, so nothing was added/], ['Failed to fetch', /couldn.t be added/]]) {
+  for (const [why, said] of [['Failed to fetch', /couldn.t be added/]]) {
     const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error(why); } } });
     const asked = [], real = w.fetch;
     w.fetch = async (url, options) => { if ((options || {}).method === 'DELETE') { asked.push(String(url)); return { ok: true, json: async () => ({ ok: true }) }; } return real(url, options); };

@@ -24,7 +24,7 @@ const envelope = await parseFactorPolicyArmor(armor);
 const operations = rootFactorOperations(envelope, {
   credential_id: req.credentialId, factor_recipient_public_key: recipient, label: 'This Mac',
 }, { factorId: 'pk.abc123', createdAt: '2026-12-04T00:00:00Z' });
-let refused = null;
-try { rootFactorOperations(envelope, { credential_id: req.credentialId, factor_recipient_public_key: null }); }
-catch (e) { refused = e.message; }
-process.stdout.write(JSON.stringify({ armor, operations, recipient, refused }));
+const signsIn = rootFactorOperations(envelope, {
+  credential_id: req.credentialId, factor_recipient_public_key: null, label: 'A key',
+}, { factorId: 'pk.def456' });
+process.stdout.write(JSON.stringify({ armor, operations, recipient, signsIn }));

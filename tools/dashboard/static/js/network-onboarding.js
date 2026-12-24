@@ -827,18 +827,16 @@
       }
     } catch (e) { /* it counts for nothing anyway: the status says lets_in */ }
     console.warn('[onboarding] the passkey was not entered:', (why && why.message) || why);
-    throw Object.assign(new Error(/no PRF/.test((why && why.message) || '')
-      ? 'This passkey can\u2019t open Autonomy, so nothing was added. Try another one, for example this device\u2019s own, or choose Not now.'
-      : 'The passkey couldn\u2019t be added. Try again, or choose Not now.'), { name: 'PasskeyNotUsable' });
+    throw Object.assign(new Error('The passkey couldn\u2019t be added. Try again, or choose Not now.'), { name: 'PasskeyNotUsable' });
   }
 
-  // Enter the passkey in the policy; it opens the identity on its own then.
+  // Enter the passkey in the policy. Whether it also opens the identity on its
+  // own; one that can't hold the key signs in only.
   async function _passkeyOpens(enrolled, password) {
     var rootFactor;
     try {
       rootFactor = await _deps.load('./ceremony/passkey-root-factor.js');
-      await rootFactor.grantPasskeyRootFactor({ password: password, enrolled: enrolled });
-      return true;
+      return (await rootFactor.grantPasskeyRootFactor({ password: password, enrolled: enrolled })).holds;
     } catch (e) {
       return _takeBack(enrolled, e);
     }

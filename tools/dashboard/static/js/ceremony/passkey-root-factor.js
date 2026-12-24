@@ -14,8 +14,10 @@
  *     policy granting it (OR beside the password: either one reaches the root,
  *     never both required).
  *
- * A passkey without PRF has no recipient and cannot be a root factor; the call
- * then refuses, and the passkey stays a sign-in only.
+ * A passkey without PRF has no recipient and cannot be a root factor. It is
+ * entered for signing in only, the same entry Credentials writes: access on,
+ * no recipient, the root policy untouched. Without an entry it would open
+ * nothing at all.
  */
 import {
   buildFactorPolicyArmor,
@@ -51,12 +53,9 @@ async function postJson(fetchImpl, path, payload) {
   return r.json().catch(() => ({ ok: false, error: 'unreadable server response' }));
 }
 
-/** The operations that make *enrolled* a root factor of *envelope*: pure. */
+/** The operations that enter *enrolled* in *envelope*, as a root factor when it can hold the key: pure. */
 export function rootFactorOperations(envelope, enrolled, { factorId = 'pk.' + randHex(6), createdAt = nowIso() } = {}) {
   if (!enrolled || !enrolled.credential_id) throw new Error('no enrolled passkey to grant');
-  if (!enrolled.factor_recipient_public_key) {
-    throw new Error('this passkey has no PRF, so it can sign in but cannot hold your identity');
-  }
   if ((envelope.factors || []).some((f) => f.type === 'passkey' && f.credential_id === enrolled.credential_id)) {
     throw new Error('this passkey is already a factor of your identity');
   }
@@ -64,12 +63,13 @@ export function rootFactorOperations(envelope, enrolled, { factorId = 'pk.' + ra
     factor_id: factorId,
     type: 'passkey',
     credential_id: enrolled.credential_id,
-    recipients: [{
+    recipients: !enrolled.factor_recipient_public_key ? [] : [{
       recipient_public_key: enrolled.factor_recipient_public_key,
       label: enrolled.label || 'This device',
       created_at: createdAt,
     }],
   };
+  if (!factor.recipients.length) return [{ op: 'enroll_passkey', factor, access: true }];
   const typeOf = (fid) => (fid === factorId ? 'passkey'
     : ((envelope.factors || []).find((f) => f.factor_id === fid) || {}).type || null);
   const granted = policyWithFactorGranted(envelope.policy, factorId, typeOf);
@@ -103,7 +103,8 @@ export async function grantPasskeyRootFactor({ password, enrolled, fetchImpl = g
       base_generation: view.generation, operations, candidate_armor: candidate, root_signature: signature,
     });
     if (!committed.ok) throw new Error(committed.error || 'the passkey was not added to your identity');
-    return { generation: preview.generation, factor_id: operations[0].factor.factor_id };
+    return { generation: preview.generation, factor_id: operations[0].factor.factor_id,
+      holds: operations[0].factor.recipients.length > 0 };
   } finally {
     opened.seed.fill(0);
   }
