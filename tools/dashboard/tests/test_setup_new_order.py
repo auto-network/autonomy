@@ -415,6 +415,24 @@ def test_until_the_worker_ends_nothing_of_the_old_key_can_be_written(dashboard, 
         start_again.open_again()
 
 
+def test_the_name_given_back_can_be_taken_again_after_every_start_again(dashboard, monkeypatch):
+    """Its ticket is all that outlives the old set-up, and stays the same."""
+    from tools.dashboard import own_name
+
+    asked = []
+    monkeypatch.setattr(own_name, "_own_label", lambda: "maya12")
+    monkeypatch.setattr(own_name, "_try", lambda op, name, wait_s, **args: (
+        asked.append((op, args.get("ticket"))), {"can": True, "given_back": "ticket" in args})[1])
+    for _ in range(2):
+        _begun(dashboard)
+        assert start_again.name_after() == "free" == start_again.start_again()
+        start_again.open_again()
+        assert identity_routes._personal_member() is None
+        dashboard.forget_everything()
+    (ticket,) = own_name._tickets().values()
+    assert asked == [("serve.name.give-back", None), ("serve.name.give-back", ticket)] * 2
+
+
 def test_what_slipped_in_after_the_copies_were_put_back_goes_too(dashboard, monkeypatch):
     from tools.graph import settings_ops
 
