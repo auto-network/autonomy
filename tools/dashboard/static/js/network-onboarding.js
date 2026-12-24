@@ -315,7 +315,8 @@
     var hold = H.keptHold();
     if (!hold) throw new Error(H.HOLD_ELSEWHERE);
     await _stillSignedIn();
-    var st = await _fetchJson('/api/network/remote-access/status');
+    // Only what is recorded: nobody waits here for a try from outside.
+    var st = (await _fetchJson('/api/network/remote-access/status?stored=1')).status;
     if (st.mode === 'tailscale' && st.origin) return H.linkWithHold(st.origin.replace(/\/$/, '') + '/welcome', hold);
     var link = await _postJson('/api/network/remote-access/handoff', {});
     return H.linkWithHold(link.url, hold);

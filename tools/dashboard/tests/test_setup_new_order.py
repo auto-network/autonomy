@@ -621,11 +621,24 @@ def test_only_a_hold_that_does_not_fit_means_another_browser(dashboard):
     assert dashboard.open("heldState")[0]["state"] == "here"
 
 
+def test_on_a_tailnet_the_link_leads_to_the_page_with_the_hold(dashboard, monkeypatch):
+    """No sign-in can be carried there, and nothing is tried from outside."""
+    from tools.dashboard import remote_access
+
+    _begun(dashboard)
+    origin = "https://maya.example-net.ts.net"
+    monkeypatch.setattr(remote_access, "stored", lambda: {"mode": "tailscale", "origin": origin, "recorded": True})
+    (link,) = dashboard.open("handOverLink")
+    assert link == f"{origin}/welcome#h={dashboard.local[HOLD]}"
+    assert not [route for route in dashboard.asked if "handoff" in route]
+
+
 def test_a_page_left_open_overnight_goes_on(dashboard, monkeypatch):
     from tools.dashboard import remote_access
 
     _begun(dashboard)
     monkeypatch.setattr(remote_access, "current", lambda: {"mode": "autonomy", "origin": "https://home.maya.example"})
+    monkeypatch.setattr(remote_access, "stored", lambda: {"mode": "autonomy", "origin": "https://home.maya.example", "recorded": True})
     night, hold = "the sign-in runs out", dashboard.local[HOLD]
     _code, link, stored, saved = dashboard.open(
         "newRecovery", night, "handOverLink", night, "storeRecovery", night, ("savePassword", PASSWORD))
