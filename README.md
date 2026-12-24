@@ -15,8 +15,7 @@ There is no account with us, and your work stays on your machines.
 
 ## What you need
 
-- Linux on an Intel or AMD processor. On ARM it installs, but no session has
-  been tried there yet.
+- Linux on an Intel, AMD or ARM processor.
 - Macs with an Apple processor: installing a release there has not been tried yet.
 - On Windows, Linux inside it (WSL2): [step by step](deploy/install/platform/wsl2.md).
   Seen working on Windows Server 2025 with Ubuntu 26.04, not yet tried on
