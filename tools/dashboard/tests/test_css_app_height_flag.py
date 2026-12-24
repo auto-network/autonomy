@@ -1,5 +1,5 @@
-"""The iPhone app's layout switches reach the page: ``layout.css_app_height``,
-off by default, and ``layout.follow_keyboard``, on by default."""
+"""The iPhone app's layout switches reach the page: ``layout.css_app_height``
+and ``layout.follow_keyboard``, both off by default."""
 
 from __future__ import annotations
 
@@ -26,13 +26,14 @@ def test_the_flag_decides(monkeypatch, on, written):
 def test_off_when_nobody_has_set_it(monkeypatch):
     monkeypatch.setattr(feature_flags, "_flags_snapshot", lambda org: {})
     assert _switch() == "false"
-    assert _switch(FOLLOW) == "true"
-
-
-def test_the_keyboard_part_can_be_switched_off(monkeypatch):
-    monkeypatch.setattr(feature_flags, "_flags_snapshot",
-                        lambda org: {"layout.follow_keyboard": {"enabled": False}})
     assert _switch(FOLLOW) == "false"
+
+
+@pytest.mark.parametrize("on, written", [(True, "true"), (False, "false")])
+def test_the_keyboard_part_can_be_switched_on(monkeypatch, on, written):
+    monkeypatch.setattr(feature_flags, "_flags_snapshot",
+                        lambda org: {"layout.follow_keyboard": {"enabled": on}})
+    assert _switch(FOLLOW) == written
 
 
 def test_a_page_still_renders_when_flags_cannot_be_read(monkeypatch):
@@ -40,4 +41,4 @@ def test_a_page_still_renders_when_flags_cannot_be_read(monkeypatch):
         raise RuntimeError("no database")
     monkeypatch.setattr(feature_flags, "is_enabled", broken)
     assert _switch() == "false"
-    assert _switch(FOLLOW) == "true"
+    assert _switch(FOLLOW) == "false"

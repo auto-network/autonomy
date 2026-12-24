@@ -16178,9 +16178,9 @@ def _load_template(name: str, **context) -> str:
     # fetches (auto-t0auy).
     content = templates.env.get_template(name).render(
         shell_org=_dashboard_default_org(),
-        # Off until the operator has tried it; on until somebody needs it off.
+        # Both off until somebody switches them on.
         css_app_height=_layout_flag("layout.css_app_height", default=False),
-        follow_keyboard=_layout_flag("layout.follow_keyboard", default=True),
+        follow_keyboard=_layout_flag("layout.follow_keyboard", default=False),
         **context,
     )
     return content.replace("__STATIC_VERSION__", _static_version()).replace(
