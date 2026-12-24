@@ -101,7 +101,8 @@ def test_what_a_run_left_that_died_with_the_computer_goes_with_the_next(node):
     at_work = [f".autonomy-{ATTIC}-office-aaaaaa-20261223-000000.tar.gz.x1.tmp", f".autonomy-{ATTIC_TWO}-20261223-000000.tar.gz.x1.tmp"]
     for name in at_work:
         (node.to / name).write_bytes(b"another computer's, being written")
-    assert _copies(node.to) == sorted([node()["file"], *at_work])
+    made = node()["file"]
+    assert _copies(node.to) == sorted([made, *at_work])
 
 
 def test_two_computers_share_a_place(node):

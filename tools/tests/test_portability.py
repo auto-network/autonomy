@@ -585,8 +585,8 @@ def test_a_shared_folder_comes_back_with_its_links(tmp_path, capsys):
 
 
 def test_what_a_finder_could_sign_in_with_is_in_no_copy(tmp_path, capsys, monkeypatch):
-    """SEEN 2026-12-24: the cookie's signing key, the TLS key and signed-in browser
-    profiles were in every copy. And unpushed code is not, which has to be said."""
+    """The cookie's signing key, the TLS key and signed-in browser
+    profiles were in every copy."""
     from tools import portability
 
     old = tmp_path / "old"
@@ -602,8 +602,8 @@ def test_what_a_finder_could_sign_in_with_is_in_no_copy(tmp_path, capsys, monkey
     artifact = tmp_path / "copy.tar.gz"
     assert portability.main(["snapshot", str(old), str(artifact), "--quiesced"]) == 0
     said = capsys.readouterr().err
-    assert "NOT in this copy: your sessions' code (repos, " in said and "never pushed" in said
-    assert "browser-profiles" not in said and said.count("repos") == 1
+    assert "Left out on purpose: open sign-ins" in said and "signed-in websites" in said and "files sessions never saved" in said
+    assert "browser-profiles" not in said and "repos" not in said        # a folder without commits is no code
     with tarfile.open(artifact) as archive:
         assert not [m.name for m in archive if any(m.name == f"volume/{k}" or k.startswith(m.name.removeprefix("volume/") + "/")
                                                    and m.name not in ("volume", SNAPSHOT_MANIFEST) for k in kept)]
