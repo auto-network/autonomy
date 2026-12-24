@@ -410,6 +410,9 @@
 
           var iframe = document.getElementById('design-iframe');
           if (!iframe) return;
+          // Another page gets a frame of its own: what is written into a used one still finds
+          // the names of the page before (const, let, class) and stops at the first it declares again.
+          if (this._drawn && iframe.replaceWith) { var fresh = iframe.cloneNode(false); iframe.replaceWith(fresh); iframe = fresh; }
           var doc = iframe.contentDocument || iframe.contentWindow.document;
 
           var parentCSS = (document.querySelector('style') || {}).textContent || '';

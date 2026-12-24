@@ -22,7 +22,10 @@ function designPage(revisions) {
   // The iframe: its own states and hook, and two elements that show the state.
   const win = { JSON, requestAnimationFrame: (f) => f(), document: { body: { querySelectorAll: () => els }, open() {}, close() {}, write(html) { written.push(html); } } };
   win.__applyFixtureState = (key) => { const s = (win.FIXTURE_STATES || {})[key]; if (!s) return false; els.forEach((e) => { e.childNodes[0].data = s[e.key]; }); return true; };
-  const doc = { getElementById: (id) => (id === 'design-iframe' ? { contentWindow: win, contentDocument: win.document } : null), querySelector: () => null, addEventListener() {}, removeEventListener() {} };
+  // Each frame knows how often it was written into; a fresh one is a copy without what stood in it.
+  const frames = [], frame = () => { const fr = { writes: 0, contentWindow: win, get contentDocument() { return { ...win.document, open: () => { fr.writes++; } }; }, cloneNode: () => frame(), replaceWith(other) { current = other; } }; frames.push(fr); return fr; };
+  let current = frame();
+  const doc = { getElementById: (id) => (id === 'design-iframe' ? current : null), querySelector: () => null, addEventListener() {}, removeEventListener() {} };
   const top = { location: { search: '', pathname: '/design/r1' }, addEventListener() {}, removeEventListener() {} };
   const box = { window: top, document: doc, console, setTimeout() {}, clearTimeout() {}, URLSearchParams, history: { replaceState() {} }, registerHandler() {}, unregisterHandler() {},
     fetch: async (url) => ({ json: async () => revisions[/design\/(r\d)/.exec(url)[1]] }),
@@ -37,7 +40,7 @@ function designPage(revisions) {
   written.length = 0;
   const draw = () => { while (held.length) held.shift()(); };
   const show = async (id) => { await page._swapRevision(id); draw(); };
-  return { page, win, els, written, glowed, draw, show, words: () => els.map((e) => e.childNodes[0].data) };
+  return { page, win, els, frames, written, glowed, draw, show, words: () => els.map((e) => e.childNodes[0].data) };
 }
 
 describe('a revision with other states', () => {
@@ -62,6 +65,11 @@ describe('a revision with other states', () => {
     const p = designPage({ r1: rev(1, said('Two', 'Second')), r2: rev(2, said('Two', 'Second'), '<b x-text="title"></b>'), r3: rev(3, null, '<b x-text="title"></b>') });
     await p.show('r2'); assert.equal(p.written.length, 1);
     await p.show('r3'); assert.equal(p.written.length, 2);
+  });
+  it('gets a frame of its own for another layout: what is written into a used one finds the names of the page before', async () => {
+    const p = designPage({ r1: rev(1, said('Two', 'Second')), r2: rev(2, said('Two', 'Said better')), r3: rev(3, said('Two', 'Second'), '<script>const NAME = 1</script>') });
+    await p.show('r2'); assert.equal(p.frames.length, 1);      // other words: the same frame
+    await p.show('r3'); assert.deepEqual(p.frames.map((x) => x.writes), [1, 1]);
   });
   it('compares with what stands there, not with one that was fetched and never drawn', async () => {
     const other = '<b x-text="title"></b>';
