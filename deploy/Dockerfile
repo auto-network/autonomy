@@ -237,6 +237,7 @@ COPY deploy/requirements.txt deploy/requirements.webrtc.txt /app/deploy/
 # a free-threaded base (raptorq ships abi3 wheels only, which a free-threaded
 # interpreter cannot use); removed again in the same layer. On a GIL base the
 # wheel is used and the toolchain is idle.
+# pip fetches a whole Rust for it into /root/.cache, 1.4 GB: gone in the same layer.
 # WEBRTC=0 leaves deploy/requirements.webrtc.txt out: a published image must not
 # carry av (see that file).
 ARG WEBRTC=1
@@ -246,7 +247,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
         pip install --no-cache-dir -r /app/deploy/requirements.webrtc.txt; \
     fi \
     && apt-get purge -y --auto-remove build-essential \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /root/.cache
 
 # The tailwind binary the entrypoint's --watch needs at runtime; reuse the one
 # the builder already fetched instead of downloading it again.

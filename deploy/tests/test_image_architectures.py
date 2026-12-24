@@ -92,3 +92,11 @@ def test_the_node_images_programs_are_started_while_it_is_built():
     started = re.search(r'^RUN export HOME="\$\(mktemp -d\)" && cd "\$HOME" .*?rm -rf "\$HOME"$', _instructions("deploy/Dockerfile"), re.M | re.S)[0]
     assert re.findall(r'"([a-z]+) (?:--)?version"', started) == ["bd", "dolt", "desync", "gh", "docker"]
     assert '"docker compose version"' in started and "import raptorq, cryptography" in started
+
+
+def test_the_step_that_builds_python_packages_leaves_no_toolchain_behind():
+    """SEEN in the release images: 1.4 of 2.6 GB were a Rust that pip had fetched.
+    Only the same RUN can take it out: a later one hides it, and everybody still downloads it."""
+    text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+    step = next(s for s in re.split(r"(?<!\\)\n", text) if "pip install" in s and "requirements.txt" in s)
+    assert step.startswith("RUN ") and "/root/.cache" in step[step.rindex("rm -rf"):]
