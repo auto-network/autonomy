@@ -294,12 +294,12 @@ describe('a refused sign-in (auto-gq26e)', () => {
   const refused = { type: 'assistant_text', api_error: 'authentication_failed', content: 'Please run /login' }, user = { type: 'user', content: 'x' };
   const RENDERER_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/session-renderer.js');
   const page = (...entries) => {
-    const h = harness(), sent = [], store = h.windowObj.getSessionStore('auto-test'), box = { window: {}, document: { addEventListener() {} }, console, setTimeout };
+    const h = harness(), sent = [], ids = [], store = h.windowObj.getSessionStore('auto-test'), box = { window: {}, document: { addEventListener() {} }, console, setTimeout };
     vm.createContext(box); vm.runInContext(fs.readFileSync(RENDERER_JS, 'utf8'), box);
-    const v = h.makeViewer('auto-test'); v.isRefusedSignin = box.window.SessionRenderer.isRefusedSignin;
+    const v = h.makeViewer('auto-test'); for (const f of ['isRefusedSignin', 'isUserNoise']) v[f] = box.window.SessionRenderer[f];
     store.entries = entries; store.isLive = true; v._refetchAfterTimeout = () => {};
-    h.windowObj.stageOutboxSend = (sid, o) => { sent.push(o.text); return Promise.resolve(true); };
-    return { v, sent };
+    h.windowObj.stageOutboxSend = (sid, o) => { sent.push(o.text); ids.push(o.localId); return Promise.resolve(true); };
+    return { v, sent, ids };
   };
   const says = (...entries) => page(...entries).v.signinRefused();
   it('stands until the session really says or does something', () => {
@@ -311,14 +311,36 @@ describe('a refused sign-in (auto-gq26e)', () => {
     assert.equal(says({ type: 'assistant_text', api_error: 'overloaded_error' }), false);
     assert.equal(says(), false);
   });
-  it('the last message can go out once more when an answer is possible again, never by itself', async () => {
-    const at = '2026-12-24T21:20:00Z', first = { ...refused, timestamp: at }, last = { ...refused, timestamp: at }, before = Date.parse(at) / 1000 - 9, after = before + 60, { v, sent } = page(user, first, { type: 'user', content: 'A short note?' }, last);
-    for (const [state, may, since] of [[null, false], ['refused', false], ['restart', false], ['ready', false], ['ready', false, before], ['ready', true, after]]) {   // ready, but not started since: not noted yet
-      v.refusedSignin = state && { state, since }; assert.deepEqual([v.canSendAgain(first), v.canSendAgain(last)], [false, may]);
+  // As it stood in the play of 24 December: a person's message, the refusal, our own words at the restart, the answer to them.
+  const at = '2026-12-24T21:20:00Z', since = Date.parse(at) / 1000 + 60, no = (t = at) => ({ ...refused, timestamp: t }), by = (content) => ({ type: 'user', content }), yes = { type: 'assistant_text', content: 'Ready.' };
+  const ours = by('Session auto-1 resumed at 2026-12-24T22:00:00+00:00. Your prior context is intact.'), peer = { type: 'crosstalk', content: 'x' };
+  const may = (state, ...entries) => { const { v } = page(...entries); v.refusedSignin = state; return entries.filter((e) => v.canSendAgain(e)).map((e) => entries.indexOf(e)); }, ready = { state: 'ready', since };
+  it('the person\'s last message can go out once more when an answer is possible again', () => {
+    assert.deepEqual(may(ready, by('A short note?'), no(), ours, yes), [1]);
+    assert.deepEqual(may(ready, by('A short note?'), no(), ours, yes, { type: 'tool_use', tool_name: 'Read' }, peer, yes), [1]);
+    assert.deepEqual(may(ready, by('One'), no(), by('Two'), no()), [3]);
+    for (const state of [null, { state: 'refused' }, { state: 'restart' }, { state: 'ready' }, { state: 'ready', since: since - 120 }]) assert.deepEqual(may(state, by('A short note?'), no()), []);     // ready, but not started since: not noted yet
+  });
+  it('not what somebody else or we ourselves wrote, and not once they have written again', () => {
+    assert.deepEqual([may(ready, peer, no()), may(ready, ours, no()), may(ready, by('One'), no(), ours, yes, by('Never mind.')), may(ready, by('One'), no(), ours, no(at), by('x'))], [[], [], [], []]);
+    assert.deepEqual(may(ready, by('One'), no(), peer, no(), ours, yes), [1]);
+  });
+  it('one tap sends it once, also from two pages, and then nothing stands under it', async () => {
+    const line = no(), all = [by('A short note?'), line, ours, yes], ids = [];
+    for (const n of [1, 2]) {
+      const { v, sent, ids: used } = page(...all); v.refusedSignin = ready;
+      assert.equal(v.refusedIsOver(line), false);
+      await v.sendAgain(line); await v.sendAgain(line);
+      assert.deepEqual(sent, ['A short note?']); ids.push(...used);
     }
-    assert.deepEqual(sent, []);
-    await v.sendAgain(last); assert.deepEqual(sent, ['A short note?']);
-    const other = page({ type: 'crosstalk', content: 'x' }, last); other.v.refusedSignin = { state: 'ready', since: after };
-    assert.equal(other.v.canSendAgain(last), false);
+    assert.equal(new Set(ids).size, 1);
+    // the page stays open, and later another one is refused
+    const { v: open, sent, ids: used } = page(...all), later = '2026-12-25T08:00:00Z', second = no(later), h = open.entries; open.refusedSignin = ready;
+    await open.sendAgain(line);
+    h.push(by('A short note?'), yes, by('And a list?'), second, ours, yes);
+    assert.equal(open.canSendAgain(second), true); await open.sendAgain(second); await open.sendAgain(second);
+    assert.deepEqual([sent, new Set(used).size], [['A short note?', 'And a list?'], 2]);
+    const { v } = page(...all, by('A short note?')); v.refusedSignin = ready;
+    assert.deepEqual([v.canSendAgain(line), v.refusedIsOver(line)], [false, true]);
   });
 });

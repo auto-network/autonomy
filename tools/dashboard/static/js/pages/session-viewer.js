@@ -3102,35 +3102,46 @@
         return false;
       },
 
-      // The session started anew after the last refused line, so it has the
-      // sign-in as it is now. "ready" alone can come before the refusal is noted.
+      // An answer is possible again: a real one came since the last refusal, or
+      // the session started anew after it, so it has the sign-in as it is now.
+      // "ready" alone can come before the refusal is noted.
       signinReady() {
-        var r = this.refusedSignin;
-        if (!this.signinRefused() || !r || r.state !== 'ready' || !r.since) return false;
-        for (var i = this.entries.length - 1; i >= 0; i--) if (this.isRefusedSignin(this.entries[i])) return r.since * 1000 > Date.parse(this.entries[i].timestamp || '');
-        return false;
+        var i = this.entries.length - 1, r = this.refusedSignin;
+        while (i >= 0 && !this.isRefusedSignin(this.entries[i])) i--;
+        return i >= 0 && (!this.signinRefused() || !!r && r.state === 'ready' && !!r.since && r.since * 1000 > Date.parse(this.entries[i].timestamp || ''));
       },
-      // Under the last message that got no answer, once one is possible again.
-      canSendAgain(entry) {
-        if (!this.isLive || !this.signinReady()) return false;
-        for (var i = this.entries.length - 1; i >= 0; i--) if (this.isRefusedSignin(this.entries[i])) return this.entries[i] === entry && this._refusedWords(i) !== '';
-        return false;
+      // What the person wrote: not what we say to a session that starts.
+      _personsWords(e) {
+        return e && e.type === 'user' && typeof e.content === 'string' && !this.isUserNoise(e) && !/^Session \S+ (?:started in workspace|resumed at) /.test(e.content) ? e.content.trim() : '';
       },
-      _refusedWords(i) {
-        for (i--; i >= 0; i--) {
+      // The message a refused line was the answer to, when a person wrote it.
+      _refusedWords(entry) {
+        for (var i = this.entries.indexOf(entry) - 1; i >= 0; i--) {
           var e = this.entries[i];
-          if (e.type === 'user') return typeof e.content === 'string' ? e.content : '';
-          if (e.type !== 'system') return '';
+          if (e.type === 'assistant_text' || e.type === 'crosstalk' || e.type === 'tool_use') return '';
+          if (e.type === 'user' && !this.isUserNoise(e)) return this._personsWords(e);
         }
         return '';
       },
+      // Sent once more since: then nothing stands under it any longer.
+      refusedIsOver(entry) {
+        var words = this._refusedWords(entry), self = this;
+        return words !== '' && this.entries.slice(this.entries.indexOf(entry) + 1).some(function (e) { return self._personsWords(e) === words; });
+      },
+      // Under the person's last message, when the refusal was its answer and
+      // they have written nothing since.
+      canSendAgain(entry) {
+        if (!this.isLive || !this.isRefusedSignin(entry) || !this._refusedWords(entry) || !this.signinReady()) return false;
+        var self = this;
+        return !this.entries.slice(this.entries.indexOf(entry) + 1).some(function (e) { return self._personsWords(e) !== ''; });
+      },
+      // The same id from every page that shows it: what is on its way already isn't sent a second time.
       async sendAgain(entry) {
-        var i = this.entries.indexOf(entry), words = i < 0 ? '' : this._refusedWords(i), s = window.getSessionStore(this.sessionKey);
-        if (!words || this.sentAgain || s.outbox && (s.outbox.state === 'sending' || s.outbox.state === 'unconfirmed')) return;
-        this.sentAgain = entry.timestamp || 'now';
-        var ok = await window.stageOutboxSend(this.sessionKey, { localId: window.newOutboxId(), state: 'sending', source: 'manual', text: words, ts: Date.now() }, { tmuxSession: this._tmuxSession });
-        if (ok) this._refetchAfterTimeout();
-        this.sentAgain = '';
+        var words = this._refusedWords(entry), s = window.getSessionStore(this.sessionKey), mark = entry.timestamp || 'now';
+        if (!words || !this.canSendAgain(entry) || this.sentAgain === mark || s.outbox && (s.outbox.state === 'sending' || s.outbox.state === 'unconfirmed')) return;
+        this.sentAgain = mark;
+        var ok = await window.stageOutboxSend(this.sessionKey, { localId: 'again_' + String(entry.timestamp || '').replace(/\W/g, ''), state: 'sending', source: 'manual', text: words, ts: Date.now() }, { tmuxSession: this._tmuxSession });
+        if (ok) this._refetchAfterTimeout(); else this.sentAgain = '';
       },
       async restartSignedIn() {
         if (await this._missingPost('/restart')) { this.refusedSignin = null; clearTimeout(this._missingTimer); }
