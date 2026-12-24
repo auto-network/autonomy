@@ -267,9 +267,11 @@ AUTONOMY_NODE_IMAGE=registry.example/autonomy/autonomy-node@sha256:...
 AUTONOMY_SERVICE_GATEWAY_IMAGE=registry.example/autonomy/autonomy-service-gateway@sha256:...
 ```
 
-A release for Intel/AMD **and** ARM is built in two halves, each on a machine of
-its processor, from the same commit: `deploy/publish-images.sh` with
-`AUTONOMY_RELEASE_TAG=v1.2.3-amd64` on the one and `v1.2.3-arm64` on the other.
+A release for Intel/AMD **and** ARM is built in two halves from the same commit:
+`deploy/publish-images.sh` with `AUTONOMY_RELEASE_TAG=v1.2.3-amd64`, and again with
+`v1.2.3-arm64` and `AUTONOMY_PLATFORM=linux/arm64`. A machine of the other processor
+needs no `AUTONOMY_PLATFORM`; on this one the build runs under emulation
+(`docker buildx`, about 15 minutes with 16 processors).
 `deploy/join-images.sh v1.2.3 <lock> <lock>` then joins them under one digest per
 image, checks that both hold the same commit, and writes the lock to sign.
 The halves stay in the registry for good: the joint digest points at them, and

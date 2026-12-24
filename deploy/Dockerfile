@@ -284,6 +284,15 @@ RUN own="$(od -An -tu2 -j18 -N2 /bin/sh)"; for program in tailwindcss docker /us
         [ "$(od -An -tu2 -j18 -N2 "$(command -v "$program")")" = "$own" ] \
             || { echo "$program is not for this image's processor" >&2; exit 1; }; \
     done
+# ... and starts, as do the Python packages that were compiled here. What they
+# write goes with the folder: /app must stay as committed, an upgrade refuses
+# a changed one.
+RUN export HOME="$(mktemp -d)" && cd "$HOME" \
+    && python3 -c "import raptorq, cryptography" \
+    && for program in "bd --version" "dolt version" "desync version" "gh --version" "docker --version" "docker compose version"; do \
+        $program >/dev/null || { echo "does not run: $program" >&2; exit 1; }; \
+    done \
+    && cd / && rm -rf "$HOME"
 
 # Persistent state: per-org DBs (identity + credential Settings — the
 # secret store), graph.db, auth.db, TLS keypair. Its own volume, mounted at

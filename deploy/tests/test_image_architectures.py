@@ -85,3 +85,10 @@ def test_a_program_for_another_processor_ends_the_build(tmp_path, wrong):
                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
     assert (run.returncode, run.stderr) == (
         (1, f"{wrong} is not for this image's processor\n") if wrong else (0, ""))
+
+
+def test_the_node_images_programs_are_started_while_it_is_built():
+    """Also under emulation, where the finished image can't be run."""
+    started = re.search(r'^RUN export HOME="\$\(mktemp -d\)" && cd "\$HOME" .*?rm -rf "\$HOME"$', _instructions("deploy/Dockerfile"), re.M | re.S)[0]
+    assert re.findall(r'"([a-z]+) (?:--)?version"', started) == ["bd", "dolt", "desync", "gh", "docker"]
+    assert '"docker compose version"' in started and "import raptorq, cryptography" in started

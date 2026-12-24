@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build, publish, and digest-pin the images Autonomy publishes: the node and
-# the Service gateway, for this machine's processor. A release for two is
-# built once on a machine of each and joined: deploy/join-images.sh.
+# the Service gateway, for this machine's processor, or for the one
+# AUTONOMY_PLATFORM names (linux/arm64): under emulation, several times slower.
+# A release for two is built once for each and joined: deploy/join-images.sh.
 #
 # The session images are not published. They contain programs whose makers do
 # not let others pass them on (Claude Code, Google Chrome), so every machine
@@ -36,6 +37,24 @@ esac
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 2; }
 PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
 [[ "$PLATFORM" =~ ^linux/[a-z0-9]+$ ]] || { echo "could not read which processor this Docker builds for (got '$PLATFORM')" >&2; exit 2; }
+
+# For another processor a BuildKit container builds, which brings its own
+# emulation (nothing is registered on this machine), and hands the image to
+# this Docker, so everything after the build is the same for both.
+build=(docker build)
+other=
+if [[ -n "${AUTONOMY_PLATFORM:-}" && "$AUTONOMY_PLATFORM" != "$PLATFORM" ]]; then
+    case "$AUTONOMY_PLATFORM" in
+        linux/amd64|linux/arm64) ;;
+        *) echo "invalid AUTONOMY_PLATFORM (linux/amd64 or linux/arm64)" >&2; exit 2 ;;
+    esac
+    PLATFORM="$AUTONOMY_PLATFORM"
+    other=1
+    builder="${AUTONOMY_BUILDER:-autonomy-release}"
+    docker buildx inspect "$builder" >/dev/null 2>&1 \
+        || docker buildx create --name "$builder" --driver docker-container >/dev/null
+    build=(docker buildx build --builder "$builder" --platform "$PLATFORM" --load)
+fi
 
 # Python flavour of the node image. The default builds FROM python:3.12-slim
 # (or AUTONOMY_BASE_IMAGE) with --pull. AUTONOMY_PYTHON=3.14t builds on
@@ -100,18 +119,28 @@ node_src="$(mktemp -d)"
 git clone --quiet --single-branch --no-tags "file://$REPO_ROOT/.git" "$node_src/repo"
 if [[ "$PYTHON_FLAVOUR" == 3.14t ]]; then
     echo "==> Building free-threaded base $FREETHREADED_BASE from deploy/Dockerfile.python-freethreaded"
-    docker build --pull \
-        -f "$node_src/repo/deploy/Dockerfile.python-freethreaded" \
-        -t "$FREETHREADED_BASE" \
-        "$node_src/repo"
     node_pull=()
+    if [[ -n "$other" ]]; then
+        # That builder doesn't see this Docker's images: the base goes to it as files.
+        docker buildx build --builder "$builder" --platform "$PLATFORM" --pull \
+            -f "$node_src/repo/deploy/Dockerfile.python-freethreaded" \
+            --output "type=oci,dest=$node_src/base,tar=false" \
+            "$node_src/repo"
+        base_digest="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifests"][0]["digest"])' "$node_src/base/index.json")"
+        node_pull=(--build-context "$FREETHREADED_BASE=oci-layout://$node_src/base@$base_digest")
+    else
+        docker build --pull \
+            -f "$node_src/repo/deploy/Dockerfile.python-freethreaded" \
+            -t "$FREETHREADED_BASE" \
+            "$node_src/repo"
+    fi
     node_base="$FREETHREADED_BASE"
 else
     node_pull=(--pull)
     node_base="${AUTONOMY_BASE_IMAGE:-python:3.12-slim}"
 fi
 node_build=(
-    docker build "${node_pull[@]}" "${source_label[@]}"
+    "${build[@]}" "${node_pull[@]}" "${source_label[@]}"
     --build-arg "BASE_IMAGE=$node_base"
     --build-arg WEBRTC=0
     -f "$node_src/repo/deploy/Dockerfile"
@@ -123,21 +152,12 @@ fi
 node_build+=("$node_src/repo")
 "${node_build[@]}"
 
-# Every program the image fetched for its processor answers, before anything is
-# pushed: a wrong one would only show on somebody's machine.
-echo "==> Starting the programs of the node image once"
-docker run --rm --network none --entrypoint sh "$node_ref" -ec '
-    python3 -c "import raptorq, cryptography"
-    for program in "bd --version" "dolt version" "desync version" "gh --version" "docker --version" "docker compose version"; do
-        $program >/dev/null 2>&1 || { echo "does not run: $program" >&2; exit 1; }
-    done'
-
 echo "==> Building Service gateway image from deploy/Dockerfile.service-gateway"
 # The dashboard starts this container itself (docker compose --profile
 # service-gateway from /app) whenever a Service is published, so a released
 # node needs it in the lock like every other image it runs; without it the
 # gateway fails with "No such image" (Windows run 5, 2026-09-27).
-docker build --pull "${source_label[@]}" \
+"${build[@]}" --pull "${source_label[@]}" \
     -f "$node_src/repo/deploy/Dockerfile.service-gateway" \
     -t "$service_gateway_ref" \
     "$node_src/repo"
@@ -146,14 +166,20 @@ rm -rf "$node_src"
 refs=("$node_ref" "$service_gateway_ref")
 names=(AUTONOMY_NODE_IMAGE AUTONOMY_SERVICE_GATEWAY_IMAGE)
 
+# What the lock says about the processor is read from the images themselves.
+for ref in "${refs[@]}"; do
+    made="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")"
+    [[ "$made" == "$PLATFORM" ]] || { echo "$ref is for $made, not for $PLATFORM" >&2; exit 1; }
+done
+
 tmp_lock="$(mktemp "${LOCK_FILE}.tmp.XXXXXX")"
 trap 'rm -f "$tmp_lock"' EXIT
 {
     printf 'AUTONOMY_IMAGE_LOCK_VERSION=1\n'
     printf 'AUTONOMY_RELEASE_TAG=%s\n' "$RELEASE_TAG"
-    # The processors the images are for, separated by spaces: this Docker's
-    # own. install-published.sh refuses a machine that is not among them.
-    printf 'AUTONOMY_PLATFORMS=%s\n' "$PLATFORM"
+    # The processors the images are for, separated by spaces.
+    # install-published.sh refuses a machine that is not among them.
+    printf 'AUTONOMY_PLATFORMS=%s\n' "$made"
     # Absent means the default python:3.12-slim node; readers ignore keys
     # that are not AUTONOMY_*_IMAGE.
     [[ -z "$PYTHON_FLAVOUR" ]] || printf 'AUTONOMY_PYTHON=%s\n' "$PYTHON_FLAVOUR"

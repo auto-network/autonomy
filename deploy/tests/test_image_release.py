@@ -41,7 +41,15 @@ set -euo pipefail
 printf 'docker' >>"$RELEASE_TEST_LOG"
 printf ' %q' "$@" >>"$RELEASE_TEST_LOG"
 printf '\\n' >>"$RELEASE_TEST_LOG"
-if [[ "${{1:-}}" == image && "${{2:-}}" == inspect ]]; then
+for word in "$@"; do
+    case "$word" in type=oci,dest=*)
+        dest="${{word#type=oci,dest=}}"; mkdir -p "${{dest%%,*}}"
+        echo '{{"manifests": [{{"digest": "sha256:base"}}]}}' >"${{dest%%,*}}/index.json" ;;
+    esac
+done
+if [[ "$*" == *'{{{{.Os}}}}/{{{{.Architecture}}}}'* ]]; then
+    echo "${{T_IMAGE_PLATFORM:-${{T_PLATFORM:-linux/amd64}}}}"
+elif [[ "${{1:-}}" == image && "${{2:-}}" == inspect ]]; then
     ref="${{@: -1}}"
     printf '%s@sha256:{DIGEST}\\n' "${{ref%:*}}"
 fi
@@ -548,3 +556,32 @@ def test_free_threaded_base_pins_debian_uv_and_cpython():
     assert 'uv python install "$PYTHON_VERSION"' in instructions
     assert "assert not sys._is_gil_enabled()" in instructions
     assert "sys.version_info[:3] ==" in instructions
+
+
+def test_the_other_processors_half_is_built_by_buildx_and_loaded(release_env):
+    env, log, lock_file, _ = release_env
+    subprocess.run(["bash", str(PUBLISH)], check=True, env=dict(
+        env, AUTONOMY_PLATFORM="linux/arm64", AUTONOMY_PYTHON="3.14t", T_IMAGE_PLATFORM="linux/arm64"))
+    calls = log.read_text(encoding="utf-8").splitlines()
+    builds = [line for line in calls if " build " in line]
+    assert len(builds) == 3
+    assert all(line.startswith("docker buildx build --builder autonomy-release --platform linux/arm64 ")
+               for line in builds)
+    assert ["--load" in line for line in builds] == [False, True, True]
+    assert "--build-context autonomy-python:3.14t-slim=oci-layout://" in builds[1]
+    assert "AUTONOMY_PLATFORMS=linux/arm64" in lock_file.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("asked", [None, "linux/amd64"])
+def test_this_processors_half_needs_no_buildx(release_env, asked):
+    env, log, _, _ = release_env
+    subprocess.run(["bash", str(PUBLISH)], check=True, env=dict(env, **({"AUTONOMY_PLATFORM": asked} if asked else {})))
+    assert "buildx" not in log.read_text(encoding="utf-8")
+
+
+def test_an_image_for_another_processor_than_asked_isnt_pushed(release_env):
+    env, log, lock_file, _ = release_env
+    refused = subprocess.run(["bash", str(PUBLISH)], capture_output=True, text=True,
+                             env=dict(env, AUTONOMY_PLATFORM="linux/arm64", T_IMAGE_PLATFORM="linux/amd64"))
+    assert refused.returncode == 1 and "is for linux/amd64, not for linux/arm64" in refused.stderr
+    assert "docker push" not in log.read_text(encoding="utf-8") and not lock_file.exists()
