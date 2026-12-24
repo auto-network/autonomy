@@ -6,6 +6,8 @@ from __future__ import annotations
 import threading
 import time
 
+from pathlib import Path
+
 import pytest
 
 from agents import public_repos, workspace_manager as wm
@@ -88,6 +90,8 @@ def test_a_start_tells_what_it_saw(monkeypatch, tmp_path):
     def git(args, **kw):
         if args[0] == "clone" and says[0]:
             raise wm.WorkspaceError(says[0])
+        if args[0] == "clone":
+            Path(args[-1]).mkdir()
         return ""
     monkeypatch.setattr(wm, "_run_git", git)
     public_repos.saw("library/widgets", True)

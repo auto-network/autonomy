@@ -77,7 +77,7 @@ class World:
         self.repos = tmp / "repos"
         self.tokens_asked: list[tuple[str, str]] = []
         self.requests: list[tuple[str, str, str | None]] = []
-        real_run = subprocess.run
+        real = subprocess.Popen  # subprocess.run goes through it too
 
         def dashboards_github(argv, *a, **kw):
             env = dict(kw.get("env") or os.environ)
@@ -89,9 +89,9 @@ class World:
                 env["GIT_CONFIG_COUNT"] = str(n + 1)
                 env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"] = "/dev/null", "1"
                 kw["env"] = env
-            return real_run(argv, *a, **kw)
+            return real(argv, *a, **kw)
 
-        monkeypatch.setattr(subprocess, "run", dashboards_github)
+        monkeypatch.setattr(subprocess, "Popen", dashboards_github)
         monkeypatch.setattr(git_fetch, "clone_for", functools.partial(
             git_fetch.clone_for, token_for=self.token_for, repos_dir=self.repos))
 

@@ -72,7 +72,7 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
 
     with wm._clone_lock(clone):
         try:
-            wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S,
+            wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S, limit=_NET_TIMEOUT_S,
                                             auth=wm._token_git_auth(host, token))
         except wm.WorkspaceError as exc:
             if missing is not None and wm.sign_in_wanted(exc):

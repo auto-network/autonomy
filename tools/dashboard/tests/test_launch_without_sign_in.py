@@ -160,7 +160,7 @@ def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
 ABOUT = {"org": "Lending Library", "secret": "GitHub {token}", "entry": "library:github.token"}
 
 
-@pytest.mark.parametrize("kind", [k for k in launch_failures.NAMED if k != "code-not-fetched"])
+@pytest.mark.parametrize("kind", [k for k in launch_failures.NAMED if not k.startswith("code-")])
 def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     """The real start: its folder needs a token, and the row, the card and the
     page say which."""

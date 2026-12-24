@@ -10627,6 +10627,25 @@ def _remaining_step_timeout(deadline: float, phase: str) -> int:
     return max(1, int(remaining))
 
 
+class _TakenBack(Exception):
+    """The session was ended while its start was under way."""
+
+
+class _PrepareClock:
+    """How long setting up a session's folder may still take. While its code
+    is coming the clock begins anew: a slow line isn't a stuck start."""
+
+    def __init__(self, writer: SessionLifecycleStateWriter, tmux_name: str):
+        self._writer, self._name = writer, tmux_name
+        self.deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
+
+    def moved(self) -> None:
+        if _SESSION_LIFECYCLE_WORKER.to_be_ended(self._name):
+            raise _TakenBack(self._name)
+        self.deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
+        self._writer.still_moving(self._name)
+
+
 def _run_tmux_capture(tmux_name: str, *, timeout: float | None = None) -> str:
     """The pane with 200 lines of history, wrapped lines joined: the one
     capture (tmux_send.capture_screen), which reads a microvm session's
@@ -11829,7 +11848,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
     try:
         phase = "preparing"
         writer.set_state(tmux_name, "preparing")
-        prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
+        prepare = _PrepareClock(writer, tmux_name)
         if carried is not None:
             job.config["carried"] = carried  # in memory only, for a start that waits
         if _waits_for_image(job, proj):
@@ -11861,8 +11880,9 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             progress_callback=_on_repo_prepared,
             git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
             worktree_spares=True,
+            moved=prepare.moved,
         )
-        _remaining_step_timeout(prepare_deadline, "preparing")
+        _remaining_step_timeout(prepare.deadline, "preparing")
 
         phase = "launching"
         writer.set_state(tmux_name, "launching")
@@ -12020,6 +12040,8 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             primer_text=job.config.get("primer_text"), harness=resolved_harness,
             progress=progress, since=since,
         )
+    except _TakenBack:
+        logger.info("session_lifecycle: %s was ended while its code came", tmux_name)  # its stop is next
     except TimeoutError as exc:
         phase = progress.get("phase", phase)
         failed_phase = (str(exc).split() or [phase])[0]
@@ -12164,7 +12186,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                     "kept; launch it again")
             phase = "preparing"
             writer.set_state(tmux_name, "preparing")
-            prepare_deadline = time.monotonic() + _LIFECYCLE_PREPARING_TIMEOUT_S
+            prepare = _PrepareClock(writer, tmux_name)
             proj = workspace_settings.get_workspace(cfg["project_id"])
             if _waits_for_image(job, proj):
                 return
@@ -12173,8 +12195,9 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 tmux_name,
                 refresh_existing_worktree=False,
                 git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
+                moved=prepare.moved,
             )
-            _remaining_step_timeout(prepare_deadline, "preparing")
+            _remaining_step_timeout(prepare.deadline, "preparing")
         else:
             proj = None
             mounts = None
@@ -12350,6 +12373,8 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 tmux_name, len(first_message), cfg.get("harness") or "claude",
             )
         writer.set_state(tmux_name, "running")
+    except _TakenBack:
+        logger.info("session_lifecycle: %s was ended while its code came", tmux_name)  # its stop is next
     except TimeoutError as exc:
         _fail_lifecycle_start_with_cleanup(
             writer=writer,

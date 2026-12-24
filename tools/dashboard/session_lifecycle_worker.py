@@ -421,6 +421,16 @@ class SessionLifecycleStateWriter:
             about=about,
         )
 
+    def still_moving(self, tmux_name: str) -> None:
+        """A step under way that has no end in time says that it gets on: its
+        clock (the reaper's, the recovery's after a new start) begins anew."""
+        from tools.dashboard.dao import dashboard_db
+
+        conn = dashboard_db.get_conn()
+        conn.execute("UPDATE tmux_sessions SET last_activity=? WHERE tmux_name=? AND state='LAUNCHING'",
+                     (time.time(), tmux_name))
+        conn.commit()
+
     def claim(self, tmux_name: str, phase: str, to_phase: str) -> bool:
         """Move a LAUNCHING row from *phase* to *to_phase* as one change, and
         say whether this call made it: of several processes, and of a stop
@@ -511,8 +521,9 @@ LifecycleHandler = Callable[[LifecycleJob, SessionLifecycleStateWriter], None]
 class SessionLifecycleWorker:
     """Lifecycle queue with nonblocking enqueue, run on parallel lanes.
 
-    A session's jobs always land on the same lane, so its start, stop and
-    retry stay in order; different sessions launch side by side. With one
+    While a session has jobs, its next one lands on the same lane, so its
+    start, stop and retry stay in order; different sessions launch side by
+    side, and none queues behind a slow start while a lane is free. With one
     thread, three Widgets NG launches made 2 s apart finished 26 s, 42 s
     and 58 s after their requests, the last one queued for 40 s.
     """
@@ -534,6 +545,9 @@ class SessionLifecycleWorker:
         self._name = name
         self._threads: list[threading.Thread] = []
         self._stop_requested = threading.Event()
+        #: What each session has queued or running: its lane and the actions.
+        self._under_way: dict[str, tuple[queue.Queue, list[str]]] = {}
+        self._choosing = threading.Lock()
 
     @property
     def state_writer(self) -> SessionLifecycleStateWriter:
@@ -586,16 +600,27 @@ class SessionLifecycleWorker:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def _lane(self, tmux_name: str) -> queue.Queue[LifecycleJob | object]:
-        return self._queues[zlib.crc32(tmux_name.encode()) % len(self._queues)]
+        """Where *tmux_name*'s jobs are, else the lane with the least to do."""
+        if tmux_name in self._under_way:
+            return self._under_way[tmux_name][0]
+        first = zlib.crc32(tmux_name.encode()) % len(self._queues)
+        return min(self._queues[first:] + self._queues[:first], key=lambda q: q.unfinished_tasks)
+
+    def to_be_ended(self, tmux_name: str) -> bool:
+        """Whether a stop of *tmux_name* waits for its start to finish."""
+        with self._choosing:
+            return bool({"stop", "restart"} & set(self._under_way.get(tmux_name, (None, []))[1][1:]))
 
     def enqueue(self, job: LifecycleJob) -> None:
-        lane = self._lane(job.tmux_name)
-        try:
-            lane.put_nowait(job)
-        except queue.Full as exc:
-            raise LifecycleQueueFull(
-                f"session lifecycle queue is full ({lane.maxsize})"
-            ) from exc
+        with self._choosing:
+            lane = self._lane(job.tmux_name)
+            try:
+                lane.put_nowait(job)
+            except queue.Full as exc:
+                raise LifecycleQueueFull(
+                    f"session lifecycle queue is full ({lane.maxsize})"
+                ) from exc
+            self._under_way.setdefault(job.tmux_name, (lane, []))[1].append(job.action)
 
     def try_enqueue(self, job: LifecycleJob) -> bool:
         try:
@@ -613,7 +638,13 @@ class SessionLifecycleWorker:
                     return
                 self._handle_job(item)
             finally:
-                lane.task_done()
+                with self._choosing:
+                    if item is not _STOP:
+                        actions = self._under_way[item.tmux_name][1]
+                        actions.pop(0)  # a lane goes in order
+                        if not actions:
+                            del self._under_way[item.tmux_name]
+                    lane.task_done()
         logger.info("session_lifecycle: worker stopped")
 
     def _handle_job(self, job: LifecycleJob) -> None:

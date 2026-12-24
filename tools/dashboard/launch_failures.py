@@ -63,6 +63,7 @@ NAMED = {
                      "Open it with your password, then start this session again.",
     "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
                              "Somebody who manages {org} has to set that first.",
+    "code-stands-still": "Its code stopped coming: nothing for {seconds} seconds.",
     "code-not-fetched": "Its code couldn't be fetched. Git says: \u201c{said}\u201d.",
 }
 

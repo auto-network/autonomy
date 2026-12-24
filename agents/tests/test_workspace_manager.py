@@ -488,7 +488,8 @@ def test_ensure_managed_clone_unmapped_owner_fetches_with_no_credential(
 
     wm.ensure_managed_clone(url, repos_dir=tmp_path, org=org)
 
-    assert calls == [(["fetch", "origin", "--prune"], {})]
+    (args, given), = calls
+    assert args == ["fetch", "origin", "--prune"] and not {"env", "secrets"} & set(given)
 
 
 def test_ensure_managed_clone_mapped_owner_unopened_vault_fails_naming_entry(
@@ -693,6 +694,7 @@ def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
         said = over_https if kw.get("env") else over_ssh
         if said:
             raise wm.WorkspaceError(f"git {args[0]} failed (rc=128): {said}")
+        Path(args[-1]).mkdir()  # the clone
         return ""
     monkeypatch.setattr(wm, "_run_git", git)
     try:

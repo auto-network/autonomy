@@ -349,3 +349,59 @@ def test_stop_during_setup_still_ends_ended(tmp_path):
     assert row["startup_state"] != "setup_failed"
     assert writer.record_setup_failure("auto-life", reason="late") is False
     assert _row()["state"] == "ENDED"
+
+
+def test_a_slow_start_holds_up_nobody_and_hears_that_it_is_to_be_ended(tmp_path):
+    """Fetching the code may take long: no other session's start queues
+    behind it while a lane is free, and its own stop can end it."""
+    _init_db(tmp_path)
+    let_go, done = threading.Event(), []
+
+    def handle(job, _writer):
+        if job.tmux_name == "auto-slow":
+            let_go.wait(10)
+        done.append((job.action, job.tmux_name))
+
+    worker = SessionLifecycleWorker(lanes=2, handlers={"start": handle, "stop": handle, "restart": handle})
+    worker.start()
+    try:
+        worker.enqueue(LifecycleJob("start", "auto-slow"))
+        for n in range(6):
+            worker.enqueue(LifecycleJob("start", f"auto-{n}"))
+            deadline = time.monotonic() + 5
+            while ("start", f"auto-{n}") not in done and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert len(done) == 6
+        assert not worker.to_be_ended("auto-slow")
+        worker.enqueue(LifecycleJob("stop", "auto-slow"))
+        assert worker.to_be_ended("auto-slow")
+        let_go.set()
+        deadline = time.monotonic() + 5
+        while len(done) < 8 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert done[6:] == [("start", "auto-slow"), ("stop", "auto-slow")]
+        # a restart is not taken back by itself
+        let_go.clear()
+        worker.enqueue(LifecycleJob("restart", "auto-slow"))
+        time.sleep(0.05)
+        assert not worker.to_be_ended("auto-slow")
+        let_go.set()
+    finally:
+        let_go.set()
+        worker.shutdown()
+
+
+def test_a_step_that_gets_on_begins_its_clock_anew_only_while_launching(tmp_path):
+    from tools.dashboard.dao import dashboard_db
+
+    _init_db(tmp_path)
+    writer = SessionLifecycleStateWriter()
+    conn = dashboard_db.get_conn()
+    for name, state in (("auto-a", "LAUNCHING"), ("auto-b", "ENDED")):
+        conn.execute("INSERT INTO tmux_sessions (tmux_name, type, project, created_at, last_activity, state)"
+                     " VALUES (?, 'container', 'p', 1, 1, ?)", (name, state))
+    conn.commit()
+    writer.still_moving("auto-a")
+    writer.still_moving("auto-b")
+    at = dict(conn.execute("SELECT tmux_name, last_activity FROM tmux_sessions").fetchall())
+    assert at["auto-a"] > 1 and at["auto-b"] == 1

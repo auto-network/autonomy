@@ -37,10 +37,12 @@ import logging
 import json
 import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import tempfile
 import threading
@@ -119,6 +121,16 @@ class CodeNotFetched(WorkspaceError):
         lines = [line for line in lines if not line.startswith("Could not read from remote")] or lines
         said = re.sub(r"://[^/@\s]*@", "://", lines[0] if lines else "").rstrip(".")
         self.about = {"said": said[:160]} if said else None
+
+
+class NothingComes(WorkspaceError):
+    """Fetching was ended because nothing has come for a while."""
+
+    kind = "code-stands-still"
+
+    def __init__(self, message: str, *, seconds: float):
+        super().__init__(message)
+        self.about = {"seconds": f"{seconds:g}"}
 
 
 class WorktreeUnread(WorkspaceError):
@@ -310,8 +322,20 @@ def managed_clone_path(url: str, *, repos_dir: Path = REPOS_DIR) -> Path:
     return repos_dir / host / f"{path}.git"
 
 
-def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600,
-             env: dict | None = None, secrets: tuple[str, ...] = ()) -> str:
+#: Fetching ends when git has reported nothing for this long. How long the
+#: whole takes is the line's affair.
+STANDSTILL_S = 60
+
+
+def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int | None = 600,
+             env: dict | None = None, secrets: tuple[str, ...] = (),
+             standstill: float | None = None, moved: Callable[[], None] | None = None) -> str:
+    """Git's output, or a WorkspaceError. With *standstill* git reports its
+    progress, and is ended when none has come for that many seconds; *moved*
+    is told, every few seconds at most, that some has."""
+    if standstill is not None:
+        return _run_git_while_it_moves(args, cwd=cwd, timeout=timeout, env=env, secrets=secrets,
+                                       standstill=standstill, moved=moved)
     try:
         result = subprocess.run(
             ["git", *args],
@@ -334,20 +358,80 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 600,
     return result.stdout
 
 
+def _run_git_while_it_moves(args: list[str], *, cwd, timeout, env, secrets, standstill, moved) -> str:
+    said, out = bytearray(), bytearray()
+    child = subprocess.Popen(["git", args[0], "--progress", *args[1:]], cwd=str(cwd) if cwd else None, env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True)
+    began = last = time.monotonic()
+    told = began - 5
+    what = f"git {' '.join(args)}"
+    with child, selectors.DefaultSelector() as pipes:
+        pipes.register(child.stdout, selectors.EVENT_READ, out)
+        pipes.register(child.stderr, selectors.EVENT_READ, said)
+        try:
+            while pipes.get_map():
+                for ready, _ in pipes.select(0.2):
+                    chunk = os.read(ready.fd, 65536)
+                    if not chunk:
+                        pipes.unregister(ready.fileobj)
+                        continue
+                    last = time.monotonic()
+                    ready.data.extend(chunk)
+                    if ready.data is said and len(said) > 200_000:
+                        del said[:-100_000]
+                now = time.monotonic()
+                if moved is not None and last > told and now - told >= 5:
+                    told = now
+                    moved()
+                if timeout is not None and now - began > timeout:
+                    raise WorkspaceError(f"{what} timed out after {timeout}s")
+                if now - last > standstill:
+                    raise NothingComes(f"{what} was ended: nothing has come for {standstill:g} s", seconds=standstill)
+        except BaseException:
+            # Git takes a half clone away itself when it is asked to end.
+            for signum in (signal.SIGTERM, signal.SIGKILL):
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signum)
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(5)
+                    break
+            raise
+    if child.returncode != 0:
+        # A progress line is written over the one before it: only its end counts
+        # (ssh ends its own lines with \r\n).
+        lines = [line.rstrip("\r").rsplit("\r", 1)[-1] for line in said.decode("utf-8", "replace").split("\n")]
+        stderr = "\n".join(line for line in lines if not re.search(r"\b\d+% ?(\(|$)", line)).strip()
+        for secret in secrets:
+            stderr = stderr.replace(secret, "***")
+        raise WorkspaceError(f"{what} failed (cwd={cwd}, rc={child.returncode}): {stderr}")
+    return out.decode("utf-8", "replace")
+
+
 def _clone_lock_file(clone_path: Path) -> Path:
     return clone_path.with_name(f".{clone_path.name}.lock")
 
 
 @contextmanager
-def _clone_lock(clone_path: Path):
+def _clone_lock(clone_path: Path, moved: Callable[[], None] | None = None):
     """One git command at a time in a managed clone, across this process's
     threads and every other process of the node (the dispatcher, the
     dashboard's next worker): git refuses a second one with "index.lock"
     instead of waiting. Every opening of the file is a lock of its own, so
-    threads wait for each other too; the kernel frees it with the process."""
+    threads wait for each other too; the kernel frees it with the process.
+    *moved* is told while waiting: whoever has it is fetching, and ends by
+    itself when nothing comes."""
     clone_path.parent.mkdir(parents=True, exist_ok=True)
     with open(_clone_lock_file(clone_path), "a") as turn:
-        fcntl.flock(turn, fcntl.LOCK_EX)
+        while moved is not None:
+            try:
+                fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                moved()
+                time.sleep(1)
+        else:
+            fcntl.flock(turn, fcntl.LOCK_EX)
         yield
 
 
@@ -502,6 +586,7 @@ def ensure_managed_clone(
     repos_dir: Path = REPOS_DIR,
     git_timeout: int = 600,
     org: str | None = None,
+    moved: Callable[[], None] | None = None,
 ) -> Path:
     """Clone ``url`` under ``repos_dir`` if missing, otherwise fetch + prune.
 
@@ -515,9 +600,9 @@ def ensure_managed_clone(
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
 
     def fetch(auth: dict) -> Path:
-        with _clone_lock(clone_path):
+        with _clone_lock(clone_path, moved):
             return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                                auth=auth)
+                                                auth=auth, moved=moved)
 
     def as_anybody(otherwise: WorkspaceError | None) -> Path | None:
         """Fetched from GitHub without a sign-in, as a public repository can
@@ -559,7 +644,7 @@ def ensure_managed_clone(
                 raise said from exc  # GitHub was asked over https already
             # Refused over ssh, where every repository wants a key.
             return as_anybody(said)
-    except SecretNeeded:
+    except (SecretNeeded, NothingComes):
         raise
     except WorkspaceError as exc:
         failed = CodeNotFetched(exc)
@@ -574,12 +659,17 @@ def _saw(url: str, *, public: bool) -> None:
 
 
 def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int,
-                                 auth: dict | None = None) -> Path:
+                                 auth: dict | None = None, limit: int | None = None,
+                                 moved: Callable[[], None] | None = None) -> Path:
+    """*git_timeout* is for git's work on this computer. What comes from
+    elsewhere ends at a standstill, and after *limit* seconds only where
+    somebody can't wait longer; *moved* is told while it comes."""
     auth = auth or {}
+    elsewhere = {**auth, "timeout": limit, "standstill": STANDSTILL_S, **({"moved": moved} if moved else {})}
     if clone_path.exists():
         _keep_all_reflogs(clone_path)
         logger.info("workspace: fetching %s", clone_path)
-        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, timeout=git_timeout, **auth)
+        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, **elsewhere)
         # Refresh the local integration branch when it is merely stale behind
         # origin, but preserve any local-only commits operators may have
         # staged onto the managed clone as the current base.
@@ -591,13 +681,22 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
         logger.info("workspace: cloning %s → %s", url, clone_path)
         clone_path.parent.mkdir(parents=True, exist_ok=True)
         clone_args = ["clone"]
+        # Beside its place until it is whole: git can't go on with half a one,
+        # and a process that ended in the middle must not leave one there.
+        partial = clone_path.with_name(f".{clone_path.name}.partial")
+        shutil.rmtree(partial, ignore_errors=True)
         if _is_local_url(url):
             # Local source on the same filesystem: force a self-contained copy
             # (no object hardlinks into the host checkout) so the managed clone
             # is safe to mount into containers independently of the checkout.
+            # It copies without a word, so there is no progress to go by.
             clone_args.append("--no-hardlinks")
-        clone_args += [url, str(clone_path)]
-        _run_git(clone_args, timeout=git_timeout, **auth)
+            elsewhere = {**auth, "timeout": git_timeout}
+        try:
+            _run_git([*clone_args, url, str(partial)], **elsewhere)
+            partial.rename(clone_path)
+        finally:
+            shutil.rmtree(partial, ignore_errors=True)
         _keep_all_reflogs(clone_path)
     return clone_path
 
@@ -1075,14 +1174,15 @@ def create_worktree(
     return worktree_dir
 
 
-def _update_readonly_clone(clone: Path, *, git_timeout: int = 600) -> None:
+def _update_readonly_clone(clone: Path, *, git_timeout: int = 600,
+                           moved: Callable[[], None] | None = None) -> None:
     """Fast-forward the managed clone's working tree to the current base ref.
 
     Read-only repos are mounted directly from the managed clone, so the
     clone's own checkout must be current. We use ``checkout --detach`` so
     the clone stays on a detached HEAD and never conflicts with worktrees.
     """
-    with _clone_lock(clone):
+    with _clone_lock(clone, moved):
         _run_git(
             ["checkout", "--force", "--detach", _repo_integration_base_ref(clone)],
             cwd=clone,
@@ -1496,6 +1596,7 @@ def prepare_session_mounts(
     progress_callback: Callable[[int, int, str], None] | None = None,
     git_timeout: int = 600,
     worktree_spares: bool = False,
+    moved: Callable[[], None] | None = None,
 ) -> dict[str, str]:
     """Prepare clones + worktrees for ``workspace`` and return launch_session mounts.
 
@@ -1516,6 +1617,8 @@ def prepare_session_mounts(
     ``api_session_create`` to broadcast per-repo progress to the SSE registry
     while this function runs inside ``asyncio.to_thread``. Callback exceptions
     are swallowed — progress reporting must never break the actual mount prep.
+    ``moved`` is told, from any thread, while a repository's code is coming.
+    What it raises ends the fetch.
     """
     if workspace.capability_issues:
         logger.warning(
@@ -1536,6 +1639,7 @@ def prepare_session_mounts(
             repos_dir=repos_dir,
             git_timeout=git_timeout,
             org=getattr(workspace, "graph_project", None),
+            **({"moved": moved} if moved else {}),
         )
 
     with ThreadPoolExecutor(max_workers=max(1, total)) as pool:
@@ -1622,7 +1726,7 @@ def prepare_session_mounts(
                 git_worktrees_dir / own_metadata_name
             )
         else:
-            _update_readonly_clone(clone, git_timeout=git_timeout)
+            _update_readonly_clone(clone, git_timeout=git_timeout, **({"moved": moved} if moved else {}))
             mounts[str(clone)] = f"{repo.mount}:ro"
         if progress_callback is not None:
             try:
@@ -5578,7 +5682,7 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
     token, missing = token_or_none(github_token_for_owner, slug.split("/", 1)[0], org)
     try:
         with _clone_lock(clone):
-            _ensure_managed_clone_locked(url, clone, git_timeout=300,
+            _ensure_managed_clone_locked(url, clone, git_timeout=300, limit=300,
                                          auth=_token_git_auth(host, token))
     except WorkspaceError as exc:
         if missing is not None and sign_in_wanted(exc):

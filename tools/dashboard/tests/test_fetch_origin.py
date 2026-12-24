@@ -51,7 +51,7 @@ class World:
         self.calls: list[tuple[list, dict]] = []
         self.github = str(self.remote)   # where https://github.com/acme/app.git leads
         self.github_url = "https://github.com/acme/app.git"
-        real_run = subprocess.run
+        real = self.popen = subprocess.Popen  # subprocess.run goes through it too
 
         def spy(argv, *a, **kw):
             self.calls.append((list(argv), dict(kw.get("env") or {})))
@@ -63,9 +63,9 @@ class World:
                 env[f"GIT_CONFIG_VALUE_{n}"] = self.github_url
                 env["GIT_CONFIG_COUNT"] = str(n + 1)
             kw["env"] = env
-            return real_run(argv, *a, **kw)
+            return real(argv, *a, **kw)
 
-        monkeypatch.setattr(ps.subprocess, "run", spy)
+        monkeypatch.setattr(ps.subprocess, "Popen", spy)
         self.tokens_asked: list[tuple[str, str]] = []
 
     def token_for(self, owner, *, org):
@@ -163,10 +163,10 @@ def test_an_alias_origin_is_fetched_from_github(w):
     [(argv, env)] = w.fetches()
     assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraHeader"
     # under the dashboard's own env (recorded before the stand-in rule is added;
-    # Popen, because subprocess.run is the spy here) the alias goes to github.com
+    # the real Popen, because the other is the spy here) the alias goes to github.com
     real = {**env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    out, _ = subprocess.Popen(["git", "ls-remote", "--get-url", alias], env=real,
-                              cwd=w.remote.parent, stdout=subprocess.PIPE, text=True).communicate()
+    out, _ = w.popen(["git", "ls-remote", "--get-url", alias], env=real,
+                     cwd=w.remote.parent, stdout=subprocess.PIPE, text=True).communicate()
     assert out.strip() == "https://github.com/acme/app.git"
 
 

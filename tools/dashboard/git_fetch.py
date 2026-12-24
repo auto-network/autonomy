@@ -53,7 +53,7 @@ def clone_for(owner: str, repo: str, org: str | None, *, refresh: bool, token_fo
         return clone
     with wm._clone_lock(clone):
         try:
-            wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S,
+            wm._ensure_managed_clone_locked(url, clone, git_timeout=_NET_TIMEOUT_S, limit=_NET_TIMEOUT_S,
                                             auth=wm._token_git_auth("github.com", token))
         except wm.WorkspaceError as exc:
             raise FetchError(str(exc)) from exc
