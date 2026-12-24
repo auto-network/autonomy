@@ -585,3 +585,10 @@ def test_once_begun_the_worker_ends_whatever_happens(dashboard, monkeypatch, wha
     else:
         assert there is None
         assert Browser(dashboard.base).open(("beginHeld", {"name": "Noor"}))[0]["ok"] is True
+
+
+def test_a_tab_with_an_old_hold_finds_the_one_another_tab_has_kept(dashboard):
+    _begun(dashboard)
+    dashboard.session = {HOLD: "o" * 43}
+    state, saved = dashboard.open("heldState", ("savePassword", PASSWORD))
+    assert state["state"] == "here" and saved == {"ok": True} and dashboard.session == {}

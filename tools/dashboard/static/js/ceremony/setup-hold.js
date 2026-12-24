@@ -81,16 +81,13 @@ export function keepTry(hold) {
 
 export function forgetTry(place) { try { storage('localStorage').removeItem(place); } catch (e) { /* not there */ } }
 
+const holdIn = (where) => {
+  try { const hold = storage(where).getItem(HOLD_KEY); return HOLD_RE.test(hold || '') ? hold : null; }
+  catch (e) { return null; }
+};
+
 /** The hold this browser has: this tab's, else the one of this address. */
-export function keptHold() {
-  for (const where of ['sessionStorage', 'localStorage']) {
-    try {
-      const hold = storage(where).getItem(HOLD_KEY);
-      if (HOLD_RE.test(hold || '')) return hold;
-    } catch (e) { /* not there */ }
-  }
-  return null;
-}
+export function keptHold() { return holdIn('sessionStorage') || holdIn('localStorage'); }
 
 /** Whether something here opens *armor*; then that is the hold from now on. */
 export async function findHold(armor) {
@@ -99,7 +96,9 @@ export async function findHold(armor) {
     try { (await openWithHold(armor, hold)).seed.fill(0); return true; }
     catch (e) { if (e && e.message === HOLD_ELSEWHERE) return false; throw e; }
   };
-  if (await fits(keptHold())) return true;
+  if (await fits(holdIn('sessionStorage'))) return true;
+  // This tab's may be an old one, and another tab has kept the right one since.
+  if (await fits(holdIn('localStorage'))) { drop('sessionStorage'); return true; }
   for (const place of tries()) {
     const hold = storage('localStorage').getItem(place);
     if (await fits(hold)) { keepHold(hold); tries().forEach(forgetTry); return true; }
