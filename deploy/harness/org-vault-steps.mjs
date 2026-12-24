@@ -17,13 +17,16 @@ const WORKSPACE = 'vault-proof';
 const DEF = {
   audited: 'acceptance.org-audited',      // proof 1: written before bob is admitted
   orgSecured: 'acceptance.org-secured',   // (a) auto-189ri: secured, organization audience, before admission
-  group: 'acceptance.group-secured',      // proof 2: secured, secret-group audience
-  dashboardOnly: 'acceptance.dashboard-only', // (b) auto-r2lpw.12
+  group: 'acceptance.group-secured',      // proof 2: secured, inside the private group
+  groupKey: 'acceptance.group-audited',   // proof 3: audited, inside the private group
+  dashboardOnly: 'acceptance.dashboard-only', // (b) auto-r2lpw.20
 };
 const GROUP = 'vault-proof-group';
-const NOT_RELEASED = 'this secret is not released into sessions';
+// Workspaces that live inside the group; the second is handed the group's key.
+const INSIDE = 'inside-the-group';
+const KEYED = 'keyed-in-the-group';
 // The dialog's result titles for a completed deposit, release and signature.
-const SUCCESS_TITLES = ['Secret vaulted', 'Secret released', 'Credential released', 'Signed'];
+const SUCCESS_TITLES = ['Secret vaulted', 'Secret released', 'Group created', 'Credential released', 'Signed'];
 
 export function orgVaultSteps(h) {
   const {browser, js, action, waitFor, click, save, withStep, compose, evidence, alicePort, bobPort, openOrganizationScreen} = h;
@@ -64,36 +67,15 @@ export function orgVaultSteps(h) {
     waitFor(person, '[data-testid="identity-trigger"]', '#unlock-error, [data-testid="unlock-error"]', 30000);
   }
 
-  // A session in the organization's workspace, launched from the Sessions page.
-  function launchSession(person) {
+  // A session of *workspace*, started by the call the Sessions page makes.
+  // Returns once its container runs.
+  function launchSession(person, workspace = WORKSPACE) {
     browser(person, 'open', 'https://localhost:' + port(person) + '/sessions');
     waitFor(person, '[data-testid="session-launch-dropdown"] > button', '.mem-error', 20000);
-    const before = js(person, `Array.from(document.querySelectorAll('[data-testid="session-card"]')).map(e=>e.dataset.sessionId)`);
-    click(person, '[data-testid="session-launch-dropdown"] > button');
-    waitFor(person, `[data-testid="workspace-${WORKSPACE}"], [data-testid="launch-org-tab-${ORG}"]`, '.mem-error', 10000);
-    if (js(person, `!!Array.from(document.querySelectorAll('[data-testid="launch-org-tab-${ORG}"]')).find(e=>e.getClientRects().length)`)) {
-      click(person, `[data-testid="launch-org-tab-${ORG}"]`);
-    }
-    click(person, `[data-testid="workspace-${WORKSPACE}"]`);
-    // A machine or account chooser may follow; each is a visible control.
-    for (const [panel, choice] of [
-      ['[data-testid="launch-machine-chooser"]', '[data-testid="launch-machine-chooser"] button[data-testid^="launch-machine-"]'],
-      ['[data-testid="launch-account-chooser"]', '[data-testid="launch-account-chooser"] button[data-testid^="launch-account-"]'],
-    ]) {
-      if (js(person, `!!Array.from(document.querySelectorAll('${panel}')).find(e=>e.getClientRects().length)`)) {
-        waitFor(person, choice, '[data-testid="launch-machines-failed"]', 20000);
-        js(person, `(()=>{const b=Array.from(document.querySelectorAll('${choice}')).find(e=>e.getClientRects().length&&!e.disabled);b.click();return true})()`);
-      }
-    }
-    // The launched session's card: the first one that was not listed before.
-    const fresh = '[data-testid="session-card"]' + before.map(id => `:not([data-session-id="${id}"])`).join('');
-    waitFor(person, fresh, '.mem-error', 60000);
-    const name = js(person, `(()=>{const card=document.querySelector(${JSON.stringify(fresh)});
-      const label=Array.from(card.querySelectorAll('.sc-footer-label')).find(e=>e.textContent.trim()==='tmux');
-      return label&&label.nextElementSibling?label.nextElementSibling.textContent.trim():''})()`);
-    if (!/^[a-z0-9-]+$/.test(name)) throw new Error('the new session card shows no tmux name: ' + JSON.stringify(name));
-    // The container's own start event: event-driven, no polling.
-    const started = spawnSync('sh', ['-c', `docker container inspect -f '{{.State.Running}}' ${name} 2>/dev/null | grep -q true || timeout 240 docker events --since 0 --filter container=${name} --filter event=start --format started | head -1`], {encoding: 'utf8'});
+    const said = js(person, `fetch('/api/session/create',{method:'POST',headers:{'Content-Type':'application/json','X-Graph-Org':'${ORG}'},body:JSON.stringify({project:'${workspace}',type:'container'})}).then(async r=>r.status+' '+(await r.text()).slice(0,400))`);
+    if (!/^20/.test(said)) throw new Error('the session was not taken: ' + said);
+    const name = JSON.parse(said.slice(4)).tmux_name;
+    const started = spawnSync('sh', ['-c', `i=0; while [ $i -lt 240 ]; do docker container inspect -f '{{.State.Running}}' ${name} 2>/dev/null | grep -q true && exit 0; i=$((i+1)); sleep 1; done; exit 1`], {encoding: 'utf8'});
     if (started.status !== 0) throw new Error(`session ${name}: its container did not start`);
     record.sessions[person] = name;
     return name;
@@ -101,7 +83,9 @@ export function orgVaultSteps(h) {
 
   // The session's own CLI request (the requester's surface).
   function sessionCli(session, args) {
-    const r = spawnSync('docker', ['exec', session, 'graph', ...args], {encoding: 'utf8', timeout: 180000});
+    // As agents/session_launcher.session_exec_argv: the session's secrets are
+    // files, exported only in its own process tree.
+    const r = spawnSync('docker', ['exec', session, 'sh', '-c', 'i=0; until [ -s /run/secrets/env.CROSSTALK_TOKEN ] || [ $i -ge 60 ]; do i=$((i+1)); sleep 1; done; for f in /run/secrets/env.*; do [ -f "$f" ] && export "${f##*/env.}=$(cat "$f")"; done; exec graph "$@"', 'autonomy-exec', ...args], {encoding: 'utf8', timeout: 180000});
     return {rc: r.status, out: ((r.stdout || '') + (r.stderr || '')).trim()};
   }
   function approvalId(out) {
@@ -117,14 +101,35 @@ export function orgVaultSteps(h) {
   const sha = v => createHash('sha256').update(v).digest('hex');
 
   // Central: the request's own dialog, decided by the operator in the browser.
+  // "Secure your account" may open by itself in a browser that just signed in,
+  // over or under the dialog: put off, as a person does.
+  function notNow(person) {
+    js(person, `(async()=>{for(let i=0;i<8;i++){const b=document.querySelector('#onboarding-notnow');if(b&&b.getClientRects().length)b.click();await new Promise(r=>setTimeout(r,500))}return true})()`);
+  }
+
   function decideInCentral(person, id, {value = null, password}) {
     browser(person, 'open', 'https://localhost:' + port(person) + '/activity?focus=approval&id=' + encodeURIComponent(id));
     waitFor(person, '[data-testid="approval-dialog"]', '.mem-error', 30000);
-    const after = '#password, #result[aria-busy="false"] #result-title';
-    action(person, '#primary', value === null ? {} : {'#secret-value': value}, after, '#error:not([hidden])', 30000);
-    if (js(person, `(()=>{const e=document.querySelector('[data-testid="approval-dialog"]').shadowRoot.querySelector('#password');return !!e&&!!e.getClientRects().length})()`)) {
-      action(person, '.verify', {'#password': password}, '#result[aria-busy="false"] #result-title', '#error:not([hidden])', 60000);
+    notNow(person);
+    const shown = '#password, #result-title';
+    action(person, '#primary', value === null ? {} : {'#secret-value': value}, shown, '#error:not([hidden])', 25000);
+    // Asked again and again, never one long wait: making a group can take
+    // longer than the browser tool waits for a single answer (2 to 3 s
+    // as a rule, once over 30 s, 2026-12-24). The password is asked for before the
+    // saving or in the middle of it.
+    const state = () => js(person, `(()=>{const r=document.querySelector('[data-testid="approval-dialog"]').shadowRoot,seen=q=>{const e=r.querySelector(q);return !!e&&!!e.getClientRects().length};
+      const e=r.querySelector('#error');if(e&&!e.hidden&&e.textContent.trim())return 'error';if(seen('#password'))return 'password';
+      return seen('#result-title')&&r.querySelector('#result').getAttribute('aria-busy')==='false'?'done':'busy'})()`);
+    const begun = Date.now();
+    let typed = false;
+    for (let now = state(); now === 'busy' || now === 'password'; now = state()) {
+      if (now === 'password' && !typed) {
+        action(person, '.verify', {'#password': password}, '#result-title', '#error:not([hidden])', 25000);
+        typed = true;
+      } else spawnSync('sleep', ['0.5']);
+      if (Date.now() - begun > 180000) throw new Error('Central is still saving after three minutes');
     }
+    record.savedAfterMs = {...record.savedAfterMs, [id]: Date.now() - begun};
     const result = js(person, `(()=>{const r=document.querySelector('[data-testid="approval-dialog"]').shadowRoot;return {title:r.querySelector('#result-title').textContent.trim(),error:(r.querySelector('#error')||{}).textContent||''}})()`);
     if (result.error && result.error.trim()) throw new Error('Central: ' + result.error.trim());
     if (!SUCCESS_TITLES.includes(result.title)) throw new Error('Central: ' + result.title);
@@ -223,18 +228,59 @@ export function orgVaultSteps(h) {
       record.requests.group = {charter_approval: charterId};
       record.requests.group.charter_result = withStep('alice-vault', 'proof2: alice signs the charter in Central',
         () => decideInCentral('alice-vault', charterId, {password: alicePassword}));
-      withStep('alice', 'proof2: group definition (setup)', () => definition(DEF.group, {tier: 'secured', audience: GROUP}));
-      deposit('alice-vault', aliceSession, DEF.group, alicePassword, 'proof2');
-      readInSession('bob-vault', bobSession, DEF.group, bobPassword, 'proof2');
-      // (b) auto-r2lpw.12: a dashboard-only secret is not delivered into a session.
+      // A private group is told only to its members, and a session names it only
+      // from a workspace inside it: so the workspaces and the definitions are
+      // rows of the group. Bob has been signed in since before it was made.
+      const inside = (setId, revision, key, payload) => {
+        const said = js('alice-vault', `fetch('/api/graph/setting',{method:'POST',headers:{'Content-Type':'application/json','X-Graph-Org':'${ORG}'},body:JSON.stringify(${JSON.stringify({set_id: setId, schema_revision: revision, key, payload, state: 'raw', to: GROUP})})}).then(async r=>r.status+' '+(await r.text()).slice(0,300))`);
+        if (!/^201/.test(said)) throw new Error(`${setId} ${key} in the group: ${said}`);
+      };
+      const secret = (name, tier) => inside('autonomy.vault.definition', 1, name, {title: 'Acceptance ' + name.split('.').pop(), description: 'A dummy secret of the group.', kind: 'password', scope: 'organization', tier});
+      const place = (id, env) => inside('autonomy.workspace', 2, id, {name: id, image: 'autonomy-session-platform', harness: 'codex', working_dir: '/workspace', ...(env ? {env} : {})});
+      withStep('alice-vault', 'proof2: a workspace and a definition inside the group', () => { place(INSIDE); secret(DEF.group, 'secured'); });
+      const listed = (person, id) => {
+        const begun = Date.now();
+        while (!js(person, "fetch('/api/projects').then(r=>r.json()).then(j=>j.projects.map(p=>p.id))").includes(id)) {
+          if (Date.now() - begun > 60000) throw new Error(`${id} is not in ${person}'s list within a minute`);
+          spawnSync('sleep', ['1']);
+        }
+      };
+      withStep('alice-vault', 'proof2: her list has the workspace of the group', () => listed('alice-vault', INSIDE));
+      const aliceInside = withStep('alice-vault', 'proof2: alice launches a session in the group', () => launchSession('alice-vault', INSIDE));
+      deposit('alice-vault', aliceInside, DEF.group, alicePassword, 'proof2');
+      withStep('bob-vault', 'proof2: his list has it, with no new sign-in', () => listed('bob-vault', INSIDE));
+      const bobInside = withStep('bob-vault', 'proof2: bob launches a session in the group', () => launchSession('bob-vault', INSIDE));
+      readInSession('bob-vault', bobInside, DEF.group, bobPassword, 'proof2');
+      record.checks[DEF.group].outside = withStep('bob-vault', 'proof2: a session outside the group is told what it is told of a name nobody holds', () => {
+        const asked = name => { const r = sessionCli(bobSession, ['vault', 'read', '--org', ORG, name]); return `${r.rc} ${r.out.replace(name, 'X')}`; };
+        const held = asked(DEF.group), nobodys = asked('acceptance.nobodys');
+        if (held !== nobodys || !/^1 Error: no vault secret named/.test(held)) throw new Error(`outside the group: ${held.slice(0, 200)} / ${nobodys.slice(0, 200)}`);
+        return held;
+      });
+      // Proof 3: the group's audited key is handed to a session of the group's workspace at its start.
+      withStep('alice-vault', 'proof3: a key and a workspace that is handed it', () => { secret(DEF.groupKey, 'audited'); place(KEYED, {GROUP_KEY: `credential:${ORG}:${DEF.groupKey}`}); });
+      deposit('alice-vault', aliceInside, DEF.groupKey, alicePassword, 'proof3');
+      for (const person of ['alice-vault', 'bob-vault']) withStep(person, 'proof3: the session has the key', () => {
+        listed(person, KEYED);
+        // The key can arrive after the workspace that names it; a session begun
+        // before that has none, so another is begun.
+        for (let start = 1; ; start++) {
+          const session = launchSession(person, KEYED);
+          const r = spawnSync('docker', ['exec', session, 'sh', '-c', 'i=0; until [ -s /run/secrets/env.CROSSTALK_TOKEN ] || [ $i -ge 60 ]; do i=$((i+1)); sleep 1; done; [ -f /run/secrets/env.GROUP_KEY ] && printf %s "$(cat /run/secrets/env.GROUP_KEY)" | sha256sum'], {encoding: 'utf8'});
+          if (r.stdout.split(/\s+/)[0] === sha(values[DEF.groupKey])) break;
+          if (r.stdout.trim() || start === 6) throw new Error(`the group's key in ${session}: ${r.stdout.trim() ? 'another value' : 'none, ' + start + ' sessions long'}`);
+          spawnSync('sleep', ['5']);
+        }
+        record.checks[DEF.groupKey] = {...record.checks[DEF.groupKey], [person]: true};
+      });
+      // (b) auto-r2lpw.20: a dashboard-only secret comes into a session only on the person's click.
       withStep('alice', 'dashboard-only: definition (setup)', () => definition(DEF.dashboardOnly, {tier: 'audited', access: 'dashboard'}));
       deposit('alice-vault', aliceSession, DEF.dashboardOnly, alicePassword, 'dashboard-only');
-      const refused = withStep('bob-vault', 'dashboard-only: bob\'s session read is refused', () => {
+      record.checks[DEF.dashboardOnly] = {read_by: 'bob-vault', asked: withStep('bob-vault', 'dashboard-only: bob is asked before his session gets it', () => {
         const r = readWhenSynced('bob-vault', bobSession, DEF.dashboardOnly);
-        if (r.rc === 0 || !r.out.includes(NOT_RELEASED)) throw new Error('expected the refusal "' + NOT_RELEASED + '", got rc=' + r.rc + ': ' + r.out.slice(0, 300));
-        return r.out.split('\n').find(l => l.includes(NOT_RELEASED));
-      });
-      record.checks[DEF.dashboardOnly] = {read_by: 'bob-vault', refused: refused};
+        if (!/pending/.test(r.out)) throw new Error(`expected a request to the person, got rc=${r.rc}: ${r.out.slice(0, 300)}`);
+        return true;
+      })};
     },
   };
 }
