@@ -167,6 +167,11 @@ def start_again() -> str:
             raise Refused("There is something in Autonomy already, so it can't begin again.")
         if not all((_folder() / f"{store}.db").is_file() for store in STORES):
             raise Refused("This set-up can't begin again by itself. Remove Autonomy and install it once more.")
+        # The sign-ins lie in a store of their own, which isn't put back: none
+        # of the old key's may be there for the next person. First of all,
+        # before the name is given back: if this fails nothing is changed.
+        # Whoever still has the hold signs in again.
+        identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
         name = "none"
         try:
             from tools.dashboard import own_name
@@ -176,10 +181,6 @@ def start_again() -> str:
             name = "stays"
         tickets = _ticket()
         link_serving_supervisor.get_supervisor().stop_all()
-        # The sign-ins lie in a store of their own, which isn't put back: none
-        # of the old key's may be there for the next person. First, while
-        # nothing is changed yet; whoever still has the hold signs in again.
-        identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
         # From here on there is one way out: this worker ends, whatever is
         # raised and whoever has gone away before the answer. Its memory
         # belongs to the old key, and the stores stay shut as long as it lives.

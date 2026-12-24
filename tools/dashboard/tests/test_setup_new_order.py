@@ -563,8 +563,11 @@ def test_sign_ins_that_cannot_be_ended_leave_everything_as_it_was(dashboard, mon
         raise identity_sessions.SessionStoreError("broken")
     _begun(dashboard)
     key = _key()
+    from tools.dashboard import own_name
+    asked = []
+    monkeypatch.setattr(own_name, "give_back", lambda **kw: asked.append(kw) or "free", raising=False)
     monkeypatch.setattr(identity_sessions, "revoke_all", broken)
-    assert _again(dashboard).status_code == 500
+    assert _again(dashboard).status_code == 500 and asked == []
     time.sleep(0.6)
     assert _key() == key and dashboard.ended == [] and dashboard.open("heldState")[0]["state"] == "here"
 
