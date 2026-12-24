@@ -61,6 +61,7 @@ def docker(monkeypatch):
         elif argv[1] == "logs":
             out = d.log
         elif argv[1] == "rm":
+            assert "v" in argv[2]                            # else a nameless volume stays, one a day
             d.there = None
         elif argv[1] == "run":
             if d.refuse:

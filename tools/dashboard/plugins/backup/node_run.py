@@ -153,7 +153,7 @@ def start(place: dict, now: float | None = None) -> bool:
     if done.returncode:
         if "is already in use" in done.stderr:
             return False
-        _docker("rm", "-f", NAME)
+        _docker("rm", "-fv", NAME)
         logger.warning("backup: the container didn't start: %s", done.stderr.strip()[-300:])
         record(started, {"ok": False, "why": _docker_why(done.stderr)}, place)
         return False
@@ -182,7 +182,7 @@ def collect(*, wait: bool = True) -> str:
         running = _docker("inspect", "--format", "{{.State.Running}}", NAME).stdout.strip()
     ended = _last(_docker("logs", NAME).stdout) or {"ok": False, "why": "stopped"}
     record(begun, ended, _place() or {})
-    _docker("rm", NAME)
+    _docker("rm", "-v", NAME)  # with the nameless volume its image asks for; never a named one
     _step = None
     return "done"
 
