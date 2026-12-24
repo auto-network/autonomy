@@ -1247,12 +1247,14 @@ def _end_gate_sessions() -> JSONResponse | None:
     return None
 
 
-def _refresh_passkey_gate() -> None:
+def _refresh_passkey_gate(*, removed: bool = False) -> None:
     """The passkey gate holds its own copy of the passkeys it admits: write
     it anew when they or the policy changed, not at the next gateway plan."""
     try:
         from tools.dashboard import passkey_gate
         passkey_gate._rematerialize()
+        if removed:
+            passkey_gate.end_sessions_since()
     except Exception:
         _LOG.warning("passkey gate not refreshed", exc_info=True)
 
@@ -1356,7 +1358,7 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
     removed, failed = _retire_passkey_records(retired)
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
-    _refresh_passkey_gate()
+    _refresh_passkey_gate(removed=bool(retired))
     installed = _factor_policy_state(_personal_member())
     return _with_sessions_ended(request, {"ok": True, **_factor_policy_view(installed),
                                           "removed_passkeys": removed,
@@ -1894,7 +1896,7 @@ async def delete_passkey(request: Request) -> JSONResponse:
                             status_code=500)
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
-    _refresh_passkey_gate()
+    _refresh_passkey_gate(removed=True)
     return _with_sessions_ended(request, {"ok": True, "credential_id": credential_id}, removed=credential_id)
 
 

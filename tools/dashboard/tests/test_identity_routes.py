@@ -1796,4 +1796,5 @@ def test_removing_a_passkey_ends_the_gates_sessions_first(env, root, monkeypatch
     monkeypatch.setattr(passkey_gate, "end_sessions", lambda: seen.append(
         [row.payload["credential_id"] for row in identity_routes._passkey_rows()]))
     assert remove().status_code == 200
-    assert seen == [[credential_id]] and _enrolled(env) == []           # ended while it was still listed
+    # Ended while it was still listed, and once more when it was off the list.
+    assert seen == [[credential_id], []] and _enrolled(env) == []

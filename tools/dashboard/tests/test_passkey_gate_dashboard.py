@@ -592,3 +592,23 @@ def test_ending_the_gates_sessions_makes_a_new_key_only_where_there_is_a_gate(ga
     session = helper.mint_cookie(gate.cookie_key())
     passkey_gate.end_sessions()
     assert not helper.cookie_valid(gate.cookie_key(), session)
+
+
+@pytest.mark.parametrize("second", ["done", "refused"])
+def test_a_session_opened_in_the_moment_of_the_removal_ends_too(gate_env, monkeypatch, second):
+    minted = passkey_gate.open_enrollment(opened_by="onboarding")
+    passkey_gate.register_credential(_credential(token=minted["token"]))
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    opened = []
+    real = passkey_gate._save
+
+    def save(payload):
+        opened.append(helper.mint_cookie(gate.cookie_key()))    # it comes in just before it is off the list
+        if second == "refused":
+            monkeypatch.setattr(passkey_gate, "rotate_cookie_secret", lambda: (_ for _ in ()).throw(OSError("refused")))
+        return real(payload)
+
+    monkeypatch.setattr(passkey_gate, "_save", save)
+    assert passkey_gate.revoke_credential("Y3JlZC0x")["credentials"] == []       # done either way
+    assert helper.cookie_valid(gate.cookie_key(), opened[0]) is (second == "refused")

@@ -375,6 +375,7 @@ def revoke_credential(credential_id: str) -> dict:
         payload["credentials"] = kept
         saved = _save(payload)
         _rematerialize()
+        end_sessions_since()
     return saved
 
 
@@ -390,6 +391,15 @@ def end_sessions() -> None:
     with _record_lock:
         if in_use():
             rotate_cookie_secret()
+
+
+def end_sessions_since() -> None:
+    """Once more after a passkey is off the list: until then it could still
+    open a session with the new key. Best effort; the removal is done."""
+    try:
+        end_sessions()
+    except Exception:
+        logger.warning("the gate's key was not made anew after a removal", exc_info=True)
 
 
 def helper_authorized(request) -> bool:
