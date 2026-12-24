@@ -1034,12 +1034,46 @@ async def local_sync_status(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "status": _local_sync_phase()})
 
 
-async def resume_local_enrollment(request: Request) -> JSONResponse:
-    """Advance a fresh install's existing request without a node restart.
+#: The other computer said no to these install codes: this process doesn't ask
+#: again with them. (The request is deleted then, so nothing else remembers.)
+_DECLINED: set[str] = set()
+_ASKING = asyncio.Lock()
 
-    This route creates no request and accepts no caller-supplied identity.  It
-    can only exercise the resume credential already stored in machine.db, then
-    persist the parent-delivered encrypted armor and public evidence.  The
+
+async def _use_install_code(client) -> dict:
+    """What came of the code this computer was started with and hasn't used
+    yet; ``{"status": "none"}`` when there is nothing to do."""
+    from tools.network import install_code
+
+    async with _ASKING:                         # two open pages are one request
+        code = await asyncio.to_thread(install_code.waiting)
+        if code is None:
+            return {"status": "none"}
+        if code in _DECLINED:
+            return {"status": "declined"}
+        return await install_code.ask(code, client)
+
+
+async def pass_over_install_code(request: Request) -> JSONResponse:
+    """The person's own choice on a computer that was started with an install
+    code: set it up as a new person instead. Until there is one, this stands
+    behind the same gate as making the identity (first_setup, before every
+    route); afterwards, or once the other computer has said yes, it is
+    refused."""
+    from tools.network import install_code
+
+    if not await asyncio.to_thread(install_code.pass_over):
+        return JSONResponse({"ok": False, "error": "this computer has a person already"}, status_code=409)
+    return JSONResponse({"ok": True})
+
+
+async def resume_local_enrollment(request: Request) -> JSONResponse:
+    """Advance a fresh install's request without a node restart.
+
+    It accepts no caller-supplied identity or code.  It sends the request of
+    the install code this node was started with, where that couldn't be done
+    before, and otherwise can only exercise the resume credential already
+    stored in machine.db, then persist the parent-delivered encrypted armor and public evidence.  The
     browser still performs the password/root ceremony and machine-key proof.
     """
     from tools.init.first_run import _store_fleet_personal_armor
@@ -1052,11 +1086,15 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
     try:
         recovery = state.latest_any()
         if recovery is None:
-            return JSONResponse({"ok": True, "status": "none"})
+            return JSONResponse({"ok": True, **await _use_install_code(
+                FleetEnrollmentClient(state_store=state))})
         if state.load_delivery(recovery.request_id) is not None:
             return JSONResponse({"ok": True, "status": "approved"})
         result = await FleetEnrollmentClient(state_store=state).resume(recovery)
         if result.status == "declined":
+            from tools.network import install_code
+
+            _DECLINED.add(install_code.given())
             state.delete(recovery.request_id)
             return JSONResponse({"ok": True, "status": "declined"})
         if result.status == "expired":
@@ -1564,6 +1602,11 @@ ROUTES = [
     Route(
         "/api/fleet/enrollment/local-resume",
         resume_local_enrollment,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/fleet/enrollment/set-aside",
+        pass_over_install_code,
         methods=["POST"],
     ),
     Route(

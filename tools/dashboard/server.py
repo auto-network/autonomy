@@ -16484,10 +16484,14 @@ def _fleet_enrollment_first_render() -> dict | None:
 
         state = FleetJoinStateStore()
         recovery = state.latest_any()
+        if recovery is None:
+            from tools.network import install_code
+
+            # Started with an install code that isn't used yet: the page asks,
+            # and never offers to begin as somebody new by itself.
+            return {"status": "asking"} if install_code.waiting(state) else None
     except Exception:
         logger.exception("could not read local fleet enrollment state")
-        return None
-    if recovery is None:
         return None
     return {
         # Delivery is durable in machine.db. Rendering this fact directly

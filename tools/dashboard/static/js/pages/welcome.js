@@ -984,9 +984,41 @@ function welcomeApp() {
       return '';
     },
 
+    // Started with an install code that couldn't be used yet, or not at all.
+    // The words belong to the state; nothing here begins a new person.
+    get codeWaiting() {
+      var e = this.fleetEnrollment, again = 'On your other computer, open Synchronization and choose Add another computer for a new one. Then install Autonomy here again with it.';
+      return !e ? null : {
+        asking: { title: 'Looking for your other computer.', line: 'One moment.' },
+        unreachable: { title: e.where ? e.where + ' doesn\u2019t answer.' : 'Your other computer doesn\u2019t answer.',
+          line: e.where ? 'This computer keeps trying.' : 'Is it on? This one keeps trying.' },
+        expired: { title: 'This install code has expired.', line: again },
+        unreadable: { title: 'This install code isn\u2019t complete.', line: again },
+        declined: { title: 'Your other computer said no.', line: again },
+      }[e.status] || null;
+    },
+    newPerson: false, newPersonBusy: false, newPersonError: '',
+    async setUpAsNewPerson() {
+      if (this.newPersonBusy) return;
+      this.newPersonBusy = true; this.newPersonError = '';
+      try {
+        var response = await fetch('/api/fleet/enrollment/set-aside', { method: 'POST', cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        location.reload();
+      } catch (error) {
+        this.newPersonError = 'That didn\u2019t work. Please try it again.';
+        this.newPersonBusy = false;
+      }
+    },
+
     async resumeFleetEnrollment() {
-      if (!this.fleetEnrollment || this.fleetEnrollment.status !== 'pending' ||
-          this.fleetResumeBusy) return;
+      var waits = this.codeWaiting;
+      if (!this.fleetEnrollment || (this.fleetEnrollment.status !== 'pending' && !waits) ||
+          this.fleetResumeBusy || this.newPersonBusy) return;
+      // Nobody answered: not again within ten seconds.
+      if (waits && this.fleetEnrollment.status === 'declined') return;
+      if (waits && this.fleetAskedAt && Date.now() - this.fleetAskedAt < 10000) return;
+      this.fleetAskedAt = Date.now();
       this.fleetResumeBusy = true;
       try {
         var response = await fetch('/api/fleet/enrollment/local-resume', {
@@ -1005,6 +1037,13 @@ function welcomeApp() {
         }
         if (!response.ok || body.ok === false) {
           throw new Error(body.error || ('Enrollment check failed (' + response.status + ').'));
+        }
+        if (waits) {
+          // Used meanwhile, on another page of this computer: draw it anew.
+          if (body.status === 'none') { location.reload(); return; }
+          this.fleetEnrollment = body;
+          if (body.status === 'declined' && this.fleetResumeTimer) { clearInterval(this.fleetResumeTimer); this.fleetResumeTimer = null; }
+          return;
         }
         if (body.status === 'approved' || body.status === 'declined' ||
             body.status === 'expired') {
@@ -1556,5 +1595,5 @@ function welcomeApp() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { noSignInMessage: noSignInMessage, noSignInDetails: noSignInDetails };
+  module.exports = { noSignInMessage: noSignInMessage, noSignInDetails: noSignInDetails, welcomeApp: welcomeApp };
 }

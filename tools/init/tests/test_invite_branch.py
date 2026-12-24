@@ -283,3 +283,44 @@ def test_fleet_invite_submits_one_public_machine_request(volume):
     assert GRANT_TOKEN not in rendered
     assert "machine_id" not in rendered
     assert "machine_pub" not in rendered
+
+
+# ── the start never depends on the install code (auto-x7zvh) ──────────────
+
+
+class _Unanswered:
+    def __init__(self, error, saved=None):
+        self.error, self.state_store = error, _FakeJoinStateStore(saved)
+
+    async def start_or_recover(self, invitation):
+        if self.state_store.latest_any() is not None:
+            return self.state_store.latest_any()
+        raise self.error
+
+    async def resume(self, recovery):
+        raise self.error
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("error", [OSError("no network"), RuntimeError("offline"), TimeoutError()])
+def test_a_node_starts_when_nobody_answers_its_install_code(volume, error, asked):
+    """Also with the request sent already and the network away at a restart."""
+    saved = type("Saved", (), {"request_id": "ab" * 32, "verification_code": "A1B2"})() if asked else None
+    report = initialize(volume, fleet_invite=fleet_code(), fleet_client=_Unanswered(error, saved), tls=False)
+    assert _step(report, "fleet-enrollment").action == "failed"
+    assert (volume / "data" / "personal.db").exists()
+
+
+@pytest.mark.parametrize("bad", ["cut off", "a.b", "AUTONOMY_FLEET_INVITE="])
+def test_a_node_starts_with_an_unreadable_install_code(volume, bad):
+    report = initialize(volume, fleet_invite=bad, fleet_client=_Unanswered(OSError()), tls=False)
+    assert _step(report, "fleet-invitation").action == "failed" and _step(report, "tls") is not None
+
+
+def test_a_node_with_a_person_asks_nobody(volume, monkeypatch):
+    from tools.network import install_code
+
+    monkeypatch.setattr(install_code, "somebody_here", lambda store=None: True)
+    client = _Unanswered(AssertionError("asked"))
+    report = initialize(volume, fleet_invite=fleet_code(), fleet_client=client, tls=False)
+    assert _step(report, "fleet-enrollment").action == "skipped"

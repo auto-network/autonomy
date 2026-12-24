@@ -491,3 +491,49 @@ def test_deactivate_invitation_requires_exact_body(operator_api):
         json={"target_uuid": TARGET_UUID, "extra": 1},
     )
     assert response.status_code == 400
+
+
+def test_the_install_code_is_asked_from_the_page_and_a_no_is_not_asked_again(operator_api, monkeypatch):
+    from tools.network import fleet_enrollment_client, install_code
+
+    client = operator_api[0]
+    asked = []
+
+    async def ask(code, enrollment_client):
+        asked.append(code)
+        return {"status": "unreachable", "where": ""}
+
+    monkeypatch.setattr(fleet_enrollment_routes, "FleetJoinStateStore", lambda: SimpleNamespace(latest_any=lambda: None))
+    monkeypatch.setattr(fleet_enrollment_client, "FleetEnrollmentClient", lambda **kw: object())
+    monkeypatch.setattr(fleet_enrollment_routes, "_DECLINED", set())
+    monkeypatch.setattr(install_code, "ask", ask)
+    monkeypatch.setattr(install_code, "waiting", lambda store=None: "a code")
+    post = lambda path: client.post("/api/fleet/enrollment/" + path)  # noqa: E731
+    assert post("local-resume").json() == {"ok": True, "status": "unreachable", "where": ""}
+    fleet_enrollment_routes._DECLINED.add("a code")
+    assert post("local-resume").json() == {"ok": True, "status": "declined"} and asked == ["a code"]
+    monkeypatch.setattr(install_code, "waiting", lambda store=None: None)
+    assert post("local-resume").json() == {"ok": True, "status": "none"}
+    monkeypatch.setattr(install_code, "pass_over", lambda: False)
+    assert post("set-aside").status_code == 409
+    monkeypatch.setattr(install_code, "pass_over", lambda: True)
+    assert post("set-aside").json() == {"ok": True}
+
+
+def test_the_install_codes_state_and_choice_stand_behind_the_first_set_ups_gate(monkeypatch):
+    """What it says and what it can do are only for whoever may set this
+    computer up: the gate of the first identity, before every route."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import first_setup
+    from tools.network import install_code
+
+    monkeypatch.setattr(first_setup, "applies", lambda: True)
+    monkeypatch.setattr(first_setup, "door", lambda scope: None)
+    monkeypatch.setattr(install_code, "pass_over", lambda: pytest.fail("reached"))
+    monkeypatch.setattr(install_code, "waiting", lambda store=None: pytest.fail("reached"))
+    client = TestClient(first_setup.FirstSetupMiddleware(Starlette(routes=fleet_enrollment_routes.ROUTES)))
+    for path in ("set-aside", "local-resume"):
+        answer = client.post("/api/fleet/enrollment/" + path)
+        assert answer.status_code == 401 and set(answer.json()) == {"error", "unlock"}

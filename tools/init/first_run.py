@@ -225,7 +225,10 @@ def _initialize_data_root(
 
         _run_join(report, invitation, production_transport(invitation))
     if fleet_invitation is not None:
-        _run_fleet_join(report, fleet_invitation, client=fleet_client)
+        try:
+            _run_fleet_join(report, fleet_invitation, client=fleet_client)
+        except Exception as exc:  # noqa: BLE001 - the page says it and asks again
+            report.add("fleet-enrollment", FAILED, f"{type(exc).__name__}: {exc}")
     return report
 
 
@@ -293,7 +296,7 @@ def _run_fleet_join(report: InitReport, invitation, *, client=None) -> None:
     durable local identity row, root armor, derived machine key, and roster
     authority do not exist on the joining node until verified completion.
     """
-    from tools.network import machine_boot
+    from tools.network import install_code, machine_boot
     from tools.network.fleet_enrollment_client import (
         FleetEnrollmentClient,
         FleetEnrollmentClientError,
@@ -325,12 +328,14 @@ def _run_fleet_join(report: InitReport, invitation, *, client=None) -> None:
             "to finish machine enrollment",
         )
         return
-    try:
-        recovery = asyncio.run(enrollment_client.start_or_recover(invitation))
-        result = asyncio.run(enrollment_client.resume(recovery))
-    except FleetEnrollmentClientError as exc:
-        report.add("fleet-enrollment", FAILED, str(exc))
-        raise
+    if saved is None and (install_code.somebody_here(enrollment_client.state_store)
+                          or install_code.passed_over(install_code.given())):
+        report.add("fleet-enrollment", SKIPPED, "this computer has a person of its own; the code is not used")
+        return
+    recovery = asyncio.run(asyncio.wait_for(
+        enrollment_client.start_or_recover(invitation), install_code.TRY_S))
+    result = asyncio.run(asyncio.wait_for(
+        enrollment_client.resume(recovery), install_code.TRY_S))
     if result.status == "declined":
         # A decline ends THIS request, but never silently destroys a join
         # that already delivered armor (guarded above). Deleting only the
@@ -556,7 +561,7 @@ def _init_fleet_join(data: Path, report: InitReport, *, invite: str):
     """
     from tools.graph import org_ops
     from tools.graph.db import _local_store_db_path
-    from tools.network import fleet_invite
+    from tools.network import fleet_invite, install_code
 
     orgs_root = resolve_store("orgs", root=data)
     personal_path = _local_store_db_path("personal", orgs_root)
@@ -569,12 +574,14 @@ def _init_fleet_join(data: Path, report: InitReport, *, invite: str):
         EXISTS if existed else CREATED,
         str(personal_path),
     )
-    code = invite.strip()
-    prefix = "AUTONOMY_FLEET_INVITE="
-    if code.startswith(prefix):
-        code = code[len(prefix):]
-    invitation = fleet_invite.decode(code)
-    fleet_invite.verify(invitation)
+    # The start never depends on the code (tools.network.install_code): the
+    # page says what is the matter with it.
+    try:
+        invitation = fleet_invite.decode(install_code.clean(invite))
+        fleet_invite.verify(invitation)
+    except fleet_invite.FleetInviteError as exc:
+        report.add("fleet-invitation", FAILED, str(exc))
+        return None
     report.add(
         "fleet-invitation",
         PENDING,

@@ -341,7 +341,14 @@ def mark_joining_from_env(*, org="machine") -> bool:
     if not code or has_identity(org=org):
         return False
 
-    from tools.network import fleet_invite
+    from tools.network import fleet_invite, install_code
+
+    code = install_code.clean(code)
+    if install_code.somebody_here() or install_code.passed_over(code):
+        # Not joining: its pages and its tunnels are its own person's. Neither
+        # does a marker from an earlier start with such a code hold it.
+        clear_joining(org=org)
+        return False
 
     try:
         invite = fleet_invite.decode(code)

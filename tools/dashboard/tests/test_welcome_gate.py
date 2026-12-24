@@ -296,7 +296,7 @@ def test_shell_carries_no_ceremony_code():
                    "publickeycredential", "/api/identity/personal",
                    "/api/identity/passkey", "deriveorgslug"):
         assert banned not in lowered, banned
-    # Twelve POSTs: one advances an already-persisted Fleet request, one runs
+    # Thirteen POSTs: one advances an already-persisted Fleet request, one runs
     # the harness sign-in scan (graph://5f2f5a49-00d v12 FR7a), one starts
     # the first session through the ordinary session-create path (v11
     # §10.6), and one records the reach choice through the remote-access
@@ -310,7 +310,8 @@ def test_shell_carries_no_ceremony_code():
     # Getting started finishing it (auto-3my4s), and the Your vault answer.
     # One asks the session images to be built again ("Try now", auto-g5pi0).
     # Nothing is asked or stored about Autonomy's guides: they come with it.
-    assert lowered.count("method: 'post'") == 12
+    # One puts an unused install code aside ("Start new"): no key here either.
+    assert lowered.count("method: 'post'") == 13
     assert "/api/network/guides" not in lowered
     assert "/api/session-images/try" in lowered
     assert "/api/onboarding/state" in lowered
@@ -468,3 +469,28 @@ def test_favicon_ico_leads_to_the_icon_without_signing_in(test_client):
     assert response.headers["location"] == "/static/icon-192.png"
     from tools.dashboard import unlock_routes
     assert unlock_routes._path_is_gated("/favicon.ico") is False
+
+
+def test_a_computer_with_an_unused_install_code_offers_no_beginning(test_client, monkeypatch):
+    """It would make a second person of somebody who only added a computer."""
+    from tools.network import fleet_enrollment_client, install_code
+
+    monkeypatch.setattr(hb, "has_verified_harness", lambda: False)
+    monkeypatch.setattr(fleet_enrollment_client, "FleetJoinStateStore", lambda: SimpleNamespace(latest_any=lambda: None))
+    monkeypatch.setattr(install_code, "waiting", lambda store=None: "a code")
+    rail = test_client.get("/pages/welcome")
+    assert "data-fleet-enrollment='{\"status\": \"asking\"}'" in rail.text
+    # Every step of the ordinary set-up stands behind this one word.
+    steps = [line for line in rail.text.splitlines() if "x-if=\"ready" in line and "step ===" in line]
+    assert len(steps) >= 6 and all("!fleetEnrollment" in line for line in steps)
+    monkeypatch.setattr(install_code, "waiting", lambda store=None: None)
+    assert "\"asking\"" not in test_client.get("/pages/welcome").text
+
+
+def test_the_install_codes_page_in_node():
+    import subprocess
+    from pathlib import Path
+
+    r = subprocess.run(["node", "--test", str(Path(__file__).with_name("test_welcome_install_code.js"))],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
