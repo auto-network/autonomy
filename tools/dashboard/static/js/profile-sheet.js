@@ -67,7 +67,7 @@
     var sheet = {
       menuOpen: false,
       profPage: null, profSub: null, profTile: null, profErr: null, profConfirm: null,
-      profBusy: null, profRowErr: {}, profResult: '', profError: '', profAnswered: 0, profLost: false, profCopied: 'Copy',
+      profBusy: null, profRowErr: {}, profResult: '', profError: '', profAnswered: 0, profLost: false, profEnded: false, profCopied: 'Copy',
       status: null, profFlags: [], profFailures: [], profOrgs: [], profOrg: 'personal',
       profIconFailed: {}, profProfiles: {}, profUpdate: { role: 'check', behind: 0, checked: '', status: null },
       profEditing: null, userName: '', userInitial: '',
@@ -209,8 +209,11 @@
           if (!r.ok) return;
           var s = r.body;
           self.profAnswered = Date.now(); self.profLost = false;
+          // An update seen running has ended here, and it looked for the newest itself.
+          if (self.profUpdate.role === 'doing' && !s.doing) self.profEnded = true;
           self.profUpdate = { status: s, behind: s.behind || 0, checked: s.checked_at || '',
-            role: s.doing ? 'doing' : s.can_update ? 'update' : 'check', fetched: !!s.fetched };
+            role: s.doing ? 'doing' : s.can_update ? 'update' : 'check',
+            fetched: !!s.fetched || !!(self.profEnded && s.at_tip && !s.went_wrong) };
         }).catch(function () { /* the dashboard is starting anew */ }).then(function () {
           var held = self.profUpdate.status;
           // Nothing has answered for six minutes: the way back, from what the page still holds.
@@ -550,6 +553,9 @@
           json('/api/software/update', { method: 'POST' }).then(function (r) {
             var b = r.body || {};
             if (!r.ok) throw new Error(b.error || ('Update failed (HTTP ' + r.status + ')'));
+            // Said at once: the dashboard may be away before it is asked again.
+            if (b.started) self.profUpdate = Object.assign({}, self.profUpdate, { role: 'doing',
+              status: Object.assign({}, self.profUpdate.status, { doing: 'Looking for the new version…', went_wrong: null }) });
             self.profResult = b.started ? '' : b.updated ? 'Updated ' + b.count + ' commit' + (b.count === 1 ? '' : 's') + '. Reloading…'
               : (b.reason || 'Already up to date.');
           }).catch(function (e) { self.profResult = (e && e.message) || String(e); })

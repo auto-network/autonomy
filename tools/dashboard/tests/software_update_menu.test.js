@@ -36,7 +36,8 @@ function boot(updateStatus, extraRoutes) {
     let payload = routes[key];
     if (payload === undefined) payload = routes[method + ' ' + String(url).split('?')[0]];
     const ok = payload !== undefined;
-    const body = typeof payload === 'function' ? payload() : payload;
+    let body;
+    try { body = typeof payload === 'function' ? payload() : payload; } catch (away) { return Promise.reject(away); }
     return Promise.resolve({ ok: ok, status: ok ? 200 : 404,
       json: function () { return Promise.resolve(body || {}); } });
   };
@@ -228,6 +229,39 @@ describe('software update tile', () => {
     assert.ok(requests.includes('POST /api/software/update'));
     const result = dom.window.document.querySelector('[data-testid="identity-software-result"]');
     assert.match(result.textContent, /Updated 3 commits \(70288a6→a60361c\)\. Reloading…/);
+  });
+});
+
+describe('from the tap to the end of an update', () => {
+  afterEach(() => { delete global.window; delete global.document; delete global.fetch; });
+
+  it('stands at "Updating…" while nothing answers, and ends at "Up to date" by itself', async () => {
+    const due = Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true, release: 'r26', at_tip: false });
+    let current = due;
+    const timers = [];
+    const { dom, ind } = boot(null, {
+      'GET /api/software/update-status?fetch=0': () => { if (!current) throw new Error('away'); return current; },
+      'POST /api/software/update': () => { current = null; return { updated: false, started: true, id: 'u' }; },
+    });
+    const real = global.setTimeout;
+    global.setTimeout = (fn, ms) => (ms === 4000 ? (timers.push(fn), 0) : real(fn, ms));
+    try {
+      await openPanel(dom, ind);
+      assert.match(tile(dom).textContent, /Software update available/);
+      tile(dom).click();
+      await settle();
+      assert.match(tile(dom).textContent, /Updating….*Looking for the new version/);
+      assert.ok(tile(dom).disabled, 'a second tap starts nothing');
+      timers.pop()(); await settle();                       // still away
+      assert.match(tile(dom).textContent, /Updating…/);
+      current = Object.assign({}, due, { doing: 'Starting the new version.' });
+      timers.pop()(); await settle();
+      assert.match(tile(dom).textContent, /Starting the new version/);
+      current = Object.assign({}, due, { doing: null, went_wrong: null, behind: 0, can_update: false, at_tip: true });
+      timers.pop()(); await settle();
+      assert.match(tile(dom).textContent, /Up to date as of/);
+      assert.equal(timers.length, 0, 'nobody asks on after the end');
+    } finally { global.setTimeout = real; }
   });
 });
 

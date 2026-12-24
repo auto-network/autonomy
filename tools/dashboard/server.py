@@ -16452,7 +16452,9 @@ async def api_software_update(request):
     from tools.dashboard import software_update
 
     try:
-        result = await asyncio.to_thread(software_update.perform_update)
+        # The word from another machine waits its turn; a person's second tap starts nothing.
+        result = await asyncio.to_thread(software_update.perform_update,
+                                         waits=remote_api.SCOPE_KEY in request.scope)
     except software_update.SoftwareUpdateError as exc:
         # A refused fast-forward is a precondition failure, not a server error.
         return JSONResponse({"error": str(exc)}, status_code=409)

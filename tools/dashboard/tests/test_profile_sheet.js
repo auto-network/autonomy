@@ -216,3 +216,56 @@ describe('profile sheet model', () => {
     assert.equal(win.history.went, -2);
   });
 });
+
+describe('the update in the sheet, from the tap to its end', () => {
+  const due = { behind: 1, can_update: true, release: 'r26', at_tip: false, doing: null, went_wrong: null,
+    checked_at: '2026-12-24T11:00:00Z', fetched: false };
+  let real, timers;
+  beforeEach(() => { timers = []; real = global.setTimeout; });
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => real(r, 0)); };
+
+  async function tapped(answers) {
+    let current = due;
+    const win = freshWindow({
+      'GET /api/software/update-status': () => { if (!current) throw new Error('away'); return [200, current]; },
+      'POST /api/software/update': () => { current = answers.after === undefined ? null : answers.after; return answers.post; },
+    });
+    global.setTimeout = (fn, ms) => (ms === 4000 ? (timers.push(fn), 0) : real(fn, ms));
+    const s = sheet(win);
+    s.menuOpen = true;
+    await s.loadUpdate();
+    assert.equal(s.profUpdateLabel, 'Software update available');
+    s.profRunUpdate();
+    await settle();
+    return { s, win, now: async (status) => { current = status; timers.pop()(); await settle(); } };
+  }
+
+  it('stands at "Updating…" while nothing answers, and ends at "Up to date" by itself', async () => {
+    try {
+      const { s, win, now } = await tapped({ post: [200, { updated: false, started: true, id: 'u' }] });
+      assert.equal(s.profUpdateLabel, 'Updating…');
+      assert.match(s.profUpdateDetail, /Looking for the new version/);
+      s.profRunUpdate();
+      assert.equal(win.calls.filter((c) => c[0] === 'POST').length, 1, 'a second tap starts nothing');
+      await now(null);
+      assert.equal(s.profUpdateLabel, 'Updating…');
+      await now({ ...due, doing: 'Starting the new version.' });
+      assert.equal(s.profUpdateDetail, 'Starting the new version.');
+      await now({ ...due, behind: 0, can_update: false, at_tip: true });
+      assert.match(s.profUpdateDetail, /^Up to date as of /);
+      assert.equal(timers.length, 0, 'nobody asks on after the end');
+    } finally { global.setTimeout = real; }
+  });
+
+  it('an update that ended badly or never started is not "Up to date"', async () => {
+    try {
+      const { s, now } = await tapped({ post: [200, { started: true, id: 'u' }] });
+      await now({ ...due, went_wrong: 'The version from before runs again.' });
+      assert.equal(s.profUpdateLabel, 'Software update available');
+      assert.match(s.profWentWrong, /The version from before runs again/);
+      const refused = await tapped({ post: [409, { error: 'The update could not be started. Nothing was changed.' }], after: due });
+      assert.equal(refused.s.profUpdateLabel, 'Software update available');
+      assert.equal(refused.s.profResult, 'The update could not be started. Nothing was changed.');
+    } finally { global.setTimeout = real; }
+  });
+});

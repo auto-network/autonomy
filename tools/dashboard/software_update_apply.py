@@ -9,7 +9,8 @@ waiting while another update holds it, so a notify that arrives mid-update is
 applied after it: never lost, never run alongside, and no reset happens while
 another update's actions run. Holding the lock it fetches the branch tip,
 moves to it (``software_update.apply_update``) and runs the change set's
-actions. Only the holder writes the phase.
+actions. Only the holder writes the phase; the first, ``asked``, stands there
+before it comes (``software_update.perform_update``).
 
 Every Compose command runs from ``/app``, the node's only Compose project
 directory, with its ``.env`` and ``docker-compose.override.yml``; the recreate
@@ -22,6 +23,7 @@ settings or image changed, and the others would go on with the old code.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import subprocess
 import sys
@@ -163,6 +165,13 @@ def run(actions: list[str], span: dict, *, runner=subprocess.run, then=None) -> 
     return True
 
 
+@contextlib.contextmanager
+def _alone(path):
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
            sync_clones=None, sleep=time.sleep) -> bool:
     """One update under the lock: fetch, move to the tip, run the actions."""
@@ -170,10 +179,10 @@ def update(update_id: str, *, automatic: bool = False, runner=subprocess.run,
         sync_clones = wm.sync_platform_clones_to_checkout
     path = su.lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Holding the image store: no clean-up takes what is fetched or built here
-    # before a service runs on it.
-    with open(path, "a") as lock, image_builder.image_store():
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # The lock first: from then on the menu knows that the helper came. Then the
+    # image store: no clean-up takes what is fetched or built here before a
+    # service runs on it, and one under way is waited for.
+    with _alone(path), image_builder.image_store():
         try:
             result = su.apply_update(update_id, automatic=automatic,
                                      fetch_image=lambda image: fetch_image(image, runner=runner),

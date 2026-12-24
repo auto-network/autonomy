@@ -68,7 +68,7 @@ async def _notify(entry: dict[str, Any]) -> dict[str, Any]:
     receipt = {"machine": entry["machine"], "kind": entry["kind"]}
     if entry["target"] is None:
         try:
-            result = await asyncio.to_thread(software_update.perform_update)
+            result = await asyncio.to_thread(software_update.perform_update, waits=True)
         except software_update.SoftwareUpdateError as exc:
             return {**receipt, "ok": False, "detail": str(exc)}
         return {**receipt, "ok": True, "reply": result}

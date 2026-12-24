@@ -9,7 +9,10 @@ dirty tree are refused.
 
 from __future__ import annotations
 
+import asyncio
+import fcntl
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -137,7 +140,6 @@ def test_up_to_date_is_a_noop(fleet):
 # (auto-2uj1b, graph://89d3c8df-544 §6 and driver S7; operator decision
 # 2026-09-27: "check and notify" plus "install when available").
 
-import asyncio  # noqa: E402
 
 from tools.dashboard import software_update_settings as prefs  # noqa: E402
 from tools.graph.schemas import SchemaValidationError  # noqa: E402
@@ -816,9 +818,9 @@ def test_perform_update_starts_the_helper_as_the_code_volumes_owner(fleet, monke
         "python3", "autonomy-node:local", "-m", "tools.dashboard.software_update_apply",
         result["id"], "--automatic",
     ]
-    # Nothing moved and no phase written: that is the helper's, under the lock.
-    assert su.update_status(fetch=False)["behind"] == 1
-    assert su.phase() is None
+    # Nothing moved: that is the helper's, under the lock. That it was asked for shows already.
+    status = su.update_status(fetch=False)
+    assert status["behind"] == 1 and (status["phase"]["phase"], status["phase"]["id"]) == (su.ASKED, result["id"])
 
 
 def test_perform_update_refuses_a_dirty_tree_without_starting_the_helper(fleet, monkeypatch):
@@ -826,6 +828,114 @@ def test_perform_update_refuses_a_dirty_tree_without_starting_the_helper(fleet, 
     (fleet["checkout"] / "f0.txt").write_text("edited but uncommitted")
     with pytest.raises(su.SoftwareUpdateError):
         su.perform_update()
+
+
+@pytest.fixture
+def behind(fleet, monkeypatch):
+    """One update to get, and a helper that is only counted."""
+    _git(fleet["checkout"], "reset", "--hard", "-q", "HEAD~1")
+    started = []
+    monkeypatch.setattr(su, "start_apply", lambda update_id, automatic=False: started.append(update_id))
+    return {**fleet, "started": started}
+
+
+def _as_asked(seconds_ago):
+    record = su.phase()
+    at = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+    su.record_phase(su.ASKED, **{**{k: v for k, v in record.items() if k != "phase"}, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+
+def test_the_menu_shows_an_update_from_the_tap_on(behind, monkeypatch):
+    """SEEN: the menu, asked between the tap and the helper's first word, offered
+    the same update again and never looked any more."""
+    seen = []
+    monkeypatch.setattr(su, "start_apply", lambda update_id, automatic=False: seen.append(su.update_status(fetch=False)["doing"]))
+    result = su.perform_update()
+    status = su.update_status(fetch=False)
+    assert seen == [status["doing"]] and "Looking for" in status["doing"] and status["went_wrong"] is None
+    # The helper takes over under the same id, to the end.
+    assert apply_mod.update(result["id"], runner=_ok)
+    status = su.update_status(fetch=False)
+    assert (status["phase"]["phase"], status["phase"]["id"]) == ("done", result["id"])
+    assert (status["doing"], status["went_wrong"], status["at_tip"]) == (None, None, True)
+
+
+def test_a_helper_that_never_comes_is_said_after_a_while(behind):
+    su.perform_update()
+    _as_asked(su._COMES_WITHIN_S - 10)
+    assert su.update_status(fetch=False)["doing"]
+    _as_asked(su._COMES_WITHIN_S + 10)
+    status = su.update_status(fetch=False)
+    assert status["doing"] is None and "start it again" in status["went_wrong"] and status["can_update"]
+    assert su.perform_update()["id"] == behind["started"][1]                # and it can be
+    # Come late, but come: whoever holds the lock is under way, whatever the clock says.
+    _as_asked(su._COMES_WITHIN_S + 10)
+    with open(su.lock_path(), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert su.update_status(fetch=False)["doing"]
+
+
+def test_an_update_that_cannot_be_started_says_so_in_the_menu(behind, monkeypatch):
+    def broken(update_id, automatic=False):
+        raise su.SoftwareUpdateError("could not start the update: no such container")
+
+    monkeypatch.setattr(su, "start_apply", broken)
+    with pytest.raises(su.SoftwareUpdateError, match="could not be started. Nothing was changed"):
+        su.perform_update()
+    status = su.update_status(fetch=False)
+    assert (status["doing"], status["went_wrong"]) == (None, "It could not be started. Nothing was changed.")
+    assert status["can_update"] and "no such container" in status["phase"]["error"]
+
+
+def test_a_second_tap_starts_nothing(behind):
+    """Also from another device, and while the first one's helper is still coming."""
+    first = su.perform_update()
+    again = su.perform_update()
+    assert again["started"] and again["id"] == first["id"] and behind["started"] == [first["id"]]
+    with open(su.lock_path(), "a") as lock:                                   # it came and works
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        su.record_phase(su.RECREATE, id=first["id"])
+        before = su.phase()
+        (behind["checkout"] / "f0.txt").write_text("the running one is just writing it")
+        assert su.perform_update()["id"] == first["id"]
+        assert su.phase() == before and behind["started"] == [first["id"]]
+
+
+def test_two_taps_in_the_same_moment_start_one_update(behind):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(6) as pool:
+        ids = {result["id"] for result in pool.map(lambda _: su.perform_update(), range(6))}
+    assert behind["started"] == list(ids) and len(ids) == 1
+
+
+@pytest.mark.parametrize("how", ["waits", "automatic"])
+def test_one_that_waits_its_turn_writes_nothing_over_the_running_one(behind, how, monkeypatch):
+    with open(su.lock_path(), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        su.record_phase(su.RECREATE, id="runs")
+        before = su.phase()
+        result = su.perform_update(**{how: True})
+        assert result["id"] != "runs" and behind["started"] == [result["id"]] and su.phase() == before
+        monkeypatch.setattr(su, "start_apply", lambda *a, **kw: (_ for _ in ()).throw(su.SoftwareUpdateError("no")))
+        with pytest.raises(su.SoftwareUpdateError):
+            su.perform_update(**{how: True})
+        assert su.phase() == before
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_only_a_person_s_own_tap_is_answered_by_the_running_one(monkeypatch, remote):
+    from starlette.requests import Request
+    from tools.dashboard import remote_api, server
+
+    asked = []
+    monkeypatch.setattr(server.api_auth, "require_authenticated_api_caller", lambda request: None)
+    monkeypatch.setattr(su, "perform_update", lambda **kw: asked.append(kw) or {"started": True, "id": "t"})
+    scope = {"type": "http", "method": "POST", "path": "/api/software/update", "headers": [],
+             **({remote_api.SCOPE_KEY: {"kind": remote_api.FLEET}} if remote else {})}
+    handler = getattr(server.api_software_update, "__wrapped__", server.api_software_update)
+    assert asyncio.run(handler(Request(scope))).status_code == 200
+    assert asked == [{"waits": remote}]
 
 
 def test_a_helper_that_cannot_start_is_an_error(fleet, monkeypatch):

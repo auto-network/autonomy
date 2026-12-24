@@ -462,6 +462,7 @@
   }
 
   var updateLoading = false;
+  var updateEnded = false;
   function loadUpdateStatus() {
     // ONE cheap read (fetch=0): opening the panel never reaches GitHub
     // (graph://89d3c8df-544 §6). The comparison is against the origin ref as
@@ -476,6 +477,9 @@
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (body) {
         if (!body) return;
+        // An update seen running has ended here, and it looked for the newest itself.
+        if (updateStatus && updateStatus.doing && !body.doing) updateEnded = true;
+        if (updateEnded && body.at_tip && !body.went_wrong) body.fetched = true;
         updateStatus = body;
         updateAnswered = Date.now();
         if (panelOpen) render();
@@ -556,6 +560,9 @@
               : 'Reloading…');
       } else if (!body.started) {
         updateResult = body.reason || 'Already up to date.';
+      } else {
+        // Said at once: the dashboard may be away before it is asked again.
+        updateStatus = Object.assign({}, updateStatus, { doing: 'Looking for the new version…', went_wrong: null });
       }
       updateBusy = null;
       await loadUpdateStatus();
@@ -571,7 +578,7 @@
     if (!updateStatus) return null;
     if (updateStatus.doing) return 'doing';
     if (updateStatus.can_update) return 'update';
-    if (updateStatus.auto_check === false || updateStatus.refusal) return 'check';
+    if (updateStatus.auto_check === false || updateStatus.refusal || updateEnded) return 'check';
     return null;
   }
 

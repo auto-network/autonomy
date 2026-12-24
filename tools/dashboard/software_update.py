@@ -27,6 +27,7 @@ line (§3.3 step 1). The refusal of a dirty tree applies on every branch.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fcntl
 import json
 import logging
@@ -177,7 +178,7 @@ def lock_path() -> Path:
 
 def phase() -> dict[str, Any] | None:
     """Where the latest update on this machine stands, or None: ``phase`` is
-    ``fetching``, an action name, ``done`` or ``failed`` (with ``step`` and
+    ``asked``, ``fetching``, an action name, ``done`` or ``failed`` (with ``step`` and
     ``error``) (graph://2018893a-478 §3.3 step 3). Every record carries the
     ``id`` of the update that wrote it."""
     try:
@@ -197,12 +198,19 @@ def record_phase(name: str, **fields: Any) -> None:
     tmp.replace(path)
 
 
+#: The first phase, written where the update is asked for, before its helper is
+#: started: whoever looks at the menu then sees it at once.
+ASKED = "asked"
+#: The helper is a container, and it takes the lock as its first act. Asked for
+#: longer ago than this and nobody holds the lock: it never came.
+_COMES_WITHIN_S = 120
 #: The phase in which a new release's dashboard, already made, is waited for.
 STARTING = "starting"
 _SOME_MINUTES = "This can take some minutes; you can go on working."
 _AWAY = "Starting the new version. This page may be away for a moment."
 #: What a person reads while an update runs, by its phase.
 _DOING = {
+    ASKED: "Looking for the new version…",
     "fetching": "Looking for the new version…",
     "fetching_image": f"Getting the new version. {_SOME_MINUTES}",
     "managed_clone": "Installing the new version…",
@@ -225,6 +233,16 @@ def _update_runs() -> bool:
     return False
 
 
+def _under_way(record: dict[str, Any] | None) -> bool:
+    """Whether an update runs, or was asked for just now and its helper is still coming."""
+    if _update_runs():
+        return True
+    if (record or {}).get("phase") != ASKED:
+        return False
+    asked = datetime.strptime(record["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return abs((datetime.now(timezone.utc) - asked).total_seconds()) < _COMES_WITHIN_S
+
+
 def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
     """``doing``, what the update under way does, and ``went_wrong``, why the
     last one ended without the new version; both None when neither is so."""
@@ -233,7 +251,7 @@ def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
         return {"doing": None, "went_wrong": None}
     if name == "failed":
         return {"doing": None, "went_wrong": record.get("says") or NOT_FINISHED}
-    if not _update_runs():
+    if not _under_way(record):
         return {"doing": None, "went_wrong": "It was cut off before it was through. You can start it again."}
     return {"doing": _DOING.get(name, _AWAY), "went_wrong": None}
 
@@ -423,18 +441,59 @@ def update_status(*, fetch: bool = True) -> dict[str, Any]:
     return status
 
 
-def perform_update(*, automatic: bool = False) -> dict[str, Any]:
+@contextlib.contextmanager
+def _asking():
+    """One at a time looks whether an update runs and writes that one is asked for."""
+    path = lock_path().with_name("asked.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def perform_update(*, automatic: bool = False, waits: bool = False) -> dict[str, Any]:
     """Start an update of this checkout onto its branch's tip.
 
     Refuses, at once, what the guards refuse on the cached origin ref (a dirty
     tree; on master, an author machine ahead of origin). Otherwise starts the
     update helper (:func:`start_apply`) and returns: the fetch, the reset and
     the change set's actions run there, one update at a time
-    (:func:`apply_update`), and each phase is recorded (:func:`phase`).
+    (:func:`apply_update`), and each phase is recorded (:func:`phase`). The
+    first, ``asked``, is recorded here, before the helper is started; when it
+    can't be started, ``failed``.
+
+    While an update runs, a person who asks again starts nothing and gets the
+    id of the one that runs. An *automatic* one, and one that *waits* (the
+    word from another machine that there is something new), starts its helper
+    all the same, which waits for its turn; the phase stays the running one's.
     """
-    _guard(update_status(fetch=False))
+    waits = waits or automatic
+
+    def runs_already(record: dict[str, Any] | None) -> dict[str, Any]:
+        return {"updated": False, "started": True, "id": (record or {}).get("id"),
+                "reason": "An update is under way already."}
+
+    # Before the guards: they judge a checkout the running one may have moved.
+    if not waits and _under_way(record := phase()):
+        return runs_already(record)
+    status = update_status(fetch=False)
+    _guard(status)
     update_id = uuid.uuid4().hex
-    start_apply(update_id, automatic=automatic)
+    with _asking():
+        if not _under_way(record := phase()):
+            record_phase(ASKED, id=update_id, **{"from": status.get("current")})
+        elif not waits:
+            return runs_already(record)
+    try:
+        start_apply(update_id, automatic=automatic)
+    except SoftwareUpdateError as exc:
+        with _asking():
+            if (phase() or {}).get("id") != update_id:
+                raise                           # another one runs, and the phase is its own
+            record_phase("failed", step=ASKED, error=str(exc)[-2000:], id=update_id,
+                         says="It could not be started. Nothing was changed.", **{"from": status.get("current")})
+        logger.warning("software_update: %s", exc)
+        raise SoftwareUpdateError("The update could not be started. Nothing was changed.") from exc
     return {"updated": False, "started": True, "id": update_id,
             "reason": "Update started; its progress shows as the update phase."}
 
