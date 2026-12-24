@@ -160,7 +160,7 @@ def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
 ABOUT = {"org": "Lending Library", "secret": "GitHub {token}", "entry": "library:github.token"}
 
 
-@pytest.mark.parametrize("kind", [k for k in launch_failures.NAMED if not k.startswith("code-")])
+@pytest.mark.parametrize("kind", [k for k in launch_failures.NAMED if not k.startswith("code-") and k != "needs-the-operator"])
 def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     """The real start: its folder needs a token, and the row, the card and the
     page say which."""
@@ -183,6 +183,34 @@ def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (said, out["page"]["needs"])
     assert [(r["end_reason"], r["end_needs"]) for r in out["list"]] == [(said, out["page"]["needs"])]
     assert KEY not in json.dumps(out, default=str) and KEY in _row()
+
+
+@pytest.mark.parametrize("rights, declined, sentence, needs", [
+    ("all-rights", False, "Not started yet. This workspace gets full rights on this computer, and that needs your yes.", "approval:" + "a" * 32),
+    ("network", False, "Not started yet. This workspace gets more rights on this computer, and that needs your yes.", "approval:" + "a" * 32),
+    ("all-rights", True, "Not started. You declined full rights for this workspace.", "ask-again"),
+    ("network", True, "Not started. You declined more rights for this workspace.", "ask-again")])
+def test_all_three_say_that_it_waits_for_the_persons_yes(db, monkeypatch, rights, declined, sentence, needs):
+    """The real start: refused at the last line before its container."""
+    from agents import machine_reach
+    from tools.dashboard import workspace_reach_central
+
+    def prepare(*_, **__):
+        raise machine_reach.NeedsTheOperator(None, frozenset({rights}), "-:-:-", workspace=object())
+    asked = []
+    monkeypatch.setattr(workspace_reach_central, "ask_for", lambda _needs, by_person: asked.append(by_person) or (None if declined else "a" * 32))
+    monkeypatch.setattr(server, "prepare_session_mounts", prepare)
+    monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _: SimpleNamespace(harness="claude", graph_project="personal", image="x"))
+    monkeypatch.setattr(server.image_build_worker, "look", lambda *_a, **_k: True)
+    monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
+    monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
+    server._run_project_session_start(
+        SimpleNamespace(tmux_name="auto-1", config={"project_id": "p", "by_person": True}), SessionLifecycleStateWriter())
+    out = _everywhere()
+    assert asked == [True]
+    assert (out["page"]["reason"], out["page"]["needs"]) == (sentence, needs)
+    assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (sentence, needs)
+    assert [(r["end_reason"], r["end_needs"]) for r in out["list"]] == [(sentence, needs)]
 
 
 def test_what_git_said_stands_in_place_of_the_log(db):
