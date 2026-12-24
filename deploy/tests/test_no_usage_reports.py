@@ -34,10 +34,27 @@ def test_every_container_of_a_session_image_build_says_whose_it_is():
     assert steps[:2] == ["FROM ubuntu:24.04", "LABEL autonomy.recipe=session"]
 
 
+def _sessions_policies(text):
+    written = re.search(r"echo '(\{[^']*\})' > /etc/opt/chrome_for_testing/policies/managed/autonomy\.json", text)[1]
+    return json.loads(written.replace("\\\n", "\n"))
+
+
 def test_the_sessions_browser_has_its_policies_and_safe_browsing_is_left_alone():
     text = (ROOT / "agents/Dockerfile").read_text(encoding="utf-8")
-    written = re.search(r"echo '(\{[^']*\})' > /etc/opt/chrome_for_testing/policies/managed/autonomy\.json", text)[1]
-    policies = json.loads(written.replace("\\\n", "\n"))
+    policies = _sessions_policies(text)
     assert policies["MetricsReportingEnabled"] is False and policies["ComponentUpdatesEnabled"] is False
     assert not [name for name in policies if "SafeBrowsing" in name]
     assert "ENV AGENT_BROWSER_NO_VERSION_CHECK=1" in text
+
+
+def test_the_shared_browser_is_as_quiet_as_a_persons_browser_can_be():
+    """Every rule of it that a session's Chrome has too says the same; what a
+    person or a website would miss has no rule."""
+    shared = json.loads((ROOT / "tools/browser_broker/image/chrome-policy.json").read_text(encoding="utf-8"))
+    session = _sessions_policies((ROOT / "agents/Dockerfile").read_text(encoding="utf-8"))
+    only_here = {"CommandLineFlagSecurityWarningsEnabled", "PasswordManagerEnabled"}
+    assert {name: session.get(name) for name in shared.keys() - only_here} == {
+        name: shared[name] for name in shared.keys() - only_here}
+    assert shared["ComponentUpdatesEnabled"] is False and shared["SearchSuggestEnabled"] is False
+    assert not [name for name in shared if re.search(
+        "SafeBrowsing|Notification|DefaultSearch|Signin|Sync|BackgroundMode|Variations|Prediction", name)]

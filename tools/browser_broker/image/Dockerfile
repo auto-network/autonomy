@@ -29,9 +29,12 @@ COPY tools/browser_broker/image/entrypoint.sh /opt/lease/entrypoint.sh
 # Chrome's "unsupported command-line flag" bar is about the flag patchright adds
 # (--disable-blink-features=AutomationControlled, which keeps navigator.webdriver
 # false). This managed policy hides the bar and keeps the flag. It also turns
-# Google usage and crash reporting off; the operator does not consent to it.
+# Google usage and crash reporting off: nobody was asked.
 # Chrome's password manager is off: the broker signs in from the vault, and
 # Chrome must never offer to save a password into the profile.
+# The rest ends what Chrome asks Google by itself and nobody would miss. This is
+# a person's browser too: searching from the address bar, website notifications,
+# signing in to sites and Safe Browsing stay, and so do their connections.
 COPY tools/browser_broker/image/chrome-policy.json /etc/opt/chrome/policies/managed/lease.json
 
 USER browser

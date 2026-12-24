@@ -1,5 +1,13 @@
 {
   "CommandLineFlagSecurityWarningsEnabled": false,
   "MetricsReportingEnabled": false,
-  "PasswordManagerEnabled": false
+  "PasswordManagerEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "ComponentUpdatesEnabled": false,
+  "SearchSuggestEnabled": false,
+  "AlternateErrorPagesEnabled": false,
+  "PromotionsEnabled": false,
+  "DomainReliabilityAllowed": false,
+  "BrowserNetworkTimeQueriesEnabled": false,
+  "NewTabPageLocation": "about:blank"
 }
