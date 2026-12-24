@@ -663,6 +663,7 @@ def _refusing():
 
 def test_without_a_free_watcher_it_looks_and_says_so_once(library, monkeypatch, caplog):
     """It ended here, and the worker served the old code for good."""
+    caplog.set_level("WARNING", logger=rwn.logger.name)     # a server another test ran quietly leaves it at "error"
     reloader = _reloader(_refusing(), "5.15.0-generic", monkeypatch)
     rwn._choose_watcher(reloader)
     assert library == []
