@@ -11,8 +11,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -102,7 +104,9 @@ def _functions(script: Path, names: tuple[str, ...]) -> str:
 
 
 def _choose(script: Path, workdir: Path, requested: str, *candidates: int) -> tuple[int, str]:
-    names = ("set_env", "port_is_free", "choose_http_port") if script is INSTALL else ("port_is_free", "choose_http_port")
+    names = ("run_windows", "ask_windows", "port_is_free", "choose_http_port")
+    if script is INSTALL:
+        names = ("set_env", *names)
     body = _functions(script, names) + f'\nchoose_http_port "{requested}" ' + " ".join(map(str, candidates)) + "\n"
     result = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=str(workdir),
                             capture_output=True, text=True, timeout=30)
@@ -175,7 +179,7 @@ def test_installers_print_the_plain_url_as_the_first_screen():
 
 def _fake_powershell(bindir: Path, busy_port: int | None, ping_code: str) -> None:
     """A powershell.exe stand-in: reports the listener state for one port and
-    a fixed status code for the Invoke-WebRequest check."""
+    a fixed status code for the check with Windows' own curl."""
     bindir.mkdir(exist_ok=True)
     script = bindir / "powershell.exe"
     script.write_text(
@@ -183,14 +187,14 @@ def _fake_powershell(bindir: Path, busy_port: int | None, ping_code: str) -> Non
         f'cmd="$*"\n'
         f'if [[ "$cmd" == *Get-NetTCPConnection* ]]; then\n'
         f'  [[ "$cmd" == *"-LocalPort {busy_port} "* ]] && echo busy || echo free\n'
-        f'elif [[ "$cmd" == *Invoke-WebRequest* ]]; then echo "{ping_code}"\n'
+        f'elif [[ "$cmd" == *"curl.exe "*"/api/ping"* ]]; then echo "{ping_code}"\n'
         f'fi\n'
     )
     script.chmod(0o755)
 
 
 def _run_functions(script: Path, workdir: Path, body: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-    names = ("is_wsl", "wsl_powershell", "port_is_free", "choose_http_port", "windows_first_screen_check")
+    names = ("is_wsl", "wsl_powershell", "run_windows", "ask_windows", "port_is_free", "choose_http_port", "windows_first_screen_check")
     if script is INSTALL:
         names = ("set_env", *names)
     full = _functions(script, names) + "\n" + body + "\n"
@@ -233,12 +237,80 @@ def test_under_wsl_the_final_check_runs_from_windows(script, tmp_path):
     _fake_powershell(tmp_path / "bin", busy_port=None, ping_code="0")
     warned = _run_functions(script, tmp_path, "windows_first_screen_check 80 8080", env)
     assert warned.returncode == 0
-    assert "WARNING: Windows could not reach http://localhost:80/api/ping" in warned.stderr
+    assert "WARNING: Windows does not see the page yet. Open http://localhost:80/" in warned.stderr
     assert "https://localhost:8080/" in warned.stderr
+    # The first web request of a new PowerShell can take half a minute (seen).
+    assert "Invoke-WebRequest" not in script.read_text() and "1..5" in script.read_text()
 
     quiet = _run_functions(script, tmp_path, "windows_first_screen_check 80 8080",
                            {"PATH": env["PATH"], "WSL_OSRELEASE_FILE": "/dev/null"})
     assert quiet.stdout == "" and quiet.stderr == ""
+
+
+@pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+def test_a_windows_that_never_answers_holds_nothing_up(script, tmp_path):
+    """With a busy disk a PowerShell hung for minutes, and the installation with it."""
+    (tmp_path / "bin").mkdir()
+    shell = tmp_path / "bin" / "powershell.exe"
+    shell.write_text("#!/usr/bin/env bash\nexec sleep 300\n")
+    shell.chmod(0o755)
+    env = {"WSL_DISTRO_NAME": "Ubuntu", "PATH": f"{shell.parent}:{os.environ['PATH']}", "WINDOWS_LIMIT": "1"}
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+    began = time.monotonic()
+    out = _run_functions(script, tmp_path, f'choose_http_port "" {free}; windows_first_screen_check {free} 8080', env)
+    assert time.monotonic() - began < 10  # two questions, one second each
+    assert out.returncode == 0 and str(free) in out.stdout
+    assert "Windows was too busy to answer, so whether it sees the page was not checked" in out.stderr
+    assert "WARNING" not in out.stderr
+
+
+@pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+def test_a_page_windows_gets_no_connection_to_is_warned_of(script, tmp_path):
+    """Swallowed by a firewall, every try takes its whole time; played at a tenth of it."""
+    (tmp_path / "bin").mkdir()
+    shell = tmp_path / "bin" / "powershell.exe"
+    shell.write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$*" =~ 1\\.\\.([0-9]+).*-m\\ ([0-9]+).*Start-Sleep\\ ([0-9]+) ]] || exit 9\n'
+        "tenths=$(( BASH_REMATCH[1] * (BASH_REMATCH[2] + BASH_REMATCH[3]) ))\n"
+        'sleep "$((tenths / 10)).$((tenths % 10))"; echo 000\n')
+    shell.chmod(0o755)
+    limit = int(re.search(r'WINDOWS_LIMIT="\$\{WINDOWS_LIMIT:-(\d+)\}" ask_windows', script.read_text()).group(1))
+    env = {"WSL_DISTRO_NAME": "Ubuntu", "PATH": f"{shell.parent}:{os.environ['PATH']}", "WINDOWS_LIMIT": str(limit / 10)}
+    out = _run_functions(script, tmp_path, "windows_first_screen_check 80 8080", env)
+    assert "WARNING: Windows does not see the page yet" in out.stderr
+    assert "open https://localhost:8080/ there and accept the certificate once" in out.stderr
+    assert "too busy" not in out.stderr
+
+
+@pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+def test_ctrl_c_ends_a_question_to_windows_at_once(script, tmp_path):
+    shell = tmp_path / "powershell.exe"
+    shell.write_text("#!/usr/bin/env bash\necho asked >&3\nexec sleep 20\n")
+    shell.chmod(0o755)
+    trap = re.search(r"^trap '.*' INT$", script.read_text(), re.M).group(0)
+    body = f'{_functions(script, ("run_windows", "ask_windows"))}\n{trap}\nx="$(ask_windows "{shell}" question)"\necho went on\n'
+    asked, tell = os.pipe()
+    began = time.monotonic()
+    # The keyboard's Ctrl-C goes to the whole group in front, and to no other.
+    run = subprocess.Popen(["bash", "-c", f"exec 3>&{tell}\n{body}"], stdout=subprocess.PIPE, text=True,
+                           start_new_session=True, pass_fds=(tell,))
+    os.close(tell)
+    assert os.read(asked, 5) == b"asked"
+    os.killpg(run.pid, signal.SIGINT)
+    said = run.communicate(timeout=30)[0]
+    os.close(asked)
+    assert time.monotonic() - began < 10
+    assert run.returncode == 130 and said == "\nStopped. Run the same line again to go on.\n"
+
+
+@pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
+def test_ctrl_c_says_how_to_go_on(script):
+    trap = re.search(r"^trap '.*' INT$", script.read_text(), re.M).group(0)
+    out = subprocess.run(["bash", "-c", trap + "\nkill -INT $$\necho went on"], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 130 and out.stdout == "\nStopped. Run the same line again to go on.\n"
 
 
 @pytest.mark.parametrize("script", [QUICKSTART, INSTALL], ids=["quickstart", "install-published"])
@@ -480,7 +552,7 @@ def test_an_unused_install_code_is_the_installers_last_word(script, kind, answer
 def test_the_dashboards_port_is_looked_at_first(script):
     """SEEN: with 8080 in use the installer built everything and ended in Docker's
     raw words, and --port was not taken over what that run had written down."""
-    names = ("is_wsl", "wsl_powershell", "port_is_free", "check_port")
+    names = ("is_wsl", "wsl_powershell", "run_windows", "ask_windows", "port_is_free", "check_port")
     holder, busy, free = _busy_and_free_ports()
 
     def check(asked, recorded, ours=""):

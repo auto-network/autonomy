@@ -65,6 +65,7 @@ done
 [[ -n "$ROLE_KIND" ]] || { echo "one of --first-org / --fleet-invite / --bare is required" >&2; exit 2; }
 [[ -n "$SOURCE" ]] || { echo "--source <git URL or path> is required: the source to build from" >&2; exit 2; }
 
+trap 'echo; echo "Stopped. Run the same line again to go on."; exit 130' INT
 confirm() {
     [[ $YES -eq 1 ]] && return 0
     read -r -p "$1 [y/N] " answer
@@ -234,6 +235,15 @@ wsl_powershell() {
     done
     return 1
 }
+# Every question to Windows goes through here and has a limit: with a busy disk a
+# PowerShell was seen to hang for minutes, and the installation with it. Half a
+# minute each, at most seven questions in one installation.
+run_windows() {  # run_windows <powershell path> <command>
+    local limit=""
+    ! command -v timeout >/dev/null 2>&1 || limit="timeout --foreground ${WINDOWS_LIMIT:-30}"  # in front: Ctrl-C reaches it
+    $limit "$1" -NoProfile -NonInteractive -Command "$2" 2>/dev/null </dev/null
+}
+ask_windows() { run_windows "$@" | tr -d '\r'; }  # echoes the answer, empty when there is none
 port_is_free() {
     # Somebody who holds the port and doesn't take the call counts too, after three
     # seconds (macOS has no `timeout`).
@@ -249,9 +259,8 @@ port_is_free() {
     # itself holds (HTTP.sys on 80) is busy there while nothing answers in here.
     local ps win
     if ps="$(wsl_powershell)"; then
-        win="$("$ps" -NoProfile -NonInteractive -Command \
-            "if (Get-NetTCPConnection -State Listen -LocalPort $1 -ErrorAction SilentlyContinue) { 'busy' } else { 'free' }" \
-            2>/dev/null | tr -d '\r')"
+        win="$(ask_windows "$ps" \
+            "if (Get-NetTCPConnection -State Listen -LocalPort $1 -ErrorAction SilentlyContinue) { 'busy' } else { 'free' }")" || win=""
         [[ "$win" == busy ]] && return 1
     fi
     return 0
@@ -283,15 +292,20 @@ windows_first_screen_check() {  # windows_first_screen_check <http-port> <https-
         echo "      port checks were skipped. Confirm http://localhost:$1/ opens from a Windows browser." >&2
         return 0
     fi
-    code="$("$ps" -NoProfile -NonInteractive -Command \
-        "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://localhost:$1/api/ping).StatusCode } catch { 0 }" \
-        2>/dev/null | tr -d '\r')"
+    # Windows' own curl, and more than once: the first web request of a new
+    # PowerShell itself was seen to take 30 seconds. Where nothing answers, every
+    # try takes its whole time, 25 seconds in all, and that must be told apart
+    # from a Windows that doesn't answer.
+    code="$(WINDOWS_LIMIT="${WINDOWS_LIMIT:-60}" ask_windows "$ps" \
+        "foreach (\$i in 1..5) { \$c = curl.exe -s -o NUL -m 3 -w '%{http_code}' http://localhost:$1/api/ping; if (\$c -eq '200') { break }; Start-Sleep 2 }; \$c")" || code=""
     if [[ "$code" == 200 ]]; then
         echo "==> Windows reaches http://localhost:$1 (200)"
+    elif [[ -z "$code" ]]; then
+        echo "NOTE: Windows was too busy to answer, so whether it sees the page was not checked. Open" >&2
+        echo "      http://localhost:$1/ in your Windows browser." >&2
     else
-        echo "WARNING: Windows could not reach http://localhost:$1/api/ping (got '${code:-none}')." >&2
-        echo "         Open https://localhost:$2/ from the Windows browser instead, and check that Docker's" >&2
-        echo "         userland proxy is enabled and that nothing on Windows holds port $1." >&2
+        echo "WARNING: Windows does not see the page yet. Open http://localhost:$1/ in your Windows browser in a" >&2
+        echo "         minute. If it stays empty, open https://localhost:$2/ there and accept the certificate once." >&2
     fi
 }
 # Where the dashboard's port is published. A new node's is this computer only,
@@ -329,8 +343,7 @@ windows_keep_running() {
     [[ "$distro" =~ ^[A-Za-z0-9._-]+$ ]] || {
         echo "NOTE: Windows stops $linux, and Autonomy with it, when its last window is closed." >&2; return 0; }
     command="conhost.exe --headless wsl.exe -d $distro --exec sleep infinity"
-    have="$("$ps" -NoProfile -NonInteractive -Command \
-        "(Get-ItemProperty '$WINDOWS_RUN_KEY' -ErrorAction SilentlyContinue).Autonomy" 2>/dev/null </dev/null | tr -d '\r')" || have=""
+    have="$(ask_windows "$ps" "(Get-ItemProperty '$WINDOWS_RUN_KEY' -ErrorAction SilentlyContinue).Autonomy")" || have=""
     if [[ "$have" != "$command" ]]; then
         echo
         echo "Windows stops $linux, and Autonomy with it, soon after you close its last window."
@@ -338,14 +351,15 @@ windows_keep_running() {
         echo "running in the background, also after a restart."
         confirm "Add it?" || {
             echo "Not added: Autonomy runs only while a window of $linux is open."; return 0; }
-        "$ps" -NoProfile -NonInteractive -Command \
-            "if (-not (Test-Path '$WINDOWS_RUN_KEY')) { New-Item '$WINDOWS_RUN_KEY' -Force -ErrorAction Stop }; Set-ItemProperty '$WINDOWS_RUN_KEY' Autonomy '$command' -ErrorAction Stop" >/dev/null 2>&1 </dev/null || {
+        ask_windows "$ps" \
+            "if (-not (Test-Path '$WINDOWS_RUN_KEY')) { New-Item '$WINDOWS_RUN_KEY' -Force -ErrorAction Stop }; Set-ItemProperty '$WINDOWS_RUN_KEY' Autonomy '$command' -ErrorAction Stop" >/dev/null || {
             echo "WARNING: Windows did not take the entry: Autonomy runs only while a window of $linux is open." >&2; return 0; }
     fi
-    # From now on too, not only after the next sign-in.
-    "$ps" -NoProfile -NonInteractive -Command \
-        "if (-not (Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | Where-Object { \$_.CommandLine -like '*-d $distro --exec sleep infinity*' })) { Start-Process conhost.exe -ArgumentList '--headless wsl.exe -d $distro --exec sleep infinity' }" \
-        >/dev/null 2>&1 </dev/null || true
+    # From now on too, not only after the next sign-in. A second install finds it
+    # running: its sleep is a process of this Linux.
+    if [[ "$have" != "$command" ]] || ! pgrep -xf 'sleep infinity' >/dev/null 2>&1; then
+        run_windows "$ps" "Start-Process conhost.exe -ArgumentList '--headless wsl.exe -d $distro --exec sleep infinity'" >/dev/null || true
+    fi
     echo "==> Autonomy keeps running when you close this window. To end that,"
     echo "    switch Autonomy off in Windows Settings, Apps, Startup, and restart Windows."
 }
