@@ -286,6 +286,7 @@ def test_only_the_session_that_took_it_or_its_successor_changes_it(q):
     q.who = "s2"
     assert q.post(f"took/{rid}", {"declined": "No."}).status_code == 404 and q.get("took").json()["requests"] == []
     q.reqs.follow = lambda org, ref: "s2@alpha" if ref == "s1@alpha" else ref
+    q.reqs.follows = lambda org: q.reqs.follow
     assert q.post(f"took/{rid}", {"waits_for": "after the box"}).json()["state"] == "heard"
     assert q.get("took").json()["requests"][0]["stands"] == "Heard \u00b7 after the box"
     assert q.card()["open"][0]["ref"]["ref"] == "s2@alpha"

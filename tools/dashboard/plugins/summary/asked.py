@@ -195,9 +195,11 @@ class AskedService:
 
     def __init__(self, store, *, code, tasks: Tasks, message: Callable[[str, str], dict | None],
                  follow: Callable[[str, str], str] = lambda org, ref: ref, known: Callable[[str, str], str] = lambda org, ref: ref, clock: Callable[[], float] = time.time,
-                 closed: Callable[[], dict[str, str]] = dict, about: Callable[[str, str], set] = lambda org, rid: set()) -> None:
+                 closed: Callable[[], dict[str, str]] = dict, about: Callable[[str, str], set] = lambda org, rid: set(),
+                 follows: Callable[[str], Callable[[str, str], str]] | None = None) -> None:
         self.closed, self.about = closed, about
         self.store, self.code, self.tasks, self.message, self.follow, self.known, self.clock = store, code, tasks, message, follow, known, clock
+        self.follows = follows or (lambda org: self.follow)     # for a whole list: the handovers are read once
         self._lock, self._last = threading.Lock(), ""
 
     # ---- the session ----------------------------------------------------
@@ -372,7 +374,8 @@ class AskedService:
         now = self.clock()
         rows = [(k, r) for k, r in self.store.rows(org) if not r.get("same_as")]
         code, status, closed = self._code(), self._statuses(org, [r for _k, r in rows]), self.closed()
-        out = [{**v, "ref": self.follow(org, v["ref"])} for v in (self._view(k, r, code, status, closed.get(k.rpartition(":")[2], "")) for k, r in rows)]
+        follow = self.follows(org)
+        out = [{**v, "ref": follow(org, v["ref"])} for v in (self._view(k, r, code, status, closed.get(k.rpartition(":")[2], "")) for k, r in rows)]
         return sorted((v for v in out if v["state"] not in DONE or now - asks._ts(v["since"]) < KEEP_S or now - asks._ts(v["at"]) < KEEP_S),
                       key=lambda v: (v["at"], v["named"]), reverse=True)
 

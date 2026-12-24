@@ -1367,7 +1367,8 @@ def message_service():
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
             deliver=deliver, tag=None if MOCK else lambda: librarian.machine_tag(),
-            follow=lambda org, ref: succession().follow(org, ref), follow_named=lambda org, ref: succession().follow_named(org, ref), hand=hand)
+            follow=lambda org, ref: succession().follow(org, ref), follow_named=lambda org, ref: succession().follow_named(org, ref), hand=hand,
+            follows=lambda org: succession().follows(org))
         # Here and not where documents are opened: the loop sends again what
         # waited, also after a restart, before anybody has opened one.
         _MESSAGES.section_name = section_name
@@ -2093,7 +2094,7 @@ def asked_service():
             MemorySetStore("SessionRequestV1") if MOCK else _SetStore(REQUEST_SET_ID), code=asked.RUNNING,
             tasks=asked.Tasks((lambda org, ids: dict.fromkeys(ids, "open")) if MOCK else _read_task_statuses),
             message=lambda org, mid: next((r for k, r in message_service().current(org) if k.rpartition(":")[2] == mid), None),
-            follow=lambda org, ref: succession().follow(org, ref), known=_running_ref,
+            follow=lambda org, ref: succession().follow(org, ref), follows=lambda org: succession().follows(org)[0], known=_running_ref,
             closed=lambda: lines.closed_marks(seen_book().all()), about=lambda org, rid: lines.asked_about(message_service(), org, rid))
     return _ASKED
 

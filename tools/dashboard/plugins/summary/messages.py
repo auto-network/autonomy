@@ -51,12 +51,15 @@ class MessageService:
     def __init__(self, store, answers, *, deliver: Callable[[str, str, str], bool], clock: Callable[[], float] = time.time,
                  tag: Callable[[], str] | None = None, follow: Callable[[str, str], str] = lambda org, ref: ref,
                  follow_named: Callable[[str, str], str] | None = None,
-                 hand: Callable[[str, str, str, dict], object] | None = None) -> None:
+                 hand: Callable[[str, str, str, dict], object] | None = None,
+                 follows: Callable[[str], tuple[Callable, Callable]] | None = None) -> None:
         self.store, self.answers, self.deliver, self.clock, self.tag = store, answers, deliver, clock, tag
         #: Who a session is now: itself, or the one that carries on its work (successor.py).
         self.follow = follow
         #: The same on the overview, where only a successor it named itself comes after it.
         self.follow_named = follow_named or follow
+        #: Both for a whole list: (org) -> (follow, follow_named), which read the handovers once and not for each message.
+        self.follows = follows or (lambda org: (self.follow, self.follow_named))
         #: Gives the row to the session's machine with the delivery: a session
         #: can answer before the row has synced. {(org, key): row} received so.
         self.hand, self._handed = hand, {}
@@ -84,9 +87,9 @@ class MessageService:
             logger.info("summary: messages of the kind %s are for a later version and left alone", kind)
         return False
 
-    def _join(self, org: str, row: dict, said: dict | None) -> dict:
-        said = said or {}
-        out = {**row, "to": (self.follow_named if (row.get("place") or {}).get("kind") == "overview" else self.follow)(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
+    def _join(self, org: str, row: dict, said: dict | None, follows: tuple[Callable, Callable] | None = None) -> dict:
+        said, (follow, follow_named) = said or {}, follows or (self.follow, self.follow_named)
+        out = {**row, "to": (follow_named if (row.get("place") or {}).get("kind") == "overview" else follow)(org, said.get("to") or row["to"]), "replies": said.get("replies") or []}
         if row.get("comment"):                          # whose it is, '' while it looks for its one (comments.py)
             from tools.dashboard.plugins.summary import comments
             out["named"] = out["to"]
@@ -96,16 +99,16 @@ class MessageService:
         return out
 
     def view(self, org: str) -> list[tuple[str, dict]]:
-        said = dict(self.answers.rows(org))
-        return [(k, self._join(org, r, said.get(k))) for k, r in self.store.rows(org) if self._known_kind(r)]
+        said, follows = dict(self.answers.rows(org)), self.follows(org)
+        return [(k, self._join(org, r, said.get(k), follows)) for k, r in self.store.rows(org) if self._known_kind(r)]
 
     def current(self, org: str) -> list[tuple[str, dict]]:
         """:meth:`view` without what is too old to show or to send again."""
         if not hasattr(self.store, "changed"):
             return self.view(org)
         rows = [(k, r) for k, r in self.store.changed(org, self.answers.set_id) if self._known_kind(r)]
-        said = dict(self.answers.some(org, [k for k, _r in rows]))
-        return [(k, self._join(org, r, said.get(k))) for k, r in rows]
+        said, follows = dict(self.answers.some(org, [k for k, _r in rows])), self.follows(org)
+        return [(k, self._join(org, r, said.get(k), follows)) for k, r in rows]
 
     def arrived(self, org: str) -> dict[str, dict]:
         """:meth:`current`, and what was handed over with its delivery before its row synced."""

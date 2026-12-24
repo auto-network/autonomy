@@ -95,6 +95,13 @@ class SuccessionService:
         """Lower-cased name@machine of each succeeded session -> its row."""
         return {str(r.get("ref") or "").lower(): r for _k, r in self.store.rows(org) if r.get("taken_at")}
 
+    def follows(self, org: str) -> tuple[Callable[[str, str], str], Callable[[str, str], str]]:
+        """:meth:`follow` and :meth:`follow_named` from one reading of the
+        handovers, for who asks about a whole list."""
+        records = self.records(org)
+        named = {k: r for k, r in records.items() if r.get("by_name")}
+        return (lambda org, ref: self.follow(org, ref, records)), (lambda org, ref: self.follow(org, ref, named))
+
     def follow_named(self, org: str, ref: str) -> str:
         """As :meth:`follow`, but only from a session to the one it named
         itself: who may speak to the operator is not taken over."""
