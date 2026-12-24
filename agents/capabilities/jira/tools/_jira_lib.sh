@@ -40,10 +40,16 @@ jira_read_body() {
 # execution outcome JSON.
 # Exit 1 with a clear message on decline or execution failure.
 jira_approval_wait() {
-  local req_file="$1" id state
-  id="$(jira_curl -sk -X POST "$DASH/api/approvals" -H 'Content-Type: application/json' \
+  local req_file="$1" answer id state
+  # The first line is the request's id, the second why it was refused.
+  answer="$(jira_curl -sk -X POST "$DASH/api/approvals" -H 'Content-Type: application/json' \
           --data-binary @"$req_file" \
-          | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' 2>/dev/null)"
+          | python3 -c 'import sys,json
+b=json.load(sys.stdin)
+print(b.get("id") or "")
+print(" ".join(str(b.get("detail") or b.get("error") or "").split()))' 2>/dev/null)"
+  id="${answer%%$'\n'*}"
+  [ -n "$id" ] || [ -z "$answer" ] || jira_fail "jira: the dashboard refused the request: ${answer#*$'\n'}"
   [ -n "$id" ] || jira_fail "jira: dashboard did not accept the request (is it running at $DASH?)"
   echo "Waiting for operator approval (request $id)…" >&2
   while :; do
