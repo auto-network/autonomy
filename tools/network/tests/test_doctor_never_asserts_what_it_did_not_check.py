@@ -113,6 +113,44 @@ def test_a_machine_refused_for_safety_is_still_called_by_design(
     assert "not serving by design" in out
 
 
+def test_an_organizations_connector_needs_no_fleet_sync_and_the_persons_own_does(monkeypatch, capsys):
+    """The line for an organization named something that no longer exists, so
+    each running connector of one was called unreadable."""
+    from tools.dashboard import link_serving_supervisor as sup
+    from tools.network import fleet_doctor, fleet_tunnel_server
+
+    monkeypatch.setattr(fleet_tunnel_server, "tunnel_serving_permitted", lambda: (True, "yes"))
+    monkeypatch.setattr(sup, "_discover_startup_orgs", lambda: ["personal", "library"])
+    monkeypatch.setattr(sup, "serve_cert_state", lambda org, now=None: {"status": "ok"})
+    monkeypatch.setattr(sup, "_has_live_grant", lambda org, now: True)
+    monkeypatch.setattr(sup, "control", lambda org, *a: {"serving": True, "fleet_runtime_configured": False})
+    fleet_doctor.check_serving_readiness(
+        {"running_connectors": {"1": {"graph_org": "personal"}, "2": {"graph_org": "library"}}})
+    said = capsys.readouterr().out.splitlines()
+    persons, orgs = (next(line for line in said if f"{name}: " in line) for name in ("personal", "library"))
+    assert "will refuse" in persons and "FAIL" in persons
+    assert "expected for an org scope" in orgs and "FAIL" not in orgs and "WARN" not in orgs
+
+
+def test_a_followed_organizations_store_without_its_table_is_still_told(monkeypatch, capsys, tmp_path):
+    import sqlite3
+
+    from tools.graph import db
+    from tools.network import fleet_doctor, fleet_sync_scheduler
+    from tools.network.fleet_sync import follow_mirror
+
+    store = tmp_path / "library.db"
+    sqlite3.connect(store).close()
+    monkeypatch.setattr(db, "_org_db_path", lambda slug: store)
+    monkeypatch.setattr(db, "is_followed_org", lambda slug: True)
+    monkeypatch.setattr(fleet_sync_scheduler, "discover_org_sync_scopes", lambda: {"library": store})
+    monkeypatch.setattr(follow_mirror, "read_follow_cursor", lambda conn: None)
+    monkeypatch.setattr(follow_mirror, "read_follow_status", lambda conn: {"outcome": "ok"})
+    fleet_doctor.check_followed_scopes({})
+    out = capsys.readouterr().out
+    assert "? public rows" in out and "FAILED to run" not in out
+
+
 def test_the_readiness_verdict_never_rests_on_a_probe_that_failed():
     """A connector-status query that RAISED must not print "eligible and
     running".

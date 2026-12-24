@@ -9,7 +9,6 @@ that pins the replicated surface.
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
 import struct
 from typing import Iterator
@@ -220,16 +219,3 @@ def iter_indexed_snapshot_mutations(
                 tombstone=False,
                 values=_logical_values(policy, row),
             )
-
-
-def policy_digest() -> str:
-    rows = []
-    for name in sorted(TABLE_POLICIES):
-        policy = TABLE_POLICIES[name]
-        row = asdict(policy)
-        row["kind"] = policy.kind.value
-        rows.append(row)
-    body = json.dumps({
-        "base_table_order": list(BASE_TABLE_ORDER), "policies": rows,
-    }, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(body).hexdigest()

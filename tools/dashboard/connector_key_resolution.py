@@ -57,7 +57,7 @@ def _write(credential_id, payload):
         try:
             settings_ops.migrate_setting_revisions(SET_ID, SCHEMA_REVISION, org="machine")
         except Exception:
-            logger.warning("serving-connector: revision upgrade skipped", exc_info=True)
+            _log.warning("serving-connector: revision upgrade skipped", exc_info=True)
         settings_ops.upsert_by_key(SET_ID, SCHEMA_REVISION, credential_id, payload, org="machine")
 
 

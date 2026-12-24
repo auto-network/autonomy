@@ -810,28 +810,6 @@ def test_i1_no_plaintext_key_field_in_schema_sources():
     assert not offenders, f"raw key-material fields declared in schemas: {offenders}"
 
 
-# ── org-key: the I1 gate lives at the SCHEMA layer (Codex re-attack) ──
-#
-# Hardening one HTTP route was not enough: settings_ops.add_setting and
-# POST /api/graph/setting reach this schema directly. The validator now
-# strict-parses the armor and requires the canonical byte form, so every
-# write path is covered by construction.
-
-
-def _smuggled_org_key_armor() -> str:
-    import base64
-    import json as _json
-
-    from tools.network.idkit.armor import ARMOR_BEGIN, ARMOR_END, parse_armor
-
-    data = parse_armor(_ORG_KEY_ARMOR)
-    data["private_hex"] = _ORG_KEY_ROOT.private_hex
-    body = base64.b64encode(_json.dumps(data).encode()).decode()
-    return "\n".join([ARMOR_BEGIN, body, ARMOR_END])
-
-
-
-
 # ── link-grant serving machine (auto-nh1po) ───────────────────────────
 
 

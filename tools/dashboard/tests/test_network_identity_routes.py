@@ -17,6 +17,7 @@ pin the server half against the REAL B1 registry (httpx.ASGITransport):
 from __future__ import annotations
 from tools.network.idkit.root_factor_policy import mint_password_armor
 
+import json
 import time
 from types import SimpleNamespace
 
@@ -829,38 +830,6 @@ def test_mock_mode_stores_nothing(env, monkeypatch, root):
                     json=_sealed(root)).status_code == 502
     assert env.post("/api/network/register",
                     json={"envelope": {}}).status_code == 502
-
-
-# ── smuggled-plaintext regression (Codex I1 finding) ──────────────────
-#
-# A decryptable armor whose base64 body carried an EXTRA
-# {private_hex: <seed>} field used to be stored verbatim and served
-# back — plaintext in graph.db, invisible to a raw-hex grep because it
-# rode base64-encoded. The store must refuse it, and the pin must grep
-# the DECODED body of whatever got persisted.
-
-import base64
-import json
-
-
-def _smuggled_armor(root: KeyPair) -> str:
-    """Codex's repro: valid armor + private_hex smuggled into the body."""
-    import textwrap
-    armor = _armor(root)
-    lines = armor.strip().splitlines()
-    body = json.loads(base64.b64decode("".join(lines[1:-1])))
-    body["private_hex"] = root.private_hex
-    b64 = base64.b64encode(json.dumps(body).encode()).decode()
-    return "\n".join([lines[0], *textwrap.wrap(b64, 64), lines[-1]])
-
-
-def _decoded_stored_armor_bodies() -> list[dict]:
-    """Every persisted org-key armor, base64-DECODED back to its dict."""
-    bodies = []
-    for m in settings_ops.read_set(NETWORK_ORG_KEY_SET_ID, org=ORG).members:
-        lines = m.payload["armored_private_key"].strip().splitlines()
-        bodies.append(json.loads(base64.b64decode("".join(lines[1:-1]))))
-    return bodies
 
 
 # ── serve-cert provisioning (§5.1) ────────────────────────────────────

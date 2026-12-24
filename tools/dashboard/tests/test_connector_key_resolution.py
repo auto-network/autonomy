@@ -31,6 +31,17 @@ def setup(monkeypatch, tmp_path):
     return state
 
 
+def test_the_row_is_written_also_when_older_rows_cannot_be_brought_up_to_date(setup, monkeypatch, caplog):
+    def fails(*_a, **_k):
+        raise RuntimeError("the store is busy")
+
+    monkeypatch.setattr(settings_ops, "migrate_setting_revisions", fails)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", lambda *a, **k: written.append(a))
+    written = []
+    resolver._write(ORG_ID, {"any": "row"})
+    assert [a[2] for a in written] == [ORG_ID] and "revision upgrade skipped" in caplog.text
+
+
 def test_machine_hash_only_and_protected_write(setup):
     bootstrap = resolver.register(os.getpid(), ORG_ID, "autonomy", "commit")
     payload = resolver.record(ORG_ID)["payload"]

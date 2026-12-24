@@ -710,7 +710,7 @@ def check_serving_readiness(report: dict) -> None:
                             fail=True,
                         )
                         continue
-                    if configured is False and org not in personal_aliases:
+                    if configured is False and org != "personal":
                         # Only the PERSONAL tunnel is ever armed for Fleet
                         # sync. activate_local_runtime publishes the runtime
                         # credential with org=None on purpose -- the fleet is
@@ -1017,6 +1017,8 @@ def check_followed_scopes(report: dict) -> None:
     mirror is a read-only cache another org's public surface is pulled into over
     a credential-free org:follow link, so it is reported apart from the fleet
     and org sync scopes above."""
+    import sqlite3
+
     try:
         from tools.graph.db import _org_db_path, is_followed_org
         from tools.network.fleet_sync import follow_mirror
