@@ -43,7 +43,7 @@ esac
 BD = r'''#!/bin/bash
 printf '%s\n' "$*" >> "$WORLD/bd.log"
 case "$*" in
-  "config get issue_prefix"*) echo wid ;;
+  "config get issue_prefix"*) case "$BEADS_DIR" in */orgs/widgets) echo wid ;; *) echo auto ;; esac ;;
   "show wid-1 --json"*) echo '[{"id":"wid-1","title":"a task","status":"open","labels":["shop","readiness:approved"]}]' ;;
   *) exit 1 ;;
 esac
