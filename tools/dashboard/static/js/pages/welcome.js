@@ -347,10 +347,14 @@ function welcomeApp() {
     },
     // Nothing works on the address while the vault is locked. In a set-up
     // that isn't finished the browser opens it by itself; until then the
-    // address isn't slow, and nobody is asked to finish elsewhere.
+    // address isn't slow, and nobody is asked to finish elsewhere. For a
+    // minute from when the page saw it locked: one that stays shut must
+    // leave nobody without a way on.
     reachShut() {
       var st = this.reachStatus || this.reach || {};
-      return this.heldUnfinished && st.working_since === null;
+      if (!this.heldUnfinished || st.working_since !== null) { this.reachShutAt = 0; return false; }
+      if (!this.reachShutAt) this.reachShutAt = Date.now();
+      return Date.now() - this.reachShutAt < 60000;
     },
     // Go on here shows only once the address has taken a minute, counted from
     // when the server could begin (working_since: chosen, and the vault open;
@@ -363,7 +367,7 @@ function welcomeApp() {
       var at = since ? Date.parse(since) : NaN;
       // Without the server's time: from when this page first saw it working,
       // so nobody is left without the way on.
-      if (isNaN(at)) at = this.reachSeenAt || (this.reachSeenAt = Date.now());
+      if (isNaN(at)) at = this.reachShutAt || this.reachSeenAt || (this.reachSeenAt = Date.now());
       return Date.now() - at >= 60000;
     },
     // The certificate waits for the limit all new addresses share (the

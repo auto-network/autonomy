@@ -342,10 +342,17 @@ it('after a restart of the computer the address is not called slow before the se
     ['a finished account, locked: from when the page saw it', false, { working_since: null }, false],
     ['a server that does not say it', true, {}, true],
   ]) {
-    p.heldUnfinished = held; p.reachSeenAt = 0;
+    p.heldUnfinished = held; p.reachSeenAt = p.reachShutAt = 0;
     p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), ...more };
     assert.equal(!!p.reachCanGoOnHere(), offered, what);
   }
+  p.heldUnfinished = true; p.reachShutAt = 0;
+  p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), working_since: null };
+  assert.equal(p.reachCanGoOnHere(), false);
+  p.reachShutAt -= 61000;                                     // it stays shut
+  assert.equal(p.reachCanGoOnHere(), true, 'locked for longer than a minute');
+  p.reachStatus = { ...p.reachStatus, working_since: ago(5) };
+  assert.equal(p.reachCanGoOnHere(), false, 'open now: its own minute');
   p.reachSeenAt = Date.now() - 61000;
   p.heldUnfinished = false; p.reachStatus = { mode: 'autonomy', recorded: true, published_at: ago(3600), working_since: null };
   assert.equal(p.reachCanGoOnHere(), true, 'nobody is left without the way on');
