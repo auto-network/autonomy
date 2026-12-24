@@ -71,6 +71,15 @@ SYNOPSIS = {
 }
 
 
+def _as_a_start_reads_it(schema: type, payload: dict) -> dict:
+    """A row of *schema*'s revision in the newest one: the check of what is
+    missing asks the launch's own resolver, which knows no older form."""
+    from .registry import upconvert_payload
+
+    newest = upconvert_payload(SET_ID, schema.schema_revision, MOUNT_SCHEMA_REVISION_5, payload)
+    return payload if newest is None else newest
+
+
 class WorkspaceMountV1(BaseModel):
     """Host directory bind-mounted into a workspace container.
 
@@ -535,7 +544,7 @@ class _WorkspaceMountV2SchemaAdapter(SettingSchema):
         """Ask the launch resolver about VOLUME-origin mount readiness."""
         from agents.workspace_manager import check_org_mount_readiness
 
-        return check_org_mount_readiness(key=key, payload=payload, org=org)
+        return check_org_mount_readiness(key=key, payload=_as_a_start_reads_it(cls, payload), org=org)
 
     @classmethod
     def validate(cls, payload) -> None:
@@ -735,7 +744,7 @@ class _WorkspaceMountV3SchemaAdapter(SettingSchema):
     def readiness_findings(cls, *, key, payload, org, read):
         from agents.workspace_manager import check_org_mount_readiness
 
-        return check_org_mount_readiness(key=key, payload=payload, org=org)
+        return check_org_mount_readiness(key=key, payload=_as_a_start_reads_it(cls, payload), org=org)
 
     @classmethod
     def validate(cls, payload) -> None:

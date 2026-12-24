@@ -293,3 +293,23 @@ def test_a_schema_hook_finding_carries_what_the_thing_is(org):
     thing = things[0]
     assert thing["name"] == "Docker registry login"
     assert thing["description"] == "Pull credentials for the private registry"
+
+
+def test_a_mount_row_of_an_older_form_is_read_as_a_start_reads_it(org, monkeypatch):
+    """Seen 2026-12-24: the repository cache's row, which still says what the
+    folder holds, was "Could not be read" and blocked its workspace, on every
+    computer; its start took it without a fault."""
+    from agents import session_launcher
+
+    # Asks Docker, and keeps its answer in the checkout's data/.
+    monkeypatch.setattr(session_launcher, "daemon_propagating_cached", lambda sources: set(sources))
+    _workspace("alpha")
+    cache = {"container_path": "/opt/shared/cache", "kind": "dir", "mode": "ro", "visibility": "organization",
+             "required": False, "shared_folder": "cache"}
+    settings_ops.add_setting("autonomy.workspace.mount", 4, "alpha:cache",
+                             {**cache, "git_mirror": {"repo": "books"}}, org="anchore", state="raw")
+    settings_ops.add_setting("autonomy.workspace.mount", 5, "alpha:plain",
+                             {**cache, "container_path": "/opt/shared/plain"}, org="anchore", state="raw")
+    [alpha] = org_readiness("anchore")
+    assert "unreadable" not in {f.kind for f in (*alpha.blocking, *alpha.advisory, *alpha.unanswerable)}
+    assert not [f for f in alpha.blocking if f.set_id == "autonomy.workspace.mount"]
