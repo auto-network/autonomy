@@ -32,13 +32,20 @@ TEXT = """## Closing the workshop
 
 Read this once before your first evening. It takes about a minute, and it saves the next person an hour.
 
+The keys are in [the second drawer](/graph/NOTE2) now. Ask graph://NOTE2 or https://library.example/keys first.
+
 1. **Check the kiln.** Its door sticks in winter, so push until you hear the latch. If it won't close, call the desk with `desk 4` and wait. Never leave it warm and open.
 2. **Lock both doors.** The side door is the one people forget. Try the handle after you turn the key. Then try it again.
 3. **Leave a note.** Say what broke and what ran out. Someone will read it before nine.
 
 | Day | Who |
 |---|---|
-| Friday | Sam |
+| Friday | Sam, see [the plan](https://library.example/plan) |
+
+```
+desk 4
+  after nine
+```
 """
 PLAN = {"warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
                    "Its door sticks in winter, so give it a good push and listen for the **latch**."),
@@ -74,7 +81,8 @@ def start():
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
         suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", aloud=lambda: S.get("aloud", False), ended=lambda _ref: not S["live"] and S.get("gone", False),
         starting=lambda _ref: S.get("starting", False))
-    S["note"] = ops.create_note(TEXT, org="autonomy")["id"]
+    second = ops.create_note("## The drawer\n\nIt sticks a little.\n", org="autonomy")["id"]
+    S["note"], S["second"] = ops.create_note(TEXT.replace("NOTE2", second), org="autonomy")["id"], second
     S["docs"].take("autonomy", S["note"], "w@a")
 
 
@@ -184,7 +192,7 @@ async def control(request):
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"], "ask": S.get("ask")})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"], "second": S["second"], "ask": S.get("ask")})
 
 
 async def events(_request):

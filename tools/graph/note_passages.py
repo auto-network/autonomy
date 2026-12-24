@@ -9,7 +9,12 @@ HTML, pictures, rules) is one block that is chosen whole.
 ``split(body)`` returns blocks in order::
 
     {id, kind: heading|paragraph|item|quote|code|table|other|rule,
-     level, marker, sentences: [{id, start, end, lead, spans: [{t, b, i, c}]}]}
+     level, marker, sentences: [{id, start, end, lead, spans: [{t, b, i, c, h}]}]}
+
+``h`` is where a link leads: https, a path here, or /graph/ID for graph://ID.
+A table also has ``rows`` (each a list of cells, each spans; the first row is
+its head), code its ``text`` without the fence, a picture its ``image``
+{alt, src}: what is needed to show them, while they are still chosen whole.
 
 ``start`` and ``end`` are UTF-16 code units, as a browser counts. Ids hold
 for one version of the note. Everything outside the sentences is blank space
@@ -29,6 +34,8 @@ _TABLE_LINE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?
 _OTHER = re.compile(r" {0,3}(<[A-Za-z/!]|!\[[^\]]*\]\([^)]*\)[ \t]*$)")
 _CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
 _LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^()\s]*(?:\([^()]*\)[^()\s]*)*(?:\s+\"[^\"]*\")?\)")
+_PICTURE = re.compile(r"!\[([^\]]*)\]\(graph://([0-9a-f]{8}[0-9a-f-]*)\)")
+_BARE = r"graph://[0-9a-f]{8}[0-9a-f-]*|https?://[^\s<>()\[\]\"']*[^\s<>()\[\]\"'.,;:!?*_]"
 _STOP = re.compile(r"[.!?…]+[*_\"'”’)\]]*(?=\s)")
 _NEXT = re.compile(r"\s+[*_\"'“‘(\[]*[A-Z0-9`]|\s+[^\x00-\x7f]")
 _SHORT = re.compile(r"(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|Mr|Mrs|Ms|Dr|Prof|St|No|Fig|Inc|Ltd|Jr|Sr|[A-Z])\.$")
@@ -45,8 +52,40 @@ def split(body: str) -> list[dict]:
             spans = [{"t": body[a:b]}] if whole else _spans(_flat(body[a:b], kind))
             sentences.append({"id": f"{n}.{i}", "start": to_unit(a), "end": to_unit(b), "spans": spans,
                               "lead": i == 0 and len(ranges) > 1 and all(s.get("b") for s in spans)})
-        out.append({"id": str(n), "kind": kind, "level": level, "marker": marker, "sentences": sentences})
+        if kind == "item" and sentences and re.match(r"\[[ xX]\] ", sentences[0]["spans"][0]["t"]):
+            first = sentences[0]["spans"][0]
+            first["t"] = ("\u2610" if first["t"][1] == " " else "\u2611") + first["t"][3:]
+        out.append({"id": str(n), "kind": kind, "level": level, "marker": marker, "sentences": sentences,
+                    **(_to_show(kind, body[start:end]) if whole else {})})
     return out
+
+
+def _to_show(kind: str, source: str) -> dict:
+    if kind == "table":
+        lines = [line for line in source.splitlines() if line.strip()]
+        return {"rows": [[_spans(cell) for cell in _cells(line)] for n, line in enumerate(lines) if n != 1]}
+    if kind == "code":
+        lines = source.splitlines()
+        if _FENCE.match(lines[0]):
+            lines = lines[1:-1] if len(lines) > 1 and _FENCE.match(lines[-1]) else lines[1:]
+        return {"text": "\n".join(lines)}
+    picture = _PICTURE.fullmatch(source.strip()) if kind == "other" else None
+    return {"image": {"alt": picture[1], "src": f"/api/attachment/{picture[2]}"}} if picture else {}
+
+
+def _cells(line: str) -> list[str]:
+    line = line.strip()
+    line = line[1:] if line.startswith("|") else line
+    line = line[:-1] if line.endswith("|") and not line.endswith("\\|") else line
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line)]
+
+
+def _leads(url: str) -> str:
+    """Where a link of the note may lead from the page; '' for anything else."""
+    m = re.fullmatch(r"graph://([0-9a-f]{8}[0-9a-f-]*)", url)
+    if m:
+        return f"/graph/{m[1]}"
+    return url if re.match(r"https?://[^\s]|/(?![/\\])", url) else ""
 
 
 def shown(markdown: str) -> list[dict]:
@@ -167,14 +206,14 @@ def _flat(text: str, kind: str) -> str:
     return re.sub(r"[ \t]*\n[ \t]*", " ", text)
 
 
-def _spans(text: str, bold: bool = False, italic: bool = False) -> list[dict]:
-    """The words to show, with bold, italic and code. A link shows its words."""
+def _spans(text: str, bold: bool = False, italic: bool = False, leads: str = "") -> list[dict]:
+    """The words to show, with bold, italic, code and where a link leads. A link shows its words."""
     out: list[dict] = []
 
-    def put(t: str, b: bool, i: bool, c: bool = False) -> None:
+    def put(t: str, b: bool, i: bool, c: bool = False, h: str = leads) -> None:
         if not t:
             return
-        flags = {k: True for k, on in (("b", b), ("i", i), ("c", c)) if on}
+        flags = {k: True for k, on in (("b", b), ("i", i), ("c", c)) if on} | ({"h": h} if h else {})
         if out and {k: v for k, v in out[-1].items() if k != "t"} == flags:
             out[-1]["t"] += t
         else:
@@ -183,7 +222,7 @@ def _spans(text: str, bold: bool = False, italic: bool = False) -> list[dict]:
     at = 0
     pattern = re.compile(
         rf"(?P<esc>\\[\\`*_{{}}\[\]()#+\-.!|>~])|(?P<code>{_CODE.pattern.replace(chr(92) + '1', '(?P=tick)').replace('(`+)', '(?P<tick>`+)', 1)})"
-        rf"|(?P<link>{_LINK.pattern})|(?P<bold>\*\*(?=\S)(?P<bt>.+?)(?<=\S)\*\*|__(?=\S)(?P<bu>.+?)(?<=\S)__)"
+        rf"|(?P<link>{_LINK.pattern})|(?P<bare>{_BARE})|(?P<bold>\*\*(?=\S)(?P<bt>.+?)(?<=\S)\*\*|__(?=\S)(?P<bu>.+?)(?<=\S)__)"
         rf"|(?P<ital>(?<!\w)\*(?=\S)(?P<it>[^*]+?)(?<=\S)\*(?!\w)|(?<!\w)_(?=\S)(?P<iu>[^_]+?)(?<=\S)_(?!\w))", re.S)
     for m in pattern.finditer(text):
         put(text[at:m.start()], bold, italic)
@@ -193,13 +232,18 @@ def _spans(text: str, bold: bool = False, italic: bool = False) -> list[dict]:
         elif m.group("code"):
             put(_CODE.fullmatch(m.group("code")).group(2).strip(), bold, italic, True)
         elif m.group("link"):
-            for s in _spans(_LINK.fullmatch(m.group("link")).group(1), bold, italic):
-                put(s["t"], bool(s.get("b")), bool(s.get("i")), bool(s.get("c")))
+            words = _LINK.fullmatch(m.group("link")).group(1)
+            url = m.group("link")[m.group("link").index(words) + len(words) + 2:-1].split(' "')[0].strip()
+            for s in _spans(words, bold, italic, "" if m.group("link").startswith("!") else _leads(url)):
+                put(s["t"], bool(s.get("b")), bool(s.get("i")), bool(s.get("c")), s.get("h", ""))
+        elif m.group("bare"):
+            here = m.group("bare").startswith("graph:")       # a number says nothing to a reader
+            put("another note" if here else m.group("bare"), bold, italic, False, leads or _leads(m.group("bare")))
         elif m.group("bold"):
-            for s in _spans(m.group("bt") or m.group("bu"), True, italic):
-                put(s["t"], True, bool(s.get("i")), bool(s.get("c")))
+            for s in _spans(m.group("bt") or m.group("bu"), True, italic, leads):
+                put(s["t"], True, bool(s.get("i")), bool(s.get("c")), s.get("h", ""))
         else:
-            for s in _spans(m.group("it") or m.group("iu"), bold, True):
-                put(s["t"], bool(s.get("b")), True, bool(s.get("c")))
+            for s in _spans(m.group("it") or m.group("iu"), bold, True, leads):
+                put(s["t"], bool(s.get("b")), True, bool(s.get("c")), s.get("h", ""))
     put(text[at:], bold, italic)
     return out

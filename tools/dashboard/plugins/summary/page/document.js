@@ -33,7 +33,7 @@
     '#sv .dv-b{position:relative;margin-bottom:20px;transition:opacity .25s}#sv .dv-b.heading{font-family:var(--news);font-weight:calc(var(--nw,400) + var(--wt,0));letter-spacing:var(--nt,-.02em);line-height:1.12;text-wrap:balance;font-size:24px;margin:30px 0 14px}',
     '#sv .dv-b.heading.first{font-size:33px;margin:0 0 22px}#sv .dv-b.item{padding-left:calc(30px + 22px*var(--deep,0))}',
     '.dv-n{position:absolute;left:calc(22px*var(--deep,0));top:0;color:var(--tint);font-weight:600;font-variant-numeric:tabular-nums;transition:opacity .25s}',
-    '#sv .dv-b.quote{padding-left:18px;box-shadow:inset 3px 0 0 var(--rule)}#sv .dv-b.code,#sv .dv-b.table,#sv .dv-b.other{white-space:pre;overflow-x:auto;font:14px/1.5 ui-monospace,Menlo,monospace;color:var(--sub)}#sv .dv-b.ruled{height:1px;background:var(--rule);margin:30px 0}',
+    '#sv .dv-b.quote{padding-left:18px;box-shadow:inset 3px 0 0 var(--rule)}#sv .dv-b.code,#sv .dv-b.table,#sv .dv-b.other{white-space:pre;overflow-x:auto;font:14px/1.5 ui-monospace,Menlo,monospace;color:var(--sub)}#sv .dv-b.dv-tab{white-space:normal;font:inherit;font-size:16px;line-height:1.4;color:var(--ink)}.dv-tab table{border-collapse:collapse;min-width:100%}.dv-tab th,.dv-tab td{text-align:left;vertical-align:top;padding:9px 18px 9px 0;border-bottom:1px solid var(--rule);min-width:72px}.dv-tab th{font-weight:600;color:var(--sub);font-size:14px}#sv .dv-b.dv-pic{white-space:normal}.dv-pic img{display:block;max-width:100%;border-radius:12px}.dv-s w.dv-to{text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:4px}#sv .dv-b.ruled{height:1px;background:var(--rule);margin:30px 0}',
     '.dv-b:before{content:"";position:absolute;left:-14px;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--good);transform:scaleY(0);transform-origin:top;transition:transform .45s cubic-bezier(.22,.9,.28,1)}.dv-b.kept:before{transform:none}',
     '.dv-s{cursor:pointer;border-radius:6px;padding:3px 0;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:opacity .25s,background-color .25s,box-shadow .25s}',
     '.dv-s w{display:inline-block;transition:opacity .28s,color .5s}.dv-s w b{font-weight:680}.dv-s w i{font-style:italic}.dv-s w code{font:.88em ui-monospace,Menlo,monospace}',
@@ -53,6 +53,7 @@
     '.dv-grab{height:14px;display:grid;place-items:center}.dv-grab:after{content:"";width:38px;height:5px;border-radius:5px;background:var(--mute)}',
     '.dv-head{display:flex;align-items:center;min-height:44px;margin:-6px -4px 0 0;padding-left:10px;font-size:15px;color:var(--sub)}.dv-head>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sv .dv-more{min-height:44px;padding:0 10px;font-size:15px;font-weight:550;white-space:nowrap;color:var(--ink);text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px}#sv .dv-x{flex:none;width:44px;height:44px;display:grid;place-items:center}.dv-x svg{width:28px;height:28px;padding:8px;border-radius:28px;background:var(--rule);stroke:currentColor;stroke-width:2;stroke-linecap:round}',
     '#sv .dv-v{flex:none;width:44px;height:44px;display:grid;place-items:center;color:var(--sub)}.dv-v svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.dv-v[aria-pressed=true] .n,.dv-v[aria-pressed=false] .y{display:none}#sv .dv-v.on{color:var(--tint)}.dv-ends{grid-column:2;grid-row:1/9;display:flex;margin:-4px 0}#sv .dv-ends .dv-x{margin:0}',
+    '.dv-refs{display:flex;flex-wrap:wrap;gap:0 20px;padding:0 10px}#sv .dv-ref{display:inline-flex;align-items:center;min-height:44px;max-width:100%;color:var(--ink);font-weight:550;text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:5px;overflow-wrap:anywhere}#sv .dv-tab .dv-ref{min-height:0;color:inherit;font-weight:inherit;display:inline}',
     '.dv-line{padding:6px 10px 10px}.dv-line p{font-size:18px;line-height:1.32;font-weight:550;text-wrap:pretty}.dv-line p+p{margin-top:4px;font-size:15px;font-weight:400;color:var(--sub)}.dv-line:empty{display:none}',
     '.dv-mode{display:flex;align-items:center;gap:9px;padding:4px 10px 8px;font-size:15px;color:var(--sub);min-height:30px}.dv-mode:empty{display:none}.dv-mode.wait:before{content:"";flex:none;width:14px;height:14px;border-radius:14px;border:2px solid var(--mute);border-top-color:var(--tint);animation:dvturn 1.1s linear infinite}@keyframes dvturn{to{transform:rotate(360deg)}}',
     '.dv-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s cubic-bezier(.22,.9,.28,1)}.dv-fold.on{grid-template-rows:1fr}.dv-fold>div{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s .3s}.dv-fold.on>div{visibility:visible;transition:none}.dv-two{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding-top:8px}',
@@ -80,14 +81,14 @@
         if (!t) return;
         if (/^\s+$/.test(t)) { open = false; return; }
         if (!open) { out.push([]); open = true; }
-        out[out.length - 1].push({ t: t, b: !!s.b, i: !!s.i, c: !!s.c });
+        out[out.length - 1].push({ t: t, b: !!s.b, i: !!s.i, c: !!s.c, h: s.h || '' });
       });
     });
     return out;
   }
   function keyOf(w) { return w[0].br ? '\n' : w.map(function (x) { return x.t + (x.b ? '\u0001' : '') + (x.i ? '\u0002' : '') + (x.c ? '\u0003' : ''); }).join(''); }
   function drawWord(w, cls) {
-    var e = el('w', (cls || '') + (w[0].br ? ' brk' : ''));
+    var e = el('w', (cls || '') + (w[0].br ? ' brk' : '') + (w.some(function (x) { return x.h; }) ? ' dv-to' : ''));
     w.forEach(function (x) { var n = document.createTextNode(x.t); ['c', 'i', 'b'].forEach(function (k) { if (x[k]) { var o = el({ b: 'b', i: 'i', c: 'code' }[k]); o.appendChild(n); n = o; } }); e.appendChild(n); });
     return e;
   }
@@ -124,12 +125,12 @@
 
     var root = el('div', 'dv'); root.tabIndex = -1; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
     var scroll = el('div', 'dv-scroll'), text = el('div', 'dv-text'), bar = el('div', 'dv-bar'), allAt = el('div', 'dv-all hint'), any = el('div', 'dv-any'), done = el('button', 'dv-done', 'Done');
-    var tray = el('div', 'dv-tray'), head = el('div', 'dv-head'), whom = el('span'), more = el('button', 'dv-more'), shut = el('button', 'dv-x'), now = el('div', 'dv-fold'), old = el('button', 'dv-link'), line = el('div', 'dv-line'), mode = el('div', 'dv-mode'), other = el('button', 'dv-link', 'Get somebody to answer here'), boxAt = el('div');
+    var tray = el('div', 'dv-tray'), head = el('div', 'dv-head'), whom = el('span'), more = el('button', 'dv-more'), shut = el('button', 'dv-x'), now = el('div', 'dv-fold'), old = el('button', 'dv-link'), line = el('div', 'dv-line'), links = el('div', 'dv-refs'), mode = el('div', 'dv-mode'), other = el('button', 'dv-link', 'Get somebody to answer here'), boxAt = el('div');
     var choose = el('div', 'dv-fold'), back = el('button', 'dv-opt', 'Put it back'), keep = el('button', 'dv-opt go', 'Keep it'), toast = el('div', 'dv-toast');
     line.setAttribute('role', 'status'); mode.setAttribute('role', 'status'); tray.inert = true;
     add(scroll, text); add(bar, allAt, add(el('div', 'dv-row'), any, done)); add(now, add(el('div'), old)); add(choose, add(el('div'), add(el('div', 'dv-two'), back, keep)));
     shut.setAttribute('aria-label', 'Let go of this passage'); shut.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg>';
-    add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, voiceSign(), shut), now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
+    add(tray, add(el('div'), el('div', 'dv-grab'), add(head, whom, more, voiceSign(), shut), links, now, line, mode, other, boxAt, choose)); add(toast, el('span'), el('button'));
     add(root, scroll, bar, tray, toast); host.appendChild(root);
 
     /* ---- the server ---- */
@@ -161,7 +162,7 @@
         if (b.kind === 'heading') { p.setAttribute('role', 'heading'); p.setAttribute('aria-level', b.level); }
         if (b.kind === 'item') { p.style.setProperty('--deep', b.level); add(p, el('span', 'dv-n', /^\d/.test(b.marker) ? parseInt(b.marker, 10) : '\u2022')); }
         if (b.kind === 'rule') { text.appendChild(p); return; }
-        if (whole) { p.textContent = b.sentences[0].spans[0].t; text.appendChild(p); return; }
+        if (whole) { asItIs(p, b); text.appendChild(p); return; }
         var last = null;
         b.sentences.forEach(function (s, i) {
           var g = waitingAt(s); if (g && last && last.sug === g) { last.end = Math.max(last.end, s.end); return; }
@@ -178,6 +179,24 @@
       scroll.scrollTop = y; sel = null;
       if (keepSel) { var a = moved ? units.filter(function (u) { return u.nth[0] === keepSel.nth[0] && u.nth[1] >= keepSel.nth[1] && u.nth[1] <= keepSel.nth[2]; }) : units.filter(function (u) { return u.start < keepSel.end && keepSel.start < u.end; }); if (a.length) paint(a); else paint([]); }
       requestAnimationFrame(function () { requestAnimationFrame(function () { text.classList.remove('still'); }); });      // redrawn text is simply there; it doesn't fade in
+    }
+    /* What isn't prose is shown as what it is: a table, code, a picture. */
+    function asItIs(p, b) {
+      if (b.rows) { var t = el('table'); b.rows.forEach(function (row, n) { var tr = el('tr'); row.forEach(function (cell) { var td = el(n ? 'td' : 'th'); cell.forEach(function (x) { td.appendChild(x.h ? refs([x])[0] : drawWord([x])); }); tr.appendChild(td); }); t.appendChild(tr); }); p.classList.add('dv-tab'); p.appendChild(t); }
+      else if (b.image) { var i = el('img'); i.src = b.image.src; i.alt = b.image.alt; i.loading = 'lazy'; p.classList.add('dv-pic'); p.appendChild(i); }
+      else p.textContent = b.text != null ? b.text : b.sentences[0].spans[0].t;
+    }
+    /* The links in some words, each once, as something to tap. In the text itself a tap is for talking, so there they only show. */
+    function refs(spans) {
+      var by = {}, out = []; spans.forEach(function (s) { if (!s.h) return; if (by[s.h]) by[s.h].t += s.t; else out.push(by[s.h] = { h: s.h, t: s.t }); });
+      return out.map(function (x) { var a = el('a', 'dv-ref', /^https?:\/\//.test(x.t) ? new URL(x.h).hostname : x.t.trim()); a.href = x.h; a.addEventListener('click', function (e) { e.stopPropagation(); if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); lead(x.h); }); return a; });
+    }
+    /* To another note: it opens here, and Done comes back to this one. Elsewhere as links on this page go. */
+    function lead(h) {
+      var id = plainNote(h), away = /^https?:/.test(h) && new URL(h).origin !== location.origin;
+      function onward() { if (away) { window.open(h, '_blank', 'noopener'); return; } try { var w = window.parent; if (w !== window && typeof w.navigateTo === 'function') { w.navigateTo(h); return; } } catch (x) { /* as a plain link */ } window.top.location.assign(h); }
+      if (!id) { onward(); return; }
+      call('/api/summary/document/' + encodeURIComponent(id)).then(function (d) { if (closed) return; var was = { note: note, ask: opts.ask, from: opts.from, onclose: opts.onclose }; opts.onclose = null; open({ note: d.note, first: d, onclose: function () { open(was); } }); }, onward);
     }
     function put(e, list) { e.textContent = ''; list.forEach(function (w, i) { if (i) e.appendChild(document.createTextNode(' ')); e.appendChild(w); }); }
     function plain(e, words) { put(e, words.map(function (w) { return drawWord(w); })); }
@@ -304,6 +323,7 @@
       line.textContent = ''; if (r) { add(line, el('p', null, r.text), r.sub ? el('p', null, r.sub) : null); }
       var now_ = how(m), starting = now_.starting; mode.className = 'dv-mode' + (now_.wait ? ' wait' : ''); mode.textContent = now_.text;
       var all = mates(sel.units[0]), w = doc.writer, on = w && !w.ended && !starting;
+      links.textContent = ''; refs([].concat.apply([], sel.units.map(function (u) { return u.words.map(function (w) { return { h: (w.filter(function (x) { return x.h; })[0] || {}).h, t: w.filter(function (x) { return x.h; }).map(function (x) { return x.t; }).join('') + ' ' }; }); }))).slice(0, 3).forEach(function (a) { links.appendChild(a); }); links.style.display = links.firstChild ? '' : 'none';
       whom.textContent = !on ? '' : w.fresh ? 'A new session' : w.label ? w.label + ' answers' : '';
       more.style.display = !g && all.length > 1 && !all.some(function (u) { return u.sug; }) ? '' : 'none'; more.textContent = sel.units.length > 1 ? 'One sentence' : 'Whole paragraph';
       now.classList.toggle('on', !!(g || keptOne)); choose.classList.toggle('on', !!g); boxAt.style.display = attending && attending !== true && (!doc.writer || doc.writer.ended) ? 'none' : '';

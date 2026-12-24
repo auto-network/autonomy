@@ -102,3 +102,22 @@ def test_nothing_is_lost_or_covered_twice(body):
             at = s["end"]
     left += cut(body, at, len(body.encode("utf-16-le")) // 2)
     assert not any(c.isalpha() for c in left), left
+
+
+def test_a_link_says_where_it_leads_and_only_where_a_page_may_go():
+    spans = lambda text: np.split(text)[0]["sentences"][0]["spans"]  # noqa: E731
+    assert spans("See **[the *plan*](https://x.example/p?a=1)** now") == [
+        {"t": "See "}, {"t": "the ", "b": True, "h": "https://x.example/p?a=1"}, {"t": "plan", "b": True, "i": True, "h": "https://x.example/p?a=1"}, {"t": " now"}]
+    assert spans("Ask graph://850376e9-3f5.")[1] == {"t": "another note", "h": "/graph/850376e9-3f5"}
+    assert spans("At https://x.example/a_b.")[1:] == [{"t": "https://x.example/a_b", "h": "https://x.example/a_b"}, {"t": "."}]
+    for bad in ("javascript:alert(1)", "//evil.example", "data:text/html,x", "x.html", "/\\\\evil.example"):
+        assert spans(f"A [word]({bad}) here") == [{"t": "A word here"}]
+
+
+def test_what_is_not_prose_can_be_shown_as_what_it_is():
+    table, code, picture, item = np.split(
+        "| Day | **Who** |\n|---|:-:|\n| Fri | a \\| [Sam](/a) |\n\n```py\na = 1\n\nb\n```\n\n![Shed](graph://ab12cd34-567)\n\n- [x] Swept.\n")
+    assert table["rows"] == [[[{"t": "Day"}], [{"t": "Who", "b": True}]], [[{"t": "Fri"}], [{"t": "a | "}, {"t": "Sam", "h": "/a"}]]]
+    assert code["text"] == "a = 1\n\nb" and picture["image"] == {"alt": "Shed", "src": "/api/attachment/ab12cd34-567"}
+    assert item["sentences"][0]["spans"] == [{"t": "\u2611 Swept."}]
+    assert "image" not in np.split("![x](https://x.example/a.png)")[0]
