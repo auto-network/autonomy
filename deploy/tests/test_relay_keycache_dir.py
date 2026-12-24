@@ -39,6 +39,23 @@ def test_the_relay_release_dir_exists_after_keycache_setup_with_no_release(tmp_p
         assert stat.S_IMODE(made.stat().st_mode) == 0o700
 
 
+def test_the_sign_in_helpers_folders_are_handed_over_as_they_are(tmp_path):
+    """Both levels, made by Docker before the dashboard started: the same
+    folder stays, so the helper standing on it finds its files."""
+    folder = tmp_path / "keycache" / "service-auth" / "dashboard-passkey"
+    other = folder.parent / "org-oidc-acme"
+    other.mkdir(parents=True)
+    folder.mkdir(mode=0o755)
+    before, said = folder.stat().st_ino, tmp_path / "chown.log"
+    block = (_provisioning_block()
+             .replace(KEYCACHE, str(tmp_path / "keycache"))
+             .replace('"$(dirname "$0")/provision-secret-ramfs.sh"', "true"))
+    subprocess.run(["bash", "-c", f'chown() {{ echo "$@" >> {said}; }}\n{block}'], check=True, timeout=30)
+    assert folder.stat().st_ino == before
+    assert stat.S_IMODE(folder.stat().st_mode) == stat.S_IMODE(folder.parent.stat().st_mode) == 0o700
+    assert f"-hRP autonomy:autonomy {folder.parent}" in said.read_text().splitlines()
+
+
 def test_the_relay_binds_exactly_that_directory_read_only():
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
     binds = [v for v in compose["services"]["mcp-relay"]["volumes"]

@@ -106,6 +106,15 @@ if [ "${AUTONOMY_PROVISION_RAMFS:-1}" = "1" ]; then
         chown autonomy:autonomy "/run/autonomy-keycache/$child" 2>/dev/null || true
         chmod 0700 "/run/autonomy-keycache/$child" 2>/dev/null || true
     done
+
+    # The sign-in helpers (tools/dashboard/service_auth.py) stand on folders
+    # in service-auth. Docker starts them by itself with the computer, maybe
+    # before this line, and may then have made the folders as root's. The same
+    # folder is handed over, so a helper that already stands on it finds its
+    # files. -P never follows a link, -h never changes what one points to.
+    mkdir -p /run/autonomy-keycache/service-auth/dashboard-passkey 2>/dev/null || true
+    chown -hRP autonomy:autonomy /run/autonomy-keycache/service-auth 2>/dev/null || true
+    chmod 0700 /run/autonomy-keycache/service-auth /run/autonomy-keycache/service-auth/dashboard-passkey 2>/dev/null || true
 else
     echo "entrypoint: ramfs keycache provisioning skipped (AUTONOMY_PROVISION_RAMFS=0; role has no keycache mount)" >&2
 fi
