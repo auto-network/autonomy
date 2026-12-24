@@ -168,7 +168,7 @@ class TestStartAgent:
 
 class TestCollectResults:
     @patch("agents.dispatcher.remove_container")
-    @patch("agents.dispatcher.subprocess.run")
+    @patch("agents.dispatcher._git_in_task")
     def test_collects_decision_and_commit(self, mock_run, mock_rm, tmp_path):
         """Reads decision.json, detects new commits, cleans up container."""
         output_dir = tmp_path / "output"

@@ -34,7 +34,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from agents import workspace_manager as wm
+from agents import git_safe, workspace_manager as wm
 from tools.dashboard import commit_verify
 
 logger = logging.getLogger(__name__)
@@ -59,8 +59,10 @@ def remote_url(slug: str) -> str:
 
 
 def _git(repo: Path, *args: str, env=None, timeout: int = 60, secrets=()) -> tuple[int, str, str]:
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                       timeout=timeout, env=env)
+    try:
+        p = wm.git_at(list(args), repo, timeout=timeout, env=env)
+    except git_safe.RefusedCopy as exc:
+        raise Refused(str(exc)) from exc
     out, err = p.stdout, p.stderr
     for s in secrets:
         out, err = out.replace(s, "***"), err.replace(s, "***")
@@ -95,7 +97,8 @@ def _workspace_policy(session: str, slug: str, org: str) -> dict:
 
 def _verify(clone: Path, shas: list[str], org: str) -> list[dict]:
     try:
-        results = commit_verify.verify_commits(clone, shas, org)
+        with git_safe.lent(clone) as place:
+            results = commit_verify.verify_commits(place, shas, org)
     except commit_verify.NoTrustedKey as exc:
         raise Refused(f"{exc}; register the organization's signing key first") from exc
     bad = [r for r in results if not r["ok"]]
@@ -122,7 +125,7 @@ def _github_origin(clone: Path, branch: str) -> str:
     """The GitHub slug of *clone*'s origin; refuses an origin off github.com
     and *branch* when it is the remote's default branch."""
     try:
-        host, slug = wm.parse_repo_url(_git(clone, "config", "--get", "remote.origin.url")[1])
+        host, slug = wm.parse_repo_url(wm.recorded_address(clone) or "")
     except wm.WorkspaceError as exc:
         raise Refused(f"origin is not a GitHub repository: {exc}") from exc
     if not wm.github_host(host):
@@ -258,7 +261,8 @@ def push_signed(session: str, repo: str, branch: str, *,
     if slug == PUBLISH_REPO and _disclosure_gate_on():
         from tools.disclosure import verdicts
 
-        unclear = verdicts.unclear(clone, repo, shas, DISCLOSURE_ORG, session)
+        with git_safe.lent(clone) as place:
+            unclear = verdicts.unclear(Path(place), repo, shas, DISCLOSURE_ORG, session)
         if unclear:
             raise Refused(*unclear)
     verified = []

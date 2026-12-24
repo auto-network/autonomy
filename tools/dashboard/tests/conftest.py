@@ -52,6 +52,16 @@ _ISOLATED_TEST_ENVS = (
 
 
 @pytest.fixture(autouse=True)
+def copies_lie_in_tmp_path(request, monkeypatch):
+    """A repository is a copy of ours by its place (workspace_manager.REPOS_DIR);
+    here that is the test's own folder, unless the test says otherwise."""
+    if "tmp_path" in request.fixturenames:
+        from agents import workspace_manager
+
+        monkeypatch.setattr(workspace_manager, "REPOS_DIR", request.getfixturevalue("tmp_path"))
+
+
+@pytest.fixture(autouse=True)
 def _restore_process_wide_test_state():
     """The app's startup installs the real host-connection check into
     tmux_route (set_host_connected) and never undoes it, so every later test

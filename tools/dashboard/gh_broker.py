@@ -393,10 +393,8 @@ def session_repos(session: str, worktrees_dir: Path = wm.WORKTREES_DIR) -> dict[
         clone = wm._find_managed_clone_for_worktree(wt) if wt.is_dir() else None
         if clone is None:
             continue
-        rc = subprocess.run(["git", "-C", str(clone), "config", "--get", "remote.origin.url"],
-                            capture_output=True, text=True, timeout=15)
         try:
-            host, slug = wm.parse_repo_url(rc.stdout.strip())
+            host, slug = wm.parse_repo_url(wm.recorded_address(clone) or "")
         except wm.WorkspaceError:
             continue
         if wm.github_host(host):

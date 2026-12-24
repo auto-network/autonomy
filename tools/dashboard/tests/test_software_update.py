@@ -1019,6 +1019,7 @@ def platform(tmp_path, monkeypatch):
         _git(tmp_path, "clone", "-q", "--bare", str(upstream), str(path))
         _git(path, "remote", "set-url", "origin", origin)
     monkeypatch.setattr(wm, "REPO_ROOT", checkout)
+    monkeypatch.setattr(wm, "REPOS_DIR", repos)
     wm._platform_identity_memo.clear()
     wm._clone_target_repo_memo.clear()
     yield {"wm": wm, "repos": repos, "clone": clone, "other": other, "deployed": deployed}

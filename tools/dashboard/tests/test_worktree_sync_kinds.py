@@ -85,17 +85,22 @@ def kinds(tmp_path, monkeypatch):
     monkeypatch.setattr(github_service, "github_token_for_owner",
                         lambda owner, org: tokens.append((owner, org)) or "tok")
 
+    monkeypatch.setattr(wm, "REPOS_DIR", tmp_path / "repos")
+    rewrites = tmp_path / "gitconfig"
+    rewrites.write_text(f'[url "{upstream}"]\n\tinsteadOf = {github_url}\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(rewrites))
+
     out = {}
     worktrees = tmp_path / "worktrees"
     for name, source, advance in (
             ("autonomy", platform, lambda: _commit(platform, "platform v2")),
             ("notes", backing, lambda: _push_new_commit(backing, tmp_path, "notes v2")),
             ("app", upstream, lambda: _push_new_commit(upstream, tmp_path, "app v2"))):
-        clone = tmp_path / "repos" / f"{name}.git"
+        clone = tmp_path / "repos" / {"autonomy": f"local{platform}.git", "notes": "local/personal/notes.git.git",
+                                      "app": "github.com/acme/app.git"}[name]
         subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True,
                        capture_output=True)
         if name == "app":
-            _g(clone, "config", f"url.{upstream}.insteadOf", github_url)
             _g(clone, "remote", "set-url", "origin", github_url)
         worktree = worktrees / SESSION / f"{name}-{SESSION}"
         worktree.parent.mkdir(parents=True, exist_ok=True)

@@ -56,6 +56,16 @@ def populate_workspaces_from_yaml(
 
 
 @pytest.fixture(autouse=True)
+def copies_lie_in_tmp_path(request, monkeypatch):
+    """A repository is a copy of ours by its place (workspace_manager.REPOS_DIR);
+    here that is the test's own folder, unless the test says otherwise."""
+    if "tmp_path" in request.fixturenames:
+        from agents import workspace_manager
+
+        monkeypatch.setattr(workspace_manager, "REPOS_DIR", request.getfixturevalue("tmp_path"))
+
+
+@pytest.fixture(autouse=True)
 def own_dispatch_db(tmp_path, monkeypatch):
     """Each test counts its own starts (agents/use_gate.py): starts left by
     earlier tests or runs would otherwise reach the hourly limit."""

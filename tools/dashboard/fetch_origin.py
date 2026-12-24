@@ -55,7 +55,7 @@ def fetch_origin(session: str, repo: str, *, org_for=None, token_for=None,
     clone = wm._find_managed_clone_for_worktree(worktree)
     if clone is None:
         raise Refused(f"managed clone not found for worktree {worktree}")
-    url = _git(clone, "config", "--get", "remote.origin.url")[1]
+    url = wm.recorded_address(clone) or ""
     try:
         host, slug = wm.parse_repo_url(url)
     except wm.WorkspaceError as exc:

@@ -211,9 +211,39 @@ async def _host_call(session: str, host: str, method: str, path: str, *, body=No
                        what=session, body=body, headers=headers)
 
 
+def _run(args: list[str], cwd: Path, **more) -> subprocess.CompletedProcess:
+    from agents import git_safe, workspace_manager as wm
+
+    try:
+        return wm.git_at(args, cwd, **more)
+    except git_safe.RefusedCopy as exc:
+        raise VmWorktreeError(str(exc)) from exc
+
+
+def _scratch(tmp: str, clone: Path) -> Path:
+    """An empty repository of our own in *tmp* that borrows *clone*'s objects."""
+    from agents import git_safe
+
+    try:
+        common = git_safe.check(clone, every_object=True)
+    except (git_safe.RefusedCopy, OSError) as exc:
+        raise VmWorktreeError(str(exc)) from exc
+    scratch = Path(tmp) / "scratch.git"
+    _own(Path(tmp), "init", "-q", "--bare", str(scratch))
+    (scratch / "objects" / "info" / "alternates").write_text(f"{common}/objects\n")
+    return scratch
+
+
+def _own(cwd: Path, *args: str, timeout: int = 120) -> str:
+    """Git in a repository this module has made itself."""
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise VmWorktreeError((result.stderr or result.stdout).strip() or f"git {args[0]} failed")
+    return result.stdout.strip()
+
+
 def _git(cwd: Path, *args: str, timeout: int = 120) -> str:
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                            timeout=timeout)
+    result = _run(list(args), cwd, timeout=timeout)
     if result.returncode != 0:
         raise VmWorktreeError((result.stderr or result.stdout).strip() or f"git {args[0]} failed")
     return result.stdout.strip()
@@ -228,12 +258,9 @@ def _base_bundle(clone: Path, branch: str, have: str | None) -> bytes | None:
     tip = _git(clone, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if tip == have:
         return None
-    if not have or subprocess.run(
-            ["git", "-C", str(clone), "merge-base", "--is-ancestor", have, tip],
-            capture_output=True).returncode != 0:
+    if not have or _run(["merge-base", "--is-ancestor", have, tip], clone).returncode != 0:
         raise VmWorktreeError(f"the VM's base {str(have)[:12]!r} is not an ancestor of {ref}")
-    result = subprocess.run(["git", "-C", str(clone), "bundle", "create", "-", ref, f"^{have}"],
-                            capture_output=True, timeout=600)
+    result = _run(["bundle", "create", "-", ref, f"^{have}"], clone, text=False, timeout=600)
     if result.returncode != 0:
         raise VmWorktreeError(result.stderr.decode(errors="replace").strip() or "bundle failed")
     return result.stdout
@@ -261,19 +288,15 @@ def _origin_bundle(clone: Path, have: str | None) -> tuple[bytes, int]:
         sha, _sp, ref = line.partition(" ")
         if ref != "refs/remotes/origin/HEAD":
             refs[ref] = sha
-    common = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
     with tempfile.TemporaryDirectory(prefix="vm-origin-") as tmp:
-        scratch = Path(tmp) / "scratch.git"
-        _git(Path(tmp), "init", "-q", "--bare", str(scratch))
-        (scratch / "objects" / "info" / "alternates").write_text(
-            str(Path(common) / "objects") + "\n")
+        scratch = _scratch(tmp, clone)
         for ref, sha in refs.items():
-            _git(scratch, "update-ref", ref, sha)
+            _own(scratch, "update-ref", ref, sha)
         blob = subprocess.run(
             ["git", "-C", str(scratch), "hash-object", "-w", "--stdin"], capture_output=True,
             check=True, input=json.dumps({"refs": refs, "nonce": secrets.token_hex(8)}).encode()
         ).stdout.decode().strip()
-        _git(scratch, "update-ref", ORIGIN_REFS, blob)
+        _own(scratch, "update-ref", ORIGIN_REFS, blob)
         result = subprocess.run(["git", "-C", str(scratch), "bundle", "create", "-", "--all",
                                  *([f"^{have}"] if have else [])],
                                 capture_output=True, timeout=600)
@@ -376,16 +399,12 @@ async def import_session_branch(session: str, repo: str, host: str) -> tuple[Pat
         # (as workspace_manager.bundled_tree_diff fetches a guest's bundle):
         # only the session branch, verified a commit there, then reaches the
         # clone (security review).
-        common = _git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir")
         with tempfile.TemporaryDirectory(prefix="vm-import-") as tmp:
-            scratch = Path(tmp) / "scratch.git"
-            _git(Path(tmp), "init", "-q", "--bare", str(scratch))
-            (scratch / "objects" / "info" / "alternates").write_text(
-                str(Path(common) / "objects") + "\n")
+            scratch = _scratch(tmp, clone)
             bundle = Path(tmp) / "session.bundle"
             bundle.write_bytes(raw)
-            _git(scratch, "fetch", "-q", "--no-tags", str(bundle), f"+{branch}:refs/fetched/session")
-            sha = _git(scratch, "rev-parse", "--verify", "refs/fetched/session^{commit}")
+            _own(scratch, "fetch", "-q", "--no-tags", str(bundle), f"+{branch}:refs/fetched/session")
+            sha = _own(scratch, "rev-parse", "--verify", "refs/fetched/session^{commit}")
             _git(clone, "fetch", "-q", "--no-tags", str(scratch), f"+{sha}:{branch}")
             return sha
 
@@ -426,10 +445,9 @@ def _gh_repo_slugs(session: str) -> dict[str, dict]:
         if not spec.writable:
             continue                  # as a container: no worktree, no gh on it
         try:
-            origin = _git(wm.managed_clone_path(spec.url), "config", "--get", "remote.origin.url")
-            gh_host, slug = wm.parse_repo_url(origin)
-        except (VmWorktreeError, wm.WorkspaceError):
-            continue                  # as session_repos skips a clone it cannot read
+            gh_host, slug = wm.parse_repo_url(spec.url)
+        except wm.WorkspaceError:
+            continue
         if wm.github_host(gh_host):
             out[wm._worktree_basename(spec.url)] = {"slug": slug, "worktree": None, "branch": None}
     return out
@@ -495,6 +513,7 @@ async def integrated_diff(session: str, repo: str, host: str, *,
     get_session_worktree_integrated_diff run on a temporary linked worktree
     of the clone at that branch, so the base, the range and the git commands
     are the container's. Nothing ahead of the base is an empty diff."""
+    from agents import workspace_manager as wm
     from agents.workspace_manager import (
         WorkspaceError, WorktreeDirtyDetail, get_session_worktree_integrated_diff,
     )
@@ -508,16 +527,14 @@ async def integrated_diff(session: str, repo: str, host: str, *,
         with tempfile.TemporaryDirectory(prefix="vm-pr-diff-") as tmp:
             worktree = Path(tmp) / session / f"{repo}-{session}"
             worktree.parent.mkdir(parents=True)
-            _git(clone, "worktree", "add", "--detach", "-q", str(worktree), head)
+            wm._add_worktree(clone, worktree, head, detach=True, timeout=120)
             try:
                 return get_session_worktree_integrated_diff(
                     session, repo, base_sha=base_sha, head_sha=head_sha,
                     worktrees_dir=Path(tmp))
             finally:
-                subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force",
-                                str(worktree)], capture_output=True)
-                subprocess.run(["git", "-C", str(clone), "worktree", "prune"],
-                               capture_output=True)
+                wm._git_output(["worktree", "remove", "--force", str(worktree)], clone, timeout=120)
+                wm._git_output(["worktree", "prune"], clone)
 
     try:
         return await asyncio.to_thread(run)

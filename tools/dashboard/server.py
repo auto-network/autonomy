@@ -18230,9 +18230,9 @@ async def _vm_worktree_fetch_origin(request, host: str) -> JSONResponse:
     except microvm_worktrees.VmWorktreeError as exc:
         return JSONResponse({"fetched": False, "error": str(exc)}, status_code=exc.status)
     clone = await asyncio.to_thread(microvm_worktrees._clone_for, session_name, repo_name)
-    url = await asyncio.to_thread(
-        lambda: subprocess.run(["git", "-C", str(clone), "config", "--get", "remote.origin.url"],
-                               capture_output=True, text=True).stdout.strip())
+    from agents.workspace_manager import recorded_address
+
+    url = recorded_address(clone) or ""
     return JSONResponse({"fetched": True, "repo": repo_name, "remote": url,
                          "branches": delivered["branches"]})
 

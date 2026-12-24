@@ -42,7 +42,8 @@ class World:
             git(self.seed, "branch", b)
         git(tmp, "clone", "-q", "--bare", str(self.seed), str(self.remote))
         git(self.seed, "remote", "add", "origin", str(self.remote))
-        self.clone = tmp / "repos" / "app"
+        monkeypatch.setattr(fo.wm, "REPOS_DIR", tmp / "repos")
+        self.clone = tmp / "repos" / "github.com" / "acme" / "app.git"
         git(tmp, "clone", "-q", str(self.remote), str(self.clone))
         git(self.clone, "remote", "set-url", "origin", "https://github.com/acme/app.git")
         self.worktrees = tmp / "worktrees"
@@ -50,7 +51,7 @@ class World:
         git(self.clone, "worktree", "add", "-q", "-b", f"session/{SESSION}", str(self.wt))
         self.calls: list[tuple[list, dict]] = []
         self.github = str(self.remote)   # where https://github.com/acme/app.git leads
-        self.github_url = "https://github.com/acme/app.git"
+        self.github_url = "git@github.com:acme/app.git"
         real = self.popen = subprocess.Popen  # subprocess.run goes through it too
 
         def spy(argv, *a, **kw):
@@ -67,6 +68,13 @@ class World:
 
         monkeypatch.setattr(ps.subprocess, "Popen", spy)
         self.tokens_asked: list[tuple[str, str]] = []
+
+    def move_clone(self, place):
+        """The clone was made from another address: that is its place."""
+        place = self.clone.parents[2] / place
+        place.parent.mkdir(parents=True)
+        self.clone = self.clone.rename(place)
+        git(place, "worktree", "repair", str(self.wt))
 
     def token_for(self, owner, *, org):
         self.tokens_asked.append((owner, org))
@@ -151,7 +159,7 @@ def test_an_alias_origin_is_fetched_from_github(w):
     """An origin on a github-* ssh-config alias (coordinator ruling P2 = A,
     2026-11-01) is fetched over https://github.com/ with the owner's token."""
     alias = "git@github-autonomy:acme/app.git"
-    git(w.clone, "remote", "set-url", "origin", alias)
+    w.move_clone("github-autonomy/acme/app.git")
     # git applies insteadOf once, so the stand-in GitHub is reached from the alias URL
     w.github_url = alias
     w.on_github("checkout", "-q", "-b", "fresh")
@@ -180,7 +188,7 @@ def test_refusals_fetch_nothing(w, case):
     elif case == "no-org":
         kw["org_for"] = lambda s: None
     elif case == "not-github":
-        git(w.clone, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git")
+        w.move_clone("gitlab.com/acme/app.git")
     with pytest.raises(fo.Refused) as e:
         if case == "no-worktree":
             fo.fetch_origin("auto-1026-999999", "app", worktrees_dir=w.worktrees,

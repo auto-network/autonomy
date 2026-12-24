@@ -45,6 +45,7 @@ def node(tmp_path, monkeypatch):
     _git(checkout, "config", "user.email", "t@t")
     _git(checkout, "config", "user.name", "t")
     monkeypatch.setattr(wm, "REPO_ROOT", checkout)
+    monkeypatch.setattr(wm, "REPOS_DIR", tmp_path / "repos")
 
     clone = wm.ensure_managed_clone(str(upstream), repos_dir=tmp_path / "repos")
     worktrees = tmp_path / "worktrees"
@@ -126,7 +127,7 @@ def test_another_repository_still_merges_while_the_machine_follows_dev(node, tmp
     backing = tmp_path / "local-repos" / "notes.git"
     node["monkeypatch"].setattr(wm, "LOCAL_WORKSPACE_REPOS_DIR", backing.parent)
     subprocess.run(["git", "clone", "-q", "--bare", str(node["checkout"]), str(backing)], check=True)
-    clone = tmp_path / "notes-clone.git"
+    clone = tmp_path / "repos" / "local" / "notes.git.git"      # made from notes.git
     subprocess.run(["git", "clone", "-q", "--bare", str(backing), str(clone)], check=True)
     _git(clone, "fetch", "-q", str(node["clone"]), f"session/{SESSION}:session/{SESSION}")
 

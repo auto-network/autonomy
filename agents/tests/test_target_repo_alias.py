@@ -30,7 +30,7 @@ def test_a_clone_with_a_github_alias_origin_targets_the_platform_checkout(tmp_pa
     monkeypatch.setattr(wm, "_clone_target_repo_memo", {})
     platform = _repo(tmp_path / "app", "https://github.com/acme/platform.git")
     monkeypatch.setattr(wm, "REPO_ROOT", platform)
-    clone = _repo(tmp_path / "clone", "git@github-acme:acme/platform.git")
+    clone = _repo(tmp_path / "github-acme/acme/platform.git", "git@github-acme:acme/platform.git")
     assert wm._worktree_target_repo(clone) == platform
 
 
@@ -38,5 +38,5 @@ def test_another_repository_behind_an_alias_is_not_the_platforms(tmp_path, monke
     monkeypatch.setattr(wm, "_clone_target_repo_memo", {})
     platform = _repo(tmp_path / "app", "https://github.com/acme/platform.git")
     monkeypatch.setattr(wm, "REPO_ROOT", platform)
-    clone = _repo(tmp_path / "clone", "git@github-anchore:anchore/widgets.git")
+    clone = _repo(tmp_path / "github-anchore/anchore/widgets.git", "git@github-anchore:anchore/widgets.git")
     assert wm._worktree_target_repo(clone) is None

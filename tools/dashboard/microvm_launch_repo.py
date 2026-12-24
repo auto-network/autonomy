@@ -40,8 +40,13 @@ class RepoBundleError(RuntimeError):
 
 
 def _git(clone: Path, *args: str, timeout: int = 60) -> str:
-    r = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True,
-                       timeout=timeout)
+    from agents.git_safe import RefusedCopy
+    from agents.workspace_manager import git_at
+
+    try:
+        r = git_at(list(args), clone, timeout=timeout)
+    except RefusedCopy as exc:
+        raise RepoBundleError(f"{clone.name}: {exc}") from exc
     if r.returncode != 0:
         raise RepoBundleError(f"git {args[0]} in {clone.name}: {r.stderr.strip()}")
     return r.stdout.strip()

@@ -40,6 +40,7 @@ import re
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
@@ -63,7 +64,7 @@ from agents.workspace_settings import (
     WorkspaceMountFrameError,
     WorkspaceMountMissingError,
 )
-from agents import kept_work, mount_plan
+from agents import git_safe, kept_work, mount_plan, tasks_rest
 from agents.machine_reach import Ours
 
 #: The org-partitioned volume workspace mounts resolve inside (auto-m7vh7).
@@ -190,6 +191,14 @@ def ensure_local_workspace_repository(
     return create_local_repository(target, name=name or workspace_id)
 
 
+def _plain_git(args: list[str], cwd: Path, *, timeout: float = 15, must: bool = False) -> tuple[int, str, str]:
+    """Git in a repository this process has made itself, or is about to make."""
+    done = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+    if must and done.returncode:
+        raise WorkspaceError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
+    return done.returncode, done.stdout, done.stderr
+
+
 def create_local_repository(
     target: Path,
     *,
@@ -203,7 +212,7 @@ def create_local_repository(
     bare Git repository.
     """
     if target.exists():
-        rc, out, _ = _git_output(
+        rc, out, _ = _plain_git(
             ["rev-parse", "--is-bare-repository"], target, timeout=15,
         )
         if rc != 0 or out.strip() != "true":
@@ -220,22 +229,21 @@ def create_local_repository(
             prefix=f".{workspace_id}-init-", dir=target.parent,
         ) as tmp:
             seed = Path(tmp)
-            _run_git(["init", "-q", "-b", "main"], cwd=seed, timeout=30)
+            _plain_git(["init", "-q", "-b", "main"], seed, must=True, timeout=30)
             (seed / "README.md").write_text(
                 f"# {display_name}\n\n"
                 "This local repository is the durable working area for the "
                 f"{display_name} workspace.\n"
             )
-            _run_git(["add", "README.md"], cwd=seed, timeout=15)
-            _run_git(
+            _plain_git(["add", "README.md"], seed, must=True, timeout=15)
+            _plain_git(
                 [
                     "-c", "user.name=Autonomy Workspace",
                     "-c", "user.email=workspace@local",
                     "-c", "commit.gpgsign=false",
                     "commit", "-q", "-m", "Initialize workspace",
                 ],
-                cwd=seed,
-                timeout=30,
+                seed, must=True, timeout=30,
             )
             _run_git(["clone", "-q", "--bare", str(seed), str(target)], timeout=60)
     except Exception:
@@ -347,26 +355,113 @@ _URL_SIGN_IN = re.compile(r"://[^/@\s]*@")
 STANDSTILL_S = 60
 
 
-def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int | None = 600,
+def _is_ours(path: Path) -> bool:
+    """Whether *path* is a repository no session can write: the store behind a
+    local workspace, or the platform's own checkout unless this computer runs
+    tasks, which are given its ``.git``."""
+    path = Path(path).resolve()
+    if path == Path(REPO_ROOT).resolve():
+        return tasks_rest.resting()
+    return path.is_relative_to(LOCAL_WORKSPACE_REPOS_DIR.resolve())
+
+
+def _is_a_copys_place(path: Path) -> bool:
+    """Whether a managed copy may lie at *path*: under data/repos, not inside another copy."""
+    path, root = Path(path).resolve(), Path(REPOS_DIR).resolve()
+    return (path != root and path.is_relative_to(root)
+            and not any(part.endswith(".git") for part in path.relative_to(root).parts[:-1]))
+
+
+def _copy_and_tree(path: Path) -> dict:
+    """What :mod:`agents.git_safe` calls *path*, a managed copy or a worktree
+    of one: ``{copy, work_tree}``. RefusedCopy when it is neither."""
+    is_worktree = (Path(path) / ".git").is_file()
+    if not is_worktree and (_is_a_copys_place(path) or Path(path).resolve() == Path(REPO_ROOT).resolve()):
+        return {"copy": path, "work_tree": path if (Path(path) / ".git").is_dir() else None}
+    copy = _find_managed_clone_for_worktree(Path(path))
+    if copy is None:
+        raise git_safe.RefusedCopy(f"no copy of ours has {path} as a worktree")
+    return {"copy": copy, "work_tree": path}
+
+
+def git_at(args: list[str], cwd: Path, *, origin: str | None = None, **more) -> subprocess.CompletedProcess:
+    """One git command in *cwd*: in a repository of ours as it is, in a managed
+    copy or a worktree of one through :mod:`agents.git_safe`, which takes
+    ``origin``'s address from the caller. RefusedCopy for any other place."""
+    if _is_ours(cwd):
+        more.setdefault("capture_output", True)
+        more.setdefault("text", True)
+        return subprocess.run(["git", *args], cwd=str(cwd), **more)
+    return git_safe.run([*_who_commits(cwd), *args], **_copy_and_tree(cwd), origin=origin, **more)
+
+
+def _who_commits(cwd: Path) -> list[str]:
+    """The platform's checkout is where the dashboard makes commits; its own
+    config names who by. In a copy it makes none."""
+    if Path(cwd).resolve() != Path(REPO_ROOT).resolve():
+        return []
+    named = [(key, git_safe.read_setting(REPO_ROOT, key)) for key in ("user.name", "user.email")]
+    return [word for key, value in named if value for word in ("-c", f"{key}={value}")]
+
+
+@contextmanager
+def _git_prepared(args: list[str], cwd: Path | None, env: dict | None, origin: str | None):
+    """``(argv, env, cwd)`` of the command :func:`git_at` would run."""
+    if cwd is None or _is_ours(cwd):
+        yield ["git", *args], env, cwd
+    else:
+        with git_safe.prepared([*_who_commits(cwd), *args], **_copy_and_tree(cwd), origin=origin,
+                               env=env) as prepared:
+            yield prepared
+
+
+@contextmanager
+def _to_fetch_from(repo: Path):
+    """The path another repository's git fetches *repo* from."""
+    if _is_ours(repo):
+        yield str(repo)
+    else:
+        try:
+            with git_safe.lent(repo) as place:
+                yield place
+        except git_safe.RefusedCopy as exc:
+            raise WorkspaceError(str(exc)) from exc
+
+
+def recorded_address(copy: Path) -> str | None:
+    """The address *copy* was made from, read off its place under data/repos
+    (:func:`managed_clone_path`): the copy isn't asked. A path for a
+    repository of this computer, ``git@host:path.git`` for any other."""
+    if not _is_a_copys_place(copy):
+        return None
+    place = Path(copy).resolve().relative_to(Path(REPOS_DIR).resolve())
+    host, *path = place.parts
+    if not path:
+        return None
+    path = "/".join(path).removesuffix(".git")
+    if host != "local":
+        return f"git@{host}:{path}.git"
+    ours = LOCAL_WORKSPACE_REPOS_DIR / path
+    return str(ours) if ours.exists() else f"/{path}"
+
+
+def _run_git(args: list[str], *, cwd: Path | None = None, origin: str | None = None, timeout: int | None = 600,
              env: dict | None = None, secrets: tuple[str, ...] = (),
              standstill: float | None = None, moved: Callable[[], None] | None = None) -> str:
     """Git's output, or a WorkspaceError. With *standstill* git reports its
     progress, and is ended when none has come for that many seconds; *moved*
     is told, every few seconds at most, that some has."""
     if standstill is not None:
-        return _run_git_while_it_moves(args, cwd=cwd, timeout=timeout, env=env, secrets=secrets,
-                                       standstill=standstill, moved=moved)
+        return _run_git_while_it_moves(args, cwd=cwd, origin=origin, timeout=timeout, env=env,
+                                       secrets=secrets, standstill=standstill, moved=moved)
     try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd) if cwd else None,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-        )
+        with _git_prepared(args, cwd, env, origin) as (argv, call_env, place):
+            result = subprocess.run(argv, cwd=place, env=call_env, capture_output=True, text=True,
+                                    timeout=timeout)
     except subprocess.TimeoutExpired:
         raise WorkspaceError(f"git {' '.join(args)} timed out after {timeout}s")
+    except git_safe.RefusedCopy as exc:
+        raise WorkspaceError(str(exc)) from exc
     if result.returncode != 0:
         stderr = result.stderr or ""
         for secret in secrets:
@@ -378,9 +473,18 @@ def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int | None = 
     return result.stdout
 
 
-def _run_git_while_it_moves(args: list[str], *, cwd, timeout, env, secrets, standstill, moved) -> str:
+def _run_git_while_it_moves(args: list[str], *, cwd, origin, **more) -> str:
+    env = more.pop("env")
+    try:
+        with _git_prepared([args[0], "--progress", *args[1:]], cwd, env, origin) as (argv, call_env, place):
+            return _watch_git(argv, args, cwd=place, env=call_env, **more)
+    except git_safe.RefusedCopy as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _watch_git(argv, args, *, cwd, timeout, env, secrets, standstill, moved) -> str:
     said, out = bytearray(), bytearray()
-    child = subprocess.Popen(["git", args[0], "--progress", *args[1:]], cwd=str(cwd) if cwd else None, env=env,
+    child = subprocess.Popen(argv, cwd=cwd, env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True)
     began = last = time.monotonic()
@@ -690,16 +794,20 @@ def _ensure_managed_clone_locked(url: str, clone_path: Path, *, git_timeout: int
     auth = auth or {}
     elsewhere = {**auth, "timeout": limit, "standstill": STANDSTILL_S, **({"moved": moved} if moved else {})}
     if clone_path.exists():
-        _drop_locks_from_before(clone_path / ".git" if (clone_path / ".git").is_dir() else clone_path)
+        try:
+            _drop_locks_from_before(Path(git_safe.check(clone_path)))
+        except git_safe.RefusedCopy as exc:
+            raise WorkspaceError(str(exc)) from exc
         _keep_all_reflogs(clone_path)
-        knew = _git_output(["config", "--get", "remote.origin.url"], clone_path)[1].strip()
+        knew = git_safe.read_setting(clone_path, "remote.origin.url")
         if not knew:
             _give_origin(clone_path, url)
         logger.info("workspace: fetching %s", clone_path)
-        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, **elsewhere)
+        _run_git(["fetch", "origin", "--prune"], cwd=clone_path, origin=url, **elsewhere)
         if not knew:
             try:                                # which branch is the main one there
-                _run_git(["remote", "set-head", "origin", "--auto"], cwd=clone_path, **auth, timeout=STANDSTILL_S)
+                _run_git(["remote", "set-head", "origin", "--auto"], cwd=clone_path, origin=url, **auth,
+                         timeout=STANDSTILL_S)
             except WorkspaceError:
                 logger.info("workspace: %s has no main branch", clone_path, exc_info=True)
         # Refresh the local integration branch when it is merely stale behind
@@ -785,10 +893,18 @@ def _give_origin(clone_path: Path, url: str) -> None:
     """A clone that doesn't know where it is from, as one made anew from a copy
     can be: from where its workspace says. Without it no session would start."""
     logger.warning("workspace: %s had no origin; it is %s now", clone_path, _URL_SIGN_IN.sub("://", url))
-    _run_git(["config", "remote.origin.url", url], cwd=clone_path, timeout=15)
-    _run_git(["config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], cwd=clone_path, timeout=15)
+    _set(clone_path, "remote.origin.url", url)
+    _set(clone_path, "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     with _clone_target_repo_lock:
         _clone_target_repo_memo.pop(clone_path, None)
+
+
+def _set(copy: Path, key: str, value: str | None, *, worktree: Path | None = None) -> None:
+    """Set *key* for the sessions' own git: in the config of *copy*, or of one *worktree* of it."""
+    try:
+        git_safe.write_setting(copy, key, value, work_tree=worktree)
+    except (git_safe.RefusedCopy, subprocess.SubprocessError) as exc:
+        raise WorkspaceError(f"{key} could not be set in {copy}: {exc}") from exc
 
 
 def _keep_all_reflogs(clone_path: Path) -> None:
@@ -798,7 +914,7 @@ def _keep_all_reflogs(clone_path: Path) -> None:
     synced-source marker needs ``always`` so its history is on record
     (auto-y30fi).
     """
-    _run_git(["config", "core.logAllRefUpdates", "always"], cwd=clone_path, timeout=15)
+    _set(clone_path, "core.logAllRefUpdates", "always")
 
 
 def _worktree_basename(url: str) -> str:
@@ -864,7 +980,10 @@ def _worktree_metadata_name(worktree_dir: Path) -> str:
     collisions (e.g. ``widgets_ng14``), so we read it back from disk
     rather than recomputing it.
     """
-    git_file = (worktree_dir / ".git").read_text().strip()
+    try:
+        git_file = git_safe.line_of(worktree_dir / ".git")
+    except git_safe.RefusedCopy as exc:
+        raise RuntimeError(str(exc)) from exc
     if not git_file.startswith("gitdir:"):
         raise RuntimeError(
             f"worktree {worktree_dir} has unexpected .git contents: {git_file[:120]!r}"
@@ -913,7 +1032,7 @@ def detect_worktree_registration_collisions(
                 name = _worktree_metadata_name(repo_dir)
             except (OSError, RuntimeError):
                 continue
-            clone = _find_managed_clone_for_worktree(repo_dir)
+            clone = _copy_a_worktree_names(repo_dir)
             key = (str(clone) if clone else "?", name)
             seen.setdefault(key, []).append(repo_dir)
     return {key: paths for key, paths in seen.items() if len(paths) > 1}
@@ -961,7 +1080,7 @@ def _warn_on_metadata_collision(
                     continue
             except (OSError, RuntimeError):
                 continue
-            other_clone = _find_managed_clone_for_worktree(repo_dir)
+            other_clone = _copy_a_worktree_names(repo_dir)
             if (str(other_clone) if other_clone else "?") != clone_key:
                 continue
             others.append(repo_dir)
@@ -1110,11 +1229,7 @@ def refill_worktree_spares(
         spare = building / name
         base_ref = _repo_integration_base_ref(clone)
         try:
-            _run_git(
-                ["-c", "checkout.workers=0", "worktree", "add", "--detach", "-q",
-                 str(spare), base_ref],
-                cwd=clone, timeout=git_timeout,
-            )
+            _add_worktree(clone, spare, base_ref, detach=True, timeout=git_timeout)
             # Refresh the index after the files' mtimes: entries written in
             # the same instant as the index are "racily clean" and the first
             # checkout re-hashes them all (3.7-9.9 s for enterprise).
@@ -1158,6 +1273,19 @@ def start_worktree_spare_refill(
                 _SPARE_REFILLS.discard(clone)
 
     threading.Thread(target=run, name=f"spares-{clone.name}", daemon=True).start()
+
+
+#: One checkout worker per core: writing enterprise's 7,138 files (4.7 GB)
+#: took 10.1 s serially and 1.3 s in parallel on a 128-core node.
+_PARALLEL = ("-c", "checkout.workers=0")
+
+
+def _add_worktree(clone: Path, worktree: Path, ref: str, *, timeout: float | None, **how) -> None:
+    try:
+        git_safe.add_worktree(clone, worktree, ref, options=_PARALLEL, timeout=timeout, **how)
+    except (git_safe.RefusedCopy, subprocess.SubprocessError) as exc:
+        said = (getattr(exc, "stderr", None) or str(exc)).strip()
+        raise WorkspaceError(f"no worktree of {clone} at {worktree}: {said}") from exc
 
 
 def create_worktree(
@@ -1226,20 +1354,13 @@ def create_worktree(
         ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
         cwd=managed_clone,
     )
-    # One checkout worker per core: writing enterprise's 7,138 files
-    # (4.7 GB) took 10.1 s serially and 1.3 s in parallel on a 128-core node.
-    parallel = ["-c", "checkout.workers=0"]
     if rc == 0:
-        _run_git(
-            [*parallel, "worktree", "add", str(worktree_dir), branch],
-            cwd=managed_clone,
-            timeout=git_timeout,
-        )
+        _add_worktree(managed_clone, worktree_dir, branch, timeout=git_timeout)
     else:
         base_ref = _repo_integration_base_ref(managed_clone)
         if spares_dir is not None and _take_spare(managed_clone, spares_dir, worktree_dir):
             try:
-                _run_git([*parallel, "checkout", "-q", "-B", branch, base_ref],
+                _run_git([*_PARALLEL, "checkout", "-q", "-B", branch, base_ref],
                          cwd=worktree_dir, timeout=git_timeout)
                 return worktree_dir
             except WorkspaceError:
@@ -1253,14 +1374,9 @@ def create_worktree(
                     cwd=managed_clone,
                 )
                 if rc == 0:
-                    _run_git([*parallel, "worktree", "add", str(worktree_dir), branch],
-                             cwd=managed_clone, timeout=git_timeout)
+                    _add_worktree(managed_clone, worktree_dir, branch, timeout=git_timeout)
                     return worktree_dir
-        _run_git(
-            [*parallel, "worktree", "add", "-b", branch, str(worktree_dir), base_ref],
-            cwd=managed_clone,
-            timeout=git_timeout,
-        )
+        _add_worktree(managed_clone, worktree_dir, base_ref, new_branch=branch, timeout=git_timeout)
     return worktree_dir
 
 
@@ -1303,26 +1419,13 @@ def _enable_worktree_config(worktree: Path) -> None:
     work tree"). As git-worktree(1) directs, it moves to the main worktree's
     ``config.worktree`` first. Idempotent.
     """
-    common = Path(_run_git(
-        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=worktree, timeout=15,
-    ).strip())
-    rc, out, _ = _git_output(
-        ["config", "--file", "config", "--get", "extensions.worktreeConfig"],
-        common,
-    )
-    if rc == 0 and out.strip().lower() == "true":
+    copy = _copy_and_tree(worktree)["copy"]
+    if (git_safe.read_setting(copy, "extensions.worktreeConfig") or "").lower() == "true":
         return
-    rc, out, _ = _git_output(
-        ["config", "--file", "config", "--get", "core.bare"], common,
-    )
-    if rc == 0 and out.strip().lower() == "true":
-        _run_git(["config", "--file", "config.worktree", "core.bare", "true"],
-                 cwd=common, timeout=15)
-        _run_git(["config", "--file", "config", "--unset", "core.bare"],
-                 cwd=common, timeout=15)
-    _run_git(["config", "--file", "config", "extensions.worktreeConfig", "true"],
-             cwd=common, timeout=15)
+    if (git_safe.read_setting(copy, "core.bare") or "").lower() == "true":
+        _set(copy, "core.bare", "true", worktree=copy)
+        _set(copy, "core.bare", None)
+    _set(copy, "extensions.worktreeConfig", "true")
 
 
 COMMIT_SIGN_SHIM = os.environ.get("COMMIT_SIGN_SHIM", "/usr/local/bin/commit-sign-shim")
@@ -1428,7 +1531,8 @@ def configure_commit_signing(
         # would set it for all of them (auto-61ii2). The shared value stays
         # as the fallback for worktrees set up before this.
         _enable_worktree_config(worktree)
-        _run_git(["config", "--worktree", *entries[0]], cwd=worktree)
+        copy = _copy_and_tree(worktree)["copy"]
+        _set(copy, *entries[0], worktree=worktree)
         # The author, per worktree: the managed clone's config is shared by
         # every session and any of them can write [user] there; a
         # config.worktree value wins over it. A signed policy that names the
@@ -1437,7 +1541,7 @@ def configure_commit_signing(
         ident = commit_identity(org)
         for key, value in zip(("user.name", "user.email"), ident or ()):
             if key not in named:
-                _run_git(["config", "--worktree", key, value], cwd=worktree)
+                _set(copy, key, value, worktree=worktree)
         if not signing:
             return False
         # Who is signing and in which worktree is never recorded here: git
@@ -1446,9 +1550,9 @@ def configure_commit_signing(
         # shim's bearer names the session and the dashboard finds its
         # worktree from the commit. Clear what older setups left behind.
         for stale in ("autonomy.sign.session", "autonomy.sign.repo"):
-            _git_output(["config", "--unset-all", stale], worktree)
+            _set(copy, stale, None)
         for key, value in entries[1:]:
-            _run_git(["config", key, value], cwd=worktree)
+            _set(copy, key, value)
         if ("autonomy.sign.requireSignoff", "true") in entries:
             _install_commit_msg_hook(worktree)
         return True
@@ -1551,6 +1655,41 @@ exit 0
 """
 
 
+def _hooks_dir(worktree: Path) -> Path | None:
+    """The folder of hooks of *worktree*'s copy, made when missing. None for a
+    repository that isn't a copy of ours, or when a link stands in its place."""
+    copy = _copy_and_tree(worktree)["copy"]
+    if Path(copy).resolve() == Path(REPO_ROOT).resolve():
+        return None
+    hooks = Path(git_safe.git_folder(copy)) / "hooks"
+    if hooks.is_symlink():
+        return None
+    hooks.mkdir(exist_ok=True)
+    return hooks
+
+
+def _hook_there(hook: Path) -> str | None:
+    """What *hook* says; "" for one that isn't ours to read (a link, a very
+    large file). None when there is none, or something that is no file."""
+    try:
+        found = hook.lstat()
+        said = git_safe.file_text(hook, 1_000_000)
+    except FileNotFoundError:
+        return None
+    if said is not None:
+        return said
+    return "" if stat.S_ISLNK(found.st_mode) or stat.S_ISREG(found.st_mode) else None
+
+
+def _write_hook(hook: Path, script: str) -> None:
+    """Puts *script* in *hook*'s place in one step; a link there is replaced, not followed."""
+    fd, fresh = tempfile.mkstemp(dir=hook.parent, prefix=".hook-")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(script)
+        os.fchmod(fd, 0o755)
+    os.replace(fresh, hook)
+
+
 def _install_commit_msg_hook(worktree: Path) -> bool:
     """Install the combined commit-msg hook (signoff + provenance stamp).
 
@@ -1559,22 +1698,18 @@ def _install_commit_msg_hook(worktree: Path) -> bool:
     repo's own commit-msg hook; overwrites autonomy-managed revisions
     (current marker or the legacy signoff-only marker)."""
     try:
-        rc, out, _ = _git_output(["rev-parse", "--git-path", "hooks"], cwd=worktree)
-        if rc != 0 or not out.strip():
+        hooks_dir = _hooks_dir(worktree)
+        if hooks_dir is None:
             return False
-        raw = out.strip()
-        hooks_dir = Path(raw) if os.path.isabs(raw) else (Path(worktree) / raw)
-        hooks_dir.mkdir(parents=True, exist_ok=True)
         hook = hooks_dir / "commit-msg"
-        if hook.exists():
-            existing = hook.read_text(errors="ignore")
-            if (
-                _COMMIT_MSG_HOOK_MARKER not in existing
-                and _LEGACY_SIGNOFF_HOOK_MARKER not in existing
-            ):
-                return False
-        hook.write_text(_COMMIT_MSG_HOOK)
-        hook.chmod(0o755)
+        existing = _hook_there(hook)
+        if (
+            existing is not None
+            and _COMMIT_MSG_HOOK_MARKER not in existing
+            and _LEGACY_SIGNOFF_HOOK_MARKER not in existing
+        ):
+            return False
+        _write_hook(hook, _COMMIT_MSG_HOOK)
         return True
     except Exception:
         logger.exception("commit-msg hook install failed for %s", worktree)
@@ -1623,30 +1758,23 @@ exit "$preserved_status"
 def _install_invalidation_hooks(worktree: Path, repo_name: str) -> bool:
     """Install idempotent wrappers while preserving repository hooks exactly."""
     try:
-        rc, out, _ = _git_output(["rev-parse", "--git-path", "hooks"], cwd=worktree)
-        if rc != 0 or not out.strip():
+        hooks_dir = _hooks_dir(worktree)
+        if hooks_dir is None:
             return False
-        raw = out.strip()
-        hooks_dir = Path(raw) if os.path.isabs(raw) else (Path(worktree) / raw)
-        hooks_dir.mkdir(parents=True, exist_ok=True)
-        _run_git(["config", "autonomy.worktree.repo", repo_name], cwd=worktree)
+        _set(_copy_and_tree(worktree)["copy"], "autonomy.worktree.repo", repo_name)
         for name in _INVALIDATION_HOOK_NAMES:
             hook = hooks_dir / name
             preserved = hooks_dir / f"{name}.autonomy-preserved"
-            if hook.exists():
-                existing = hook.read_text(errors="ignore")
-                if _INVALIDATION_HOOK_MARKER not in existing:
-                    if preserved.exists():
-                        logger.warning(
-                            "refusing invalidation hook install: %s and %s exist",
-                            hook, preserved,
-                        )
-                        return False
-                    os.replace(hook, preserved)
-            tmp = hooks_dir / f".{name}.autonomy-tmp"
-            tmp.write_text(_invalidation_hook_script(name))
-            tmp.chmod(0o755)
-            os.replace(tmp, hook)
+            existing = _hook_there(hook)
+            if existing is not None and _INVALIDATION_HOOK_MARKER not in existing:
+                if os.path.lexists(preserved):
+                    logger.warning(
+                        "refusing invalidation hook install: %s and %s exist",
+                        hook, preserved,
+                    )
+                    return False
+                os.replace(hook, preserved)
+            _write_hook(hook, _invalidation_hook_script(name))
         return True
     except Exception:
         logger.exception("worktree invalidation hook install failed for %s", worktree)
@@ -1776,16 +1904,8 @@ def prepare_session_mounts(
                 # API-managed repos have no operator-level Git config to
                 # inherit. Make a brand-new workspace commit-ready without
                 # mutating global or host configuration.
-                _run_git(
-                    ["config", "user.name", "Autonomy Workspace"],
-                    cwd=worktree,
-                    timeout=15,
-                )
-                _run_git(
-                    ["config", "user.email", "workspace@local"],
-                    cwd=worktree,
-                    timeout=15,
-                )
+                _set(clone, "user.name", "Autonomy Workspace")
+                _set(clone, "user.email", "workspace@local")
             # If the workspace's commit policy requires a GPG signature, wire the
             # worktree to sign via the operator's browser (best-effort; a policy
             # that doesn't require signing writes nothing, and any failure is
@@ -2758,15 +2878,11 @@ def _git_output(args: list[str], cwd: Path, *, timeout: int = 15) -> tuple[int, 
     global _git_call_total
     _git_call_total += 1
     try:
-        r = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        r = git_at(args, cwd, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout}s"
+    except git_safe.RefusedCopy as exc:
+        return 128, "", str(exc)
     except FileNotFoundError as e:
         return 127, "", str(e)
     return r.returncode, r.stdout, r.stderr
@@ -2779,15 +2895,11 @@ def _git_output_bytes(
     global _git_call_total
     _git_call_total += 1
     try:
-        r = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=False,
-            timeout=timeout,
-        )
+        r = git_at(args, cwd, timeout=timeout, text=False)
     except subprocess.TimeoutExpired:
         return 124, b"", f"timeout after {timeout}s".encode()
+    except git_safe.RefusedCopy as exc:
+        return 128, b"", str(exc).encode()
     except FileNotFoundError as e:
         return 127, b"", str(e).encode()
     return r.returncode, r.stdout, r.stderr
@@ -2863,32 +2975,34 @@ def _force_rmtree(path: Path) -> None:
     )
 
 
-def _find_managed_clone_for_worktree(worktree: Path) -> Path | None:
-    """Read ``.git`` in a worktree to find its managed clone.
+def _copy_a_worktree_names(worktree: Path) -> Path | None:
+    """The clone that *worktree*'s ``.git`` names, unchecked: a file
+    ``gitdir: <clone>/.git/worktrees/<name>``, or ``<clone>/worktrees/<name>``
+    for a bare one."""
+    try:
+        content = git_safe.line_of(worktree / ".git")
+    except (git_safe.RefusedCopy, OSError):
+        return None
+    gitdir = Path(content.removeprefix("gitdir:").strip())
+    if not content.startswith("gitdir:") or gitdir.parent.name != "worktrees":
+        return None
+    clone = gitdir.parent.parent
+    return clone.parent if clone.name == ".git" else clone
 
-    A worktree's ``.git`` is a file containing ``gitdir: <path>/worktrees/<name>``.
-    The managed clone is two directories up from that ``worktrees/<name>`` leaf.
-    """
-    dotgit = worktree / ".git"
-    if not dotgit.exists():
+
+def _find_managed_clone_for_worktree(worktree: Path) -> Path | None:
+    """The managed clone of *worktree*: the one its ``.git`` names, when that
+    lies where our copies are kept (or is the platform's own checkout) and
+    names this very worktree back. None otherwise."""
+    clone = _copy_a_worktree_names(worktree)
+    if clone is None or not (_is_a_copys_place(clone) or clone.resolve() == Path(REPO_ROOT).resolve()):
         return None
     try:
-        content = dotgit.read_text().strip()
-    except OSError:
+        git_safe.check_worktree(clone, worktree)
+    except (git_safe.RefusedCopy, OSError) as exc:
+        logger.warning("workspace: %s", exc)
         return None
-    if not content.startswith("gitdir:"):
-        return None
-    gitdir = Path(content.split(":", 1)[1].strip())
-    # e.g. <clone>/.git/worktrees/<name>  →  <clone>
-    # Older/bare layouts may omit ".git"; in that case the parent is already
-    # the clone root.
-    parts = gitdir.parts
-    if len(parts) >= 2 and parts[-2] == "worktrees":
-        clone_git_dir = gitdir.parent.parent
-        if clone_git_dir.name == ".git":
-            return clone_git_dir.parent
-        return clone_git_dir
-    return None
+    return clone
 
 
 def _worktree_branch_name(worktree: Path) -> str | None:
@@ -3068,10 +3182,7 @@ def _local_workspace_target_for_clone(clone: Path) -> Path | None:
     :data:`LOCAL_WORKSPACE_REPOS_DIR`; this keeps a workspace declaration from
     turning the dashboard into a write primitive for unrelated host repos.
     """
-    rc, out, _ = _git_output(["remote", "get-url", "origin"], clone, timeout=15)
-    if rc != 0:
-        return None
-    raw = out.strip()
+    raw = recorded_address(clone)
     if not raw or not raw.startswith("/"):
         return None
     target = Path(raw).resolve()
@@ -3145,10 +3256,9 @@ def _resolve_worktree_target_repo(clone: Path) -> Path | None:
     backing = _local_workspace_target_for_clone(clone)
     if backing is not None:
         return backing
-    rc, out, _ = _git_output(["remote", "get-url", "origin"], clone, timeout=15)
-    if rc != 0 or not out.strip():
+    origin = recorded_address(clone)
+    if origin is None:
         return None
-    origin = out.strip()
     if origin.startswith("/"):
         try:
             if Path(origin).resolve() == Path(REPO_ROOT).resolve():
@@ -3223,11 +3333,8 @@ def _sync_managed_clone_branch_ref(
     temp_ref = "refs/tmp_sync"
     source_ref = source_ref or f"refs/heads/{branch}"
     try:
-        _run_git(
-            ["fetch", str(source_repo), f"{source_ref}:{temp_ref}"],
-            cwd=clone,
-            timeout=timeout,
-        )
+        with _to_fetch_from(source_repo) as place:
+            _run_git(["fetch", place, f"{source_ref}:{temp_ref}"], cwd=clone, timeout=timeout)
         _run_git(
             ["update-ref", f"refs/heads/{branch}", temp_ref],
             cwd=clone,
@@ -3306,7 +3413,7 @@ def sync_platform_clones_to_checkout(*, repos_dir: Path | None = None,
         _git_output(["config", "--get", "remote.origin.url"], REPO_ROOT, timeout=15)[1].strip())
     moved = []
     for clone in sorted(repos_dir.glob("*/*/*.git")):
-        origin = _git_output(["config", "--get", "remote.origin.url"], clone, timeout=15)[1].strip()
+        origin = recorded_address(clone)
         if platform is None or not origin or _github_folded_identity(origin) != platform:
             continue
         branch = _repo_default_branch(clone)
@@ -4703,7 +4810,7 @@ def _pending_patch_ids(worktree: Path, shas: list[str]) -> dict[str, str]:
         return {}
     try:
         proc = subprocess.run(
-            ["git", "-C", str(worktree), "patch-id", "--stable"],
+            ["git", "patch-id", "--stable"],
             input=patches,
             capture_output=True,
             text=True,
@@ -4790,8 +4897,11 @@ def _suppress_cross_worktree_duplicates(rows: list[WorktreeState]) -> list[Workt
     return out
 
 
-def _worktree_has_uncommitted_changes(worktree: Path) -> bool:
+def _worktree_has_uncommitted_changes(worktree: Path, *, nested: bool = False) -> bool:
     """Return True if the worktree has TRACKED-file modifications.
+
+    *nested* is for whoever would delete the worktree: a repository inside it
+    that has files counts too, since git isn't sent to look into it.
 
     Untracked files (``git status`` ``??`` lines) do NOT count — they don't
     block rebase, merge, or cherry-pick, and conflating them with real
@@ -4801,6 +4911,8 @@ def _worktree_has_uncommitted_changes(worktree: Path) -> bool:
     """
     return has_working_tree_changes(
         worktree,
+        git=git_at,
+        nested=nested,
         untracked="no",
         timeout=15,
         error_is_dirty=True,
@@ -4917,7 +5029,7 @@ def _reasons_to_preserve(worktree: Path, branch: str) -> tuple[list[str], str | 
     if _find_managed_clone_for_worktree(worktree) is None and any(worktree.iterdir()):
         # Without its own .git, git would answer for the repository around it.
         return ["its repository can't be found, so nothing says what is in it"], None
-    if _worktree_has_uncommitted_changes(worktree):
+    if _worktree_has_uncommitted_changes(worktree, nested=True):
         return ["uncommitted changes"], None
     # Commits only when the tree is clean: a mid-edit worktree is kept anyway.
     if _worktree_has_commits_ahead_of_base(worktree):
@@ -5420,7 +5532,8 @@ def merge_branch_from_clone(clone: Path, repo_name: str, branch: str) -> dict[st
                 f"could not determine integration branch for local workspace repo {repo_name!r}"
             )
 
-    _run_git(["fetch", str(clone), branch], cwd=target_repo)
+    with _to_fetch_from(clone) as place:
+        _run_git(["fetch", place, branch], cwd=target_repo)
     target_sha = _run_git(["rev-parse", "FETCH_HEAD"], cwd=target_repo).strip()
     rc, current_head, _ = _git_output(
         ["rev-parse", "--verify", f"refs/heads/{target_branch}"],
@@ -5568,7 +5681,8 @@ def cherry_pick_session_worktree(
     fetched_sha: str | None = None
     cherry_landed = False
     try:
-        _run_git(["fetch", str(clone), branch], cwd=target_repo)
+        with _to_fetch_from(clone) as place:
+            _run_git(["fetch", place, branch], cwd=target_repo)
         fetched_sha = _run_git(
             ["rev-parse", "FETCH_HEAD"], cwd=target_repo,
         ).strip()
@@ -5739,7 +5853,8 @@ def get_session_worktree_rebase_info(
 
     # Ensure the target repo can resolve the selected commit SHA when we
     # compute fork-point / behind counts for request-rebase and merge errors.
-    _run_git(["fetch", str(clone), branch], cwd=REPO_ROOT)
+    with _to_fetch_from(clone) as place:
+        _run_git(["fetch", place, branch], cwd=REPO_ROOT)
 
     base_ref = _worktree_dashboard_base_ref(worktree, repo_name)
     pending = _dashboard_pending_commit_shas(worktree, repo_name, base_ref=base_ref)
@@ -5807,7 +5922,7 @@ def sync_managed_clone_base(clone: Path, repo_name: str, *, org: str | None = No
 
     from agents.capabilities.github.service import github_token_for_owner
 
-    url = _run_git(["config", "--get", "remote.origin.url"], cwd=clone).strip()
+    url = recorded_address(clone) or ""
     host, slug = parse_repo_url(url)
     if not github_host(host):
         raise WorkspaceError(f"{repo_name!r}: origin is on {host!r}, not a GitHub repository")
@@ -5866,11 +5981,10 @@ def get_session_worktree_bundle(
     base_ref = _worktree_dashboard_base_ref(worktree, repo_name)
     if not base_ref:
         raise WorkspaceError(f"worktree has no review base: {worktree}")
-    result = subprocess.run(
-        ["git", "-C", str(worktree), "bundle", "create", "-", f"{base_ref}..{branch}"],
-        capture_output=True,
-        timeout=120,
-    )
+    try:
+        result = git_at(["bundle", "create", "-", f"{base_ref}..{branch}"], worktree, text=False, timeout=120)
+    except git_safe.RefusedCopy as exc:
+        raise WorkspaceError(str(exc)) from exc
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", "replace").strip()
         if "empty bundle" in detail:
@@ -5937,27 +6051,27 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
     then, and :class:`DiffTooLarge` (or WorkspaceError) is raised."""
     import tempfile
 
-    rc, common, err = _git_output(["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                  clone)
-    if rc != 0:
-        raise WorkspaceError(f"no managed clone of {repo_name}: {err.strip()}")
+    try:
+        common = git_safe.check(clone, every_object=True)
+    except (git_safe.RefusedCopy, OSError) as exc:
+        raise WorkspaceError(f"no managed clone of {repo_name}: {exc}") from exc
     with tempfile.TemporaryDirectory(prefix="sign-bundle-") as tmp:
         scratch = Path(tmp) / "scratch.git"
-        rc, _, err = _git_output(["init", "-q", "--bare", str(scratch)], Path(tmp))
+        rc, _, err = _plain_git(["init", "-q", "--bare", str(scratch)], Path(tmp))
         if rc != 0:
             raise WorkspaceError(f"scratch repository: {err.strip()}")
         (scratch / "objects" / "info" / "alternates").write_text(
-            str(Path(common.strip()) / "objects") + "\n")
+            str(Path(common) / "objects") + "\n")
         if bundle is not None:
             path = Path(tmp) / "sign.bundle"
             path.write_bytes(bundle)
-            rc, _, err = _git_output(
-                ["fetch", "-q", "--no-tags", str(path), "+refs/*:refs/fetched/*"], scratch)
+            rc, _, err = _plain_git(
+                ["fetch", "-q", "--no-tags", str(path), "+refs/*:refs/fetched/*"], scratch, timeout=600)
             if rc != 0:
                 raise WorkspaceError(f"the session's bundle of {repo_name} does not fetch: "
                                      f"{err.strip()[:500]}")
         if parent_sha is not None:
-            if _git_output(["cat-file", "-e", f"{parent_sha}^{{commit}}"], scratch)[0] != 0:
+            if _plain_git(["cat-file", "-e", f"{parent_sha}^{{commit}}"], scratch)[0] != 0:
                 raise WorkspaceError(f"parent {parent_sha} is not in {repo_name}")
             base = _repo_integration_base_ref(clone)
             in_base = _git_output(["merge-base", "--is-ancestor", parent_sha, base], clone)[0] == 0
@@ -5966,11 +6080,11 @@ def bundled_tree_diff(clone: Path, bundle: bytes | None, repo_name: str, parent_
                                      f"of {repo_name} nor a signed commit")
         patch = None
         if max_patch is not None:
-            if _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], scratch)[0] != 0:
+            if _plain_git(["cat-file", "-e", f"{tree_sha}^{{tree}}"], scratch)[0] != 0:
                 raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")
             patch = _bounded_patch(scratch, parent_sha or _EMPTY_TREE, tree_sha,
                                    max_patch, deadline_s)
-        return _tree_diff(scratch, repo_name, parent_sha, tree_sha, patch=patch)
+        return _tree_diff(scratch, repo_name, parent_sha, tree_sha, patch=patch, git=_plain_git)
 
 
 def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
@@ -6018,14 +6132,15 @@ def _bounded_patch(repo: Path, base: str, tree: str, limit: int,
 
 
 def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha: str,
-               *, patch: str | None = None) -> dict:
-    rc_tree, _, _ = _git_output(["cat-file", "-e", f"{tree_sha}^{{tree}}"], worktree)
+               *, patch: str | None = None, git=None) -> dict:
+    git = git or _git_output
+    rc_tree, _, _ = git(["cat-file", "-e", f"{tree_sha}^{{tree}}"], worktree)
     if rc_tree != 0:
         raise WorkspaceError(f"tree {tree_sha} is not in {repo_name}")
     base = parent_sha or _EMPTY_TREE
     # per-file add/delete counts, so the overlay's "+N -N" summary renders
     counts: dict[str, tuple[int, int]] = {}
-    rc_num, numstat, _ = _git_output(
+    rc_num, numstat, _ = git(
         ["diff-tree", "-r", "--numstat", "--find-renames", base, tree_sha], worktree
     )
     if rc_num == 0:
@@ -6035,7 +6150,7 @@ def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha:
                 add = 0 if parts[0] == "-" else int(parts[0])
                 dele = 0 if parts[1] == "-" else int(parts[1])
                 counts[parts[-1]] = (add, dele)
-    rc_ns, name_status, _ = _git_output(
+    rc_ns, name_status, _ = git(
         ["diff-tree", "-r", "--name-status", "--find-renames", base, tree_sha], worktree
     )
     files = []
@@ -6050,7 +6165,7 @@ def _tree_diff(worktree: Path, repo_name: str, parent_sha: str | None, tree_sha:
     if patch is not None:
         # Already read, in its one bounded pass (bundled_tree_diff).
         return {"files": files, "patch": patch}
-    rc_p, patch, _ = _git_output(
+    rc_p, patch, _ = git(
         ["diff-tree", "-p", "--find-renames", base, tree_sha], worktree
     )
     return {"files": files, "patch": patch if rc_p == 0 else ""}
@@ -6279,7 +6394,8 @@ def merge_session_worktree_commit(
         raise WorkspaceError("managed clone base is stale; sync worktree to latest before merge")
 
     target_repo = REPO_ROOT
-    _run_git(["fetch", str(clone), branch], cwd=target_repo)
+    with _to_fetch_from(clone) as place:
+        _run_git(["fetch", place, branch], cwd=target_repo)
 
     rc, current_head, _ = _git_output(
         ["rev-parse", "--verify", f"refs/heads/{target_branch}"],

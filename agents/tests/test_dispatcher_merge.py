@@ -1,6 +1,6 @@
 """Tests for dispatcher dirty working tree handling before merge."""
 
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import ANY, MagicMock, patch, call
 import subprocess
 
 import pytest
@@ -23,13 +23,35 @@ def _completed_process(stdout="", stderr="", returncode=0):
 
 
 class TestCheckWorkingTreeClean:
+    def test_a_real_checkout(self, tmp_path, monkeypatch):
+        """Nothing replaced but the folder: also on a computer that runs tasks."""
+        import subprocess
+
+        from agents import dispatcher, workspace_manager
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                           cwd=tmp_path, check=True, capture_output=True)
+        git("init", "-q")
+        (tmp_path / "f").write_text("1")
+        git("add", "f")
+        git("commit", "-qm", "f")
+        for module in (dispatcher, workspace_manager):
+            monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+        for resting in (True, False):
+            monkeypatch.setattr(dispatcher.tasks_rest, "resting", lambda resting=resting: resting)
+            (tmp_path / "f").write_text("1")
+            assert check_working_tree_clean() == (True, "")
+            (tmp_path / "f").write_text("changed")
+            assert check_working_tree_clean() == (False, " M f")
+
     @patch("agents.dispatcher.working_tree_clean_and_summary")
     def test_clean_tree(self, mock_status):
         mock_status.return_value = (True, "")
         is_clean, summary = check_working_tree_clean()
         assert is_clean is True
         assert summary == ""
-        mock_status.assert_called_once_with(REPO_ROOT, untracked="normal", timeout=10)
+        mock_status.assert_called_once_with(REPO_ROOT, untracked="normal", timeout=10, git=ANY)
 
     @patch("agents.dispatcher.working_tree_clean_and_summary")
     def test_dirty_tree_single_file(self, mock_status):

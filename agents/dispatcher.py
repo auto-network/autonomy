@@ -48,6 +48,7 @@ from agents.dispatch_db import (
     get_currently_running, get_consecutive_failures, get_runs_for_bead,
     get_run, set_dispatcher_paused, is_paused as db_is_paused, get_pause_reason,
 )
+from agents import git_safe
 from agents.git_status import (
     working_tree_clean_and_summary, has_working_tree_changes,
 )
@@ -1367,13 +1368,10 @@ def collect_results(agent: RunningAgent, exit_code: int) -> DispatchResult:
     commit_hash = ""
     if agent.worktree_path and Path(agent.worktree_path).exists():
         try:
-            head = subprocess.run(
-                ["git", "-C", agent.worktree_path, "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=5,
-            ).stdout.strip()
+            head = _git_in_task(["rev-parse", "HEAD"], agent.worktree_path, timeout=5).stdout.strip()
             if head and agent.branch_base and head != agent.branch_base:
                 commit_hash = head
-        except (subprocess.TimeoutExpired, FileNotFoundError):
+        except (subprocess.TimeoutExpired, FileNotFoundError, git_safe.RefusedCopy):
             pass
 
     # Write collection artifacts for consistency with foreground mode
@@ -1441,13 +1439,31 @@ def remove_container(container_name: str) -> None:
 # ── Working tree / merge / cleanup ──────────────────────────────
 
 
+def _git_here(args: list[str], *, timeout: float) -> subprocess.CompletedProcess:
+    """One git command in the platform's own checkout, which tasks can write
+    on a computer that runs them (agents/tasks_rest.py)."""
+    if tasks_rest.resting():
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout,
+                              cwd=str(REPO_ROOT))
+    from agents import workspace_manager
+
+    return workspace_manager.git_at(args, REPO_ROOT, timeout=timeout)
+
+
+def _git_in_task(args: list[str], worktree, *, timeout: float) -> subprocess.CompletedProcess:
+    """One git command in a task's worktree of the platform's checkout."""
+    return git_safe.run(args, copy=REPO_ROOT, work_tree=worktree, timeout=timeout)
+
+
 def check_working_tree_clean() -> tuple[bool, str]:
     """Check if the working tree is clean (no uncommitted changes).
 
     Returns (is_clean, dirty_files_summary). If dirty, the summary lists
     modified/untracked files so the error message is actionable.
     """
-    return working_tree_clean_and_summary(REPO_ROOT, untracked="normal", timeout=10)
+    return working_tree_clean_and_summary(
+        REPO_ROOT, untracked="normal", timeout=10,
+        git=lambda args, _repo, timeout: _git_here(args, timeout=timeout))
 
 
 def functional_proof_missing(dispatch_result) -> bool:
@@ -1559,11 +1575,7 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
 
         print(f"  Working tree is dirty: {dirty_files}")
         print(f"  Attempting git stash before merge...")
-        stash_result = subprocess.run(
-            ["git", "stash", "push", "-m", f"dispatcher-auto-stash-{bead_id}"],
-            capture_output=True, text=True, timeout=15,
-            cwd=str(REPO_ROOT),
-        )
+        stash_result = _git_here(["stash", "push", "-m", f"dispatcher-auto-stash-{bead_id}"], timeout=15)
         if stash_result.returncode != 0:
             msg = (
                 f"Dirty working tree blocks merge and stash failed. "
@@ -1581,49 +1593,29 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
             print(f"  Stashed local changes successfully")
 
     # Attempt the merge
-    merge_result = subprocess.run(
-        ["git", "merge", branch,
+    merge_result = _git_here(["merge", branch,
          "--no-edit", "-m",
-         f"merge: {bead_id} — {reason}"],
-        capture_output=True, text=True, timeout=30,
-        cwd=str(REPO_ROOT),
-    )
+         f"merge: {bead_id} — {reason}"], timeout=30)
 
     merge_ok = merge_result.returncode == 0
     merge_err = merge_result.stderr.strip()
 
     if not merge_ok:
         # Abort the failed merge attempt
-        subprocess.run(
-            ["git", "merge", "--abort"],
-            capture_output=True, text=True, timeout=5,
-            cwd=str(REPO_ROOT),
-        )
+        _git_here(["merge", "--abort"], timeout=5)
 
     # Restore stashed changes regardless of merge outcome
     if stashed:
         print(f"  Restoring stashed changes...")
-        pop_result = subprocess.run(
-            ["git", "stash", "pop"],
-            capture_output=True, text=True, timeout=15,
-            cwd=str(REPO_ROOT),
-        )
+        pop_result = _git_here(["stash", "pop"], timeout=15)
         if pop_result.returncode != 0:
             if merge_ok:
                 # Stash pop conflicts with merged code — revert the merge to
                 # restore clean pre-merge state, then pop stash again
                 print(f"  Stash pop conflicts with merged code — reverting merge")
-                subprocess.run(
-                    ["git", "reset", "--hard", "HEAD~1"],
-                    capture_output=True, text=True, timeout=15,
-                    cwd=str(REPO_ROOT),
-                )
+                _git_here(["reset", "--hard", "HEAD~1"], timeout=15)
                 # Pop should succeed now (tree is back to pre-merge state)
-                pop2 = subprocess.run(
-                    ["git", "stash", "pop"],
-                    capture_output=True, text=True, timeout=15,
-                    cwd=str(REPO_ROOT),
-                )
+                pop2 = _git_here(["stash", "pop"], timeout=15)
                 if pop2.returncode != 0:
                     print(f"  WARNING: second stash pop also failed: {pop2.stderr.strip()}")
                     print(f"  Stashed changes preserved in git stash list")
@@ -1662,11 +1654,7 @@ def cleanup_worktree(worktree_path: str) -> None:
             f"{f.name}@{Path(f.filename).name}:{f.lineno}"
             for f in _tb.extract_stack()[-5:-1]
         )
-        result = subprocess.run(
-            ["git", "worktree", "remove", worktree_path, "--force"],
-            capture_output=True, text=True, timeout=15,
-            cwd=str(REPO_ROOT),
-        )
+        result = _git_here(["worktree", "remove", worktree_path, "--force"], timeout=15)
         if result.returncode == 0:
             logger.info(
                 "workspace cleanup: REMOVED %s  method=git-worktree-remove(dispatcher)  caller=%s",
@@ -1807,11 +1795,7 @@ def _dispatcher_files_changed(branch_base: str) -> bool:
     if not branch_base:
         return False
     try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", f"{branch_base}..HEAD"],
-            capture_output=True, text=True, timeout=10,
-            cwd=str(REPO_ROOT),
-        )
+        result = _git_here(["diff", "--name-only", f"{branch_base}..HEAD"], timeout=10)
         changed = result.stdout.strip().splitlines()
         for path in changed:
             for watch in _DISPATCHER_WATCH_PATHS:
@@ -2003,11 +1987,7 @@ def process_decision(dispatch_result: DispatchResult) -> str:
             dispatch_result.branch, bead_id, reason
         )
         if merge_ok:
-            merge_hash = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=5,
-                cwd=str(REPO_ROOT),
-            ).stdout.strip()
+            merge_hash = _git_here(["rev-parse", "HEAD"], timeout=5).stdout.strip()
             print(f"  Merge: OK → master ({merge_hash[:10]})")
             run_bd(["update", bead_id, "--append-notes",
                     f"merged: {merge_hash}"])
@@ -2106,11 +2086,7 @@ def process_decision(dispatch_result: DispatchResult) -> str:
 
     # Delete branch if it was merged successfully
     if status == "DONE" and dispatch_result.branch:
-        subprocess.run(
-            ["git", "branch", "-d", dispatch_result.branch],
-            capture_output=True, text=True, timeout=5,
-            cwd=str(REPO_ROOT),
-        )
+        _git_here(["branch", "-d", dispatch_result.branch], timeout=5)
 
     return status
 
@@ -2174,11 +2150,7 @@ def _notify_dispatch_nag(
         lines_changed = ""
         if result.commit_hash:
             try:
-                diff_stat = subprocess.run(
-                    ["git", "diff", "--shortstat", f"{result.commit_hash}~1", result.commit_hash],
-                    capture_output=True, text=True, timeout=5,
-                    cwd=str(REPO_ROOT),
-                )
+                diff_stat = _git_here(["diff", "--shortstat", f"{result.commit_hash}~1", result.commit_hash], timeout=5)
                 if diff_stat.stdout.strip():
                     lines_changed = diff_stat.stdout.strip()
             except Exception:
@@ -4467,16 +4439,13 @@ def reconcile_state(running: list[RunningAgent]) -> None:
 
             # Determine if the worktree has new commits
             try:
-                head_result = subprocess.run(
-                    ["git", "-C", str(worktree), "rev-parse", "HEAD"],
-                    capture_output=True, text=True, timeout=5,
-                )
+                head_result = _git_in_task(["rev-parse", "HEAD"], worktree, timeout=5)
                 if head_result.returncode != 0 or not head_result.stdout.strip():
                     print(f"  WARNING: reconcile: cannot determine commit state "
                           f"for worktree {name}, leaving it")
                     continue
                 head = head_result.stdout.strip()
-            except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+            except (subprocess.TimeoutExpired, FileNotFoundError, git_safe.RefusedCopy) as e:
                 print(f"  WARNING: reconcile: error checking worktree {name}: {e}, "
                       f"leaving it")
                 continue
@@ -4489,7 +4458,7 @@ def reconcile_state(running: list[RunningAgent]) -> None:
             # reap it once the bead is terminal (closed/done) — then it is
             # genuinely abandoned.
             try:
-                if has_working_tree_changes(Path(str(worktree))):
+                if has_working_tree_changes(Path(str(worktree)), git=_git_in_task, nested=True):
                     if _bead_is_closed(bead_id):
                         print(f"  reconcile: reaping dirty worktree {name} "
                               f"(bead {bead_id} closed/abandoned)")
@@ -4528,11 +4497,7 @@ def reconcile_state(running: list[RunningAgent]) -> None:
 
             # No new commits — safe to remove
             print(f"  reconcile: removing orphaned worktree {name} (no commits)")
-            result = subprocess.run(
-                ["git", "worktree", "remove", str(worktree), "--force"],
-                capture_output=True, text=True, timeout=15,
-                cwd=str(REPO_ROOT),
-            )
+            result = _git_here(["worktree", "remove", str(worktree), "--force"], timeout=15)
             if result.returncode == 0:
                 logger.info(
                     "workspace cleanup: REMOVED %s  method=git-worktree-remove(reconcile)  "

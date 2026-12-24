@@ -659,29 +659,18 @@ async def resolve_live_container(session_name: str, *, timeout: int = 5) -> str 
 
 
 def derive_repo_host_and_slug(managed_clone: Path | None) -> tuple[str, str] | None:
-    """Read ``remote.origin.url`` from the managed clone → ``(host, owner/repo)``.
-
-    Runs synchronously (this is a quick local git-config read, not an
-    online operation). Returns None if the managed clone path is missing,
-    git-config fails, or the URL doesn't parse to a recognized form.
+    """The repository the managed clone was made from → ``(host, owner/repo)``,
+    by our record (``workspace_manager.recorded_address``), not by what the
+    clone says. None when there is no clone or its address has no such form.
     The host distinguishes token domains (``github.com`` vs a private
     ssh-config alias like ``github-autonomy``).
     """
     if managed_clone is None:
         return None
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(managed_clone), "config", "--get", "remote.origin.url"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0:
-        return None
-    url = result.stdout.strip()
-    if not url:
+    from agents.workspace_manager import recorded_address
+
+    url = recorded_address(Path(managed_clone))
+    if url is None:
         return None
     try:
         host, slug = parse_repo_url(url)

@@ -21,7 +21,7 @@ import contextlib
 import subprocess
 from pathlib import Path
 
-from agents import workspace_manager as wm
+from agents import git_safe, workspace_manager as wm
 from tools.dashboard.push_signed import Refused, _git, _NET_TIMEOUT_S
 from tools.dashboard.fetch_origin import FetchError
 
@@ -74,8 +74,9 @@ def _lines(raw: bytes):
 
 def advertisement(clone: Path) -> bytes:
     """The ``info/refs?service=git-upload-pack`` body for *clone*, as GitHub's."""
-    raw = subprocess.run(["git", *SERVE, "upload-pack", "--stateless-rpc", "--advertise-refs",
-                          str(clone)], capture_output=True, check=True, timeout=60).stdout
+    with git_safe.lent(clone) as place:
+        raw = subprocess.run(["git", *SERVE, "upload-pack", "--stateless-rpc", "--advertise-refs",
+                              place], capture_output=True, check=True, timeout=60).stdout
     head = _git(clone, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")[1].encode()
     refs, caps = [], b""
     for pkt in _lines(raw):
@@ -101,8 +102,14 @@ def advertisement(clone: Path) -> bytes:
 
 async def upload_pack(clone: Path, body: bytes):
     """Stream upload-pack's answer to one stateless request *body*."""
+    with git_safe.lent(clone) as place:
+        async for chunk in _upload_pack(place, body):
+            yield chunk
+
+
+async def _upload_pack(place: str, body: bytes):
     proc = await asyncio.create_subprocess_exec(
-        "git", *SERVE, "upload-pack", "--stateless-rpc", str(clone),
+        "git", *SERVE, "upload-pack", "--stateless-rpc", place,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
 

@@ -82,6 +82,7 @@ def test_api_managed_local_repo_round_trips_through_session_merge(tmp_path, monk
         "personal", "idea-board", name="Idea Board", root=local_root,
     )
     monkeypatch.setattr(wm, "LOCAL_WORKSPACE_REPOS_DIR", local_root)
+    monkeypatch.setattr(wm, "REPOS_DIR", tmp_path / "repos")
     repos_dir = tmp_path / "repos"
     worktrees_dir = tmp_path / "worktrees"
     project = ProjectConfig(
@@ -231,6 +232,10 @@ def test_prepare_session_mounts_local_repo_no_remote(tmp_path):
 
 # ── Clone + worktree round-trip against a local bare repo ──────────
 
+def _empty_copy(place: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(place)], check=True)
+
+
 def _make_upstream(tmp_path: Path) -> Path:
     """Build a bare repo with one commit so ``clone`` and ``worktree add`` work."""
     src = tmp_path / "upstream-src"
@@ -354,14 +359,14 @@ def test_ensure_managed_clone_fetches_one_clone_at_a_time(tmp_path, monkeypatch)
 
     repos_dir = tmp_path / "repos"
     for name in ("a", "b"):
-        (repos_dir / name).mkdir(parents=True)
+        _empty_copy(repos_dir / name)
     monkeypatch.setattr(wm, "managed_clone_path", lambda u, *, repos_dir: repos_dir / u)
     monkeypatch.setattr(wm, "_repo_default_branch", lambda _p: None)
     active: dict[str, int] = {"a": 0, "b": 0}
     peak: dict[str, int] = {"a": 0, "b": 0}
     guard = threading.Lock()
 
-    def fake_git(args, *, cwd=None, timeout=600):
+    def fake_git(args, *, cwd=None, timeout=600, **_more):
         with guard:
             active[cwd.name] += 1
             peak[cwd.name] = max(peak[cwd.name], active[cwd.name])
@@ -421,7 +426,7 @@ def _record_git(monkeypatch):
             return ""
         calls.append((args, kw))
         if args[0] == "clone":
-            Path(args[-1]).mkdir(parents=True)
+            _empty_copy(Path(args[-1]))
         return ""
 
     monkeypatch.setattr(wm, "_run_git", fake_git)
@@ -702,7 +707,7 @@ def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
         said = over_https if kw.get("env") else over_ssh
         if said:
             raise wm.WorkspaceError(f"git {args[0]} failed (rc=128): {said}")
-        Path(args[-1]).mkdir()  # the clone
+        _empty_copy(Path(args[-1]))  # the clone
         return ""
     monkeypatch.setattr(wm, "_run_git", git)
     try:
@@ -717,9 +722,10 @@ def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
 
 
 def test_run_git_scrubs_secrets_from_errors(tmp_path):
+    _empty_copy(tmp_path / "copy")
     with pytest.raises(wm.WorkspaceError) as exc:
         wm._run_git(["fetch", "https://x-access-token:tok-sekrit@127.0.0.1:1/r.git"],
-                    cwd=tmp_path, timeout=30, secrets=("tok-sekrit",))
+                    cwd=tmp_path / "copy", timeout=30, secrets=("tok-sekrit",))
     assert "tok-sekrit" not in str(exc.value).split("failed", 1)[1]
 
 
@@ -1241,6 +1247,7 @@ def _make_writable_session_worktree(
         wm, "managed_clone_path",
         lambda u, *, repos_dir=repos_dir: repos_dir / "local" / "upstream.git",
     )
+    monkeypatch.setattr(wm, "recorded_address", lambda copy: url)
     monkeypatch.setattr(wm, "_worktree_basename", lambda u: repo_name)
 
     proj = ProjectConfig(
@@ -3288,6 +3295,8 @@ def test_a_landing_on_the_live_checkout_is_the_next_launch_base(tmp_path, monkey
         wm, "managed_clone_path",
         lambda u, *, repos_dir=repos_dir: repos_dir / "local" / (Path(u).parent.name + ".git"),
     )
+    addresses = {f"{u.parent.name}.git": str(u) for u in (upstream, other_upstream)}
+    monkeypatch.setattr(wm, "recorded_address", lambda copy: addresses[copy.name])
     live = _make_host_checkout(tmp_path, upstream, "live")
     monkeypatch.setattr(wm, "REPO_ROOT", live)
 
@@ -3366,8 +3375,8 @@ def cut_off(tmp_path, monkeypatch):
     git("commit", "-q", "--no-verify", "-m", "work")
     (worktree / "half.txt").write_text("half")
     (worktree / "README.md").write_text("changed")
-    # Outside there is nothing any more: neither this address nor another.
-    subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", str(tmp_path / "nowhere.git")], check=True)
+    # Outside nothing can be read any more.
+    (upstream / "packed-refs").write_text("not a list of refs\n")
 
     def resume(writable=True, **kw):
         proj = ProjectConfig(id="w", name="w", description="", image="img", graph_project="gp", repos=(

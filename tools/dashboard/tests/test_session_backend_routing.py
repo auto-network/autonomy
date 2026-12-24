@@ -354,7 +354,7 @@ def vm_push(vm, monkeypatch, tmp_path):
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
                               check=True, env=env).stdout.strip()
 
-    seed, remote, clone, guest = (tmp_path / n for n in ("seed", "remote.git", "clone", "guest"))
+    seed, remote, clone, guest = (tmp_path / n for n in ("seed", "remote.git", "github.com/acme/app.git", "guest"))
     git(tmp_path, "init", "-q", "-b", "main", str(seed))
     git(seed, "commit", "-q", "--allow-empty", "-m", "base")
     git(tmp_path, "clone", "-q", "--bare", str(seed), str(remote))

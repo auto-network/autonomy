@@ -3,6 +3,7 @@ for (seen 2026-12-24: a new computer was told to add one for a public one)."""
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 
@@ -91,7 +92,7 @@ def test_a_start_tells_what_it_saw(monkeypatch, tmp_path):
         if args[0] == "clone" and says[0]:
             raise wm.WorkspaceError(says[0])
         if args[0] == "clone":
-            Path(args[-1]).mkdir()
+            subprocess.run(["git", "init", "-q", args[-1]], check=True)
         return ""
     monkeypatch.setattr(wm, "_run_git", git)
     public_repos.saw("library/widgets", True)

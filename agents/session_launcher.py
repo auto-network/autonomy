@@ -1154,16 +1154,9 @@ def _codex_git_root(worktree_host: Path) -> str | None:
     also the path Codex sees at runtime. Generic — no workspace is hardcoded.
     """
     try:
-        out = subprocess.run(
-            ["git", "-C", str(worktree_host), "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if out.returncode != 0:
-            return None
-        common = Path(out.stdout.strip())
-        if not common.is_absolute():
-            common = (worktree_host / common).resolve()
-        return str(common.parent if common.name == ".git" else common)
+        from agents import workspace_manager
+
+        return str(workspace_manager._copy_and_tree(worktree_host)["copy"])
     except Exception:
         return None
 

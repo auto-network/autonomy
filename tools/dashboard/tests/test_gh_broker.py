@@ -225,11 +225,12 @@ def git(cwd, *args):
 
 class World:
     def __init__(self, tmp: Path, monkeypatch):
-        clone = tmp / "repos" / "app"
+        monkeypatch.setattr(gb.wm, "REPOS_DIR", tmp / "repos")
+        clone = tmp / "repos" / "github.com" / "acme" / "app.git"
         git(tmp, "init", "-q", "-b", "main", str(clone))
         git(clone, "commit", "-q", "--allow-empty", "-m", "base")
         git(clone, "remote", "add", "origin", "https://github.com/acme/app.git")
-        lib = tmp / "repos" / "lib"
+        self.lib = lib = tmp / "repos" / "github.com" / "Acme" / "lib.git"
         git(tmp, "init", "-q", "-b", "main", str(lib))
         git(lib, "commit", "-q", "--allow-empty", "-m", "base")
         git(lib, "remote", "add", "origin", "git@github.com:Acme/lib.git")
@@ -317,8 +318,10 @@ def test_another_worktree_of_the_session_is_in_scope_with_its_owners_case(w):
 def test_a_worktree_whose_origin_is_a_github_alias_is_in_scope(w):
     """An origin on a github-* ssh-config alias is GitHub (coordinator ruling
     P2 = A, 2026-11-01)."""
-    git(w.worktrees / SESSION / f"lib-{SESSION}", "remote", "set-url", "origin",
-        "git@github-autonomy:Acme/lib.git")
+    alias = w.lib.parents[2] / "github-autonomy" / "Acme" / "lib.git"
+    alias.parent.mkdir(parents=True)
+    w.lib.rename(alias)
+    git(alias, "worktree", "repair", str(w.worktrees / SESSION / f"lib-{SESSION}"))
     r = w.run("pr", "list", repo="lib")
     assert r.exit_code == 0 and w.calls()[0]["repo"] == "Acme/lib"
 
