@@ -43,7 +43,7 @@ def test_primer_includes_comments(monkeypatch):
              "text": "Test Coverage Audit: every part has an L1 guard."},
         ],
     }
-    monkeypatch.setattr(dao_beads, "get_bead", lambda _id: bead)
+    monkeypatch.setattr(dao_beads, "get_bead", lambda _id, org=None: bead)
     # Related-bead discovery shells out to `bd find-duplicates` against the
     # live tracker (16s, and not hermetic); comment rendering does not use it.
     from tools.graph import primer as primer_mod
