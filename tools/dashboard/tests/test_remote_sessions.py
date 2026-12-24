@@ -57,6 +57,16 @@ def test_only_the_viewers_topics_about_this_machines_own_sessions_cross():
     assert project("session:ended", {"id": "src-1", "tmux_session": f"auto-9@{SJC}"}) is None
 
 
+def test_a_designs_new_revision_crosses_once_and_never_travels_back():
+    event = {"revision_id": "r2", "design_id": "d1", "revision_seq": 2}
+    assert remote_sessions.project("design:d1", event) == event
+    there = remote_sessions.addressed("design:d1", event, SJC, MACHINE)
+    assert there == ("design:d1", {**event, "machine_pub": SJC})
+    assert remote_sessions.project(*there) is None              # republished there, it stays there
+    assert remote_sessions.project("design:d1", {}) is None and remote_sessions.project("design:d1", None) is None
+    assert remote_sessions.project("session-design:auto-1", event) is None
+
+
 def test_registry_rows_cross_whole_and_only_this_machines_own():
     rows = [{"session_id": "auto-1", "label": "x", "todos": [1], "group": "g",
              "dispatch_nag_enabled": True},

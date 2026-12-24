@@ -240,6 +240,7 @@
             this._popstateHandler = null;
           }
           this._unbindLinkedViewport();
+          if (this._backHandler) { document.removeEventListener('visibilitychange', this._backHandler); this._backHandler = null; }
           this._tmuxSession = null;
           this.chatConnected = false;
           this.isLive = false;
@@ -469,6 +470,21 @@
             this.series = data;
             this._syncPresence();
           } catch (e) { /* the dropdown keeps its last known state */ }
+        },
+
+        // Back in view: the newest revision, for whoever was at the newest. Somebody
+        // who went back to an earlier one stays there; the arrow shows there is more.
+        _catchUp: async function () {
+          if (this._destroyed || this.state !== 'ready' || this.iterIndex < this.iterCount - 1) return;
+          var at = this.revisionId;
+          await this._loadSeries();
+          var list = (this.series && this.series.revisions) || [], newest = list.reduce(function (a, b) {
+            return !a || Number(b.revision_seq || 0) > Number(a.revision_seq || 0) ? b : a;
+          }, null);
+          if (this._destroyed || this.revisionId !== at || !newest || !newest.id || newest.id === at) return;
+          if (this._backAt === newest.id) return;             // asked for already: it could not be shown
+          this._backAt = newest.id;
+          this._swapRevision(newest.id);
         },
 
         // The shared AssetPresence control owns the pill, the dropdown, and
@@ -853,6 +869,11 @@
           // handler — so a revision pushed to a previously-viewed design would
           // hijack the design currently on screen. Keep the unsubscribe here.
           this._designSeriesCleanup = function () { unregisterHandler(designTopic, handler); };
+          // A page that slept, a phone's in the background, may have missed one.
+          if (!this._backHandler) {
+            this._backHandler = function () { if (!document.hidden) self._catchUp(); };
+            document.addEventListener('visibilitychange', this._backHandler);
+          }
         },
 
       };

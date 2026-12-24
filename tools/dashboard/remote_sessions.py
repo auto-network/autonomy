@@ -16,7 +16,8 @@ other machines as ONE streamed remote-API call to its ``GET /api/events``
   Each event is rewritten to ``name@machine_pub`` -- the machine's key, never
   its display name -- and republished on this machine's bus: registry rows
   as ``session:remote-rows``, worktree rows as ``session:remote-worktrees``,
-  every other topic as itself. Which sessions
+  every other topic as itself; a design made there keeps its topic and
+  names its machine (:data:`DESIGN_TOPIC`). Which sessions
   exist is the presence Settings' to say (``GET /api/sessions/presence``);
   nothing here keeps a list of them.
 
@@ -47,6 +48,10 @@ logger = logging.getLogger(__name__)
 TOPICS = ("session:registry", "session:messages", "session:ended",
           "session:turn_corrections", "session:attachments", "session-contributions",
           "approval:pending", "approval:decided", "resources", "worktrees")
+#: ``design:<design id>``: a new revision of a design made here. It crosses as it
+#: is, so a design that is open on another machine changes there as it does
+#: here; that page reads the revision itself from this machine.
+DESIGN_TOPIC = "design:"
 REMOTE_ROWS_TOPIC = "session:remote-rows"
 #: Per-session CPU/RAM/disk from another machine: {machine_pub, sessions:
 #: {name@machine_pub: sample}}. Its own topic, because a ``resources`` event
@@ -89,6 +94,10 @@ def _session_name(topic: str, data: dict):
 def project(topic: str, data):
     """What crosses for one event, or None to drop it: only events on
     :data:`TOPICS` about this machine's own sessions."""
+    if topic.startswith(DESIGN_TOPIC):
+        # One another machine sent carries that machine, and never travels back.
+        ours = isinstance(data, dict) and data.get("revision_id") and not data.get("machine_pub")
+        return data if ours else None
     if topic not in TOPICS:
         return None
     if topic == "session:registry":
@@ -160,6 +169,8 @@ def addressed(topic: str, data, pub: str, machine: dict):
             if row.get("session_name")]}
     if not isinstance(data, dict):
         return None
+    if topic.startswith(DESIGN_TOPIC):
+        return topic, {**data, "machine_pub": pub}
     if topic == "resources":
         return REMOTE_RESOURCES_TOPIC, {
             "machine_pub": pub,

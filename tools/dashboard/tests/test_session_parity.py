@@ -1005,6 +1005,11 @@ EVENT_ROWS = [
     EventRow("share tile appears (graph share)", "session:attachments", "SHARE"),
     EventRow("Design Studio / mission button appears", "session-contributions",
              {"session_id": "{s}"}),
+    # An open design changes on Home when its session on SJC makes a new
+    # revision; the page then reads it from the machine it is open from.
+    EventRow("a design's new revision", "design:d1",
+             {"revision_id": "r2", "design_id": "d1", "revision_seq": 2},
+             location=frozenset({"machine_pub"})),
     EventRow("pending approval button", "approval:pending",
              {"id": "ap-1", "kind": "dashboard-access", "session": "{s}"}),
     # Operator, 2026-10-08: a Home viewer of an SJC session kept the approval
