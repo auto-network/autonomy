@@ -201,3 +201,24 @@ def test_the_live_rings_and_a_sessions_own_cards_leave_the_old_ones_unread(page,
         assert got == before(session) and len(got) == cards
         assert checked[ASK_SET_ID] <= cards + 1             # and the one it gave away
         assert checked[ANSWER_SET_ID] <= cards
+
+
+def test_a_pass_reads_the_cards_once_for_all_handovers(page, reads):  # noqa: F811
+    from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID
+    for q in ("early", "late"):
+        card(page, q, "shown", 0)
+    row = {**page.store.get(ORG, "s1@tag:early"), "history": []}
+    page.store.write(ORG, "s1@tag:early", row)
+    page.store.write(ORG, "s1@tag:late", {**row, "ask_id": "late", "created_at": "2099-01-01T00:00:00Z"})
+    for i in range(2, 12):
+        handed_over(f"s{i}", "s99")
+    reads.clear()
+    runtime.succession().tick(ORG)
+    assert times(reads, SUCCESSOR_SET_ID) == 1 and times(reads, ASK_SET_ID) == 1
+    handed_over("s1", "s99")                                # its card arrives here after the handover: moved now
+    runtime.succession().tick(ORG)
+    assert page.store.get(ORG, "s1@tag:early")["session_ref"] == "s99@alpha" != row["session_ref"]
+    assert page.store.get(ORG, "s1@tag:late")["session_ref"] == "s1@alpha"          # asked after it: stays its own
+    reads.clear()
+    runtime.succession().tick(ORG)
+    assert times(reads, ASK_SET_ID) == 1

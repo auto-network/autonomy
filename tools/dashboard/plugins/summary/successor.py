@@ -85,9 +85,10 @@ class SuccessionService:
         """What a take could not move at once, because it was in use or its
         row had not arrived: moved now. A question the old session asked after
         the handover stays its own."""
-        for key, rec in self.store.rows(org):
-            name, _, tag = key.rpartition("@")
-            if tag == self.tag() and rec.get("taken_at"):
+        given = [(key.rpartition("@")[0], rec) for key, rec in self.store.rows(org) if key.rpartition("@")[2] == self.tag() and rec.get("taken_at")]
+        rows = self.asks._current_rows(org) if given else []        # once for all; release reads anew what it moves
+        for name, rec in given:
+            if any(r["created_at"] <= rec["taken_at"] for _k, r in self.asks.held_by(org, name, rows)):
                 self.asks.release(org, name, rec["to"], rec["tag"], asked_by=rec["taken_at"], wait_s=0)
 
     # ---- on every machine ------------------------------------------------

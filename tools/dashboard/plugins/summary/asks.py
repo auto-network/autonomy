@@ -827,11 +827,11 @@ class AskService:
                 self._freed.notify_all()
 
     # ---- another session carries on (successor.py) -----------------------
-    def held_by(self, org: str, session: str) -> list[tuple[str, dict]]:
+    def held_by(self, org: str, session: str, rows: list[tuple[str, dict]] | None = None) -> list[tuple[str, dict]]:
         """The cards this machine writes for *session*: its own, and those it
-        took over from others."""
+        took over from others. *rows*: the current ones, when they are read already."""
         now = self.clock()
-        return [(k, r) for k, r in self._current_rows(org) if self.owns(k, r) and not is_dashboards(r)
+        return [(k, r) for k, r in (self._current_rows(org) if rows is None else rows) if self.owns(k, r) and not is_dashboards(r)
                 and r["session_ref"].partition("@")[0] == session and (
                     r["state"] in ("review", "returned", "shown")
                     or r["state"] == "answered" and now - _ts((r.get("answer") or {}).get("at", "")) <= HANDOVER_DAYS * 86400)]
