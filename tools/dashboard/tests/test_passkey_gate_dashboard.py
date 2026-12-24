@@ -612,3 +612,61 @@ def test_a_session_opened_in_the_moment_of_the_removal_ends_too(gate_env, monkey
     monkeypatch.setattr(passkey_gate, "_save", save)
     assert passkey_gate.revoke_credential("Y3JlZC0x")["credentials"] == []       # done either way
     assert helper.cookie_valid(gate.cookie_key(), opened[0]) is (second == "refused")
+
+
+# ── a locked vault: the gate goes on with what it runs on ────────────────
+
+def _locked(gate_env, monkeypatch):
+    """As a worker that has come up again after a crash sees it: the rows are
+    there and can't be opened. -> the writes made meanwhile."""
+    real, real_write, writes = settings_ops.read_set_key, settings_ops.write_by_key, []
+
+    def read(set_id, key, *, org=None, peers=None):
+        if set_id == MACHINE_VAULT_AUDITED_SET_ID and key in gate_env.vault:
+            return {"payload": None, "vault_error": {"reason": "no_key_holder", "message": "locked"}}
+        return real(set_id, key, org=org, peers=peers)
+
+    monkeypatch.setattr(settings_ops, "read_set_key", read)
+    monkeypatch.setattr(settings_ops, "write_by_key", lambda *a, **kw: writes.append(a) or real_write(*a, **kw))
+    return writes
+
+
+@pytest.fixture
+def running(gate_env):
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    # Just these: what any version before this one left there is enough.
+    assert sorted(p.name for p in gate.directory.iterdir()) == ["cookie-secret", "gate.json", "helper-secret"]
+    return gate
+
+
+def test_a_locked_vault_keeps_the_gate_and_its_sessions(gate_env, monkeypatch, running):
+    before = running.cookie_key(), running.helper_secret()
+    writes = _locked(gate_env, monkeypatch)
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert (running.cookie_key(), running.helper_secret()) == before and writes == []
+
+
+@pytest.mark.parametrize("name,secret", [("cookie-secret", "cookie_secret"), ("helper-secret", "helper_secret")])
+def test_a_locked_vault_and_nothing_held_mints_nothing(gate_env, monkeypatch, running, name, secret):
+    (running.directory / name).unlink()
+    writes = _locked(gate_env, monkeypatch)
+    with pytest.raises(passkey_gate.GateSecretUnavailable):
+        getattr(passkey_gate, secret)()
+    assert writes == []
+
+
+def test_the_helpers_bearer_is_minted_anew_once_the_vault_opens(gate_env, monkeypatch, running):
+    later = time.time() + passkey_gate.HELPER_TOKEN_TTL_S + 1
+    with monkeypatch.context() as locked:
+        _locked(gate_env, locked)
+        assert passkey_gate.helper_secret(now=later) == running.helper_secret()
+    assert passkey_gate.helper_secret(now=later) != running.helper_secret()
+
+
+def test_an_open_vault_counts_over_what_is_held(gate_env, running):
+    """Also when it holds nothing: a dashboard set up anew has secrets of its own."""
+    session, bearer = helper.mint_cookie(running.cookie_key()), running.helper_secret()
+    gate_env.vault.clear()
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    assert not helper.cookie_valid(running.cookie_key(), session) and running.helper_secret() != bearer

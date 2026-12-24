@@ -413,11 +413,42 @@ def helper_authorized(request) -> bool:
 
 # ── secrets ───────────────────────────────────────────────────────────────
 
+# The helper's secrets are vaulted (machine audited set) and materialized into
+# its RAM-backed runtime directory. The vault counts whenever it can be opened;
+# the RAM copy the helper already runs on is used only while the vault is
+# locked. A restart, or a worker crash that leaves the vault locked, therefore
+# keeps the gate and the published dashboard behind it up, with every session
+# of the gate valid (design graph://c9d72ea4-feb Q4). No secret gains a copy or
+# a longer life: ramfs holds these by design and a reboot clears it.
+
 COOKIE_FILE = "cookie-secret"
+HELPER_FILE = "helper-secret"
+
+
+class GateSecretUnavailable(RuntimeError):
+    """The vault holds this secret and can't open it now."""
+
+
+def _held(name: str) -> str | None:
+    """What the helper runs on now, read only while the vault is locked."""
+    try:
+        return (runtime_dir() / name).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _vault_row(key: str) -> dict | None:
+    """The machine-vault row, None when there is none. One that can't be
+    opened raises: it exists, and nothing may be minted over it."""
+    row = settings_ops.read_set_key(MACHINE_VAULT_AUDITED_SET_ID, key, org="machine", peers=[])
+    if row is not None and (row.get("vault_error") or row.get("payload") is None):
+        reason = (row.get("vault_error") or {}).get("reason", "unopened")
+        raise GateSecretUnavailable(f"{key} is vaulted but can't be opened here ({reason})")
+    return row
 
 
 def _machine_secret(key: str) -> str:
-    row = settings_ops.read_set_key(MACHINE_VAULT_AUDITED_SET_ID, key, org="machine", peers=[])
+    row = _vault_row(key)
     if row is None:
         value = secrets.token_hex(32)
         settings_ops.write_by_key(MACHINE_VAULT_AUDITED_SET_ID, 1, key, {"value": value}, org="machine")
@@ -426,7 +457,13 @@ def _machine_secret(key: str) -> str:
 
 
 def cookie_secret() -> bytes:
-    return bytes.fromhex(_machine_secret(COOKIE_VAULT_KEY))
+    try:
+        return bytes.fromhex(_machine_secret(COOKIE_VAULT_KEY))
+    except GateSecretUnavailable:
+        held = _held(COOKIE_FILE)
+        if held is None or len(held) != 2 * helper.COOKIE_KEY_BYTES:
+            raise
+        return bytes.fromhex(held)
 
 
 def rotate_cookie_secret() -> None:
@@ -453,7 +490,16 @@ def helper_secret(now: float | None = None) -> str:
     materialization hands the helper the same one; re-minted a day before it
     expires, and the store keeps only its hash."""
     now = time.time() if now is None else now
-    row = settings_ops.read_set_key(MACHINE_VAULT_AUDITED_SET_ID, HELPER_VAULT_KEY, org="machine", peers=[])
+    try:
+        row = _vault_row(HELPER_VAULT_KEY)
+    except GateSecretUnavailable:
+        # The helper keeps the one it has, also past its day: the callbacks
+        # refuse it then, which the gate survives, and a new one is minted
+        # once the vault opens.
+        held = _held(HELPER_FILE)
+        if held is None:
+            raise
+        return held
     current = None
     try:
         current = json.loads(row["payload"]["value"]) if row else None
@@ -602,7 +648,7 @@ def materialize_helper(hostname: str, port: int, dashboard_upstream: str, gated_
     files = {
         "gate.json": json.dumps(projection(hostname, dashboard_upstream, gated_hosts), sort_keys=True).encode(),
         COOKIE_FILE: cookie_secret().hex().encode(),
-        "helper-secret": helper_secret().encode(),
+        HELPER_FILE: helper_secret().encode(),
     }
     assert_memory_backed(RUNTIME_ROOT.parent)
     directory = runtime_dir()
