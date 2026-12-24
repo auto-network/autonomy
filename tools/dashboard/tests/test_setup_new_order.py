@@ -148,7 +148,7 @@ def test_another_browser_can_do_nothing_without_the_code(dashboard):
     state, link, saved, code = other.open(
         "heldState", "handOverLink", ("savePassword", PASSWORD), ("resumeWithRecovery", "not a code"))
     assert state["state"] == "elsewhere"
-    assert link == saved == "The set-up was begun in another browser. Go on there."
+    assert link == saved == "The set-up was begun in another browser, or at another address in this one. Go on there."
     assert "recovery code" in code and unfinished_setup.held(_key())
 
 
