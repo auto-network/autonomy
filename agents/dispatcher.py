@@ -395,7 +395,7 @@ def _bead_prefix_map() -> dict:
     now = time.time()
     if now - _bead_prefix_cache["at"] < 60.0:
         return _bead_prefix_cache["map"]
-    mapping: dict = {}
+    claimed: dict[str, list] = {}
     for org, d in _provisioned_bead_trackers():
         prefix = None
         # The authoritative prefix lives in the DATABASE's config table —
@@ -417,12 +417,27 @@ def _bead_prefix_map() -> dict:
             except Exception:
                 pass
         if prefix:
-            mapping[prefix] = d
+            claimed.setdefault(prefix, []).append((org, d))
         else:
             print(f"  WARNING: org tracker {org} reports no issue_prefix "
                   f"(bd config get issue_prefix / metadata.json); its bead "
                   f"ids cannot route by prefix and id-bearing calls would "
                   f"hit the shared tracker",
+                  file=sys.stderr)
+    # An organization writes its prefix itself. One that two use is that one's
+    # whose name it is, and the shared tracker's belongs to nobody else.
+    mapping: dict = {}
+    said = run_bd(["config", "get", "issue_prefix"], beads_dir=None) if claimed else ""
+    shared = said.splitlines()[0].strip().rstrip("-") if said else ""
+    for prefix, who in claimed.items():
+        if prefix == shared:
+            who = [(o, d) for o, d in who if _tracker_database(d) == _shared_database()]
+        elif len(who) > 1:
+            who = [(o, d) for o, d in who if o == prefix]
+        if who:
+            mapping[prefix] = who[0][1]
+        else:
+            print(f"  WARNING: the prefix {prefix!r:.60} is claimed by a tracker it isn't the one of; its tasks are left out",
                   file=sys.stderr)
     _bead_prefix_cache["at"] = now
     _bead_prefix_cache["map"] = mapping
@@ -566,6 +581,13 @@ def classify_failure(output_dir: str, duration_secs: float) -> str:
 # ── Bead queries ─────────────────────────────────────────────────
 
 
+def _comes_from(bead_id: str, tracker_dir) -> bool:
+    home = _beads_dir_for_args(["show", bead_id])
+    if tracker_dir is None:
+        return home is None or _tracker_database(home) == _shared_database()
+    return home == tracker_dir
+
+
 def get_ready_beads(label_filter: str | None = None) -> list[dict]:
     """Get beads approved for dispatch, optionally filtered by queue label.
 
@@ -609,6 +631,12 @@ def get_ready_beads(label_filter: str | None = None) -> list[dict]:
             continue
         for b in chunk:
             bid = b.get("id")
+            # A task goes by its id alone from here on, so the id has to lead back
+            # to the tracker it came from.
+            if bid and not _comes_from(str(bid), tracker_dir):
+                print(f"  {bid!r:.80} is left out: it's in {tracker_org or 'the shared'} tracker, but its id is another one's",
+                      file=sys.stderr)
+                continue
             if bid and bid not in seen_ids:
                 seen_ids.add(bid)
                 if isinstance(b, dict):

@@ -94,13 +94,16 @@ def test_an_org_dir_naming_the_shared_database_does_not_vouch(trackers, monkeypa
                   None: [{"id": "auto-9", "labels": ["org:boatlore"]},
                          {"id": "auto-1", "labels": ["org:autonomy"]}]}
     monkeypatch.setattr(dispatcher, "run_bd",
-                        lambda args, beads_dir=None: json.dumps(by_tracker[beads_dir]))
+                        lambda args, beads_dir=None: json.dumps(by_tracker[beads_dir]) if args[0] != "config"
+                        else "anc" if beads_dir == trackers["anchore"] else "auto")
+    dispatcher._bead_prefix_cache.update({"at": 0.0, "map": {}})
     beads = {b["id"]: b for b in dispatcher.get_ready_beads()}
     assert {i: b["_tracker_org"] for i, b in beads.items()} == {
         "anc-1": "anchore", "auto-9": None, "auto-1": None}
     assert dispatcher.dispatch_org_for_bead(beads["auto-9"]) == "boatlore"
     assert dispatcher.dispatch_org_for_bead(beads["auto-1"]) == "autonomy"
     assert dispatcher.dispatch_org_for_bead(beads["anc-1"]) == "anchore"
+    dispatcher._bead_prefix_cache.update({"at": 0.0, "map": {}})
 
 
 def test_a_database_named_by_two_org_dirs_is_nobodys_alone(trackers, tmp_path):

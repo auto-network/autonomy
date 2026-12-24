@@ -212,12 +212,19 @@ def three(tmp_path, monkeypatch):
         says(org, json.dumps({"dolt_database": database}))
     asked = []
 
-    def run_bd(_args, beads_dir=None, **_k):
-        asked.append(beads_dir.name if beads_dir else None)
-        prefix = beads_dir.name if beads_dir else "auto"
+    prefixes = {"autonomy": "auto", None: "auto"}
+
+    def run_bd(args, beads_dir=None, **_k):
+        name = beads_dir.name if beads_dir else None
+        prefix = prefixes.get(name, name)
+        if args[0] == "config":
+            return prefix
+        asked.append(name)
         return json.dumps([{"id": f"{prefix}-1", "labels": ["readiness:approved", "org:garden"]}])
     monkeypatch.setattr(disp, "run_bd", run_bd)
-    return SimpleNamespace(says=says, asked=asked)
+    disp._bead_prefix_cache.update({"at": 0.0, "map": {}})
+    yield SimpleNamespace(says=says, asked=asked, prefixes=prefixes)
+    disp._bead_prefix_cache.update({"at": 0.0, "map": {}})
 
 
 def _whose():
@@ -268,3 +275,26 @@ def test_a_workspace_made_meanwhile_counts_in_the_next_round(trackers, monkeypat
     disp.dispatch_cycle(config, [], [])
     workspace_settings.invalidate_caches()
     assert seen == [[], ["shed"]]
+
+
+@pytest.mark.parametrize("prefix,left", [
+    ("garden", {"garden-1", "auto-1"}),                      # another one's name
+    ("auto", {"garden-1", "auto-1"}),                        # the shared tracker's
+    ("shed-tools", {"garden-1", "auto-1", "shed-tools-1"})])
+def test_an_organization_that_takes_anothers_prefix_takes_nothing_with_it(three, prefix, left):
+    three.prefixes["shed"] = prefix
+    found = {b["id"]: b for b in disp.get_ready_beads()}
+    assert set(found) == left
+    assert found["garden-1"]["_tracker_org"] == "garden" and found["auto-1"]["_tracker_org"] is None
+    for bead in found:                                       # closed where it came from
+        home = disp._beads_dir_for_args(["close", bead])
+        assert (home.name if home else None) == {"garden-1": "garden", "auto-1": "autonomy", "shed-tools-1": "shed"}[bead]
+
+
+def test_an_id_that_is_another_ones_is_no_task(three, monkeypatch):
+    """The same id in two trackers: folders, files and what has ended go by it."""
+    real = disp.run_bd
+    monkeypatch.setattr(disp, "run_bd", lambda args, beads_dir=None, **k: real(args, beads_dir=beads_dir) if args[0] == "config" else json.dumps(
+        [{"id": "garden-1"}, {"id": "shed-2"}] if beads_dir and beads_dir.name == "shed" else [{"id": "garden-1", "title": "mine"}]
+        if beads_dir and beads_dir.name == "garden" else [{"id": "shed-3"}, {"id": "auto-2"}]))
+    assert {(b["id"], b.get("title")) for b in disp.get_ready_beads()} == {("garden-1", "mine"), ("shed-2", None), ("auto-2", None)}

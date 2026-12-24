@@ -48,11 +48,11 @@ def test_prefix_discovery_reads_the_config_table(org_tree, monkeypatch):
     def fake_run_bd(args, timeout=15, check=False, beads_dir=None):
         assert args == ["config", "get", "issue_prefix"]
         config_calls.append(beads_dir)
-        return "anc\n"
+        return "anc\n" if beads_dir else "auto\n"
 
     monkeypatch.setattr(disp, "run_bd", fake_run_bd)
     assert disp._bead_prefix_map() == {"anc": org_tree.anchore}
-    assert config_calls == [org_tree.anchore]
+    assert config_calls == [org_tree.anchore, None]          # and the shared one's, which nobody else may have
 
 
 def test_prefix_falls_back_to_metadata_when_config_empty(org_tree, monkeypatch):
