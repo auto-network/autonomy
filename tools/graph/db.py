@@ -73,6 +73,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # removing a table from schema.sql needs no work on an existing DB, and
 # a bump would have forced every live store to re-run the whole schema
 # script under the write lock for nothing.
+# NOR for idx_settings_supersedes (2026-12-24): OVERRIDE_INDEX_DDL below says
+# how existing stores get it.
 _SCHEMA_USER_VERSION = 10
 
 #: Schema-phase migrations as ``(introduced_in, method_name)``, run in order
@@ -105,6 +107,27 @@ _SCHEMA_SECTION_SENTINEL = "-- >>> DERIVED SCHEMA OBJECTS <<<"
 def _one_transaction(script: str) -> str:
     """Wrap a DDL script so executescript commits it once, not per statement."""
     return "BEGIN;\n" + script + "\nCOMMIT;"
+
+
+#: "Which rows override this one", asked after every Settings write
+#: (settings_ops._masked_by_override). Without it each write read the whole
+#: table: 0.3 s with some hundred thousand rows. Hardly any row is an override, so the
+#: index is a few entries. New stores have it from schema.sql; one that exists
+#: gets it from :func:`install_override_index` when the dashboard starts, and
+#: not by a new _SCHEMA_USER_VERSION, which would run the whole schema script
+#: again in every live store, under its write lock.
+OVERRIDE_INDEX_DDL = ("CREATE INDEX IF NOT EXISTS idx_settings_supersedes "
+                      "ON settings(supersedes) WHERE supersedes IS NOT NULL")
+
+
+def install_override_index(db: "GraphDB") -> bool:
+    """Whether *db* got the index just now; False when it has it already or
+    is only read here, and then nothing is locked. Reads go on while it is built, writes wait."""
+    if getattr(db, "read_only", False) or db.conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_settings_supersedes'").fetchone():
+        return False
+    db.conn.execute(OVERRIDE_INDEX_DDL)
+    db.conn.commit()
+    return True
 
 
 def _schema_sections() -> tuple[str, str]:

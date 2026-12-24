@@ -28145,6 +28145,27 @@ def _reconcile_payload_indexes_all_stores() -> None:
             db.close()
 
 
+def _install_override_index_all_stores() -> None:
+    """The index every Settings write needs (graph.db.OVERRIDE_INDEX_DDL), on
+    every store of this machine that lacks it, the operator's own and the
+    machine's too. One store's failure is logged and holds up no other; the
+    next start tries again."""
+    from tools.graph.cross_org import all_store_slugs
+    from tools.graph.db import GraphDB, install_override_index
+
+    for slug in all_store_slugs():
+        try:
+            db = GraphDB.open_org_db(slug, mode="rw")
+            try:
+                began = time.monotonic()
+                if install_override_index(db):
+                    logger.info("the index of Settings overrides was built for %s in %.1f s", slug, time.monotonic() - began)
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("the index of Settings overrides could not be built for %r; its writes stay slow until the next start", slug)
+
+
 async def _on_design_thumbnail_rendered(meta: dict) -> None:
     """A thumbnail landed on disk: drop the catalog caches and tell open
     gallery/viewer pages so the tile fills in without a reload."""
@@ -28555,6 +28576,11 @@ async def _on_startup():
             "payload-index reconciliation sweep failed; continuing startup"
         )
     _mark("reconcile_payload_indexes")
+    try:
+        await asyncio.to_thread(_install_override_index_all_stores)
+    except Exception:
+        logger.exception("the index of Settings overrides: sweep failed; continuing startup")
+    _mark("install_override_index")
     try:
         await asyncio.to_thread(_warm_personal_settings_store)
     except Exception:

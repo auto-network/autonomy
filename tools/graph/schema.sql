@@ -544,6 +544,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_derivations_source_message_unique
 CREATE INDEX IF NOT EXISTS idx_settings_set ON settings(set_id, key);
 CREATE INDEX IF NOT EXISTS idx_settings_schema ON settings(set_id, schema_revision);
 CREATE INDEX IF NOT EXISTS idx_settings_state ON settings(publication_state);
+-- Also OVERRIDE_INDEX_DDL in db.py, which existing stores get at startup.
+CREATE INDEX IF NOT EXISTS idx_settings_supersedes ON settings(supersedes)
+    WHERE supersedes IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_settings_expires_at ON settings(expires_at)
     WHERE expires_at IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_settings_one_base
