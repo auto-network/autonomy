@@ -1,0 +1,31 @@
+{
+    "name": "video_tooling",
+    "version": 1,
+    "summary": "Probe, contact-sheet, scene-detect, and convert video via pinned ffmpeg/ffprobe.",
+    "ops": [
+        {
+            "name": "video_probe",
+            "summary": "Inspect a video file's streams/format.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "video_contact_sheet",
+            "summary": "Generate a grid contact sheet of frames.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "video_scene_detect",
+            "summary": "Detect scene cuts by threshold.",
+            "input_schema": {},
+            "output_schema": {}
+        },
+        {
+            "name": "video_convert",
+            "summary": "Convert between video formats.",
+            "input_schema": {},
+            "output_schema": {}
+        }
+    ]
+}

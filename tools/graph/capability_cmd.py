@@ -55,6 +55,11 @@ def _load_contract(name: str, version: int, *, org: str | None) -> dict:
         ) or {}
         if payload.get("name") == name and int(payload.get("version", 0)) == version:
             return payload
+    from .capability_chain import shipped_contracts
+
+    shipped = shipped_contracts().get(name) or {}
+    if shipped.get("version") == version:       # an organization needs no row for these
+        return shipped
     raise SystemExit(
         f"capability contract not found: {name}@{version}. "
         f"Run 'graph set members autonomy.capability.contract' to list "

@@ -163,31 +163,38 @@ class WorkspaceCapabilityEnableV1(SettingSchema):
         policy in the Settings layer.  The actual edge rules are the same pure
         primitive the workspace launcher consumes.
         """
-        from tools.graph.capability_chain import validate_capability_chain
+        from tools.graph.capability_chain import (
+            shipped_contracts,
+            shipped_implementations,
+            validate_capability_chain,
+        )
 
         _workspace, separator, contract_key = str(key).partition(":")
         if not separator or not contract_key or payload.get("enabled", True) is False:
             return ()
 
-        contract_row = read(
-            "autonomy.capability.contract", contract_key, org=org, peers=None,
-        )
+        def declared(set_id, name, shipped):
+            # In the launcher's order: own, what ships with us, another's.
+            row = read(set_id, name, org=org, peers=[])
+            if row is None and name in shipped:
+                return shipped[name]
+            return (row or read(set_id, name, org=org, peers=None) or {}).get("payload")
+
+        contract = declared("autonomy.capability.contract", contract_key, shipped_contracts())
         install_row = read(
             "autonomy.org.capability.install", contract_key, org=org, peers=[],
         )
         install = (install_row or {}).get("payload")
-        impl_row = None
+        implementation = None
         if isinstance(install, dict) and isinstance(install.get("implementation"), str):
-            impl_row = read(
-                "autonomy.capability.impl", install["implementation"],
-                org=org, peers=None,
-            )
+            implementation = declared(
+                "autonomy.capability.impl", install["implementation"], shipped_implementations())
         _chain, issues = validate_capability_chain(
             contract_key=contract_key,
             enable=payload,
-            contract=(contract_row or {}).get("payload"),
+            contract=contract,
             install=install,
-            implementation=(impl_row or {}).get("payload"),
+            implementation=implementation,
         )
         return issues
 

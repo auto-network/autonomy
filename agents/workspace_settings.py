@@ -38,6 +38,7 @@ from typing import Any
 
 from agents.env_sources import CREDENTIAL_ENV_PREFIX
 from tools.graph import cross_org, ops, org_ops
+from tools.graph.capability_chain import shipped_contracts, shipped_implementations
 from tools.graph.schemas.github_credential import entry_here
 from tools.graph.schemas.registry import get_schema
 from tools.graph.schemas.workspace import (
@@ -844,14 +845,19 @@ def _read_capability_impls(*, org: str | None) -> dict[str, dict]:
     Implementations are typically published in a sharing org and consumed
     by every org that installs them, so peers stay enabled (the default
     cross-org read path) — only canonical/published rows surface from
-    peers (graph://bcce359d-a1d).
+    peers (graph://bcce359d-a1d). What ships with this software goes before
+    a peer's, and the organization's own before both.
     """
     if get_schema(CAPABILITY_IMPL_SET_ID, CAPABILITY_IMPL_REVISION) is None:
         return {}
     out: dict[str, dict] = {}
     # A row counts only at the key it names, and the reading org's own rows
     # are read last so they win over any peer's, whatever its state (E5).
-    for members in _visible_then_own(CAPABILITY_IMPL_SET_ID, org):
+    visible, own = _visible_then_own(CAPABILITY_IMPL_SET_ID, org)
+    for members in (visible, None, own):
+        if members is None:
+            out.update(shipped_implementations())
+            continue
         for m in members:
             name = m.payload.get("name")
             if isinstance(name, str) and name == m.key:
@@ -870,12 +876,14 @@ def _visible_then_own(set_id: str, org: str | None) -> tuple:
 
 
 def _read_capability_contracts(*, org: str | None) -> dict[str, dict]:
-    """Return visible capability contracts keyed by their stable name."""
+    """Return visible capability contracts keyed by their stable name; the
+    same order as :func:`_read_capability_impls`."""
     if get_schema(CAPABILITY_CONTRACT_SET_ID, CAPABILITY_CONTRACT_REVISION) is None:
         return {}
-    out: dict[str, dict] = {}
-    for members in _visible_then_own(CAPABILITY_CONTRACT_SET_ID, org):  # own rows win (E6)
-        out.update((member.key, member.payload) for member in members)
+    visible, own = _visible_then_own(CAPABILITY_CONTRACT_SET_ID, org)
+    out = {member.key: member.payload for member in visible}
+    out.update(shipped_contracts())
+    out.update((member.key, member.payload) for member in own)  # own rows win (E6)
     return out
 
 

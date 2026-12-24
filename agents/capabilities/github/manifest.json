@@ -12,5 +12,11 @@
         "kind": "command",
         "entrypoint": "gh auth status"
     },
+    "tool_paths": ["agents/capabilities/github/bin"],
+    "tool_target": {
+        "source": "agents/capabilities/github/bin",
+        "target": "/opt/github-tools",
+        "expose_commands": ["gh", "declare-review-binding.sh", "declare-pr-amended.sh"]
+    },
     "notes": "Implementation lives in agents/capabilities/github/service.py. Operations exposed under source_control@1: source_control.review.read, source_control.review.refresh, source_control.gates.watch_set. Per the v1 capability model (graph://86e04207-a25), review and merge-gate concerns nest under source_control rather than appearing as separate top-level contracts. Probe runs `gh auth status` inside the live workspace container; the gh shim sends it to the dashboard's gh broker, which names the account whose token the dashboard holds. A session holds no GitHub token."
 }

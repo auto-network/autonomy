@@ -160,7 +160,7 @@ def test_missing_install_is_written_from_the_one_package_implementing_it():
     fix = issues[0].fix
     assert fix[0].startswith("graph set add autonomy.org.capability.install#")
     assert '"implementation": "autonomy/browser"' in fix[0]
-    assert fix[1].endswith("--from agents/capabilities/browser/manifest.json")
+    assert len(fix) == 1               # the package itself needs no row
 
 
 def test_no_package_no_commands():

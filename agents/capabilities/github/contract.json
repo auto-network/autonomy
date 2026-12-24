@@ -1,0 +1,37 @@
+{
+    "name": "source_control",
+    "version": 1,
+    "summary": "Branch and commit state, PR review, and merge-gate state across providers.",
+    "ops": [
+        {
+            "name": "review_read",
+            "summary": "Read the PR review state(s) for a branch (returns a stack ordered by branch position).",
+            "input_schema": {
+                "type": "object"
+            },
+            "output_schema": {
+                "type": "object"
+            }
+        },
+        {
+            "name": "review_refresh",
+            "summary": "Re-fetch the PR review state(s) for a branch (operator-driven).",
+            "input_schema": {
+                "type": "object"
+            },
+            "output_schema": {
+                "type": "object"
+            }
+        },
+        {
+            "name": "gates_watch_set",
+            "summary": "Set the merge-gate watch mode for a branch (subscribed/ignored/default).",
+            "input_schema": {
+                "type": "object"
+            },
+            "output_schema": {
+                "type": "object"
+            }
+        }
+    ]
+}

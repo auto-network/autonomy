@@ -15,10 +15,13 @@ capability and proceeds.
 from __future__ import annotations
 
 import json
+import logging
 import shlex
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
+
+logger = logging.getLogger(__name__)
 
 #: The checked-in capability packages. A missing contract or implementation
 #: row is almost always a package whose declaration was never written to
@@ -92,6 +95,40 @@ def _package_files(filename: str) -> list[tuple[str, dict]]:
     return out
 
 
+def _shipped(filename: str, set_id: str) -> dict[str, dict]:
+    """What the packages of this checkout declare in *filename*, by name, as
+    rows of *set_id* would. Only what lies here counts, never a path or name
+    out of a row."""
+    from tools.graph.schemas import get_schema, validate_payload
+
+    revision = _latest_revision(set_id)
+    schema = get_schema(set_id, revision)
+    out: dict[str, dict] = {}
+    for path, declared in _package_files(filename):
+        payload = {k: v for k, v in declared.items() if k in schema._field_metadata}
+        try:
+            validate_payload(set_id, revision, payload)
+        except ValueError as exc:
+            logger.warning("capability package %s is left out: %s", path, exc)
+            continue
+        out[payload["name"]] = payload
+    return out
+
+
+def shipped_contracts() -> dict[str, dict]:
+    """The contracts that come with this software. They count where an
+    organization has no row of its own, and before a row that another one
+    published: nobody else says what one of our names means. They turn nothing
+    on; that takes the installation and the workspace's grant."""
+    return _shipped("contract.json", "autonomy.capability.contract")
+
+
+def shipped_implementations() -> dict[str, dict]:
+    """The implementations that come with this software, as
+    :func:`shipped_contracts`."""
+    return _shipped("manifest.json", "autonomy.capability.impl")
+
+
 def _package_file(filename: str, name: Any, version: Any) -> str | None:
     for path, data in _package_files(filename):
         if (data.get("name"), data.get("version")) == (name, version):
@@ -161,7 +198,8 @@ def _repair_commands(
         commands.append(_set_add(
             "autonomy.capability.contract", contract_key, f"--from {path}"))
 
-    if implementation is None:
+    # A missing installation names a package of ours: that needs no row.
+    if implementation is None and install is not None:
         path = _package_file("manifest.json", impl_name, impl_version)
         if path is None:
             return ()

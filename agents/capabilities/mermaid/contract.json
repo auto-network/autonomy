@@ -1,0 +1,41 @@
+{
+    "name": "diagram",
+    "version": 1,
+    "summary": "Render a structured diagram source (e.g. Mermaid) to a vector image",
+    "ops": [
+        {
+            "name": "render",
+            "summary": "Render diagram source to SVG",
+            "input_schema": {
+                "properties": {
+                    "source": {
+                        "description": "Diagram source code (Mermaid, dot, etc.)",
+                        "type": "string"
+                    },
+                    "theme": {
+                        "default": "default",
+                        "description": "Optional palette preset name",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "source"
+                ],
+                "type": "object"
+            },
+            "output_schema": {
+                "properties": {
+                    "svg": {
+                        "description": "Rendered SVG markup",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "svg"
+                ],
+                "type": "object"
+            }
+        }
+    ],
+    "notes": "Provider-agnostic contract for diagram rendering. autonomy/mermaid is the first implementation; future implementations could include autonomy/dot (graphviz) or autonomy/plantuml."
+}
