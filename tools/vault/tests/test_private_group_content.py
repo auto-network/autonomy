@@ -396,3 +396,55 @@ def test_a_secured_commit_after_a_removal_fails_closed(org):
     with pytest.raises(StateAdvanceRequired):
         settings_ops.commit_persona_write(pending, sign_record(a, pending.record))
     assert org.reads_group(a, "okapi-key", secured=True) == "v1"
+
+
+def test_a_group_made_after_sign_in_shows_its_rows_without_a_new_one(org):
+    """B's dashboard is signed in; then A charters {A, B} and puts a workspace
+    into the group. B's dashboard lists it with the keys it holds, before any
+    secret was opened there and without signing in again; C's lists nothing."""
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+
+    a, b, c = org.admit(), org.admit(), org.admit()
+    for early in (b, c):
+        org.act_as(early)
+    org.act_as(a)
+    charter = org.charter_private(a, "quokka-crew", [a, b])
+    settings_ops.write_by_key(WORKSPACE_SET_ID, 2, "shed", {
+        "name": "Shed", "image": "autonomy-session-platform"}, org=ORG, vault_group_id=charter.group_id)
+
+    org.act_as(b, unlock=False)
+    assert [row.key for row in settings_ops.list_private(ORG, WORKSPACE_SET_ID)] == ["shed"]
+    assert settings_ops.read_private(ORG, WORKSPACE_SET_ID, "shed") is not None
+    org.act_as(c, unlock=False)
+    assert settings_ops.list_private(ORG, WORKSPACE_SET_ID) == []
+
+
+def test_a_groups_keys_are_taken_up_when_they_are_accepted_and_only_then(org, monkeypatch):
+    """A key whose authority has not arrived waits; the lookup after it was
+    accepted takes it up. A lookup with nothing new takes nothing up again."""
+    from tools.graph.schemas.workspace import WORKSPACE_SET_ID
+    from tools.vault.private_domain import PrivateView
+
+    a, b = org.admit(), org.admit()
+    org.act_as(b)
+    org.act_as(a)
+    charter = org.charter_private(a, "quokka-crew", [a, b])
+    settings_ops.write_by_key(WORKSPACE_SET_ID, 2, "shed", {
+        "name": "Shed", "image": "autonomy-session-platform"}, org=ORG, vault_group_id=charter.group_id)
+    org.act_as(b, unlock=False)
+    accept, taken, recover = PrivateView._accept_key_control, [], PrivateView.recover
+    monkeypatch.setattr(PrivateView, "recover", lambda self, cache: taken.append(1) or recover(self, cache))
+    monkeypatch.setattr(PrivateView, "_accept_key_control", lambda self, seams: None)
+    assert settings_ops.list_private(ORG, WORKSPACE_SET_ID) == [] and taken == []
+    monkeypatch.setattr(PrivateView, "_accept_key_control", accept)
+
+    def busy(*_a):
+        raise OSError("the store is busy")
+    with monkeypatch.context() as once:
+        once.setattr("tools.vault.unlock.recover_organization_generations", busy)
+        with pytest.raises(OSError):
+            settings_ops.list_private(ORG, WORKSPACE_SET_ID)
+    taken.clear()
+    for _ in range(3):
+        assert [row.key for row in settings_ops.list_private(ORG, WORKSPACE_SET_ID)] == ["shed"]
+    assert taken == [1]

@@ -300,6 +300,7 @@ class PrivateView:
         # (graph://cf0d6b23-7ee R13).
         self._content_seen: dict = {}   # pool row key -> (object_id, revision_id)
         self._event_rows: dict = {}     # event id -> pool row keys carrying it
+        self.keys_waiting = False       # accepted since the last recover()
 
     def add_kem_keys(self, kem_keys: dict) -> None:
         for kem_key_id, private in kem_keys.items():
@@ -431,6 +432,7 @@ class PrivateView:
             except Exception as exc:  # noqa: BLE001 — judged again at the next refresh
                 self._key_control_refusals[row_key] = f"{type(exc).__name__}: {str(exc)[:200]}"
                 continue
+            self.keys_waiting = True
             del self._key_control_waiting[row_key]
             self._key_control_refusals.pop(row_key, None)
 
@@ -503,9 +505,11 @@ class PrivateView:
         from tools.vault.unlock import recover_organization_generations
 
         frontier, fold_at, ancestry = self.seams()
-        return recover_organization_generations(
+        taken = recover_organization_generations(
             frontier.genesis_id, self.kem_keys, self.key_control, cache, (fold_at, ancestry),
         )
+        self.keys_waiting = False       # only now: one that failed is tried at the next lookup
+        return taken
 
     # -- epochs -------------------------------------------------------------------
 

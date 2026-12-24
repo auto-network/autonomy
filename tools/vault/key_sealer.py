@@ -394,6 +394,10 @@ class PrivateWriter:
             return None
         # A write first finishes any rewrite a removal left (graph://cf0d6b23-7ee).
         view.refresh(self._cache, self._author(org))
+        if view.keys_waiting:
+            # A group made after this member signed in brings its keys with it.
+            view.recover(self._cache)
+            view.refresh(self._cache, self._author(org))
         if group_id is not None and not is_private_group(view.seams()[0], group_id):
             return None
         return view
