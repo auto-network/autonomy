@@ -212,6 +212,12 @@ class DispatchResult:
     branch_base: str = ""
     labels: list[str] = field(default_factory=list)
     reason: str = ""
+    #: Finished, and not merged because of this computer: no failure of the task's.
+    not_merged_here: bool = False
+
+
+#: How merge_branch begins when this computer is the reason, not the work.
+NOT_MERGED_HERE = "NOT_MERGED_HERE: "
 
 
 @dataclass
@@ -1569,14 +1575,14 @@ def _git_in_task(args: list[str], worktree, *, timeout: float) -> subprocess.Com
     return git_safe.run(args, copy=REPO_ROOT, work_tree=worktree, timeout=timeout)
 
 
-def check_working_tree_clean() -> tuple[bool, str]:
+def check_working_tree_clean(untracked: str = "normal") -> tuple[bool, str]:
     """Check if the working tree is clean (no uncommitted changes).
 
     Returns (is_clean, dirty_files_summary). If dirty, the summary lists
     modified/untracked files so the error message is actionable.
     """
     return working_tree_clean_and_summary(
-        REPO_ROOT, untracked="normal", timeout=10,
+        REPO_ROOT, untracked=untracked, timeout=10,
         git=lambda args, _repo, timeout: _git_here(args, timeout=timeout))
 
 
@@ -1674,9 +1680,13 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
     """Merge a branch into the current HEAD, handling dirty working trees.
 
     If the working tree is dirty, attempts git stash before merging and
-    restores afterward. Returns (success, error_message).
+    restores afterward. Returns (success, error_message). Another run can only
+    do something about a conflict; every other message begins with
+    NOT_MERGED_HERE or STASH_POP_CONFLICT.
     """
-    is_clean, dirty_files = check_working_tree_clean()
+    # A file git doesn't know isn't stashed: an installation has some, and git
+    # itself refuses a merge that would write over one.
+    is_clean, dirty_files = check_working_tree_clean(untracked="no")
     stashed = False
 
     if not is_clean:
@@ -1685,14 +1695,14 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
         uu_files = [line.strip() for line in dirty_files.split(";")
                     if line.strip().startswith("UU ")]
         if uu_files:
-            return False, f"UNMERGED_FILES: {'; '.join(uu_files[:3])}"
+            return False, f"{NOT_MERGED_HERE}UNMERGED_FILES: {'; '.join(uu_files[:3])}"
 
         print(f"  Working tree is dirty: {dirty_files}")
         print(f"  Attempting git stash before merge...")
         stash_result = _git_here(["stash", "push", "-m", f"dispatcher-auto-stash-{bead_id}"], timeout=15)
         if stash_result.returncode != 0:
             msg = (
-                f"Dirty working tree blocks merge and stash failed. "
+                f"{NOT_MERGED_HERE}Dirty working tree blocks merge and stash failed. "
                 f"Dirty files: {dirty_files}. "
                 f"Stash error: {stash_result.stderr.strip()}"
             )
@@ -1713,8 +1723,13 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
 
     merge_ok = merge_result.returncode == 0
     merge_err = merge_result.stderr.strip()
+    conflict = False
 
     if not merge_ok:
+        # Files left in two versions are the work's own conflict, which git
+        # says on its other output. Without any, git couldn't do it here.
+        conflict = bool(_git_here(["ls-files", "--unmerged"], timeout=15).stdout.strip())
+        merge_err = merge_err or merge_result.stdout.strip()
         # Abort the failed merge attempt
         _git_here(["merge", "--abort"], timeout=5)
 
@@ -1743,15 +1758,7 @@ def merge_branch(branch: str, bead_id: str, reason: str) -> tuple[bool, str]:
 
     if merge_ok:
         return True, ""
-    else:
-        if "overwritten by merge" in merge_err or "local changes" in merge_err.lower():
-            msg = (
-                f"Dirty working tree blocked merge even after stash attempt. "
-                f"Error: {merge_err[:200]}"
-            )
-        else:
-            msg = f"Merge conflict: {merge_err[:200]}"
-        return False, msg
+    return False, (f"Merge conflict: {merge_err[:200]}" if conflict else f"{NOT_MERGED_HERE}{merge_err[:200]}")
 
 
 def cleanup_worktree(worktree_path: str) -> None:
@@ -2161,9 +2168,18 @@ def process_decision(dispatch_result: DispatchResult) -> str:
             _maybe_restart_dispatcher(dispatch_result.branch_base)
         else:
             print(f"  Merge: FAILED — {merge_err}")
-            run_bd(["update", bead_id, "--append-notes",
-                    f"merge failed on {dispatch_result.branch}: {merge_err}"])
-            if merge_err.startswith("STASH_POP_CONFLICT:"):
+            if not merge_err.startswith(NOT_MERGED_HERE):   # that one's reason says it all
+                run_bd(["update", bead_id, "--append-notes",
+                        f"merge failed on {dispatch_result.branch}: {merge_err}"])
+            if merge_err.startswith(NOT_MERGED_HERE):
+                # The work is finished and stays where it is. Doing it again
+                # would end the same way, so a person is asked, once.
+                status = "BLOCKED"
+                dispatch_result.not_merged_here = True
+                reason = dispatch_result.reason = (
+                    f"The work is finished, but this computer couldn't merge it: "
+                    f"{merge_err.removeprefix(NOT_MERGED_HERE)} It's kept on the branch {dispatch_result.branch}.")
+            elif merge_err.startswith("STASH_POP_CONFLICT:"):
                 # Host working tree conflict — not retryable by agent.
                 # BLOCKED (not MERGE_FAILED) to prevent auto-retry loop.
                 # No MERGE_RETRY_CONTEXT: agent retries won't fix host's
@@ -3031,7 +3047,7 @@ def _record_run(agent: RunningAgent, result: DispatchResult, *, effective_status
         fc: str | None = None
         if status == "TIMEOUT":
             fc = "timeout"
-        elif (status == "BLOCKED"
+        elif result.not_merged_here or (status == "BLOCKED"
               and "STASH_POP_CONFLICT" in (result.reason or "")):
             # Stash pop conflict is a merge/host issue, not an agent failure
             fc = "merge"
@@ -3266,6 +3282,7 @@ def _update_merge_failure_counter(effective_status: str, result: DispatchResult)
     # cross-bead merge failure counter (working tree is blocking merges).
     is_merge_failure = (
         effective_status == "MERGE_FAILED"
+        or result.not_merged_here
         or (effective_status == "BLOCKED"
             and "STASH_POP_CONFLICT" in (result.reason or ""))
     )

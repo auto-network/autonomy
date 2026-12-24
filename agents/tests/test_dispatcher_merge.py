@@ -100,6 +100,8 @@ class TestMergeBranch:
         mock_run.side_effect = [
             # git merge (fails)
             _completed_process(returncode=1, stderr="CONFLICT (content): Merge conflict in foo.py"),
+            # git ls-files --unmerged
+            _completed_process(stdout="100644 0 1\tfoo.py"),
             # git merge --abort
             _completed_process(),
         ]
@@ -153,6 +155,8 @@ class TestMergeBranch:
             _completed_process(stdout="Saved working directory"),
             # git merge (fails with conflict)
             _completed_process(returncode=1, stderr="CONFLICT in routes.py"),
+            # git ls-files --unmerged
+            _completed_process(stdout="100644 0 1\troutes.py"),
             # git merge --abort
             _completed_process(),
             # git stash pop
@@ -162,7 +166,7 @@ class TestMergeBranch:
         assert ok is False
         assert "Merge conflict" in err
         # Verify stash pop was called to restore local changes
-        pop_call = mock_run.call_args_list[3]
+        pop_call = mock_run.call_args_list[4]
         assert pop_call[0][0] == ["git", "stash", "pop"]
 
     @patch("agents.dispatcher.check_working_tree_clean")
