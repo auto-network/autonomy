@@ -788,7 +788,7 @@ def announcement(paths: list[str]) -> str:
     images = [path for path in paths if path in BASE_INPUTS]
     return (said + ("; the dispatcher restarts" if RESTART_DISPATCHER in actions else "")
             + (f" (because of {', '.join(causes)})" if causes else "")
-            + (f"; ALL SESSION IMAGES are built anew, new sessions wait for theirs (because of {', '.join(images)})" if images else ""))
+            + (f"; ALL SESSION IMAGES are built anew, within a day; new sessions start on the present ones until then (because of {', '.join(images)})" if images else ""))
 
 
 def running_against_checkout(started_on: str) -> dict[str, Any]:

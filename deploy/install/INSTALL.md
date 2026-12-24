@@ -348,8 +348,8 @@ the floor; charm is optional.
 
 ## 10. Updating, removing, troubleshooting
 
-- **Update:** the user does it from the menu. Running sessions go on; the page may
-  be away for a moment and a new session wait some minutes. If the page doesn't
+- **Update:** the user does it from the menu. Running sessions go on, and new
+  ones start as before; only the page may be away for a moment. If it doesn't
   come back, the source's `README.md` has the way back. To have
   a newer release's signature checked, rerun Path B with its file instead.
 - **Remove:** `deploy/remove.sh` from the source shows everything it would delete,
