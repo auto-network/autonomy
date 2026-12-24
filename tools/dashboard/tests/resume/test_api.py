@@ -162,6 +162,9 @@ class TestResumeAuthorization:
         # org — the handler never reads X-Graph-Org, so none is sent. (A
         # conflicting one would now be refused by the middleware; that refusal
         # is proven in test_api_auth_middleware, not simulated here.)
+        test_client._dead_sessions["abc123-def456"] = {
+            "tmux_name": "auto-0414-100000", "is_live": 0, "label": "", "type": "container", "project": "fixture-org",
+            "state": "ENDED", "jsonl_path": resume_env["jsonl_file"], "session_uuid": "abc123-def456"}
         response = test_client.post(
             "/api/session/resume",
             json={"source_id": resume_env["container_source_id"]},
@@ -186,6 +189,24 @@ class TestResumeAuthorization:
         assert response.status_code == 404, response.text
         assert test_client._queued_jobs == [] and test_client._revived == []
 
+    def test_without_a_record_of_it_a_source_is_resumed_by_the_operator_alone(self, test_client, resume_env, as_session, monkeypatch):
+        """Nothing here says which organization's it was, so it would start in the operator's own space."""
+        from tools.dashboard import server
+        body = {"source_id": resume_env["container_source_id"]}
+        response = as_session("/api/session/resume", body)
+        assert [(j.config["org"], j.config["project_id"], j.config["output_dir"]) for j in test_client._queued_jobs] == []
+        assert response.status_code == 404 and response.json() == {"error": f"Source '{body['source_id']}' not found"}
+        # The operator, signed in to a dashboard that asks for it.
+        monkeypatch.setattr(server.unlock_routes, "gate_enforced", lambda: True)
+        assert test_client.post("/api/session/resume", json=body).status_code == 401 and test_client._queued_jobs == []
+        monkeypatch.setattr(server.unlock_routes, "_verified_session_payload",
+                            lambda token: {"v": 1, "sid": "operator", "method": "password", "iat": 1, "exp": 2} if token == "valid-cookie" else None)
+        monkeypatch.setattr(server.unlock_routes.identity_sessions, "check_active", lambda **_kwargs: True)
+        response = test_client.post("/api/session/resume", json=body, headers={
+            "Cookie": f"{server.unlock_routes.SESSION_COOKIE}=valid-cookie", "Origin": "http://testserver"})
+        assert response.status_code == 202, response.text
+        assert len(test_client._queued_jobs) == 1
+
     @pytest.mark.parametrize("who", ["a session", "the operator"])
     def test_a_source_that_calls_itself_a_host_terminal_is_not_resumed(
         self, test_client, resume_env, as_session, who,
@@ -194,7 +215,10 @@ class TestResumeAuthorization:
         body = {"source_id": resume_env["host_terminal_source_id"]}
         response = (as_session("/api/session/resume", body) if who == "a session"
                     else test_client.post("/api/session/resume", json=body))
-        assert response.status_code == 409 and "no record" in response.json()["error"]
+        if who == "a session":
+            assert response.status_code == 404
+        else:
+            assert response.status_code == 409 and "no record" in response.json()["error"]
         assert test_client._queued_jobs == [] and test_client._revived == []
 
     def test_a_row_that_is_no_host_terminal_stays_a_container_whatever_its_name(
@@ -307,7 +331,7 @@ class TestResumeAuthorization:
         assert ("auto-0328-100000" in response.text) == (status == 409)
 
     def test_a_source_whose_session_has_no_row_resumes_in_no_workspace(
-        self, test_client, private_group, monkeypatch,
+        self, test_client, resume_env, monkeypatch,
     ):
         """Nothing here says where it ran, so it gets the generic container:
         no workspace is looked up, so none has to be asked for."""
@@ -318,7 +342,7 @@ class TestResumeAuthorization:
         monkeypatch.setattr(server.workspace_settings, "get_workspace", looked_up)
         # The default model comes from the platform's own workspace; nothing starts there.
         monkeypatch.setattr(server, "_resolve_host_session_model", lambda: "mock-model")
-        assert private_group("other").status_code == 202
+        assert test_client.post("/api/session/resume", json={"source_id": resume_env["container_source_id"]}).status_code == 202
         [job] = test_client._queued_jobs
         assert (job.config["kind"], job.config["project_id"]) == ("container", None)
         launched = {}

@@ -14939,6 +14939,11 @@ async def _resume_session(request, body: dict):
                         or local_session_path(row.get("jsonl_path") or "") != file_path):
                 return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
 
+    # Without a row nothing here says whose it was, and it starts in the
+    # operator's own space: theirs to do.
+    if not live_session and not dead_session and api_auth.require_global_api_authority(request) is not None:
+        return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
+
     for row in (live_session, dead_session):
         if not await asyncio.to_thread(api_auth.may_start_again, request, row):
             return JSONResponse({"error": f"Source '{source_id}' not found"}, status_code=404)
