@@ -7,9 +7,10 @@
 # script runs must never depend on which image family it uses.
 #
 # Order of operations:
-#   1. Kick off /startup.sh in the background as a single compound so
+#   1. Remove the pid files a stopped nested dockerd left behind.
+#   2. Kick off /startup.sh in the background as a single compound so
 #      its exit status lands in /workspace/output/.setup-exit.
-#   2. exec the caller's command.
+#   3. exec the caller's command.
 set -e
 
 # auto-a1jco: emit a single-line setup-phase marker the host watcher reads
@@ -40,6 +41,14 @@ if [ -f "$HOME/.claude.json" ] && command -v jq >/dev/null 2>&1; then
         "$HOME/.claude.json" > "$HOME/.claude.json.tmp" 2>/dev/null \
         && mv -f "$HOME/.claude.json.tmp" "$HOME/.claude.json" \
         || rm -f "$HOME/.claude.json.tmp"
+fi
+
+# A container that restarts keeps /var/run. Its pids start again at 1, so the
+# number in dockerd's old pid file soon names some other process, and dockerd
+# refuses to start ("process with PID N is still running"). Nothing of this
+# container ran before this line, so the files are always stale here.
+if command -v dockerd >/dev/null 2>&1; then
+    sudo -n rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid || true
 fi
 
 if [ -f /startup.sh ]; then
