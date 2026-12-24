@@ -79,9 +79,16 @@
       return TOOL_CHIPS[toolName] || 'sc-chip-default';
     },
 
+    // Claude Code's own line that the sign-in was refused (refused_signin.py):
+    // it stands as "Not answered" under the message, not as the assistant's words.
+    isRefusedSignin(entry) {
+      return !!entry && entry.type === 'assistant_text' && entry.api_error === 'authentication_failed';
+    },
+
     borderClass(entry) {
       if (entry.type === 'tool_use' || entry.type === 'tool_group') return TOOL_BORDERS[entry.tool_name] || 'sc-border-default';
       if (entry.type === 'user') return 'sc-border-user';
+      if (this.isRefusedSignin(entry)) return 'sc-border-user';
       if (entry.type === 'assistant_text') return 'sc-border-assistant';
       if (entry.type === 'thinking') return 'sc-border-thinking';
       if (entry.type === 'system') return 'sc-border-system';

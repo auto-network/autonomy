@@ -63,6 +63,8 @@
       errorSignIn: false, // …and leads to the assistants' sign-in
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
       errorAccess: '',   // …or to the organization's workspace access (its short name)
+      refusedSignin: null, // { state, text, label, href } (refused_signin.told)
+      sentAgain: '',       // the refused line whose message went out once more
       missingKeys: null,  // the keys it runs without: { text, add, again } (missing_keys.told)
       missingSaid: '', missingBusy: false,
       errorAgain: false,  // …and can be started again with what was chosen for it
@@ -3079,15 +3081,51 @@
           var res = await fetch('/api/session/' + encodeURIComponent(this.sessionId || key));
           var info = res.ok ? await res.json() : null;
           if (this.sessionKey !== key) return;
-          if (info) { this.missingKeys = info.missing_keys || null; this.missingSaid = ''; }
+          if (info) { this.missingKeys = info.missing_keys || null; this.missingSaid = ''; this.refusedSignin = info.refused_signin || null; }
         } catch (e) { /* as above */ }
         clearTimeout(this._missingTimer);
-        if (this.missingKeys && this.sessionKey === key) {
+        if ((this.missingKeys || this.signinRefused()) && this.sessionKey === key) {
           this._missingTimer = setTimeout(function again() {
             if (document.hidden) self._missingTimer = setTimeout(again, 20000);
             else self._loadMissingKeys();
           }, 20000);
         }
+      },
+
+      // Whether the last thing this session has to say is that its sign-in was
+      // refused. Read off the conversation, so it goes with the next answer.
+      signinRefused() {
+        for (var i = this.entries.length - 1; i >= 0; i--) {
+          var e = this.entries[i];
+          if (e && (e.type === 'assistant_text' || e.type === 'tool_use')) return this.isRefusedSignin(e);
+        }
+        return false;
+      },
+
+      // Under the last message that got no answer, once one is possible again.
+      canSendAgain(entry) {
+        if (!this.isLive || !this.refusedSignin || this.refusedSignin.state !== 'ready' || !this.signinRefused()) return false;
+        for (var i = this.entries.length - 1; i >= 0; i--) if (this.isRefusedSignin(this.entries[i])) return this.entries[i] === entry && this._refusedWords(i) !== '';
+        return false;
+      },
+      _refusedWords(i) {
+        for (i--; i >= 0; i--) {
+          var e = this.entries[i];
+          if (e.type === 'user') return typeof e.content === 'string' ? e.content : '';
+          if (e.type !== 'system') return '';
+        }
+        return '';
+      },
+      async sendAgain(entry) {
+        var i = this.entries.indexOf(entry), words = i < 0 ? '' : this._refusedWords(i), s = window.getSessionStore(this.sessionKey);
+        if (!words || this.sentAgain || s.outbox && (s.outbox.state === 'sending' || s.outbox.state === 'unconfirmed')) return;
+        this.sentAgain = entry.timestamp || 'now';
+        var ok = await window.stageOutboxSend(this.sessionKey, { localId: window.newOutboxId(), state: 'sending', source: 'manual', text: words, ts: Date.now() }, { tmuxSession: this._tmuxSession });
+        if (ok) this._refetchAfterTimeout();
+        this.sentAgain = '';
+      },
+      async restartSignedIn() {
+        if (await this._missingPost('/restart')) { this.refusedSignin = null; clearTimeout(this._missingTimer); }
       },
 
       addMissingKey(entry) {
@@ -3353,6 +3391,7 @@
         this._lcSetState('loading', '_reset: viewer dismounted/recycled');
         clearTimeout(this._missingTimer);
         this.missingKeys = null;
+        this.refusedSignin = null;
         this.missingSaid = '';
         this.missingBusy = false;
         this.sessionKey = '';

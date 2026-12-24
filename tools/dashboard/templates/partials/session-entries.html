@@ -76,9 +76,9 @@
       <div class="sc-entry"
            :class="[
              borderClass(resolveEntry(dEntry)),
-             hasGap(dIdx) ? 'sc-gap' : '',
+             hasGap(dIdx) && !isRefusedSignin(resolveEntry(dEntry)) ? 'sc-gap' : '',
              resolveEntry(dEntry).type === 'user' ? 'sc-entry-user' : '',
-             resolveEntry(dEntry).type === 'assistant_text' ? 'sc-entry-assistant' : '',
+             resolveEntry(dEntry).type === 'assistant_text' && !isRefusedSignin(resolveEntry(dEntry)) ? 'sc-entry-assistant' : '',
              resolveEntry(dEntry).type === 'thinking' ? 'sc-entry-thinking' : '',
              resolveEntry(dEntry).type === 'system' ? 'sc-entry-system' : '',
              resolveEntry(dEntry).type === 'compact_summary' ? 'sc-entry-compact-summary' : '',
@@ -164,7 +164,13 @@
             </template>
 
             <!-- ── Assistant text (markdown) ───────────────── -->
-            <template x-if="resolveEntry(dEntry).type === 'assistant_text'">
+            <template x-if="isRefusedSignin(resolveEntry(dEntry))">
+              <details class="sc-refused" data-testid="sc-refused"><summary>Not answered</summary><q x-text="resolveEntry(dEntry).content || ''"></q></details>
+            </template>
+            <template x-if="isRefusedSignin(resolveEntry(dEntry)) && typeof canSendAgain === 'function' && canSendAgain(resolveEntry(dEntry))">
+              <button type="button" class="sc-refused-again text-indigo-400 underline" data-testid="sc-refused-again" :disabled="!!sentAgain" @click="sendAgain(resolveEntry(dEntry))">Send it again</button>
+            </template>
+            <template x-if="resolveEntry(dEntry).type === 'assistant_text' && !isRefusedSignin(resolveEntry(dEntry))">
               <div>
                 <div class="flex items-center gap-2 mb-1">
                   <span class="sc-asst-label">ASSISTANT</span>

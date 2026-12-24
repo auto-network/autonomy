@@ -39,6 +39,21 @@ def test_a_session_that_quotes_the_words_or_fails_otherwise_is_not_full():
     assert blocked_after("", other) == "" and blocked_after("full", other) == "full"        # it is no sign of recovery either
 
 
+#: As Claude Code wrote it on 24 December 2026 when its sign-in was refused.
+REFUSED = {"type": "assistant", "isApiErrorMessage": True, "error": "authentication_failed", "apiError": None, "apiErrorStatus": 401,
+           "message": {"model": "<synthetic>", "role": "assistant", "stop_reason": "stop_sequence",
+                       "content": [{"type": "text", "text": "Please run /login \u00b7 API Error: 401 Invalid authentication credentials"}]}}
+
+
+def test_a_refused_sign_in_until_it_really_answers():
+    refused, asked = line(**REFUSED), line(type="user", message={"role": "user", "content": "Are you there?"})
+    assert blocked_after("", refused) == blocked_after("", refused + asked + refused) == blocked_after("signed_out", asked) == "signed_out"
+    assert blocked_after("signed_out", said("Yes.")) == "" and blocked_after("full", refused) == "signed_out"
+    other = line(**{**REFUSED, "message": {**REFUSED["message"], "content": [{"type": "text", "text": "Not logged in \u00b7 Please run /login"}]}})
+    assert blocked_after("", other) == "signed_out"
+    assert blocked_after("", said("Please run /login \u00b7 API Error: 401")) == ""                     # by its kind, never by its words
+
+
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     from tools.dashboard.dao import dashboard_db
@@ -64,3 +79,33 @@ def test_other_machines_hear_of_it():
     remote_sessions.fold_latest(latest, "pub", "session:messages", {"session_id": "s1@pub", "blocked": "", "entries": [{}]}, now=2)
     remote_sessions.fold_latest(latest, "pub", "session:messages", {"session_id": "s2@pub", "entries": [{}]}, now=2)      # an older machine doesn't say
     assert not latest["s1@pub"]["blocked"] and not latest["s2@pub"].get("blocked")
+
+
+def test_what_a_person_reads_of_a_refused_sign_in(db, monkeypatch):
+    from types import SimpleNamespace
+    from tools.dashboard import refused_signin
+    from tools.graph import harness_credentials as hv
+    made = {"at": 1_000.0}
+    monkeypatch.setattr(hv, "list_public", lambda harness, org=None: [SimpleNamespace(id="a/1", public={
+        "alias": "Work", "setup_expires_at": (made["at"] + hv.SETUP_TOKEN_TTL.total_seconds()) * 1000})])
+    db.get_conn().execute("INSERT INTO tmux_sessions (tmux_name, type, project, created_at, state) VALUES ('s1', 'container', 'p', 1, 'ACTIVE')")
+    db.note_session_account("s1", "a/1", since=2_000.0)
+    db.update_blocked("s1", "signed_out")
+    row = {**db.get_session("s1"), "harness": "claude"}
+    assert refused_signin.told(row) == {"state": "refused", "text": "Claude no longer accepts your sign-in, so this session can\u2019t answer.",
+                                        "label": "Sign in to Claude again", "href": "/welcome?assistant=1&renew=claude&account=a%2F1"}
+    shared = refused_signin.told({**row, "account_selection": json.dumps({"source": "acme"})})
+    assert "href" not in shared and "Only whoever shared it" in shared["text"]
+    made["at"] = 3_000.0                                                    # signed in anew: a running session goes on with the old one
+    again = refused_signin.told(row)
+    assert (again["state"], again["label"]) == ("restart", "Start the session again") and "href" not in again and "still uses the old" in again["text"]
+    db.note_session_account("s1", "a/1", since=4_000.0)                     # started again
+    assert db.get_session("s1")["blocked"] == "" and refused_signin.told(db.get_session("s1")) == {"state": "ready"}
+    db.update_blocked("s1", "full")
+    db.note_session_account("s1", "a/1", since=5_000.0)
+    assert db.get_session("s1")["blocked"] == "full" and refused_signin.told(db.get_session("s1")) == {"state": "ready"}
+
+    def broken(*a, **k):
+        raise OSError("locked")
+    monkeypatch.setattr(hv, "list_public", broken)
+    assert refused_signin.told(row)["href"] == "/welcome?assistant=1"

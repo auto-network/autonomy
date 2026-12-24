@@ -899,3 +899,10 @@ body.zoom-compact .sc-phase-chip {
 @media (prefers-reduced-motion: reduce) {
   .lmt-fc-fold, .lmt-fc-chevron { transition: none; }
 }
+
+/* A message whose sign-in was refused: "Not answered", the provider's words behind it. */
+.sc-refused summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; list-style: none; color: #9ca3af; font-size: 13px; text-decoration: underline; text-decoration-color: #4b5563; text-underline-offset: 3px; }
+.sc-refused summary::-webkit-details-marker { display: none; }
+.sc-refused-again { min-height: 44px; font-size: 13px; text-underline-offset: 3px; }
+.sc-refused-again:disabled { opacity: .5; }
+.sc-refused q { display: block; quotes: none; margin: 0 0 8px; padding: 8px 10px; border-radius: 6px; background: #1f2937; color: #d1d5db; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }

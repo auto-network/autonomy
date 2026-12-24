@@ -220,7 +220,7 @@ from tools.dashboard import session_visibility
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
 from tools.dashboard import image_build_worker
-from tools.dashboard import launch_failures
+from tools.dashboard import launch_failures, refused_signin
 from tools.dashboard import session_images_routes
 from tools.dashboard import web_gateway_supervisor
 from tools.dashboard import service_certificate_manager
@@ -9495,6 +9495,10 @@ async def api_session_get(request):
         # person alone: a private group's keys may be named there.
         "missing_keys": await asyncio.to_thread(missing_keys.told, session)
         if derive_lifecycle_state(session) in ("LAUNCHING", "ACTIVE") and _asked_by_the_person(request) else None,
+        # Its assistant's company no longer accepts the sign-in: one line and
+        # the way to sign that account in again. For the person alone, too.
+        "refused_signin": await asyncio.to_thread(refused_signin.told, session)
+        if derive_lifecycle_state(session) == "ACTIVE" and _asked_by_the_person(request) else None,
         "dispatch_nag_enabled": bool(session.get("dispatch_nag")),
         "nag_enabled": bool(session.get("nag_enabled")),
         "nag_interval": session.get("nag_interval"),

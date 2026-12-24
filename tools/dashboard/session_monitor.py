@@ -42,6 +42,7 @@ from pathlib import Path
 from tools.dashboard import tmux_route
 from tools.dashboard import nag_density
 from tools.dashboard import computer_restart
+from tools.dashboard import refused_signin
 from typing import Any, Literal
 
 from tools.dashboard.session_lifecycle_worker import (
@@ -1294,8 +1295,9 @@ def _apply_activity_entries(ts: _TailState, entries: list[dict]) -> str:
 def blocked_after(was: str, entries: list[dict]) -> str:
     """Why the session answers nothing although it runs, after *entries*:
     "full" once its harness could not send the conversation any more ("Prompt is
-    too long"), until it really says or does something again, or compacts. A
-    message to it changes nothing: that is exactly what it cannot read."""
+    too long"), "signed_out" once its company no longer accepted the sign-in;
+    until it really says or does something again, or compacts. A message to it
+    changes nothing: that is exactly what it cannot read or answer."""
     for entry in entries:
         etype = entry.get("type")
         if etype == "assistant_text":
@@ -1304,6 +1306,8 @@ def blocked_after(was: str, entries: list[dict]) -> str:
                 was = ""
             elif error == "prompt_too_long":
                 was = "full"
+            elif error == refused_signin.ERROR:
+                was = refused_signin.SIGNED_OUT
         elif etype in ("tool_use", "compact_summary"):
             was = ""
     return was

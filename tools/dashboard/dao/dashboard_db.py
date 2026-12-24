@@ -1637,12 +1637,21 @@ def _insert_usage_events(conn: sqlite3.Connection, events: list[dict[str, Any]])
     )
 
 
+def last_launch(tmux_name: str) -> float | None:
+    """When the session last (re)launched with an account."""
+    row = get_conn().execute("SELECT MAX(since) FROM session_accounts WHERE tmux_name=?", (tmux_name,)).fetchone()
+    return float(row[0]) if row and row[0] is not None else None
+
+
 def note_session_account(tmux_name: str, account: str, *, since: float) -> None:
     """Record the account a session (re)launched with, from *since* on.
 
     The row's ``harness_token`` is the current account; ``session_accounts``
     keeps every launch's, because a restart can change it and the token
     ledger charges each call to the account of the launch before it.
+
+    A session that starts anew takes its account's sign-in as it is now, so
+    that the last one was refused is over (session_monitor.blocked_after).
     """
     conn = get_conn()
     conn.execute(
@@ -1650,8 +1659,8 @@ def note_session_account(tmux_name: str, account: str, *, since: float) -> None:
         "ON CONFLICT(tmux_name, since) DO UPDATE SET account = excluded.account",
         (tmux_name, since, account),
     )
-    conn.execute("UPDATE tmux_sessions SET harness_token=? WHERE tmux_name=?",
-                 (account, tmux_name))
+    conn.execute("UPDATE tmux_sessions SET harness_token=?, blocked=CASE WHEN blocked='signed_out' THEN '' ELSE blocked END "
+                 "WHERE tmux_name=?", (account, tmux_name))
     conn.commit()
 
 

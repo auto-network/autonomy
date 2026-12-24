@@ -289,3 +289,36 @@ describe('/login is not sent (auto-gq26e)', () => {
     }
   });
 });
+
+describe('a refused sign-in (auto-gq26e)', () => {
+  const refused = { type: 'assistant_text', api_error: 'authentication_failed', content: 'Please run /login' }, user = { type: 'user', content: 'x' };
+  const RENDERER_JS = path.join(REPO_ROOT, 'tools/dashboard/static/js/lib/session-renderer.js');
+  const page = (...entries) => {
+    const h = harness(), sent = [], store = h.windowObj.getSessionStore('auto-test'), box = { window: {}, document: { addEventListener() {} }, console, setTimeout };
+    vm.createContext(box); vm.runInContext(fs.readFileSync(RENDERER_JS, 'utf8'), box);
+    const v = h.makeViewer('auto-test'); v.isRefusedSignin = box.window.SessionRenderer.isRefusedSignin;
+    store.entries = entries; store.isLive = true; v._refetchAfterTimeout = () => {};
+    h.windowObj.stageOutboxSend = (sid, o) => { sent.push(o.text); return Promise.resolve(true); };
+    return { v, sent };
+  };
+  const says = (...entries) => page(...entries).v.signinRefused();
+  it('stands until the session really says or does something', () => {
+    assert.equal(says(user, refused), true);
+    assert.equal(says(user, refused, user), true);
+    assert.equal(says(refused, user, { type: 'assistant_text', content: 'Yes.' }), false);
+    assert.equal(says(refused, { type: 'tool_use', tool_name: 'Read' }), false);
+    assert.equal(says({ type: 'assistant_text', content: 'Please run /login' }), false);
+    assert.equal(says({ type: 'assistant_text', api_error: 'overloaded_error' }), false);
+    assert.equal(says(), false);
+  });
+  it('the last message can go out once more when an answer is possible again, never by itself', async () => {
+    const first = { ...refused }, last = { ...refused }, { v, sent } = page(user, first, { type: 'user', content: 'A short note?' }, last);
+    for (const [state, may] of [[null, false], ['refused', false], ['restart', false], ['ready', true]]) {
+      v.refusedSignin = state && { state }; assert.deepEqual([v.canSendAgain(first), v.canSendAgain(last)], [false, may]);
+    }
+    assert.deepEqual(sent, []);
+    await v.sendAgain(last); assert.deepEqual(sent, ['A short note?']);
+    const other = page({ type: 'crosstalk', content: 'x' }, last); other.v.refusedSignin = { state: 'ready' };
+    assert.equal(other.v.canSendAgain(last), false);
+  });
+});
