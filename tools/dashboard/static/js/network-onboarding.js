@@ -1267,6 +1267,7 @@
     // How strong a password is, as the rule sees it; for the meter.
     passwordStrength: async function () { return (await _deps.load('./ceremony/password-policy.js')).passwordStrength; },
     createPasskey: createPasskey,
+    abandonPasskey: _abandonPasskey,
     restartUnfinished: restartUnfinished,
     // Internals exposed for the L2.B sweep; enforcement lives in the
     // real ceremony paths above.

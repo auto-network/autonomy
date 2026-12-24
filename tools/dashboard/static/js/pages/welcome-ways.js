@@ -16,9 +16,6 @@
   // passwordStrength(), once it is loaded; without it only the length counts
   // here, and the rule still decides when it is saved.
   var measure = null;
-  // When the passkey's row opened: a second tap meant for "Save password"
-  // isn't one on what stands there now.
-  var opened = 0;
 
   window.AutonomyWelcomeWays = {
     waysRead: false,          // whether what is there already is known
@@ -33,6 +30,7 @@
     waysPasswordSet: false,
     waysPasskey: '',          // '', 'made', 'later'
     waysPasskeyOpens: false,
+    waysSettling: false,      // the passkey's row stands there since a moment
     waysBusy: '',             // 'code', 'password', 'passkey'
     waysSaid: '',
     waysError: '',
@@ -141,22 +139,24 @@
         this.waysPassword = '';
         this.waysShown = false;
         this.waysPasswordSet = true;
-        opened = Date.now();
         this.waysToPasskey();
       });
     },
-    // The page stays where it is, and "Create a passkey" is what Enter presses.
+    // The page stays where it is. For a moment the new row's buttons are off,
+    // so that a second tap meant for "Save password" isn't one on what stands
+    // there now; then "Create a passkey" is what Enter presses.
     waysToPasskey() {
-      var self = this;
-      if (!this.$nextTick) return;
-      var at = window.scrollY;
-      this.$nextTick(function () {
-        var button = self.$refs.waysCreate;
-        if (button) button.focus({ preventScroll: true });
-        window.scrollTo(0, at);
-      });
+      var self = this, at = window.scrollY || 0;
+      this.waysSettling = true;
+      if (this.$nextTick) this.$nextTick(function () { window.scrollTo(0, at); });
+      setTimeout(function () {
+        self.waysSettling = false;
+        if (self.$nextTick) self.$nextTick(function () {
+          var button = self.$refs.waysCreate;
+          if (button) button.focus({ preventScroll: true });
+        });
+      }, 600);
     },
-    waysTooSoon() { return Date.now() - opened < 600; },
 
     // ── 3 · the passkey ──
     // The network's address has a door of its own that knows only passkeys
@@ -180,13 +180,14 @@
     // Come back after the password was made: it is asked for once more.
     waysPasskeyNeedsPassword() { return this.waysPasswordSet && !typed; },
     async waysCreatePasskey() {
-      if (this.waysTooSoon()) return;
+      if (this.waysSettling) return;
       if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Type your password.'; return; }
       await this.waysDo('passkey', async function () {
         var made = { opens: false };
         try {
           made = await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
         } catch (e) {
+          if (e && e.abandoned) return;            // given up by "Not now": no error
           // This device has one for this address already: then it is there.
           if (!/already enrolled/.test((e && e.message) || '')) throw this.waysPasskeySays(e);
         }
@@ -205,7 +206,14 @@
       if (e && e.name === 'PasskeyNotUsable') return e;
       return new Error('No passkey was made. Try again, or choose Not now.');
     },
-    waysNotNow() { if (this.waysTooSoon()) return; this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later'; },
+    // Also while the device is waited for: a browser that never answers must
+    // hold nobody up. One that is made after all still counts.
+    waysNotNow() {
+      if (this.waysSettling) return;
+      var ob = window.AutonomyOnboarding;
+      if (this.waysBusy === 'passkey' && ob.abandonPasskey) ob.abandonPasskey();
+      this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later';
+    },
 
     waysContinue() {
       typed = '';

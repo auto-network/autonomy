@@ -13,7 +13,7 @@ const CODE = 'ABCDE-FGHJK-MNPQR';
 const PASSWORD = 'violet anchor teapot drum';
 
 function page({ held = {}, recovery = { printable: CODE, renewed: false }, store, save, passkey = { opens: true }, can = true, local = false, pdf, clipboard, measure } = {}) {
-  const asked = [], events = [];
+  const asked = [], events = [], later = [];
   const answer = (what, value) => async (...a) => { asked.push([what, ...a]); if (value instanceof Error) throw value; return value; };
   const ob = {
     heldState: held instanceof Error ? answer('heldState', held) : answer('heldState', { state: 'here', recoverySaved: false, ...held }),
@@ -23,14 +23,14 @@ function page({ held = {}, recovery = { printable: CODE, renewed: false }, store
   };
   const window = { AutonomyOnboarding: ob, AutonomyRecoveryPdf: pdf && { save: answer('pdf', pdf) },
     dispatchEvent: (e) => events.push(e.type), getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
-  vm.runInNewContext(SRC, { window, Event, console, URL, location: { hostname: 'maya.example.net', origin: 'https://maya.example.net' },
+  vm.runInNewContext(SRC, { window, Event, console, setTimeout: (f, ms) => { later.push([ms, f]); return 0; }, URL, location: { hostname: 'maya.example.net', origin: 'https://maya.example.net' },
     navigator: { clipboard: clipboard && { writeText: answer('clipboard', clipboard) } },
     document: { createRange: () => ({ selectNodeContents() {} }) } });
   const p = Object.assign({ passkeysForHost: 0, userName: 'Maya Chen', onItsComputer: () => local }, window.AutonomyWelcomeWays);
-  return { p, asked, events, names: () => asked.map((a) => a[0]) };
+  return { p, ob, asked, events, later, names: () => asked.map((a) => a[0]) };
 }
 async function toPassword(o) { const x = page(o); await x.p.openWays(); x.p.waysCodeTick = true; await x.p.waysSavedIt(); return x; }
-async function toPasskey(o) { const x = await toPassword(o); x.p.waysPassword = PASSWORD; await x.p.waysSavePassword(); x.p.waysTooSoon = () => false; return x; }
+async function toPasskey(o) { const x = await toPassword(o); x.p.waysPassword = PASSWORD; await x.p.waysSavePassword(); x.p.waysSettling = false; return x; }
 
 it('one after the other, to the end', async () => {
   const { p, asked, events } = await toPasskey();
@@ -156,6 +156,18 @@ describe('the passkey', () => {
     p.waysContinue();
     assert.deepEqual(events, ['autonomy:passkey-skipped', 'autonomy:identity-changed']);
   });
+  it('Not now leads on while the device is still waited for, and the waiting ends', async () => {
+    const { p, ob } = await toPasskey();
+    let stop; const given = [];
+    ob.createPasskey = () => new Promise((_, no) => { stop = no; });
+    ob.abandonPasskey = () => { given.push('up'); stop(Object.assign(new Error('abandoned'), { abandoned: true })); };
+    const waiting = p.waysCreatePasskey();
+    assert.equal(p.waysBusy, 'passkey');
+    p.waysNotNow();
+    await waiting;
+    assert.deepEqual([given, p.waysRow(), p.waysPasskey, p.waysBusy, p.waysError], [['up'], 3, 'later', '', '']);
+    assert.match(KEY, /abandonPasskey: _abandonPasskey/);
+  });
   it('cancelled: it can be tried again, and Not now still goes on', async () => {
     const { p } = await toPasskey({ passkey: new Error('enrollment was cancelled or timed out — try again') });
     await p.waysCreatePasskey();
@@ -204,14 +216,21 @@ describe('the passkey', () => {
     await again.p.openWays();
     assert.equal(again.p.waysRow(), 3);
   });
-  it('a second tap meant for Save password does nothing here', async () => {
-    const { p, names } = await toPassword();
+  it('for a moment the row’s buttons are visibly off: a second tap was meant for Save password', async () => {
+    const { p, names, later } = await toPassword();
     p.waysPassword = PASSWORD;
     await p.waysSavePassword();
+    assert.equal(p.waysSettling, true);
     p.waysNotNow();
     await p.waysCreatePasskey();
     assert.equal(p.waysRow(), 2);
     assert.ok(!names().includes('passkey'));
+    for (const button of ['none', 'create', 'later-button']) assert.match(HTML, new RegExp(`data-testid="ways-passkey-${button}" :disabled="[^"]*waysSettling"`));
+    const [ms, over] = later.pop();
+    assert.equal(ms, 600);
+    over();
+    await p.waysCreatePasskey();
+    assert.equal(p.waysPasskey, 'made');
   });
   it('says what it means to have none: at the network’s address only a passkey opens the door for good', async () => {
     const { p } = await toPasskey();

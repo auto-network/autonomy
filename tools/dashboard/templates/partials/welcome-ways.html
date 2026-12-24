@@ -68,7 +68,7 @@
         <p x-show="waysPasskey === 'later'" data-testid="ways-passkey-later" x-text="waysWithout('later')"></p>
         <template x-if="waysRow() === 2 && !waysPasskeyPossible()"><div class="way-open">
           <p data-testid="ways-passkey-cannot" x-text="waysWithout('cannot')"></p>
-          <div class="way-line"><button type="button" data-testid="ways-passkey-none" @click="waysNotNow(); waysPasskey && waysContinue()">Continue</button></div>
+          <div class="way-line"><button type="button" data-testid="ways-passkey-none" :disabled="waysSettling" @click="waysNotNow(); waysPasskey && waysContinue()">Continue</button></div>
         </div></template>
         <template x-if="waysRow() === 2 && waysPasskeyPossible()"><form class="way-open" method="post" @submit.prevent="waysCreatePasskey()">
           <p data-testid="ways-passkey-before" x-text="waysWithout('before')"></p>
@@ -77,8 +77,8 @@
             <input type="password" class="ob-field" name="password" autocomplete="current-password" aria-label="Your password" placeholder="Your password" x-model="waysPassword" data-testid="ways-passkey-password">
           </div></template>
           <div class="way-line">
-            <button type="submit" x-ref="waysCreate" data-testid="ways-passkey-create" :disabled="!!waysBusy" x-text="waysBusy === 'passkey' ? 'Waiting for your device…' : 'Create a passkey'">Create a passkey</button>
-            <button type="button" class="way-text" data-testid="ways-passkey-later-button" x-show="waysBusy !== 'passkey'" @click="waysNotNow()">Not now</button>
+            <button type="submit" x-ref="waysCreate" data-testid="ways-passkey-create" :disabled="!!waysBusy || waysSettling" x-text="waysBusy === 'passkey' ? 'Waiting for your device…' : 'Create a passkey'">Create a passkey</button>
+            <button type="button" class="way-text" data-testid="ways-passkey-later-button" :disabled="waysSettling" @click="waysNotNow()">Not now</button>
           </div>
           {{ wrong }}
         </form></template>

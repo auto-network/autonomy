@@ -306,6 +306,7 @@
 .ob-theme .way-field { position: relative; } .ob-theme .way-field .ob-field { padding-right: 74px; }
 .welcome.ob-theme .way-field .way-show, .welcome.ob-theme .way-line .way-text { background: transparent !important; color: var(--ob-link) !important; box-shadow: none; }
 .welcome.ob-theme .way-field .way-show { position: absolute; right: 2px; top: 5px; min-height: 44px; padding: 0 12px !important; margin: 0; font: 600 15px/1 var(--ob-sans); }
+.welcome.ob-theme .way-line { gap: 10px 6px; } .welcome.ob-theme .way-line .way-text { padding: 0 8px !important; }  /* both fit beside each other at 390 while one waits */
 .ob-theme .way .ob-check { margin: 0; min-height: 44px; }
 .ob-theme .way-meter { display: flex; align-items: center; gap: 12px; min-height: 20px; margin-top: -4px; --way: var(--ob-al); }
 .ob-theme .way-meter.ok { --way: var(--ob-ink2); } .ob-theme .way-meter.strong { --way: var(--ob-ok); }
