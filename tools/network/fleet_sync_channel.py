@@ -709,7 +709,7 @@ class PeerUnresponsive(ConnectionError):
 
 
 async def wait_alive(awaitable, *, ping, interval_s: float | None = None,
-                     timeout_s: float | None = None):
+                     timeout_s: float | None = None, came=lambda: 0):
     """Await *awaitable* while proving the peer alive.
 
     Whenever nothing has arrived for ``interval_s``, send a ping; the peer is
@@ -719,7 +719,9 @@ async def wait_alive(awaitable, *, ping, interval_s: float | None = None,
     the pong arrived and sits in the socket — resolves as alive the moment
     the loop wakes. ``ping`` is the transport's ``ping()``; a ping that
     cannot even be SENT within ``timeout_s`` (the peer stopped draining our
-    writes) is the same verdict. With ``ping=None`` this is a plain await."""
+    writes) is the same verdict. With ``ping=None`` this is a plain await.
+    *came* counts what has arrived of the awaited thing so far: while it
+    grows the peer is alive, though its pong waits behind the data."""
     if ping is None:
         return await awaitable
     # Read at call time, not bound at definition: the constants are the
@@ -729,9 +731,12 @@ async def wait_alive(awaitable, *, ping, interval_s: float | None = None,
     task = asyncio.ensure_future(awaitable)
     try:
         while True:
+            before = came()
             done, _pending = await asyncio.wait({task}, timeout=interval_s)
             if task in done:
                 return task.result()
+            if came() != before:
+                continue
             try:
                 pong = await asyncio.wait_for(ping(), timeout_s)
             except asyncio.TimeoutError:
@@ -743,6 +748,9 @@ async def wait_alive(awaitable, *, ping, interval_s: float | None = None,
             )
             if task in done:
                 return task.result()
+            if came() != before:
+                pong.cancel()
+                continue
             if pong.done() and not pong.cancelled() and pong.exception() is None:
                 continue   # alive: keep waiting for the data
             raise PeerUnresponsive(
@@ -767,18 +775,22 @@ async def wait_alive(awaitable, *, ping, interval_s: float | None = None,
 SERVE_UNPINGED_AFTER_REPLY_S = 900.0
 
 
-async def wait_bounded_on_wake(awaitable, bound_s: float):
-    """Await *awaitable* for at most ``bound_s`` seconds, judged ON WAKE:
+async def wait_bounded_on_wake(awaitable, bound_s: float, *, came=lambda: 0):
+    """Await *awaitable* for at most ``bound_s`` seconds in which nothing of
+    it arrived (*came* counts what did), judged ON WAKE:
     when the timer fires after a stall of this event loop, the awaitable is
     checked with done() first, so data that arrived during the stall wins
     over the deadline. Raises asyncio.TimeoutError otherwise. The bound is a
     property of the peer's silence, never of this loop's scheduling."""
     task = asyncio.ensure_future(awaitable)
     try:
-        done, _pending = await asyncio.wait({task}, timeout=bound_s)
-        if task in done:
-            return task.result()
-        raise asyncio.TimeoutError()
+        while True:
+            before = came()
+            done, _pending = await asyncio.wait({task}, timeout=bound_s)
+            if task in done:
+                return task.result()
+            if came() == before:
+                raise asyncio.TimeoutError()
     finally:
         if not task.done():
             task.cancel()

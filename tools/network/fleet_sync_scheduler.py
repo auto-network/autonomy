@@ -1720,6 +1720,7 @@ async def bounded_stream_frames(
     # consumer's own apply between frames, can never fail a live peer
     # (auto-fkqz6; the direct channel carries no library keepalive).
     ping = getattr(channel, "ping", None)
+    came = lambda: getattr(channel, "records_received", 0)      # noqa: E731
     allowance = first_allowance_s
     first = True
     while True:
@@ -1727,7 +1728,10 @@ async def bounded_stream_frames(
             # The silence bound is a property of the peer's silence: judged
             # on wake, so a stall of this loop during which the frame arrived
             # is not a silent peer (reviewer auto-0925-123637, auto-fkqz6).
-            item = await wait_bounded_on_wake(wait_alive(stream.__anext__(), ping=ping), allowance)
+            # A message comes in pieces, and each piece is a sign of life: a
+            # large one on a slow line may take longer than the bound.
+            item = await wait_bounded_on_wake(
+                wait_alive(stream.__anext__(), ping=ping, came=came), allowance, came=came)
         except StopAsyncIteration:
             return
         except asyncio.TimeoutError:
@@ -5711,7 +5715,7 @@ class FleetSyncScheduler:
         batch: list[list[AuthoredMutation]] = []
         batch_bytes = 0
         flush_batch = None
-        moved = on_progress or (lambda _received: None)
+        say_it_moves = on_progress or (lambda _received: None)
         #: The candidate that actually connected -- the tier-used readout.
         connected_address: str | None = None
         #: Harness-only trace of (origin[:8], transaction_id, timestamp) per
@@ -5966,7 +5970,7 @@ class FleetSyncScheduler:
                 results = (
                     await asyncio.to_thread(store.apply_many, groups) if groups else []
                 )
-                moved(received)
+                say_it_moves(received)
                 if not groups:
                     return
                 applied = 0
@@ -6010,7 +6014,7 @@ class FleetSyncScheduler:
                 """
                 nonlocal settings_unsaid, settings_said_at
                 await asyncio.to_thread(store.apply_swept_page, items)
-                moved(received)
+                say_it_moves(received)
                 # Settings come long before a first copy ends. Said while it
                 # runs, spaced out, so that a workspace is known once it is
                 # here; whatever is left over is said when the sweep ends.
@@ -6081,7 +6085,7 @@ class FleetSyncScheduler:
                 # before another application message is accepted.
                 authenticator.authorize(machine_pub)
                 received += len(message)
-                moved(received)
+                say_it_moves(received)
                 if message.startswith(_REFUSAL_MAGIC):
                     # Capture — do NOT discard — the peer's digest and build
                     # timestamp, so the fleet view can name WHICH build the

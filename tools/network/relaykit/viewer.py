@@ -62,6 +62,10 @@ class ViewerChannel:
     handshake domain. The relay never receives the fragment key.
     """
 
+    #: Records of streamed replies so far: it grows while a message is still
+    #: on its way, so who waits for the message can tell slow from silent.
+    records_received = 0
+
     def __init__(self, ws, crypto: ChannelCrypto):
         self._ws = ws
         self._crypto = crypto
@@ -233,6 +237,7 @@ class ViewerChannel:
         parts: list[bytes] = []
         while True:
             opened = self._crypto.open_stream_record(await self._next(self._records))
+            self.records_received += 1
             parts.append(opened.chunk)
             if opened.message_end:
                 message = b"".join(parts)
