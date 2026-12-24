@@ -59,7 +59,7 @@
     '#sv .dv-send{flex:none;width:52px;height:48px;display:grid;place-items:center}.dv-send svg{width:36px;height:36px;padding:9px;border-radius:36px;background:var(--mute);fill:none;stroke:var(--sheet);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:background .15s}.dv-ed.has .dv-send svg{background:var(--ink)}',
     '.dv-toast{position:absolute;z-index:4;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;visibility:hidden;transition:opacity .22s,transform .22s,visibility 0s .22s;background:var(--ink);color:var(--sheet);border-radius:14px;display:flex;align-items:center;padding:0 16px;min-height:48px;width:max-content;max-width:calc(100% - 32px);font-weight:550}.dv-toast span{padding:11px 0}.dv-toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .22s,transform .22s}#sv .dv-toast button{min-height:48px;margin-right:-8px;padding:0 10px;font-weight:650;text-decoration:underline;text-underline-offset:3px}',
     '.dv-text.still .dv-s,.dv-text.still .dv-n,.dv-text.still .dv-b,.dv-text.still .dv-b:before{transition:none}',
-    '.dv-s.aimed w{opacity:.42}.dv-s.aimed w.in{opacity:1}',
+    '.dv-s.aimed w{opacity:.42}.dv-s.aimed w.meant_{opacity:1}',
     '@media(prefers-reduced-motion:reduce){.dv,.dv *{transition-duration:.01ms!important}}',
   ].join('\n');
 
@@ -225,7 +225,7 @@
       for (a = i; a > 0 && !ends(all[a - 1]);) a--; for (b = i; b < all.length - 1 && !ends(all[b]);) b++;
       var part = all.slice(a, b + 1).filter(function (x) { return !x.classList.contains('brk'); }), words = part.map(function (x) { return x.textContent; }).join(' '), off = !words || sel.part === words || part.length === all.length;
       if (off) return false;
-      sel.part = words; u.el.classList.add('aimed'); all.forEach(function (x) { x.classList.toggle('in', part.indexOf(x) >= 0); }); return true;
+      sel.part = words; u.el.classList.add('aimed'); all.forEach(function (x) { x.classList.toggle('meant_', part.indexOf(x) >= 0); }); return true;
     }
     function paint(list) {
       sel = list.length ? { units: list, start: list[0].start, end: list[list.length - 1].end, sug: list.length === 1 ? list[0].sug : null, version: doc.version, nth: [list[0].nth[0], list[0].nth[1], list[list.length - 1].nth[1]] } : null;
