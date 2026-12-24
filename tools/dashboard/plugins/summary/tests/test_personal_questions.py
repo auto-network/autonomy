@@ -89,7 +89,8 @@ def test_no_settings_route_writes_a_question_there(org, who):  # noqa: F811
                     said = "dashboard only" if "written only by the dashboard" in str(exc) else str(exc)
                 refused.setdefault(r.path, set()).add(said)
     assert _stored() == before, refused
-    assert runtime.own_rows("personal", ASK_SET_ID) == [(KEY, {**ROW, "ask_id": "q1"})]
+    (key, row), = runtime.own_rows("personal", ASK_SET_ID)          # with the schema's defaults beside it
+    assert key == KEY and row == {**row, **ROW, "ask_id": "q1"}
     # An organization's session doesn't find the row by its id, or hears that it is another's.
     elsewhere = lambda v: of == ORG and (v[0] == 404 or v[0] == 409 and "act in origin org" in v[1])
     why = {path: {v if v == "dashboard only" or not elsewhere(v) else "not theirs" for v in said} for path, said in refused.items()}

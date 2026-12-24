@@ -222,3 +222,66 @@ def test_a_pass_reads_the_cards_once_for_all_handovers(page, reads):  # noqa: F8
     reads.clear()
     runtime.succession().tick(ORG)
     assert times(reads, ASK_SET_ID) == 1
+
+
+def from_a_later_version(set_id, key, row):
+    """A signed row with a field nobody here declares, as sync brings it."""
+    import json
+
+    from tools.graph import settings_ops
+    from tools.graph.schemas import registry
+    cls, was = registry.SCHEMAS[f"{set_id}#1"], None
+    was = cls._field_metadata
+    cls._field_metadata = {**was, "of_later": {"type": "string", "description": "x"}}
+    try:
+        settings_ops.upsert_by_key(set_id, 1, key, {**row, "of_later": "x"}, org=ORG)
+    finally:
+        cls._field_metadata = was
+    db = settings_ops._open_read(ORG, set_id)
+    try:
+        assert "of_later" in json.loads(db.conn.execute("SELECT payload FROM settings WHERE set_id=? AND key=?", (set_id, key)).fetchone()[0])
+    finally:
+        db.close()
+
+
+def test_a_message_of_a_later_version_is_delivered_once(page):  # noqa: F811
+    mail, sent = runtime.message_service(), []
+    mail.deliver, mail.hand = lambda ref, text, cid: sent.append(cid) or True, None
+    from_a_later_version(MESSAGE_SET_ID, "s1@tag:m1", {"to": "s1@alpha", "text": "x", "at": iso(0.01), "delivery": "pending"})
+    row = mail.store.get(ORG, "s1@tag:m1")
+    assert "of_later" not in row and row["attempts"] == 0          # its own fields, with their defaults
+    for _ in range(3):
+        mail.tick(ORG, "@tag:")
+    assert sent == ["message-s1@tag:m1"] and mail.store.get(ORG, "s1@tag:m1")["delivery"] == "delivered"
+
+
+def test_one_row_that_fails_holds_up_no_other(page, monkeypatch):  # noqa: F811
+    from tools.graph import settings_ops
+    mail, sent = runtime.message_service(), []
+    mail.hand, write = None, mail.store.write
+    mail.deliver = lambda ref, text, cid: sent.append(cid) or True
+    for i in range(3):
+        write(ORG, f"s1@tag:m{i}", {"to": "s1@alpha", "text": "x", "at": iso(0.01), "delivery": "pending"})
+
+    def broken(org, key, row):  # noqa: F811
+        if key.endswith("m0"):
+            raise ValueError("no")
+        write(org, key, row)
+    monkeypatch.setattr(mail.store, "write", broken)
+    mail.tick(ORG, "@tag:")
+    assert sent == [f"message-s1@tag:m{i}" for i in range(3)]
+    # The same for the cards.
+    seen_ = []
+    for q in ("a", "b"):
+        card(page, q, "shown", 0)
+    monkeypatch.setattr(page, "_advance", lambda org, key, now, told: seen_.append(key) or 1 / 0)
+    page.tick(ORG, owner="@tag:")
+    assert seen_ == ["s1@tag:a", "s1@tag:b"]
+    # Where nothing can be written at all, the pass ends.
+    monkeypatch.setattr(mail.store, "ready", lambda org: (_ for _ in ()).throw(settings_ops.SettingsUnsigned(ORG, "", "", "no_signer")))
+    for i in range(2):
+        write(ORG, f"s1@tag:n{i}", {"to": "s1@alpha", "text": "x", "at": iso(0.01), "delivery": "pending"})
+    sent.clear()
+    with pytest.raises(settings_ops.SettingsUnsigned):
+        mail.tick(ORG, "@tag:")
+    assert sent == []

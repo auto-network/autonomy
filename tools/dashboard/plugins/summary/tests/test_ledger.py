@@ -102,8 +102,7 @@ def test_a_review_whose_card_cannot_be_written_is_still_recorded(ledger):
     svc.submit("autonomy", "s1", "s1@SJC", "", ASK, subject="s1")
     svc.store.write = lambda *a: 1 / 0
     for _ in range(3):
-        with pytest.raises(ZeroDivisionError):
-            svc.tick("autonomy")
+        svc.tick("autonomy")                    # it holds up no other card (messages.going_on)
     assert [r["use"] for r in ledger()] == [activity.USE] * 3
 
 

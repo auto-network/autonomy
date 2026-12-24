@@ -419,6 +419,17 @@ def _today(set_id: str, row: dict) -> dict:
     return row
 
 
+def _declared(row: dict, payload: dict) -> dict:
+    """*payload* as every other read of Settings gives it: with the schema's
+    defaults, and without a field this version doesn't declare. A later version
+    may have written one; carried along, it had every write of that row refused
+    here, so that a message was sent and never noted as sent, and sent again.
+    What this version then writes doesn't have that field any more."""
+    from tools.graph import settings_ops
+    at = row["set_id"], int(row["schema_revision"])
+    return settings_ops._drop_undeclared_fields(*at, settings_ops._apply_declared_defaults(*at, payload))
+
+
 #: The rows whose key begins with a subject and a colon, as a range: the index
 #: goes straight to them, where comparing the key's beginning reads the whole set.
 _UNDER = '"key" >= ? AND "key" < ?'
@@ -483,7 +494,7 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
         ours = [row for row, persona, _by_persona in rows if operator is not None and persona == operator]
     latest: dict[str, dict] = {}
     for row in ours:
-        latest[row["key"]] = _today(set_id, key_wins(set_id, row["key"], jobs._payload(row)))        # oldest first: the last one wins
+        latest[row["key"]] = _today(set_id, key_wins(set_id, row["key"], _declared(row, jobs._payload(row))))        # oldest first: the last one wins
     out = sorted(latest.items())
     if load is not None:
         load[memo] = out

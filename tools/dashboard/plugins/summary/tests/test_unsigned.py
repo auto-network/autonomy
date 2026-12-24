@@ -167,7 +167,7 @@ def test_a_message_as_well(d):
 def test_the_loop_rests_while_nothing_can_be_signed_and_goes_on_by_itself(d, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     calls = []
-    for name in ("status_service", "overview_service", "waiting_service", "attention_service", "rechecks", "asked_service", "message_service", "succession"):
+    for name in ("status_service", "overview_service", "waiting_service", "attention_service", "rechecks", "asked_service", "message_service", "comment_service", "succession"):
         monkeypatch.setattr(runtime, name, lambda name=name: SimpleNamespace(tick=lambda *a, **kw: calls.append(name), refresh_tasks=lambda org: calls.append(name)))
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(tick=lambda org, owner: calls.append("asks")))
     monkeypatch.setattr(runtime, "refresh_previews", lambda org: calls.append("previews"))

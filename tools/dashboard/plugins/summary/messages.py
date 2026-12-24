@@ -13,6 +13,7 @@ or a section. Contract: the front page's message-replies note, approved
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -39,6 +40,17 @@ UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobo
 MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
                                          "delivered, its record is still on its way: try again in a minute."}
 HANDED = 200                    # messages kept from a hand-over until their rows arrive
+
+
+@contextlib.contextmanager
+def going_on(service, org: str, key: str):
+    """One row the loop can't deal with holds up no other. Where nothing can be
+    written at all, ``ready`` says so and the pass ends."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        service.ready(org)
+        logger.warning("summary: the loop could not deal with %s in %s", key, org, exc_info=True)
 
 
 class MessageService:
@@ -312,14 +324,15 @@ class MessageService:
         now = self.clock()
         rows = self.store.changed(org, self.answers.set_id) if hasattr(self.store, "changed") else self.store.rows(org)
         for key, row in rows:
-            if not self._known_kind(row) or row.get("comment") and not row["comment"].get("handed_at"):
+            if owner not in key or not self._known_kind(row) or row.get("comment") and not row["comment"].get("handed_at"):
                 continue                                # nobody's yet, or taken by its own word (comments.py)
-            if owner in key and row.get("delivery") in ("waiting", "pending") \
-                    and now - asks._ts(row["at"]) < KEEP_S \
-                    and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:
-                self._try(org, key, row)
-            elif owner in key and row.get("delivery") == "delivered" and not row.get("reminded_at"):
-                self._remind(org, key, row, now)
+            with going_on(self, org, key):
+                if row.get("delivery") in ("waiting", "pending") \
+                        and now - asks._ts(row["at"]) < KEEP_S \
+                        and now - asks._ts(row.get("last_attempt_at") or row["at"]) >= asks.DELIVERY_RETRY_S:
+                    self._try(org, key, row)
+                elif row.get("delivery") == "delivered" and not row.get("reminded_at"):
+                    self._remind(org, key, row, now)
 
     def _remind(self, org: str, key: str, row: dict, now: float) -> None:
         """Once, and only when it gets there: a machine that is away is not reminded, it is asked later."""

@@ -1175,13 +1175,14 @@ class AskService:
         Only for asks this machine owns (``owner``: "@<machine tag>:"), so two
         machines that both hold the replicated rows never act twice. It also
         carries out what the operator did on another machine, once it is here."""
+        from tools.dashboard.plugins.summary import messages
         now, rows = self.clock(), self._current_rows(org)
         ops = self._ops(org, [k for k, _r in rows])
         self._keep_left(org, ops)
         for key, row in rows:
             if not self.owns(key, row) or owner and owner.strip("@:") != (row.get("owner") or key.partition(":")[0].rpartition("@")[2]):
                 continue
-            with self._using(key):
+            with messages.going_on(self, org, key), self._using(key):
                 self._advance(org, key, now, key in ops)
 
     def _advance(self, org: str, key: str, now: float, told: bool) -> None:

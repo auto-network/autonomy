@@ -25,6 +25,7 @@ import time
 from typing import Callable
 
 from tools.dashboard.plugins.summary import asks
+from tools.dashboard.plugins.summary.messages import going_on
 
 logger = logging.getLogger(__name__)
 
@@ -279,15 +280,16 @@ class CommentService:
         for key, row in self.rows(org):
             if owner not in key:
                 continue
-            now, stands, c = self.clock(), state(row), row["comment"]
-            if stands == "looking" and now < asks._ts(c["until"]):
-                people = self.people(org) if people is None else people
-                self.choose(org, key, people)
-                self.offer(org, key)
-                if now - asks._ts(row["at"]) >= NOBODY_S and not any(o.get("sent") for o in ((self._row(org, key) or {}).get("comment") or {}).get("offered") or []):
-                    self.hand(org, key)                 # nobody works and nobody is worth waking: ten minutes of nothing help nobody
-            elif stands == "looking" or stands == "taken" and now - asks._ts(c["taken"]["at"]) >= SILENT_S:
-                self.hand(org, key)
+            with going_on(self.messages, org, key):
+                now, stands, c = self.clock(), state(row), row["comment"]
+                if stands == "looking" and now < asks._ts(c["until"]):
+                    people = self.people(org) if people is None else people
+                    self.choose(org, key, people)
+                    self.offer(org, key)
+                    if now - asks._ts(row["at"]) >= NOBODY_S and not any(o.get("sent") for o in ((self._row(org, key) or {}).get("comment") or {}).get("offered") or []):
+                        self.hand(org, key)                 # nobody works and nobody is worth waking: ten minutes of nothing help nobody
+                elif stands == "looking" or stands == "taken" and now - asks._ts(c["taken"]["at"]) >= SILENT_S:
+                    self.hand(org, key)
 
     def hand(self, org: str, key: str) -> None:
         """To the named one, under the same lock as taking; then it is a
