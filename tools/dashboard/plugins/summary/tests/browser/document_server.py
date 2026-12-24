@@ -23,6 +23,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
+from tools.dashboard import store_saves  # noqa: E402
 from tools.dashboard.plugins.summary import documents, messages, runtime  # noqa: E402
 from tools.graph import ops  # noqa: E402
 from tools.graph.db import GraphDB  # noqa: E402
@@ -130,8 +131,13 @@ async def attend(request):
                         status_code=200 if out["status"] == "ok" else 409)
 
 
+NOT_SAVED = store_saves.CLOCKS_DIFFER.format("5 seconds")
+
+
 async def decide(request):
     body = await request.json()
+    if S.get("refuse"):
+        return JSONResponse({"error": NOT_SAVED}, status_code=503)
     out = await asyncio.to_thread(lambda: S["docs"].decide("autonomy", request.path_params["note"], body["message"], keep=body["keep"]))
     return JSONResponse(out, status_code={"conflict": 409, "missing": 404}.get(out["status"], 200))
 
@@ -156,6 +162,8 @@ async def control(request):
     if "runs" in q:                         # the session that was starting is there now
         S.update(live=True, starting=False)
         await asyncio.to_thread(S["docs"].bring, "autonomy", S["note"])
+    if "refuse" in q:
+        S["refuse"] = q["refuse"] == "1"
     if "delay" in q:
         S["delay"] = float(q["delay"])
     if "edit" in q:

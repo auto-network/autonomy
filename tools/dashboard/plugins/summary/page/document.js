@@ -56,7 +56,7 @@
     '#sv .dv-tray .ed{background:var(--sheet)}#sv .dv-tray .tx{touch-action:pan-y}',
     '.dv-ed{display:flex;align-items:flex-end;border-radius:24px;background:var(--sheet)}#sv .dv-tx{flex:1;min-width:0;min-height:48px;max-height:128px;overflow-y:auto;padding:12px 0 12px 18px;font-size:17px;line-height:24px;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;touch-action:pan-y}.dv-tx:empty:before{content:attr(data-hint);color:var(--sub);pointer-events:none}',
     '#sv .dv-send{flex:none;width:52px;height:48px;display:grid;place-items:center}.dv-send svg{width:36px;height:36px;padding:9px;border-radius:36px;background:var(--mute);fill:none;stroke:var(--sheet);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:background .15s}.dv-ed.has .dv-send svg{background:var(--ink)}',
-    '.dv-toast{position:absolute;z-index:4;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;visibility:hidden;transition:opacity .22s,transform .22s,visibility 0s .22s;background:var(--ink);color:var(--sheet);border-radius:14px;display:flex;align-items:center;padding:0 16px;min-height:48px;width:max-content;max-width:calc(100% - 32px);font-weight:550}.dv-toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .22s,transform .22s}#sv .dv-toast button{min-height:48px;margin-right:-8px;padding:0 10px;font-weight:650;text-decoration:underline;text-underline-offset:3px}',
+    '.dv-toast{position:absolute;z-index:4;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;visibility:hidden;transition:opacity .22s,transform .22s,visibility 0s .22s;background:var(--ink);color:var(--sheet);border-radius:14px;display:flex;align-items:center;padding:0 16px;min-height:48px;width:max-content;max-width:calc(100% - 32px);font-weight:550}.dv-toast span{padding:11px 0}.dv-toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .22s,transform .22s}#sv .dv-toast button{min-height:48px;margin-right:-8px;padding:0 10px;font-weight:650;text-decoration:underline;text-underline-offset:3px}',
     '.dv-text.still .dv-s,.dv-text.still .dv-n,.dv-text.still .dv-b,.dv-text.still .dv-b:before{transition:none}',
     '.dv-s.aimed w{opacity:.42}.dv-s.aimed w.in{opacity:1}',
     '@media(prefers-reduced-motion:reduce){.dv,.dv *{transition-duration:.01ms!important}}',
@@ -131,7 +131,7 @@
     function call(path, body, org) {
       var h = { 'Content-Type': 'application/json' }; if (org) h['X-Graph-Org'] = org;
       return fetch(path, { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: h, body: body ? JSON.stringify(body) : undefined }).then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || 'HTTP ' + r.status); e.status = r.status; e.reason = d.reason || d.status; throw e; } return d; });
+        return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || 'HTTP ' + r.status); e.status = r.status; e.said = r.status === 503 ? d.error : ''; e.reason = d.reason || d.status; throw e; } return d; });
       });
     }
     /* the organization it lies in goes with everything after that; one the page doesn't show is the server's to find */
@@ -386,7 +386,7 @@
     /* ---- deciding ---- */
     function act(id, what) { return call('/api/graph/suggestion/' + encodeURIComponent(id) + '/' + what, {}, doc.org); }
     function decide(g, yes) { return g.talk ? call('/api/summary/document/' + encodeURIComponent(note) + '/decide', { message: g.id, keep: yes, org: at_() || undefined }) : act(g.id, yes ? 'keep' : 'put-back'); }
-    function sorry(e) { notice(e.reason === 'passage_changed' ? 'That passage has changed. Have another look.' : 'That didn\u2019t work. Try again.'); refresh(); }
+    function sorry(e) { notice(e.reason === 'passage_changed' ? 'That passage has changed. Have another look.' : e.said || 'That didn\u2019t work. Try again.'); refresh(); }
     /* What was said and answered about these words is settled; what is still on its way, here or elsewhere, is not. */
     function forget(s) { sents = sents.filter(function (m) { return !m.reply || m.end <= s.start || m.start >= s.end; }); }
     var busy = false;
@@ -420,7 +420,7 @@
     };
     function swap(fn) { var u = sel && sel.units[0]; if (!u || calm) { fn(); return; } u.el.style.opacity = .1; setTimeout(function () { var b = u.block; if (b.isConnected) glide(b, fn); else fn(); if (u.el.isConnected) u.el.style.opacity = ''; }, 150); }
     var tt = 0;
-    function notice(words, label, fn) { toast.firstChild.textContent = words; var b = toast.lastChild; b.style.display = label ? '' : 'none'; b.textContent = label || ''; b.onclick = function () { toast.classList.remove('on'); if (fn) fn(); }; toast.style.bottom = sel ? tray.offsetHeight + lift + 12 + 'px' : ''; toast.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { toast.classList.remove('on'); }, 5000); }
+    function notice(words, label, fn) { toast.firstChild.textContent = words; var b = toast.lastChild; b.style.display = label ? '' : 'none'; b.textContent = label || ''; b.onclick = function () { toast.classList.remove('on'); if (fn) fn(); }; toast.style.bottom = sel ? tray.offsetHeight + lift + 12 + 'px' : ''; toast.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { toast.classList.remove('on'); }, Math.max(5000, words.length * 80)); }
 
     /* ---- the text box: the page's own when it has one ---- */
     /* Opened by its address the document can be here before the page is. A plain box stands there at once, and the

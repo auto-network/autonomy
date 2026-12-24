@@ -1442,11 +1442,15 @@ def document_service():
     global _DOCUMENTS
     if _DOCUMENTS is None:
         from tools.dashboard.plugins.summary import documents
+        from tools.dashboard.store_saves import patiently
         from tools.graph import ops as graph_ops
+
+        def patient(write):
+            return lambda *args, **kw: patiently(lambda: write(*args, **kw))
         _DOCUMENTS = documents.DocumentService(
             message_service(), MemorySetStore("DocumentWriterV1") if MOCK else _SetStore(WRITER_SET_ID),
-            read=lambda org, note: graph_ops.note_document(note, org=org), suggest=graph_ops.suggest_wording,
-            keep=graph_ops.keep_suggestion, undo=graph_ops.undo_suggestion, me=my_persona, ended=_ended_here,
+            read=lambda org, note: graph_ops.note_document(note, org=org), suggest=patient(graph_ops.suggest_wording),
+            keep=patient(graph_ops.keep_suggestion), undo=patient(graph_ops.undo_suggestion), me=my_persona, ended=_ended_here,
             starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)))
     return _DOCUMENTS
 

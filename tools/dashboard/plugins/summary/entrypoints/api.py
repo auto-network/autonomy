@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth, remote_api
+from tools.dashboard import api_auth, remote_api, store_saves
 from tools.dashboard.plugins.summary import asked, librarian
 from tools.summaryview import kit
 
@@ -1034,6 +1034,8 @@ def _document_reply(out: dict | None) -> JSONResponse:
 
 def _document_refused(exc: Exception) -> JSONResponse:
     from tools.dashboard.plugins.summary import page_orgs
+    if isinstance(exc, store_saves.NotSaved):
+        return _err(str(exc), 503)
     if isinstance(exc, (page_orgs.Unclear, page_orgs.Unreadable, page_orgs.NotKnownHere)):
         return _not_one(exc, page_orgs)
     return _err(str(exc), 400)
@@ -1185,7 +1187,7 @@ async def post_document_decide(request: Request) -> JSONResponse:
         return out
     try:
         return _document_reply(await asyncio.to_thread(rt.strictly, decide))
-    except (ValueError, LookupError) as exc:
+    except (ValueError, LookupError, store_saves.NotSaved) as exc:
         return _document_refused(exc)
 
 
@@ -1211,7 +1213,7 @@ async def post_document_undo(request: Request) -> JSONResponse:
         return out
     try:
         return _document_reply(await asyncio.to_thread(rt.strictly, undo))
-    except (ValueError, LookupError) as exc:
+    except (ValueError, LookupError, store_saves.NotSaved) as exc:
         return _document_refused(exc)
 
 

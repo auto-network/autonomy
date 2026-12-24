@@ -607,3 +607,29 @@ def test_the_route_takes_what_is_said_about_all_of_it(d, monkeypatch):
     ok = c.post(f"/api/summary/document/{d.note}/say", json={"everything": True, "version": 1, "text": "Is it too long?"})
     assert ok.status_code == 200 and ok.json()["delivered"]
     assert c.post(f"/api/summary/document/{d.note}/say", json={"version": 1, "text": "x"}).status_code == 400
+
+
+def test_a_decision_waits_out_the_clock_and_says_when_it_wasnt_saved(monkeypatch, d):
+    from tools.dashboard import store_saves
+    from tools.network.fleet_sync.compaction import WatermarkError
+    monkeypatch.setattr(runtime, "_DOCUMENTS", None)
+    real = runtime.document_service()                    # its own ways to write, on this desk's messages
+    d.docs.suggest, d.docs.keep_wording, d.docs.undo_wording = real.suggest, real.keep_wording, real.undo_wording
+    monkeypatch.setattr(runtime, "_DOCUMENTS", d.docs)
+    c, _e = client(OPERATOR, monkeypatch)
+    refused, insert = [0], GraphDB.insert_comment
+
+    def behind(self, *a, **kw):
+        if refused[0]:
+            refused[0] -= 1
+            raise WatermarkError(f"write refused before time {time.time_ns() + 4_500_000_000}")
+        return insert(self, *a, **kw)
+    monkeypatch.setattr(GraphDB, "insert_comment", behind)
+    mid = d.talk("Push hard.", "Softer.", "Push gently.")
+    refused[0] = 10 ** 6
+    monkeypatch.setattr(store_saves.clock_wait, "CLOCK_WAIT_S", 0.3)
+    no = c.post(f"/api/summary/document/{d.note}/decide", json={"message": mid, "keep": True})
+    assert (no.status_code, no.json()["error"]) == (503, store_saves.CLOCKS_DIFFER.format("5 seconds")) and d.source() == TEXT
+    refused[0] = 2
+    yes = c.post(f"/api/summary/document/{d.note}/decide", json={"message": mid, "keep": True})
+    assert yes.status_code == 200 and "Push gently." in d.source() and refused == [0]
