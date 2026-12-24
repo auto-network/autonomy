@@ -160,7 +160,7 @@ def test_all_three_say_the_same_sentence_and_what_it_needs(db, kind):
 ABOUT = {"org": "Lending Library", "secret": "GitHub {token}", "entry": "library:github.token"}
 
 
-@pytest.mark.parametrize("kind", launch_failures.NAMED)
+@pytest.mark.parametrize("kind", [k for k in launch_failures.NAMED if k != "code-not-fetched"])
 def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     """The real start: its folder needs a token, and the row, the card and the
     page say which."""
@@ -183,6 +183,36 @@ def test_all_three_name_the_secret_and_its_organization(db, monkeypatch, kind):
     assert (out["broadcast"]["end_reason"], out["broadcast"]["end_needs"]) == (said, out["page"]["needs"])
     assert [(r["end_reason"], r["end_needs"]) for r in out["list"]] == [(said, out["page"]["needs"])]
     assert KEY not in json.dumps(out, default=str) and KEY in _row()
+
+
+def test_what_git_said_stands_in_place_of_the_log(db):
+    """Seen 2026-12-24: "The details are in the dashboard's log" is no answer."""
+    from agents.workspace_manager import CodeNotFetched, WorkspaceError
+
+    failed = CodeNotFetched(WorkspaceError(
+        f"git clone https://x:{KEY}@github.com/library/books.git /data/x failed (cwd=None, rc=128): Cloning into 'x'...\n"
+        f"ssh: Could not resolve hostname github.com: Temporary failure in name resolution\n"
+        "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights"))
+    SessionLifecycleStateWriter().fail("auto-1", phase="preparing", reason=str(failed), **launch_failures.told(failed))
+    out = _everywhere()
+    assert out["page"]["reason"] == ("Its code couldn't be fetched. Git says: \u201cCould not resolve hostname github.com: "
+                                     "Temporary failure in name resolution\u201d.")
+    assert KEY not in json.dumps(out, default=str)
+
+
+@pytest.mark.parametrize("git_says, said", [
+    ("git fetch failed (cwd=/x, rc=1): error: cannot lock ref 'refs/heads/a': is at 1 but expected 2",
+     "cannot lock ref 'refs/heads/a': is at 1 but expected 2"),
+    ("git clone failed (rc=128): remote: Repository not found.\nfatal: repository 'https://u:pw@github.com/a/b.git/' not found",
+     "Repository not found"),
+    ("git clone failed (rc=128): fatal: unable to access 'https://u:pw@github.com/a/b.git/': timed out",
+     "unable to access 'https://github.com/a/b.git/': timed out"),
+    ("git clone failed (rc=128): fatal: " + "x" * 500, "x" * 160),
+])
+def test_one_line_of_git_and_never_a_password(git_says, said):
+    from agents.workspace_manager import CodeNotFetched, WorkspaceError
+
+    assert CodeNotFetched(WorkspaceError(git_says)).about == {"said": said}
 
 
 @pytest.mark.parametrize("about", [None, "x", {}, {"org": 3, "secret": "s", "entry": "e"}])

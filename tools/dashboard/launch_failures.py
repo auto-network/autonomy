@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from string import Formatter
 
 #: The person has to sign in to an assistant first; the page makes a link of it.
 NEEDS_ASSISTANT = "assistant-sign-in"
@@ -43,7 +44,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
 NEEDS_SECRET = "secret:"
 
 #: kind -> sentence, for a failure that names something: the *about* it was
-#: raised with has the organization's name, the secret's, and its vault entry.
+#: raised with has the organization's name, the secret's, and its vault entry;
+#: or what git said, one line that names no command and no secret.
 NAMED = {
     "secret-missing": "To fetch its code it needs your \u201c{secret}\u201d for {org}, which isn't in your "
                       "vault yet. Add it, then start this session again.",
@@ -53,6 +55,7 @@ NAMED = {
                      "Open it with your password, then start this session again.",
     "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
                              "Somebody who manages {org} has to set that first.",
+    "code-not-fetched": "Its code couldn't be fetched. Git says: \u201c{said}\u201d.",
 }
 
 _IN_THE_LOG = " The details are in the dashboard's log."
@@ -85,7 +88,10 @@ def told(exc: BaseException) -> dict:
 
 def _named(kind: str, about: object) -> dict | None:
     names = about if isinstance(about, dict) else {}
-    if not all(isinstance(names.get(k), str) for k in ("org", "secret", "entry")):
+    wanted = {part for _, part, _, _ in Formatter().parse(NAMED[kind]) if part}
+    if kind == "secret-missing":
+        wanted.add("entry")
+    if not all(isinstance(names.get(k), str) and names[k] for k in wanted):
         return None
     return {"reason": NAMED[kind].format(**names),
             "needs": NEEDS_SECRET + names["entry"] if kind == "secret-missing" else None}

@@ -631,7 +631,8 @@ def test_no_other_sign_in_of_the_computer_slips_in(monkeypatch, tmp_path):
 def test_a_fetch_that_fails_otherwise_does_not_ask_for_the_token(monkeypatch, tmp_path):
     failed = _needs(monkeypatch, tmp_path, rows=MAPPED,
                     git_says="fatal: unable to access 'https://github.com/': Could not resolve host: github.com")
-    assert getattr(failed, "kind", None) is None and "Could not resolve host" in str(failed)
+    assert failed.kind == "code-not-fetched" and "Could not resolve host" in str(failed)
+    assert failed.about == {"said": "unable to access 'https://github.com/': Could not resolve host: github.com"}
 
 
 def test_a_damaged_token_keeps_the_general_sentence(monkeypatch, tmp_path):
@@ -645,7 +646,7 @@ def test_a_damaged_token_keeps_the_general_sentence(monkeypatch, tmp_path):
     ("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
      "github-no-token-named"),
     ("Host key verification failed.\nfatal: Could not read from remote repository.", "github-no-token-named"),
-    ("fatal: unable to access 'https://github.com/': Could not resolve host: github.com", None),
+    ("fatal: unable to access 'https://github.com/': Could not resolve host: github.com", "code-not-fetched"),
 ])
 def test_no_token_named_is_said_only_when_github_asks_for_one(monkeypatch, tmp_path, git_says, kind):
     assert getattr(_needs(monkeypatch, tmp_path, rows={}, git_says=git_says), "kind", None) == kind
@@ -653,20 +654,29 @@ def test_no_token_named_is_said_only_when_github_asks_for_one(monkeypatch, tmp_p
 
 NO_KEY = "Host key verification failed.\nfatal: Could not read from remote repository."
 WANTS_ONE = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+NO_ALIAS = ("ssh: Could not resolve hostname github-library: Name or service not known\n"
+            "fatal: Could not read from remote repository.")
 OFFLINE = "fatal: unable to access 'https://github.com/': Could not resolve host: github.com"
 
 
 @pytest.mark.parametrize("url, over_ssh, over_https, kind, tries", [
     # a new computer has no SSH key, and a public repository needs none
     ("git@github.com:library/widgets.git", NO_KEY, None, "fetched", 2),
-    ("git@github-library:library/widgets.git", NO_KEY, None, "fetched", 2),
     ("git@github.com:library/widgets.git", None, None, "fetched", 1),
     ("git@github.com:library/widgets.git", NO_KEY, WANTS_ONE, "github-no-token-named", 2),
-    ("git@github.com:library/widgets.git", NO_KEY, OFFLINE, None, 2),
+    ("git@github.com:library/widgets.git", NO_KEY, OFFLINE, "code-not-fetched", 2),
+    # an alias of ours in the address exists on nobody else's computer: https first
+    ("git@github-library:library/widgets.git", NO_ALIAS, None, "fetched", 1),
+    ("ssh://git@github-library/library/widgets.git", NO_ALIAS, WANTS_ONE, "github-no-token-named", 2),
+    ("git@github-library:library/widgets.git", NO_ALIAS, OFFLINE, "code-not-fetched", 1),
+    # where it does exist, its key still opens a private one
+    ("git@github-library:library/widgets.git", None, WANTS_ONE, "fetched", 2),
+    # github.com itself can't be found: there is no network
+    ("git@github.com:library/widgets.git", NO_ALIAS.replace("github-library", "github.com"), None, "code-not-fetched", 1),
     # asked without a sign-in already, or not GitHub's to answer
     ("https://github.com/library/widgets.git", WANTS_ONE, None, "github-no-token-named", 1),
-    ("git@gitlab.example.com:library/widgets.git", NO_KEY, None, None, 1),
-    ("git@github.com:library/widgets.git", OFFLINE, None, None, 1),
+    ("git@gitlab.example.com:library/widgets.git", NO_KEY, None, "code-not-fetched", 1),
+    ("git@github.com:library/widgets.git", OFFLINE, None, "code-not-fetched", 1),
 ])
 def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
         monkeypatch, tmp_path, url, over_ssh, over_https, kind, tries):
@@ -691,8 +701,7 @@ def test_an_owner_without_a_token_is_tried_once_without_a_sign_in(
     except wm.WorkspaceError as failed:
         got = getattr(failed, "kind", None)
     assert (got, len(seen)) == (kind, tries)
-    if tries == 2:
-        env = seen[1]
+    for env in filter(None, seen):
         given = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
         assert given["credential.helper"] == "" and not any(v for k, v in given.items() if "extraHeader" in k)
 

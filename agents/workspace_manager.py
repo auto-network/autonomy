@@ -104,6 +104,23 @@ class SecretNeeded(WorkspaceError):
         self.about = about
 
 
+class CodeNotFetched(WorkspaceError):
+    """A repository could not be fetched, and it isn't for want of a secret.
+    The text is for the log; a person is told git's own reason, one line of
+    it, which never holds a command or a secret."""
+
+    kind = "code-not-fetched"
+
+    def __init__(self, failed: WorkspaceError):
+        super().__init__(str(failed))
+        lines = [m[1].strip() for line in str(failed).splitlines()
+                 if (m := re.match(r"(?:.*\): )?(?:remote: |ssh: |fatal: |error: )+(.+)", line))]
+        # "Could not read from remote repository" only says that the line before it holds.
+        lines = [line for line in lines if not line.startswith("Could not read from remote")] or lines
+        said = re.sub(r"://[^/@\s]*@", "://", lines[0] if lines else "").rstrip(".")
+        self.about = {"said": said[:160]} if said else None
+
+
 class WorktreeUnread(WorkspaceError):
     """Git gave no answer about a worktree. Nothing may be concluded from it,
     least of all that it holds nothing (auto-4c4yy)."""
@@ -429,9 +446,13 @@ def _without_a_named_token(url: str, org: str | None, exc: WorkspaceError) -> Wo
     *org* names no token for the repository's owner."""
     from agents.capabilities.github.service import GithubCredentialError, github_credential_entry
 
-    if not org or _is_local_url(url) or not sign_in_wanted(exc):
+    if not org or _is_local_url(url):
         return exc
     host, slug = parse_repo_url(url)
+    # An alias of ours is an entry in one computer's own ssh configuration.
+    unknown_alias = host != "github.com" and f"Could not resolve hostname {host}:" in str(exc)
+    if not sign_in_wanted(exc) and not unknown_alias:
+        return exc
     if not github_host(host) or "/" not in slug:
         return exc
     try:
@@ -492,39 +513,57 @@ def ensure_managed_clone(
     (:func:`_owner_git_auth`).
     """
     clone_path = managed_clone_path(url, repos_dir=repos_dir)
-    needed = None
-    try:
-        auth = _owner_git_auth(url, org)
-    except SecretNeeded as exc:
-        # A public repository needs no token: only GitHub knows which it is.
-        needed, auth = exc, _token_git_auth(parse_repo_url(url)[0], None)
-    try:
+
+    def fetch(auth: dict) -> Path:
         with _clone_lock(clone_path):
-            clone = _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                                 auth=auth)
-        if needed is not None:
-            _saw(url, public=True)
-        return clone
-    except WorkspaceError as exc:
-        if needed is not None and sign_in_wanted(exc):
-            _saw(url, public=False)
-            raise needed from exc
-        said = exc if auth else _without_a_named_token(url, org, exc)
-        if not isinstance(said, SecretNeeded) or _SIGN_IN_WANTED[0] in str(exc):
-            raise said
-        # Refused over ssh, where every repository wants a key. A public one is
-        # there for anybody over https, so GitHub is asked that way once.
+            return _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
+                                                auth=auth)
+
+    def as_anybody(otherwise: WorkspaceError | None) -> Path | None:
+        """Fetched from GitHub without a sign-in, as a public repository can
+        be. Where GitHub wants one: *otherwise* is raised, or None returned."""
         try:
-            with _clone_lock(clone_path):
-                clone = _ensure_managed_clone_locked(url, clone_path, git_timeout=git_timeout,
-                                                     auth=_token_git_auth(parse_repo_url(url)[0], None))
-            _saw(url, public=True)
-            return clone
-        except WorkspaceError as again:
-            if not sign_in_wanted(again):
-                raise again from exc
+            clone = fetch(_token_git_auth(parse_repo_url(url)[0], None))
+        except WorkspaceError as exc:
+            if not sign_in_wanted(exc):
+                raise
             _saw(url, public=False)
-            raise said from exc
+            if otherwise is not None:
+                raise otherwise from exc
+            return None
+        _saw(url, public=True)
+        return clone
+
+    try:
+        try:
+            auth = _owner_git_auth(url, org)
+        except SecretNeeded as needed:
+            # A public repository needs no token: only GitHub knows which it is.
+            return as_anybody(needed)
+        if auth or not org or _is_local_url(url):
+            return fetch(auth)
+        host = parse_repo_url(url)[0]
+        if github_host(host) and host != "github.com":
+            # An alias of ours exists in one computer's ssh configuration and
+            # on nobody else's: https first, and ssh for what isn't public.
+            clone = as_anybody(None)
+            if clone is not None:
+                return clone
+        try:
+            return fetch(auth)
+        except WorkspaceError as exc:
+            said = _without_a_named_token(url, org, exc)
+            if not isinstance(said, SecretNeeded):
+                raise
+            if host != "github.com" or _SIGN_IN_WANTED[0] in str(exc):
+                raise said from exc  # GitHub was asked over https already
+            # Refused over ssh, where every repository wants a key.
+            return as_anybody(said)
+    except SecretNeeded:
+        raise
+    except WorkspaceError as exc:
+        failed = CodeNotFetched(exc)
+        raise (failed if failed.about else exc) from exc.__cause__
 
 
 def _saw(url: str, *, public: bool) -> None:
