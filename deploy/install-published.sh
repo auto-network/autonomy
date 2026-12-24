@@ -223,6 +223,10 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
         && echo checked || true
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
+unused_code() {  # unused_code <dashboard container>: said when a person's install code found somebody here
+    docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
+}
+
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
@@ -705,3 +709,6 @@ if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
     echo "Docker commands work in a new terminal window, not yet in this one."
 fi
 echo "Total time: $(( $(date +%s) - T0 )) s"
+if [[ -n "${AUTONOMY_FLEET_INVITE:-}" ]] && UNUSED="$(unused_code autonomy-dashboard-1)"; then
+    printf '\n%s\n' "$UNUSED"
+fi

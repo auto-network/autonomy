@@ -147,6 +147,10 @@ local_door() {  # echoes "checked" when this Docker keeps a localhost port local
         && echo checked || true
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
+unused_code() {  # unused_code <dashboard container>: said when a person's install code found somebody here
+    docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
+}
+
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
@@ -459,11 +463,15 @@ fi
 
 echo
 echo "Node is up. Open it:"
-first_visit "$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
+DASHBOARD="$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
     --filter label=com.docker.compose.service=dashboard)"
+first_visit "$DASHBOARD"
 # This window was open before the docker group existed for this person.
 if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
     echo "Docker commands work in a new terminal window, not yet in this one."
+fi
+if [[ "$ROLE_KIND" == fleet ]] && UNUSED="$(unused_code "$DASHBOARD")"; then
+    printf '\n%s\n' "$UNUSED"; exit 0
 fi
 echo "Next, in the operator's browser:"
 case "$ROLE_KIND" in

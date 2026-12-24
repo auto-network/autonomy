@@ -450,3 +450,17 @@ def test_the_guides_send_the_first_visit_to_the_local_door():
     assert "-p 127.0.0.1:80:8081" in guide
     for text in (guide, (REPO_ROOT / "DEPLOY.md").read_text()):
         assert "# → https://localhost:8080" not in text
+
+
+@BOTH
+@pytest.mark.parametrize("kind,answer,said", [("fleet", "echo 'It was not used.'", True), ("fleet", "return 1", False), ("bare", "echo 'It was not used.'", False)])
+def test_an_unused_install_code_is_the_installers_last_word(script, kind, answer, said):
+    text = script.read_text()
+    start = text.index('if [[ "$ROLE_KIND" == fleet ]]' if script is not INSTALL else 'if [[ -n "${AUTONOMY_FLEET_INVITE:-}" ]]')
+    body = (f"docker() {{ {answer}; }}\nROLE_KIND={kind} DASHBOARD=autonomy-dashboard-1\n"
+            + ("AUTONOMY_FLEET_INVITE=code\n" if kind == "fleet" else "")
+            + _functions(script, ("unused_code",)) + "\n" + text[start:text.index("\nfi\n", start) + 4] + "echo after\n")
+    out = _bash(body)
+    assert ("It was not used." in out) is said
+    # The quickstart's next steps speak of a comparison code: not after this.
+    assert ("after" in out) is (not said or script is INSTALL)
