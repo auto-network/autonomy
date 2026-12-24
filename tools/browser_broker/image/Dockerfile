@@ -3,7 +3,8 @@
 #
 # Branded Google Chrome (auto-8q7oe.3: it reports the Google Chrome brand like
 # a normal install, for +9 MB over patchright's Chromium). Software WebGL via
-# SwiftShader; no GPU passthrough.
+# SwiftShader; no GPU passthrough. patchright knows no Chrome for ARM Linux yet,
+# so there Google's own package is installed the way patchright does on Intel.
 FROM python:3.12-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -17,7 +18,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir patchright==1.63.0 websockets==17.1 jeepney==0.9.0 \
-    && python -m patchright install --with-deps chrome \
+    && if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        python -m patchright install-deps chromium \
+        && python -c 'import urllib.request as u; u.urlretrieve("https://dl.google.com/linux/direct/google-chrome-stable_current_arm64.deb", "/tmp/chrome.deb")' \
+        && apt-get install -y --no-install-recommends /tmp/chrome.deb; \
+    else python -m patchright install --with-deps chrome; fi \
     && rm -rf /var/lib/apt/lists/* /tmp/*
 
 RUN useradd -m -u 1000 browser \
