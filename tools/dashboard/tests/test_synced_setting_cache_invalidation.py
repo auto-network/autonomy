@@ -62,7 +62,7 @@ def flag_rows(monkeypatch):
     {"addresses": (_address(feature_flags.FEATURE_FLAGS_SET_ID),)}, {"gap": True},
 ], ids=["the flag's row", "a gap"])
 def test_a_flag_written_on_the_other_machine_takes_effect_here(flag_rows, arrival):
-    """2026-12-23: switched on at Home, the row reached SJC, and SJC's running
+    """Switched on at one computer, the row reached another, whose running
     dashboard went on serving the flag as off."""
     assert feature_flags.is_enabled("x.on") is False
     flag_rows["x.on"] = True
@@ -79,3 +79,39 @@ def test_another_synced_row_leaves_the_flags_in_memory(flag_rows):
     flag_rows["x.on"] = True
     server._invalidate_synced_setting_caches((_address("autonomy.unrelated.set"),))
     assert feature_flags.is_enabled("x.on") is False
+
+
+def test_a_flag_that_arrives_during_an_unfinished_read_is_not_missed(tmp_path, monkeypatch):
+    """Rebuilt with two synchronizing processes: the row was stored and
+    announced, but the dashboard re-read its flags on a connection that
+    another read still held at the state before, and kept them."""
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDB
+
+    GraphDB.close_all_pooled()
+    orgs = tmp_path / "orgs"
+    orgs.mkdir()
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
+    for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
+        monkeypatch.delenv(name, raising=False)
+    GraphDB.create_org_db("personal", type_="personal", path=orgs / "personal.db").close()
+
+    def store(key):
+        settings_ops.upsert_by_key(
+            feature_flags.FEATURE_FLAGS_SET_ID, 1, key,
+            {"enabled": True, "description": "d", "owner": "o"}, org="personal")
+
+    feature_flags.invalidate_cache(all_orgs=True)
+    try:
+        store("x.first")
+        store("x.second")
+        assert feature_flags.is_enabled("x.on") is False
+        other = settings_ops._open_read("personal").conn.execute("SELECT id FROM settings")
+        assert other.fetchone()                                # begun, not finished
+        store("x.on")
+        server._invalidate_synced_setting_caches((_address(feature_flags.FEATURE_FLAGS_SET_ID),))
+        assert feature_flags.is_enabled("x.on") is True
+        other.close()
+    finally:
+        feature_flags.invalidate_cache(all_orgs=True)
+        GraphDB.close_all_pooled()

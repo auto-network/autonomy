@@ -15,6 +15,7 @@ Spec: graph://40dd9d7a-23a.
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from tools.graph import settings_ops
@@ -48,6 +49,23 @@ def invalidate_cache(*, org: str | None = None, all_orgs: bool = False) -> None:
             _flags_by_org.pop(org, None)
 
 
+def _read_current(org: str | None):
+    """The stored flags as they are now, read on a connection of its own.
+
+    What is read here is kept until the next change, so it must not be old.
+    A thread's reads share one pooled connection, and while any of them is
+    unfinished SQLite shows every other read on it the state from when that
+    one began. Flags re-read at such a moment, just after a new one arrived
+    from another computer, are the old ones, and stay: a likely cause of a
+    flag that was stored here and not served (auto-xhr4x). A new thread has a
+    new connection; it is closed once the thread has ended.
+    """
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flags") as reader:
+        return reader.submit(
+            settings_ops.read_set, FEATURE_FLAGS_SET_ID, org=org, peers=[],
+        ).result()
+
+
 def _flags_snapshot(
     org: "str | None | settings_ops._CallerOrgSentinel",
 ) -> dict[str, dict[str, Any]]:
@@ -55,9 +73,7 @@ def _flags_snapshot(
     with _cache_lock:
         snapshot = _flags_by_org.get(resolved_org)
         if snapshot is None:
-            members = settings_ops.read_set(
-                FEATURE_FLAGS_SET_ID, org=resolved_org, peers=[],
-            )
+            members = _read_current(resolved_org)
             snapshot = {m.key: dict(m.payload or {}) for m in members.members}
             _flags_by_org[resolved_org] = snapshot
         return snapshot
