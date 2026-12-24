@@ -140,3 +140,9 @@ def _default_org() -> str:
     import os
 
     return os.environ.get("AUTONOMY_DEFAULT_ORG", "autonomy")
+
+
+def uses_the_shared_one(org: str | None) -> bool:
+    """Whether the shared tracker is *org*'s: the default organization's and
+    an unscoped caller's. Any other has its own or none."""
+    return not org or org == _default_org()

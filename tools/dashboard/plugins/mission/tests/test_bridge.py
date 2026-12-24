@@ -210,3 +210,16 @@ def test_beads_env_routes_to_org_tracker(monkeypatch, tmp_path):
         k: v for k, v in env.items() if v == str(org_dir)}
     assert env["BEADS_DOLT_SERVER_USER"] == "beads_autonomy"
     assert bridge._beads_env(None)["BEADS_DOLT_SERVER_USER"] == "beads_autonomy"
+
+
+def test_an_organization_without_a_tracker_has_no_tasks_and_nobody_elses(monkeypatch, tmp_path):
+    import subprocess
+
+    import tools.data_paths as data_paths
+    from tools.dashboard import beads_home
+    asked = []
+    monkeypatch.setattr(data_paths, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(beads_home, "elsewhere", lambda _org: None)
+    monkeypatch.setattr(bridge.subprocess, "run", lambda *a, **k: asked.append(a) or subprocess.CompletedProcess(a, 0, "[]", ""))
+    assert bridge._bd(["list"], org="new") is None and asked == []
+    assert bridge._bd(["list"], org="autonomy") == [] and bridge._bd(["list"]) == [] and len(asked) == 2

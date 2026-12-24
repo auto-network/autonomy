@@ -2289,9 +2289,10 @@ def _ensure_dind_volume(session: str, org: str | None) -> str | None:
 
 def _tracker_credentials(org: str | None) -> dict[str, str]:
     """Those of the tracker *org*'s session has; none without a tracker."""
+    from tools.dashboard.beads_home import uses_the_shared_one
     from tools.data_paths import beads_client_env, org_beads_dir
     own = org_beads_dir(org)
-    return beads_client_env(own) if own is not None or session_tracker.shared_is_its_own(org) else {}
+    return beads_client_env(own) if own is not None or uses_the_shared_one(org) else {}
 
 
 def _beads_credential_env_args(org: str | None) -> list[str]:

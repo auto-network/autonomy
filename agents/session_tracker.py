@@ -26,13 +26,6 @@ _ORG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 _MOST = 1 << 20
 
 
-def shared_is_its_own(org: str | None) -> bool:
-    """Whether the shared tracker is this one's: of a session without an
-    organization, and of the organization whose it is."""
-    from tools.dashboard.beads_home import _default_org
-    return not org or org == _default_org()
-
-
 def original(org: str | None, beads_root: Path) -> Path | None:
     """The tracker that is *org*'s, made if it has none yet; None without one."""
     if org:
@@ -44,7 +37,8 @@ def original(org: str | None, beads_root: Path) -> Path | None:
             return Path(ensure_org_beads_dir(str(org), orgs_root=beads_root / "orgs"))
         except Exception as exc:  # noqa: BLE001 -- a session starts without one, too
             logger.warning("beads: org %r has no tracker here and none could be made (%s)", org, exc)
-    return beads_root if shared_is_its_own(org) else None
+    from tools.dashboard.beads_home import uses_the_shared_one
+    return beads_root if uses_the_shared_one(org) else None
 
 
 def folder(org: str | None, *, beads_root: Path, data_root: Path) -> Path:

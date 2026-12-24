@@ -46,8 +46,8 @@ def _beads_env(org: str | None) -> dict:
 
     An org with a provisioned tracker dir gets BEADS_DIR (and that
     tracker's SQL credentials) pointed at it — the same config the
-    launcher mounts as that org's /data/.beads. Everyone else gets the
-    ambient tracker PLUS the shared tracker's credentials: the dolt
+    launcher gives that org's sessions. The organization whose the shared
+    tracker is gets the ambient one PLUS its credentials: the dolt
     server requires per-org SQL auth for every caller, and the
     dashboard's own process env carries none.
     """
@@ -104,6 +104,8 @@ def _bd(args: list[str], org: str | None = None) -> list | dict | None:
     elsewhere = beads_home.elsewhere(org or beads_home._default_org())
     if elsewhere is not None:
         return _bd_elsewhere(elsewhere, args, org)
+    if org_beads_dir(org) is None and not beads_home.uses_the_shared_one(org):
+        return None                     # an organization without a tracker has no tasks
     try:
         result = subprocess.run(
             ["bd", *args, "--json"], capture_output=True, text=True,
