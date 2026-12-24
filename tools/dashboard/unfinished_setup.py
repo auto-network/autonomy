@@ -77,6 +77,8 @@ ALLOWED: dict[str, str] = {
         GET /api/network/remote-access/label/check
         POST /api/network/remote-access/publish
         POST /api/network/remote-access/handoff
+        POST /api/identity/unfinished/carry
+        POST /api/identity/unfinished/carry/take
         POST /api/network/remote-access/gate/handoff
     """,
     "the page itself, and beginning again": """

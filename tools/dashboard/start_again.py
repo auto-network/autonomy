@@ -228,7 +228,7 @@ def start_again() -> str:
     """Do it. Returns what becomes of the name: "free", "stays" or "none".
     The worker ends soon after; the caller ends it as soon as the answer is
     out (:func:`end_worker`)."""
-    from tools.dashboard import unfinished_setup, unlock_routes
+    from tools.dashboard import carried_hold, unfinished_setup, unlock_routes
     from tools.dashboard.dao import identity_sessions
 
     with _LOCK:
@@ -245,6 +245,7 @@ def start_again() -> str:
             # none of the old key's may be there for the next person. If this
             # fails nothing is changed. Whoever still has the hold signs in again.
             identity_sessions.revoke_all(reason="set-up begun again", now=time.time())
+            carried_hold.forget()
         except BaseException:
             unfinished_setup.begins_again(False)        # nothing was changed; it goes on
             raise

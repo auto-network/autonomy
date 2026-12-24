@@ -307,8 +307,8 @@
     return { ok: true, setupFailures: await _finishSetup(armor, hold) };
   }
 
-  // The link of "Open it": today's sign-in (once, ten minutes) with the hold
-  // beside it, both behind the #. On a Tailnet there is no sign-in to carry;
+  // The link of "Open it": today's sign-in (once, ten minutes) with the key to
+  // the hold beside it (once, ten minutes too), both behind the #. On a Tailnet there is no sign-in to carry;
   // the hold signs in there.
   async function handOverLink() {
     var H = await _hold();
@@ -316,9 +316,9 @@
     if (!hold) throw new Error(H.HOLD_ELSEWHERE);
     await _stillSignedIn();
     var tailnet = await _tailnetAddress();
-    if (tailnet) return H.linkWithHold(tailnet + '/welcome', hold);
+    if (tailnet) return await H.linkWithHold(tailnet + '/welcome', hold);
     var link = await _postJson('/api/network/remote-access/handoff', {});
-    return H.linkWithHold(link.url, hold);
+    return await H.linkWithHold(link.url, hold);
   }
 
   // The address when it is a Tailnet's, else null. Only what is recorded:

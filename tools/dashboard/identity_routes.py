@@ -1352,6 +1352,41 @@ def _onto_the_disk() -> None:
         _LOG.warning("the finished key is stored; when it reaches the disk is left to SQLite", exc_info=True)
 
 
+async def post_carry(request: Request) -> JSONResponse:
+    """What a set-up hands over to its final address, sealed (carried_hold.py)."""
+    from tools.dashboard import carried_hold, unlock_routes
+    if unlock_routes.session_from_request(request) is None:
+        return JSONResponse({"ok": False, "error": "sign_in_required"}, status_code=401)
+    body = await _object_of(request)
+    if not await asyncio.to_thread(unfinished_setup.unfinished):
+        return JSONResponse({"ok": False, "error": "This account is finished. Sign in with your password."}, status_code=409)
+    if not carried_hold.keep(body.get("name"), body.get("sealed")):
+        return JSONResponse({"ok": False, "error": "That didn\u2019t work. Try again."}, status_code=400)
+    return JSONResponse({"ok": True})
+
+
+async def post_carry_take(request: Request) -> JSONResponse:
+    """Hand it out, once. Asked before there is a sign-in; the answer is the
+    sealed piece or none, whatever the reason."""
+    from tools.dashboard import carried_hold
+    return JSONResponse({"ok": True, "sealed": carried_hold.take((await _object_of(request)).get("name"))},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _object_of(request: Request) -> dict:
+    """A small JSON object, or an empty one."""
+    raw = b""
+    async for piece in request.stream():
+        raw += piece
+        if len(raw) > 1024:
+            return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 async def start_setup_again(request: Request) -> JSONResponse:
     """GET: what would become of the chosen name. POST {"start_again": true}:
     begin the unfinished set-up again (start_again.py). Only at the computer."""
@@ -2589,6 +2624,8 @@ ROUTES = [
     Route("/api/identity/personal", get_personal, methods=["GET"]),
     Route("/api/identity/personal", post_personal, methods=["POST"]),
     Route("/api/identity/unfinished/start-again", start_setup_again, methods=["GET", "POST"]),
+    Route("/api/identity/unfinished/carry", post_carry, methods=["POST"]),
+    Route("/api/identity/unfinished/carry/take", post_carry_take, methods=["POST"]),
     Route("/api/identity/profile", get_profile, methods=["GET"]),
     Route("/api/identity/profile", patch_profile, methods=["PATCH"]),
     Route("/api/identity/profile/avatar", post_avatar, methods=["POST"]),

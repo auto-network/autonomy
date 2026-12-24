@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from tools.dashboard import first_setup, identity_routes, server, start_again, unfinished_setup, unlock_routes
+from tools.dashboard import carried_hold, first_setup, identity_routes, server, start_again, unfinished_setup, unlock_routes
 from tools.dashboard.tests.test_first_setup import _local, fresh  # noqa: F401 - fixture
 
 BROWSER = Path(__file__).parent / "node_programs" / "setup_browser.mjs"
@@ -81,6 +81,7 @@ def dashboard(fresh, tmp_path, monkeypatch):  # noqa: F811
     yield browser
     run.should_exit = True
     thread.join(10)
+    carried_hold.forget()
     if start_again._clock is not None:
         start_again._clock.cancel()             # it would end this process
     start_again.open_again()
@@ -800,7 +801,7 @@ def test_on_a_tailnet_the_link_leads_to_the_page_with_the_hold(dashboard, monkey
     origin = "https://maya.example-net.ts.net"
     monkeypatch.setattr(remote_access, "stored", lambda: {"mode": "tailscale", "origin": origin, "recorded": True})
     (link,) = dashboard.open("handOverLink")
-    assert link == f"{origin}/welcome#h={dashboard.local[HOLD]}"
+    assert re.fullmatch(re.escape(origin) + r"/welcome#h=[A-Za-z0-9_-]{43}", link) and dashboard.local[HOLD] not in link
     assert not [route for route in dashboard.asked if "handoff" in route]
     # Finished: the address alone; one signs in there with the password.
     assert dashboard.open(("savePassword", PASSWORD), "openAddress")[1] == f"{origin}/"
@@ -850,23 +851,85 @@ def test_a_page_left_open_overnight_goes_on(dashboard, monkeypatch):
     night, hold = "the sign-in runs out", dashboard.local[HOLD]
     _code, link, stored, saved = dashboard.open(
         "newRecovery", night, "handOverLink", night, "storeRecovery", night, ("savePassword", PASSWORD))
-    assert link.startswith("https://home.maya.example/") and link.endswith("&h=" + hold)
+    assert re.fullmatch(r"https://home\.maya\.example/oauth2/handoff#t=[^&]+&h=[A-Za-z0-9_-]{43}", link) and hold not in link
     assert stored == {"saved": True} and saved == {"ok": True} and _opens(PASSWORD), dashboard.asked
 
 
-def test_the_first_question_at_the_final_address_already_knows_the_hold(dashboard):
+def _link(dashboard, monkeypatch) -> str:
+    """What the computer's browser opens at a Tailnet, led to this test's app."""
+    from tools.dashboard import remote_access
+
+    monkeypatch.setattr(remote_access, "stored", lambda: {"mode": "tailscale", "origin": "https://maya.example-net.ts.net", "recorded": True})
+    return dashboard.base + dashboard.open("handOverLink")[0].partition(".ts.net")[2]
+
+
+def test_the_first_question_at_the_final_address_already_knows_the_hold(dashboard, monkeypatch):
     """At a Tailnet the link leads straight to the page, and no sign-in comes along."""
     _begun(dashboard)
     there = Browser(dashboard.base)
-    url = f"{dashboard.base}/welcome?a=1#step&h={dashboard.local[HOLD]}"
-    (state,) = there.open("heldState", url=url)
-    assert state["state"] == "here" and there.session == dashboard.local and there.local == {}
+    url = _link(dashboard, monkeypatch).replace("/welcome#", "/welcome?a=1#step&")
+    (looks,) = there.open("two looks at once", url=url)
+    assert [look["state"] for look in looks] == ["here", "here"]
+    assert there.session == dashboard.local and there.local == {}
     assert there.url == f"{dashboard.base}/welcome?a=1#step" and "autonomy_dashboard_session" in there.cookies
     # Opened in the browser that has it for good, the link doesn't make it the tab's.
     kept = dict(dashboard.local)
-    assert dashboard.open("heldState", url=url)[0]["state"] == "here"
+    assert dashboard.open("heldState", url=_link(dashboard, monkeypatch))[0]["state"] == "here"
     assert (dashboard.local, dashboard.session) == (kept, {})
+    # Loaded anew the tab still has it.
     assert there.open("heldState", ("savePassword", PASSWORD))[1] == {"ok": True} and _opens(PASSWORD)
+
+
+def test_a_link_never_carries_the_hold_and_opens_once(dashboard, monkeypatch):
+    _begun(dashboard)
+    url, hold = _link(dashboard, monkeypatch), dashboard.local[HOLD]
+    key = url.partition("#h=")[2]
+    ((name, (sealed, _until)),) = carried_hold._open.items()
+    assert hold not in url and not {key, hold} & {name, sealed} and key not in name + sealed
+    assert Browser(dashboard.base).open("heldState", url=url)[0]["state"] == "here"
+    later = Browser(dashboard.base)
+    state, saved = later.open("heldState", ("savePassword", PASSWORD), url=url)
+    assert state["state"] == "elsewhere" and saved != {"ok": True} and later.session == {}
+    # The computer's own browser goes on and makes another one.
+    assert Browser(dashboard.base).open("heldState", url=_link(dashboard, monkeypatch))[0]["state"] == "here"
+
+
+@pytest.mark.parametrize("what", ["ten minutes are over", "the dashboard was restarted", "the password was saved"])
+def test_a_link_that_came_too_late_opens_nothing(dashboard, monkeypatch, what):
+    _begun(dashboard)
+    if what == "ten minutes are over":
+        monkeypatch.setattr(carried_hold, "OPEN_S", 0)
+    url = _link(dashboard, monkeypatch)
+    if what == "the dashboard was restarted":
+        carried_hold.forget()
+    elif what == "the password was saved":
+        assert dashboard.open(("savePassword", PASSWORD)) == [{"ok": True}] and carried_hold._open == {}
+    (state,) = Browser(dashboard.base).open("heldState", url=url)
+    assert state["state"] == ("finished" if what == "the password was saved" else "elsewhere")
+
+
+def test_a_line_that_breaks_while_a_link_is_opened_leaves_it_whole(dashboard, monkeypatch):
+    _begun(dashboard)
+    there = Browser(dashboard.base)
+    url = _link(dashboard, monkeypatch)
+    said, again = there.open("heldState", "heldState", url=url, drop=["POST /api/identity/unfinished/carry/take"])
+    assert "state" not in said and again["state"] == "here"
+
+
+def test_who_may_hand_over_and_who_may_take(dashboard):
+    import httpx
+
+    _begun(dashboard)
+    ask = lambda path, body, **kw: httpx.post(f"{dashboard.base}/api/identity/unfinished/{path}", json=body, headers={"origin": dashboard.base}, timeout=30, **kw)  # noqa: E731
+    name, sealed = "ab" * 32, "x" * 95
+    assert ask("carry", {"name": name, "sealed": sealed}).status_code == 401
+    for bad in ({}, {"name": "ab", "sealed": sealed}, {"name": name, "sealed": "x" * 5000}, {"name": name, "sealed": {"a": 1}}):
+        assert ask("carry", bad, cookies=dashboard.cookies).status_code == 400
+    for n in range(12):
+        assert ask("carry", {"name": f"{n:064x}", "sealed": sealed}, cookies=dashboard.cookies).status_code == 200
+    assert len(carried_hold._open) == carried_hold.MAX_OPEN
+    first, second, never = (ask("carry/take", {"name": n}).json() for n in (f"{11:064x}", f"{11:064x}", "cd" * 32))
+    assert first == {"ok": True, "sealed": sealed} and second == never == {"ok": True, "sealed": None}
 
 
 def test_two_tabs_of_one_browser_never_lose_the_hold_of_the_key_that_was_made(dashboard):

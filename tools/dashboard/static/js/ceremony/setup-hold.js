@@ -142,6 +142,11 @@ export async function findHold(armor) {
   for (const hold of [...kept, ...(await onDisk('readonly', (holds) => holds.getAll()) || [])]) {
     if (await fits(hold)) { keepHold(hold); tries().forEach(dropTry); return true; }
   }
+  // Else it is the key of a link, for one use.
+  const key = holdIn('sessionStorage');
+  const carried = await (carrying[key] ||= takeCarried(key).catch((e) => { delete carrying[key]; throw e; }));
+  if (carried && await fits(carried)) return keepHold(carried, 'sessionStorage');
+  if (holdIn('sessionStorage') === key) drop('sessionStorage');
   return false;
 }
 
@@ -151,22 +156,56 @@ export async function forgetHold() {
   await onDisk('readwrite', (holds) => holds.clear());
 }
 
-/** *url* with the hold behind the #, beside what stands there. */
-export function linkWithHold(url, hold) {
+// A link never carries the hold, but a key for one use: the hold lies sealed
+// with it in the dashboard's memory (carried_hold.py), for ten minutes, and is
+// gone once taken. The dashboard is
+// asked by a name that comes out of the key and opens nothing.
+const LINK = 'autonomy.setup.link.v1\n';
+async function linkKey(key) {
+  const part = async (what) => new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(LINK + what + '\n' + key)));
+  const name = Array.from(await part('name'), (b) => b.toString(16).padStart(2, '0')).join('');
+  return { name, seal: await globalThis.crypto.subtle.importKey('raw', await part('seal'), 'AES-GCM', false, ['encrypt', 'decrypt']) };
+}
+const toText = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const toBytes = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+/** *url* with the key of one use behind the #, beside what stands there. */
+export async function linkWithHold(url, hold, fetchImpl = globalThis.fetch) {
   if (!HOLD_RE.test(hold || '')) throw new Error(HOLD_ELSEWHERE);
-  return url + (url.includes('#') ? '&' : '#') + 'h=' + hold;
+  const key = newHold();
+  const { name, seal } = await linkKey(key);
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, seal, new TextEncoder().encode(hold)));
+  const kept = await postJson(fetchImpl, '/api/identity/unfinished/carry', { name, sealed: toText(new Uint8Array([...iv, ...sealed])) });
+  if (!kept.ok) throw new Error(kept.error || NOT_SAVED);
+  return url + (url.includes('#') ? '&' : '#') + 'h=' + key;
 }
 
-/** Take the hold out of the address line, for this tab. True when one came. */
+// It is handed out once, and a page may ask twice at the same time.
+const carrying = {};
+
+/** What the *key* of a link stands for, or null: used, late, or never there. */
+async function takeCarried(key, fetchImpl = globalThis.fetch) {
+  if (!HOLD_RE.test(key || '')) return null;
+  const { name, seal } = await linkKey(key);
+  const { sealed } = await postJson(fetchImpl, '/api/identity/unfinished/carry/take', { name });
+  if (!sealed) return null;
+  try {
+    const bytes = toBytes(sealed);
+    return new TextDecoder().decode(await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, seal, bytes.slice(12)));
+  } catch (e) { return null; }
+}
+
+/** Take what a link brought out of the address line, for this tab. True when something came. */
 export function takeHold(win = globalThis.window) {
   const parts = String(win.location.hash || '').replace(/^#/, '').split('&');
   const mine = parts.find((part) => /^h=/.test(part));
   if (mine === undefined) return false;
   const rest = parts.filter((part) => part !== mine).join('&');
   win.history.replaceState(null, '', win.location.pathname + win.location.search + (rest ? '#' + rest : ''));
-  // Kept here for longer than this tab already: then it stays there.
-  if (holdIn('localStorage') === mine.slice(2)) return true;
-  return keepHold(mine.slice(2), 'sessionStorage');
+  if (!HOLD_RE.test(mine.slice(2))) return false;
+  // Beside what this browser has for good: findHold() says which one counts.
+  try { storage('sessionStorage').setItem(HOLD_KEY, mine.slice(2)); return true; } catch (e) { return false; }
 }
 
 /** The key of a new person, sealed with *hold* only. */

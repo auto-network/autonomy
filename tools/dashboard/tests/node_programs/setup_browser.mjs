@@ -74,6 +74,7 @@ Object.assign(O._internals.tuning, q.tuning || {});
 if (q.no_crypto) crypto.subtle.deriveKey = async () => { throw new Error('crypto is away'); };
 const said = [];
 for (const [name, argument] of q.steps) {
+  if (name === 'two looks at once') { said.push({ ok: await Promise.all([O.heldState(), O.heldState()]) }); continue; }
   if (name === 'the sign-in runs out') { for (const k of Object.keys(cookies)) delete cookies[k]; continue; }
   try { said.push({ ok: await O[name](argument) }); }
   catch (e) { said.push({ error: (e && e.message) || String(e), where: q.trace ? e.stack : undefined }); }

@@ -80,6 +80,11 @@ PUBLIC_EXCEPTIONS: dict[tuple[str, str], str] = {
         "browser that could go on is gone and so nobody can sign in. The "
         "route itself refuses unless it is asked at the computer, the set-up "
         "is unfinished and nothing was made here yet (start_again.py).",
+    ("POST", "/api/identity/unfinished/carry/take"):
+        "Hands a sealed piece, once, to whoever names it by a random 256-bit "
+        "name (carried_hold.py): the way into an unfinished set-up at its "
+        "final address, where nobody is signed in yet. Only the link's own "
+        "key opens it, and that never comes here.",
     ("GET", "/api/identity/unlock/preparation"):
         "Root-ceremony preparation sealed to the existing personal audited "
         "recipient. Only ciphertext is exposed before authentication.",
