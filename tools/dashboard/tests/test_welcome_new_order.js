@@ -101,3 +101,41 @@ it('back from the choice to the name only while nothing is made', async () => {
   p.backToName();
   assert.equal(p.heldName, 'Maya Chen');
 });
+
+it('an address that answers nothing for 20 s: "One moment" from the first second, never the choice; then the recorded way', async () => {
+  const { p } = page({ held: 'none' });
+  p.refreshReach = require('../static/js/pages/welcome.js').welcomeApp().refreshReach;
+  const again = [];
+  p.later = (f, ms) => again.push([f, ms]);              // the page's own asking again, counted, not waited for
+  p.startReachPolling = () => {};                         // its progress polling isn't this test's
+  let answers = 'nothing', asked = [];
+  global.fetch = async (url) => {
+    asked.push(url);
+    if (url.startsWith('/api/network/remote-access/status')) {
+      if (answers === 'nothing') throw new TypeError('Failed to fetch');
+      if (answers === 'stored' && url.endsWith('?stored=1')) return { ok: true, json: async () => ({ ok: true, status: { recorded: true, mode: 'autonomy', origin: 'https://maya.example.net' } }) };
+      return { ok: false, status: 503, json: async () => ({}) };
+    }
+    return { ok: true, json: async () => ({}) };
+  };
+  p.hasIdentity = true; p.newOrder = false;
+  await p.refreshReach();
+  assert.equal(p.step, 'reach-wait');
+  assert.equal(p.stepCount(), 'Step 2 of 6');
+  assert.deepEqual(again.map((a) => a[1]), [1000]);
+  await again[0][0]();
+  assert.deepEqual(again.map((a) => a[1]), [1000, 3000]);
+  assert.equal(p.step, 'reach-wait', 'still nothing: still One moment');
+  answers = 'stored';                                     // the recorded row answers, the full one still doesn't
+  asked = [];
+  await again[1][0]();
+  assert.equal(asked[0], '/api/network/remote-access/status?stored=1');
+  assert.notEqual(p.step, 'reach-wait');
+  assert.notEqual(p.step, 2, 'the recorded choice counts, without the slow answer');
+  assert.equal(again.length, 2, 'nothing more is asked once an answer came');
+  answers = 'full-says-no';                               // a later full answer whose own reading failed
+  global.fetch = async (url) => ({ ok: true, json: async () => (url.endsWith('?stored=1') ? {} : { status: { recorded: false } }) });
+  await p.refreshReach();
+  assert.equal(p.reach.recorded, true, 'the choice does not come back');
+  assert.notEqual(p.step, 2);
+});

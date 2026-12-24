@@ -248,6 +248,20 @@
   </template>
 
   <!-- ── FRESH · no identity ── -->
+  <!-- The address's status didn't answer yet: never taken for "nothing
+       chosen"; asked again by itself, then Try again. -->
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'reach-wait'">
+    <div class="ob-two">
+      <div class="ob-left" data-testid="welcome-reach-wait">
+        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
+        <h1 class="ob-h1">Reach your dashboard</h1>
+        <p class="ob-lede" x-text="reachUnread < 10 ? 'One moment\u2026' : 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.'"></p>
+        <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
+      </div>
+      {{ rail() }}
+    </div>
+  </template>
+
   <!-- New order (onboarding.new_order): the name and the picture first, no
        password; the key is made at the next step's choice. -->
   <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && newOrder">

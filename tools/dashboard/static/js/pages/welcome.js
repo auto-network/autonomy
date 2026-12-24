@@ -78,6 +78,9 @@ function welcomeApp() {
     nameDraft: '',
     picture: null,
     heldUnfinished: false,
+    // How often the address's status couldn't be read while nothing of it
+    // is known yet (0 once read).
+    reachUnread: 0,
     localStoreSlugs: [],
     fleetSyncStatus: 'synchronizing',
     fleetSyncTimer: null,
@@ -132,6 +135,7 @@ function welcomeApp() {
     // account there; 4 Create an organization; 5 Software updates, then Get started opens the assistant.
     get step() {
       if (!this.hasIdentity) return this.newOrder && this.heldName ? 2 : 1;
+      if (!this.reach && this.reachUnread) return 'reach-wait';
       if (!(this.reach && this.reach.recorded)) return 2;
       if (this.reachAwayFromFinal()) return 2;
       // New order: the recovery code, the password and the passkey on one
@@ -557,14 +561,43 @@ function welcomeApp() {
 
     // ── step 2: reach this dashboard from anywhere ───────────────────
     async refreshReach() {
+      var read = false;
+      // What is recorded first, at once (?stored=1 asks nobody); the full
+      // answer, which also tries the address from outside, after it.
+      if (!this.reach || !this.reach.recorded) {
+        try {
+          var quick = await fetch('/api/network/remote-access/status?stored=1', { cache: 'no-store' });
+          var known = await quick.json().catch(function () { return {}; });
+          if (quick.ok && known.status && known.status.recorded) {
+            this.reach = Object.assign({}, this.reach || {}, known.status);
+            read = true;
+          }
+        } catch (e) { /* the full answer, or asking again */ }
+      }
       try {
         var response = await fetch('/api/network/remote-access/status', { cache: 'no-store' });
         var body = await response.json().catch(function () { return {}; });
         if (response.ok && body.status) {
-          this.reach = body.status;
-          this.reachStatus = body.status;
+          // Once the choice is known as recorded, a full answer that says
+          // otherwise (its own reading failed) never brings the choice back.
+          if (this.reach && this.reach.recorded && !body.status.recorded) {
+            this.reachStatus = Object.assign({}, body.status, { recorded: true, mode: this.reach.mode, origin: this.reach.origin });
+          } else {
+            this.reach = body.status;
+            this.reachStatus = body.status;
+          }
+          read = true;
         }
-      } catch (e) { /* unreadable → the step stays current; the operator chooses */ }
+      } catch (e) { /* not read: see below */ }
+      // An answer that didn't come is not "nothing chosen yet": with nothing
+      // known so far the page says "One moment…" and asks again by itself
+      // (after 1 s, then every 3 s), and after half a minute offers Try again;
+      // a known answer is kept.
+      if (read) { this.reachUnread = 0; }
+      else if (!this.reach) {
+        this.reachUnread = (this.reachUnread || 0) + 1;
+        if (this.reachUnread < 10) (this.later || setTimeout)(() => this.refreshReach(), this.reachUnread === 1 ? 1000 : 3000);
+      }
       if (this.reach && !this.reach.recorded) {
         // Not recorded yet: the status carries what the question needs.
         this.reachLabelBound = this.reach.bound_label || '';
@@ -968,6 +1001,7 @@ function welcomeApp() {
       this.vaultRemote = 'seen';
     },
     displayNo(n) {
+      if (n === 'reach-wait') return 2;
       if (n === 'ways') return 3;
       if (n === 'vault') return 4;
       return n >= 4 && this.showVault() ? n + 1 : n;
