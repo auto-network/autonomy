@@ -74,6 +74,7 @@
   .sub-action a { display:inline-flex; min-height:44px; align-items:center; }
   .existing { border-top:1px solid var(--line); margin-top:21px; padding-top:17px; }
   .existing p { font-size:12px; color:var(--dim); text-align:center; margin:0 0 9px; }
+  .existing .sub-action, .existing .status { margin-top:10px; }
   .note { font-size:12px; color:var(--dim); margin:14px 0 0; }
   .page-foot { text-align:center; color:var(--muted); font-size:11px; margin:23px 0 0; }
 
@@ -153,7 +154,11 @@
       </details>
       <div class="existing">
         <p>Already running Autonomy on this computer?</p>
-        <a class="secondary" id="node-link" href="#">Open Autonomy on this computer&nbsp;→</a>
+        <button class="secondary" id="copy-link" type="button"><span id="copy-link-label">Copy the invitation’s link</span></button>
+        <p class="sub-action">Setting Autonomy up? Choose “I have an invitation” and paste it there.</p>
+        <p class="sub-action">Already set up? Tap your picture, then “Add” and “Join with an invitation link”.</p>
+        <p class="status" role="status" id="copy-link-note"></p>
+        <p class="sub-action"><a id="node-link" href="#" target="_blank" rel="noopener noreferrer">Open Autonomy on this computer&nbsp;→</a></p>
       </div>
     </div>
     <p class="page-foot">Your machine. Your identity. Your Autonomy.</p>

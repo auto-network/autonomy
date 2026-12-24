@@ -23,7 +23,12 @@
 (function () {
   "use strict";
 
-  var LOCAL_NODE = "https://localhost:8080";
+  // The address every installation prints first: no certificate warning. An
+  // installation may have another port, and this page can't know it, so the
+  // link that is copied and pasted leads and this one is second, in a tab of
+  // its own: this page stays. The credentials ride the fragment, which no
+  // browser sends to a server, and over http they go to localhost only.
+  var LOCAL_NODE = "http://localhost";
 
   function $(id) { return document.getElementById(id); }
 
@@ -118,6 +123,30 @@
     $("node-link").setAttribute("href", localNodeUrl(inputs, origin));
     $("invitation").classList.remove("hidden");
     $("copy").addEventListener("click", copyInstructions);
+    $("copy-link").addEventListener("click", function () {
+      copyLink(inviteLink(inputs, origin));
+    });
+  }
+
+  function copyLink(link) {
+    var done = function () { $("copy-link-label").textContent = "Link copied"; };
+    var byHand = function () {
+      // The instructions end with the same link: marked there, ready to copy.
+      var blurb = $("blurb");
+      $("instructions").open = true;
+      blurb.focus();
+      blurb.setSelectionRange(blurb.value.length - link.length, blurb.value.length);
+      var copied = false;
+      try { copied = document.execCommand("copy"); } catch (e) { copied = false; }
+      if (copied) { done(); return; }
+      $("copy-link-note").textContent =
+        "Copy didn’t work here. The link is marked above, at the end of the setup instructions: copy it there.";
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, byHand);
+    } else {
+      byHand();
+    }
   }
 
   // Copy the blurb. The clipboard API needs a secure context and a user

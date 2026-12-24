@@ -16,6 +16,7 @@ from pathlib import Path
 
 BOOTLOADER_DIR = Path(__file__).resolve().parents[1] / "bootloader"
 JOIN_JS = (BOOTLOADER_DIR / "join.js").read_text(encoding="utf-8")
+JOIN_HTML = (BOOTLOADER_DIR / "join.html").read_text(encoding="utf-8")
 AUTONET_JS = (BOOTLOADER_DIR / "autonet.js").read_text(encoding="utf-8")
 
 
@@ -287,7 +288,8 @@ class TestBlurbAndHandoff:
 
         out = _run_join_builders()
         parsed = urlsplit(out["local"])
-        assert parsed.scheme == "https" and parsed.netloc == "localhost:8080"
+        # Every installation prints this one first, and it has no certificate warning.
+        assert parsed.scheme == "http" and parsed.netloc == "localhost"
         assert parsed.path == "/network/join"
         assert parse_qs(parsed.query) == {
             "org": [_NODE_INPUTS["org"]],
@@ -299,3 +301,68 @@ class TestBlurbAndHandoff:
             "k": [_NODE_INPUTS["linkKey"]],
             "t": [_NODE_INPUTS["bearer"]],
         }
+
+
+class TestAlreadyRunningAutonomy:
+    """Copying the link comes first: it works whatever port an installation
+    has. The page is run under Node with a page of plain objects."""
+
+    def _click(self, clipboard: str) -> dict:
+        import json as _json
+        import shutil as _shutil
+        import subprocess as _subprocess
+
+        if _shutil.which("node") is None:
+            import pytest as _pytest
+            _pytest.skip("node not on PATH")
+        inputs = _NODE_INPUTS
+        page = (f"{_ORIGIN}/join?org={inputs['org']}&invite_ref={inputs['inviteRef']}"
+                f"#channel_token={inputs['channelToken']}&k={inputs['linkKey']}&t={inputs['bearer']}")
+        script = """
+const url = new URL(%s), els = {}, copied = [];
+const el = (id) => els[id] = els[id] || { id, on: {}, attrs: {}, textContent: '', classList: { add() {}, remove() {} }, style: { setProperty() {} },
+  addEventListener(k, f) { this.on[k] = f; }, setAttribute(k, v) { this.attrs[k] = v; }, focus() {}, select() {},
+  setSelectionRange(a, b) { this.marked = this.value.slice(a, b); } };
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { if (%s) copied.push(t); else throw new Error('no'); } } } });
+globalThis.location = url; globalThis.window = globalThis;
+globalThis.document = { readyState: 'complete', getElementById: el, addEventListener(k, f) { if (k === 'DOMContentLoaded') f(); }, createElement: () => el('new'), documentElement: el('html'), body: el('body') };
+globalThis.fetch = async () => { throw new Error('offline'); };
+process.on('unhandledRejection', () => {});
+require(%s);
+(async () => {
+  els['copy-link'].on.click(); await new Promise((r) => setTimeout(r, 20));
+  process.stdout.write(JSON.stringify({ copied, label: els['copy-link-label']?.textContent, note: els['copy-link-note']?.textContent, marked: els['blurb'].marked,
+    opened: els['instructions']?.open === true, href: els['node-link'].attrs.href }));
+  process.exit(0);
+})();
+""" % (_json.dumps(page), "true" if clipboard == "works" else "false", _json.dumps(str(BOOTLOADER_DIR / "join.js")))
+        result = _subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        return _json.loads(result.stdout)
+
+    def test_the_whole_link_is_copied(self):
+        out = self._click("works")
+        assert out["copied"] == [_run_join_builders()["link"]] and out["label"] == "Link copied"
+        assert out["href"].startswith("http://localhost/network/join?")
+
+    def test_a_browser_that_refuses_finds_the_link_marked(self):
+        out = self._click("refuses")
+        assert out["copied"] == [] and out["opened"] and "The link is marked above" in out["note"]
+        assert out["marked"] == _run_join_builders()["link"]
+
+    def test_the_page_stays_open_beside_autonomy(self):
+        link = JOIN_HTML[JOIN_HTML.index('id="node-link"'):]
+        assert 'target="_blank" rel="noopener noreferrer"' in link[:link.index(">")]
+        assert JOIN_HTML.index('id="copy-link"') < JOIN_HTML.index('id="node-link"')
+
+    def test_the_names_on_the_way_are_those_of_the_dashboard(self):
+        """Word for word, so that nobody looks for a button of another name."""
+        import re as _re
+
+        templates = Path(__file__).resolve().parents[3] / "dashboard" / "templates"
+        setup = (templates / "pages" / "welcome.html").read_text(encoding="utf-8")
+        profile = (templates / "partials" / "profile-sheet.html").read_text(encoding="utf-8")
+        named = _re.findall("“([^”]+)”", JOIN_HTML[JOIN_HTML.index('id="copy-link"'):JOIN_HTML.index('id="node-link"')])
+        assert named == ["I have an invitation", "Add", "Join with an invitation link"]
+        assert f">{named[0]}</button>" in setup
+        assert f">{named[1]}</span>" in profile and f">{named[2]}</span>" in profile
