@@ -425,13 +425,17 @@ def test_an_address_in_the_port_decides_and_the_installer_says_so(script, tmp_pa
     ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=127.0.0.1\n", "", "127.0.0.1"),
     ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=127.0.0.1\n", "1", ""),
     ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=\n", "", ""),   # opened once, stays open
+    ("DASHBOARD_PORT=8080\nDASHBOARD_BIND=\n", "0", "127.0.0.1"),       # closed again by the person
+    ("DASHBOARD_PORT=8080\n", "0", "127.0.0.1"),
+    ("DASHBOARD_PORT=100.64.0.1:8080\n", "0", None),     # an address decides; it says so
 ])
 def test_only_a_new_install_is_closed_and_only_the_person_opens_it(script, tmp_path, before, flag, after):
     env = tmp_path / ".env"
     env.write_text(before)
-    subprocess.run(["bash", "-euo", "pipefail", "-c",
-                    _functions(script, ("record_bind",)) + f'\nrecord_bind "{flag}"\n'],
-                   cwd=tmp_path, check=True, timeout=30)
+    said = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                           _functions(script, ("record_bind",)) + f'\nrecord_bind "{flag}"\n'],
+                          cwd=tmp_path, check=True, timeout=30, capture_output=True, text=True).stdout
+    assert ("names an address" in said) is (flag == "0" and after is None)
     lines = [l for l in env.read_text().splitlines() if l.startswith("DASHBOARD_BIND=")]
     assert lines == ([] if after is None else [f"DASHBOARD_BIND={after}"])
     assert [l for l in env.read_text().splitlines() if l.startswith("DASHBOARD_PORT=")] == \

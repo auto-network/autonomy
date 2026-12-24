@@ -23,6 +23,7 @@
 #   --open-to-network    publish the dashboard on every interface, so devices in the
 #                        same network reach it; without it a new node is reachable
 #                        from this computer only (.env: DASHBOARD_BIND)
+#   --only-this-computer closes it to them again
 #   --host-home PATH     the operator's home, where existing Claude/Codex/Grok
 #                        sign-ins are found (default: the .env value, else the
 #                        invoking user's home, also under sudo; never /root
@@ -91,9 +92,10 @@ while [[ $# -gt 0 ]]; do
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
         --open-to-network) OPEN=1; shift ;;
+        --only-this-computer) OPEN=0; shift ;;
         --host-home) HOST_HOME="$2"; shift 2 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
-        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -578,10 +580,13 @@ windows_first_screen_check() {  # windows_first_screen_check <http-port> <https-
 # Where the dashboard's port is published. A new node's is this computer only,
 # until the person opens it with --open-to-network; a node from before keeps
 # what it has. Written before DASHBOARD_PORT, whose absence marks a new node.
-record_bind() {  # record_bind <1 when opened, else empty>
-    if [[ -n "$1" ]]; then
+record_bind() {  # record_bind <1 opened, 0 closed, else empty>
+    if [[ "$1" == 0 ]] && grep -q '^DASHBOARD_PORT=.*:' .env 2>/dev/null; then
+        echo "DASHBOARD_PORT in this node's .env names an address, and that decides who reaches it; --only-this-computer changes nothing."
+    elif [[ -n "$1" ]]; then
         grep -v '^DASHBOARD_BIND=' .env > .env.tmp || true
-        echo "DASHBOARD_BIND=" >> .env.tmp && mv .env.tmp .env
+        if [[ "$1" == 1 ]]; then echo "DASHBOARD_BIND="; else echo "DASHBOARD_BIND=127.0.0.1"; fi >> .env.tmp
+        mv .env.tmp .env
     elif ! grep -q '^DASHBOARD_PORT=\|^DASHBOARD_BIND=' .env 2>/dev/null; then
         echo "DASHBOARD_BIND=127.0.0.1" >> .env
     fi
