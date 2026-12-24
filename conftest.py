@@ -140,6 +140,11 @@ def _no_session_image_builds(request, monkeypatch):
     monkeypatch.setattr(image_build_worker, "start_worker", _not_started)
     # Nor does a launch a test drives wait for images no test machine has.
     monkeypatch.setattr(image_build_worker, "require_session_images", lambda *_: None)
+    # And a start's own look at its image does not ask this machine's Docker.
+    builder = image_build_worker.image_builder
+    look = builder.images_here
+    monkeypatch.setattr(builder, "images_here", lambda names, **how: (
+        look(names, **how) if "runner" in how else builder.THERE))
 
 
 @pytest.fixture(autouse=True)
