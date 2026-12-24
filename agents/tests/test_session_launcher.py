@@ -3582,3 +3582,23 @@ def test_an_option_nobody_has_looked_at_is_not_started(tmp_path, fake_creds, fak
     with pytest.raises(machine_reach.UnknownOption):
         _run(output_dir=str(tmp_path / "run"))
     assert captured_run == []
+
+
+@pytest.mark.parametrize("job_type", ["review_report", "mission_curate", "disclosure_scan"])
+def test_a_small_job_starts_without_any_yes(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, job_type):
+    """The dispatcher's own (librarians): no workspace, so nobody could say yes
+    to it, and nothing of the machine, whatever its organization's workspaces get."""
+    from types import SimpleNamespace
+
+    from agents import dispatcher
+
+    the_operator.says["yes"] = False
+    monkeypatch.setattr(dispatcher, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(dispatcher, "_build_librarian_prompt", lambda *_a: "do it")
+    monkeypatch.setattr(dispatcher, "librarian_vault_links", lambda *_a: ())
+    monkeypatch.setattr(dispatcher.importlib, "import_module", lambda _name: SimpleNamespace(mounts=lambda _payload: None))
+    monkeypatch.setattr(dispatcher, "_workspace_for_graph_project", lambda _org: SimpleNamespace(
+        id="developer", harness="claude", model=None, session_runtime="privileged", needs_nested_docker=True, network_host=True))
+    started = dispatcher.start_librarian({"id": "0123456789", "job_type": job_type, "payload": '{"org": "test-org"}'})
+    assert started is not None and len(captured_run) == 1
+    assert [(workspace, reach) for workspace, reach, _script in the_operator.asked] == [(None, set())]
