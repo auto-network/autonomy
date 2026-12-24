@@ -350,18 +350,72 @@ def _claude_transcript(session: str, beside: Path) -> Path | None:
     return next((d / name for d in folders if (d / name).is_file()), None)
 
 
+#: How far into a transcript its first message is looked for.
+_FIRST_MESSAGE_WITHIN = 2 * 1024 * 1024
+#: How a Claude without a screen begins its transcript, before its first message.
+_WITHOUT_A_SCREEN = ("api-request-route", "queue-operation")
+_entrypoints: dict[str, str | None] = {}
+
+
+def _claude_entrypoint(path: Path) -> str | None:
+    """How the Claude that wrote *path* was started, as its first message says:
+    ``cli`` on a screen, ``sdk-…`` as a command or by a program. None before
+    that message is written, and for what doesn't say it (an older Claude,
+    another harness). What was read once stays so."""
+    if path.name.startswith("rollout-") or is_grok_transcript(path):
+        return None
+    if str(path) in _entrypoints:
+        return _entrypoints[str(path)]
+    read, said, settled = 0, None, False
+    try:
+        with open_session_file(path, "rb") as f:
+            for line in f:
+                read += len(line)
+                if not line.endswith(b"\n"):
+                    break
+                entry = json.loads(line)
+                if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+                    way = entry.get("entrypoint")
+                    said, settled = way if isinstance(way, str) else None, True
+                    break
+                if settled := read > _FIRST_MESSAGE_WITHIN:
+                    break
+    except (OSError, ValueError):
+        return None
+    if settled:
+        if len(_entrypoints) >= 10_000:
+            _entrypoints.clear()
+        _entrypoints[str(path)] = said
+    return said
+
+
+def _is_a_program(entrypoint: str | None) -> bool:
+    return entrypoint is not None and entrypoint.startswith("sdk-")
+
+
+def _on_screen(own: Iterable[str], beside: Path) -> Path | None:
+    """The latest transcript of the sessions *own* that a Claude on a screen wrote."""
+    return next((found for uuid in reversed(list(own)) if (found := _claude_transcript(uuid, beside)) is not None
+                 and _claude_entrypoint(found) == "cli"), None)
+
+
 def _claude_own_file(path: Path, own: Iterable[str]) -> Path | None:
     """For a transcript started, at any depth, inside one of the sessions *own*:
-    that session's transcript. None when *path* is not such an inner run."""
-    own, found = set(own), path
+    that session's transcript. None when *path* is not such an inner run.
+
+    Some versions of Claude name the starter. Without that a run by a program
+    (``claude -p``) beside a session on a screen is an inner one: a session
+    goes on the way it was started. One that is itself such a run (a task, a
+    small job) has no transcript of a screen, and keeps its own."""
+    own, found = list(own), path
     for _ in range(8):
         starter = _claude_starter(found)
         found = _claude_transcript(starter, path) if starter else None
         if found is None:
-            return None
+            break
         if starter in own and _claude_starter(found) not in own:
             return found
-    return None
+    return _on_screen(own, path) if _is_a_program(_claude_entrypoint(path)) else None
 
 
 def _written_before(path: Path, moment: str) -> int:
@@ -414,8 +468,15 @@ def _find_primary_jsonls(directory: Path) -> list[Path]:
         SAME directory as the parent; they're only distinguishable by their
         ``session_meta`` header (``forked_from_id`` / ``source.subagent``) — see
         ``_is_codex_subagent_rollout``. The path check can't catch these.
+
+    A Claude run by a program beside one on a screen is no session of its own
+    either (:func:`_claude_own_file`).
     """
-    return [f for f in directory.rglob("*.jsonl") if _is_primary_jsonl(f)]
+    found = [f for f in directory.rglob("*.jsonl") if _is_primary_jsonl(f)]
+    if len(found) < 2:
+        return found
+    said = {f: _claude_entrypoint(f) for f in found}
+    return [f for f in found if not _is_a_program(said[f])] if "cli" in said.values() else found
 
 
 def _is_codex_subagent_rollout(jsonl_path: Path) -> bool:
@@ -2995,7 +3056,8 @@ class SessionMonitor:
 
     def _classify_successor(self, track: _FileTrack, classification: _CodexRolloutClassification) -> _CodexRolloutClassification:
         """Whether a Claude transcript that appeared beside the linked one is
-        the session's next file. Its first record tells, so it waits for that."""
+        the session's next file. Its first record tells, or, where that is the
+        beginning of a run without a screen, its first message: it waits for that."""
         path = Path(track.path)
         if classification.reason != "not_codex_rollout":
             return classification
@@ -3003,10 +3065,14 @@ class SessionMonitor:
         linked = row.get("jsonl_path")
         if not linked or linked == track.path or not os.path.exists(linked):
             return classification
-        if _first_line(path) is None:
+        first = _first_line(path)
+        if first is None:
             return _CodexRolloutClassification("unknown", "first_record_not_written", None)
-        if _claude_own_file(path, json.loads(row.get("session_uuids") or "[]")) is not None:
+        own = json.loads(row.get("session_uuids") or "[]")
+        if _claude_own_file(path, own) is not None:
             return _CodexRolloutClassification("subagent", "started_inside", None)
+        if first.get("type") in _WITHOUT_A_SCREEN and _claude_entrypoint(path) is None and _on_screen(own, path) is not None:
+            return _CodexRolloutClassification("unknown", "first_message_not_written", None)
         return classification
 
     def _classify_and_step(self, track: _FileTrack, *, source: str = "recheck") -> None:

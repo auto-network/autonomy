@@ -3,7 +3,8 @@
 It writes ``<uuid>.jsonl`` beside the session's own and names its starter in the
 first record (Claude Code 2.1). On 2026-12-23 a test that called every route
 started ``claude -p ok`` this way, and the viewer followed "Not logged in"
-instead of the session.
+instead of the session. Since 2.1.355 it names no starter; its messages say
+``"entrypoint": "sdk-cli"``, those of a Claude on a screen ``"cli"``.
 """
 from __future__ import annotations
 
@@ -121,3 +122,110 @@ async def test_a_separate_session_started_from_another_keeps_its_own_file(linked
     mon.observe_rollout(NAME, path, source="reconciliation")
     await _settle(mon)
     assert linked.at() == str(path)
+
+
+# ── without a named starter (Claude Code 2.1.355, recorded 2026-12-24) ──
+
+def _said(way: str, text: str, ts: str, role: str = "user") -> str:
+    return json.dumps({"type": role, "timestamp": ts, "entrypoint": way, "version": "2.1.355",
+                       "message": {"role": role, "content": [{"type": "text", "text": text}]}})
+
+
+def _program(me: str, ts: str = "2026-12-24T22:50:00.000Z", way: str = "sdk-cli") -> list[str]:
+    return [json.dumps({"type": "api-request-route", "provider": "anthropic", "credential": "none", "sessionId": me}),
+            json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": ts, "sessionId": me, "content": "ok"}),
+            _said(way, "ok", ts), _said(way, "Not logged in - Please run /login", ts, "assistant")]
+
+
+def _screen(me: str, *texts: str, ts: str = "2026-12-24T22:40:00.000Z") -> str:
+    return "\n".join([json.dumps({"type": "mode", "mode": "normal", "sessionId": me}), *(_said("cli", t, ts) for t in texts)]) + "\n"
+
+
+@pytest.fixture
+def screen(linked, monkeypatch):
+    from tools.dashboard import session_monitor
+    monkeypatch.setattr(session_monitor, "_entrypoints", {})
+    linked.own.write_text(_screen(OWN, "before"))
+    return linked
+
+
+@FOLDERS
+@pytest.mark.parametrize("way", ["sdk-cli", "sdk-py", "sdk-ts"])
+@pytest.mark.asyncio
+async def test_a_run_by_a_program_doesnt_take_the_view_of_a_screen(screen, where, way):
+    mon = await _watching(screen)
+    path = _folder(screen, where) / f"{INNER}.jsonl"
+    records = _program(INNER, way=way)
+    path.write_text("\n".join(records[:2]) + "\n")                       # its first message isn't written yet
+    mon.observe_rollout(NAME, path, source="IN_CREATE", create_event=True)
+    await _settle(mon)
+    assert screen.at() == str(screen.own)
+    path.write_text("\n".join(records) + "\n")
+    mon._classify_and_step(mon._tracks[(NAME, str(path))])
+    await _settle(mon)
+    assert screen.at() == str(screen.own)
+    assert screen.sm._find_primary_jsonls(screen.folder.parent) == [screen.own]
+
+
+@FOLDERS
+@pytest.mark.asyncio
+async def test_a_session_that_hangs_on_such_a_run_finds_back_by_itself(screen, where):
+    folder = _folder(screen, where)
+    for me, ts in ((INNER, "2026-12-24T22:50:00.000Z"), (DEEPER, "2026-12-24T22:54:00.000Z")):
+        (folder / f"{me}.jsonl").write_text("\n".join(_program(me, ts)) + "\n")
+    for me in (OWN, INNER, DEEPER):
+        screen.db.update_jsonl_link(NAME, session_uuid=me, jsonl_path=str((screen.folder if me == OWN else folder) / f"{me}.jsonl"), file_offset=0)
+    with screen.own.open("a") as f:
+        f.write(_said("cli", "missed", "2026-12-24T22:51:00.000Z", "assistant") + "\n")
+    mon = screen.make_monitor()
+    for _ in range(2):
+        await mon.reconciliation_tick()
+        await _settle(mon)
+        assert screen.at() == str(screen.own) and screen.bus.message_texts(NAME) == ["missed"]
+
+
+@pytest.mark.asyncio
+async def test_the_sessions_own_next_file_is_taken_at_once(screen):
+    mon = await _watching(screen)
+    path = screen.folder / f"{NEXT}.jsonl"
+    path.write_text(json.dumps({"type": "mode", "mode": "normal", "sessionId": NEXT}) + "\n")   # after /clear, no message yet
+    mon.observe_rollout(NAME, path, source="IN_CREATE", create_event=True)
+    await _settle(mon)
+    assert screen.at() == str(path)
+    inner = screen.folder / f"{INNER}.jsonl"
+    path.write_text(_screen(NEXT, "after /clear"))
+    inner.write_text("\n".join(_program(INNER)) + "\n")
+    mon.observe_rollout(NAME, inner, source="IN_CREATE", create_event=True)
+    await _settle(mon)
+    assert screen.at() == str(path)                                       # the latest of its own, not the first
+
+
+@pytest.mark.parametrize("own, new", [("sdk-cli", "sdk-cli"), ("sdk-cli", "cli"), (None, "sdk-cli"), (None, None)])
+@pytest.mark.asyncio
+async def test_a_task_and_a_claude_that_says_nothing_of_it_go_as_before(screen, own, new):
+    """A task is such a run itself; an older Claude writes no entrypoint."""
+    def text(way, me):
+        return ("\n".join(_program(me, way=way)) if way else _claude_line(f"text of {me}")) + "\n"
+    screen.own.write_text(text(own, OWN))
+    mon = await _watching(screen)
+    path = screen.folder / f"{NEXT}.jsonl"
+    path.write_text(text(new, NEXT))
+    mon.observe_rollout(NAME, path, source="IN_CREATE", create_event=True)
+    await _settle(mon)
+    assert screen.at() == str(path)
+    assert set(screen.sm._find_primary_jsonls(screen.folder.parent)) == (
+        {path} if new == "cli" else {screen.own, path})
+
+
+@pytest.mark.parametrize("way", ["cli", None])
+def test_a_transcript_is_opened_for_it_once(tmp_path, monkeypatch, way):
+    """The look runs for every session at every round."""
+    from tools.dashboard import session_monitor
+    monkeypatch.setattr(session_monitor, "_entrypoints", {})
+    path, opened, whole = tmp_path / f"{OWN}.jsonl", [], session_monitor.open_session_file
+    monkeypatch.setattr(session_monitor, "open_session_file", lambda p, *a, **k: opened.append(p) or whole(p, *a, **k))
+    path.write_text(json.dumps({"type": "mode"}) + "\n")
+    assert session_monitor._claude_entrypoint(path) is None and len(opened) == 1     # no message yet: asked again
+    with path.open("a") as f:
+        f.write((_said(way, "first", "2026-12-24T22:40:00.000Z") if way else _claude_line("first")) + "\n")
+    assert {session_monitor._claude_entrypoint(path) for _ in range(10)} == {way} and len(opened) == 2

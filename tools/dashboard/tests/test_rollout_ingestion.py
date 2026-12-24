@@ -1257,41 +1257,18 @@ def _claude_queue_line(session_id: str, ts: str, text: str = "ok") -> str:
 
 
 def _claude_line(text: str, role: str = "assistant",
-                 ts: str = "2026-08-14T05:00:00.000Z") -> str:
+                 ts: str = "2026-08-14T05:00:00.000Z", way: str | None = None) -> str:
     """One Claude-transcript line. Claude uses no session_meta header and
-    names its files <uuid>.jsonl, with no timestamp or ordering in the name."""
+    names its files <uuid>.jsonl, with no timestamp or ordering in the name.
+    *way*: how that Claude was started, which an older one doesn't say."""
     return json.dumps({
+        **({"entrypoint": way} if way else {}),
         "timestamp": ts,
         "type": role,
         "message": {"role": role, "content": [{"type": "text", "text": text}]},
     })
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "KNOWN BUG, reproduced. A created <uuid>.jsonl supersedes the linked "
-        "transcript on sight: _classify_codex_rollout returns 'main' for any "
-        "name not starting with 'rollout-' without reading or stat'ing the "
-        "file, so the characterize state that enforces N2 is never entered for "
-        "Claude. Cost: auto-0730-021228 froze at 01:25 on 2026-08-14 for ten "
-        "hours. Needs create_event=True to fail at all.\n\n"
-        "TWO FIXES TRIED AND REVERTED, both measured:\n"
-        "1. parentUuid-non-null gate — wrong question. The stillborn stubs DO "
-        "carry parentUuids (4 each); they just point at their own entries. "
-        "Broke test_cross_boundary + test_sse_delivery.\n"
-        "2. parentUuid-chain gate (do the candidate's early refs resolve INTO "
-        "the linked file?) — right question, verified 13/13 on this host's real "
-        "corpus: 2 genuine rollovers hit, 10 stillborn stubs and 1 unrelated "
-        "session miss. But it regressed rollover TIMING: a real successor is "
-        "created EMPTY and written a moment later, and observe_rollout has no "
-        "per-modify hook for an unlinked file — it is re-called only from scan/"
-        "registry paths. So adoption slipped from immediate to scan-delayed.\n\n"
-        "The chain test is the right discriminator. It needs the candidate "
-        "re-evaluated on the file's OWN modify watch (arm a watch and re-check, "
-        "as _classify_and_step already does for 'unknown'), not only at create."
-    ),
-)
 @pytest.mark.asyncio
 async def test_contentful_stillborn_sibling_does_not_steal_the_live_transcript(env):
     """The 2026-08-14 auto-0730-021228 incident, with its real filenames.
@@ -1305,10 +1282,8 @@ async def test_contentful_stillborn_sibling_does_not_steal_the_live_transcript(e
 
     N2 does not cover this: those files were NOT empty. They were 12,478
     bytes with a fresh sessionId, which is exactly what a legitimate
-    rollover successor looks like. Nothing distinguishes 'this session
-    rolled over' from 'a different, doomed process wrote in the same
-    directory' -- so the newest contentful file wins, and the incumbent's
-    own liveness is never consulted.
+    rollover successor looks like. What tells them apart is how each Claude
+    was started: the session's on a screen, the others by a program.
     """
     name = "auto-0730-021228"
     sdir = env.tmp_path / name / "sessions" / "-workspace-repo"
@@ -1316,7 +1291,7 @@ async def test_contentful_stillborn_sibling_does_not_steal_the_live_transcript(e
 
     live = sdir / "a7826859-a4a5-4ce3-b2fc-0617dfddb960.jsonl"
     live.write_text("\n".join(
-        _claude_line(f"live content line {i}") for i in range(50)) + "\n")
+        _claude_line(f"live content line {i}", way="cli") for i in range(50)) + "\n")
 
     mon = env.make_monitor()
     mon.observe_rollout(name, live, source="reconciliation")
@@ -1330,7 +1305,7 @@ async def test_contentful_stillborn_sibling_does_not_steal_the_live_transcript(e
         stub = sdir / f"{stub_uuid}.jsonl"
         stub.write_text(
             _claude_queue_line(stub_uuid, ts) + "\n"
-            + _claude_line("Not logged in - Please run /login", ts=ts) + "\n"
+            + _claude_line("Not logged in - Please run /login", ts=ts, way="sdk-cli") + "\n"
         )
         # Born under inotify IN_CREATE, as they were in production: this
         # is what makes a file a supersede candidate (observe_rollout:2203).

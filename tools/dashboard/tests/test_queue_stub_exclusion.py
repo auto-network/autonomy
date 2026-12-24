@@ -1,21 +1,10 @@
-"""Tests for queue-operation stub exclusion — Claude-side latch discriminator.
+"""A short run of ``claude -p`` beside a session is not the session.
 
-Reproduces the wrong-latch bug observed live on session auto-0730-021228
-(2026-08-17): the viewer was pinned to a 12 KB, 9-line stub file whose first
-record is a ``queue-operation`` (a queued-message flush), while the real
-primary — 7,159 lines, ~4,500 turns, still being written — was ignored.
-
-Root cause: ``_classify_codex_rollout`` returns ``"main"`` for ANY file whose
-name does not start with ``rollout-`` (i.e. every Claude ``<uuid>.jsonl``), so
-``_is_primary_jsonl`` cannot tell a real Claude session from a queue-operation
-stub. Both are offered as primary candidates, and the latch can drift onto a
-stub. There is no Claude analog to the Codex subagent exclusion.
-
-These tests assert the property the fix must satisfy — a queue-operation-only
-stub is NOT a primary session file. They FAIL today (no discriminator exists)
-and are the executable spec for the fix.
-
-Uses tmp_path with real filesystem. No real sessions.
+Seen live on 2026-08-17 (auto-0730-021228): the viewer stood on a 9-line file
+that begins with a ``queue-operation``, while the session's own, 7,159 lines
+long, was still being written. By itself such a file can't be told from a task's
+own transcript; beside one that a Claude on a screen wrote it can
+(session_monitor._claude_own_file).
 """
 
 from __future__ import annotations
@@ -54,7 +43,7 @@ def _real_claude_primary(directory: Path, uuid: str,
         {"type": "file-history-snapshot", "sessionId": uuid},
     ]
     for i in range(turns):
-        entries.append({"type": "user", "sessionId": uuid,
+        entries.append({"type": "user", "sessionId": uuid, "entrypoint": "cli",
                         "message": {"content": f"msg {i}"}, "uuid": f"u{i}"})
         entries.append({"type": "assistant", "sessionId": uuid,
                         "message": {"content": [{"type": "text", "text": "ok"}]},
@@ -69,7 +58,7 @@ def _queue_stub(directory: Path, uuid: str, mtime_offset: float = 0) -> Path:
     entries = [
         {"type": "queue-operation", "operation": "enqueue",
          "sessionId": uuid, "content": "ok"},
-        {"type": "user", "sessionId": uuid, "message": {"content": "queued"}},
+        {"type": "user", "sessionId": uuid, "entrypoint": "sdk-cli", "message": {"content": "queued"}},
         {"type": "attachment", "sessionId": uuid},
         {"type": "assistant", "sessionId": uuid,
          "message": {"content": [{"type": "text", "text": "ack"}]}},
@@ -100,31 +89,12 @@ def session_with_queue_stubs(tmp_path):
 class TestQueueStubExclusion:
     """A queue-operation-only stub must never be selected as primary."""
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "BUG (auto-0730-021228 live repro): no Claude-side primary "
-        "discriminator — _classify_codex_rollout returns 'main' for every "
-        "non-rollout- file, so a queue-operation stub classifies as primary. "
-        "Remove this marker when the discriminator lands."
-    ))
-    def test_is_primary_jsonl_rejects_queue_stub(self, tmp_path):
-        """The discriminator itself: a queue-operation stub is not primary."""
-        stub = _queue_stub(tmp_path, "e4585cc5-stub")
-        assert _is_primary_jsonl(stub) is False, (
-            "A queue-operation flush stub must not classify as a primary "
-            "session file"
-        )
-
     def test_is_primary_jsonl_accepts_real_session(self, tmp_path):
         """Guard the discriminator against over-reach: a real Claude session
         (mode record + real turns) MUST still be primary."""
         primary = _real_claude_primary(tmp_path, "a7826859-primary", turns=50)
         assert _is_primary_jsonl(primary) is True
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "BUG (auto-0730-021228 live repro): queue-operation stubs leak into "
-        "_find_primary_jsonls candidates. Remove this marker when the "
-        "discriminator lands."
-    ))
     def test_find_primary_excludes_queue_stubs(self, session_with_queue_stubs):
         """_find_primary_jsonls returns only the real session, not the stubs."""
         rd = session_with_queue_stubs["rd"]
@@ -141,11 +111,6 @@ class TestQueueStubExclusion:
             f"{[s.name for s in stubs]} leaked in"
         )
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "BUG (auto-0730-021228 live repro): resolve_session_file returns a "
-        "queue-operation stub instead of the real primary. Remove this marker "
-        "when the discriminator lands."
-    ))
     def test_run_directory_fallback_returns_real_primary(
         self, tmp_path, monkeypatch,
     ):
