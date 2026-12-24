@@ -142,6 +142,15 @@ def test_the_app_opens_at_home_or_where_they_were(h):  # noqa: F811
         assert ab_eval("return window.FRONT_PAGE_PLACE === undefined;")
 
 
+def whereabouts():
+    """What the app's page knows of itself, for a failure that is seldom seen."""
+    return json.dumps(ab_eval("""
+        const f = document.getElementById('summary-frame');
+        return {at: location.pathname + location.search, state: JSON.stringify(history.state), begin: typeof window.begin, answer: typeof window.answer, touched: String(window.HOME_TOUCHED),
+                frame: f && f.getAttribute('src'), opened: performance.getEntriesByType('navigation').map(n => n.name + ' ' + n.type), ms: Math.round(performance.now())};
+    """))
+
+
 @pytest.mark.parametrize("where", ["nowhere", "on the page", "in its frame", "in its frame, there first"])
 def test_who_has_begun_something_at_home_stays(h, where):  # noqa: F811
     """The question whether the last session is live is slow, and they don't wait for it. The clock
@@ -151,8 +160,10 @@ def test_who_has_begun_something_at_home_stays(h, where):  # noqa: F811
         const f = window.fetch; window.fetch = (u, o) => /api[/]session[/]auto-test-alpha$/.test(String(u && u.url || u)) ? new Promise(ok => {{ window.answer = () => ok(f(u, o)); }}) : f(u, o);
         localStorage.setItem('lastSessionPath', '{SESSION}'); history.replaceState(null, '', '/summary?home=1'); window.clock = Date.now; const t = Date.now(); Date.now = () => t; window.begin = _landAtHome; if ('{where}' !== 'in its frame, there first') begin(); route({{atOnce: true}}); return true;
     """)
+    before = ""
     if where.endswith("there first"):                          # loaded, and its own script not through yet, when it is looked for
         ab_eval_until("const f = document.getElementById('summary-frame'); return !!f && f.contentWindow.location.href !== 'about:blank' && f.contentDocument.readyState === 'complete' && !!f.contentWindow.SUMMARY_VIEW;", bool)
+        before = whereabouts()
         ab_eval(f"""
             const w = document.getElementById('summary-frame').contentWindow, v = w.SUMMARY_VIEW; delete w.SUMMARY_VIEW; setTimeout(() => {{ w.SUMMARY_VIEW = v; }}, 300);
             localStorage.setItem('lastSessionPath', '{SESSION}'); history.replaceState(null, '', '/summary?home=1'); begin(); return true;
@@ -167,4 +178,4 @@ def test_who_has_begun_something_at_home_stays(h, where):  # noqa: F811
         assert at(SESSION) == SESSION
     else:
         ab_eval_until("Date.now = window.clock; window.since = window.since || Date.now(); return Date.now() - window.since > 1500;", bool)
-        assert at("/summary") == "/summary"
+        assert at("/summary") == "/summary", f"{before} THEN {whereabouts()}"
