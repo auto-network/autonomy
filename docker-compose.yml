@@ -475,8 +475,12 @@ services:
       options: { max-size: "20m", max-file: "5" }
     volumes:
       - autonomy-code:/app
-      - autonomy-data:/app/data
-      - autonomy-orgs:/app/orgs
+      # nocopy: Docker fills an empty volume from the image when a container
+      # with it is made. Compose makes this one and tmux at the same moment, and
+      # on a slow computer the second to copy failed ("uploads: file exists"),
+      # and with it the first start. tmux fills them; the dashboard comes later.
+      - autonomy-data:/app/data:nocopy
+      - autonomy-orgs:/app/orgs:nocopy
       - /var/run/docker.sock:/var/run/docker.sock
       # Its scoped dashboard token is re-minted by the dashboard at every start
       # into the ramfs key cache (dispatcher/token), never the data volume

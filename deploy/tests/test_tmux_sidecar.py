@@ -185,3 +185,16 @@ def test_harness_creates_each_machine_home():
     text = (HARNESS / "ui-harness.mjs").read_text()
     assert "process.env.SIM_ALICE_HOME=mkdtempSync(" in text
     assert "process.env.SIM_BOB_HOME=mkdtempSync(" in text
+
+
+def test_only_the_sidecar_fills_a_new_volume_from_the_image():
+    """Compose makes the services that wait for nobody at the same moment, and
+    two containers can't fill one empty volume at once."""
+    services = _compose_config()["services"]
+    assert "tmux" in services["dashboard"]["depends_on"]
+    together = [name for name, service in services.items() if not service.get("depends_on") and name != "tmux"]
+    assert "dispatcher" in together
+    copying = [(name, volume["source"]) for name in together for volume in services[name].get("volumes", [])
+               if volume["type"] == "volume" and volume["source"] in ("autonomy-data", "autonomy-orgs")
+               and not volume.get("volume", {}).get("nocopy")]
+    assert copying == []
