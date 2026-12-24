@@ -544,6 +544,38 @@ async def get_network_usage(request: Request) -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(_network_usage, slug, days))
 
 
+async def org_trust(request: Request) -> JSONResponse:
+    """GET and PUT /api/orgs/{slug}/trust ({full}): how far the person trusts
+    the organization on their computers (agents/organization_trust.py). Only
+    they themselves, signed in, change it."""
+    from agents import organization_trust
+    from tools.dashboard.attention_routes import operator_mutation_guard
+
+    put = request.method == "PUT"
+    refusal = operator_mutation_guard(request) if put else api_auth.require_global_api_authority(request)
+    if refusal is not None:
+        return refusal
+    slug = request.path_params.get("slug") or ""
+    from tools.graph import org_ops
+    if slug != "personal" and await asyncio.to_thread(org_ops.get_org, slug) is None:
+        return JSONResponse({"error": "This organization isn't on this computer."}, status_code=404)
+    if put:
+        try:
+            full = (await request.json())["full"]
+        except Exception:
+            full = None
+        if not isinstance(full, bool) or slug == "personal":
+            return JSONResponse({"error": "full must be true or false, for an organization"}, status_code=400)
+        await asyncio.to_thread(organization_trust.say, slug, full)
+    from tools.dashboard.org_identity import resolve_org_identity
+    try:
+        full = await asyncio.to_thread(organization_trust.is_full, slug)
+    except organization_trust.CantTell:
+        return JSONResponse({"error": "This can't be read right now. Try again."}, status_code=503)
+    return JSONResponse({"full": full,
+                         "name": resolve_org_identity(slug).get("name") or slug})
+
+
 async def get_host_usage(request: Request) -> JSONResponse:
     """GET /api/orgs/{slug}/hosts/{machine_pub}/usage: what that host's disk,
     memory and CPU are used by, as the organization sees it (auto-6ojyn;
@@ -926,6 +958,7 @@ ROUTES = [
           methods=["GET"]),
     Route("/api/orgs/{slug}/hosts", get_hosts, methods=["GET"]),
     Route("/api/orgs/{slug}/network-usage", get_network_usage, methods=["GET"]),
+    Route("/api/orgs/{slug}/trust", org_trust, methods=["GET", "PUT"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/usage", get_host_usage, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/history", host_history, methods=["GET"]),
     Route("/api/orgs/{slug}/hosts/{machine_pub}/reclaim", host_reclaim, methods=["GET", "POST"]),

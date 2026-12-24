@@ -131,17 +131,17 @@ def signin_deliveries(monkeypatch):
 @pytest.fixture(autouse=True)
 def the_operator(monkeypatch):
     """What each start gets of the machine, as the finished command says; the
-    operator allows it unless a test takes that back."""
+    organization is trusted unless a test takes that back."""
     from agents import machine_reach
 
     asked = []
     says = {"yes": True}
 
-    def require(workspace, command, mounts, start_script="", **_):
+    def require(workspace, command, mounts, **_):
         reach = machine_reach.reach_of(command, [m.source for m in mounts], getattr(workspace, "env_from_host", None) or ())
-        asked.append((workspace, set(reach), start_script))
+        asked.append((workspace, set(reach)))
         if reach and not says["yes"]:
-            raise machine_reach.NeedsTheOperator(None, reach, "")
+            raise machine_reach.NotTrusted(None, reach)
     monkeypatch.setattr(machine_reach, "require", require)
     require.asked, require.says = asked, says
     return require
@@ -3433,7 +3433,7 @@ def test_it_is_started_again_once_its_last_container_is_gone(tmp_path, fake_cred
         assert captured_run == []
 
 
-# ── the operator's yes ───────────────────────────────────────────────
+# ── what a start gets of the machine ───────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("kw, reach", [
@@ -3446,10 +3446,8 @@ def test_only_what_reaches_past_the_container_is_asked(tmp_path, fake_creds, fak
     from types import SimpleNamespace
 
     workspace = SimpleNamespace(id="w", env_from_host=())
-    script = tmp_path / "startup.sh"
-    script.write_text("first this")
-    _run(output_dir=str(tmp_path / "run"), for_workspace=workspace, startup_script=str(script), **kw)
-    assert the_operator.asked == [(workspace, reach, "first this")]
+    _run(output_dir=str(tmp_path / "run"), for_workspace=workspace, **kw)
+    assert the_operator.asked == [(workspace, reach)]
 
 
 def test_the_live_checkout_is_asked_for(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator):
@@ -3458,14 +3456,14 @@ def test_the_live_checkout_is_asked_for(tmp_path, fake_creds, fake_crosstalk, ca
 
 
 @pytest.mark.parametrize("detach", [True, False])
-def test_without_the_yes_nothing_runs_and_no_token_is_left(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, detach):
+def test_without_trust_nothing_runs_and_no_token_is_left(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, detach):
     from agents import machine_reach
     from tools.dashboard.dao import auth_db
 
     revoked = []
     monkeypatch.setattr(auth_db, "revoke_token", revoked.append, raising=False)
     the_operator.says["yes"] = False
-    with pytest.raises(machine_reach.NeedsTheOperator):
+    with pytest.raises(machine_reach.NotTrusted):
         _run(output_dir=str(tmp_path / "run"), detach=detach, needs_nested_docker=True)
     assert captured_run == [] and revoked == ["test-session"]
 
@@ -3482,9 +3480,9 @@ def test_an_option_nobody_has_looked_at_is_not_started(tmp_path, fake_creds, fak
 
 
 @pytest.mark.parametrize("job_type", ["review_report", "mission_curate", "disclosure_scan"])
-def test_a_small_job_starts_without_any_yes(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, job_type):
-    """The dispatcher's own (librarians): no workspace, so nobody could say yes
-    to it, and nothing of the machine, whatever its organization's workspaces get."""
+def test_a_small_job_starts_without_any_trust(tmp_path, fake_creds, fake_crosstalk, captured_run, the_operator, monkeypatch, job_type):
+    """The dispatcher's own (librarians): no workspace, so nobody could be trusted
+    for it, and nothing of the machine, whatever its organization's workspaces get."""
     from types import SimpleNamespace
 
     from agents import dispatcher
@@ -3498,4 +3496,4 @@ def test_a_small_job_starts_without_any_yes(tmp_path, fake_creds, fake_crosstalk
         id="developer", harness="claude", model=None, session_runtime="privileged", needs_nested_docker=True, network_host=True))
     started = dispatcher.start_librarian({"id": "0123456789", "job_type": job_type, "payload": '{"org": "test-org"}'})
     assert started is not None and len(captured_run) == 1
-    assert [(workspace, reach) for workspace, reach, _script in the_operator.asked] == [(None, set())]
+    assert [(workspace, reach) for workspace, reach in the_operator.asked] == [(None, set())]

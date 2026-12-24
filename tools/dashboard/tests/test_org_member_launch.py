@@ -68,7 +68,7 @@ def _member_launch(srv, monkeypatch, body, workspaces=None):
 
     monkeypatch.setattr(srv, "_create_session_from_body", create)
     monkeypatch.setattr(srv.workspace_settings, "_workspaces_in_org",
-                        lambda org: workspaces if workspaces is not None else
+                        lambda org, **_: workspaces if workspaces is not None else
                         ({"dev": _proj()} if org == "alpha" else {}))
     response = asyncio.run(srv._create_org_member_session(body, CALLER))
     return response.status_code, json.loads(response.body), seen
@@ -162,7 +162,7 @@ def test_home_sends_the_launch_to_the_runner_over_member_message(server, monkeyp
 
     sent = []
     monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org",
-                        lambda org: {"dev": _proj()})
+                        lambda org, **_: {"dev": _proj()})
     monkeypatch.setattr(server, "_member_launch_credentials",
                         lambda *_a: {"credentials": {"github.token": "v"},
                                                       "env": {}, "signins": {}})
@@ -204,7 +204,7 @@ def test_the_worker_launches_the_pinned_workspace_and_drops_the_secrets(server, 
     monkeypatch.setattr(server.workspace_settings, "get_workspace",
                         lambda _p: (_ for _ in ()).throw(AssertionError("unpinned lookup")))
     monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org",
-                        lambda org: {"dev": proj} if org == "alpha" else {})
+                        lambda org, **_: {"dev": proj} if org == "alpha" else {})
     monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda *_a: None)
     monkeypatch.setattr(server.image_build_worker, "look", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "render_workspace_primer", lambda *_a, **_k: "primer")
@@ -269,7 +269,7 @@ def test_home_resolves_the_primer_in_its_own_graph_and_carries_the_text(server, 
     from tools.dashboard import member_message_client as mmc
 
     sent = []
-    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org: {"dev": _proj()})
+    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org, **_: {"dev": _proj()})
     monkeypatch.setattr(server, "_member_launch_credentials",
                         lambda *_a: {"credentials": {}, "env": {}, "signins": {}})
     monkeypatch.setattr(server, "_resolve_primer_sync",

@@ -347,3 +347,59 @@ def test_an_organization_that_is_here_already_keeps_its_name():
         sim, persona, invite_id, org_name="Boatlore Club", org_slug="boatlore"))
     assert (first.json()["org"], again.json()["org"]) == ("boatlore-club", "boatlore-club")
     assert org_ops.get_org("boatlore") is None
+
+
+# ── how far a joined organization is trusted ─────────────────────────────
+
+
+@pytest.fixture
+def trust(monkeypatch):
+    from agents import organization_trust
+    monkeypatch.setattr(organization_trust, "_looked", None)
+    organization_trust.look_once()                       # this computer has started before
+    return organization_trust
+
+
+@pytest.mark.real_organization_trust
+@pytest.mark.parametrize("own", [False, True])
+def test_a_joined_organization_is_trusted_only_when_it_is_their_own(monkeypatch, trust, own):
+    from tools.dashboard import org_storage_delegate
+
+    sim, founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    monkeypatch.setattr(org_storage_delegate, "_is_founder", lambda _org, pub: own and pub == persona.public_hex)
+    out = _client().post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()
+    assert out["ok"] is True and trust.is_full(out["org"]) is own
+
+
+@pytest.mark.real_organization_trust
+def test_the_word_is_there_before_anything_of_the_organization(monkeypatch, trust):
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    whole = org_ops.create_org
+
+    def breaks_off(*args, **kwargs):
+        whole(*args, **kwargs)
+        raise RuntimeError("the computer went away")
+    monkeypatch.setattr(org_ops, "create_org", breaks_off)
+    client = TestClient(_client().app, raise_server_exceptions=False)
+    assert client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).status_code >= 500
+    assert org_ops.get_org("boatlore") is not None and not trust.is_full("boatlore")
+    from tools.graph.schemas.organization_trust import SET_ID
+    assert trust._row(SET_ID, sim.genesis_id)["by"] == "join"
+
+
+@pytest.mark.real_organization_trust
+def test_without_the_word_nothing_is_joined(monkeypatch, trust):
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+
+    def full(*_a):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(trust, "_say", full)
+    client = TestClient(_client().app, raise_server_exceptions=False)
+    assert client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).status_code >= 500
+    assert org_ops.get_org("boatlore") is None

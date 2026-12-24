@@ -61,9 +61,8 @@
       errorMsg: '',
       errorTitle: '',     // a session that never started says so above its reason
       errorSignIn: false, // …and leads to the assistants' sign-in
-      errorDeclined: false, // …or they declined that, and starting it asks again
-      errorApproval: '',  // …or to the request that waits for the person's yes (its id in Central)
       errorSecret: '',    // …or to the step that adds this secret (its vault entry)
+      errorAccess: '',   // …or to the organization's workspace access (its short name)
       missingKeys: null,  // the keys it runs without: { text, add, again } (missing_keys.told)
       missingSaid: '', missingBusy: false,
       errorAgain: false,  // …and can be started again with what was chosen for it
@@ -3144,8 +3143,7 @@
         this.errorTitle = failure ? 'This session didn’t start' : '';
         this.errorSignIn = needs === 'assistant-sign-in';
         this.errorSecret = needs.startsWith('secret:') ? needs.slice(7) : '';
-        this.errorApproval = needs.startsWith('approval:') ? needs.slice(9) : '';
-        this.errorDeclined = needs === 'ask-again';
+        this.errorAccess = needs.startsWith('workspace-access:') ? needs.slice(17) : '';
         this.errorAgain = !!(failure && failure.start_again) && this._mode === 'page'
           && String(this.sessionId).indexOf('@') === -1;
         this._lcSetState('error', why);

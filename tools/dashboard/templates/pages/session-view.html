@@ -65,16 +65,15 @@
              x-data="{ said: '' }" x-text="said || 'Add it now'"
              @click="said = ''; window.AutonomyOnboarding.openSecret(errorSecret).catch(e => said = e.message + ' Try again')"></button></p>
       </template>
-      <template x-if="errorApproval">
-        <p style="margin:1rem 0 0"><button type="button" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold" data-testid="sv-error-approval"
-             x-data="{ said: '' }" x-text="said || 'Open the request'"
-             @click="said = ''; Promise.resolve(window.openCentralApproval && window.openCentralApproval(errorApproval)).then(open => { if (!open) said = 'It has been answered. Start it again.' }).catch(() => said = 'It couldn’t be opened. Try again')"></button></p>
+      <template x-if="errorAccess">
+        <p style="margin:1rem 0 0"><button type="button" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold" data-testid="sv-error-access"
+             @click="window.AutonomyOrgSettings.open(errorAccess, {screen: 'access'})">Change workspace access</button></p>
       </template>
       <template x-if="errorAgain">
         <div style="margin:1rem 0 0">
           <button type="button" class="disabled:opacity-50"
-                  :class="errorSecret || errorApproval ? 'text-indigo-400 underline' : 'px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold'"
-                  data-testid="sv-error-again" :disabled="againBusy" @click="startAgain()" x-text="errorDeclined ? 'Ask again' : 'Start it again'"></button>
+                  :class="errorSecret || errorAccess ? 'text-indigo-400 underline' : 'px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold'"
+                  data-testid="sv-error-again" :disabled="againBusy" @click="startAgain()" x-text="'Start it again'"></button>
           <p x-show="againSaid" x-text="againSaid" role="alert" class="text-sm" style="margin:.5rem 0 0;overflow-wrap:anywhere" data-testid="sv-error-again-said"></p>
         </div>
       </template>

@@ -1068,6 +1068,7 @@ async def post_join_outcome(request: Request) -> JSONResponse:
             "and binding are required"
         )}, status_code=400)
 
+    from tools.dashboard.org_storage_delegate import _is_founder
     from tools.graph import org_ops
     from tools.network.ledger import LedgerError
     from tools.network.ledger.store import LedgerStore, org_ledger_db_path
@@ -1096,6 +1097,9 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     # Runs in a worker thread: the durable append waits on the org DB write
     # lock and must not stall the event loop (auto-kd6tl).
     def _install():
+        from agents import organization_trust
+        # First of all, before anything of it lies here: how far it is trusted.
+        organization_trust.joined(genesis_id)
         slug = org_ops.local_slug_for_org(org_name, stable_id, own=body.get("org_slug"))
         identity = {"name": org_name}
         for key, limit in (("byline", 300), ("description", 300), ("color", 16)):
@@ -1114,6 +1118,8 @@ async def post_join_outcome(request: Request) -> JSONResponse:
                 )}, status_code=409)
             durable.append_bundle([e for e in events if e.event_id not in known])
             durable.refresh_projections(now=max(e.hlc.ts for e in events))
+        if _is_founder(slug, persona_pub):
+            organization_trust.joined_their_own(genesis_id)     # on a new computer
         binding = {
             key: binding_in[key] for key in (
                 "org_uuid", "root_pub", "registry_url", "recovery_policy",

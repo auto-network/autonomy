@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from agents import machine_reach, session_tracker
+from agents.organization_trust import CantTell
 from agents.session_launcher import launch_session, DEFAULT_IMAGE, DEFAULT_OPUS_MODEL, REPO_ROOT
 from tools.data_paths import DATA_ROOT, resolve_store, write_in_run_dir
 from agents.workspace_settings import load_workspaces
@@ -100,7 +101,7 @@ def _workspace_network_host(workspace_id: str) -> bool:
     false`` still comes up host-networked and can bind host ports (auto-0l7jg).
 
     Empty or unknown is False: the machine's network is something a workspace
-    has to ask for, and the operator allows (agents/machine_reach.py).
+    has to ask for (agents/machine_reach.py).
     """
     if not workspace_id:
         return False
@@ -505,7 +506,7 @@ def main() -> int:
 
         try:
             machine_reach.require(ws, cmd, plan.specs())
-        except (machine_reach.NeedsTheOperator, machine_reach.UnknownOption, machine_reach.NotGiven) as exc:
+        except (CantTell, machine_reach.NotTrusted, machine_reach.UnknownOption, machine_reach.NotGiven) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
 

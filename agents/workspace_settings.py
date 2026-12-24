@@ -36,6 +36,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from agents import organization_trust
 from agents.env_sources import CREDENTIAL_ENV_PREFIX
 from tools.graph import cross_org, ops, org_ops
 from tools.graph.capability_chain import shipped_contracts, shipped_implementations
@@ -137,6 +138,10 @@ _WORKSPACE_COMPOSITION_SET_IDS = frozenset({
     ORG_CAPABILITY_PRIMER_SET_ID,
     # A private group's workspace, mounts and enables are rows of the pool.
     PRIVATE_ENVELOPE_SET_ID,
+    # What an organization's workspaces get here goes by the person's word.
+    "autonomy.organization-trust",
+    "autonomy.organization-trust.before",
+    "autonomy.network.persona",
 })
 
 
@@ -180,6 +185,10 @@ def invalidate_for_setting(set_id: str) -> None:
 
 class WorkspaceSettingsError(ValueError):
     """Raised when Setting-derived workspace data is missing or malformed."""
+
+
+class TrustUnknown(organization_trust.CantTell, WorkspaceSettingsError):
+    """How far the workspace's organization is trusted can't be told just now."""
 
 
 class WorkspaceMountError(Exception):
@@ -1215,7 +1224,19 @@ def _compose_workspaces(
     return out
 
 
-def _workspaces_in_org(slug: str) -> dict[str, WorkspaceV1]:
+def _workspaces_in_org(slug: str, *, brought: bool = False) -> dict[str, WorkspaceV1]:
+    """The workspaces of *slug*, each as it runs on this computer
+    (organization_trust.py); :class:`TrustUnknown` when that can't be told.
+    *brought*: for a start whose keys another member brings along."""
+    out = _rows_in_org(slug)
+    try:
+        full = organization_trust.is_full(slug)
+    except organization_trust.CantTell as exc:
+        raise TrustUnknown(slug) from exc
+    return out if full else {wid: organization_trust.boxed(workspace, brought=brought) for wid, workspace in out.items()}
+
+
+def _rows_in_org(slug: str) -> dict[str, WorkspaceV1]:
     """Read every ``autonomy.workspace#1`` owned by *slug* + attach its mounts.
 
     A workspace is one row of the organization that owns it. ``peers=
@@ -1263,11 +1284,17 @@ def load_workspaces() -> dict[str, WorkspaceV1]:
     with _cache_lock:
         _ensure_cache_context()
         if _workspaces_cache_value is None:
-            _workspaces_cache_value = _load_workspaces_uncached()
+            found, settled = _load_workspaces_uncached()
+            if not settled:
+                return found
+            _workspaces_cache_value = found
         return _workspaces_cache_value
 
 
-def _load_workspaces_uncached() -> dict[str, WorkspaceV1]:
+def _load_workspaces_uncached() -> tuple[dict[str, WorkspaceV1], bool]:
+    """The workspaces, and whether they can be kept: not while it can't be
+    told how far an organization is trusted. Its own are as their rows say
+    then; the last look at a start (machine_reach.require) asks again."""
     refs = org_ops.list_orgs()
     if not refs:
         # Pre-migration / empty-orgs fallback: read scopelessly so a
@@ -1276,23 +1303,30 @@ def _load_workspaces_uncached() -> dict[str, WorkspaceV1]:
         members = ops.read_set(
             WORKSPACE_SET_ID, org=None, target_revision=WORKSPACE_REVISION_2,
         ).members
-        return _compose_workspaces(members, org=None)
-    out = {}
+        return _compose_workspaces(members, org=None), True
+    out, settled = {}, True
     collided = set()
     # A slug is one store: the inventory can list it twice (a legacy
     # orgs/<name>.db beside a relocated local store, both named for it), and
     # reading it twice would count its own workspaces as a collision.
     # An organization only followed offers no workspace.
     for slug in dict.fromkeys(ref.slug for ref in refs if ref.type != "followed"):
-        for wid, workspace in _workspaces_in_org(slug).items():
+        found = _rows_in_org(slug)
+        try:
+            full, kept = organization_trust.told(slug) if found else (True, True)
+        except organization_trust.CantTell:
+            logger.warning("how far %s is trusted can't be told just now", slug, exc_info=True)
+            full, kept = True, False
+        settled = settled and kept
+        for wid, workspace in found.items():
             if wid in out:
                 collided.add(wid)
-            out[wid] = workspace
+            out[wid] = workspace if full else organization_trust.boxed(workspace)
     # An id two organizations define names neither: without the caller's
     # organization, picking one launched another org's workspace (E7).
     for wid in collided:
         del out[wid]
-    return out
+    return out, settled
 
 
 def get_workspace(workspace_id: str, *, org: str | None = None) -> WorkspaceV1:

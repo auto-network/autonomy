@@ -90,7 +90,7 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(srv.workspace_settings, "get_workspace", no_get_workspace)
     monkeypatch.setattr(srv.workspace_settings, "_workspaces_in_org",
-                        lambda org: dict(WORKSPACES.get(org, {})))
+                        lambda org, **_: dict(WORKSPACES.get(org, {})))
     monkeypatch.setattr(session_presence, "local_machine", lambda: HERE)
     monkeypatch.setattr(session_presence, "session_org",
                         lambda row: ORG_OF_PROJECT.get(row.get("project")))
@@ -565,7 +565,7 @@ def group(env, monkeypatch):
     held = {**WORKSPACES["alpha"], "grp": _proj(id="grp", audience=GROUP),
             "grp2": _proj(id="grp2", audience=GROUP), "theirs": _proj(id="theirs", audience="group-8")}
     monkeypatch.setattr(env.srv.workspace_settings, "_workspaces_in_org",
-                        lambda org: held if org == "alpha" else {})
+                        lambda org, **_: held if org == "alpha" else {})
     monkeypatch.setattr(env.srv.workspace_settings, "load_workspaces", lambda: held)
     monkeypatch.setattr(env.srv.workspace_settings, "get_workspace", lambda wid, org=None: held[wid])
     monkeypatch.setitem(ORG_OF_PROJECT, "grp", "alpha")

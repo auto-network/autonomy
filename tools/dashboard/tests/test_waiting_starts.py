@@ -41,7 +41,7 @@ def world(tmp_path, monkeypatch):
     proj = SimpleNamespace(id="books", name="Books", harness="claude", graph_project="library", image="library/books")
     monkeypatch.setattr(image_build_worker, "look", look)
     monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name, org=None: proj)
-    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org: {"books": proj})
+    monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org, **_: {"books": proj})
     monkeypatch.setattr(server, "prepare_session_mounts", went_on)
     monkeypatch.setattr(server, "_cleanup_after_lifecycle_failure", lambda **_: [])
     monkeypatch.setattr(server, "_capture_startup_failure_screen", lambda *a, **k: None)
@@ -106,13 +106,14 @@ def test_the_words_it_was_to_begin_with_wait_with_it_also_over_a_new_dashboard(w
     assert error is None and config["primer_text"] == WORDS
 
 
-def test_a_store_that_cant_be_read_at_one_look_doesnt_end_the_wait(world, monkeypatch):
+@pytest.mark.parametrize("fails", [sqlite3.OperationalError("database is locked"), server.workspace_settings.TrustUnknown("library")])
+def test_a_store_that_cant_be_read_at_one_look_doesnt_end_the_wait(world, monkeypatch, fails):
     """Neither for the dashboard that made the start nor for a new one."""
     name = world.create(primer_text=WORDS, workspace_org="library")
     readable = server.workspace_settings._workspaces_in_org
 
     def locked(*a, **k):
-        raise sqlite3.OperationalError("database is locked")
+        raise fails
     real_look = lambda c: server._image_is_there(c)  # noqa: E731
     for anew in (False, True):
         if anew:

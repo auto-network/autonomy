@@ -53,12 +53,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
 #: The person can add the missing secret themselves; the page makes a button of
 #: it. What it needs is this and the vault entry: ``secret:<org>:<name>``.
 NEEDS_SECRET = "secret:"
-
-#: The person can say yes; the page opens the request. What it needs is this and
-#: the request's id in Central.
-NEEDS_APPROVAL = "approval:"
-#: They declined it: starting it themselves asks them anew.
-ASK_AGAIN = "ask-again"
+#: The person decides how far they trust the organization; its short name follows.
+NEEDS_ACCESS = "workspace-access:"
 
 #: kind -> sentence, for a failure that names something: the *about* it was
 #: raised with has the organization's name, the secret's, and its vault entry;
@@ -72,7 +68,8 @@ NAMED = {
                      "Open it with your password, then start this session again.",
     "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
                              "Somebody who manages {org} has to set that first.",
-    "needs-the-operator": "Not started yet. This workspace gets {what}, and that needs your yes.",
+    "trust-unknown": "This computer couldn't check how far {organization} is trusted. Try again.",
+    "not-trusted": "{workspace} needs full trust in {organization}.",
     "code-stands-still": "Its code stopped coming: nothing for {seconds} seconds.",
     "code-not-fetched": "Its code couldn't be fetched. Git says: \u201c{said}\u201d.",
 }
@@ -105,22 +102,18 @@ def told(exc: BaseException) -> dict:
     return {"kind": getattr(exc, "kind", None), "about": getattr(exc, "about", None)}
 
 
-_REACH = {True: "full rights on this computer", False: "more rights on this computer"}
-
-
 def _named(kind: str, about: object) -> dict | None:
     names = about if isinstance(about, dict) else {}
     wanted = {part for _, part, _, _ in Formatter().parse(NAMED[kind]) if part}
     if kind == "secret-missing":
         wanted.add("entry")
-    if kind == "needs-the-operator":
-        what = _REACH[names.get("reach") == "full"]
-        if not (isinstance(names.get("approval"), str) and names["approval"]):
-            # Said no to before. The person's own start asks again.
-            return {"reason": f"Not started. You declined {what.replace(' on this computer', '')} for this workspace.", "needs": ASK_AGAIN}
-        return {"reason": NAMED[kind].format(what=what), "needs": NEEDS_APPROVAL + names["approval"]}
     if not all(isinstance(names.get(k), str) and names[k] for k in wanted):
         return None
+    if kind in ("not-trusted", "trust-unknown"):
+        from tools.dashboard.org_identity import resolve_org_identity
+        shown = resolve_org_identity(names["organization"]).get("name") or names["organization"]
+        return {"reason": NAMED[kind].format(**{**names, "organization": shown}),
+                "needs": NEEDS_ACCESS + names["organization"] if kind == "not-trusted" else None}
     return {"reason": NAMED[kind].format(**names),
             "needs": NEEDS_SECRET + names["entry"] if kind == "secret-missing" else None}
 

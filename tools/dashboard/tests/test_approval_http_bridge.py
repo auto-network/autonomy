@@ -254,10 +254,6 @@ PRODUCTION_KIND_INVENTORY = {
     "shared_folder_commit": (
         "session_principal", "approved + host publish", "native", False,
     ),
-    # Asked by the launcher; each machine writes the answer into its own store.
-    "workspace_reach": (
-        "internal_producer", "machine store row", "native", False,
-    ),
     # Born on Central: the granted approval is itself the standing grant.
     "branch_fetch": (
         "session_principal", "approved + standing grant", "native", False,
@@ -281,8 +277,7 @@ def test_production_composition_shares_one_service_and_activates_dashboard_acces
                      "link_publish", "link_revoke", "external_service_access",
                      "mcp_crosstalk", "visitor_token", "jira_write", "vault_seal", "commit_sign",
                      "serve_publish", "github_write", "org_create", "org_invite", "org_role_define",
-                     "org_join_request", "passkey_gate_enrollment", "shared_folder_commit", "branch_fetch",
-                     "workspace_reach"})
+                     "org_join_request", "passkey_gate_enrollment", "shared_folder_commit", "branch_fetch"})
         assert runtime.approval_http.migrated_kind(kind) is (
             kind in {"dashboard_access", "email_send", "vault_open", "link_publish",
                      "link_revoke", "visitor_token", "jira_write", "vault_seal", "commit_sign",

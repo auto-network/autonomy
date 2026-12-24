@@ -2321,15 +2321,6 @@ def docker_runtime_args(runtime: str) -> list[str]:
     return [f"--runtime={'sysbox-runc' if runtime == 'sysbox' else runtime}"]
 
 
-def start_script_text(plan) -> str:
-    """What the container runs first (``/startup.sh``), "" without one."""
-    script = next((spec.source for spec in plan.specs() if spec.dest == "/startup.sh"), None)
-    if script is None:
-        return ""
-    with open_session_file(script, encoding="utf-8", errors="replace") as f:
-        return f.read()
-
-
 def _refuse_a_live_predecessor(name: str) -> None:
     """A session started again gets its run directory back once its last
     container is gone: until then somebody could still change what is written
@@ -3390,9 +3381,9 @@ def launch_session(
         prompt: Prompt text for a non-interactive run. None for interactive sessions.
         mounts: Extra volume mounts {host_path: "container_path[:mode]"}.
                 Entries whose container path matches a default override it.
-        for_workspace: the workspace (WorkspaceV1) this start is for: whom the
-            operator's yes is asked about when it gets something of the
-            machine (agents/machine_reach.py); without one there is no yes
+        for_workspace: the workspace (WorkspaceV1) this start is for: whose
+            organization has to be trusted when it gets something of the
+            machine (agents/machine_reach.py); without one it gets nothing
         metadata: Extra fields merged into .session_meta.json
                   (e.g. bead_id, job_id, context_id).
         detach: True  → docker run -d, returns container_id string on success.
@@ -3793,7 +3784,7 @@ def launch_session(
     # operator's own act (server._host_start_refused).
     if not host_terminal:
         try:
-            machine_reach.require(for_workspace, cmd, plan.specs(), start_script_text(plan),
+            machine_reach.require(for_workspace, cmd, plan.specs(),
                                   env=prep.extra_env, capabilities=capabilities, carried=carried is not None)
         except BaseException:
             auth_db.revoke_token(name)

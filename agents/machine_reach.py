@@ -1,37 +1,29 @@
-"""What a session's container gets of the machine beyond itself, and whether
-the operator has said yes to it (graph: bead auto-y6v2v).
+"""What a session's container gets of the machine beyond itself.
 
 :func:`reach_of` reads the finished ``docker run`` command, the one that is
 started, not a workspace's row. What the launcher gives every session counts
 for nothing; with an option nobody has looked at nothing is started
 (:class:`UnknownOption`). What a row gives by a name, a key or a folder, is
-asked for by that name (:func:`by_its_rows`), and a mount that the launcher
-didn't choose itself (:class:`Ours`) isn't started. :func:`require` is
-asked with it right before the command runs, on every way of starting.
+told by :func:`by_its_rows`, and a mount that the launcher didn't choose
+itself (:class:`Ours`) isn't started.
 
-The yes is for a workspace as it is: another image name, build recipe or start
-script decides anew what runs with these rights, and asks again
-(:func:`mark`). Nothing else of its row does.
-
-It is a row of ``autonomy.machine.workspace-reach`` in this machine's own
-store, which only the dashboard's own code writes, on the operator's tap
-(tools/dashboard/workspace_reach_central.py). It names what the workspace may
-have: less passes, more asks again.
+An organization the person trusts fully gets it (agents/organization_trust.py).
+For any other, :func:`require` starts nothing that does, asked right before the
+command runs, on every way of starting. Nobody is asked anything.
 """
 
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 from agents import tasks_rest
 from agents.env_sources import parse_capability_env_source, parse_workspace_env_source
+from agents.organization_trust import is_full, is_its_own
 
 #: All rights on the machine: nested Docker needs them.
 ALL_RIGHTS = "all-rights"
@@ -56,16 +48,6 @@ _NO_MORE_THAN_ORDINARY = frozenset({"", "runc", SYSBOX_RUNTIME})
 FOLDER = "folder:"
 #: One entry of the operator's own vault, or of another organization's: ``key:<name>``.
 KEY = "key:"
-#: What an organization's mail password is sent to: ``mailbox:<vault entry>@<host>:<port>``,
-#: said yes to under the name :data:`MAILBOX`, which no workspace has.
-MAIL_SERVER = "mailbox:"
-MAILBOX = "@mailbox"
-
-_FORM = re.compile(r"all-rights|network|folders|variable:[A-Za-z_][A-Za-z0-9_]*|runtime:[A-Za-z0-9_.-]+"
-                   # A path or a name is the row's own text: shown, so bounded and in one line.
-                   r"|folder:/[^\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]{0,500}|key:[A-Za-z0-9_.:/@ -]{1,200}"
-                   r"|mailbox:[A-Za-z0-9_.-]{1,200}@[a-z0-9.-]{1,253}:[0-9]{1,5}")
-
 #: What the launcher gives any session, and gives nothing of the machine.
 _PLAIN_FLAGS = {"--init", "--rm", "-it", "-i", "-t", "-d"}
 _PLAIN_VALUES = {"--name", "-e", "-w", "--add-host", "--entrypoint", "--tmpfs", "--memory", "--memory-swap",
@@ -73,10 +55,6 @@ _PLAIN_VALUES = {"--name", "-e", "-w", "--add-host", "--entrypoint", "--tmpfs", 
 
 #: What can give something of it, depending on the value.
 _ASKED_VALUES = {"--network", "--net", "--runtime", "--mount", "-v", "--volume"}
-
-
-def is_reach(value: object) -> bool:
-    return isinstance(value, str) and _FORM.fullmatch(value) is not None
 
 
 class Ours(str):
@@ -171,12 +149,6 @@ def refuse_the_unused(capabilities) -> None:
                            "No workspace gets that. A secret belongs in the vault.")
 
 
-def _is_its_own(key: str, org: str | None) -> bool:
-    if org == "personal":
-        return ":" not in key
-    return bool(org) and key.startswith(f"{org}:")
-
-
 def by_name(org: str | None, env=None, capabilities=(), links=(), folders=()) -> frozenset[str]:
     """What a workspace of *org* gets by a name in its row: an entry of a vault
     that isn't its organization's, a value of the dashboard's own
@@ -184,17 +156,9 @@ def by_name(org: str | None, env=None, capabilities=(), links=(), folders=()) ->
     sources = [parse_workspace_env_source(v) for v in (env or {}).values() if isinstance(v, str)]
     sources += [parse_capability_env_source(v) for cap in capabilities or () for v in (getattr(cap, "env_bindings", None) or {}).values()]
     keys = [s.locator for s in sources if s.kind == "credential" and s.valid] + [link.key for link in links or ()]
-    found = {KEY + key for key in keys if not _is_its_own(key, org)}
+    found = {KEY + key for key in keys if not is_its_own(key, org)}
     found |= {VARIABLE + s.variable for s in sources if s.kind == "host" and s.valid}
-    return _shown(found | {FOLDER + folder for folder in folders})
-
-
-def _shown(found: Iterable[str]) -> frozenset[str]:
-    """*found*, when each of it can stand in a request."""
-    for value in found:
-        if not is_reach(value):
-            raise NotGiven(f"not started: {value[:200]!r} can't be shown as it is, so nobody can be asked about it")
-    return frozenset(found)
+    return frozenset(found | {FOLDER + folder for folder in folders})
 
 
 def by_its_rows(workspace) -> frozenset[str]:
@@ -273,69 +237,79 @@ def reach_of(command: list[str], sources: Iterable[str] = (), host_env_names: It
             found |= folder(source) if source is not None else set()
         else:
             raise UnknownOption(option)
-    return _shown(found)
+    return frozenset(found)
 
 
-@dataclass(frozen=True)
-class Asker:
-    """The workspace a start is for."""
-
-    org: str
-    workspace: str
-    #: The recipe its image is built from, "" for one that is taken as it is.
-    recipe: str = ""
-
-
-def asker(workspace) -> Asker:
-    """*workspace* (workspace_settings.WorkspaceV1) as the one a start is for."""
-    from agents import workspace_settings
-
-    recipe = workspace_settings.resolve_provision(workspace.id, org=workspace.graph_project).get("dockerfile") or ""
-    return Asker(org=workspace.graph_project, workspace=workspace.id, recipe=recipe)
-
-
-def mark(image: str, recipe: str, start_script: str) -> str:
-    """What decides what runs in a container: a sum of each, "-" for none."""
-    return ":".join(hashlib.sha256(part.encode()).hexdigest() if part else "-" for part in (image, recipe, start_script))
-
-
-def covers(allowed: object, runs: str) -> bool:
-    """Whether a yes to *allowed* is one to *runs*. A task starts without the
-    workspace's start script: that is less, not another thing."""
-    if not isinstance(allowed, str) or allowed.count(":") != 2:
-        return False
-    (image, recipe, script), (now_image, now_recipe, now_script) = allowed.split(":"), runs.split(":")
-    return (image, recipe) == (now_image, now_recipe) and now_script in (script, "-")
-
-
-class NeedsTheOperator(RuntimeError):
-    """A start that waits for the operator's yes. *asked*: all this workspace gets."""
+class NotTrusted(RuntimeError):
+    """A start for an organization the person doesn't trust fully, that would
+    get something of the machine."""
 
     #: tools/dashboard/launch_failures.py
-    kind = "needs-the-operator"
+    kind = "not-trusted"
 
-    def __init__(self, asker: Asker | None, asked: frozenset[str], runs: str, workspace=None) -> None:
-        name = f"workspace {asker.workspace!r} of {asker.org}" if asker else "a session of no workspace"
-        super().__init__(f"{name} gets {', '.join(sorted(asked))} on this machine, and the operator hasn't said yes to that")
-        self.asker, self.asked, self.runs, self.workspace = asker, asked, runs, workspace
-        #: What the page tells of it; whoever opens the request adds its id.
-        self.about = {"reach": "full" if ALL_RIGHTS in asked else "some"}
+    def __init__(self, org: str | None, gets: Iterable[str], name: str = "") -> None:
+        #: What the page tells of it.
+        self.about = {"workspace": name, "organization": org} if name and org else None
+        super().__init__(f"not started: a workspace of {org or 'no organization'} would get {', '.join(sorted(gets))} "
+                         "of this computer, and that organization isn't trusted fully here")
 
 
-def foreseen(workspace) -> tuple[frozenset[str], str]:
-    """What a start of *workspace* on this machine would get of it, and its
-    :func:`mark`, without starting anything: what the launcher makes of its row.
-    A start asks anew, of the command itself; this is for asking beforehand."""
-    from agents import workspace_settings
+def foreseen(workspace) -> frozenset[str]:
+    """What a start of *workspace* on this machine gets of it, without
+    starting anything: what the launcher makes of its row."""
     from agents.mount_plan import discover_topology
     from agents.session_launcher import REPO_ROOT, docker_runtime_args
 
-    provision = workspace_settings.resolve_provision(workspace.id, org=workspace.graph_project)
     network = ["--network=host"] if workspace.network_host and _on_the_machines_network(discover_topology()) else []
     command = ["docker", "run", *docker_runtime_args(workspace.session_runtime), *network, workspace.image]
     sources = [REPO_ROOT] if getattr(workspace, "host_root_mount_reason", None) else []
-    return (reach_of(command, sources, workspace.env_from_host or ()) | by_its_rows(workspace),
-            mark(workspace.image, provision.get("dockerfile") or "", provision.get("startup_script") or ""))
+    return reach_of(command, sources, workspace.env_from_host or ()) | by_its_rows(workspace)
+
+
+#: A key's name as people know what it opens, by the first word of its entry.
+_KNOWN = {"github": "GitHub", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "grok": "Grok",
+          "jira": "Jira", "gitlab": "GitLab", "slack": "Slack"}
+
+
+def in_words(workspace) -> str:
+    """What sessions of *workspace* can do on this computer beyond their own
+    box, in one line of at most three sentences; "" for nothing. Of what a start
+    gets, not of what the row's text says."""
+    gets = foreseen(workspace)
+    said = []
+    if ALL_RIGHTS in gets:
+        said.append("Can control this computer through Docker.")
+    elif FOLDERS in gets:
+        said.append("Can change what is installed on this computer.")
+    elif any(value.startswith(RUNTIME) for value in gets):
+        said.append("Can do more on this computer than other sessions.")
+    keys = []
+    for value in sorted(gets):
+        if value.startswith(KEY):
+            entry = value[len(KEY):].rpartition(":")[2]
+            keys.append(_KNOWN.get(re.split(r"[._-]", entry)[0].lower()) or f"\u201c{_plain(entry)}\u201d")
+        elif value.startswith(VARIABLE):
+            keys.append(f"\u201c{_plain(value[len(VARIABLE):])}\u201d")
+    if keys:
+        keys = list(dict.fromkeys(keys))
+        said.append(f"Uses your {_and(keys)} key{'s' * (len(keys) > 1)}.")
+    folders = [_plain(os.path.basename(value.rstrip("/"))) or "/" for value in sorted(gets) if value.startswith(FOLDER)]
+    if folders:
+        said.append(f"Uses the folder{'s' * (len(folders) > 1)} {_and(folders)}.")
+    if NETWORK in gets and ALL_RIGHTS not in gets:
+        said.append("Shares this computer's network.")
+    return " ".join(said[:3])
+
+
+def _plain(name: str) -> str:
+    """A row's own text in a line of ours: only signs one sees, and not many."""
+    shown = "".join(c for c in name if c.isprintable())
+    return shown if len(shown) <= 40 else shown[:39] + "\u2026"
+
+
+def _and(names: list[str]) -> str:
+    shown = names if len(names) < 4 else [*names[:2], f"{len(names) - 2} more"]
+    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
 
 
 def _on_the_machines_network(topology) -> bool:
@@ -344,66 +318,25 @@ def _on_the_machines_network(topology) -> bool:
     return topology.is_host_process or not topology.network
 
 
-def stands(workspace) -> bool | None:
-    """Whether *workspace* could start here now: True, None when nobody has
-    said yes to it as it is, False after a no."""
-    try:
-        asked, runs = foreseen(workspace)
-    except NotGiven:
-        return True                                     # nothing to say yes to: the start itself says why it can't
-    if not asked:
-        return True
-    return answered(said(workspace.graph_project, workspace.id), asked, runs)
-
-
-def answered(answer: dict | None, asked: Iterable[str], runs: str) -> bool | None:
-    """What *answer* says to *asked* for a workspace that is *runs*: yes, no, or nothing."""
-    if answer is None or not covers(answer.get("runs"), runs) or not set(asked) <= set(answer.get("asked") or ()):
-        return None
-    return set(asked) <= set(answer.get("may") or ())
-
-
-def said(org: str, workspace: str) -> dict | None:
-    """The operator's answer for *workspace* on this machine: ``{may, runs, ...}``, or None."""
-    from tools.graph import settings_ops
-    from tools.graph.schemas.workspace_reach import SET_ID, row_key
-
-    row = settings_ops.read_set_member(SET_ID, row_key(org, workspace), org="machine")
-    payload = getattr(row, "payload", None)
-    return payload if isinstance(payload, dict) else None
-
-
-def mailbox_may(org: str, servers: Iterable[str]) -> bool:
-    """Whether the operator has said yes, on this machine, to every one of
-    *servers* (:data:`MAIL_SERVER`) for *org*'s mail. Asked right before the
-    password leaves, with what it is about to be sent to."""
-    servers = set(servers)
-    return bool(servers) and answered(said(org, MAILBOX), servers, mark("", "", "")) is True
-
-
-def require(workspace, command: list[str], mounts: Iterable, start_script: str = "", *, env=None, capabilities=(),
-            carried: bool = False) -> None:
-    """Pass, or :class:`NeedsTheOperator`: asked with the command that is
-    started, right before it is. A start that names no workspace has no yes,
-    and neither has one whose answer can't be read. *mounts*: the plan's
-    (mount_plan.MountSpec). One that the launcher didn't choose is started
-    only as a folder out of this machine's own list; *env* and
+def require(workspace, command: list[str], mounts: Iterable, *, env=None, capabilities=(), carried: bool = False) -> None:
+    """Pass, or :class:`NotTrusted`: asked with the command that is started,
+    right before it is. *mounts*: the plan's (mount_plan.MountSpec). One that
+    the launcher didn't choose is started only as a folder out of this
+    machine's own list, which the person wrote themselves; *env* and
     *capabilities*: the start's own, which count where there is no workspace. *carried*:
-    the keys came with the start, from the member who starts it, and none is
-    opened here."""
+    the keys and values came with the start, from the member who starts it, and
+    none is opened or read here."""
     mounts = list(mounts)
     refuse_the_unused(capabilities)
-    asked = reach_of(command, [m.source for m in mounts], getattr(workspace, "env_from_host", None) or ())
+    of_the_dashboard = () if carried else getattr(workspace, "env_from_host", None) or ()
+    gets = reach_of(command, [m.source for m in mounts], of_the_dashboard)
     named = by_its_rows(workspace) if workspace is not None else by_name(None, env, capabilities)
-    asked |= {value for value in named if not (carried and value.startswith(KEY))}
+    gets |= {value for value in named if not (carried and value.startswith(KEY))}
     for mount in mounts:
-        if not mount.ours and FOLDER + mount.source not in asked and not {FOLDERS, ALL_RIGHTS} & reach_of(
+        if not mount.ours and FOLDER + mount.source not in gets and not {FOLDERS, ALL_RIGHTS} & reach_of(
                 ["docker", "run", "image"], [mount.source]):
             raise NotGiven(f"not started: nobody has said where the folder at {mount.dest} comes from")
-    if not asked:
-        return
-    who = asker(workspace) if workspace is not None else None
-    runs = mark(image_of(command), who.recipe if who else "", start_script)
-    answer = said(who.org, who.workspace) if who else None
-    if not answered(answer, asked, runs):
-        raise NeedsTheOperator(who, asked, runs, workspace)
+    gets = {value for value in gets if not value.startswith(FOLDER)}
+    org = workspace.graph_project if workspace is not None else None
+    if gets and not is_full(org):
+        raise NotTrusted(org, gets, getattr(workspace, "name", "") or getattr(workspace, "id", ""))

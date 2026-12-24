@@ -1259,53 +1259,6 @@ def _text_is_there(bead: dict) -> bool:
     return False
 
 
-def _operator_allows(bead_id: str, workspace: WorkspaceV1 | None, image: str) -> bool:
-    """Whether *bead_id* can be started as far as the operator's yes goes
-    (agents/machine_reach.py). Without an answer it stays approved and is
-    looked at again, and the dashboard asks the operator for the workspaces in
-    :data:`REACH_WAITS_PATH`. After a no it is blocked with the reason."""
-    from agents import machine_reach
-
-    key = f"{workspace.graph_project}:{workspace.id}" if workspace is not None else ""
-    try:
-        stands = machine_reach.stands(workspace) if workspace is not None else True
-        why = "this workspace needs the operator's yes on this computer"
-    except Exception as exc:  # noqa: BLE001 - not known, so it waits
-        stands, why = None, f"can't tell whether its workspace may start here: {exc}"
-    _reach_waits(key, stands is None)
-    if stands is None:
-        print(f"  {bead_id} waits: {why}")
-        _secret_waits(bead_id, why)
-        return False
-    if stands:
-        return True
-    _secret_waits(bead_id, None)
-    _not_started(bead_id, workspace.graph_project, image,
-                 "Not started: the operator said no to its workspace's rights on this computer.")
-    return False
-
-
-#: The workspaces a task waits for, read by tools/dashboard/workspace_reach_central.py.
-REACH_WAITS_PATH = DATA_ROOT / "workspace-reach-waits.json"
-
-
-def _reach_waits(key: str, waits: bool) -> None:
-    try:
-        held = json.loads(REACH_WAITS_PATH.read_text())
-    except (OSError, ValueError):
-        held = []
-    held = [k for k in held if isinstance(k, str)] if isinstance(held, list) else []
-    if not key or (key in held) == waits:
-        return
-    held = sorted({*held, key} if waits else {*held} - {key})
-    try:
-        tmp = REACH_WAITS_PATH.with_name(REACH_WAITS_PATH.name + ".tmp")
-        tmp.write_text(json.dumps(held))
-        os.replace(tmp, REACH_WAITS_PATH)
-    except OSError as exc:
-        print(f"  WARNING: could not keep that {key} waits: {exc}", file=sys.stderr)
-
-
 def image_for_bead(bead: dict) -> str:
     """Select container image. Rig default, with per-bead label override."""
     project = project_for_bead(bead)
@@ -4085,7 +4038,7 @@ def dispatch_cycle(
         workspace = project if project is not None else fallback_workspace
         if not _text_is_there(bead):
             continue
-        if not _operator_allows(bead_id, workspace, image) or not _secrets_are_there(bead_id, workspace, image):
+        if not _secrets_are_there(bead_id, workspace, image):
             continue
         agent = start_agent(
             bead_id,

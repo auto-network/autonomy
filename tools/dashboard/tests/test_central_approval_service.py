@@ -67,7 +67,6 @@ EXPECTED_KINDS = {
     "passkey_gate_enrollment",
     "shared_folder_commit",
     "branch_fetch",
-    "workspace_reach",
 }
 
 
@@ -114,7 +113,6 @@ def test_production_catalog_field_map_is_exact():
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
         "shared_folder_commit": ("shared_folders", "session_principal", "operator_session", "never"),
         "branch_fetch": ("worktrees", "session_principal", "operator_session", "never"),
-        "workspace_reach": ("sessions", "internal_producer", "operator_session", "never"),
     }
     actual = {}
     for kind, item in registry.kinds.items():

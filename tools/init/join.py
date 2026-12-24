@@ -544,8 +544,10 @@ def persist_outcome(outcome: JoinOutcome) -> None:
         # kept it nowhere, leaving "which member am I?" answerable only by
         # unsealing the personal seed and re-deriving.
         if outcome.persona_pub and outcome.genesis_id:
+            from agents import organization_trust
             from tools.graph.org_ops import _record_persona_setting
 
+            organization_trust.joined(outcome.genesis_id)
             _record_persona_setting(
                 outcome.org, outcome.genesis_id, outcome.persona_pub,
                 source="join", invite_ref=outcome.invite_ref,

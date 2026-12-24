@@ -28,7 +28,7 @@ def test_what_every_session_gets_asks_nothing():
     (["-v", "/:/host"], {"folders", "all-rights"}), (["-v", "/var/run/docker.sock:/s"], {"all-rights"}), (["-v", "/var/lib:/v"], {"folders"}),
     (["--mount=type=bind,source=/,target=/v"], {"folders", "all-rights"}), (["-e", "TOKEN"], {"variable:TOKEN"}), (["-e", "EMPTY="], set())])
 def test_what_reaches_past_the_container_is_found(more, found):
-    assert _of(*more) == found and all(map(reach.is_reach, found))
+    assert _of(*more) == found
 
 
 @pytest.mark.parametrize("unknown", [["--cap-add=SYS_ADMIN"], ["--device", "/dev/sda"], ["--pid", "host"], ["--pid=host"],
@@ -36,7 +36,7 @@ def test_what_reaches_past_the_container_is_found(more, found):
 @pytest.mark.parametrize("before, after", [([], []), (["--privileged"], []), ([], ["--privileged"]), ([], ["-v", "/:/host"]),
                                            ([], ["--mount", "type=bind,src=/,dst=/h"]), ([], ["--network=host"])])
 def test_with_an_option_nobody_has_looked_at_nothing_is_started(workspace, before, unknown, after):
-    """What stands behind it can't be told, so no yes covers it."""
+    """What stands behind it can't be told, so no trust covers it."""
     with pytest.raises(reach.UnknownOption, match=unknown[0].partition("=")[0]):
         _of(*before, *unknown, *after)
     with pytest.raises(reach.UnknownOption):
@@ -58,68 +58,37 @@ def test_a_variable_of_the_dashboards_own_is_named():
 
 @pytest.fixture
 def workspace(monkeypatch):
-    from agents import workspace_settings
-    recipe = {"dockerfile": "FROM a"}
-    monkeypatch.setattr(workspace_settings, "resolve_provision", lambda _id, org: recipe)
-    answers = {}
-    monkeypatch.setattr(reach, "said", lambda org, name: answers.get((org, name)))
-    return SimpleNamespace(id="goose", graph_project="acme", env_from_host=(), recipe=recipe, answers=answers)
+    trusted = {"acme"}
+    monkeypatch.setattr(reach, "is_full", lambda org: org in trusted)
+    return SimpleNamespace(id="goose", graph_project="acme", env_from_host=(), trusted=trusted)
 
 
-def _ask(workspace, *more, script="", image=IMAGE, mounts=(), **kw):
-    reach.require(workspace, [*PLAIN, *more, *image], mounts, script, **kw)
+def test_when_it_cant_be_told_the_last_look_starts_nothing(workspace, monkeypatch):
+    from agents.organization_trust import CantTell
 
-
-def test_the_yes_is_for_the_workspace_as_it_is(workspace):
-    _ask(workspace)                                                         # nothing asked, nothing read
-    with pytest.raises(reach.NeedsTheOperator) as asked:
-        _ask(workspace, "--privileged", script="one")
-    needs = asked.value
-    assert (needs.asker.org, needs.asker.workspace, needs.asked) == ("acme", "goose", {"all-rights"})
-    workspace.answers["acme", "goose"] = {"may": ["all-rights", "network"], "asked": ["all-rights", "network"], "runs": needs.runs}
-    _ask(workspace, "--privileged", script="one")
-    _ask(workspace, "--network=host", script="one")                         # less than all of it
-    for more in ({"script": "two"}, {"script": "one", "image": ["another", "sh"]}):
-        with pytest.raises(reach.NeedsTheOperator):
-            _ask(workspace, "--privileged", **more)
-    with pytest.raises(reach.NeedsTheOperator):
-        _ask(workspace, "--privileged", "--runtime=other", script="one")
-    workspace.recipe["dockerfile"] = "FROM b"
-    with pytest.raises(reach.NeedsTheOperator):
-        _ask(workspace, "--privileged", script="one")
-
-
-def test_sysbox_gives_no_more_rights_over_the_computer_than_an_ordinary_session_so_it_asks_nothing(workspace):
-    # Sysbox reaches past the container for nothing of the machine.
-    assert reach.reach_of([*PLAIN, "--runtime=sysbox-runc", *IMAGE]) == frozenset()
-    # So the workspace starts under it with no yes at all.
-    _ask(workspace, "--runtime=sysbox-runc", script="one")
-    # The same workspace must still ask when it wants privileged — more, not less.
-    with pytest.raises(reach.NeedsTheOperator) as asked:
-        _ask(workspace, "--privileged", script="one")
-    assert asked.value.asked == {"all-rights"}
-    workspace.answers["acme", "goose"] = {"may": ["all-rights"], "asked": ["all-rights"], "runs": asked.value.runs}
-    _ask(workspace, "--privileged", script="one")
-    _ask(workspace, "--runtime=sysbox-runc", script="one")      # falling back to no more rights than ordinary needs no fresh yes
-    with pytest.raises(reach.NeedsTheOperator):                 # an unknown runtime is asked about
-        _ask(workspace, "--runtime=kata", script="one")
-
-
-def test_a_no_and_a_start_for_no_workspace_dont_pass(workspace):
-    with pytest.raises(reach.NeedsTheOperator) as asked:
+    def away(org):
+        raise CantTell(org)
+    monkeypatch.setattr(reach, "is_full", away)
+    _ask(workspace)
+    with pytest.raises(CantTell, match="try again"):
         _ask(workspace, "--privileged")
-    workspace.answers["acme", "goose"] = {"may": [], "asked": ["all-rights"], "runs": asked.value.runs}
-    for who in (workspace, None):
-        with pytest.raises(reach.NeedsTheOperator):
-            _ask(who, "--privileged")
 
 
-def test_an_answer_that_cant_be_read_is_no_yes(workspace, monkeypatch):
-    def fails(*_a):
-        raise OSError("the store is away")
-    monkeypatch.setattr(reach, "said", fails)
-    with pytest.raises(OSError):
-        _ask(workspace, "--privileged")
+def _ask(workspace, *more, mounts=(), **kw):
+    reach.require(workspace, [*PLAIN, *more, *IMAGE], mounts, **kw)
+
+
+@pytest.mark.parametrize("more", [["--privileged"], ["--network=host"], ["--runtime=kata"], ["-v", "/var/run/docker.sock:/s"], ["-e", "TOKEN"]])
+def test_only_a_trusted_organization_gets_something_of_the_machine(workspace, more):
+    _ask(workspace, *more)
+    workspace.trusted.clear()
+    _ask(workspace)
+    _ask(workspace, "--runtime=sysbox-runc")                                # no more than an ordinary session
+    with pytest.raises(reach.NotTrusted, match="acme"):
+        _ask(workspace, *more)
+    workspace.trusted.add("acme")
+    with pytest.raises(reach.NotTrusted, match="no organization"):
+        _ask(None, *more)
 
 
 # ── what a row gives by a name ──
@@ -145,12 +114,6 @@ def test_a_key_that_isnt_the_organizations_is_asked_for_by_name(org, env, found)
 
 def test_a_capability_that_names_a_value_of_the_dashboards_own_asks_too():
     assert reach.by_name("acme", None, [_cap(env_bindings={"A": "host:TOKEN"})]) == {"variable:TOKEN"}
-
-
-@pytest.mark.parametrize("name", ["credential:a\nb", "credential:" + "a" * 300, "credential:<b>"])
-def test_what_cant_be_shown_as_it_is_isnt_started(name):
-    with pytest.raises(reach.NotGiven):
-        reach.by_name("acme", {"A": name})
 
 
 @pytest.mark.parametrize("cap", [
@@ -190,14 +153,8 @@ def test_only_what_the_launcher_chose_is_mounted_without_a_word(workspace, monke
     with pytest.raises(reach.NotGiven, match="/w"):
         _ask(workspace, mounts=[_mount("/data/agent-runs/another")])
     given.append("/srv/files")
-    with pytest.raises(reach.NeedsTheOperator) as held:
-        _ask(workspace, mounts=[_mount("/srv/files")])
-    assert held.value.asked == {"folder:/srv/files"}
-    workspace.answers["acme", "goose"] = {"may": ["folder:/srv/files"], "asked": ["folder:/srv/files"], "runs": held.value.runs}
+    workspace.trusted.clear()                                               # the person put it on the list themselves
     _ask(workspace, mounts=[_mount("/srv/files")])
-    given[:] = ["/srv/other"]
-    with pytest.raises(reach.NeedsTheOperator):
-        _ask(workspace, mounts=[_mount("/srv/other")])
 
 
 def test_a_folder_of_the_machines_own_list_is_what_its_link_leads_to(monkeypatch, tmp_path):
@@ -227,19 +184,9 @@ def test_the_real_row_has_what_is_looked_at():
     assert {"implementation", "package_root", "tool_target", "env_bindings", "secret_file_bindings"} <= {f.name for f in fields(MaterializedCapability)}
 
 
-def test_a_mail_password_goes_only_where_the_operator_said(monkeypatch):
-    server, other = "mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@imap.example.org:993"
-    assert reach.is_reach(server) and not reach.is_reach("mailbox:a@b") and not reach.is_reach("mailbox:a@h:1@x:2")
-    answers = {}
-    monkeypatch.setattr(reach, "said", lambda org, name: answers.get((org, name)))
-    assert reach.mailbox_may("alpha", [server]) is False
-    answers["alpha", reach.MAILBOX] = {"may": [server], "asked": [server], "runs": reach.mark("", "", "")}
-    assert reach.mailbox_may("alpha", [server]) is True
-    assert not any(reach.mailbox_may(*asked) for asked in (("alpha", [server, other]), ("alpha", [other]), ("alpha", []), ("beta", [server])))
-
-
 def test_keys_that_a_member_brings_along_are_not_the_operators(workspace):
     workspace.env = {"A": "credential:grok.api-key"}
-    with pytest.raises(reach.NeedsTheOperator):
+    workspace.trusted.clear()
+    with pytest.raises(reach.NotTrusted):
         _ask(workspace)
     _ask(workspace, carried=True)

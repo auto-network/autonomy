@@ -157,23 +157,17 @@ def test_missing_config_names_what_is_missing(monkeypatch):
         api.MailboxConfig.resolve(None)
 
 
-class Allowed:
-    """The person's answers on this computer, in place of the real store."""
+class Trusted:
+    """The person's word for the organization, in place of the real store."""
 
-    def __init__(self, monkeypatch, *, answer="request-1"):
-        self.values, self.checked, self.asked, self.answer = set(), [], [], answer
-        monkeypatch.setitem(sys.modules, "agents.machine_reach",
-                            SimpleNamespace(mailbox_may=self._may))
-        monkeypatch.setitem(sys.modules, "tools.dashboard.workspace_reach_central",
-                            SimpleNamespace(ask_for_mailbox=self._ask))
+    def __init__(self, monkeypatch, full=True):
+        from agents import organization_trust
+        self.full, self.asked = full, []
+        monkeypatch.setattr(organization_trust, "is_full", self._is_full)
 
-    def _may(self, org, values):
-        self.checked.append((org, values))
-        return values <= self.values
-
-    def _ask(self, org):
+    def _is_full(self, org):
         self.asked.append(org)
-        return self.answer
+        return self.full
 
 
 @pytest.fixture
@@ -197,54 +191,26 @@ def installed(monkeypatch):
     return config, opened
 
 
-HERE = {"mailbox:mailbox_password@mail.example.org:993",
-        "mailbox:mailbox_password@mail.example.org:2525"}
-
-
-def test_the_password_waits_for_the_persons_yes(monkeypatch, installed):
+def test_the_password_is_opened_only_for_a_trusted_organization(monkeypatch, installed):
     _config, opened = installed
-    allowed = Allowed(monkeypatch)
-    assert api.servers_here("acme") == HERE and opened == [] and allowed.asked == []
-
-    with pytest.raises(api.MailboxError, match="wait for the operator's yes") as err:
+    trusted = Trusted(monkeypatch, full=False)
+    with pytest.raises(api.MailboxError, match="doesn't fully trust") as err:
         api.MailboxConfig.resolve("acme")
-    assert opened == [] and allowed.asked == ["acme"]
-    assert "mailbox_password" not in str(err.value) and "example.org" not in str(err.value)
-
-    allowed.values |= HERE
+    assert opened == [] and "example.org" not in str(err.value)
+    trusted.full = True
     cfg = api.MailboxConfig.resolve("acme")
     assert (cfg.imap_host, cfg.imap_port, cfg.smtp_host, cfg.smtp_port, cfg.password) == (
         "mail.example.org", 993, "mail.example.org", 2525, PASSWORD)
-    assert opened == ["acme:mailbox_password"] and allowed.asked == ["acme"]
-    assert allowed.checked[-1] == ("acme", frozenset(HERE))
+    assert opened == ["acme:mailbox_password"]
 
 
-@pytest.mark.parametrize("change", [
-    {"imap_host": "mail.example.com"}, {"smtp_host": "smtp.example.com"},
-    {"imap_port": "994"}, {"smtp_port": "26"}, {"password_vault_key": "jira_token"},
-])
-def test_any_change_of_server_or_entry_asks_anew(monkeypatch, installed, change):
-    config, opened = installed
-    allowed = Allowed(monkeypatch)
-    allowed.values |= HERE
-    api.MailboxConfig.resolve("acme")
-    opened.clear()
-    config.update(change)
-    with pytest.raises(api.MailboxError, match="wait for the operator's yes"):
-        api.MailboxConfig.resolve("acme")
-    assert opened == [] and allowed.asked == ["acme"]
-
-
-def test_a_no_and_a_check_that_fails_both_leave_the_vault_closed(monkeypatch, installed):
+def test_a_check_that_fails_leaves_the_vault_closed(monkeypatch, installed):
+    from agents import organization_trust
     _config, opened = installed
-    Allowed(monkeypatch, answer=None)
-    with pytest.raises(api.MailboxError, match="the operator said no"):
-        api.MailboxConfig.resolve("acme")
 
     def fails(*_args):
         raise RuntimeError("detail")
-
-    monkeypatch.setitem(sys.modules, "agents.machine_reach", SimpleNamespace(mailbox_may=fails))
+    monkeypatch.setattr(organization_trust, "is_full", fails)
     with pytest.raises(api.MailboxError, match="nothing was connected") as err:
         api.MailboxConfig.resolve("acme")
     assert "detail" not in str(err.value) and opened == []
@@ -259,36 +225,23 @@ def test_a_no_and_a_check_that_fails_both_leave_the_vault_closed(monkeypatch, in
 ])
 def test_a_setting_that_isnt_plain_names_and_ports_is_refused(monkeypatch, installed, change):
     config, opened = installed
-    allowed = Allowed(monkeypatch)
+    trusted = Trusted(monkeypatch)
     config.update(change)
-    assert api.servers_here("acme") == frozenset()
     with pytest.raises(api.MailboxError, match="setting isn't valid"):
         api.MailboxConfig.resolve("acme")
-    assert opened == [] and allowed.asked == []
-
-
-def test_every_server_that_is_accepted_can_be_asked_about(installed):
-    """One entry the gate can't show would keep its whole list from being asked."""
-    from agents.machine_reach import is_reach
-    config, _opened = installed
-    longest = ".".join(["a" * 63] * 3 + ["b" * 61])
-    config.update(imap_host=longest, smtp_host="10.0.0.1", smtp_port="65535", password_vault_key="A" + "a._-" * 31)
-    values = api.servers_here("acme")
-    assert len(longest) == 253 and len(values) == 2 and all(map(is_reach, values))
+    assert opened == [] and trusted.asked == []
 
 
 def test_an_organization_without_a_mailbox_asks_nothing(monkeypatch, installed):
     config, _opened = installed
-    allowed = Allowed(monkeypatch)
+    trusted = Trusted(monkeypatch)
     config.clear()
-    assert api.servers_here("acme") == frozenset() == api.servers_here(None)
     api.require_allowed("acme")
-    assert allowed.checked == allowed.asked == []
+    assert trusted.asked == []
 
 
 def test_config_comes_from_the_install_setting(monkeypatch, tmp_path):
-    Allowed(monkeypatch).values |= {"mailbox:this-computer@mail.example.org:993",
-                                    "mailbox:this-computer@mail.example.org:2525"}
+    Trusted(monkeypatch)
     for var in ("MAILBOX_IMAP_HOST", "MAILBOX_USERNAME"):
         monkeypatch.delenv(var, raising=False)
     pw = tmp_path / "pw"

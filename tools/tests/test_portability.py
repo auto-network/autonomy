@@ -1390,11 +1390,3 @@ def test_an_empty_volume_for_workspace_files_asks_for_nothing(tmp_path):
     given.mkdir()
     create_snapshot(volume, tmp_path / "copy.tar.gz", running=True, org_files=given)
     restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
-
-
-def test_the_file_a_copy_leaves_out_is_the_one_the_dispatcher_writes():
-    from agents import dispatcher
-    from tools.dashboard import workspace_reach_central
-    from tools.portability import OF_THIS_COMPUTER
-
-    assert dispatcher.REACH_WAITS_PATH.name == workspace_reach_central.WAITS_FILE and workspace_reach_central.WAITS_FILE in OF_THIS_COMPUTER

@@ -417,7 +417,7 @@ def workspace_of(session: dict):
         return workspace_settings.get_workspace(project, **({"org": org} if org else {}))
     except KeyError:
         return None
-    except org_ops.STORE_UNREAD as exc:
+    except (*org_ops.STORE_UNREAD, workspace_settings.TrustUnknown) as exc:
         raise WorkspaceUnread from exc
 
 

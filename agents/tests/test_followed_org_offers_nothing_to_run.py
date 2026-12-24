@@ -51,7 +51,7 @@ def test_no_image_is_built_from_a_followed_organization(orgs, monkeypatch):
 
 def test_no_workspace_is_offered_from_a_followed_organization(orgs, monkeypatch):
     asked = []
-    monkeypatch.setattr(workspace_settings, "_workspaces_in_org",
+    monkeypatch.setattr(workspace_settings, "_rows_in_org",
                         lambda slug: asked.append(slug) or {})
     workspace_settings._load_workspaces_uncached()
     assert "mine" in asked and "feed" not in asked

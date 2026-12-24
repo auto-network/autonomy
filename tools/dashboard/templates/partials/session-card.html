@@ -322,6 +322,8 @@
         <button type="button" x-show="!added && (s.end_needs || '').startsWith('secret:')" x-data="{ said: '' }" x-text="said || 'Add it now'"
                 @click.stop.prevent="said = ''; window.AutonomyOnboarding.openSecret(s.end_needs.slice(7)).catch(e => said = e.message + ' Try again')"
                 class="text-indigo-400 underline" data-testid="sc-end-secret"></button>
+        <button type="button" x-show="(s.end_needs || '').startsWith('workspace-access:')" class="text-indigo-400 underline" data-testid="sc-end-access"
+                @click.stop.prevent="window.AutonomyOrgSettings.open(s.end_needs.slice(17), {screen: 'access'})">Change workspace access</button>
         <span x-show="s.start_again && !s.machine" x-data="{ busy: false, said: '' }">
           <button type="button" class="text-indigo-400 underline" data-testid="sc-end-again" :disabled="busy"
                   @click.stop.prevent="busy = true; window.Autonomy.lifecycle.retry(s).then(msg => { said = msg; busy = false; })">Start it again</button>

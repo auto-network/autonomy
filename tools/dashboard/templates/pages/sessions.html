@@ -103,11 +103,9 @@
                 <div class="flex items-center gap-2">
                   <span class="text-sm font-semibold text-gray-200 group-hover:text-white"
                         x-text="p.name"></span>
-                  <span x-show="p.dind"
-                        class="text-[9px] px-1.5 py-0.5 rounded bg-gray-700 text-gray-400 font-medium"
-                        data-testid="dind-badge">DinD</span>
                 </div>
                 <div class="text-xs text-gray-500 mt-0.5" x-text="p.description"></div>
+                <div x-show="p.can" class="text-xs text-gray-400 mt-0.5" data-testid="workspace-can" x-text="p.can"></div>
               </button>
             </template>
             <p x-show="group.incomplete" class="px-3 py-2 text-xs text-gray-400" data-testid="org-incomplete"

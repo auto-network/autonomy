@@ -117,6 +117,19 @@ def _hermetic_local_stores(request, monkeypatch):
     monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(orgs))
 
 @pytest.fixture(autouse=True)
+def _every_organization_is_trusted(request, monkeypatch):
+    """A test's organizations have no ledger and nobody joined them, so none
+    would be trusted; the tests of that itself carry the mark."""
+    if request.node.get_closest_marker("real_organization_trust"):
+        return
+    try:
+        from agents import organization_trust
+    except Exception:
+        return
+    monkeypatch.setattr(organization_trust, "told", lambda org: (bool(org), True))
+
+
+@pytest.fixture(autouse=True)
 def _no_session_image_builds(request, monkeypatch):
     """Booting the dashboard app (``with TestClient(app)``) starts
     image_build_worker, whose startup sweep rebuilds the session base images
@@ -214,6 +227,8 @@ def pytest_sessionfinish(session, exitstatus):
 
 def pytest_configure(config):
     """Require the managed Agent Test path inside Autonomy agent sessions."""
+    config.addinivalue_line(
+        "markers", "real_organization_trust: how far an organization is trusted is read from the stores")
     config.addinivalue_line(
         "markers", "image_build_worker: the test runs the real image_build_worker "
         "(conftest._no_session_image_builds stubs it everywhere else)")

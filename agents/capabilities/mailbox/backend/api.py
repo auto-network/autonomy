@@ -20,10 +20,10 @@ The password is read from the operator's audited vault at
 (tools/vault/deposit_hint.py). A locked vault fails closed.
 ``MAILBOX_*`` environment variables override each value (the test seam).
 
-The servers a password goes to, and the vault entry it is taken from, are what
-the person allowed on this computer (``agents.machine_reach``): every
-connection is configured by :meth:`MailboxConfig.resolve`, which asks first
-and opens no vault before the yes.
+The servers a password goes to stand in the organization's own setting, so
+only one the person trusts fully (``agents.organization_trust``) has it sent:
+every connection is configured by :meth:`MailboxConfig.resolve`, which looks
+first and opens no vault otherwise.
 """
 
 from __future__ import annotations
@@ -76,7 +76,6 @@ def installed_config(org: str | None) -> dict:
     return {}
 
 
-# What passes here also passes the form of agents.machine_reach.is_reach.
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST = re.compile(rf"(?=.{{1,253}}\Z){_LABEL}(?:\.{_LABEL})*")
 _ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -93,11 +92,6 @@ class _Servers:
     imap_port: int
     smtp_host: str
     smtp_port: int
-
-    def values(self) -> frozenset[str]:
-        """What the person allows: entry, host and port together, per server."""
-        return frozenset({f"mailbox:{self.entry}@{self.imap_host}:{self.imap_port}",
-                          f"mailbox:{self.entry}@{self.smtp_host}:{self.smtp_port}"})
 
 
 def _value(installed: dict, env: str, key: str, default: str = "") -> str:
@@ -122,40 +116,24 @@ def _servers(installed: dict) -> _Servers | None:
     return _Servers(entry, imap_host, int(ports[0]), smtp_host, int(ports[1]))
 
 
-def servers_here(org: str | None) -> frozenset[str]:
-    """The values the person is asked about for *org*'s mailbox on this
-    computer; empty when it has none, or none that can be used. Reads the
-    setting only: no vault, no connection."""
+def _require_allowed(org: str) -> None:
+    """Raise unless the person trusts *org* fully: its setting says where the
+    password is sent."""
     try:
-        servers = _servers(installed_config(org)) if org else None
-    except MailboxError:
-        return frozenset()
-    return servers.values() if servers else frozenset()
-
-
-def _require_allowed(org: str, servers: _Servers) -> None:
-    """Raise unless the person allowed exactly these servers on this computer.
-    Without an answer they are asked, and the caller is told so."""
-    try:
-        from agents.machine_reach import mailbox_may
-        if mailbox_may(org, servers.values()) is True:
-            return
-        from tools.dashboard.workspace_reach_central import ask_for_mailbox
-        asked = ask_for_mailbox(org)
+        from agents.organization_trust import is_full
+        full = is_full(org) is True
     except Exception:
         raise MailboxError("this computer couldn't check whether this organization's mail servers "
                            "are allowed here; nothing was connected") from None
-    if asked:
-        raise MailboxError("this organization's mail servers wait for the operator's yes on this "
-                           "computer; the operator has been asked, try again after the answer")
-    raise MailboxError("the operator said no to this organization's mail servers on this computer")
+    if not full:
+        raise MailboxError("the operator of this computer doesn't fully trust this organization, so no "
+                           "mail password is sent to its servers; they can change that on its page")
 
 
 def require_allowed(org: str | None) -> None:
     """Raise unless *org*'s mail servers are allowed on this computer."""
-    servers = _servers(installed_config(org)) if org else None
-    if servers is not None:
-        _require_allowed(org, servers)
+    if org and _servers(installed_config(org)) is not None:
+        _require_allowed(org)
 
 
 def sender_address(org: str | None) -> str:
@@ -203,7 +181,7 @@ class MailboxConfig:
         installed = installed_config(org)
         servers = _servers(installed)
         if org and servers is not None:
-            _require_allowed(org, servers)
+            _require_allowed(org)
         imap_host = servers.imap_host if servers else ""
         username = _value(installed, "MAILBOX_USERNAME", "username")
         vault_key = servers.entry if servers else "mailbox_password"

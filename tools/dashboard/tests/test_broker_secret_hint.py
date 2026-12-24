@@ -85,7 +85,6 @@ def test_the_hints_own_command_leads_to_a_broker_that_works(terminal, central_ru
     approvals, _bridge, _world = central_runtime
     for name in ("MAILBOX_IMAP_HOST", "MAILBOX_USERNAME", "MAILBOX_PASSWORD_FILE", "JIRA_BASE_URL", "JIRA_EMAIL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setitem(sys.modules, "agents.machine_reach", SimpleNamespace(mailbox_may=lambda _org, _servers: True))
     if broker == "mailbox":
         _install(monkeypatch, "mailbox", {"imap_host": "imap.example.com", "username": "bot@example.com"})
         resolve, error, secret = mailbox.MailboxConfig.resolve, mailbox.MailboxError, "password"

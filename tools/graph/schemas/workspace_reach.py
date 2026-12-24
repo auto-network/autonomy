@@ -1,17 +1,12 @@
-"""What the operator allowed a workspace to have of this machine beyond its
-own container, and what it ran then (agents/machine_reach.py).
-
-A row lies in the machine's own store: it never travels, and what arrives from
-another machine or member can't make one. Only the dashboard's own code writes
-it, on the operator's tap in Central.
+"""Rows of an earlier version, which asked the operator about each workspace
+that gets something of the machine. Nothing writes or reads them any more; the
+schema stays so that a store that has some can still be read. What counts now
+is the word for the organization (organization_trust.py).
 """
 
 from __future__ import annotations
 
-from typing import Any
-
 from tools.graph.schemas.registry import (
-    SchemaValidationError,
     SettingSchema,
     field,
     home,
@@ -63,12 +58,3 @@ class WorkspaceReachV1(SettingSchema):
     runs: str = field(required=True, description="What it ran then: agents/machine_reach.py's mark of its image, build recipe and start script")
     said_at: str = field(required=True, description="When the operator said it (ISO time)")
     approval_id: str = field(required=True, description="The request in Central they answered")
-
-    @classmethod
-    def validate(cls, payload: Any) -> None:
-        super().validate(payload)
-        from agents.machine_reach import is_reach
-
-        may, asked = (payload or {}).get("may"), (payload or {}).get("asked")
-        if not all(isinstance(said, list) and all(map(is_reach, said)) for said in (may, asked)) or not set(may) <= set(asked):
-            raise SchemaValidationError(f"{cls.__name__}: may and asked list what a workspace can have of the machine, got {may!r} of {asked!r}")

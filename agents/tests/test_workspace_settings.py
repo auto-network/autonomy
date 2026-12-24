@@ -57,7 +57,7 @@ def test_workspace_cache_ignores_unrelated_setting_changes(monkeypatch):
     def rebuild():
         nonlocal rebuilds
         rebuilds += 1
-        return {"workspace": object()}
+        return {"workspace": object()}, True
 
     monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", rebuild)
 
@@ -80,7 +80,7 @@ def test_workspace_cache_rebuild_is_singleflight(monkeypatch):
         nonlocal rebuilds
         rebuilds += 1
         time.sleep(0.03)
-        return {"workspace": object()}
+        return {"workspace": object()}, True
 
     monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", rebuild)
     with ThreadPoolExecutor(max_workers=8) as pool:

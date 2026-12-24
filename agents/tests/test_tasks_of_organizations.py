@@ -268,7 +268,7 @@ def test_a_workspace_made_meanwhile_counts_in_the_next_round(trackers, monkeypat
     """The dispatcher runs for weeks, and nobody tells it of a changed setting."""
     from agents import workspace_settings
     made = {}
-    monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", lambda: dict(made))
+    monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", lambda: (dict(made), True))
     monkeypatch.setattr(disp, "poll_and_collect", lambda _r: None)
     monkeypatch.setattr(disp, "poll_and_collect_librarians", lambda _r: None)
     monkeypatch.setattr(disp, "poll_and_collect_agentic", lambda: None)

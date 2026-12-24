@@ -207,8 +207,7 @@ def build_bundle(proj, launch: dict, choice: dict, where: dict,
         raise RuntimeError(f"the launch of {proj.id} could not be prepared")
     # Its Docker and its rights are the VM's own. What it can get of this
     # machine is what is packed for it.
-    machine_reach.require(proj, ["docker", "run", proj.image], prep.plan.specs(),
-                          session_launcher.start_script_text(prep.plan))
+    machine_reach.require(proj, ["docker", "run", proj.image], prep.plan.specs())
     bundle = tempfile.TemporaryFile(prefix="microvm-launch-")
     try:
         sha = launch_bundle.build(prep, bundle, session_type="terminal", name=name,
