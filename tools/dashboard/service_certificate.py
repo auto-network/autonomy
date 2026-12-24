@@ -52,6 +52,10 @@ ACME_VAULT_KEY = "service.acme.production"
 ACME_BUNDLE_VERSION = 1
 CERTIFICATE_CHECK_INTERVAL_SECONDS = 6 * 3600
 RENEWAL_WINDOW_SECONDS = 30 * 24 * 3600
+#: How long a computer goes on with the pair it holds after the record named a
+#: newer one. Fetching takes seconds; the rest is for a dashboard that is
+#: locked. It ends, so that a pair replaced on purpose doesn't live on.
+STAND_IN_SECONDS = 24 * 3600
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -672,6 +676,41 @@ def materialize_active_pairs() -> list[dict]:
     return result
 
 
+def _pair_here(org: str, identity: str) -> tuple[str, str] | None:
+    """The newest valid pair this computer holds in ramfs for *identity*, in
+    the gateway mount frame, or None. Used while the record already names one
+    that was renewed on another computer and hasn't been fetched yet."""
+    apex = apex_for_identity(identity)
+    found = []
+    for cert_path in (PERSONA_CERT_ROOT / org / identity).glob("*/tls.crt"):
+        key_path = cert_path.with_name("tls.key")
+        try:
+            verified = _verify_pair(cert_path, key_path, apex)
+        except (ServiceCertificateError, OSError):
+            continue
+        if verified["serial"] == cert_path.parent.name:
+            found.append((verified["not_before"], verified["serial"]))
+    if not found:
+        return None
+    return gateway_pair_paths(
+        {"org": org, **_identity_fields(identity), "serial": max(found)[1]})
+
+
+#: Recorded pairs the gateway found missing here: those not asked for yet, and
+#: every one asked for since the start, so that each is asked for once.
+_missing_here: set[tuple[str, str, str]] = set()
+_asked_for: set[tuple[str, str, str]] = set()
+
+
+def take_missing_here() -> bool:
+    """Whether the gateway found a recorded pair missing since the last call:
+    the certificate worker then fetches it now, not at its next look."""
+    new = _missing_here - _asked_for
+    _missing_here.clear()
+    _asked_for.update(new)
+    return bool(new)
+
+
 def active_gateway_pair(org: str, identity: object) -> tuple[str, str] | None:
     """Return one verified materialized pair in the gateway mount frame.
     ``identity`` is a persona serving label or an organization zone."""
@@ -706,7 +745,13 @@ def active_gateway_pair(org: str, identity: object) -> tuple[str, str] | None:
         return None
     cert_path, key_path = pair_paths(metadata)
     if not all(path.is_file() and path.stat().st_size > 0 for path in (cert_path, key_path)):
-        return None
+        # Several computers share one certificate, and the record of a renewal
+        # arrives before this one has fetched the pair. Until it has, it goes
+        # on with the one it holds: the address stays open.
+        _missing_here.add((org, identity, metadata["serial"]))
+        if time.time() - int(metadata.get("activated_at") or 0) > STAND_IN_SECONDS:
+            return None
+        return _pair_here(org, identity)
     return gateway_pair_paths(metadata)
 
 

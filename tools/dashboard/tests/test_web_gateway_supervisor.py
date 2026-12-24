@@ -1439,3 +1439,21 @@ def test_member_by_key_reads_one_key_not_the_whole_set(monkeypatch):
     assert sp._target_member_by_key("autonomy", "missing") is None
     assert calls[0] == (sp.NAMESPACE_RESERVATION_SET_ID, "k1", "autonomy", [])
     assert calls[1][0] == sp.SERVICE_TARGET_SET_ID
+
+
+@pytest.mark.asyncio
+async def test_a_certificate_renewed_on_another_computer_is_fetched_at_once(monkeypatch):
+    """The gateway notices that the recorded pair isn't here and wakes the
+    certificate worker, which would otherwise look again hours later."""
+    from tools.dashboard import service_certificate_manager
+
+    woken = []
+    monkeypatch.setattr(sup, "_discover_orgs", lambda: [])
+    monkeypatch.setattr(service_certificate_manager, "request_reconcile", lambda: woken.append(1))
+    monkeypatch.setattr(sup.service_certificate, "_missing_here", {("acme", "persona-abc", "ab")})
+    monkeypatch.setattr(sup.service_certificate, "_asked_for", set())
+
+    await sup._build_desired_state()
+    await sup._build_desired_state()
+
+    assert woken == [1]

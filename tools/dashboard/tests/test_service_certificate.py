@@ -460,3 +460,112 @@ def test_read_bundle_forwards_the_vaults_own_refusal(monkeypatch):
     # A cold process is a condition the operator resolves: no backoff.
     from tools.dashboard.service_certificate_manager import failure_hold_seconds
     assert failure_hold_seconds(f"ServiceCertificateError: {text}", 3, 0.0) == 0.0
+
+
+def _pair_in_ramfs(root, org, identity, *, days):
+    """A real self-signed pair for *identity*, where the gateway reads it."""
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    apex = certs.apex_for_identity(identity)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, apex[:60])])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now + dt.timedelta(days=days - 90))
+        .not_valid_after(now + dt.timedelta(days=days))
+        .add_extension(x509.SubjectAlternativeName(
+            [x509.DNSName(apex), x509.DNSName(f"*.{apex}")]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    serial = format(cert.serial_number, "x")
+    directory = root / org / identity / serial
+    directory.mkdir(parents=True)
+    (directory / "tls.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (directory / "tls.key").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()))
+    return serial
+
+
+def _renewed_elsewhere(monkeypatch, tmp_path, identity, *, serial="abc123", age=60):
+    """The record names a certificate that only another computer holds, made
+    *age* seconds ago."""
+    import time as _time
+
+    root = tmp_path / "service-gateway" / "personas"
+    apex = certs.apex_for_identity(identity)
+    now = int(_time.time())
+    record = {"org": "acme", **certs._identity_fields(identity), "serial": serial,
+              "apex": apex, "not_after": now + 90 * 86400, "activated_at": now - age,
+              "vault_key": "k"}
+    monkeypatch.setattr(certs, "PERSONA_CERT_ROOT", root)
+    monkeypatch.setattr(certs, "gateway_pair_paths", lambda m: (m["serial"], "key"))
+    monkeypatch.setattr(certs, "certificate_metadata", lambda *_a: record)
+    monkeypatch.setattr(certs, "_missing_here", set())
+    monkeypatch.setattr(certs, "_asked_for", set())
+    return root
+
+
+@pytest.mark.asyncio
+async def test_two_computers_one_renews_and_the_other_never_stops_answering(monkeypatch, tmp_path):
+    """They share the certificate of one name. The record of a renewal reaches
+    the other computer before it has fetched the pair: until then it serves the
+    newest valid one it holds, asks once for the new one, and changes over
+    without ordering a certificate of its own."""
+    from tools.dashboard import service_certificate_manager as manager
+
+    identity = "persona-abc"
+    renewed = _pair_in_ramfs(tmp_path / "other", "acme", identity, days=90)
+    there = tmp_path / "other" / "acme" / identity / renewed
+    root = _renewed_elsewhere(monkeypatch, tmp_path, identity, serial=renewed)
+    _pair_in_ramfs(root, "acme", identity, days=10)
+    held = _pair_in_ramfs(root, "acme", identity, days=30)
+
+    assert certs.active_gateway_pair("acme", identity) == (held, "key")
+    assert certs.take_missing_here() is True
+    certs.active_gateway_pair("acme", identity)
+    assert certs.take_missing_here() is False, "one request for one certificate"
+
+    monkeypatch.setattr(certs, "_read_bundle", lambda _key: {
+        "fullchain_pem": (there / "tls.crt").read_text(),
+        "private_key_pem": (there / "tls.key").read_text(),
+        "org": "acme", "persona_label": identity, "serial": renewed})
+
+    async def issue(*_a, **_k):
+        raise AssertionError("ordered a certificate that another computer already has")
+
+    monkeypatch.setattr(certs, "issue", issue)
+    assert await manager.ServiceCertificateManager(
+        desired_fn=lambda: {("acme", identity)}).reconcile_once()
+    assert certs.active_gateway_pair("acme", identity) == (renewed, "key")
+    assert not (root / "acme" / identity / held).exists(), "the old key is gone"
+
+
+def test_only_a_valid_pair_of_that_very_address_stands_in(monkeypatch, tmp_path):
+    identity = "persona-abc"
+    root = _renewed_elsewhere(monkeypatch, tmp_path, identity)
+    _pair_in_ramfs(root, "acme", identity, days=-1)              # expired
+    other = _pair_in_ramfs(root, "acme", "persona-xyz", days=30)  # another address
+    (root / "acme" / "persona-xyz" / other).rename(root / "acme" / identity / other)
+    (root / "acme" / identity / "aa").mkdir()                    # half written
+    (root / "acme" / identity / "aa" / "tls.crt").write_text("")
+
+    assert certs.active_gateway_pair("acme", identity) is None
+
+
+def test_a_replaced_certificate_does_not_live_on(monkeypatch, tmp_path):
+    """One replaced on purpose is served for a day at most, even where the new
+    one can't be fetched."""
+    identity = "persona-abc"
+    root = _renewed_elsewhere(
+        monkeypatch, tmp_path, identity, age=certs.STAND_IN_SECONDS + 60)
+    _pair_in_ramfs(root, "acme", identity, days=30)
+
+    assert certs.active_gateway_pair("acme", identity) is None

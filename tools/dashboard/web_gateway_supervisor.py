@@ -409,6 +409,10 @@ async def _build_desired_state() -> GatewayDesiredState:
         snapshot = await asyncio.to_thread(_org_publication_snapshot, org)
         if snapshot is not None:
             snapshots.append((org, snapshot))
+    if service_certificate.take_missing_here():
+        from tools.dashboard import service_certificate_manager
+
+        service_certificate_manager.request_reconcile()
     # The personal passkey gate is ONE helper for the node (auto-z98nc, D12):
     # the dashboard's own route is its relying party's home and every
     # Personal service, in any organization, stands behind the same passkey.
