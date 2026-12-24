@@ -353,9 +353,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(o&&!awaited_.timer){addressLook_();awaited_.timer=setInterval(addressLook_,30000)}
    if(!o&&awaited_.timer){clearInterval(awaited_.timer);awaited_.timer=0}
    var on=!!o&&awaited_.live===o;if(on===!!p._on)return;p._on=on;p.textContent='';p.hidden=!on;if(!on)return;
-   p.append(el('b',null,'Your address is ready:'),' '+o.replace(/^https?:\/\//,''));
-   var away=link_('Put away',addressEnd_);away.className+=' away_';
-   p.append(link_('Open it',function(){var to=o;addressEnd_();window.top.location.href=to}),away)}
+   /* a link that lets one in there without signing in: the password is typed there once, where the browser is to keep it. The line stays
+      until this page is opened there: an address that doesn't answer after all takes nothing away */
+   var ob=null;try{ob=window.top.AutonomyOnboarding}catch(x){}var made=!!(ob&&ob.openAddress);
+   p.append(el('b',null,'Your address is ready:'),' '+o.replace(/^https?:\/\//,'')+(made?'. Sign in there with the same password, and let your browser save it there too. ':''));
+   var away=link_('Put away',addressEnd_),open;away.className+=' away_';
+   p.append(open=link_('Open it',function(){var to=o;if(!made){addressEnd_();window.top.location.href=to;return}
+     if(open.disabled)return;open.disabled=true;ob.openAddress().then(function(u){open.disabled=false;window.top.location.href=u},function(e){open.disabled=false;say(e&&e.message||'That didn\u2019t work. Try again.')})}),away)}
  function addressLook_(){fetch('/api/network/remote-access/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(v){
      var st=v&&v.status||{},live=!!(st.advertised&&st.gate==='up'&&st.gateway_state==='healthy')||(st.mode==='tailscale'&&st.recorded&&st.origin_verified);
      // Another address chosen since: the wait was for that one, it ends.

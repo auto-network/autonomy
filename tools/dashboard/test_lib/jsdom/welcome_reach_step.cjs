@@ -286,9 +286,9 @@ async function main(){
     g.reachStatus={...g.reachStatus,published_at:pub};
     assert.equal(g.reachRetryLine(g.reachStatus),'');                 // the weekly limit says it in full
     // No time of a next try: with many waiting it isn't theirs.
-    assert.equal(g.reachWaitLine(),'Many people are starting this week. Your address comes by itself; that can take hours, or days.');
+    assert.equal(g.reachWaitLine(),'It can take some days. It comes by itself.');
     g.reachStatus={...g.reachStatus,certificate_next_attempt_at:null};
-    assert.equal(g.reachWaitLine(),'Many people are starting this week. Your address comes by itself; that can take hours, or days.');
+    assert.equal(g.reachWaitLine(),'It can take some days. It comes by itself.');
     g.reachStatus={...g.reachStatus,certificate_waiting_for:'tunnel'};
     assert.equal(g.reachWaitLine(),'');   // another wait keeps the general line
     g.stayOnThisAddress();

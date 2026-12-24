@@ -207,7 +207,7 @@
 <div class="ob-ready" x-show="staying() && reachLiveElsewhere()" role="status" data-testid="welcome-address-ready">
           <p class="ob-ready-title">Your address is ready</p>
           <p class="reach-origin" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
-          <button :disabled="handoffBusy" data-testid="welcome-address-ready-open" @click="goToFinal()">Open it</button>
+          <button :disabled="handoffBusy" data-testid="welcome-address-ready-open" @click="openReadyAddress()">Open it</button>
           <p class="reach-error" x-show="handoffError" x-text="handoffError"></p>
         </div>
 {%- endmacro %}
@@ -371,15 +371,9 @@
             </template>
           </ul>
           <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
-          <p class="reach-state" x-show="reachWaitLine()" x-text="reachWaitLine()" data-testid="welcome-reach-wait"></p>
           <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
-            <template x-if="!reachWeeklyLimit()">
-              <div>
-                <p class="reach-slow" data-testid="welcome-reach-slow">This is taking longer than usual.</p>
-                <p class="reach-note">You can go on with the set-up here. Your address keeps getting ready, and you’ll be told as soon as it’s there.</p>
-              </div>
-            </template>
-            <p class="reach-works" x-show="reachWeeklyLimit()" data-testid="welcome-reach-works">On this computer everything already works.</p>
+            <p class="reach-slow" data-testid="welcome-reach-slow">Your address isn’t ready yet.</p>
+            <p class="reach-note" data-testid="welcome-reach-works" x-text="(reachWeeklyLimit() ? 'It can take some days. ' : '') + 'Finish here now; you can use Autonomy on this computer at once.'"></p>
             <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
           </div>
           <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>

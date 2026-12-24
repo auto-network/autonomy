@@ -322,12 +322,30 @@ function welcomeApp() {
       var st = this.reachStatus || this.reach || {};
       return st.mode === 'autonomy' && st.certificate !== 'ok' && st.certificate_waiting_for === 'weekly_limit';
     },
-    // Many waiting for a certificate: no time of a next try, since with many
-    // waiting it isn't theirs; 'On this computer everything already works.'
-    // stands under it, large, with Go on here.
+    // Later steps, while the address is still coming: days only where it is
+    // known that many are waiting, and never how many.
     reachWaitLine() {
-      if (!this.reachWeeklyLimit()) return '';
-      return 'Many people are starting this week. Your address comes by itself; that can take hours, or days.';
+      return this.reachWeeklyLimit() ? 'It can take some days. It comes by itself.' : '';
+    },
+    // The address is there and one stayed here. With the set-up finished here
+    // the link lets one in but doesn't sign in: the password is typed there
+    // once, so the browser can save it where it is used.
+    async openReadyAddress() {
+      var ob = window.AutonomyOnboarding;
+      if (!ob || !ob.openAddress || !ob.heldState) return this.goToFinal();
+      if (this.handoffBusy) return;
+      this.handoffError = '';
+      this.handoffBusy = true;
+      try {
+        if ((await ob.heldState()).state === 'finished') {
+          location.assign(await ob.openAddress());
+          return;
+        }
+      } catch (e) {
+        this.handoffError = (e && e.message) || 'This dashboard could not open your new address. Try again in a moment.';
+        return;
+      } finally { this.handoffBusy = false; }
+      return this.goToFinal();
     },
     handoffReady() {
       return !this.staying() && this.reachLiveElsewhere();
