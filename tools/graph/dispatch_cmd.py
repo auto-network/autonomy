@@ -444,9 +444,19 @@ def cmd_dispatch_watch(args):
     print(f"Timeout after {timeout}s — dispatch still running", file=sys.stderr)
 
 
+def _not_while_tasks_rest() -> None:
+    from agents import tasks_rest
+
+    if tasks_rest.resting():
+        print(tasks_rest.SENTENCE, file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_dispatch_approve(args):
     """Set readiness=approved on one or more beads, releasing them for dispatch."""
     import subprocess
+
+    _not_while_tasks_rest()
     failures = 0
     for bead_id in args.bead_ids:
         result = subprocess.run(
@@ -506,6 +516,8 @@ def cmd_dispatch_cancel(args):
 def cmd_dispatch_reset(args):
     """Reset the circuit breaker for a bead by inserting a synthetic DONE record."""
     import subprocess
+
+    _not_while_tasks_rest()
 
     bead_id = args.bead_id
     graph_api = os.environ.get("GRAPH_API")

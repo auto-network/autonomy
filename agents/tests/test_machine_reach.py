@@ -62,7 +62,7 @@ def workspace(monkeypatch):
     monkeypatch.setattr(workspace_settings, "resolve_provision", lambda _id, org: recipe)
     answers = {}
     monkeypatch.setattr(reach, "said", lambda org, name: answers.get((org, name)))
-    return SimpleNamespace(id="grype", graph_project="anchore", env_from_host=(), recipe=recipe, answers=answers)
+    return SimpleNamespace(id="goose", graph_project="acme", env_from_host=(), recipe=recipe, answers=answers)
 
 
 def _ask(workspace, *more, script="", image=IMAGE, mounts=(), **kw):
@@ -74,8 +74,8 @@ def test_the_yes_is_for_the_workspace_as_it_is(workspace):
     with pytest.raises(reach.NeedsTheOperator) as asked:
         _ask(workspace, "--privileged", script="one")
     needs = asked.value
-    assert (needs.asker.org, needs.asker.workspace, needs.asked) == ("anchore", "grype", {"all-rights"})
-    workspace.answers["anchore", "grype"] = {"may": ["all-rights", "network"], "asked": ["all-rights", "network"], "runs": needs.runs}
+    assert (needs.asker.org, needs.asker.workspace, needs.asked) == ("acme", "goose", {"all-rights"})
+    workspace.answers["acme", "goose"] = {"may": ["all-rights", "network"], "asked": ["all-rights", "network"], "runs": needs.runs}
     _ask(workspace, "--privileged", script="one")
     _ask(workspace, "--network=host", script="one")                         # less than all of it
     for more in ({"script": "two"}, {"script": "one", "image": ["another", "sh"]}):
@@ -91,7 +91,7 @@ def test_the_yes_is_for_the_workspace_as_it_is(workspace):
 def test_a_no_and_a_start_for_no_workspace_dont_pass(workspace):
     with pytest.raises(reach.NeedsTheOperator) as asked:
         _ask(workspace, "--privileged")
-    workspace.answers["anchore", "grype"] = {"may": [], "asked": ["all-rights"], "runs": asked.value.runs}
+    workspace.answers["acme", "goose"] = {"may": [], "asked": ["all-rights"], "runs": asked.value.runs}
     for who in (workspace, None):
         with pytest.raises(reach.NeedsTheOperator):
             _ask(who, "--privileged")
@@ -113,12 +113,12 @@ def _cap(**kw):
 
 
 @pytest.mark.parametrize("org, env, found", [
-    ("anchore", {"A": "credential:anchore:token", "B": "file:///x", "C": "host:8080"}, set()),
-    ("anchore", {"A": "credential:grok.api-key"}, {"key:grok.api-key"}),
-    ("anchore", {"A": "credential:autonomy:token"}, {"key:autonomy:token"}),
+    ("acme", {"A": "credential:acme:token", "B": "file:///x", "C": "host:8080"}, set()),
+    ("acme", {"A": "credential:grok.api-key"}, {"key:grok.api-key"}),
+    ("acme", {"A": "credential:autonomy:token"}, {"key:autonomy:token"}),
     ("personal", {"A": "credential:grok.api-key"}, set()),
-    ("personal", {"A": "credential:anchore:token"}, {"key:anchore:token"}),
-    (None, {"A": "credential:anchore:token"}, {"key:anchore:token"})])
+    ("personal", {"A": "credential:acme:token"}, {"key:acme:token"}),
+    (None, {"A": "credential:acme:token"}, {"key:acme:token"})])
 def test_a_key_that_isnt_the_organizations_is_asked_for_by_name(org, env, found):
     assert reach.by_name(org, env) == found
     assert reach.by_name(org, None, [_cap(env_bindings={k: v for k, v in env.items() if v.startswith("credential:")})]) == found
@@ -127,13 +127,13 @@ def test_a_key_that_isnt_the_organizations_is_asked_for_by_name(org, env, found)
 
 
 def test_a_capability_that_names_a_value_of_the_dashboards_own_asks_too():
-    assert reach.by_name("anchore", None, [_cap(env_bindings={"A": "host:TOKEN"})]) == {"variable:TOKEN"}
+    assert reach.by_name("acme", None, [_cap(env_bindings={"A": "host:TOKEN"})]) == {"variable:TOKEN"}
 
 
 @pytest.mark.parametrize("name", ["credential:a\nb", "credential:" + "a" * 300, "credential:<b>"])
 def test_what_cant_be_shown_as_it_is_isnt_started(name):
     with pytest.raises(reach.NotGiven):
-        reach.by_name("anchore", {"A": name})
+        reach.by_name("acme", {"A": name})
 
 
 @pytest.mark.parametrize("cap", [
@@ -176,7 +176,7 @@ def test_only_what_the_launcher_chose_is_mounted_without_a_word(workspace, monke
     with pytest.raises(reach.NeedsTheOperator) as held:
         _ask(workspace, mounts=[_mount("/srv/files")])
     assert held.value.asked == {"folder:/srv/files"}
-    workspace.answers["anchore", "grype"] = {"may": ["folder:/srv/files"], "asked": ["folder:/srv/files"], "runs": held.value.runs}
+    workspace.answers["acme", "goose"] = {"may": ["folder:/srv/files"], "asked": ["folder:/srv/files"], "runs": held.value.runs}
     _ask(workspace, mounts=[_mount("/srv/files")])
     given[:] = ["/srv/other"]
     with pytest.raises(reach.NeedsTheOperator):
@@ -188,12 +188,12 @@ def test_a_folder_of_the_machines_own_list_is_what_its_link_leads_to(monkeypatch
     from tools.graph import ops
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
-    monkeypatch.setattr(ops, "read_set_key", lambda _set, key, **_: {"payload": {"path": str(tmp_path / "link")}} if key == "anchore:files" else None)
+    monkeypatch.setattr(ops, "read_set_key", lambda _set, key, **_: {"payload": {"path": str(tmp_path / "link")}} if key == "acme:files" else None)
     monkeypatch.setattr(mount_plan, "discover_topology", lambda: SimpleNamespace(is_host_process=True))
     payload = dict(visibility="machine", machine_id=None, shared_folder=None, subpath=None, container_path="/w", required=True, kind="dir", mode="rw")
 
     def ws(**kw):
-        return SimpleNamespace(graph_project="anchore", mounts={"grype:files": SimpleNamespace(payload=SimpleNamespace(**{**payload, **kw}), org="anchore", state="raw")})
+        return SimpleNamespace(graph_project="acme", mounts={"goose:files": SimpleNamespace(payload=SimpleNamespace(**{**payload, **kw}), org="acme", state="raw")})
     assert workspace_manager.folders_of_this_machine(ws()) == [str(tmp_path / "real")]
     assert workspace_manager.folders_of_this_machine(ws(shared_folder="x")) == workspace_manager.folders_of_this_machine(ws(subpath="x")) == []
     mounts = {reach.Ours(tmp_path / "real"): "/ours:ro"}

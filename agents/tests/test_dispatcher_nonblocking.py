@@ -23,6 +23,13 @@ from agents.dispatcher import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _tasks_run_by_themselves(monkeypatch):
+    """What they do when they don't rest (agents/tasks_rest.py)."""
+    from agents import tasks_rest
+    monkeypatch.setattr(tasks_rest, "resting", lambda: False)
+
+
 def _completed_process(stdout="", stderr="", returncode=0):
     """Create a mock CompletedProcess."""
     return subprocess.CompletedProcess(

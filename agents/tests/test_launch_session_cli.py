@@ -189,5 +189,5 @@ def test_the_platforms_own_git_folder_goes_into_no_session(tmp_path, monkeypatch
     for own in (session_launcher.REPO_ROOT / ".git", copies / "link" / ".git", copies / ".." / "orgs"):
         monkeypatch.setattr(sys, "argv", [*argv, str(own)])
         assert launch_session_cli.main() == 1
-        assert "Start a session on it instead" in capsys.readouterr().err
+        assert "Start a session for it" in capsys.readouterr().err
     assert ran == []

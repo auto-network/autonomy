@@ -52,7 +52,7 @@ from agents.git_status import (
     working_tree_clean_and_summary, has_working_tree_changes,
 )
 from agents.librarian_db import enqueue as enqueue_job, dequeue, complete_job, fail_job, list_jobs, return_job
-from agents import use_gate
+from agents import tasks_rest, use_gate
 from agents.workspace_manager import (WORKTREES_DIR, cleanup_session_worktrees,
                                       moving_branch_followed)
 from agents.workspace_settings import VaultLink, WorkspaceV1, load_workspaces
@@ -1512,6 +1512,8 @@ def run_functional_check(dispatch_result) -> dict | None:
     accept the log. No-op (returns None) when there is no output dir, no
     smoke.py, or no functional_check.sh.
     """
+    if tasks_rest.resting():
+        return None
     out = getattr(dispatch_result, "output_dir", "")
     smoke_script = REPO_ROOT / "tools/dashboard/smoke.py"
     if not out or not smoke_script.exists():
@@ -3828,8 +3830,10 @@ def dispatch_cycle(
             print(f"  Queue '{config.label_filter}' is paused — skipping dispatch")
             slots = 0
     if slots > 0:
-        ready = get_ready_beads(config.label_filter)
-        if not ready:
+        ready = [] if tasks_rest.resting() else get_ready_beads(config.label_filter)
+        if tasks_rest.resting():
+            print(f"  {tasks_rest.SENTENCE}")
+        elif not ready:
             print("  No approved beads found")
         else:
             # Filter out already-claimed and currently-running beads

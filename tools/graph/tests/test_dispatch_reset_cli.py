@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from tools.graph import dispatch_cmd
+
+
+@pytest.fixture(autouse=True)
+def _tasks_run_by_themselves(monkeypatch):
+    """What they do when they don't rest (agents/tasks_rest.py)."""
+    from agents import tasks_rest
+    monkeypatch.setattr(tasks_rest, "resting", lambda: False)
 
 
 def test_cmd_dispatch_reset_uses_dashboard_api_in_container_mode(monkeypatch, capsys):

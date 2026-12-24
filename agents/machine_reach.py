@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from agents import tasks_rest
 from agents.env_sources import parse_capability_env_source, parse_workspace_env_source
 
 #: All rights on the machine: nested Docker needs them.
@@ -147,7 +148,7 @@ def a_copys(git_dir: str) -> Ours:
     from tools.data_paths import DATA_ROOT
 
     if not Path(git_dir).resolve().is_relative_to((DATA_ROOT / "repos").resolve()):
-        raise NotGiven("Tasks can't be started by the dispatcher in this version. Start a session on it instead.")
+        raise NotGiven(tasks_rest.SENTENCE)
     return Ours(git_dir)
 
 
@@ -173,7 +174,11 @@ def by_name(org: str | None, env=None, capabilities=(), links=(), folders=()) ->
     keys = [s.locator for s in sources if s.kind == "credential" and s.valid] + [link.key for link in links or ()]
     found = {KEY + key for key in keys if not _is_its_own(key, org)}
     found |= {VARIABLE + s.variable for s in sources if s.kind == "host" and s.valid}
-    found |= {FOLDER + folder for folder in folders}
+    return _shown(found | {FOLDER + folder for folder in folders})
+
+
+def _shown(found: Iterable[str]) -> frozenset[str]:
+    """*found*, when each of it can stand in a request."""
     for value in found:
         if not is_reach(value):
             raise NotGiven(f"not started: {value[:200]!r} can't be shown as it is, so nobody can be asked about it")
@@ -252,7 +257,7 @@ def reach_of(command: list[str], sources: Iterable[str] = (), host_env_names: It
             found |= folder(source) if source is not None else set()
         else:
             raise UnknownOption(option)
-    return frozenset(found)
+    return _shown(found)
 
 
 @dataclass(frozen=True)

@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from starlette.requests import Request
 
 from tools.dashboard import api_auth, server
 from tools import data_paths
+
+
+@pytest.fixture(autouse=True)
+def _tasks_run_by_themselves(monkeypatch):
+    """What they do when they don't rest (agents/tasks_rest.py)."""
+    from agents import tasks_rest
+    monkeypatch.setattr(tasks_rest, "resting", lambda: False)
 
 
 def _request(path: str, principal: api_auth.ApiPrincipal) -> Request:

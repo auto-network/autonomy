@@ -912,7 +912,7 @@
           ids.map(id => fetch(`/api/bead/${id}/approve${this._orgQuery()}`, { method: 'POST' }).then(r => r.json()))
         );
         const failed = results.filter(r => !r.ok);
-        if (failed.length) alert(`${failed.length} of ${ids.length} failed to approve`);
+        if (failed.length) alert(`${failed.length} of ${ids.length} not approved. ${failed[0].error || ''}`.trim());
         const fresh = await fetch('/api/beads/list' + this._orgQuery()).then(r => r.json());
         this.allBeads = Array.isArray(fresh) ? fresh : [];
         this.selected = {};
@@ -929,7 +929,7 @@
           this.allBeads = Array.isArray(fresh) ? fresh : [];
         } else {
           if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Approve'; }
-          alert(`Failed to approve: ${data.error}`);
+          alert(data.error || 'That wasn’t approved.');
         }
       },
     }));

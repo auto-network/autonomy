@@ -13,7 +13,7 @@ from tools.graph import settings_ops
 from tools.graph.db import GraphDB
 
 
-def _workspace(name="grype", org="anchore", runtime="privileged", **kw):
+def _workspace(name="goose", org="acme", runtime="privileged", **kw):
     return SimpleNamespace(**{"id": name, "name": name, "graph_project": org, "image": f"{org}/{name}", "session_runtime": runtime,
                               "network_host": False, "env_from_host": (), "host_root_mount_reason": None, **kw})
 
@@ -26,7 +26,7 @@ def world(tmp_path, monkeypatch):
 
     for name in ("GRAPH_DB", "GRAPH_API", "GRAPH_ORG"):
         monkeypatch.delenv(name, raising=False)
-    spaces = {("anchore", "grype"): _workspace(), ("anchore", "syft"): _workspace("syft"), ("autonomy", "plain"): _workspace("plain", "autonomy", "standard")}
+    spaces = {("acme", "goose"): _workspace(), ("acme", "swan"): _workspace("swan"), ("autonomy", "plain"): _workspace("plain", "autonomy", "standard")}
     recipe = {"dockerfile": "FROM a", "startup_script": "go"}
     monkeypatch.setattr(workspace_settings, "resolve_provision", lambda _id, org: recipe)
     monkeypatch.setattr(workspace_settings, "load_workspaces", lambda: {w.id: w for w in spaces.values()})
@@ -65,7 +65,7 @@ def _actor():
     return HumanApprovalActor._verified(decider_ref="a" * 64)
 
 
-def _start(world, name="grype", org="anchore", script="go"):
+def _start(world, name="goose", org="acme", script="go"):
     w = world.spaces[org, name]
     from agents.session_launcher import docker_runtime_args
     machine_reach.require(w, ["docker", "run", *docker_runtime_args(w.session_runtime), w.image, "sh"], [], script)
@@ -83,21 +83,21 @@ def test_a_start_asks_once_and_goes_on_after_the_yes(world):
     assert asked and _held_back(world) == asked and _held_back(world, script="") == asked and len(world.open()) == 1
     review = world.open()[0].request.payload["safe_review"]
     (row,) = review["workspaces"]
-    assert (row["org"], row["workspace"], row["name"], row["has"]) == ("anchore", "grype", "grype", ["all-rights"]) and row["org_name"]
-    world.answer(asked, "anchore:grype")
+    assert (row["org"], row["workspace"], row["name"], row["has"]) == ("acme", "goose", "goose", ["all-rights"]) and row["org_name"]
+    world.answer(asked, "acme:goose")
     _start(world)
     _start(world, script="")                                                # a task has no start script
-    assert _held_back(world, name="syft") != asked
+    assert _held_back(world, name="swan") != asked
 
 
 @pytest.mark.parametrize("change", ["image", "recipe", "script", "rights"])
 def test_another_image_recipe_script_or_right_asks_again_and_nothing_else_does(world, change):
-    world.answer(_held_back(world), "anchore:grype")
-    w = world.spaces["anchore", "grype"]
+    world.answer(_held_back(world), "acme:goose")
+    w = world.spaces["acme", "goose"]
     w.name, w.model = "Another name", "another"
     _start(world)
     if change == "image":
-        w.image = "anchore/other"
+        w.image = "acme/other"
     elif change == "rights":
         w.session_runtime = "sysbox"
     else:
@@ -109,7 +109,7 @@ def test_another_image_recipe_script_or_right_asks_again_and_nothing_else_does(w
 
 def test_after_a_no_only_a_person_asks_again(world):
     world.answer(_held_back(world))
-    assert machine_reach.stands(world.spaces["anchore", "grype"]) is False
+    assert machine_reach.stands(world.spaces["acme", "goose"]) is False
     assert _held_back(world) is None and world.open() == []
     assert _held_back(world, by_person=True) is not None and len(world.open()) == 1
 
@@ -118,10 +118,10 @@ def test_the_list_is_asked_once_in_the_life_of_an_installation(world, tmp_path):
     from tools import data_paths
     reach.ask_for_the_waiting()
     (asked,) = world.open()
-    assert asked.request.payload["safe_review"]["first"] and [w["workspace"] for w in asked.request.payload["safe_review"]["workspaces"]] == ["grype", "syft"]
+    assert asked.request.payload["safe_review"]["first"] and [w["workspace"] for w in asked.request.payload["safe_review"]["workspaces"]] == ["goose", "swan"]
     assert _held_back(world) == asked.request.approval_id
-    world.answer(asked.request.approval_id, "anchore:syft")
-    _start(world, "syft")
+    world.answer(asked.request.approval_id, "acme:swan")
+    _start(world, "swan")
     assert _held_back(world) is None
     world.spaces["new", "later"] = _workspace("later", "new")
     reach.ask_for_the_waiting()
@@ -136,19 +136,19 @@ def test_a_new_installation_is_asked_nothing(world):
         if key[1] != "plain":
             del world.spaces[key]
     reach.ask_for_the_waiting()
-    world.spaces["anchore", "grype"] = _workspace()
+    world.spaces["acme", "goose"] = _workspace()
     reach.ask_for_the_waiting()
     assert world.open() == []
 
 
 def test_each_machine_writes_its_own_and_only_for_the_same_workspace(world):
     asked = _held_back(world)
-    world.answer(asked, "anchore:grype")
+    world.answer(asked, "acme:goose")
     world.machine("home")
-    assert machine_reach.said("anchore", "grype") is None
+    assert machine_reach.said("acme", "goose") is None
     world.recipe["dockerfile"] = "FROM another"
     world.desk.materialize(world.service.status(asked))
-    assert machine_reach.said("anchore", "grype") is None
+    assert machine_reach.said("acme", "goose") is None
     world.recipe["dockerfile"] = "FROM a"
     world.desk.materialize(world.service.status(asked))
     _start(world)
@@ -156,14 +156,14 @@ def test_each_machine_writes_its_own_and_only_for_the_same_workspace(world):
 
 def test_an_older_answer_doesnt_come_back(world):
     first = _held_back(world)
-    world.answer(first, "anchore:grype")
-    row = machine_reach.said("anchore", "grype")
-    settings_ops.upsert_by_key("autonomy.machine.workspace-reach", 1, "anchore:grype", {**row, "may": [], "said_at": "2999-01-01T00:00:00+00:00"}, org="machine")
+    world.answer(first, "acme:goose")
+    row = machine_reach.said("acme", "goose")
+    settings_ops.upsert_by_key("autonomy.machine.workspace-reach", 1, "acme:goose", {**row, "may": [], "said_at": "2999-01-01T00:00:00+00:00"}, org="machine")
     world.desk.materialize(world.service.status(first))
-    assert machine_reach.said("anchore", "grype")["may"] == []
+    assert machine_reach.said("acme", "goose")["may"] == []
 
 
-@pytest.mark.parametrize("decision", [{}, {"allowed": []}, {"allowed": ["anchore:syft"]}, {"allowed": ["anchore:grype", "x:y"]}, {"allowed": ["anchore:grype"], "more": 1}])
+@pytest.mark.parametrize("decision", [{}, {"allowed": []}, {"allowed": ["acme:swan"]}, {"allowed": ["acme:goose", "x:y"]}, {"allowed": ["acme:goose"], "more": 1}])
 def test_a_yes_is_for_what_was_asked(world, decision):
     from tools.dashboard.approval_service import ApprovalServiceError
     with pytest.raises(ApprovalServiceError):
@@ -173,7 +173,7 @@ def test_a_yes_is_for_what_was_asked(world, decision):
 def test_no_settings_call_writes_the_yes(world):
     payload = {"may": ["all-rights"], "asked": ["all-rights"], "runs": "-:-:-", "said_at": "x", "approval_id": "x"}
     with settings_ops.generic_write(), pytest.raises(settings_ops.ProtectedSettingError):
-        settings_ops.add_setting("autonomy.machine.workspace-reach", 1, "anchore:grype", payload, org="machine", state="raw")
+        settings_ops.add_setting("autonomy.machine.workspace-reach", 1, "acme:goose", payload, org="machine", state="raw")
 
 
 def test_before_anybody_has_set_the_machine_up_nothing_is_asked_nor_forgotten(world, monkeypatch):
@@ -208,10 +208,10 @@ def test_a_start_that_waits_says_so_and_leads_to_the_request(world):
 def test_a_queued_run_waits_and_opens_the_request(world):
     from tools.dashboard import server as srv
 
-    w = world.spaces["anchore", "grype"]
+    w = world.spaces["acme", "goose"]
     assert srv._operator_allows(w) is None and srv._operator_allows(w) is None
     (asked,) = world.open()
-    world.answer(asked.request.approval_id, "anchore:grype")
+    world.answer(asked.request.approval_id, "acme:goose")
     assert srv._operator_allows(w) is True and srv._operator_allows(world.spaces["autonomy", "plain"]) is True
 
 
@@ -229,12 +229,12 @@ def test_only_the_operators_own_start_is_a_persons(monkeypatch, kind, person):
 
 def test_a_start_in_a_vm_asks_only_for_what_is_packed_of_the_machine(world, monkeypatch):
     """Its Docker and its rights are the VM's own."""
-    w = world.spaces["anchore", "grype"]
+    w = world.spaces["acme", "goose"]
     machine_reach.require(w, ["docker", "run", w.image], [], "go")
     w.env_from_host = ("TOKEN",)
     with pytest.raises(machine_reach.NeedsTheOperator) as held:
         machine_reach.require(w, ["docker", "run", w.image], [], "go")
-    world.answer(reach.ask_for(held.value, by_person=False), "anchore:grype")
+    world.answer(reach.ask_for(held.value, by_person=False), "acme:goose")
     machine_reach.require(w, ["docker", "run", w.image], [], "go")
     assert _held_back(world) is not None                                    # in a container it is more
 
@@ -243,18 +243,18 @@ def test_a_machine_that_learns_of_it_after_the_answer_asks_nothing(world):
     """Answered on one of them while the other was away, or still ran the version before."""
     reach.ask_for_the_waiting()
     (asked,) = world.open()
-    world.answer(asked.request.approval_id, "anchore:grype")
+    world.answer(asked.request.approval_id, "acme:goose")
     world.machine("home")
     reach.ask_for_the_waiting()
     assert world.open() == []
     _start(world)
-    assert _held_back(world, name="syft") is None                           # that one they left out
+    assert _held_back(world, name="swan") is None                           # that one they left out
 
 
 def test_what_was_answered_just_before_a_stop_is_written_after_the_start(world):
     asked = _held_back(world)
-    world.service.decide(asked, _actor(), outcome="granted", decision={"allowed": ["anchore:grype"]})
-    assert machine_reach.said("anchore", "grype") is None
+    world.service.decide(asked, _actor(), outcome="granted", decision={"allowed": ["acme:goose"]})
+    assert machine_reach.said("acme", "goose") is None
     assert _held_back(world) == asked and world.open() == []                # taken in by the start itself: started again, it runs
     _start(world)
 
@@ -266,7 +266,7 @@ def test_a_queued_run_ends_with_the_reason_after_a_no(world, monkeypatch):
     from tools.dashboard import server as srv
 
     world.answer(_held_back(world))
-    assert srv._operator_allows(world.spaces["anchore", "grype"]) is False
+    assert srv._operator_allows(world.spaces["acme", "goose"]) is False
     ended = []
     monkeypatch.setattr(dispatch_db, "record_dispatch_failure", lambda run, **kw: ended.append((run, kw["reason"])))
     monkeypatch.setitem(srv._pending_agentic_launches, "run-1", {})
@@ -279,49 +279,49 @@ def test_a_queued_run_ends_with_the_reason_after_a_no(world, monkeypatch):
 @pytest.fixture
 def mailbox(monkeypatch):
     from tools.graph import cross_org
-    servers = {"anchore": {"mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@smtp.example.com:465"}}
+    servers = {"acme": {"mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@smtp.example.com:465"}}
     monkeypatch.setattr(reach, "_servers_here", lambda org: frozenset(servers.get(org, ())))
-    monkeypatch.setattr(cross_org, "list_org_slugs", lambda **_: ["anchore", "autonomy"])
+    monkeypatch.setattr(cross_org, "list_org_slugs", lambda **_: ["acme", "autonomy"])
     return servers
 
 
 def test_many_tries_for_mail_are_one_request(world, mailbox):
-    asked = reach.ask_for_mailbox("anchore")
-    assert asked and {reach.ask_for_mailbox("anchore") for _ in range(5)} == {asked} and len(world.open()) == 1
+    asked = reach.ask_for_mailbox("acme")
+    assert asked and {reach.ask_for_mailbox("acme") for _ in range(5)} == {asked} and len(world.open()) == 1
     assert reach.ask_for_mailbox("autonomy") is None                       # it has none
-    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
-    world.answer(asked, "anchore:@mailbox")
-    assert machine_reach.mailbox_may("anchore", mailbox["anchore"]) and world.open() == []
-    mailbox["anchore"] = {"mailbox:mail.password@imap.example.org:993"}    # whoever changed it
-    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
-    again = reach.ask_for_mailbox("anchore")
+    assert not machine_reach.mailbox_may("acme", mailbox["acme"])
+    world.answer(asked, "acme:@mailbox")
+    assert machine_reach.mailbox_may("acme", mailbox["acme"]) and world.open() == []
+    mailbox["acme"] = {"mailbox:mail.password@imap.example.org:993"}    # whoever changed it
+    assert not machine_reach.mailbox_may("acme", mailbox["acme"])
+    again = reach.ask_for_mailbox("acme")
     assert again not in (None, asked)
     world.answer(again)
-    assert reach.ask_for_mailbox("anchore") is None and world.open() == []
+    assert reach.ask_for_mailbox("acme") is None and world.open() == []
 
 
 def test_a_yes_to_servers_that_changed_meanwhile_is_none(world, mailbox):
-    asked = reach.ask_for_mailbox("anchore")
-    mailbox["anchore"] = {"mailbox:mail.password@imap.example.org:993"}
-    world.answer(asked, "anchore:@mailbox")
-    assert not machine_reach.mailbox_may("anchore", mailbox["anchore"])
+    asked = reach.ask_for_mailbox("acme")
+    mailbox["acme"] = {"mailbox:mail.password@imap.example.org:993"}
+    world.answer(asked, "acme:@mailbox")
+    assert not machine_reach.mailbox_may("acme", mailbox["acme"])
 
 
 def test_the_list_at_the_update_names_the_mail_too(world, mailbox):
     reach.ask_for_the_waiting()
     (only,) = world.open()
-    assert [w["workspace"] for w in only.request.payload["safe_review"]["workspaces"]] == ["@mailbox", "grype", "syft"]
+    assert [w["workspace"] for w in only.request.payload["safe_review"]["workspaces"]] == ["@mailbox", "goose", "swan"]
     assert only.request.payload["safe_review"]["first"] is True
 
 
 def test_a_workspace_that_nobody_gets_doesnt_stop_the_list(world, mailbox):
-    bad = SimpleNamespace(implementation="anchore/x", package_root="data", tool_target=None, env_bindings={}, secret_file_bindings={})
-    world.spaces["anchore", "syft"].capabilities = (bad,)
+    bad = SimpleNamespace(implementation="acme/x", package_root="data", tool_target=None, env_bindings={}, secret_file_bindings={})
+    world.spaces["acme", "swan"].capabilities = (bad,)
     reach.ask_for_the_waiting()
-    assert [w["workspace"] for w in world.open()[0].request.payload["safe_review"]["workspaces"]] == ["@mailbox", "grype"]
-    assert machine_reach.stands(world.spaces["anchore", "syft"]) is True   # the start itself says why
+    assert [w["workspace"] for w in world.open()[0].request.payload["safe_review"]["workspaces"]] == ["@mailbox", "goose"]
+    assert machine_reach.stands(world.spaces["acme", "swan"]) is True   # the start itself says why
     with pytest.raises(machine_reach.NotGiven):
-        _start(world, "syft")
+        _start(world, "swan")
 
 
 def test_a_key_of_the_operators_own_is_asked_for_by_name(world):
@@ -362,15 +362,15 @@ def test_the_mailbox_itself_waits_for_the_yes_and_asks_once(world, monkeypatch):
     def tries(sentence):
         for ask in (api.MailboxConfig.resolve, api.require_allowed, api.MailboxConfig.resolve):
             with pytest.raises(api.MailboxError, match=sentence):
-                ask("anchore")
+                ask("acme")
         assert opened == []
 
     tries("wait for the operator's yes")
     (only,) = world.open()
     (row,) = only.request.payload["safe_review"]["workspaces"]
     assert row["has"] == ["mailbox:mail.password@imap.example.com:993", "mailbox:mail.password@smtp.example.com:587"]
-    world.answer(only.request.approval_id, "anchore:@mailbox")
-    assert api.MailboxConfig.resolve("anchore").password == "secret" and opened == ["anchore:mail.password"]
+    world.answer(only.request.approval_id, "acme:@mailbox")
+    assert api.MailboxConfig.resolve("acme").password == "secret" and opened == ["acme:mail.password"]
 
     opened.clear()
     config["smtp_host"] = "smtp.example.org"
@@ -379,3 +379,17 @@ def test_the_mailbox_itself_waits_for_the_yes_and_asks_once(world, monkeypatch):
     world.answer(again.request.approval_id)
     tries("the operator said no")
     assert world.open() == []
+
+
+@pytest.mark.parametrize("bad", [{"env_from_host": ("A-B",)}, {"session_runtime": "a b"}, {"id": ""}, {"env": {"A": "credential:a\nb"}}])
+def test_one_that_cant_be_shown_doesnt_keep_the_others_from_being_asked(world, mailbox, bad, monkeypatch):
+    from agents import session_launcher
+    monkeypatch.setattr(session_launcher, "docker_runtime_args", lambda r: ["--privileged"] if r == "privileged" else [f"--runtime={r}"] if r != "standard" else [])
+    odd = _workspace("odd", **{k: v for k, v in bad.items() if k != "id"})
+    odd.id = bad.get("id", "odd")
+    world.spaces["acme", "odd"] = odd
+    reach.ask_for_the_waiting()
+    assert [w["workspace"] for w in world.open()[0].request.payload["safe_review"]["workspaces"]] == ["@mailbox", "goose", "swan"]
+    if odd.id:
+        with pytest.raises(machine_reach.NotGiven, match="can't be shown"):
+            machine_reach.foreseen(odd)

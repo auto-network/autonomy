@@ -141,7 +141,7 @@
           if (data.ok) {
             this.isApproved = true;
           } else {
-            alert(`Failed to approve: ${data.error}`);
+            alert(data.error || 'That wasn’t approved.');
           }
         } catch (e) {
           alert(`Failed to approve: ${e.message}`);

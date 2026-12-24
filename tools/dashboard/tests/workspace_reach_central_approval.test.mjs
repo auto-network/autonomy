@@ -10,10 +10,10 @@ const q=s=>document.querySelector('[data-testid=approval-dialog]')?.shadowRoot.q
 const all=s=>[...document.querySelector('[data-testid=approval-dialog]').shadowRoot.querySelectorAll(s)];
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(fn){for(let n=0;n<250&&!fn();n++)await tick();assert.ok(fn(),q('#result-title')?.textContent);}
-const grype={org:'anchore',org_name:'Anchore',workspace:'grype',name:'grype',has:['all-rights']};
+const goose={org:'acme',org_name:'Acme',workspace:'goose',name:'goose',has:['all-rights']};
 const money={org:'personal',org_name:'Personal',workspace:'money',name:'Money',has:['network']};
-const single={workspaces:[grype],first:false,machine:'SJC',machines:['Home']};
-const list={workspaces:[money,grype],first:true,machine:'SJC',machines:['Home']};
+const single={workspaces:[goose],first:false,machine:'SJC',machines:['Home']};
+const list={workspaces:[money,goose],first:true,machine:'SJC',machines:['Home']};
 const item=(review,actions=['granted','declined'])=>({id:'C',actions,safeReview:review});
 test.beforeEach(()=>{
   dom=new JSDOM('<body></body>',{url:'https://example.test'});global.window=dom.window;global.document=dom.window.document;
@@ -27,9 +27,9 @@ const posts=()=>calls.filter(c=>c.options?.method==='POST').map(c=>JSON.parse(c.
 
 test('the words name the workspace, what it reaches, who gets there and where it counts',()=>{
   const w=workspaceReachWords(single);
-  assert.equal(w.title,'May grype (Anchore) have full rights on this computer?');
+  assert.equal(w.title,'May goose (Acme) have full rights on this computer?');
   assert.match(w.intro,/They can reach everything on this computer, your keys/);
-  assert.equal(w.effect,'Any session of Anchore that can start this workspace can use these rights. It counts for SJC and Home until these rights, its image or its start script change.');
+  assert.equal(w.effect,'Any session of Acme that can start this workspace can use these rights. It counts for SJC and Home until these rights, its image or its start script change.');
   assert.doesNotMatch(workspaceReachWords({...single,machines:[]}).effect,/SJC|Home/);
   const network=workspaceReachWords({...single,workspaces:[money]});
   assert.doesNotMatch(network.title+network.intro,/full rights|your keys/);
@@ -37,17 +37,17 @@ test('the words name the workspace, what it reaches, who gets there and where it
   assert.equal(getsOf({has:['all-rights','network','variable:TOKEN']}),'Docker of its own and this computer’s network and TOKEN');
 });
 
-const mail={org:'anchore',org_name:'Anchore',workspace:'@mailbox',name:'Mail',has:['mailbox:mail.password@imap.example.com:993','mailbox:mail.password@smtp.example.com:465']};
+const mail={org:'acme',org_name:'Acme',workspace:'@mailbox',name:'Mail',has:['mailbox:mail.password@imap.example.com:993','mailbox:mail.password@smtp.example.com:465']};
 test('a key, a folder and mail servers are named one by one',async()=>{
   assert.equal(getsOf({has:['key:grok.api-key','folder:/srv/<b>files</b>']}),'One of your own keys: grok.api-key and the folder /srv/<b>files</b> of this computer');
   assert.equal(getsOf(mail),'imap.example.com, smtp.example.com, with the password mail.password');
   assert.equal(getsOf({...mail,has:['mailbox:this-computer@h.example:993','mailbox:this-computer@h.example:465']}),'h.example:993, h.example:465, with this computer’s own password');
   const w=workspaceReachWords({...single,workspaces:[mail]});
-  assert.equal(w.title,'May the mail of Anchore use these servers?');
+  assert.equal(w.title,'May the mail of Acme use these servers?');
   assert.equal(w.effect,'Until you allow it, no mail is read or sent there. It counts for SJC and Home until a server or the password’s name changes.');
-  await openWorkspaceReachCentralApproval(item({...list,workspaces:[mail,{...grype,has:['folder:/srv/<b>files</b>']}]}));
+  await openWorkspaceReachCentralApproval(item({...list,workspaces:[mail,{...goose,has:['folder:/srv/<b>files</b>']}]}));
   assert.deepEqual(all('#fields .field').map(f=>f.textContent),
-    ['Anchore','grypeThe folder /srv/<b>files</b> of this computer','The mail of Anchoreimap.example.com, smtp.example.com, with the password mail.password']);
+    ['Acme','gooseThe folder /srv/<b>files</b> of this computer','The mail of Acmeimap.example.com, smtp.example.com, with the password mail.password']);
   assert.ok(all('#fields b').every(b=>b.textContent!=='files'));
   assert.match(q('#title').textContent,/^May these 2 keep their rights/);assert.match(q('#effect').textContent,/Mail you leave out waits/);
 });
@@ -56,7 +56,7 @@ test('one workspace is allowed by its name',async()=>{
   await openWorkspaceReachCentralApproval(item(single));
   assert.equal(q('#fields input'),null);
   q('#primary').click();await until(()=>q('#result-title').textContent==='Allowed');
-  assert.deepEqual(posts(),[{outcome:'granted',decision:{allowed:['anchore:grype']}}]);
+  assert.deepEqual(posts(),[{outcome:'granted',decision:{allowed:['acme:goose']}}]);
 });
 
 test('the list has a ticked box each, full rights first, and only the ticked ones are allowed',async()=>{
@@ -66,17 +66,17 @@ test('the list has a ticked box each, full rights first, and only the ticked one
   assert.deepEqual(boxes.map(b=>b.checked),[true,true]);
   assert.deepEqual(all('#fields .field').map(f=>f.textContent),
     ['Sessions with Docker of their own can reach everything on these computers, your keys and other sessions’ files too.',
-     'Anchore','grypeDocker of its own','Personal','MoneyThis computer’s network']);
+     'Acme','gooseDocker of its own','Personal','MoneyThis computer’s network']);
   assert.match(q('#effect').textContent,/can’t start sessions until you allow them.*own network also reach.*It counts for SJC and Home\.$/);
   const tickAll=on=>boxes.forEach(b=>{b.checked=on;b.onchange();});
   tickAll(false);assert.equal(q('#primary').disabled,true);tickAll(true);assert.equal(q('#primary').disabled,false);
   boxes[1].checked=false;boxes[1].onchange();
   q('#primary').click();await until(()=>q('#result-title').textContent==='Allowed');
-  assert.deepEqual(posts(),[{outcome:'granted',decision:{allowed:['anchore:grype']}}]);
+  assert.deepEqual(posts(),[{outcome:'granted',decision:{allowed:['acme:goose']}}]);
 });
 
 test('the network is spoken of only when somebody has it, and one computer isn’t several',()=>{
-  const w=workspaceReachWords({...list,workspaces:[grype,{...grype,workspace:'b'}],machines:[]});
+  const w=workspaceReachWords({...list,workspaces:[goose,{...goose,workspace:'b'}],machines:[]});
   assert.doesNotMatch(w.effect,/network|counts/);assert.match(w.lead,/on this computer,/);assert.match(w.title,/your computer\?/);
 });
 

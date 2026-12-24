@@ -102,7 +102,7 @@ from agents.dispatch_db import (
     record_worktree_merge_run, mark_run_cancelling, record_run_cancelled,
 )
 from agents.session_launcher import fetch_origin_repos, launch_session
-from agents import workspace_settings
+from agents import tasks_rest, workspace_settings
 from agents.primer_renderer import render_workspace_primer
 from agents.workspace_manager import (
     GitFileChange,
@@ -1507,6 +1507,8 @@ async def api_bead_approve(request):
     org, refused = _beads_request_org(request)
     if refused is not None:
         return refused
+    if tasks_rest.resting():
+        return JSONResponse({"error": tasks_rest.SENTENCE, "ok": False}, status_code=409)
     if os.environ.get("DASHBOARD_MOCK"):
         return JSONResponse({"ok": True, "bead_id": bead_id})
     from tools.data_paths import org_beads_dir

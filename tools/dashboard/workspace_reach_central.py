@@ -73,8 +73,8 @@ def _mailbox_item(org: str) -> dict | None:
     from types import SimpleNamespace
 
     servers = _servers_here(org)
-    if not servers:
-        return None
+    if not servers or not all(map(machine_reach.is_reach, servers)):
+        return None                                     # what can't be named can't be asked for, and isn't sent to
     return item_for(SimpleNamespace(graph_project=org, id=machine_reach.MAILBOX, name="Mail"), servers, machine_reach.mark("", "", ""))
 
 
@@ -93,6 +93,11 @@ def _machines() -> tuple[str, list[str]]:
     return here, sorted({name for name in others if name and name != here})
 
 
+def _can_be_asked(item: Any) -> bool:
+    return (isinstance(item, dict) and set(item) == _ITEM and all(isinstance(item[k], str) and item[k] for k in _ITEM - {"has"})
+            and isinstance(item["has"], list) and bool(item["has"]) and all(map(machine_reach.is_reach, item["has"])))
+
+
 def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
     if context.producer_id != PRODUCER.producer_id:
         raise ValueError("what a workspace gets of the machine is asked by the launcher alone")
@@ -101,10 +106,8 @@ def _plan(context: ApprovalPlanningContext, body: Any) -> ApprovalRequestPlan:
     items = body["workspaces"]
     if not isinstance(items, list) or not 0 < len(items) <= MAX_WORKSPACES or not isinstance(body["first"], bool):
         raise ValueError("workspace_reach names the workspaces it is about")
-    for item in items:
-        if not isinstance(item, dict) or set(item) != _ITEM or not all(isinstance(item[k], str) and item[k] for k in _ITEM - {"has"}) \
-                or not isinstance(item["has"], list) or not item["has"] or not all(map(machine_reach.is_reach, item["has"])):
-            raise ValueError("a workspace is named by its organization, its name and what it gets")
+    if not all(map(_can_be_asked, items)):
+        raise ValueError("a workspace is named by its organization, its name and what it gets")
     if len({key_of(item) for item in items}) != len(items):
         raise ValueError("a workspace is named once")
     review = {
@@ -271,6 +274,9 @@ def _ask_for_the_waiting() -> None:
             item = _mailbox_item(org)
             if item and not machine_reach.mailbox_may(org, item["has"]):
                 items.append(item)
+        for item in [item for item in items if not _can_be_asked(item)]:    # one doesn't keep the others from being asked
+            logger.warning("workspace reach: %r can't be asked about as it is", item)
+            items.remove(item)
         approval = ask(sorted(items, key=key_of), first=True) if items else None
         settings_ops.upsert_by_key(_FIRST, 1, "default", {"asked": len(items), "approval_id": approval or ""}, org="machine")
     try:

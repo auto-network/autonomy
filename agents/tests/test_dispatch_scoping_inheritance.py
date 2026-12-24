@@ -29,6 +29,13 @@ from tools.graph.db import GraphDB
 from tools.graph.ingest import ingest_claude_code_session
 
 
+@pytest.fixture(autouse=True)
+def _tasks_run_by_themselves(monkeypatch):
+    """What they do when they don't rest (agents/tasks_rest.py)."""
+    from agents import tasks_rest
+    monkeypatch.setattr(tasks_rest, "resting", lambda: False)
+
+
 # ── Helpers ──────────────────────────────────────────────────────
 
 @pytest.fixture(autouse=True)

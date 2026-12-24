@@ -536,6 +536,11 @@ def _parse_repo(
                 f"deleted — rewrite the row to 'local: true' or "
                 f"'host'+'repo'"
             )
+    for part in ("host", "user"):
+        if raw.get(part) and not _re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", str(raw[part])):
+            raise WorkspaceSettingsError(
+                f"workspace {workspace_id!r}: repos[{idx}].{part} is a plain name"
+            )
     local = raw.get("local") is True
     local_path: str | None = None
     if local:

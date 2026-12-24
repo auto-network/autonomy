@@ -15,6 +15,13 @@ ORG = "alpha"
 
 
 @pytest.fixture(autouse=True)
+def _tasks_run_by_themselves(monkeypatch):
+    """What they do when they don't rest (agents/tasks_rest.py)."""
+    from agents import tasks_rest
+    monkeypatch.setattr(tasks_rest, "resting", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch_db, "DB_PATH", Path(tmp_path / "dispatch.db"))
     rows: dict = {}
