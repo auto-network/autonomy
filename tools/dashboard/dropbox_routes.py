@@ -363,9 +363,16 @@ async def list_dropbox(request: Request) -> JSONResponse:
             {"error": f"limit must be between 1 and {MAX_LIST_LIMIT}"},
             status_code=400,
         )
-    rows = await asyncio.to_thread(list_objects, limit)
     if _forwarded(request):
-        return JSONResponse({"items": rows})
+        return JSONResponse({"items": await asyncio.to_thread(list_objects, limit)})
+    rows, unreachable = await everywhere(limit)
+    return JSONResponse({"items": rows, "unreachable": unreachable})
+
+
+async def everywhere(limit: int) -> tuple[list[dict], list[str]]:
+    """The newest *limit* items of all the operator's machines, and the names
+    of those that didn't answer. The caller has checked who asks."""
+    rows = await asyncio.to_thread(list_objects, limit)
     here = await asyncio.to_thread(_local_name)
     rows = [{**row, "machine": here} if here else row for row in rows]
     peers = await asyncio.to_thread(_peers)
@@ -377,18 +384,23 @@ async def list_dropbox(request: Request) -> JSONResponse:
         else:
             rows += [{**row, "machine": name} for row in items]
     rows.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
-    return JSONResponse({"items": rows[:limit], "unreachable": sorted(unreachable)})
+    return rows[:limit], sorted(unreachable)
 
 
 @remote_api.remote(remote_api.FLEET)
 async def get_dropbox(request: Request):
     if (error := _session_read_error(request)) is not None:
         return error
-    identifier = request.path_params["id"]
+    return await one(request.path_params["id"], only_here=_forwarded(request))
+
+
+async def one(identifier: str, only_here: bool = False):
+    """The file *identifier* from the machine that has it, as a reply. The
+    caller has checked who asks."""
     try:
         metadata, path = await asyncio.to_thread(get_object, identifier)
     except FileNotFoundError:
-        if _forwarded(request) or not _PREFIX_RE.fullmatch(identifier):
+        if only_here or not _PREFIX_RE.fullmatch(identifier):
             return JSONResponse({"error": "dropbox object not found"}, status_code=404)
         # Not here: the machine that received it answers.
         peers = await asyncio.to_thread(_peers)

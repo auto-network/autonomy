@@ -1458,6 +1458,52 @@ async def post_put_back(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
 
+#: A screenshot is offered beside the photo button for this long; the page may
+#: still fetch it a little later, when they look at it before they tap.
+SHOT_S, SHOT_GRACE_S = 600, 300
+SHOT_TYPES = ("image/png", "image/jpeg", "image/webp", "image/heic", "image/heif")
+
+
+async def _shots(seconds: int) -> list[dict]:
+    """The operator's screenshots of the last *seconds*, newest first, from all
+    their machines. Only pictures that are nothing else: the page shows them."""
+    from tools.dashboard import dropbox_routes
+    from tools.dashboard.plugins.summary import asks
+    rows, _away = await dropbox_routes.everywhere(10)
+    age = lambda r: time.time() - asks._ts(str(r["created_at"])[:19] + "Z")  # noqa: E731
+    return [r for r in rows if r.get("content_type") in SHOT_TYPES and -60 <= age(r) < seconds]     # the other machine's clock may be a little ahead
+
+
+async def get_shots(request: Request) -> JSONResponse:
+    """What the page may offer beside the photo button: [{id, at, mime}] of the
+    last ten minutes. For the operator's own sign-in, never for a session, and
+    without the names and hashes the sessions' list has."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    return JSONResponse({"shots": [{"id": r["id"], "at": r["created_at"], "mime": r["content_type"]} for r in await _shots(SHOT_S)]},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def get_shot(request: Request):
+    """One picture of that list, by its whole id; any other id is not there,
+    also when the dropbox has it."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    from tools.dashboard import dropbox_routes
+    wanted = request.path_params["id"]
+    row = next((r for r in await _shots(SHOT_S + SHOT_GRACE_S) if r["id"] == wanted), None)
+    if row is None:
+        return _err("no such screenshot", 404)
+    reply = await dropbox_routes.one(wanted)
+    if reply.status_code != 200:
+        return _err("that screenshot can't be fetched right now", reply.status_code)
+    reply.headers["Content-Type"] = row["content_type"]         # as checked above, whatever the other computer calls it
+    reply.headers["X-Content-Type-Options"], reply.headers["Cache-Control"] = "nosniff", "no-store"
+    return reply
+
+
 async def post_seen(request: Request) -> JSONResponse:
     """The operator has seen a card: {ask, at}, *at* being the change they saw."""
     denied = _operator_guard(request)
@@ -2201,6 +2247,8 @@ routes: list[Route] = [
     Route("/api/summary/line", post_line, methods=["POST"]),
     Route("/api/summary/stopped/away", post_stopped_away, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
+    Route("/api/summary/shots", get_shots, methods=["GET"]),
+    Route("/api/summary/shots/{id}", get_shot, methods=["GET"]),
     Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),

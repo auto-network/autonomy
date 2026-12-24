@@ -73,6 +73,9 @@
         return { name: f.filename, path: f.path, rel_path: f.rel_path, mime: f.mime, size: f.size, session: ref };
       });
     },
+    // The operator's screenshots of the last ten minutes -> {shots: [{id, at, mime}]}, and where one of them lies.
+    shots: function () { return fetch('/api/summary/shots', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : { shots: [] }; }); },
+    shot: function (id) { return '/api/summary/shots/' + encodeURIComponent(id); },
     answer: function (m) { return until('/api/summary/answer', m, m.ask, left(m)).then(function (d) { return tiles(m, d); }); },
     // {to, text, ask?, about?, topic?}: ask = the card it is written on, about = the line, topic = the section.
     message: function (m) { return until('/api/summary/message', m, 'to ' + (m.org || '') + ' ' + ((m.to || {}).ref || ''), left(m)).then(function (d) { return tiles(m, d); }); },
