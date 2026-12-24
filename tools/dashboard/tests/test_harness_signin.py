@@ -279,6 +279,18 @@ def test_a_build_that_failed_is_said_in_its_own_words_and_another_try_begins_a_n
     runner.cancel(again.id)
 
 
+@pytest.mark.parametrize("answers", [(OSError("no answer"), True), (False, OSError("no answer"), RuntimeError("row"), True)],
+                         ids=["the first look", "a later one"])
+def test_a_look_that_fails_is_no_answer_and_it_looks_again(quick, answers):
+    """Docker may not answer for a moment; the sign-in must not wait for good."""
+    image, cli = Image(*answers), Cli(CLAUDE_SCREEN)
+    runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, image_ready=image.look)
+    signin = runner.start("claude")
+    assert signin.state == "preparing"
+    assert _wait(lambda: signin.state == "link")
+    runner.cancel(signin.id)
+
+
 def test_a_page_opened_again_finds_what_waits_and_nothing_starts_while_nobody_looks(quick, monkeypatch):
     clock, image, cli = {"t": 0.0}, Image(False), Cli(CLAUDE_SCREEN)
     runner = hs.Runner(spawn=cli.spawn, seal=lambda *a, **k: None, remove=lambda n: None, now=lambda: clock["t"],

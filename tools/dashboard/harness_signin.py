@@ -273,6 +273,10 @@ class Runner:
                     # What follows its first sentence is about starting a session.
                     signin.state, signin.reason = "failed", str(failed).split(". ")[0].rstrip(".") + "."
             return False
+        except Exception:  # noqa: BLE001 — no answer is no reason to end it, nor to wait for good
+            logger.warning("the session image could not be looked at for a sign-in; it is looked at again",
+                           exc_info=True)
+            return False
 
     def _wait_for_image(self, signin: SignIn) -> None:
         while signin.state == "preparing":
