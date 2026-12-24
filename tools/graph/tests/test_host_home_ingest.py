@@ -186,7 +186,7 @@ def test_a_rollout_without_a_cwd_ingests_into_personal(mapped_repo):
 
 
 def _own_session(tmp_path: Path) -> Path:
-    run = tmp_path / "data" / "agent-runs" / "auto-1-20260501-100000"
+    run = tmp_path / "data" / "agent-runs" / "auto-of-this-test-20260501-100000"
     _claude(run / "sessions" / "-w" / "dddd.jsonl", "a session of Autonomy's")
     (run / "sessions" / ".session_meta.json").write_text(json.dumps({"org": "anchore"}))
     return run
