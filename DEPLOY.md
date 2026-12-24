@@ -766,15 +766,22 @@ the volume is not.
 
 #### Portable snapshot and restore
 
-`python -m tools.portability` turns the complete manifest-rooted node volume
-into one validated artifact. Version 1 is intentionally **quiesced-only**:
-SQLite can make each database internally consistent while it is live, but no
-cross-store writer barrier currently makes several databases plus TLS/key
-files share one coherent hot point. Stop everything that writes before acknowledging
-`--quiesced`; the tool refuses to create an artifact without that explicit
-acknowledgement.
+**By itself, every day.** Open **Backup** in the menu and choose where the copies
+go: another disk, if there is one. The first is made at once, then one a day, and the
+last seven are kept, in a folder called "Autonomy backups". Nothing is stopped for it.
+Each is one file that holds everything named below, and it is read again from the disk
+before an older one goes. When two in a row fail, the front page says so. The copy is
+made by a small container that has no network and sees only the data, the code and
+that folder.
 
-**Make the copy.** End the sessions at work first: everything that writes is stopped
+`python -m tools.portability` makes the same copy by hand and brings one back. With
+`--running` it copies a node at work: each database is whole in itself, files that
+change meanwhile are named and left out, and a shared folder that doesn't hold still is
+left out whole, since a file missing from it would reach the others as deleted. With
+`--quiesced` you say that everything that writes is stopped, and then nothing may be
+missing: the one to take before a computer is given up.
+
+**Make the copy by hand.** End the sessions at work first: everything that writes is stopped
 here, and they with it. On the computer Autonomy runs on (Linux, a Mac, or the Linux
 inside Windows), in a folder of your own, all of it as it stands:
 
@@ -787,15 +794,15 @@ node_compose stop
 docker ps -q --filter volume=autonomy-data | while read -r left; do docker stop "$left"; done
 docker run --rm --network none -v autonomy-code:/app -v autonomy-data:/app/data -v autonomy-orgs:/app/orgs:ro \
   --mount type=bind,source="$PWD",target=/backup --entrypoint sh "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)" -c "
-    python3 -m tools.portability snapshot /app/data /backup/node-snapshot.tar.gz --quiesced --beside /app/orgs >/dev/null &&
+    python3 -m tools.portability snapshot /app/data /backup/node-snapshot.tar.gz --quiesced --org-files /app/orgs >/dev/null &&
     chown $(id -u):$(id -g) /backup/node-snapshot.tar.gz" && made=yes || made=no
 node_compose start
 if [ "$made" = yes ]; then echo "The copy is node-snapshot.tar.gz."; else echo "There is NO copy. Why stands above, before the services started again."; fi
 ```
 
 It is readable by you alone, and what is not in it is said before the services start.
-Not in it is, among others, the volume `autonomy-orgs`: files given to your
-organizations' workspaces. Copy it by itself if there is something in it.
+The files given to your organizations' workspaces (the volume `autonomy-orgs`) are
+in it.
 
 **Bring it back** on a computer without Autonomy, once the old one won't be used any
 more: run the installer you would use anyway (README, "Install"), the same release or
@@ -849,10 +856,11 @@ byte-for-byte. Not in the copy, because whoever finds it could sign in with them
 the dashboard's sign-in key and sessions, its TLS pair, and the browser profiles
 with their signed-in websites; nor what sessions had never saved (`kept_out` in
 `tools/data_paths.py`). The node makes its own at the start, and `restore` says
-what is to be done again. Not in it either: `repos/`, your sessions' code. Commits
-that were never pushed are only on the old computer: push them before you give it
-up. The rest
-is not encrypted: keep the copy where nobody else reads it. On a new machine, use the existing personal password or
+what is to be done again. Your sessions' code is in it with every branch and commit,
+pushed or not; files a session never committed are not. The rest
+is not encrypted: keep the copy where nobody else reads it. A password you typed to an
+assistant is in it as you typed it, and text you deleted can still be in the file until
+its place is used again. On a new machine, use the existing personal password or
 recovery path when a machine-bound passkey factor is unavailable; plaintext
 roots still never leave the client. Relay re-announcement is a serving-layer
 startup concern and is exercised by the workflow simulation.

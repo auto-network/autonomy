@@ -497,16 +497,11 @@ def test_attached_files_come_back_and_what_is_left_out_is_named(tmp_path, capsys
     (tmp_path / "old/logs").mkdir()
     (tmp_path / "old/logs/dashboard.log").write_bytes(b"x" * 2_500_000)
     (tmp_path / "old/personal.db-wal").write_bytes(b"")
-    (tmp_path / "orgs/shed").mkdir(parents=True)
     (tmp_path / "old/computer_boot.state").write_text("the old computer's\n")
     artifact = tmp_path / "copy.tar.gz"
-    command = ["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced", "--beside", str(tmp_path / "orgs")]
+    command = ["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced"]
     assert main(command) == 0
     assert capsys.readouterr().err == "Not in this copy: logs (2 MB)\n"
-    (tmp_path / "orgs/shed/plan.pdf").write_bytes(b"x" * 5_000)
-    artifact.unlink()
-    assert main(command) == 0
-    assert "NOT in this copy: files given to your organizations' workspaces (the volume autonomy-orgs, 5 KB)" in capsys.readouterr().err
     assert main(["restore", str(artifact), str(tmp_path / "new")]) == 0
     assert not (tmp_path / "new/computer_boot.state").exists()          # it would call the new computer restarted
     assert capsys.readouterr().err == ""
@@ -631,21 +626,20 @@ def test_what_a_finder_could_sign_in_with_is_in_no_copy(tmp_path, capsys, monkey
     assert (tmp_path / "third/personal.db").is_file()
 
 
-def test_a_file_that_goes_away_meanwhile_means_a_session_at_work(tmp_path, capsys, monkeypatch):
+def test_a_file_that_goes_away_with_the_services_stopped_means_a_session_at_work(tmp_path, capsys, monkeypatch):
     from tools import portability
 
-    files = _small_node(tmp_path / "old")
-    copy = shutil.copy2
+    assert "agent-runs/s/u.jsonl" in _small_node(tmp_path / "old")
+    opened = portability.os.open
 
-    def gone(source, target, **more):
-        if str(source).endswith("u.jsonl"):
-            Path(source).unlink()
-        return copy(source, target, **more)
+    def gone(path, *flags, **more):
+        if str(path).endswith("u.jsonl"):
+            Path(path).unlink()
+        return opened(path, *flags, **more)
 
-    monkeypatch.setattr(portability.shutil, "copy2", gone)
-    assert "agent-runs/s/u.jsonl" in files
+    monkeypatch.setattr(portability.os, "open", gone)
     assert portability.main(["snapshot", str(tmp_path / "old"), str(tmp_path / "copy.tar.gz"), "--quiesced"]) == 2
-    assert "No copy was made: a session is still at work. Stop it and try again." in capsys.readouterr().err
+    assert "a session may still be at work" in capsys.readouterr().err
     assert not (tmp_path / "copy.tar.gz").exists() and not list(tmp_path.glob(".*"))
 
 
@@ -1011,3 +1005,384 @@ def test_the_list_of_a_copy_with_ordinary_names_is_unchanged():
     listed = {"files": [{"path": "caf\u00e9 \u273f.txt"}]}
     assert _canonical_json(listed) == json.dumps(
         listed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+# ---- a copy of a node at work ----------------------------------------------
+
+def _names(artifact: Path) -> list[str]:
+    with tarfile.open(artifact, "r:gz") as archive:
+        return archive.getnames()
+
+
+def test_a_node_at_work_is_copied_and_restored(tmp_path):
+    """Written to all the while: every database is whole, and one that was
+    written before the copy began is in it."""
+    import threading
+    volume = tmp_path / "node"
+    expected = _seed_node(volume)
+    with sqlite3.connect(volume / "dashboard.db") as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE busy (n INTEGER)")
+        conn.execute("INSERT INTO busy VALUES (-1)")
+    stop = threading.Event()
+
+    def write():
+        conn, n = sqlite3.connect(volume / "dashboard.db", timeout=30), 0
+        while not stop.is_set():
+            conn.execute("INSERT INTO busy VALUES (?)", (n,))
+            conn.commit()
+            n += 1
+        conn.close()
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    finally:
+        stop.set()
+        writer.join()
+    assert manifest["consistency"] == "running"
+    node = tmp_path / "restored"
+    restore_snapshot(tmp_path / "copy.tar.gz", node)
+    assert not list(node.rglob("*-wal"))                    # looked at before anything opens one
+    assert sqlite3.connect(node / "dashboard.db").execute("SELECT 1 FROM busy WHERE n=-1").fetchone()
+    with sqlite3.connect(node / "personal.db") as conn:
+        assert conn.execute("SELECT title FROM sources WHERE id='portable-source'").fetchone() == ("Portable content",)
+    assert expected
+
+
+def test_what_cannot_be_read_is_left_out_and_counted_not_a_reason_to_have_no_copy(tmp_path):
+    """One unreadable folder must never keep everything else from being copied."""
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    runs = volume / "agent-runs" / "one"
+    (runs / "closed").mkdir(parents=True)
+    (runs / "closed" / "inside").write_text("x")
+    (runs / "kept.txt").write_text("kept")
+    (runs / "locked.txt").write_text("x")
+    (runs / "link").symlink_to("/etc/hostname")
+    os.mkfifo(runs / "pipe")
+    (runs / "locked.txt").chmod(0)
+    (runs / "closed").chmod(0)
+    try:
+        manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+        if os.getuid():                                     # with the services stopped it is a fault
+            with pytest.raises(PortabilityError, match="can't be read"):
+                create_snapshot(volume, tmp_path / "still.tar.gz", quiesced=True)
+    finally:
+        (runs / "closed").chmod(0o700)
+    out = {"agent-runs/one/locked.txt", "agent-runs/one/closed"} if os.getuid() else set()     # root reads everything
+    assert manifest["links_left_out"] == {"agent-runs": 2}
+    assert set(manifest["skipped"]["first"]) == out and manifest["skipped"]["count"] == len(out)
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    assert (tmp_path / "restored/agent-runs/one/kept.txt").read_text() == "kept"
+    assert not (tmp_path / "still.tar.gz").exists()
+
+
+def test_files_that_vanish_or_shrink_while_they_are_copied(tmp_path, monkeypatch):
+    from tools import portability
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    runs = volume / "agent-runs" / "one"
+    runs.mkdir(parents=True)
+    for name in ("a-gone", "b-short", "c-long"):
+        (runs / name).write_bytes(b"0123456789")
+    real = portability._Reader.__init__
+
+    def meanwhile(self, stream, size):
+        real(self, stream, size)
+        if size == 10:
+            (runs / "b-short").write_bytes(b"01")
+            with (runs / "c-long").open("ab") as more:
+                more.write(b"and more")
+    monkeypatch.setattr(portability._Reader, "__init__", meanwhile)
+    file = portability._Archive.file
+
+    def gone(self, source, **kwargs):
+        if source.name == "a-gone":
+            source.unlink()
+        return file(self, source, **kwargs)
+    monkeypatch.setattr(portability._Archive, "file", gone)
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert {"agent-runs/one/a-gone", "agent-runs/one/b-short"} >= set(manifest["skipped"]["first"]) != set()
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    assert (tmp_path / "restored/agent-runs/one/c-long").read_bytes().startswith(b"0123456789")
+
+
+@pytest.mark.parametrize("failing", ["reading", "writing"])
+def test_a_bad_file_is_left_out_and_a_full_disk_is_a_failure(tmp_path, monkeypatch, failing):
+    import errno
+    from tools import portability
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    (volume / "agent-runs" / "bad.bin").write_bytes(b"0123456789")
+    real = portability._Reader.read
+
+    def read(self, count=-1):
+        if self.stream.fileno() and os.fstat(self.stream.fileno()).st_size == 10:
+            if failing == "writing":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            self.stream = type("Bad", (), {"read": lambda _s, _n: (_ for _ in ()).throw(OSError(errno.EIO, "bad spot"))})()
+            return real(self, count)
+        return real(self, count)
+    monkeypatch.setattr(portability._Reader, "read", read)
+    if failing == "writing":
+        with pytest.raises(OSError):
+            create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+        assert not list(tmp_path.glob("*copy*"))
+    else:
+        manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+        assert manifest["skipped"]["first"] == ["agent-runs/bad.bin"]
+
+
+def test_a_database_is_never_left_out(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    (volume / "dispatch.db").write_bytes(b"not a database at all" * 100)
+    with pytest.raises(PortabilityError):
+        create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert list(tmp_path.glob("*copy*")) == []              # no half copy stays
+
+
+@pytest.mark.parametrize("how", ["running", "quiesced"])
+def test_attached_files_and_odd_names_in_the_new_copy_too(tmp_path, how):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    attached = volume / "orgs" / "attachments"
+    attached.mkdir()
+    (attached / "notes.db").write_bytes(b"not a database")
+    (attached / "sheet-wal").write_bytes(b"w")
+    shared = _share(volume) / "current"
+    for folder in (volume / "agent-runs" / "odd", shared):
+        _odd_names(folder)
+    os.symlink(b"caf\xe9.txt", os.path.join(os.fsencode(shared), b"li\xf1k"))
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", **{how: True})
+    assert manifest["skipped"]["count"] == 0
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    assert (tmp_path / "restored/orgs/attachments/notes.db").read_bytes() == b"not a database"
+    assert (tmp_path / "restored/orgs/attachments/sheet-wal").exists()
+    for where in ("agent-runs/odd", "shared-folders"):
+        assert _all_names(tmp_path / "restored" / where) == _all_names(volume / where) != {}
+
+
+def test_a_shared_folder_and_the_generation_its_database_names_belong_together(tmp_path, monkeypatch):
+    """An edit that lands between the two would leave a node that says it has
+    what it hasn't."""
+    from tools import portability
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    folder = _share(volume)
+    database = portability._Archive.database
+
+    def edited(self, source):
+        (folder / "current" / "sub" / "a.txt").write_text("generation two")
+        database(self, source)
+    monkeypatch.setattr(portability._Archive, "database", edited)
+    with pytest.raises(portability.SnapshotBusy) as said:
+        create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert said.value.folders == {"shared-folders/o/f1"}
+
+
+def test_the_databases_come_before_the_files(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    (volume / "attachments" / "ab").mkdir(parents=True)
+    (volume / "attachments" / "ab" / "abc.png").write_bytes(b"p")
+    (volume / "orgs" / "attachments").mkdir()
+    (volume / "orgs" / "attachments" / "def.png").write_bytes(b"p")
+    create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    names = _names(tmp_path / "copy.tar.gz")
+    databases = [i for i, n in enumerate(names) if n.endswith(".db")]
+    assert databases and max(databases) < min(i for i, n in enumerate(names) if n.endswith(".png"))
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("how", ["running", "quiesced"])
+def test_push_and_chatgpt_are_made_anew(tmp_path, how):
+    """Their keys belong to the old address and to ended chats."""
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    (volume / "web-push-keys").mkdir(exist_ok=True)
+    (volume / "web-push-keys" / "k").write_text("push-canary")
+    for name in ("web-push.db", "mcp_relay.db"):
+        with sqlite3.connect(volume / name) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS canary (x)")
+    (volume / ".beads").mkdir(exist_ok=True)
+    (volume / ".beads" / "credentials.env").write_text("tracker-canary")
+    (volume / ".beads" / ".beads-credential-key").write_text("tracker-key-canary")
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", **{how: True})
+    names = " ".join(_names(tmp_path / "copy.tar.gz"))
+    for word in ("web-push", "mcp_relay", ".beads", "dashboard-session.secret", "browser-profiles", "tls.key"):
+        assert word not in names
+    assert {r["key"] for r in manifest["stores"] if r.get("kept_out")} >= {"web_push", "web_push_keys", "mcp_relay", "beads"}
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    from tools.tests.vault_canaries import found_in
+    assert found_in(tmp_path / "restored", {"tracker": "tracker-canary", "tracker key": "tracker-key-canary",
+                                            "push": "push-canary"}) == []
+
+
+@pytest.mark.parametrize("code", ["EPERM", "EOPNOTSUPP", "ENOSYS"])
+def test_a_disk_without_hard_links(tmp_path, monkeypatch, code):
+    import errno
+    volume = tmp_path / "node"
+    _seed_node(volume)
+
+    def none(*_a, **_k):
+        raise OSError(getattr(errno, code), "no links here")
+    monkeypatch.setattr(os, "link", none)
+    create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert (tmp_path / "copy.tar.gz").stat().st_mode & 0o777 == 0o600
+    with pytest.raises(PortabilityError, match="overwrite"):
+        create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert [p.name for p in tmp_path.glob("*copy*")] == ["copy.tar.gz"]
+
+
+def test_nothing_is_built_on_the_destination_but_the_copy(tmp_path, monkeypatch):
+    from tools import portability
+    volume, to = tmp_path / "node", tmp_path / "disk"
+    _seed_node(volume)
+    to.mkdir()
+    seen = []
+    database = portability._Archive.database
+    monkeypatch.setattr(portability._Archive, "database",
+                        lambda self, source: (seen.append(len(list(to.iterdir()))), database(self, source))[1])
+    create_snapshot(volume, to / "copy.tar.gz", running=True)
+    assert set(seen) == {1} and [p.name for p in to.iterdir()] == ["copy.tar.gz"]
+
+
+@pytest.mark.parametrize("harm", ["flipped", "cut"])
+def test_a_copy_that_the_disk_spoiled_is_noticed(tmp_path, harm):
+    from tools.portability import verify_snapshot
+    volume, artifact = tmp_path / "node", tmp_path / "copy.tar.gz"
+    _seed_node(volume)
+    create_snapshot(volume, artifact, running=True)
+    assert verify_snapshot(artifact)["consistency"] == "running"
+    body = bytearray(artifact.read_bytes())
+    if harm == "cut":
+        body = body[: len(body) // 2]
+    else:
+        body[len(body) // 2] ^= 0xFF
+    artifact.write_bytes(body)
+    with pytest.raises(PortabilityError):
+        verify_snapshot(artifact)
+
+
+def test_quiesced_or_running_has_to_be_said(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    for both in (True, False):
+        with pytest.raises(PortabilityError, match="quiesced"):
+            create_snapshot(volume, tmp_path / "copy.tar.gz", quiesced=both, running=both)
+
+
+def _share(volume: Path) -> Path:
+    folder = volume / "shared-folders" / "o" / "f1"
+    (folder / "current" / "sub").mkdir(parents=True)
+    (folder / "work" / "s1").mkdir(parents=True)
+    (folder / "current" / "sub" / "a.txt").write_text("a")
+    (folder / "current" / "latest").symlink_to("sub/a.txt")
+    return folder
+
+
+def test_a_shared_folder_of_a_node_at_work_comes_back_with_its_links(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    _share(volume)
+    for part in ("deltas", "staging", "incoming"):
+        (volume / "shared-folders/o/f1" / part).mkdir()
+        (volume / "shared-folders/o/f1" / part / "half").write_bytes(b"half of it")
+    create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+    assert not list((tmp_path / "restored").rglob("half"))
+    back = tmp_path / "restored/shared-folders/o/f1/current"
+    assert os.readlink(back / "latest") == "sub/a.txt" and (back / "latest").read_text() == "a"
+
+
+@pytest.mark.parametrize("where,busy", [("current/sub", True), ("work/s1", False)])
+def test_a_shared_folder_that_changes_meanwhile_gives_no_copy(tmp_path, monkeypatch, where, busy):
+    """Half of it would reach the organization as deletions. What a session
+    does in its own working copy is no reason."""
+    from tools import portability
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    folder = _share(volume)
+    directory = portability._Archive.directory
+
+    def meanwhile(self, path, **kwargs):
+        directory(self, path, **kwargs)
+        if path.name == "shared-folders":
+            (folder / where / "new.txt").write_text("n")
+    monkeypatch.setattr(portability._Archive, "directory", meanwhile)
+    if busy:
+        with pytest.raises(portability.SnapshotBusy):
+            create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+        assert not list(tmp_path.glob("*copy*"))
+    else:
+        create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root reads everything")
+def test_a_shared_folder_that_cannot_be_read_stays_out_whole(tmp_path):
+    volume = tmp_path / "node"
+    _seed_node(volume)
+    folder = _share(volume)
+    (folder / "current" / "sub" / "a.txt").chmod(0)
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", running=True)
+    assert manifest["skipped"]["first"] == ["shared-folders/o/f1"] and manifest["links"] == []
+    assert not any("f1" in n for n in _names(tmp_path / "copy.tar.gz"))
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
+
+
+@pytest.mark.parametrize("how", ["running", "quiesced"])
+def test_every_locked_kind_is_locked_in_the_copy(tmp_path, how):
+    """The sentence on the backup page rests on this: one known secret of each
+    kind, searched for in every raw byte, a database's free pages too."""
+    from tools.portability import _safe_extract
+    from tools.tests import vault_canaries
+    volume = tmp_path / "node"
+    node = _seed_node(volume)
+    secrets = {**vault_canaries.plant(volume), "personal key": "34" * 32, "serving key": node["serve_key_hex"],
+               "personal password": PERSONAL_PASSPHRASE, "organization password": ORG_PASSPHRASE}
+    typed = "open-canary-somebody-typed-to-a-session"
+    (volume / "agent-runs" / "portable-run" / "talk.jsonl").write_text(json.dumps({"text": typed}))
+    create_snapshot(volume, tmp_path / "copy.tar.gz", **{how: True})
+    tree = tmp_path / "unpacked"
+    tree.mkdir()
+    _safe_extract(tmp_path / "copy.tar.gz", tree)
+    with sqlite3.connect(tree / "volume" / "personal.db") as conn:
+        kept = {row[0] for row in conn.execute("SELECT key FROM settings WHERE key LIKE '%canary%'")}
+    assert kept == {"canary.one", "canary.two", "claude:canary"}            # they are in the copy, sealed
+    assert vault_canaries.found_in(tree, secrets) == []
+    assert vault_canaries.found_in(tree, {"typed": typed})                  # and the search does find
+
+
+@pytest.mark.parametrize("how", ["running", "quiesced"])
+def test_files_given_to_workspaces_go_back_into_their_own_volume(tmp_path, how):
+    volume, given = tmp_path / "node", tmp_path / "orgs-volume"
+    _seed_node(volume)
+    (given / "orgs" / "tools").mkdir(parents=True)              # an organization may be called that
+    (given / "orgs" / "tools" / "run.sh").write_text("#!/bin/sh")
+    (given / "orgs" / "tools" / "run.sh").chmod(0o750)
+    (given / "orgs" / "tools" / "link").symlink_to("run.sh")
+    manifest = create_snapshot(volume, tmp_path / "copy.tar.gz", org_files=given, **{how: True})
+    assert manifest["links_left_out"] == {"workspace-files": 1}
+    with pytest.raises(PortabilityError, match="--orgs-output"):
+        restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "mine").write_text("x")
+    with pytest.raises(PortabilityError, match="must be empty"):
+        restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "refused", orgs_output=full)
+    back = tmp_path / "back"
+    back.mkdir()
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored", orgs_output=back)
+    assert (back / "orgs" / "tools" / "run.sh").stat().st_mode & 0o777 == 0o750
+    assert not (tmp_path / "restored" / "workspace-files").exists()
+
+
+def test_an_empty_volume_for_workspace_files_asks_for_nothing(tmp_path):
+    volume, given = tmp_path / "node", tmp_path / "orgs-volume"
+    _seed_node(volume)
+    given.mkdir()
+    create_snapshot(volume, tmp_path / "copy.tar.gz", running=True, org_files=given)
+    restore_snapshot(tmp_path / "copy.tar.gz", tmp_path / "restored")
