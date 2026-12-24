@@ -41,8 +41,13 @@
     };
   }
 
+  // Only an invitation's own parts count; a setup code, an anchor or
+  // anything else after the ? or the # is none.
   function hasInvitationParams() {
-    return location.search.length > 1 || location.hash.length > 1;
+    var query = new URLSearchParams(location.search);
+    var fragment = new URLSearchParams(location.hash.replace(/^#/, ""));
+    return ["org", "invite_ref", "relay_host"].some(function (k) { return query.has(k); }) ||
+      ["channel_token", "k", "t"].some(function (k) { return fragment.has(k); });
   }
 
   function looksComplete(inputs) {

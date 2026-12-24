@@ -449,6 +449,7 @@
           </div>
         </template>
         <p class="ob-lede" x-show="!invited">Share your work with family, a team or a company, or keep your own space for now.</p>
+        <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">This invitation link isn’t complete. Ask whoever sent it for the whole link.</p>
         <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p>
         <!-- Invited: Join leads. Otherwise Create leads. -->
         <div class="ob-go">

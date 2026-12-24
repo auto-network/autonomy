@@ -59,6 +59,7 @@ function welcomeApp() {
     // rides the URL exactly as /network/join reads it (auto-yw5gz) — this
     // shell only detects it and hands it on, one source of truth.
     invited: false,
+    inviteBroken: false,
     secondOpen: false,
     inviteName: '',
     inviteInitial: '?',
@@ -324,9 +325,13 @@ function welcomeApp() {
       // once the open step is done, back to the front page. Only that one
       // word is taken, never an address.
       this.returnToFront = q.get('return') === 'summary';
-      var rest = new URLSearchParams(location.search);
-      rest.delete('return');
-      this.invited = !wantsAssistant && (rest.toString().length > 0 || location.hash.length > 1);
+      // An invitation is only what carries an invitation's parts (as
+      // /network/join reads them); anything else after the ? or the # (a
+      // setup code, an anchor, a mail program's addition) is none. A link
+      // with some of them but not all is said to be incomplete.
+      var link = this.invitationLink(location.search, location.hash);
+      this.invited = !wantsAssistant && link === 'complete';
+      this.inviteBroken = !wantsAssistant && link === 'incomplete';
       var org = q.get('org') || '';
       this.inviteName = org;
       this.inviteInitial = (org.charAt(0) || '?').toUpperCase();
@@ -1004,6 +1009,19 @@ function welcomeApp() {
       }
     },
 
+    // 'complete' | 'incomplete' | '' for an address's query and fragment,
+    // with the same parts and forms as network-join.js's looksComplete.
+    invitationLink(search, hash) {
+      var q = new URLSearchParams(search || ''), f = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+      var parts = { org: q.get('org'), invite_ref: q.get('invite_ref'), relay_host: q.get('relay_host'),
+                    channel_token: f.get('channel_token'), k: f.get('k'), t: f.get('t') };
+      var given = Object.keys(parts).filter(function (k) { return parts[k] !== null; });
+      if (!given.length) return '';
+      var ok = /^[0-9a-f-]{32,36}$/.test(parts.org || '') && /^[0-9a-f]{64}$/.test(parts.invite_ref || '') &&
+        /^https?:\/\/[^/]+$/.test(parts.relay_host || '') && /^[0-9a-f]{32}$/.test(parts.channel_token || '') &&
+        !!parts.k && /^[0-9a-f]{64}$/.test(parts.t || '');
+      return ok ? 'complete' : 'incomplete';
+    },
     async resumeFleetEnrollment() {
       var waits = this.codeWaiting;
       if (!this.fleetEnrollment || (this.fleetEnrollment.status !== 'pending' && !waits) ||

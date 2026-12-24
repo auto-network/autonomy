@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8">
   {% include "partials/whole-page.html" %}
+  <!-- The installer's setup code travels behind the # (no server sees it). A
+       page let in without it (a tunnel to this computer) is sent on with the
+       # still there: it leaves the address bar and the history at once. -->
+  <script>if (/^#code=/.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search);</script>
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <!-- Deployment's effective org. The SPA stamps this as
        X-Graph-Org on every shell-route fetch so non-plugin
