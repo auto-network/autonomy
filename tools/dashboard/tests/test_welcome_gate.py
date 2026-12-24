@@ -296,7 +296,7 @@ def test_shell_carries_no_ceremony_code():
                    "publickeycredential", "/api/identity/personal",
                    "/api/identity/passkey", "deriveorgslug"):
         assert banned not in lowered, banned
-    # Thirteen POSTs: one advances an already-persisted Fleet request, one runs
+    # Fourteen POSTs: one advances an already-persisted Fleet request, one runs
     # the harness sign-in scan (graph://5f2f5a49-00d v12 FR7a), one starts
     # the first session through the ordinary session-create path (v11
     # §10.6), and one records the reach choice through the remote-access
@@ -306,12 +306,14 @@ def test_shell_carries_no_ceremony_code():
     # Identity, organization and signing ceremonies remain composed flows.
     # Three more drive the in-dashboard sign-in (the getting_started runner:
     # start, paste, cancel); the harness login runs server-side.
-    # Three record the onboarding state on the dashboard: "Just me for now",
-    # Getting started finishing it (auto-3my4s), and the Your vault answer.
+    # Four record the onboarding state on the dashboard: "Just me for now",
+    # Getting started finishing it (auto-3my4s), the Your vault answer, and
+    # that an organization was made in the set-up (org_step 'created', so it
+    # still shows as under way until its finish): a Settings write, no key.
     # One asks the session images to be built again ("Try now", auto-g5pi0).
     # Nothing is asked or stored about Autonomy's guides: they come with it.
     # One puts an unused install code aside ("Start new"): no key here either.
-    assert lowered.count("method: 'post'") == 13
+    assert lowered.count("method: 'post'") == 14
     assert "/api/network/guides" not in lowered
     assert "/api/session-images/try" in lowered
     assert "/api/onboarding/state" in lowered
