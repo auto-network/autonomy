@@ -170,6 +170,26 @@ def test_each_machine_writes_its_own_and_only_for_the_same_workspace(world):
     _start(world)
 
 
+def test_a_yes_to_a_folder_counts_where_it_was_asked_and_the_rest_on_both(world, monkeypatch):
+    from agents import workspace_manager
+    folders = ["/srv/files"]
+    monkeypatch.setattr(workspace_manager, "folders_of_this_machine", lambda _w: folders)
+    asked = _held_back(world)
+    world.answer(asked, "acme:goose")
+    _start(world)
+    world.machine("home")
+    monkeypatch.setattr(reach, "_machines", lambda: ("Home", ["SJC"]))
+    folders.clear()
+    world.desk.materialize(world.service.status(asked))
+    _start(world)                                                           # all rights: said for both
+    assert machine_reach.said("acme", "goose")["may"] == ["all-rights"]
+    folders.append("/srv/files")                                            # the same path, another computer's folder
+    again = _held_back(world)
+    assert again not in (None, asked)
+    world.answer(again, "acme:goose")
+    _start(world)
+
+
 def test_an_older_answer_doesnt_come_back(world):
     first = _held_back(world)
     world.answer(first, "acme:goose")

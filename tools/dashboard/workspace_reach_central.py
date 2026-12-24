@@ -9,7 +9,7 @@ start asks again.
 
 The answer is written into the machine's own store (``autonomy.machine.workspace-reach``)
 by each of the operator's machines for itself, when the tap reaches it, and
-only for a workspace that is the same there. An organization's mail servers,
+only for a workspace that is the same there, and for the rights it has there. An organization's mail servers,
 which its password goes to, are one more such entry (:func:`ask_for_mailbox`). A machine that is away does so
 when it is back; until then a start there waits.
 """
@@ -320,17 +320,23 @@ def _ask_for_the_waiting() -> None:
 # ── the answer ─────────────────────────────────────────────────────────
 
 
-def _same_here(item: dict) -> bool:
-    """Whether that workspace on this machine is the one the operator was asked about."""
+def _what_it_is_here(item: dict, asked_here: bool) -> list[str]:
+    """What of *item*'s rights the answer counts for on this machine: those the
+    same workspace gets here too, and a folder only where it was asked about,
+    for a path names another folder on every computer. Nothing for a workspace
+    that isn't here or isn't the same."""
     from agents import workspace_settings
 
     try:
         if item["workspace"] == machine_reach.MAILBOX:
-            return _servers_here(item["org"]) == set(item["has"])
+            return item["has"] if _servers_here(item["org"]) == set(item["has"]) else []
         workspace = workspace_settings.get_workspace(item["workspace"], org=item["org"])
-        return machine_reach.foreseen(workspace)[1] == item["runs"]
+        gets, runs = machine_reach.foreseen(workspace)
+        if runs != item["runs"]:
+            return []
+        return [has for has in item["has"] if has in gets and (asked_here or not has.startswith(machine_reach.FOLDER))]
     except Exception:  # noqa: BLE001 - it isn't here, or can't be read: a start will ask
-        return False
+        return []
 
 
 class WorkspaceReachDesk:
@@ -347,12 +353,17 @@ class WorkspaceReachDesk:
             return
         allowed = set((resolution.payload.get("decision") or {}).get("allowed") or ()) if outcome == "granted" else set()
         said_at = datetime.fromtimestamp(resolution.payload["resolved_at"], timezone.utc).isoformat()
-        for item in status.request.payload["request"]["workspaces"]:
+        request = status.request.payload["request"]
+        asked_here = request["machine"] == _machines()[0]
+        for item in request["workspaces"]:
             before = machine_reach.said(item["org"], item["workspace"])
-            if before is not None and before["said_at"] >= said_at or not _same_here(item):
+            if before is not None and before["said_at"] >= said_at:
+                continue
+            here = _what_it_is_here(item, asked_here)
+            if not here:
                 continue
             settings_ops.upsert_by_key(SET_ID, SCHEMA_REVISION, row_key(item["org"], item["workspace"]), {
-                "may": item["has"] if key_of(item) in allowed else [], "asked": item["has"], "runs": item["runs"], "said_at": said_at,
+                "may": here if key_of(item) in allowed else [], "asked": here, "runs": item["runs"], "said_at": said_at,
                 "approval_id": status.request.approval_id}, org="machine")
 
     def operator_result(self, status: ApprovalStatus) -> dict:
