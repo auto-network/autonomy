@@ -548,6 +548,36 @@ def test_a_link_in_a_sessions_folder_stops_no_copy(tmp_path, capsys):
         create_snapshot(tmp_path / "old", tmp_path / "second.tar.gz", quiesced=True)
 
 
+def test_a_shared_folder_comes_back_with_its_links(tmp_path, capsys):
+    """SEEN 2026-12-24: without them the next edit of the folder told the whole
+    organization that somebody had deleted them."""
+    from tools.portability import main
+
+    _small_node(tmp_path / "old")
+    folder = tmp_path / "old/shared-folders/shed/f1/current"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("a")
+    (folder / "latest").symlink_to("a.txt")
+    (folder / "gone").symlink_to("/nowhere/at/all")
+    artifact = tmp_path / "copy.tar.gz"
+    assert main(["snapshot", str(tmp_path / "old"), str(artifact), "--quiesced"]) == 0
+    assert "Links" not in capsys.readouterr().err
+    restore_snapshot(artifact, tmp_path / "new")
+    restored = tmp_path / "new/shared-folders/shed/f1/current"
+    assert {p.name: os.readlink(p) for p in restored.iterdir() if p.is_symlink()} == {
+        "latest": "a.txt", "gone": "/nowhere/at/all"}
+
+    for path in ("agent-runs/s/x", "shared-folders", "shared-folders/../x", "/x",
+                 "shared-folders/shed/f1/current/a.txt", "shared-folders/none/x",
+                 "shared-folders/shed/f1/current/latest"):
+        wrong = _rewritten(artifact, tmp_path / "wrong.tar.gz",
+                           lambda m, path=path: m["links"].append({"path": path, "target": "/etc"}))
+        with pytest.raises(PortabilityError, match="link where none may be"):
+            restore_snapshot(wrong, tmp_path / "other")
+        assert not (tmp_path / "other").exists()
+        wrong.unlink()
+
+
 def test_an_older_copy_is_taken_and_a_newer_one_refused(tmp_path, capsys):
     from tools.portability import main
 

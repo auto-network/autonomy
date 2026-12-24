@@ -39,6 +39,8 @@ VOLUME_SCHEMA_VERSION = 1
 SNAPSHOT_MANIFEST = "snapshot-manifest.json"
 VOLUME_PAYLOAD = "volume"
 BEADS_PAYLOAD = "external/beads.sql"
+#: The store whose links belong to its contents (folderkit's generations).
+LINKED_STORE = "shared_folders"
 VOLUME_STAMP = ".autonomy-volume.json"
 
 
@@ -107,10 +109,12 @@ def _copy_directory(
     *,
     root: Path,
     sqlite_children: bool,
+    links: list[dict] | None = None,
 ) -> int:
     """Copy *source*'s files and folders. A link is never followed, and neither
     it nor a socket or pipe is copied: assistants leave them in their folders.
-    Returns how many there were. Among
+    Returns how many there were. With *links*, a link is written down there
+    instead, to be made anew on restore. Among
     the organizations' stores one is refused: nothing may be missing there."""
     _assert_no_symlink(source, root=root)
     not_files = 0
@@ -120,6 +124,9 @@ def _copy_directory(
         destination = target / relative
         if sqlite_children:
             _assert_no_symlink(item, root=root)
+        elif item.is_symlink() and links is not None:
+            links.append({"path": _relative_to(item, root), "target": os.readlink(item)})
+            continue
         elif item.is_symlink() or not (item.is_dir() or item.is_file()):
             not_files += 1
             continue
@@ -263,6 +270,7 @@ def create_snapshot(
         payload.mkdir()
         stores: list[dict] = []
         not_files: dict[str, int] = {}
+        links: list[dict] = []
 
         for store in STORE_MANIFEST:
             source = _resolved_store_path(root, store.key, store.relative)
@@ -287,6 +295,10 @@ def create_snapshot(
                     destination,
                     root=root,
                     sqlite_children=(store.key == "orgs"),
+                    # A shared folder is its files AND its links: one that is
+                    # missing after a restore would be passed on to the whole
+                    # organization, at the next edit, as somebody's deletion.
+                    links=links if store.key == LINKED_STORE else None,
                 )
             else:
                 raise PortabilityError(
@@ -329,6 +341,7 @@ def create_snapshot(
             "stores": stores,
             "attached": attached,
             "left_out": _left_out(root),
+            "links": links,
             "links_left_out": {name: count for name, count in not_files.items() if count},
             "files": _file_rows(payload),
             "beads": beads,
@@ -485,6 +498,7 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
         raise PortabilityError("snapshot has an invalid list of attached files")
     declared += [(row["relative"], "db" if row["relative"] in ATTACHED_DBS else "dir", row.get("present"))
                  for row in attached]
+    _check_links(manifest, payload_root)
     for relative, kind, present in declared:
         if not isinstance(present, bool):
             raise PortabilityError(
@@ -566,6 +580,30 @@ def _load_and_validate_snapshot(stage: Path) -> dict:
     elif beads_path.exists():
         raise PortabilityError("snapshot carries an undeclared beads dump")
     return manifest
+
+
+def _check_links(manifest: dict, payload_root: Path) -> None:
+    """The links to make: only among the shared folders, each at a free place
+    in a folder the copy brings. What one points to is stored, never followed."""
+    links = manifest.get("links", [])
+    home = PurePosixPath(next(s.relative for s in STORE_MANIFEST if s.key == LINKED_STORE))
+    seen: set[str] = set()
+    for row in links if isinstance(links, list) else [None]:
+        path, target = (row.get("path"), row.get("target")) if isinstance(row, dict) else (None, None)
+        if not isinstance(path, str) or not isinstance(target, str) or not target or "\0" in path + target:
+            raise PortabilityError("snapshot has an invalid list of links")
+        pure = PurePosixPath(path)
+        place = payload_root / path
+        if (
+            pure.as_posix() != path
+            or ".." in pure.parts
+            or home not in pure.parents
+            or path in seen
+            or os.path.lexists(place)
+            or not place.parent.is_dir()
+        ):
+            raise PortabilityError(f"snapshot has a link where none may be: {path!r}")
+        seen.add(path)
 
 
 def restore_snapshot(
@@ -669,6 +707,9 @@ def restore_snapshot(
         finally:
             if staged_beads_output is not None:
                 staged_beads_output.unlink(missing_ok=True)
+    # Last of all: from here on nothing is written, so nothing through a link.
+    for row in manifest.get("links", []):
+        os.symlink(row["target"], target / row["path"])
     return manifest
 
 
