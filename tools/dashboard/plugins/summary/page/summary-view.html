@@ -78,6 +78,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
 .was.one{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}.said.short b{display:inline}.said.short{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .news{margin-top:12px}.news .head{font-size:18px;line-height:1.32;font-weight:600;text-wrap:pretty}.news .more{margin-top:8px;color:var(--sub);line-height:1.42;text-wrap:pretty}.body .news .head{font-size:20px}.body .news .more{font-size:17px}.body .news+.said{margin-top:22px}
 .card:focus{outline:none}
+/* a file over the page */
+#sv .file_{position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;background:var(--bg)}#sv .file_[hidden]{display:none}.file_ .bar_{flex:none;display:flex;align-items:center;gap:14px;padding:8px 16px}#sv .file_ .back_{flex:none;min-height:44px;padding:0 18px;border-radius:22px;background:var(--raise);font-size:16px;font-weight:600}.file_ .bar_ span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sub);font-size:15px}.file_ .what_{flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;padding:0 0 env(safe-area-inset-bottom)}.file_ img{max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in}.file_ .large_{overflow:auto;place-items:start}.file_ .large_ img{max-width:none;max-height:none;min-width:200%;cursor:zoom-out}.file_ iframe{width:100%;height:100%;border:0;background:#fff}.file_ p{margin:0;padding:0 32px;text-align:center;font-size:17px;line-height:1.4;color:var(--sub);text-wrap:balance}
 /* before the first state */
 #sv .loading_{position:fixed;inset:0;margin:0;display:grid;place-items:center;pointer-events:none;font-size:17px;color:var(--sub);animation:came_ .4s ease-out}#sv .loading_[hidden]{display:none}@keyframes came_{from{opacity:0}}
 /* the areas (areas.py): a name with its sentence under it, on a wide page beside it */
@@ -726,7 +728,23 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  var TALK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5Z"/></svg>';
  function owner(a){return topicOf(a)}
  function topicOf(a){var x=find(a.id);return x?x.t:topic()}
- function toSession(e,ref,href){var h=href||'/session/'+ref,w=window.parent;e.stopPropagation();try{if(w!==window&&typeof w.navigateTo==='function'&&w.document.getElementById('summary-frame')){e.preventDefault();w.navigateTo(h)}}catch(x){}}
+ /* ---- where a link on a card leads. A page of the app opens in the app. A file is none of its pages: a picture opens over this page, large, any other
+    file in a tab of its own; installed on a phone there is no way back from a tab, so there it opens over the page too. Another website gets a tab. ---- */
+ var PICTURE_=/\.(png|jpe?g|gif|webp|avif|svg)$/i,fileEl=el('div','file_'),fileBack_=null;fileEl.hidden=true;fileEl.setAttribute('role','dialog');fileEl.setAttribute('aria-modal','true');root.appendChild(fileEl);
+ function leads_(h){return !/^\/(?!\/)/.test(h)?'away':/^\/(api|static)\//.test(h)?'file':'page'}
+ function installed_(){return navigator.standalone===true||window.top.matchMedia('(display-mode: standalone)').matches}
+ function shutFile_(){if(fileEl.hidden)return;fileEl.hidden=true;fileEl.textContent='';if(fileBack_&&fileBack_.isConnected)fileBack_.focus({preventScroll:true});fileBack_=null}
+ function overFile_(h,label,from){var bar=el('div','bar_'),back=el('button','back_','Back'),what=el('div','what_'),pic=PICTURE_.test(h.split(/[?#]/)[0]),x=el(pic?'img':'iframe');
+   function gone(){what.textContent='';what.appendChild(el('p',null,pic?'This picture can\u2019t be shown. It may be gone, or its computer is off.':'This file can\u2019t be opened. It may be gone, or its computer is off.'))}
+   back.type='button';back.onclick=function(e){e.stopPropagation();shutFile_()};fileEl.textContent='';fileBack_=from;fileEl.setAttribute('aria-label',label);
+   if(pic){x.alt=label;x.onerror=gone;x.onclick=function(){what.classList.toggle('large_')}}else{x.title=label;if(!/\.pdf$/i.test(h.split(/[?#]/)[0]))x.setAttribute('sandbox','allow-scripts allow-popups')}       /* a page somebody made runs, but not as part of this one */
+   if(h)x.src=h;what.appendChild(x);add(fileEl,add(bar,back,el('span',null,label)),what);if(!h)gone();fileEl.hidden=false;back.focus({preventScroll:true})}
+ function toFile_(h,label,from){if(PICTURE_.test(h.split(/[?#]/)[0])){overFile_(h,label,from);return}
+   fetch(h,{method:'HEAD',credentials:'same-origin'}).then(function(r){return r.ok},function(){return false}).then(function(there){
+     if(!there){overFile_('',label,from);return}var tab=installed_()?null:window.open(h,'_blank');if(!tab)overFile_(h,label,from);else try{tab.opener=null}catch(x){}})}
+ function toSession(e,ref,href){var h=href||'/session/'+ref,w=window.parent,to=leads_(h),a=e.currentTarget;e.stopPropagation();
+   if(to!=='page'){if(e.metaKey||e.ctrlKey||e.shiftKey)return;e.preventDefault();if(to==='file')toFile_(h,(a.textContent||'').trim()||a.getAttribute('aria-label')||'File',a);else window.open(h,'_blank','noopener');return}
+   try{if(w!==window&&typeof w.navigateTo==='function'&&w.document.getElementById('summary-frame')){e.preventDefault();w.navigateTo(h)}}catch(x){}}
  function sessionLink(a,cls,named){if(!a.ref||!a.ref.ref)return null;var l=el('a',cls),n=a.ref.label||(a.kind==='info'?org().topics.find(function(t){return t.id===a.topic})||topic():owner(a)).title;l.href='/session/'+a.ref.ref;l.target='_top';l.setAttribute('aria-label','Open the session that asked: '+n);if(named)add(l,add(el('span',null,'Asked by '),el('b',null,short(n,44))));l.addEventListener('click',function(e){toSession(e,a.ref.ref)});return l}
  /* a session's name is its link, wherever it stands: shortened at a word, whole for a screen reader */
  function short(t,n){t=String(t||'');if(t.length<=n)return t;var c=t.slice(0,n+1),i=c.lastIndexOf(' ');return c.slice(0,i>n*.5?i:n).replace(/[\s,;:.&-]+$/,'')+'\u2026'}
@@ -1116,6 +1134,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  $('.x').onclick=function(){collapse()};
  (function(){var x,y,far;scroll.addEventListener('pointerdown',function(e){x=e.clientX;y=e.clientY;far=false});scroll.addEventListener('pointermove',function(e){if(Math.abs(e.clientX-x)+Math.abs(e.clientY-y)>10)far=true});
    scroll.addEventListener('click',function(e){if(far||e.target.closest('.opt,a,button')||String(getSelection()))return;collapse()})})();
+ addEventListener('keydown',function(e){if(e.key==='Escape'&&!fileEl.hidden){e.stopImmediatePropagation();shutFile_()}},true);
  addEventListener('keydown',function(e){if(e.key==='Escape')collapse();
    if(e.key==='Tab'&&openAsk){var f=[].filter.call(sheet.querySelectorAll('button,.tx'),function(x){return x.offsetParent}),i=f.indexOf(document.activeElement);if(e.shiftKey&&i<=0){e.preventDefault();f[f.length-1].focus()}else if(!e.shiftKey&&i===f.length-1){e.preventDefault();f[0].focus()}}});
  /* pulled down from the top of its text, it follows the finger */
