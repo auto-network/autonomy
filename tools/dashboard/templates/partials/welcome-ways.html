@@ -61,13 +61,13 @@
       <h2>Passkey</h2>
       <div class="way-in">
         <p x-show="waysPasskey === 'made'">Created on this device.</p>
-        <p x-show="waysPasskey === 'later'" data-testid="ways-passkey-later">Not now. You can add one in your profile.</p>
+        <p x-show="waysPasskey === 'later'" data-testid="ways-passkey-later" x-text="waysWithout('later')"></p>
         <template x-if="waysRow() === 2 && !waysPasskeyPossible()"><div class="way-open">
-          <p>This browser can’t make one here. You sign in with your password.</p>
+          <p data-testid="ways-passkey-cannot" x-text="waysWithout('cannot')"></p>
           <div class="way-line"><button type="button" data-testid="ways-passkey-none" @click="waysNotNow(); waysPasskey && waysContinue()">Continue</button></div>
         </div></template>
         <template x-if="waysRow() === 2 && waysPasskeyPossible()"><form class="way-open" method="post" @submit.prevent="waysCreatePasskey()">
-          <p>Your face, your fingerprint or this device’s lock. Nothing to type or remember.</p>
+          <p data-testid="ways-passkey-before" x-text="waysWithout('before')"></p>
           <template x-if="waysPasskeyNeedsPassword()"><div>
             <input type="text" class="ob-sr" tabindex="-1" aria-hidden="true" readonly name="username" autocomplete="username" :value="userName">
             <input type="password" class="ob-field" name="password" autocomplete="current-password" aria-label="Your password" placeholder="Your password" x-model="waysPassword" data-testid="ways-passkey-password">
@@ -81,5 +81,6 @@
       </div>
     </section>
   </div></template>
+  <p class="ob-p" style="margin-top:18px" x-show="waysRead && waysPasskey === 'made' && waysAtTheDoor()" data-testid="ways-which-where">Here the passkey lets you in. On your computer it’s the password or the recovery code.</p>
   <div class="ob-go" x-show="waysRead && waysRow() === 3"><button type="button" data-testid="ways-continue" @click="waysContinue()">Continue</button></div>
 </div>

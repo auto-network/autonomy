@@ -70,7 +70,8 @@
     waysLede() {
       var at = '';
       try { at = this.onItsComputer() ? '' : location.hostname; } catch (e) { /* no address */ }
-      if (at) return 'You’re at ' + at + ' now. This is where you sign in from today on.';
+      if (at) return 'You’re at ' + at + ' now. ' + (this.waysAtTheDoor() && this.waysPasskey !== 'made'
+        ? 'From today on, a passkey opens it.' : 'This is where you sign in from today on.');
       // Only when it is so: a passkey that can't hold the key opens nothing by itself.
       return this.waysPasskey === 'made' && this.waysPasskeyOpens ? 'Each one opens your account by itself.' : '';
     },
@@ -148,6 +149,20 @@
     waysTooSoon() { return Date.now() - opened < 600; },
 
     // ── 3 · the passkey ──
+    // The network's address has a door of its own that knows only passkeys
+    // (tools/network/passkey_gate.py); whoever comes by the set-up's link is
+    // let through for 12 hours. A Tailnet's and the computer itself have none.
+    waysAtTheDoor() {
+      var st = this.reachStatus || this.reach || {};
+      try { return st.mode === 'autonomy' && new URL(st.origin).origin === location.origin; } catch (e) { return false; }
+    },
+    waysWithout(when) {
+      var then = ' This address lets this browser in for 12 hours at most. After that, open it from your computer, with your password.';
+      if (when === 'later') return 'Not now.' + (this.waysAtTheDoor() ? then : ' You can add one in your profile.');
+      if (when === 'cannot') return this.waysAtTheDoor() ? 'This browser can’t make a passkey.' + then : 'This browser can’t make one here. You sign in with your password.';
+      return this.waysAtTheDoor() ? 'This address opens with a passkey: your face, your fingerprint or this device’s lock. Nothing to type or remember. Without one, it lets this browser in for 12 hours at most.'
+        : 'Your face, your fingerprint or this device’s lock. Nothing to type or remember.';
+    },
     waysPasskeyPossible() {
       var ob = window.AutonomyOnboarding;
       return !!(ob && ob.createPasskey && ob.canCreatePasskey && ob.canCreatePasskey());

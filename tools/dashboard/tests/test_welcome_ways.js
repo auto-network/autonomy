@@ -190,6 +190,20 @@ describe('the passkey', () => {
     assert.equal(p.waysRow(), 2);
     assert.ok(!names().includes('passkey'));
   });
+  it('says what it means to have none: at the network’s address only a passkey opens the door for good', async () => {
+    const { p } = await toPasskey();
+    for (const [mode, origin, door] of [['autonomy', 'https://maya.example.net', true], ['autonomy', 'https://studio.example.net', false],
+      ['tailscale', 'https://maya.example.net', false], ['local', null, false]]) {
+      p.reach = { mode, origin };
+      for (const when of ['before', 'cannot', 'later']) assert.equal(/12 hours at most/.test(p.waysWithout(when)), door, mode + ' ' + when);
+      assert.equal(/sign in with your password/.test(p.waysWithout('cannot')), !door);
+      for (const [passkey, line] of [['', door], ['later', door], ['made', false]]) {
+        p.waysPasskey = passkey;
+        assert.equal(/a passkey opens it\.$/.test(p.waysLede()), line, mode + ' ' + passkey);
+        assert.equal(/This is where you sign in from today on\.$/.test(p.waysLede()), !line);
+      }
+    }
+  });
   it('a browser without passkeys is told, not asked', async () => {
     const { p } = await toPasskey({ can: false });
     assert.equal(p.waysPasskeyPossible(), false);
