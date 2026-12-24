@@ -327,7 +327,7 @@ function fill(person,values){
 // invitation): the splash or Begin, name and password, Reach your dashboard
 // (This computer only), Secure your account (the recovery code saved, the
 // passkey skipped), Your vault. One place for workflow.mjs and
-// fleet-workflow.mjs. Returns the reach summary; with stopAtReach it stops
+// fleet-workflow.mjs. Returns the recorded address; with stopAtReach it stops
 // at Reach your dashboard, before a choice is made there.
 function onboardToOrganization(person,{name,password,stopAtReach=false},step=(label,fn)=>fn()){
   // The first page after a cold start can still be loading when the set-up
@@ -351,7 +351,9 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
     if(has.saved)tap(person,'#onboarding-recovery-saved',null);
     return tap(person,has.skip?'#onboarding-skip-passkey':'#onboarding-primary','[data-testid="welcome-vault-continue"]','#onboarding-error',60000);});
   step(person+' continues past your vault',()=>tap(person,'[data-testid="welcome-vault-continue"]','[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]'));
-  return textOf(person,'[data-testid="welcome-reach-summary"]');
+  // The address recorded at Reach your dashboard, as the dashboard has it:
+  // the new look shows it on the later steps only while the person waits for it.
+  return js(person,`(async()=>{const r=await fetch('/api/network/remote-access/status',{cache:'no-store'});const b=await r.json();return (b.status||{}).origin||'';})()`);
 }
 // Step 6 of the onboarding, Software updates, ends the set-up: "Go to your
 // dashboard without a session" (no assistant is signed in here). It leads to
