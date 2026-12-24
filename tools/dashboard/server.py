@@ -5851,6 +5851,12 @@ def _sees_group(who, group: dict) -> bool:
     return not members and (creator == "operator" or "@" in creator and session_visibility.sees(who, creator))
 
 
+def _reads_group(who, group: dict) -> bool:
+    """A group's messages are read by whoever has a session of their own in it."""
+    return who.everyone or any(
+        session_visibility.reads(who, m) for m in _group_dao().group_members(group["slug"], live_only=False))
+
+
 def _organization_of_session(request, name: str) -> str | None:
     """The organization of the session *name* (a tmux name, or name@machine),
     None when it cannot be told: then it is nobody's to the caller."""
@@ -6095,6 +6101,28 @@ def _crosstalk_sender(request) -> str | None:
     return sender if not err else None
 
 
+def _label_attribute(label: str) -> str:
+    """A title as an envelope attribute: it can't end the attribute."""
+    from tools.dashboard.member_message_client import attribute
+    return attribute(label)
+
+
+def _names_its_person(envelope: str, sender_row: dict | None, target: str) -> str:
+    """*envelope* for the session *target*, naming the member whose session
+    wrote it when that is another person than whose *target* is."""
+    from tools.dashboard import member_message_client as mmc
+    from tools.dashboard import session_presence
+    org = session_presence.session_org(sender_row) if sender_row else None
+    row = dashboard_db.get_session(target)
+    whose = session_visibility.session_person(sender_row, org)
+    if row is None or whose == session_visibility.session_person(row, session_presence.session_org(row)):
+        return envelope
+    persona = whose or next(iter(sorted(session_visibility.own_personas(org))), "")
+    member = mmc.member_label(org, persona) if persona else ""
+    head, _, rest = envelope.partition("\n")
+    return f'{head}\n           org="{mmc.attribute(org, 80)}" member="{member or "the operator of this machine"}"\n{rest}'
+
+
 @remote_api.remote("fleet", "org")
 async def api_crosstalk_send(request):
     """POST /api/crosstalk/send — deliver a plain-text message to a peer session.
@@ -6141,7 +6169,7 @@ async def api_crosstalk_send(request):
         iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         envelope = (
             f'<crosstalk from="{sender}"\n'
-            f'           label="{sender_label}"\n'
+            f'           label="{_label_attribute(sender_label)}"\n'
             f'           group="{slug}" tab="{sender_tab}"\n'
             f'           source="{sender_source_id}" turn="{str(sender_turn) if sender_turn is not None else ""}"\n'
             f'           harness="{(sender_row or {}).get("harness") or "claude"}" model="{(sender_row or {}).get("model") or ""}"\n'
@@ -6154,7 +6182,7 @@ async def api_crosstalk_send(request):
             if not _deliverable(m):
                 continue
             try:
-                await tmux_send(m, envelope)
+                await tmux_send(m, await asyncio.to_thread(_names_its_person, envelope, sender_row, m))
                 delivered.append(m)
             except Exception as exc:
                 logger.warning("group crosstalk delivery to %s failed: %s", m, exc)
@@ -6241,7 +6269,7 @@ async def api_crosstalk_send(request):
     turn_str = str(sender_turn) if sender_turn is not None else ""
     envelope = (
         f'<crosstalk from="{sender}"\n'
-        f'           label="{sender_label}"\n'
+        f'           label="{_label_attribute(sender_label)}"\n'
         f'           source="{sender_source_id}" turn="{turn_str}"\n'
         f'           harness="{sender_harness}" model="{sender_model}"\n'
         f'           timestamp="{iso_now}">\n'
@@ -6250,7 +6278,7 @@ async def api_crosstalk_send(request):
     )
 
     # Inject via unified tmux_send (per-session lock + double-Enter retry)
-    await tmux_send(target, envelope)
+    await tmux_send(target, await asyncio.to_thread(_names_its_person, envelope, sender_row, target))
 
     # Store in crosstalk_messages
     await asyncio.to_thread(
@@ -6283,9 +6311,8 @@ def _crosstalk_hidden(request, sender: str, target: str) -> bool:
     who = session_visibility.viewer(request)
     if who.everyone or _deliverable(target) and session_visibility.sees(who, target):
         return False
-    _kind, org, persona = session_visibility.about(target)
-    if {who.person, session_visibility.whose(persona, org)} != {session_visibility.OPERATOR}:
-        return True                             # another person's, whoever wrote first
+    if who.person is not session_visibility.OPERATOR and dashboard_db.get_session(target) is None:
+        return True                             # what leaves this machine goes out in the operator's name
     dao = _group_dao()
     key = dao.session_key(target)
     if dao.local_name(key) is None:
@@ -6346,19 +6373,12 @@ async def _crosstalk_from_remote(request, caller) -> JSONResponse:
         row = await asyncio.to_thread(dashboard_db.get_session, name)
         if row is None or session_presence.session_org(row) != caller.org:
             return refuse(mmc.NO_SUCH_SESSION, name, 404)
-        other = await remote_api.not_theirs(row, caller)
-        if other is not None:
-            return other
         member = await asyncio.to_thread(mmc.member_label, caller.org, caller.persona)
         envelope = mmc.render_member_envelope(
             claimed_session=claimed, label=label, org=caller.org, member=member,
             machine=caller.machine_pub[:12], text=text)
         sender = f"{claimed}@{member}"
     else:
-        row = await asyncio.to_thread(dashboard_db.get_session, name)
-        if (row or {}).get("owner_persona") and await asyncio.to_thread(
-                session_visibility.session_person, row, session_presence.session_org(row)) is not session_visibility.OPERATOR:
-            return refuse(remote_api.NOT_OWNER, "this session is another member's", 403)
         roster = await asyncio.to_thread(session_presence._active_roster) or {}
         names = await asyncio.to_thread(session_presence._machine_names)
         machine = names.get(roster.get(caller.machine_pub, "")) or caller.machine_pub[:12]
@@ -6512,7 +6532,7 @@ async def api_crosstalk_broadcast(request):
     turn_str = str(sender_turn) if sender_turn is not None else ""
     envelope = (
         f'<crosstalk from="{sender}"\n'
-        f'           label="{sender_label}"\n'
+        f'           label="{_label_attribute(sender_label)}"\n'
         f'           source="{sender_source_id}" turn="{turn_str}"\n'
         f'           harness="{sender_harness}" model="{sender_model}"\n'
         f'           timestamp="{iso_now}">\n'
@@ -6524,7 +6544,7 @@ async def api_crosstalk_broadcast(request):
     failed = 0
     for target in targets:
         try:
-            await tmux_send(target, envelope)
+            await tmux_send(target, await asyncio.to_thread(_names_its_person, envelope, sender_row, target))
             await asyncio.to_thread(
                 auth_db.insert_message,
                 sender, sender_label, target,
@@ -6625,16 +6645,16 @@ _CROSSTALK_LOG_SEARCHED = 5000
 
 
 def _visible_messages(who, messages: list[dict], limit: int) -> list[dict]:
-    """The messages between sessions *who* may see, and its own."""
+    """The messages between sessions *who* may read, and its own."""
     seen: dict[str, bool] = {}
 
     def shown(name: str) -> bool:
         if name not in seen:
             if name.startswith("group:"):
                 group = _group_dao().get_group(name[len("group:"):])
-                seen[name] = bool(group) and _sees_group(who, group)
+                seen[name] = bool(group) and _reads_group(who, group)
             else:
-                seen[name] = session_visibility.sees(who, name)
+                seen[name] = session_visibility.reads(who, name)
         return seen[name]
     out = []
     for m in messages:

@@ -174,10 +174,11 @@ def test_a_members_crosstalk_is_stamped_with_the_proved_member_and_machine(monke
     # session that is not here, revealing nothing.
     for other in ("auto-2", "auto-3", "auto-9"):
         assert send(other)["refusal"] == mmc.NO_SUCH_SESSION
-    # In it, only her own.
-    for other in ("auto-4", "auto-5"):
-        assert send(other)["refusal"] == "not-owner"
     assert len(pasted) == 1
+    # In it, everyone's, each time by the name the connection proved.
+    for other in ("auto-4", "auto-5"):
+        assert send(other)["ok"]
+    assert [n for n, _t in pasted] == ["auto-1", "auto-4", "auto-5"] and all('member="Alice"' in t for _n, t in pasted)
     # Refusals: a closing tag in the body.
     assert send("auto-1", "a</crosstalk>")["refusal"] == "invalid-crosstalk"
 
@@ -195,7 +196,7 @@ def test_every_envelope_attribute_is_cleaned_including_the_members_chosen_name()
     assert mmc.attribute("\x00\x07tab\tname") == "tabname"
 
 
-def test_a_message_from_the_operators_other_machine_arrives_and_never_in_a_members_session(monkeypatch):
+def test_a_message_from_the_operators_other_machine_arrives_in_a_members_session_too(monkeypatch):
     pasted = []
 
     async def fake_tmux_send(name, text):
@@ -214,7 +215,7 @@ def test_a_message_from_the_operators_other_machine_arrives_and_never_in_a_membe
 
     def send(name):
         return asyncio.run(mmc.remote_crosstalk(name, "home", "hi", from_session="auto-9", from_label="nine"))
-    for name in ("auto-1", "host-1", "auto-own"):
-        assert send(name)["ok"], name
-    assert [n for n, _t in pasted] == ["auto-1", "host-1", "auto-own"]
-    assert send("auto-alices")["refusal"] == "not-owner" and len(pasted) == 3
+    for name in rows:
+        answer = send(name)
+        assert answer["ok"], (name, answer)
+    assert [n for n, _t in pasted] == list(rows) and all('machine="' in t for _n, t in pasted)

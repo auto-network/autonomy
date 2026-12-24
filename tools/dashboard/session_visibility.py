@@ -5,13 +5,17 @@ organization see everyone; everyone sees host terminals; otherwise a session
 sees its own organization's. ``dashboard.session.visibility`` can open it to
 everyone. A session whose organization cannot be told is not seen.
 
-It decides what is listed and who can be written to. What a session may CHANGE
-is decided by the route guards and is the same under either value.
+It decides what is listed and who can be sent a message, for every member of an
+organization alike. What a session may CHANGE is decided by the route guards
+and is the same under either value.
 
-All of it is said of one person. A session belongs to the member it was started
-for, else to the operator of these machines (:func:`whose`), and nobody reaches
-another person's: not to see, read, write or type, on one machine or across
-two. :func:`of_another_person` is where that is decided for every route.
+A session belongs to the member it was started for, else to the operator of
+these machines (:func:`whose`). Another person of the same organization sees
+that it is there, by its title and state (:data:`OUTLINE`), and can write a
+message to it. What is said in it stays with its person: nobody else reads it,
+types into it or changes it, on one machine or across two.
+:func:`of_another_person` is where that is decided for every route,
+:func:`reads` for the message log.
 """
 from __future__ import annotations
 
@@ -143,10 +147,8 @@ def may_see(who: Viewer, *, kind: str | None, org: str | None, persona: str | No
     started for *persona*."""
     if who.everyone:
         return True
-    if whose(persona, org) != who.person:
-        return False
     same = bool(org) and org == who.org
-    if who.from_afar or who.person != OPERATOR:
+    if who.from_afar or who.person != OPERATOR or whose(persona, org) != who.person:
         return same
     return same or kind == "host" or mode() == ALL
 
@@ -172,6 +174,34 @@ def sees(who: Viewer, name: str) -> bool:
         return True
     kind, org, persona = about(name)
     return may_see(who, kind=kind, org=org, persona=persona)
+
+
+def reads(who: Viewer, name: str) -> bool:
+    """Whether *who* sees the session at *name* and may read what it writes and
+    is written: not another person's."""
+    if who.everyone or name == who.session:
+        return True
+    kind, org, persona = about(name)
+    return whose(persona, org) == who.person and may_see(who, kind=kind, org=org, persona=persona)
+
+
+#: What another person of the organization sees of a session in a list. The
+#: rest of a row can quote it: its last message, its to-dos, its status lines.
+OUTLINE = frozenset({
+    "tmux_name", "session_id", "id", "alive", "type", "session_type", "env", "label", "title", "state", "is_live",
+    "lifecycle_state", "activity_state", "startup_state", "org", "project", "harness", "model", "role", "machine",
+    "machine_pub", "persona_pub", "remote", "local", "reachable", "unreachable_since", "since", "started", "started_at",
+    "created_at", "last_activity", "ended_at"})
+
+
+def _outlined(who: Viewer, row: dict[str, Any], members: dict[str, str]) -> dict[str, Any]:
+    from tools.dashboard import session_presence
+    name = _name(row)
+    persona = row.get("persona_pub") if row.get("remote") else members.get(name)
+    org = row.get("org") if row.get("remote") else session_presence.session_org(row)
+    if name == who.session or whose(persona, org if isinstance(org, str) else who.org) == who.person:
+        return row
+    return {key: value for key, value in row.items() if key in OUTLINE}
 
 
 def _name(row: dict[str, Any]) -> str:
@@ -205,4 +235,4 @@ def rows(request, listed: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     from tools.dashboard.dao import dashboard_db
     listed = list(listed)
     members = dashboard_db.sessions_of_members([_name(row) for row in listed])       # one read for the whole list
-    return [row for row in listed if sees_row(who, row, members)]
+    return [_outlined(who, row, members) for row in listed if sees_row(who, row, members)]
