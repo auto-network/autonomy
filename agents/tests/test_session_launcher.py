@@ -1926,7 +1926,7 @@ def test_beads_credential_key_is_masked(
     specs = _mount_specs(captured_run[0])
     from tools.data_paths import resolve_store
     assert f"{resolve_store('beads')}:/data/.beads" not in specs
-    assert f"{session_launcher.DATA_ROOT}/trackers-of-sessions/no-org:/data/.beads" in specs
+    assert f"{session_launcher.DATA_ROOT}/trackers-of-sessions/org-test-org:/data/.beads" in specs
     assert "/dev/null:/data/.beads/.beads-credential-key:ro" in specs
 
 
@@ -2407,7 +2407,7 @@ def test_golden_mount_argv_is_byte_identical(
         "-e", "GRAPH_API=https://host.docker.internal:8080",
         "-e", "CODEX_HOME=/home/agent/.codex",
         "-e", "GROK_HOME=/home/agent/.grok",
-        "-v", "{DATA}/trackers-of-sessions/no-org:/data/.beads",
+        "-v", "{DATA}/trackers-of-sessions/org-test-org:/data/.beads",
         "-v", "/dev/null:/data/.beads/.beads-credential-key:ro",
         "-v", "{RUN}:/workspace/output",
         "-v", "{RUN}/sessions:/home/agent/.claude/projects",

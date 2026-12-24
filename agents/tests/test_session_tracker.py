@@ -22,6 +22,8 @@ def trackers(tmp_path, monkeypatch):
         (folder / "metadata.json").write_text(json.dumps({"dolt_database": database}))
         (folder / "credentials.env").write_text(f"BEADS_DOLT_SERVER_USER={database}\nBEADS_DOLT_PASSWORD=pw-{database}\n")
 
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
+
     def cannot(*_a, **_k):
         raise beads_provision.BeadsProvisionError("no tracker service")
     monkeypatch.setattr(beads_provision, "ensure_org_beads_dir", cannot)
