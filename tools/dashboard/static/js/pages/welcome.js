@@ -871,6 +871,10 @@ function welcomeApp() {
           return;
         }
         var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
+        if (choice === 'back') {      // Go back: the choices as they were, nothing recorded
+          this.reachBusy = false;
+          return;
+        }
         if (choice !== 'chosen') {
           this.reachChoice = 'local';
           this.reachBusy = false;

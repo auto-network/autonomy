@@ -203,7 +203,7 @@ export async function operateLinkDirectly({op, request, requester = 'This Dashbo
   }
   // Nothing is registered with auto.network here (this computer only): the
   // one offer to register, explained, and after a yes what was asked for goes
-  // on. Asked once; Not now leaves the page as it was (auto-wfv8o).
+  // on. Asked once; Go back leaves the page as it was (auto-wfv8o).
   const prepared = await prepare().catch(async (error) => {
     const registry = globalThis.window?.AutonomyRegistry;
     if (error.code !== 'not_registered' || op !== 'publish' || !registry) throw error;

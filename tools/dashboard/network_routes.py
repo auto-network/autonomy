@@ -4934,8 +4934,8 @@ async def get_registration_choice(request: Request) -> JSONResponse:
 
 async def post_registration_choice(request: Request) -> JSONResponse:
     """Record the person's answer to the registration offer: {choice:
-    opted_in|declined, reason?}. Written by registry-offer.js on Register and
-    on Not now; every later sign-in follows it (auto-m2op1)."""
+    opted_in|declined, reason?}. Written by registry-offer.js on Confirm and
+    on Continue without it; every later sign-in follows it (auto-m2op1)."""
     refused = require_global_api_authority(request)
     if refused is not None:
         return refused

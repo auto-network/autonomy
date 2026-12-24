@@ -6,12 +6,13 @@
  * side: a real address through the relay and links other people can open.
  * Every caller that wants it goes through one function,
  *
- *   window.AutonomyRegistry.offer({ reason }) → Promise<'chosen' | 'declined'>
+ *   window.AutonomyRegistry.offer({ reason }) → Promise<'chosen' | 'declined' | 'back'>
  *
  * so the designed explainer (the onboarding redesign owns its look) replaces
  * this plain screen without touching a caller. 'chosen' means the person
- * registered and it succeeded; 'declined' means Not now, a cancelled unlock,
- * or Continue without it after a failure. A failure is one plain state with
+ * registered and it succeeded; 'back' means Go back, also after a cancelled
+ * unlock (nothing recorded, the caller stays where it asked); 'declined'
+ * means Continue without it after a failure. A failure is one plain state with
  * Try again and Continue without it, never a code: the real failure sits
  * under Technical detail.
  *
@@ -20,11 +21,12 @@
  * dialog opens it, the sign-on phases run with the registry, and the seed is
  * zeroed before anything is submitted.
  *
- * The answer is remembered (auto-m2op1): Register records opted_in before the
- * registration runs, and Not now (or Continue without it) records declined,
- * in the personal store through /api/network/registration-choice. Every later
- * sign-in reads it, so a person who declined is never registered and never
- * shown a registry failure; a cancelled unlock records nothing.
+ * The answer is remembered (auto-m2op1): Confirm records opted_in before the
+ * registration runs, and Continue without it (after a failure) records
+ * declined, in the personal store through /api/network/registration-choice.
+ * Every later sign-in reads it, so a person who declined is never registered
+ * and never shown a registry failure; Go back and a cancelled unlock record
+ * nothing.
  */
 (function () {
   'use strict';
@@ -49,7 +51,7 @@
   var FEATURES = [
     ['M3 5h12v9H3zM6.5 17h5M16.5 9.5h4.5v10H16.5z', 'Reach your dashboards from anywhere'],
     ['M7 9.5a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM17 9.5a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM2.5 19c.6-2.8 2.4-4.4 4.5-4.4s3.9 1.6 4.5 4.4M12.5 19c.6-2.8 2.4-4.4 4.5-4.4s3.9 1.6 4.5 4.4M10 7h4', 'Stay in sync with your organization'],
-    ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 'Share notes, slides, designs and folders'],
+    ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 'Share notes, slides, designs and entire folders'],
     ['M3 3.5h18v6H3zM3 14.5h18v6H3zM6.5 6.5h.01M6.5 17.5h.01M10 6.5h5M10 17.5h5', 'Run sessions on shared computers'],
   ];
   var MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
@@ -69,7 +71,7 @@
     fetch: function (url, opts) { return window.fetch(url, opts); },
   };
 
-  // Record the person's answer. Throws when it was not stored, so Register
+  // Record the person's answer. Throws when it was not stored, so Confirm
   // never runs on an unrecorded choice.
   async function recordChoice(choice, reason) {
     var body = { choice: choice };
@@ -101,8 +103,8 @@
     var openRoot = (await deps.load('/static/js/ceremony/open-root.js')).openRoot;
     // Only the password here: during onboarding the passkey does not exist
     // yet (it is made in Secure your account, on the new address).
-    var opened = await openRoot({ title: 'Register with auto.network',
-      detail: 'Enter your password to register this dashboard.' });
+    var opened = await openRoot({ title: 'Connect with the Autonomy Network',
+      detail: 'Enter your password to connect this dashboard.' });
     if (!opened) return null;
     var phases = await deps.load('/static/js/ceremony/signon-phases.js');
     var prepared;
@@ -247,7 +249,7 @@
 
       async function done(choice) {
         if (choice === 'declined') {
-          // Not now sticks: every later sign-in reads it. A choice that could
+          // A no sticks: every later sign-in reads it. A choice that could
           // not be stored still closes the offer; the person is not
           // registered either way, and the next offer asks again.
           try { await recordChoice('declined', opts.reason); }
@@ -271,7 +273,7 @@
               return '<li>' + esc((f.step || '') + (f.org ? ' (' + f.org + ')' : '') + ': ' + (f.error || 'unknown')) + '</li>';
             }).join('') + '</ul></details>'
           : (REASONS[opts.reason] ? '<p class="ob-kick">' + esc(REASONS[opts.reason]) + '</p>' : '') +
-            '<h1 class="ob-title">Connect beyond this computer</h1>' +
+            '<h1 class="ob-title">Connect with the Autonomy Network relay</h1>' +
             (WHY[opts.reason] ? '<p class="ob-lede">' + esc(WHY[opts.reason]) + '</p>' : '') +
             '<div class="ro-feats">' + FEATURES.map(featureHtml).join('') + '</div>' +
             '<p class="ro-e2e">' + LOCK + '<span><b>End-to-end encrypted.</b> Only you and the people you share with can read it.</span></p>' +
@@ -279,19 +281,21 @@
             '<li>That this dashboard exists, and its address.</li>' +
             '<li>When your computers are online, and their internet address.</li>' +
             '<li>How much data passes through.</li></ul></details>';
-        var primary = failed ? 'Try again' : 'Register';
-        var secondary = failed ? 'Continue without it' : 'Not now';
+        var primary = failed ? 'Try again' : 'Confirm';
+        var secondary = failed ? 'Continue without it' : 'Go back';
         el.className = 'ob-theme';
         el.innerHTML =
           '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
           '<div class="ob-body">' + body +
           '<div class="ob-actions">' +
           '<button data-testid="registry-offer-register" class="ob-btn"' +
-          (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Registering&hellip;' : primary) + '</button>' +
+          (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Connecting&hellip;' : primary) + '</button>' +
           '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>' +
           '</div></div></div>';
+        // Go back returns to where it was asked, with nothing recorded; after
+        // a failure, Continue without it records the no as before.
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
-          if (!state.busy) done('declined');
+          if (!state.busy) done(failed ? 'declined' : 'back');
         });
         el.querySelector('[data-testid="registry-offer-register"]').addEventListener('click', async function () {
           if (state.busy) return;
@@ -304,7 +308,10 @@
             failures = [{ step: 'registration', error: (e && e.message) || String(e) }];
           }
           state.busy = false;
-          if (failures === null) { state.failures = null; render(); return; }   // unlock cancelled
+          // Unlock cancelled: back to what stood there. After a failure that is
+          // the failure, since the yes is recorded by then and Go back takes
+          // none back.
+          if (failures === null) { render(); return; }
           if (!failures.length) { done('chosen'); return; }
           state.failures = failures;
           render();

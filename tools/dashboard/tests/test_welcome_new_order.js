@@ -242,7 +242,18 @@ function atTheChoice({ offer = 'chosen', names = null, publish }) {
   return { p, steps };
 }
 
-it('Not now at Register: the choice never went away and can be tapped again', async () => {
+it('Go back from the relay page: the choice stands as it was, and the next tap asks again', async () => {
+  const { p, steps } = atTheChoice({ offer: 'back' });
+  await p.submitReach();
+  assert.deepEqual([p.step, p.reachBusy, p.reachChoice, p.reachError, p.hasIdentity], [2, false, 'autonomy', '', true]);
+  let asked = 0;
+  window.AutonomyRegistry = { offer: async () => { asked++; return 'back'; } };
+  await p.submitReach();
+  assert.deepEqual([asked, p.reachBusy, p.reachChoice], [1, false, 'autonomy']);
+  assert.ok(steps.length && steps.every((s) => s === 2), steps.join());
+});
+
+it('Continue without it after a failure: the choice never went away and can be tapped again', async () => {
   const { p, steps } = atTheChoice({ offer: 'declined' });
   await p.submitReach();
   assert.deepEqual([p.step, p.reachBusy, p.reachChoice, p.hasIdentity], [2, false, 'local', true]);
