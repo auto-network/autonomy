@@ -174,7 +174,7 @@ class TestWebPushSubscriptionRoutes:
         assert browser.put(
             "/api/web-push/devices/device_1234567890",
             headers={"Origin": "https://evil.test"}, json=body,
-        ).status_code == 422
+        ).status_code == 403        # refused before this module is asked (api_auth)
         assert browser.put(
             "/api/web-push/devices/device_1234567890",
             headers={
@@ -282,7 +282,7 @@ class TestWebPushSubscriptionRoutes:
         assert browser.post("/api/web-push/test").status_code == 422
         assert browser.post(
             "/api/web-push/test", headers={"Origin": "https://evil.test"},
-        ).status_code == 422
+        ).status_code == 403
         browser.cookies.clear()
         assert browser.post("/api/web-push/test", headers=origin).status_code == 401
         for bearer in ("Bearer org", "Bearer local"):
@@ -391,15 +391,20 @@ def test_the_service_worker_is_served_at_the_root_for_push():
 
 # ── http://localhost, the computer's own door (2026-12-23) ────────────────
 
-@pytest.mark.parametrize("base, origin, allowed", [
-    ("http://localhost:8080", "http://localhost:8080", True),
-    ("http://127.0.0.1:8080", "http://127.0.0.1:8080", True),
-    ("http://localhost:8080", "http://localhost:9999", False),
-    ("http://localhost:8080", "http://evil.test", False),
-    ("http://rebind.evil.test:8080", "http://rebind.evil.test:8080", False),
-    ("http://dashboard.test", "http://dashboard.test", False),
+# Another address is refused for the whole API (api_auth), before this module
+# is asked; an own address that push can't be tied to, by this module.
+FOREIGN, NOT_HERE = (403, "own address"), (422, "same-origin")
+
+
+@pytest.mark.parametrize("base, origin, refused", [
+    ("http://localhost:8080", "http://localhost:8080", None),
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080", None),
+    ("http://localhost:8080", "http://localhost:9999", FOREIGN),
+    ("http://localhost:8080", "http://evil.test", FOREIGN),
+    ("http://rebind.evil.test:8080", "http://rebind.evil.test:8080", NOT_HERE),
+    ("http://dashboard.test", "http://dashboard.test", NOT_HERE),
 ], ids=["localhost", "127.0.0.1", "other-port", "foreign", "dns-rebinding", "plain-http-not-loopback"])
-def test_a_device_enrolls_at_the_computers_own_door(tmp_path, monkeypatch, base, origin, allowed):
+def test_a_device_enrolls_at_the_computers_own_door(tmp_path, monkeypatch, base, origin, refused):
     """Plain http passes only on loopback names with exactly its own Origin
     (the shared check); its VAPID subject is still a valid one."""
     import sqlite3
@@ -419,9 +424,9 @@ def test_a_device_enrolls_at_the_computers_own_door(tmp_path, monkeypatch, base,
             "/api/web-push/devices/device_1234567890", headers={"Origin": origin},
             json={"subscription": _subscription(config["vapid"]["key_id"]), "max_detail": "generic"},
         )
-    if not allowed:
-        assert response.status_code == 422, response.text   # how this module refuses a foreign origin
-        assert "same-origin" in response.json()["error"]
+    if refused:
+        status, words = refused
+        assert response.status_code == status and words in response.json()["error"], response.text
         return
     assert response.status_code == 200, response.text
     with sqlite3.connect(db) as conn:
