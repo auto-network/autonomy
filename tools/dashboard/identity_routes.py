@@ -450,10 +450,18 @@ async def get_personal(request: Request) -> JSONResponse:
 _KEY_CHANGES = asyncio.Lock()
 
 
+def _refused_meanwhile() -> JSONResponse | None:
+    """For whoever waited for a turn while the set-up began again."""
+    if not unfinished_setup.begins_again():
+        return None
+    return JSONResponse({"ok": False, "error": unfinished_setup.BEGINS_AGAIN_SENTENCE,
+                         "code": unfinished_setup.BEGINS_AGAIN}, status_code=409)
+
+
 async def post_personal(request: Request) -> JSONResponse:
     await request.body()        # kept by the request: a slow line holds up no turn
     async with _KEY_CHANGES:
-        return await _create_personal(request)
+        return _refused_meanwhile() or await _create_personal(request)
 
 
 async def _create_personal(request: Request) -> JSONResponse:
@@ -1352,10 +1360,7 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
     other one is refused with a sentence."""
     await request.body()        # kept by the request: a slow line holds up no turn
     async with _KEY_CHANGES:
-        if unfinished_setup.begins_again():
-            return JSONResponse({"ok": False, "error": unfinished_setup.BEGINS_AGAIN_SENTENCE,
-                                 "code": unfinished_setup.BEGINS_AGAIN}, status_code=409)
-        return await _commit_factor_policy(request)
+        return _refused_meanwhile() or await _commit_factor_policy(request)
 
 
 def _hold_of(state: dict) -> dict | None:

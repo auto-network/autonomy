@@ -475,6 +475,33 @@ def test_a_second_tap_waits_for_the_first_and_does_nothing(dashboard, monkeypatc
     assert sorted(a["name"] for a in said) == ["free", "none"] and all(a["ok"] for a in said) and given == [True]
 
 
+@pytest.mark.parametrize("ask", ["post_personal", "post_factor_policy_commit"])
+def test_whoever_waited_for_a_turn_meanwhile_is_refused(ask):
+    """Let through before the mark was set, and the turn came after it."""
+    from starlette.requests import Request
+
+    async def nothing():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def both():
+        turn = asyncio.Lock()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(identity_routes, "_KEY_CHANGES", turn)
+            await turn.acquire()
+            waits = asyncio.create_task(getattr(identity_routes, ask)(
+                Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""}, nothing)))
+            await asyncio.sleep(0.05)
+            assert not waits.done()
+            unfinished_setup.begins_again(True)
+            turn.release()
+            return await waits
+    try:
+        said = asyncio.run(both())
+    finally:
+        unfinished_setup.begins_again(False)
+    assert said.status_code == 409 and json.loads(said.body)["code"] == unfinished_setup.BEGINS_AGAIN
+
+
 def test_a_line_that_breaks_in_the_middle_holds_up_nobody(dashboard):
     port = int(dashboard.base.rpartition(":")[2])
     _begun(dashboard)
