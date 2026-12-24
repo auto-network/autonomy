@@ -77,9 +77,10 @@
            <li>
             <span><span x-text="passkeyLabel(p)"></span> <span class="ra-when" x-text="passkeyWhen(p)"></span></span>
             <span class="ra-actions">
-             <button type="button" class="action-btn danger" x-show="!readOnly && p.source!=='identity' && confirmRevoke!==p.credential_id" :disabled="busy" @click="confirmRevoke=p.credential_id">Revoke</button>
+             <button type="button" class="action-btn danger" x-show="!readOnly && p.source!=='identity' && confirmRevoke!==p.credential_id" :disabled="busy" @click="confirmRevoke=p.credential_id;revokeError=''">Revoke</button>
              <span class="action-confirm" x-show="confirmRevoke===p.credential_id"><button type="button" class="action-btn" @click="confirmRevoke=null">Keep</button><button type="button" class="action-btn danger" :disabled="busy" @click="revoke(p)">Revoke now</button></span>
             </span>
+            <span class="ra-note warn ra-revoke-error" role="alert" x-show="confirmRevoke===p.credential_id && revokeError" x-text="revokeError"></span>
            </li>
           </template>
          </ul>

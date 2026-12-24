@@ -54,10 +54,11 @@ global.fetch = async (url, init) => {
   for (const step of scenario.steps || []) {
     if (step === 'open') await c.openEnrolment();
     if (step === 'close') await c.closeEnrolment();
-    if (step === 'revoke') await c.revoke(c.passkeys[0]);
+    if (step === 'revoke') { c.confirmRevoke = c.passkeys[0].credential_id; await c.revoke(c.passkeys[0]); }
+    if (step === 'look') await c.refresh({ quiet: true });
     if (step.mode) { c.choosing = true; c.draft = step.mode; await c.applyMode(); }
   }
-  out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing };
+  out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing, revokeError: c.revokeError, asked: c.confirmRevoke };
   out.calls = calls;
   console.log(JSON.stringify(out));
 })();
@@ -166,3 +167,13 @@ def test_a_refused_action_is_reported_and_the_link_is_not_invented():
     }, "steps": ["open"]})
     assert out["after_steps"]["error"] == "personal-connector-unavailable"
     assert out["after_steps"]["enrolment"] is None
+
+
+def test_a_passkey_that_was_not_removed_says_so_beside_it_until_it_is():
+    path = "/api/network/remote-access/gate/passkeys/Y3JlZC0x"
+    failed = {"ok": False, "error": "passkey_not_removed", "http": False}
+    out = _run({"machine": LOCAL, "status": LIVE, "replies": {path: failed}, "steps": ["revoke", "look"]})["after_steps"]
+    assert out["revokeError"] == "That didn\u2019t work. The passkey is still on the list; try again."
+    assert out["asked"] == "Y3JlZC0x" and out["passkeys"] == 1          # also after the next look
+    done = _run({"machine": LOCAL, "status": LIVE, "replies": {path: {"ok": True, "enrolled": 0}}, "steps": ["revoke"]})["after_steps"]
+    assert done["revokeError"] == "" and done["asked"] is None

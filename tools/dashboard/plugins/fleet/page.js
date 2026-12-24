@@ -1070,8 +1070,12 @@ function remoteAccessControl(machine) {
         this.error = (error && error.message) || String(error);
       } finally { this.busy = null; }
     },
+    // Beside the passkey, and until it is tried again: the page's own error
+    // line is cleared by the next look, five seconds later.
+    revokeError: '',
     async revoke(p) {
       this.busy = 'revoke';
+      this.revokeError = '';
       try {
         await this._call('DELETE', '/api/network/remote-access/gate/passkeys/' + encodeURIComponent(p.credential_id));
         this.confirmRevoke = null;
@@ -1079,7 +1083,7 @@ function remoteAccessControl(machine) {
         if (this.status) this.status.gate_passkeys = this.passkeys.filter((x) => x.credential_id !== p.credential_id);
         this.refresh({ quiet: true });
       } catch (error) {
-        this.error = (error && error.message) || String(error);
+        this.revokeError = 'That didn\u2019t work. The passkey is still on the list; try again.';
       } finally { this.busy = null; }
     },
     async applyMode() {
