@@ -104,6 +104,28 @@ def test_no_session_puts_it_away_for_the_person(world, monkeypatch):
     assert world.away == {}
 
 
+def test_the_names_are_for_the_person_alone(world, monkeypatch):
+    """A private group's keys are named in there: a session of the same
+    organization outside the group must not learn that they exist."""
+    kinds, auth = server.api_auth.ApiPrincipalKind, server.api_auth
+    world.session("auto-1", DOOR)
+    client, now = TestClient(server.app), {}
+    monkeypatch.setattr(auth, "principal_from_request", lambda request: now["principal"])
+    monkeypatch.setattr(server, "_session_hidden_cross_org", lambda *a, **k: False)
+
+    def said(principal):
+        now["principal"] = principal
+        answer = client.get("/api/session/auto-1")
+        assert answer.status_code == 200
+        return answer.json()["missing_keys"]
+    assert said(auth.ApiPrincipal(kinds.OPERATOR_COOKIE, subject="me"))
+    assert said(auth.ApiPrincipal(kinds.REMOTE_MACHINE, subject="my other computer"))
+    for principal in (auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-2", org="library"),
+                      auth.ApiPrincipal(kinds.ORG_SESSION, subject="auto-1", org="library"),
+                      auth.ApiPrincipal(kinds.REMOTE_MEMBER, subject="Bob's computer", org="library")):
+        assert said(principal) is None
+
+
 def test_nothing_is_said_of_a_session_that_is_over_or_lacks_nothing(world):
     world.session("auto-1", DOOR, state="ENDED")
     world.session("auto-2")

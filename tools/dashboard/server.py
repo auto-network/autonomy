@@ -9374,9 +9374,10 @@ async def api_session_get(request):
         "state": derive_lifecycle_state(session),
         # Why it did not start, for the page of a session that has nothing else.
         "start_failure": _start_failure(session),
-        # The keys it started without, in one line, while it runs.
+        # The keys it started without, in one line, while it runs. For the
+        # person alone: a private group's keys may be named there.
         "missing_keys": await asyncio.to_thread(missing_keys.told, session)
-        if derive_lifecycle_state(session) in ("LAUNCHING", "ACTIVE") else None,
+        if derive_lifecycle_state(session) in ("LAUNCHING", "ACTIVE") and _asked_by_the_person(request) else None,
         "dispatch_nag_enabled": bool(session.get("dispatch_nag")),
         "nag_enabled": bool(session.get("nag_enabled")),
         "nag_interval": session.get("nag_interval"),
@@ -9386,6 +9387,13 @@ async def api_session_get(request):
         # label, from its launch row, as its card has them (auto-q6upb).
         **(await asyncio.to_thread(_vm_location, session)),
     })
+
+
+def _asked_by_the_person(request) -> bool:
+    """Whether the operator asks, here or through another machine of theirs;
+    never a session of an organization, nor another member."""
+    return not api_auth.principal_from_request(request).org_bound \
+        and api_auth.require_global_api_authority(request) is None
 
 
 def _start_failure(session: dict) -> dict | None:
