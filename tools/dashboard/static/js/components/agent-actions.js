@@ -390,7 +390,7 @@
         var target = session && (
           session.tmux_session || session.tmux_name || session.session_id
         );
-        if (!target) return;
+        if (!target || this.pendingDispatch) return;   // a key held down sends once
         this.pendingDispatch = true;
         this.lastError = '';
         try {

@@ -165,6 +165,7 @@
   cursor: pointer;
 }
 .send-to-session-button:hover .session-card { background: #1e293b; }
+.send-to-session-button:focus-visible { outline: 2px solid #818cf8; outline-offset: 1px; border-radius: 8px; }
 
 .send-to-empty-row {
   padding: 12px;

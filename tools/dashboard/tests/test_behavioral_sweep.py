@@ -8757,6 +8757,20 @@ AGENT_ACTIONS_AUTONOMY_CHECKS = """(async () => {
     r.bespoke_row_count = modal ? modal.querySelectorAll('.send-to-session-row, .send-to-session-glyph, .send-to-session-state').length : 0;
     r.session_button_count = modal ? modal.querySelectorAll('.send-to-session-button').length : 0;
     r.first_button_testid = firstButton ? firstButton.getAttribute('data-testid') : '';
+    // Every row holds its card: a title one can read, inside the row.
+    const rows = modal ? Array.from(modal.querySelectorAll('.send-to-session-button')) : [];
+    r.rows_with_a_title = rows.filter(row => Array.from(row.querySelectorAll('.sc-title'))
+      .some(t => t.getClientRects().length && t.textContent.trim())).length;
+    r.row_names = rows.map(row => row.getAttribute('aria-label') || '');
+    r.rows_reached_by_keyboard = rows.filter(row => row.tabIndex === 0 && row.getAttribute('role') === 'button').length;
+    // What the card has to press does nothing here: the finger meets the row.
+    if (firstButton) {
+      firstButton.scrollIntoView({block: 'nearest'});
+      const dot = Array.from(firstButton.querySelectorAll('.voice-dot-button, .sc-dot')).find(d => d.getClientRects().length);
+      const at = (dot || firstButton).getBoundingClientRect();
+      r.dot_seen = !!dot;
+      r.tap_on_dot_meets_row = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === firstButton;
+    }
 
     // Click the first session button. Wait for the dispatch POST to fire
     // (fetch spy) and the modal to close — both are downstream of a
@@ -8897,6 +8911,17 @@ class TestAgentActionsDropdown:
         assert c.get("session_button_count", 0) >= 1, (
             f"Modal must wrap rows in .send-to-session-button (count={c.get('session_button_count')})"
         )
+
+    def test_every_row_of_send_to_can_be_told_apart(self):
+        c = self._checks
+        rows = c.get("session_button_count", 0)
+        assert rows >= 1 and c.get("rows_with_a_title") == rows, c
+        assert all(name.startswith("Send to ") and len(name) > 8 for name in c["row_names"]), c["row_names"]
+        assert c.get("rows_reached_by_keyboard") == rows
+
+    def test_the_cards_own_buttons_do_nothing_in_send_to(self):
+        c = self._checks
+        assert c.get("dot_seen") and c.get("tap_on_dot_meets_row"), c
 
     def test_send_to_dispatches_and_closes(self):
         """Clicking a session in the Send-To modal POSTs to the dispatch

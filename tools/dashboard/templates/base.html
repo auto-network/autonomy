@@ -2545,12 +2545,18 @@
                   <div class="send-to-empty-row">No live sessions.</div>
                 </template>
                 <template x-for="s in liveSessions" :key="s.session_id || s.tmux_session">
-                  <button type="button"
-                          class="send-to-session-button"
-                          :data-testid="'agent-actions-send-to-session-' + (s.session_id || s.tmux_session)"
-                          @click="sendToSession(s)">
-                    {% with model_control = false %}{% include "partials/session-card.html" %}{% endwith %}
-                  </button>
+                  {# Not a <button>: the card has buttons of its own, and a browser
+                     ends the outer one at the first of them, card and all outside.
+                     The card is only to be looked at here (inert): the row chooses. #}
+                  <div role="button" tabindex="0"
+                       class="send-to-session-button"
+                       :data-testid="'agent-actions-send-to-session-' + (s.session_id || s.tmux_session)"
+                       :aria-label="'Send to ' + (s.label || s.tmux_session || s.session_id)"
+                       @click="sendToSession(s)"
+                       @keydown.enter.prevent="sendToSession(s)"
+                       @keydown.space.prevent="sendToSession(s)">
+                    <div inert>{% with model_control = false %}{% include "partials/session-card.html" %}{% endwith %}</div>
+                  </div>
                 </template>
               </div>
               <div class="send-to-modal-actions">
