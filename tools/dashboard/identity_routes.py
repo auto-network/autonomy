@@ -46,6 +46,7 @@ options, which the browser flow does anyway.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import base64
 import hashlib
 import hmac
@@ -372,7 +373,14 @@ async def get_status(request: Request) -> JSONResponse:
     if identity is not None and not rows and session is not None:
         from tools.dashboard import org_sync_channels
         sign_in_first = bool(await asyncio.to_thread(org_sync_channels.waiting_for_sign_in))
+    gate = False
+    if session is not None:
+        from tools.dashboard import passkey_gate
+        with contextlib.suppress(Exception):    # only a sentence of the Credentials page
+            gate = await asyncio.to_thread(passkey_gate.in_use)
     return JSONResponse({
+        # Removing a passkey ends the gate's sessions: Credentials says so.
+        **({"gate_in_use": True} if gate else {}),
         **({"sign_in_first": True} if sign_in_first else {}),
         "personal_identity": identity,
         "profile": profile,
@@ -1224,6 +1232,21 @@ def _with_sessions_ended(request: Request, body: dict, *, removed: str | None = 
         background=BackgroundTask(unlock_routes.end_passkey_session, own) if said["own"] else None)
 
 
+def _end_gate_sessions() -> JSONResponse | None:
+    """Before a passkey is removed: a session of the gate doesn't say which
+    passkey opened it, so all of them end. The refusal when that can't be
+    done; then nothing is removed either, and it can be tried again."""
+    from tools.dashboard import passkey_gate
+    try:
+        passkey_gate.end_sessions()
+    except Exception:
+        _LOG.warning("the passkey gate's sessions could not be ended; no passkey removed", exc_info=True)
+        return JSONResponse({"ok": False, "error": (
+            "That didn\u2019t work. The passkey is still on the list; try again."
+        )}, status_code=503)
+    return None
+
+
 def _refresh_passkey_gate() -> None:
     """The passkey gate holds its own copy of the passkeys it admits: write
     it anew when they or the policy changed, not at the next gateway plan."""
@@ -1314,6 +1337,9 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
     payload["root_pub"] = state["root_pub"]
     payload.pop("require_pair", None)
     payload["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    retired = _policy_credential_ids(state["factors"]) - _policy_credential_ids(projected["factors"])
+    if retired and (refused := _end_gate_sessions()) is not None:
+        return refused
     try:
         with settings_ops.identity_write_context():
             settings_ops.upsert_by_key(
@@ -1327,9 +1353,7 @@ async def post_factor_policy_commit(request: Request) -> JSONResponse:
     # The enrollment row and the armor's factor go together: a credential the
     # new policy no longer names loses its row in the same request. After the
     # armor is stored, so a refused or failed commit removes nothing.
-    removed, failed = _retire_passkey_records(
-        _policy_credential_ids(state["factors"])
-        - _policy_credential_ids(projected["factors"]))
+    removed, failed = _retire_passkey_records(retired)
     from tools.dashboard import unlock_routes
     unlock_routes.bust_enforce_cache()
     _refresh_passkey_gate()
@@ -1859,6 +1883,8 @@ async def delete_passkey(request: Request) -> JSONResponse:
                 "left unable to unlock"
             )}, status_code=409)
 
+    if (refused := _end_gate_sessions()) is not None:
+        return refused
     try:
         with settings_ops.identity_write_context():
             settings_ops.exclude_setting(target.id, org=None)

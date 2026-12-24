@@ -378,6 +378,20 @@ def revoke_credential(credential_id: str) -> dict:
     return saved
 
 
+def in_use() -> bool:
+    """Whether this computer has a gate that may have let somebody in."""
+    return (runtime_dir() / COOKIE_FILE).exists() or settings_ops.read_set_key(
+        MACHINE_VAULT_AUDITED_SET_ID, COOKIE_VAULT_KEY, org="machine", peers=[]) is not None
+
+
+def end_sessions() -> None:
+    """Every session of the gate ends with the next request; nothing where
+    there is no gate. Raises when it can't be done."""
+    with _record_lock:
+        if in_use():
+            rotate_cookie_secret()
+
+
 def helper_authorized(request) -> bool:
     """The helper's callbacks are authenticated by the API identity
     middleware as the helper's own scoped service token (an external-service

@@ -1768,3 +1768,32 @@ def test_how_a_session_was_opened_goes_with_the_session(signed_in):
     assert signed_in.routes.end_passkey_session(sid)
     signed_in.routes.mint_session_token("password")
     assert identity_sessions.opened_with_root_proof(sid) is None
+
+
+@pytest.mark.parametrize("way", ["device", "policy"])
+def test_removing_a_passkey_ends_the_gates_sessions_first(env, root, monkeypatch, way):
+    """Both ways of Credentials. When the sessions can't be ended, nothing is
+    removed, and it says so."""
+    from tools.dashboard import identity_routes, passkey_gate
+
+    if way == "policy":
+        credential_id, body = _policy_with_enrolled_passkey(env, root)
+        remove = lambda: env.post("/api/identity/factor-policy/commit", json=body)  # noqa: E731
+    else:
+        _store_identity(env, root)
+        assert _enroll(env, root).status_code == 200
+        credential_id = env.get("/api/identity/status").json()["passkeys"][0]["credential_id"]
+        remove = lambda: env.delete(f"/api/identity/passkey/{credential_id}")  # noqa: E731
+    seen = []
+
+    def refuse():
+        raise OSError("vault")
+
+    monkeypatch.setattr(passkey_gate, "end_sessions", refuse)
+    refused = remove()
+    assert refused.status_code == 503 and "still on the list; try again" in refused.json()["error"]
+    assert _enrolled(env) == [credential_id]
+    monkeypatch.setattr(passkey_gate, "end_sessions", lambda: seen.append(
+        [row.payload["credential_id"] for row in identity_routes._passkey_rows()]))
+    assert remove().status_code == 200
+    assert seen == [[credential_id]] and _enrolled(env) == []           # ended while it was still listed

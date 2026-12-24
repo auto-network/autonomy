@@ -300,6 +300,8 @@ test('describeStagedChanges narrates the staged diff in words', () => {
   c = panelFrom(orView());
   c.remove(c.passkeys, c.passkeys[0], null);
   assert.deepEqual(describeStagedChanges(c), ['Remove passkey “This Mac”']);
+  c.gateInUse = true;
+  assert.deepEqual(describeStagedChanges(c), ['Remove passkey “This Mac”', 'Everybody signs in at your addresses once more']);
 
   c = panelFrom(orView());
   c.passwords[0].pwChanged = true;

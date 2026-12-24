@@ -582,3 +582,13 @@ def test_removing_a_passkey_is_done_whole_or_can_be_done_again(gate_env, monkeyp
     assert passkey_gate.enrolled_count() == 1                   # still listed: it says that it isn't done
     assert passkey_gate.revoke_credential("Y3JlZC0x")["credentials"] == []
     assert not helper.cookie_valid(gate.cookie_key(), session)
+
+
+def test_ending_the_gates_sessions_makes_a_new_key_only_where_there_is_a_gate(gate_env):
+    passkey_gate.end_sessions()
+    assert gate_env.vault == {} and not passkey_gate.in_use()
+    passkey_gate.materialize_helper(HOST, 4181, "172.16.0.9:8081")
+    gate = helper.GateRuntime(gate_env.runtime / "dashboard-passkey")
+    session = helper.mint_cookie(gate.cookie_key())
+    passkey_gate.end_sessions()
+    assert not helper.cookie_valid(gate.cookie_key(), session)

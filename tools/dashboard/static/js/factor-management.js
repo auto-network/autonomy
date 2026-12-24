@@ -226,6 +226,7 @@ export function buildModelV3(view, status) {
     generation: view ? view.generation : 0,
     rootPub: view ? view.root_pub : null,
     currentRpId: (status && status.rp_id) || '',
+    gateInUse: !!(status && status.gate_in_use),
     minIterations: 600000,
   };
 }
@@ -466,6 +467,9 @@ export function describeStagedChanges(m) {
         : 'Turn on multi-factor — the selected password and passkey, together');
     } else if (!m.mfaOn && b.on) lines.push('Turn off multi-factor');
     else lines.push('Change the multi-factor selection');
+  }
+  if (m.gateInUse && lines.some((line) => /^Remove (passkey|device) /.test(line))) {
+    lines.push('Everybody signs in at your addresses once more');
   }
   if (signsItselfOut(m)) {
     lines.push('You signed in here with this passkey, so you will have to sign in again');
