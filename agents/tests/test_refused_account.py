@@ -86,6 +86,14 @@ def test_where_sessions_run_on_the_pair_a_new_pair_ends_it(warm_vault):  # noqa:
         assert state(account, harness) == (False, "ok")
 
 
+def test_beside_a_setup_token_that_has_run_out_the_pair_is_what_counts(warm_vault):  # noqa: F811
+    hv.write_account("claude", "r", {"alias": "R", "setup": "sk-r", "setup_minted_at": "2024-01-01T00:00:00Z", **PAIR})
+    refuse("r", began=ISSUED)
+    assert state("r")[0] is True
+    hv.write_account("claude", "r", {**PAIR, "access": "at-9", "error": None})
+    assert state("r") == (False, "ok")
+
+
 def test_a_session_from_before_the_new_sign_in_says_nothing_of_it(two):
     refuse(began=ISSUED - 60)
     assert state() == (False, "ok")
@@ -113,5 +121,13 @@ def test_one_refusal_is_not_enough_and_an_answer_between_starts_anew(two, db, mo
     assert heard(no, by="s2") is True                                       # the second in a row, of another session
     assert heard(no) is True and [a["id"] for a in refused_signin.accounts()] == ["w"]
     assert heard(yes) is False and refused_signin.accounts() == []
-    assert heard(no, no, by="old") is False
+    assert heard(no, no, by="old") is False                                 # it hears of the sign-in before
+    assert heard(no) is False and heard(no) is True                         # which doesn't count toward the new one, nor hide it
+    hv.write_account("claude", "w", {"error": None}, answered=True)         # the version before clears it when it renews the pair
+    assert state()[0] is False and heard(yes, by="old") is False
+    assert heard(no) is True                                                # still no answer: said again with the next one
+    hv.write_account("claude", "w", {"setup": "sk-new", "setup_minted_at": "2026-12-02T00:00:00Z"})
+    dashboard_db.note_session_account("s1", "w", since=ISSUED + 2 * 86400)
+    assert heard(no) is False and heard(no, by="s2") is False               # a new sign-in begins at nought; s2 has the old one
+    assert heard(no) is True
     assert refused_signin.told({**dashboard_db.get_session("s1"), "harness": "claude", "blocked": "signed_out"})["state"] == "refused"

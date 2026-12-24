@@ -23,7 +23,7 @@ NAMES = {"claude": "Claude"}
 
 
 def _account(row: dict) -> dict:
-    """``{harness, name, account, alias, org, renewed}`` of the account *row*
+    """``{harness, name, account, alias, org, issued, renewed}`` of the account *row*
     runs on; *org* when it is an organization's shared one; *renewed*: signed in
     anew since the session started, which has the old sign-in until it starts
     again. Public rows only, no credential is opened."""
@@ -36,7 +36,7 @@ def _account(row: dict) -> dict:
     found = next((a for a in hv.list_public(harness, org=org) if a.id == account), None) if account else None
     issued, began = found.signed_in_at() if found else None, dashboard_db.last_launch(row.get("tmux_name") or "")
     return {"harness": harness, "name": NAMES.get(harness, harness.capitalize()), "account": account, "org": org,
-            "alias": str(found.get("alias") or "") if found else "", "renewed": issued is not None and began is not None and issued > began}
+            "alias": str(found.get("alias") or "") if found else "", "issued": issued, "renewed": issued is not None and began is not None and issued > began}
 
 
 def way(harness: str, account: str) -> str:
@@ -73,7 +73,7 @@ def told(row: dict) -> dict:
 IN_A_ROW = 2
 #: An answer ends a refusal; whether there is one is looked up this often.
 LOOK_S = 60.0
-_in_a_row: dict[tuple, int] = {}
+_in_a_row: dict[tuple, tuple[float | None, int]] = {}       # account -> (which sign-in, how many)
 _looked: dict[tuple, float] = {}
 _notes = ThreadPoolExecutor(max_workers=1, thread_name_prefix="signin-notes")
 
@@ -83,33 +83,40 @@ def heard(row: dict, entries: list[dict]) -> None:
     sign-in goes where the account's state stands (harness_credentials.note_answer)."""
     from tools.dashboard import harness_usage_settings
 
-    said = [e for e in entries if e.get("type") == "assistant_text"]
+    said = [e.get("api_error") == ERROR for e in entries if e.get("type") == "assistant_text" and e.get("api_error") in (None, "", ERROR)]
     harness, account = row.get("harness") or "claude", str(row.get("harness_token") or "")
     if not said or not account:
         return
-    key = (harness, account, harness_usage_settings.account_source(row))
-    for e in said:
-        if e.get("api_error") == ERROR:
-            _in_a_row[key] = _in_a_row.get(key, 0) + 1
-            if _in_a_row[key] == IN_A_ROW:
-                _notes.submit(_note, key, row.get("tmux_name") or "", True)
-        elif not e.get("api_error"):
-            before, now = _in_a_row.pop(key, 0), time.monotonic()
-            if before or now - _looked.get(key, float("-inf")) >= LOOK_S:
-                _looked[key] = now
-                _notes.submit(_note, key, row.get("tmux_name") or "", False)
+    key, now = (harness, account, harness_usage_settings.account_source(row)), time.monotonic()
+    if any(said) or key in _in_a_row or now - _looked.get(key, float("-inf")) >= LOOK_S:
+        _looked[key] = now
+        _notes.submit(_take, key, dict(row), said)
 
 
-def _note(key: tuple, session: str, refused: bool) -> None:
+def _take(key: tuple, row: dict, said: list[bool]) -> None:
+    """*said*: refused or answered, in order. A session from before the
+    account's last sign-in isn't counted: what it hears is about the old one.
+    What was counted belongs to one sign-in, so a new one begins at nought.
+
+    An account that has only the pair, no setup token, doesn't say when it was
+    signed in: there a session from before may still count, until the first answer."""
     from tools.dashboard.dao import dashboard_db
     from tools.graph import harness_credentials as hv
     harness, account, org = key
     try:
-        hv.note_answer(harness, account, refused=refused, began=dashboard_db.last_launch(session), org=org)
-    except Exception:  # noqa: BLE001 — a locked vault, or a shared account this computer may not write; the session's page says it all the same
-        logger.warning("that a sign-in was %s could not be noted on its account", "refused" if refused else "accepted", exc_info=True)
-        if refused:
-            _in_a_row.pop(key, None)    # the next two try again
+        a = _account(row)
+        if a["renewed"]:
+            return
+        for refused in said:
+            which, n = _in_a_row.get(key, (a["issued"], 0))
+            n = 0 if not refused else n + 1 if which == a["issued"] else 1
+            _in_a_row[key] = (a["issued"], n)
+            if n >= IN_A_ROW or not refused:
+                hv.note_answer(harness, account, refused=refused, began=dashboard_db.last_launch(row.get("tmux_name") or ""), org=org)
+        if not _in_a_row[key][1]:
+            _in_a_row.pop(key)
+    except Exception:  # noqa: BLE001 — a locked vault, or a shared account this computer may not write: the next line tries again
+        logger.warning("what a session heard of its sign-in could not be noted on the account", exc_info=True)
 
 
 def accounts() -> list[dict]:

@@ -692,9 +692,9 @@ def _credential_state(acct: Account, now_ms: int) -> tuple[str, int | None]:
 
 def _ends_refusal(before: Account, parts: dict[str, str | None]) -> bool:
     """Whether *parts* bring the sign-in the account's sessions start with: a
-    new setup token, or a new pair where there is no setup token. Beside one,
-    the pair is renewed by itself and proves nothing about the token."""
-    if before.harness == "claude" and (parts.get("setup") or before.public.get("setup_expires_at")):
+    new setup token, or a new pair where there is none that still holds. Beside
+    one, the pair is renewed by itself and proves nothing about the token."""
+    if before.harness == "claude" and (parts.get("setup") or before.setup_token_fresh()):
         return bool(parts.get("setup")) and parts["setup"] != before.get("setup")
     return any(value and value != before.get(part) for part, value in parts.items() if part in SECRET_PARTS[before.harness])
 

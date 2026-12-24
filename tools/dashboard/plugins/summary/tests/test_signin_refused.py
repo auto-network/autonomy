@@ -76,7 +76,7 @@ def test_a_shared_one_is_not_theirs_to_renew(signed):
     signed("s1", shared="acorn")
     signed.refused.clear()
     signed.refused.add("a1")
-    (one,) = [x for x in runtime.refused_signins() if x["shared"]] = runtime.refused_signins()
+    (one,) = [x for x in runtime.refused_signins() if x["shared"]]
     assert one["shared"] is True and "href" not in one
 
 
