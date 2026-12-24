@@ -476,6 +476,16 @@ def test_while_it_begins_again_only_the_waiting_page_is_answered(dashboard):
         assert (said.status_code, said.json()["error"]) == (409, "The set-up is beginning again."), path
 
 
+def test_a_tab_left_open_is_told_that_it_was_begun_again(dashboard):
+    _begun(dashboard)
+    old = Browser(dashboard.base)
+    old.local, old.cookies = dict(dashboard.local), dict(dashboard.cookies)
+    assert _again(dashboard).status_code == 200
+    _wait_for_the_end(dashboard)
+    assert old.open(("savePassword", PASSWORD)) == [
+        "Your password wasn\u2019t saved. Setup was started over. Reload this page to continue."]
+
+
 def test_a_second_tap_waits_for_the_first_and_does_nothing(dashboard, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

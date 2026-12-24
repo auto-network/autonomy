@@ -255,7 +255,10 @@ async function postJson(fetchImpl, path, payload) {
   return r.json().catch(() => ({ ok: false, error: NOT_SAVED }));
 }
 
-const armorNow = async (fetchImpl) => (await getJson(fetchImpl, '/api/identity/personal')).armored_private_key;
+export const BEGUN_AGAIN = 'Setup was started over. Reload this page to continue.';
+// The key can be gone meanwhile: begun again at the computer, or in another tab.
+const armorNow = async (fetchImpl) => (await getJson(fetchImpl, '/api/identity/personal').catch((e) => { throw goneMeanwhile(e); })).armored_private_key;
+const goneMeanwhile = (e) => (/^no personal identity is stored/.test((e && e.message) || '') ? new Error(BEGUN_AGAIN) : e);
 const opensWith = (opening) => opening.then((opened) => { opened.seed.fill(0); return true; }, () => false);
 
 /**
@@ -281,7 +284,7 @@ async function change(fetchImpl, envelope, opened, operations, fits) {
   const preview = await postJson(fetchImpl, '/api/identity/factor-policy/preview', {
     base_generation: envelope.generation, operations,
   });
-  if (!preview.ok) throw new Error(preview.error || NOT_SAVED);
+  if (!preview.ok) throw goneMeanwhile(new Error(preview.error || NOT_SAVED));
   const candidate = await buildFactorPolicyArmor({
     rootSeed: opened.seed, rootPub: envelope.root_pub, generation: preview.generation,
     factors: preview.factors, access: preview.access, policy: preview.root_policy,
@@ -294,7 +297,7 @@ async function change(fetchImpl, envelope, opened, operations, fits) {
   const committed = await postJson(fetchImpl, '/api/identity/factor-policy/commit', {
     base_generation: envelope.generation, operations, candidate_armor: candidate, root_signature: signature,
   });
-  if (!committed.ok) throw new Error(committed.error || NOT_SAVED);
+  if (!committed.ok) throw goneMeanwhile(new Error(committed.error || NOT_SAVED));
 }
 
 /**
@@ -302,7 +305,13 @@ async function change(fetchImpl, envelope, opened, operations, fits) {
  * comes in and the hold goes out. The result is tried before it is stored:
  * it opens with the password and not with the hold.
  */
-export async function savePassword({ hold, password, name = '', fetchImpl = globalThis.fetch }) {
+export async function savePassword(given) {
+  try { return await putPasswordIn(given); } catch (e) {
+    throw e && e.message === BEGUN_AGAIN ? new Error(`Your password wasn\u2019t saved. ${BEGUN_AGAIN}`) : e;
+  }
+}
+
+async function putPasswordIn({ hold, password, name = '', fetchImpl = globalThis.fetch }) {
   const refused = checkNewPassword(password, { name });
   if (refused) throw new Error(refused.message);
   const armor = await armorNow(fetchImpl);
