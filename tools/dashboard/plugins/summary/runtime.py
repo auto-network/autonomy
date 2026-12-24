@@ -419,6 +419,15 @@ def _today(set_id: str, row: dict) -> dict:
     return row
 
 
+#: The rows whose key begins with a subject and a colon, as a range: the index
+#: goes straight to them, where comparing the key's beginning reads the whole set.
+_UNDER = '"key" >= ? AND "key" < ?'
+
+
+def _under(subject: str) -> tuple[str, str]:
+    return subject + ":", subject + ";"         # the character after the colon
+
+
 def own_rows(org: str, set_id: str, key_prefix: str | None = None,
              key: str | None = None, strict: bool = False, only: tuple[str, tuple] | None = None) -> list[tuple[str, dict]]:
     """``[(key, payload)]`` of live base rows of *set_id* in *org* that this
@@ -454,8 +463,7 @@ def own_rows(org: str, set_id: str, key_prefix: str | None = None,
     if key is not None:
         clause, params = clause + ' AND "key"=?', (key,)
     elif key_prefix:
-        head = key_prefix + ":"
-        clause, params = clause + ' AND substr("key", 1, ?) = ?', (len(head), head)
+        clause, params = f"{clause} AND {_UNDER}", _under(key_prefix)
     if only is not None:
         clause, params = f"{clause} AND ({only[0]})", (*params, *only[1])
     try:
@@ -1187,10 +1195,21 @@ def _member_org(org: str, member: str) -> str | None:
     return org if any(k.startswith(prefix) for k, _r in ask_service().view(org)) else None
 
 
+def newest_revisions(org: str, set_id: str, subject: str | None = None) -> list[tuple[str, dict]]:
+    """The last row of each subject of a set keyed ``<subject>:<number>``, or of
+    the one *subject*. The older ones are passed over by their keys alone. For
+    each signer the last, so that nobody else's row hides one of ours."""
+    where, params = (f" AND {_UNDER}", _under(subject)) if subject else ("", ())
+    return own_rows(org, set_id, key_prefix=subject, only=(
+        """("key", ifnull(terminal_persona, '')) IN (SELECT max("key"), ifnull(terminal_persona, '') FROM settings WHERE set_id = ?"""
+        f""" AND deprecated = 0 AND supersedes IS NULL AND excludes IS NULL{where} GROUP BY substr("key", 1, instr("key", ':')), ifnull(terminal_persona, ''))""",
+        (set_id, *params)))
+
+
 def newest_overviews(org: str, names: set[str] | None = None) -> dict[str, dict]:
     """Each session's newest overview, of *names* or of all."""
     found: dict[str, dict] = {}
-    for _k, o in own_rows(org, OVERVIEW_SET_ID):
+    for _k, o in newest_revisions(org, OVERVIEW_SET_ID):
         s = o.get("session")
         if s and (names is None or s in names) and int(o.get("rev") or 0) > int(found.get(s, {}).get("rev") or 0):
             found[s] = o
@@ -2867,13 +2886,13 @@ def put_messages_back(keys: list[str], n: str = "") -> bool:
 def _overview_topic(org: str, session: str) -> dict:
     """now + progress from the session's newest overview (schema v0 rules)."""
     try:
-        revs = librarian.service().store.revisions(org, session)
+        newest = librarian.service().store.newest(org, session)
     except Exception:  # noqa: BLE001
-        revs = []
-    if not revs:
+        newest = None
+    if not newest:
         return {}
     from tools.summaryview import rules
-    doc = rules.parse(revs[-1]["markdown"])
+    doc = rules.parse(newest["markdown"])
     items = []
     for sec in doc["sections"]:
         kind, _ = rules._kind(sec["heading"])

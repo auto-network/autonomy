@@ -84,6 +84,7 @@ def subject(session: str) -> str:
 
 class Store(Protocol):
     def revisions(self, org: str, session: str) -> list[dict]: ...
+    def newest(self, org: str, session: str) -> dict | None: ...
     def write_revision(self, org: str, session: str, row: dict) -> None: ...
     def generations(self, org: str, session: str) -> list[dict]: ...
     def write_generation(self, org: str, session: str, row: dict) -> None: ...
@@ -111,6 +112,11 @@ class SettingsStore:
 
     def revisions(self, org, session):
         return sorted(self._rows(OVERVIEW_SET_ID, org, session), key=lambda r: int(r.get("rev") or 0))
+
+    def newest(self, org, session):
+        """The last of :meth:`revisions`, without reading the others; None when there is none."""
+        from tools.dashboard.plugins.summary.runtime import newest_revisions
+        return max((dict(p) for _k, p in newest_revisions(org, OVERVIEW_SET_ID, subject(session))), key=lambda r: int(r.get("rev") or 0), default=None)
 
     def write_revision(self, org, session, row):
         from tools.dashboard.plugins.summary.runtime import write_row
@@ -160,6 +166,9 @@ class MemoryStore:
     def revisions(self, org, session):
         with self._lock:
             return [dict(r) for r in self._rev.get((org, session), [])]
+
+    def newest(self, org, session):
+        return next(reversed(self.revisions(org, session)), None)
 
     def write_revision(self, org, session, row):
         from tools.dashboard.plugins.summary.entrypoints.schemas import SessionOverviewV1
@@ -276,8 +285,8 @@ class SummaryService:
 
     # ---- writer -------------------------------------------------------
     def _write_revision(self, org: str, session: str, markdown: str, count: int) -> dict:
-        revs = self.store.revisions(org, session)
-        rev = (int(revs[-1]["rev"]) if revs else 0) + 1
+        newest = self.store.newest(org, session)
+        rev = (int(newest["rev"]) if newest else 0) + 1
         row = {"session": session, "rev": rev, "markdown": markdown, "sha": pipeline.sha(markdown),
                "at": _now_iso(), "coalesced": count}
         self.store.write_revision(org, session, row)

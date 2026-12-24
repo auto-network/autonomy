@@ -134,3 +134,37 @@ def test_one_request_is_found_by_its_id_however_old_it_is(requests, reads, monke
     reads.clear()
     runtime.flush_seen()
     assert set(book.store.rows) == {*keep, "s1@tag:q"} and dict(reads)[svc.store.set_id] == 2
+
+
+def test_only_the_newest_overview_of_a_session_is_read(page, reads, org):  # noqa: F811
+    from tools.dashboard.plugins.summary import librarian
+    from tools.dashboard.plugins.summary.entrypoints.schemas import OVERVIEW_SET_ID
+    from tools.graph import settings_ops
+    store = librarian.SettingsStore()
+
+    def write(session, rev):
+        store.write_revision(ORG, session, {"session": session, "rev": rev, "markdown": f"# {session} {rev}", "sha": "x", "at": iso(0)})
+    for session, revs in (("s1", (1, 2, 9, 10, 11)), ("s10", (1, 2)), ("s", (1,))):       # names that begin alike
+        for rev in revs:
+            write(session, rev)
+    # A later row in their name that another member's computer wrote hides nothing.
+    org.signer["as"] = org.other.public_hex
+    write("s1", 99)
+    org.signer["as"] = org.member.public_hex
+    for session, last in (("s1", 11), ("s10", 2), ("s", 1), ("nobody", None)):
+        revs = store.revisions(ORG, session)
+        reads.clear()
+        got = store.newest(ORG, session)
+        assert got == (revs[-1] if revs else None) and (got or {}).get("rev") == last
+        assert sum(n for _s, n in reads) <= 2               # theirs, and the other member's
+    reads.clear()
+    assert {s: o["rev"] for s, o in runtime.newest_overviews(ORG).items()} == {"s1": 11, "s10": 2, "s": 1}
+    assert sum(n for _s, n in reads) == 4
+
+    db = settings_ops._open_read(ORG, OVERVIEW_SET_ID)
+    try:
+        plan = " ".join(r[3] for r in db.conn.execute(
+            f"EXPLAIN QUERY PLAN SELECT * FROM settings WHERE set_id=? AND deprecated=0 AND {runtime._UNDER}", (OVERVIEW_SET_ID, *runtime._under("s1@tag"))))
+    finally:
+        db.close()
+    assert "key>?" in plan and "key<?" in plan               # it goes straight to them
