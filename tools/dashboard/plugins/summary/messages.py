@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Callable
 
-from tools.dashboard.plugins.summary import asks, attached, updates
+from tools.dashboard.plugins.summary import asks, attached, once, updates
 from tools.dashboard.plugins.summary.answers import after
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,7 @@ class MessageService:
         #: What a section is called, for the session that gets what was written there.
         self.section_name: Callable[[str, str], str] = lambda org, ref: ""
         self._lock, self._last, self._sending = threading.Lock(), "", threading.Lock()
+        self.once = once.Once(lambda: self.clock())
         self._later: set[str] = set()
 
     def _known_kind(self, row: dict) -> bool:
@@ -220,7 +221,7 @@ class MessageService:
         except Exception:  # noqa: BLE001 — the row syncs either way
             logger.info("summary: %s not handed over; it syncs", key, exc_info=True)
         try:
-            ok = not msg or bool(to and self.deliver(to, msg, f"message-{key}"))
+            ok = not msg or bool(to and self.once.send(to, f"message-{key}", lambda: self.deliver(to, msg, f"message-{key}")))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row
@@ -229,6 +230,7 @@ class MessageService:
         if ok:
             fresh["delivered_at"] = asks.now_iso()
         self.store.write(org, key, fresh)
+        self.once.noted(to, f"message-{key}")
         return ok
 
     def _where_it_stood(self, org: str, row: dict) -> str:
@@ -351,11 +353,12 @@ class MessageService:
             return
         to = self._join(org, row, self.answers.get(org, key))["to"]
         try:
-            ok = bool(self.deliver(to, msg, f"message-{key}-reminder"))
+            ok = self.once.send(to, f"message-{key}-reminder", lambda: self.deliver(to, msg, f"message-{key}-reminder"))
         except Exception:  # noqa: BLE001
             ok = False
         fresh = self.store.get(org, key) or row
         self.store.write(org, key, {**fresh, "last_attempt_at": asks.now_iso(), **({"reminded_at": asks.now_iso()} if ok else {})})
+        self.once.noted(to, f"message-{key}-reminder")
 
     def for_page(self, org: str, seen: dict[str, str] | None, label_of: Callable[[str], str],
                  away: dict[str, str] | None = None) -> list[dict]:

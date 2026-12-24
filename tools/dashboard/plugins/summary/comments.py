@@ -250,13 +250,14 @@ class CommentService:
                 except Exception:  # noqa: BLE001
                     logger.info("summary: comment %s not handed over; it syncs", key, exc_info=True)
                 try:
-                    ok = self.messages.deliver(ref, self.words(key, row), f"comment-{key}")
+                    ok = self.messages.once.send(ref, f"comment-{key}", lambda: self.messages.deliver(ref, self.words(key, row), f"comment-{key}"))
                 except Exception:  # noqa: BLE001
                     ok = False
                 if ok:
                     with self._lock:
                         offered = self.messages.store.get(org, key)["comment"]["offered"]
                         self._change(org, key, offered=[{**o, "sent": True} if o["ref"] == ref else o for o in offered])
+                    self.messages.once.noted(ref, f"comment-{key}")
 
     @staticmethod
     def words(key: str, row: dict) -> str:

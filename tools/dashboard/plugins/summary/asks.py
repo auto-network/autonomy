@@ -30,7 +30,7 @@ from typing import Any, Callable
 from tools.dashboard.plugins.summary.entrypoints.schemas import ASK_SET_ID, SCHEMA_REVISION
 from tools.summaryview.contract import SpendLimitReached
 from tools.summaryview.redact import redact
-from tools.dashboard.plugins.summary import answers as answers_mod
+from tools.dashboard.plugins.summary import answers as answers_mod, once
 
 logger = logging.getLogger(__name__)
 
@@ -799,6 +799,7 @@ class AskService:
         #: together, and none may overwrite another. Never held across a model
         #: call or a delivery.
         self._rows = threading.RLock()
+        self.once = once.Once(lambda: self.clock())
         self._acts = threading.RLock()          # one thing the operator does at a time: a second try never meets the first
         #: Cards this machine is in the middle of (a delivery, the librarian),
         #: with how many times; a handover waits for them (release).
@@ -1564,8 +1565,9 @@ class AskService:
 
     def _delivered(self, org, key, row, ans, msg: str) -> bool:
         """Send *msg* about the answer *ans*, and note on the card whether it got there."""
+        to, what = row["session_ref"], f"ask-{key}-{ans.get('at')}"
         try:
-            ok = bool(self.deliver(row["session_ref"], msg, f"ask-{key}-{ans.get('at')}"))
+            ok = self.once.send(to, what, lambda: self.deliver(to, msg, what))
         except Exception:  # noqa: BLE001
             ok = False
         with self._rows:
@@ -1574,6 +1576,7 @@ class AskService:
             row = self.store.get(org, key) or row
             now_ans = row.get("answer") or {}
             if row["state"] != "answered" or now_ans.get("at") != ans.get("at"):
+                self.once.noted(to, what)               # there is nothing to note any more
                 return ok
             now_ans["attempts"], now_ans["last_attempt_at"] = ans["attempts"], ans["last_attempt_at"]
             ans = now_ans
@@ -1587,6 +1590,7 @@ class AskService:
                                        "note": f"{row['session_ref']} not reachable; held for delivery"})
             row["updated_at"] = now_iso()
             self.store.write(org, key, row)
+            self.once.noted(to, what)
         return ok
 
     def revert(self, org: str, key: str, n: str = "", only: str = "", at: str = "") -> dict:

@@ -303,3 +303,46 @@ def test_a_reply_finds_its_message_by_the_id_however_many_there_are(page, reads)
     assert mail.comment(ORG, "c1") == "s1@tag:c1" and mail.comment(ORG, "m1") == ""
     assert mail.reply(ORG, "m1", "s1@alpha", "It is done.") == {"status": "ok"}
     assert mail.message(ORG, "s1@tag:m1")["replies"][0]["text"] == "It is done."
+
+
+def test_what_went_out_and_cannot_be_noted_is_sent_again_after_an_hour_at_most(page, monkeypatch):  # noqa: F811
+    import time
+    from tools.dashboard.plugins.summary import asks, once
+    now, sent = {"t": time.time()}, []
+    mail = runtime.message_service()
+    mail.clock = page.clock = lambda: now["t"]
+    mail.hand, there = None, {"yes": False}
+
+    def deliver(ref, text, cid):
+        sent.append((ref, cid))
+        return there["yes"]
+    mail.deliver = page.deliver = deliver
+    monkeypatch.setattr(asks, "DELIVERY_RETRY_S", 0)
+    message, key = "s1@tag:m1", card(page, "q", "shown", 0)
+    mail.store.write(ORG, message, {"to": "s1@alpha", "text": "x", "at": iso(0.001), "delivery": "pending"})
+    page.answers.write(ORG, key, {"option": "a", "label": "Yes", "text": "Yes", "at": iso(0), "by": "op"})
+    page.store.write(ORG, key, {**page.store.get(ORG, key), "history": []})
+
+    def passes(n):
+        sent.clear()
+        for _ in range(n):
+            mail.tick(ORG, "@tag:")
+            page.tick(ORG, owner="@tag:")
+        return sorted({r for r in sent}), len(sent)
+    assert passes(2)[1] == 4                                # nobody is there: tried at every pass, as before
+    there["yes"], real = True, (mail.store.write, page.store.write)
+
+    def refused(org, key, row):  # noqa: F811
+        raise OSError("disk full")
+    monkeypatch.setattr(mail.store, "write", refused)
+    monkeypatch.setattr(page.store, "write", refused)
+    out, n = passes(4)
+    assert n == 2 and [ref for ref, _c in out] == ["s1@alpha"] * 2      # each once, though neither could be noted
+    now["t"] += once.AGAIN_S
+    assert passes(3)[1] == 2                                # and once more after an hour
+    monkeypatch.setattr(mail.store, "write", real[0])
+    monkeypatch.setattr(page.store, "write", real[1])
+    assert passes(2)[1] == 0                                # now it is noted, and nothing goes out for that
+    assert mail.store.get(ORG, message)["delivery"] == page.store.get(ORG, key)["answer"]["delivery"] == "delivered"
+    mail.pass_on(ORG, message, "s2@alpha")                  # somebody else gets it: that is another sending
+    assert passes(2) == ([("s2@alpha", f"message-{message}")], 1)
