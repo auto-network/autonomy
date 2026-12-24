@@ -239,7 +239,7 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
   addEventListener('summary:ask', function () { schedule(0); });       // the page expects something to have changed
   try {
-    var es = new EventSource('/api/events');
+    var es = window.SUMMARY_EVENTS = new EventSource('/api/events');      // auto-frame.js listens to it as well
     es.addEventListener('setting.changed', function (ev) {
       try { var d = JSON.parse(ev.data); if (d && SETS[d.set_id]) schedule(250); } catch (e) { /* ignore */ }
     });
