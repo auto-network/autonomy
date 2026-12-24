@@ -301,3 +301,31 @@ it('known before the key that nothing is recorded: the address to propose is sti
   await new Promise((done) => setTimeout(done, 5));
   assert.deepEqual([p.step, p.reachLabel, p.reachAddress && p.reachAddress.app], [2, 'maya-chen', 'studio']);
 });
+
+it('coming back while the address is ready: nobody is carried off behind the page, and after Go on it is counted down in sight', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { runInThisContext } = require('node:vm');
+  page({});
+  runInThisContext(fs.readFileSync(path.join(__dirname, '../static/js/pages/welcome-come-back.js'), 'utf8'));
+  delete require.cache[require.resolve('../static/js/pages/welcome.js')];
+  const p = require('../static/js/pages/welcome.js').welcomeApp();
+  const went = [];
+  p.goToFinal = () => { went.push(p.comeBack); p.stopHandoffCountdown(); };
+  p.hasIdentity = true;
+  p.reach = p.reachStatus = { ...AT, advertised: true, gate: 'up', gateway_state: 'healthy' };
+  for (const stands of ['asking', 'here', 'elsewhere', 'code', 'start-again', 'by-code']) {
+    p.comeBack = stands; p.comeBackCountdown();                 // the page watches comeBack
+    p.startHandoffCountdown();                                  // what the asking behind it does once the address is ready
+    t.mock.timers.tick(20000);
+    assert.deepEqual([went, p.handoffSeconds || 0], [[], 0], stands);
+  }
+  p.comeBack = ''; p.startHandoffCountdown();
+  t.mock.timers.tick(2000);
+  p.comeBack = 'elsewhere'; p.comeBackCountdown();              // begun before the page stood
+  t.mock.timers.tick(20000);
+  assert.deepEqual(went, []);
+  p.goOn(); p.comeBackCountdown();
+  assert.equal(p.handoffSeconds, 5);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(went, ['']);
+});

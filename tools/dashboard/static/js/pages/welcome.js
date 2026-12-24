@@ -255,7 +255,10 @@ function welcomeApp() {
     },
     startHandoffCountdown() {
       var self = this;
-      if (this.handoffTimer || !this.handoffReady()) return;
+      // Never behind a page that stands before the steps (coming back): the
+      // countdown is seen only at its step, and whoever is typing a recovery
+      // code would be carried off. It begins when that page has gone.
+      if (this.comeBack || this.handoffTimer || !this.handoffReady()) return;
       this.handoffSeconds = 5;
       this.handoffTimer = setInterval(function () {
 
@@ -395,6 +398,7 @@ function welcomeApp() {
       // in view stays put: moving it hid the title and the step before it
       // (operator, on the Mac, 2026-12-23).
       var self = this;
+      if (this.$watch) this.$watch('comeBack', function () { self.comeBackCountdown(); });
       if (this.$watch) this.$watch('step', function () {
         // 'One moment…' at Reach is Reach itself, not a step done.
         var now = self.step === 'reach-wait' ? 2 : self.step;

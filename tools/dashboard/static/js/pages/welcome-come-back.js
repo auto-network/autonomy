@@ -109,6 +109,11 @@
     comeBackCodeMaybe() { return this.comeBackSaved !== false; },
 
     goOn() { this.comeBack = ''; },
+    // The way to a ready address is counted down only where that is seen.
+    comeBackCountdown() {
+      if (this.comeBack) this.stopHandoffCountdown();
+      else if (this.reachLive()) this.startHandoffCountdown();
+    },
     // Whether the network gives the address back is asked when the question
     // opens, which can take it a while; until it says so, it is lost.
     async askStartAgain() {

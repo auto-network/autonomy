@@ -28,7 +28,9 @@
       </div></template>
 
       <template x-if="comeBack === 'elsewhere'"><div>
-        <p class="ob-lede">Go on there, if you can.</p>
+        {# One browser keeps each address apart: http://localhost and
+           https://localhost are two to it. #}
+        <p class="ob-lede">Go on there, if you can, or at the address you began at.</p>
         <div class="ob-go cb-ways">
           <button class="secondary" data-testid="come-back-use-code" x-show="comeBackCodeMaybe()" @click="askForCode()">Use my recovery code</button>
           <button class="secondary" data-testid="come-back-start-again" @click="askStartAgain()">Start again</button>
