@@ -83,10 +83,6 @@ RULES = (
     Rule("orphaned_builds", "safe", "run",
          "A build VM and its disk whose build lock no process holds (its driver died).",
          "None: the next golden refresh builds it again."),
-    Rule("docker_dangling", "safe", "docker",
-         "Host Docker's dangling images, dangling build cache and anonymous volumes no "
-         "container uses.",
-         "None: nothing names them."),
     Rule("interrupted_uploads", "safe", "spools",
          f"A session bundle upload part older than {int(UPLOAD_STALE_S // 3600)} h (no upload "
          "lasts that long).",
@@ -246,13 +242,6 @@ class Collectors:
         # reap_orphans finds and stops them in one step; its result is the item.
         return [{"target": "build VMs no process drives", "bytes": None,
                  "why": "their build lock is free", "action": ("reap",)}]
-
-    def _plan_docker_dangling(self, snaps, used):
-        return [{"target": f"docker {what}", "bytes": None, "why": why, "action": ("docker", argv)}
-                for what, argv, why in (
-                    ("dangling images", ["image", "prune", "-f"], "untagged, no container uses them"),
-                    ("dangling build cache", ["builder", "prune", "-f"], "no tag or build refers to it"),
-                    ("anonymous volumes", ["volume", "prune", "-f"], "no container uses them"))]
 
     def _plan_interrupted_uploads(self, snaps, used):
         root = os.path.join(self.sessions_dir, "bundle")

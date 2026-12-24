@@ -37,8 +37,10 @@ def test_a_node_has_only_dockers_rules_run_in_its_own_namespace(monkeypatch):
     plan = c.plan(("safe", "standard", "aggressive"))
     assert {i["rule"] for i in plan} == set(node_collect.NODE_RULES)
     assert [i["target"] for i in plan if i["rule"] == "docker_unused_images"] == ["docker image bbb"]
-    record = c.run(("safe",), trigger="start")
-    assert record["freed"] == {"docker_dangling": 3 * 1_000_000_000} and record["errors"] == []
+    docker.calls.clear()
+    assert c.plan(("safe",)) == [] and not [a for a in docker.calls if a[0] == "docker"]   # nothing by itself
+    record = c.run(("safe", "standard"), trigger="reclaim")
+    assert record["freed"] == {"docker_build_cache": 1_000_000_000} and record["errors"] == []
     assert runs == [record]
     assert not [a for a in docker.calls if a[0] == "nsenter"]                 # no host prefix
     assert all(a[0] in ("docker", "zfs") for a in docker.calls)

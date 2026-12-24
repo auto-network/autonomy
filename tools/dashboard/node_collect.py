@@ -4,10 +4,9 @@ process's own namespace and recorded in Settings (autonomy.machine.collect-run).
 
 A node's Docker builds session and node images (image_builder, deploy
 publish-images) and keeps their dangling layers and build cache; SJC-2 filled
-its disk with abandoned image builds (2026-11-30). The safe rule
-(docker_dangling) runs when the dashboard starts and every
-collect.COLLECT_INTERVAL_S; the build cache (standard) and unused images
-(aggressive) only when asked. Run folders are not collected here.
+its disk with abandoned image builds (2026-11-30). That Docker is also the
+person's own whose computer it is, so none of these rules runs by itself: each
+only when somebody asks for its tier. Run folders are not collected here.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 #: The rules a dashboard node has: Docker's. (Its images are kept by the rule's
 #: own list: the session builder's base images are never removed.)
-NODE_RULES = ("docker_dangling", "docker_build_cache", "docker_unused_images")
+NODE_RULES = ("docker_build_cache", "docker_unused_images")
 STORE = "machine"
 
 
