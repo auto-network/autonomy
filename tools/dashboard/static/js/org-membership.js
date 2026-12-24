@@ -110,7 +110,7 @@
   }
 
   // Said wherever somebody is let in, beside the request and in the dialog.
-  var WHAT_THEY_GET = 'They get a copy of what this organization has kept, including what was said in its sessions.';
+  var WHAT_THEY_GET = 'They get a copy of this organization\u2019s notes with their files, its documents, workspaces and settings. What\u2019s said in a session stays with the person who started it.';
 
   function Controller(slug, root, view) {
     if (root) currentSlug = slug;

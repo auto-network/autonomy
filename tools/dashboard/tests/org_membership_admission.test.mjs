@@ -111,7 +111,7 @@ test('a request on the person\'s other computer is shown here and approved there
   assert.match(root.textContent, /To turn somebody down, deactivate the invitation they came with./);
   // What the newcomer gets is said before the tap and once more in the dialog.
   const gets = root.querySelector('[data-what-they-get]').textContent;
-  assert.equal(gets, 'They get a copy of what this organization has kept, including what was said in its sessions.');
+  assert.equal(gets, 'They get a copy of this organization\u2019s notes with their files, its documents, workspaces and settings. What\u2019s said in a session stays with the person who started it.');
   root.querySelector('[data-action="approve"]').click();
   await until(() => /· Approved/.test(root.textContent));
   assert.equal(asked.detail, gets);
