@@ -434,7 +434,7 @@ export interface AskAnswerV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:message)
  */
 export interface SessionMessageReplyV1 {
-  /** The last three: [{text, at}]; about a passage also {sub, wording, over}; to a check {found: still | changed | over} (lines.py) */
+  /** The last nine: [{text, at}]; about a passage also {sub, wording, over}; to a check {found: still | changed | over} (lines.py) */
   replies?: unknown[];
   /** A reply came back once for its words; the next shows */
   returned?: boolean;
