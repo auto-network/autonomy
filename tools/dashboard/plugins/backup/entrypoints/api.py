@@ -14,6 +14,8 @@ re-schedule the machine's backups.
 """
 from __future__ import annotations
 
+import shutil
+
 from datetime import datetime, timezone
 
 from starlette.requests import Request
@@ -208,6 +210,7 @@ def summarize(runs: list[dict], drills: list[dict], config: dict,
         "tiers": tiers,
         "last_drill": last_drill,
         "running_drill": running,
+        "drill_possible": shutil.which("restic") is not None,
         "config": config,
     }
 
@@ -326,6 +329,8 @@ async def post_drill(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "restore drills require operator authority"},
             status_code=403)
+    if shutil.which("restic") is None:
+        return JSONResponse({"error": "restic isn't installed here"}, status_code=501)
     import asyncio
 
     from tools.dashboard.plugins.backup import drill as drill_mod
@@ -346,7 +351,107 @@ async def post_drill(request: Request) -> JSONResponse:
     return JSONResponse({"started": True})
 
 
+def _operator_only(request: Request) -> JSONResponse | None:
+    if principal_from_request(request).global_authority:
+        return None
+    return JSONResponse({"error": "only the owner of this computer may do this"}, status_code=403)
+
+
+def _old_kind() -> bool:
+    """Whether this computer's backups were arranged another way, which keeps
+    its page and is never touched."""
+    return is_backup_source([r for r in _rows(RUN_SET_ID) if r.get("origin") != "node"], _read_config())
+
+
+async def get_node(request: Request) -> JSONResponse:
+    """What this computer's own backups are doing; ``{old: true}`` where they
+    were arranged another way."""
+    refused = _operator_only(request)
+    if refused:
+        return refused
+    import asyncio
+
+    from tools.dashboard.plugins.backup import node_run
+
+    def read() -> dict:
+        found = node_run.view()
+        return {"old": True} if not found["destination"] and _old_kind() else found
+    return JSONResponse(await asyncio.to_thread(read))
+
+
+async def get_places(request: Request) -> JSONResponse:
+    refused = _operator_only(request)
+    if refused:
+        return refused
+    import asyncio
+
+    from tools.dashboard.plugins.backup import node_run
+    return JSONResponse({"places": await asyncio.to_thread(node_run.places)})
+
+
+async def post_place(request: Request) -> JSONResponse:
+    """``{id, folder?}``: back up there from now on, the first time at once."""
+    refused = _operator_only(request)
+    if refused:
+        return refused
+    import asyncio
+
+    from tools.dashboard.plugins.backup import node_run
+    try:
+        body = await request.json()
+        which, folder = str(body["id"]), str(body.get("folder") or "").strip()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return JSONResponse({"error": "id required"}, status_code=400)
+
+    def take() -> None:
+        node_run.start(node_run.choose(which, folder))
+    try:
+        await asyncio.to_thread(take)
+    except node_run.CantUse as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return await get_node(request)
+
+
+async def post_away(request: Request) -> JSONResponse:
+    """``{about, fine?, unread?}``: the front page's line about this trouble
+    stays away for a day, or with *fine* until more files are missing."""
+    refused = _operator_only(request)
+    if refused:
+        return refused
+    import asyncio
+
+    from tools.dashboard.plugins.backup import state
+    try:
+        body = await request.json()
+        about, fine, unread = body["about"], body.get("fine") is True, int(body.get("unread") or 0)
+        if not isinstance(about, str) or not 0 < len(about) < 200:
+            raise ValueError("about")
+        await asyncio.to_thread(lambda: state.put_away(about, fine=fine, unread=unread))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return JSONResponse({"error": "about required"}, status_code=400)
+    return JSONResponse({"ok": True})
+
+
+async def post_run(request: Request) -> JSONResponse:
+    refused = _operator_only(request)
+    if refused:
+        return refused
+    import asyncio
+
+    from tools.dashboard.plugins.backup import node_run
+    place = await asyncio.to_thread(node_run._place)
+    if place is None:
+        return JSONResponse({"error": "no place chosen"}, status_code=409)
+    await asyncio.to_thread(node_run.start, place)
+    return await get_node(request)
+
+
 routes: list = [
+    Route("/api/backup/node", get_node, methods=["GET"]),
+    Route("/api/backup/node/places", get_places, methods=["GET"]),
+    Route("/api/backup/node/place", post_place, methods=["POST"]),
+    Route("/api/backup/node/run", post_run, methods=["POST"]),
+    Route("/api/backup/away", post_away, methods=["POST"]),
     Route("/api/backup/summary", get_summary, methods=["GET"]),
     Route("/api/backup/drill", post_drill, methods=["POST"]),
     Route("/api/backup/runs", get_runs, methods=["GET"]),

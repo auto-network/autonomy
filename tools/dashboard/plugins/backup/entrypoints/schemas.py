@@ -35,6 +35,8 @@ from tools.graph.schemas.registry import (
 CONFIG_SET_ID = "backup.config"
 RUN_SET_ID = "backup.run"
 DRILL_SET_ID = "backup.drill"
+PLACE_SET_ID = "backup.place"
+AWAY_SET_ID = "backup.put-away"
 SCHEMA_REVISION = 1
 
 TIERS = ("hourly", "daily")
@@ -207,6 +209,7 @@ class BackupRunV1(SettingSchema):
         description="What the offsite copy went without: files (how many) "
                     "and folders ([{folder, files}], at most 20). Never a "
                     "file's own name")
+    unread: int = field(default=0, description="Files or folders that couldn't be read, or vanished meanwhile; stores names the first of them")
     failures: list = field(
         default_factory=list, element=str,
         description="Failure reasons, verbatim from the engine")
@@ -295,3 +298,47 @@ class BackupDrillV1(SettingSchema):
             if bad:
                 raise SchemaValidationError(
                     f"a passing drill cannot carry failed checks: {bad}")
+
+
+@publication_band(min="raw", max="raw")
+@home("machine")
+@singleton()
+class BackupPlaceV1(SettingSchema):
+    """Where this computer backs itself up to, chosen on the Backup page
+    (node_run.py). No row, no backup by itself: a computer whose backups its
+    owner arranged otherwise is left alone."""
+
+    set_id = PLACE_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    place: str = field(required=True, description="The mark tools/node_backup.py found or left in the folder")
+    source: str = field(required=True, description="The folder, as this computer's Docker names it")
+    label: str = field(required=True, description="What the page calls it")
+    kind: str = field(required=True, enum=["disk", "home", "folder"], description="Whether it is another disk")
+    same_disk: bool = field(default=True, description="Whether it is the disk Autonomy itself lies on, as far as can be told")
+    node: str = field(required=True, description="This computer's name in its copies' names, for good")
+    every_s: int = field(default=86400, description="How often a copy is made, in seconds")
+    keep: int = field(default=7, description="Copies kept; the oldest goes once a newer one is whole")
+    on: bool = field(default=True, description="Whether copies are made by themselves")
+
+    @classmethod
+    def validate(cls, payload: dict) -> None:
+        super().validate(payload)
+        if int(payload.get("every_s", 86400)) < 3600 or int(payload.get("keep", 7)) < 1:
+            raise SchemaValidationError("every_s must be at least an hour and keep at least 1")
+        if not str(payload.get("source", "")).startswith("/") or "," in str(payload.get("source", "")):
+            raise SchemaValidationError("source must be an absolute path without a comma")
+
+
+@publication_band(min="raw", max="raw")
+@home("machine")
+@singleton()
+class BackupPutAwayV1(SettingSchema):
+    """The front page's line about a failing backup, put away on this
+    computer's page (state.py). Another trouble is said all the same."""
+
+    set_id = AWAY_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    away: dict = field(required=True, description="By the computer and its trouble, as warning() names them: until "
+                       "(seconds since 1970); fine and unread: left as it is unless more files are missing")

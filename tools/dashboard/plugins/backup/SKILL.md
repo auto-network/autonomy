@@ -1,19 +1,31 @@
 # Backup (the `backup` plugin)
 
-Skill revision: **2026-09-29.1** — the run records its own row; no
-reconciler, no background loops, no inbox alerts. Prior: 2026-09-06.1
-(initial: state surface, run reports, CLI verbs). The live copy is always at `GET /api/plugins/backup/skill`.
+Skill revision: **2026-12-24.1**: a computer can back itself up, without
+cron. The live copy is always at `GET /api/plugins/backup/skill`.
 
 One sentence explains the product: **a backup you can see, and a
 restore you have tested** — the /backup page answers "am I safe now,
 when was the last good copy, does restore actually work, what is
 failing and why", in that order, from persisted state only.
 
+## Two kinds of backup
+
+- **A computer's own** (`node_run.py`, `tools/node_backup.py`): its owner opens
+  /backup and chooses a place, such as another disk. From then on the dashboard
+  makes one whole copy of the node each day and keeps the last seven. The copy
+  runs in a small container without network that sees the data and that place.
+  Only the owner can choose or start one; nothing happens before that.
+- **An arranged one** (`tools/graph/backup-all.sh` from a crontab): everything
+  below. A computer that has one keeps its page, and gets no other by itself.
+
+Either writes `backup.run` rows, and `state.py` makes one row a computer of them,
+`autonomy.backup.state`, which the person's other computers see too. The front
+page says when two runs in a row failed, or when the last good copy is old.
+
 ## The model
 
 - A **capture run** is one execution of the capture engine
-  (tools/graph/backup-all.sh on the host; the node rolling mode when it
-  lands). It writes `.backup-complete` + `run-report.json` beside the
+  (tools/graph/backup-all.sh on the host). It writes `.backup-complete` + `run-report.json` beside the
   captured stores and a copy at `<data root>/backup-reports/<tier>-latest.json` (on the shared data volume, so a containerized node sees it without the NAS mount).
   A run is `complete` only when every required store of
   tools/data_paths.STORE_MANIFEST was captured — a missing required
@@ -57,6 +69,12 @@ not re-schedule the machine's backups.
 ## HTTP surface
 
 ```text
+GET  /api/backup/node        # the computer's own kind; {old: true} where one was arranged
+GET  /api/backup/node/places # disks and folders that took a test write
+POST /api/backup/node/place  # {id, folder?}: choose it, first copy at once
+POST /api/backup/node/run    # one now
+POST /api/backup/away        # {about}: the front page's line stays away for a day
+                             # all five: the computer's owner only
 GET  /api/backup/summary     # derived tier health + last drill + config
 GET  /api/backup/runs        # ?tier=&limit=
 GET  /api/backup/drills      # ?limit=

@@ -112,17 +112,16 @@ class TestConfigBounds:
                              {"run_retention": 0})
 
 
-def test_manifest_loads_dormant():
-    """The plugin discovers, resolves every entrypoint, and stays off
-    by default (a new default-enabled plugin breaks the substrate's
-    dormant baseline)."""
+def test_the_page_is_in_everybodys_menu_and_every_entrypoint_resolves():
+    """A new computer says there that nothing is backed up yet."""
     from tools.dashboard.plugin_api import loader
     plugins = [p for p in loader.discover() if p.manifest.id == "backup"]
     assert len(plugins) == 1
-    assert plugins[0].manifest.default_enabled is False
+    assert plugins[0].manifest.default_enabled is True
     loaded = [p for p in loader.load_all() if p.manifest.id == "backup"]
     assert len(loaded) == 1
     assert {r.path for r in loaded[0].routes} == {
         "/api/backup/summary", "/api/backup/runs",
         "/api/backup/drills", "/api/backup/config",
-        "/api/backup/drill"}
+        "/api/backup/drill", "/api/backup/node", "/api/backup/node/places",
+        "/api/backup/node/place", "/api/backup/node/run", "/api/backup/away"}

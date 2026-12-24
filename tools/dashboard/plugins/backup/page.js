@@ -274,3 +274,92 @@ function backupPage() {
     },
   };
 }
+
+/* This computer's own backups: nothing set up, choosing a place, and how they
+   are doing. The server's state (GET /api/backup/node) is all it shows. */
+(function () {
+  'use strict';
+  const WHY = {
+    'no-place': 'That disk isn\u2019t connected any more. Choose another place.',
+    inside: 'This is where Autonomy\u2019s own data is. Choose another folder.',
+    full: 'There isn\u2019t enough room there. Choose another place.',
+  };
+  const lower = (words) => words.replace(/^(Today|Yesterday)/, (x) => x.toLowerCase());
+
+  window.backupNode = () => ({
+    view: '', places: [], dest: null, made: [], problem: '', restore: '', releases: '', tracker: false,
+    pick: '', own: '', error: '', checking: false, looking: false, running: false, at: 0,
+    steps: ['Copying', 'Checking the copy', 'Saving it'], _timer: null,
+
+    async init() { await this.load(); },
+    destroy() { clearTimeout(this._timer); },
+
+    async ask(path, body) {
+      const r = await fetch('/api/backup/node' + path, {
+        credentials: 'same-origin', method: body ? 'POST' : 'GET',
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      });
+      const said = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { why: said.error || '' });
+      return said;
+    },
+    take(s) {
+      this.dest = s.destination; this.made = s.backups; this.problem = s.problem; this.restore = s.restore; this.releases = s.releases || ''; this.tracker = !!s.tracker;
+      this.running = s.running; this.at = Math.max(0, ['copy', 'check', 'save'].indexOf(s.step));
+      clearTimeout(this._timer);
+      if (this.running) this._timer = setTimeout(() => this.load(), 2000);
+    },
+    async load() {
+      let s;
+      try { s = await this.ask(''); } catch (_e) {
+        if (this.running) this._timer = setTimeout(() => this.load(), 5000);     // the app may be updating itself
+        else document.querySelector('[data-backup-arranged]').hidden = false;
+        return;
+      }
+      if (s.old) { document.querySelector('[data-backup-arranged]').hidden = false; return; }
+      this.take(s);
+      if (!this.view || this.view === 'home') this.view = this.dest ? 'home' : 'none';
+    },
+
+    get last() { return this.made.find((m) => m.ok); },
+    gb: (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / 1e9) + ' GB'),
+    mb: (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB'),
+    when(t) {
+      const d = new Date(t), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+      const k = Math.round((day(new Date()) - day(d)) / 864e5);
+      return (k === 0 ? 'Today' : k === 1 ? 'Yesterday' : d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }))
+        + ', ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    },
+    title() {
+      if (this.running) return this.last ? 'Backing up' : 'Making your first backup';
+      if (this.problem) return this.last ? 'Your last backup failed' : 'The backup failed';
+      return this.last ? 'Your work is backed up' : 'Your first backup starts soon';
+    },
+    line() {
+      if (this.running) return 'You can leave this page.';
+      const last = this.last ? lower(this.when(this.last.at)) : '';
+      if (this.problem) return this.problem.replace(/^./, (x) => x.toUpperCase()) + '.' + (last ? ' Your last good backup is from ' + last + '.' : '');
+      return last ? 'Last backup: ' + last + '.' : '';
+    },
+
+    async choose() {
+      this.error = ''; this.pick = ''; this.view = 'choose'; this.looking = true;
+      try { this.places = (await this.ask('/places')).places; } catch (_e) { this.places = []; }
+      this.looking = false;
+      const first = this.places.find((p) => this.dest && p.path === this.dest.path) || this.places.find((p) => !p.same_disk) || this.places[0];
+      if (!this.pick) this.pick = first ? first.id : 'own';
+    },
+    async start() {
+      this.error = ''; this.checking = true;
+      try {
+        this.take(await this.ask('/place', { id: this.pick, folder: this.pick === 'own' ? this.own.trim() : '' }));
+        this.view = 'home';
+      } catch (e) { this.error = WHY[e.why] && (this.pick !== 'own' || e.why !== 'no-place') ? WHY[e.why] : 'Autonomy can\u2019t write to this folder. Choose another one.'; }
+      this.checking = false;
+    },
+    async run() {
+      this.running = true; this.at = 0; this.problem = '';
+      try { this.take(await this.ask('/run', {})); } catch (_e) { await this.load(); }
+    },
+  });
+})();

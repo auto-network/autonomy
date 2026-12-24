@@ -8,6 +8,8 @@
 //   - tools.dashboard.plugins.backup.entrypoints.schemas:BackupConfigV1
 //   - tools.dashboard.plugins.backup.entrypoints.schemas:BackupRunV1
 //   - tools.dashboard.plugins.backup.entrypoints.schemas:BackupDrillV1
+//   - tools.dashboard.plugins.backup.entrypoints.schemas:BackupPlaceV1
+//   - tools.dashboard.plugins.backup.entrypoints.schemas:BackupPutAwayV1
 
 /**
  * backup.config#1
@@ -71,6 +73,8 @@ export interface BackupRunV1 {
   offsite?: 'complete' | 'incomplete' | 'failed' | 'skipped' | 'unknown';
   /** What the offsite copy went without: files (how many) and folders ([{folder, files}], at most 20). Never a file's own name */
   offsite_unread?: Record<string, unknown>;
+  /** Files or folders that couldn't be read, or vanished meanwhile; stores names the first of them */
+  unread?: number;
   /** Failure reasons, verbatim from the engine */
   failures?: string[];
   /** Engine exit code: 0 complete, 1 capture failed, 2 capture ok but offsite failed, 3 capture ok and offsite incomplete */
@@ -98,4 +102,38 @@ export interface BackupDrillV1 {
   checks?: { name: string; status: string; detail?: string }[];
   /** Bounded tail of the drill output (the proof, not the full log) */
   evidence?: string;
+}
+
+/**
+ * backup.place#1
+ * Access pattern: singleton (key strategy: fixed:default)
+ */
+export interface BackupPlaceV1 {
+  /** The mark tools/node_backup.py found or left in the folder */
+  place: string;
+  /** The folder, as this computer's Docker names it */
+  source: string;
+  /** What the page calls it */
+  label: string;
+  /** Whether it is another disk */
+  kind: 'disk' | 'home' | 'folder';
+  /** Whether it is the disk Autonomy itself lies on, as far as can be told */
+  same_disk?: boolean;
+  /** This computer's name in its copies' names, for good */
+  node: string;
+  /** How often a copy is made, in seconds */
+  every_s?: number;
+  /** Copies kept; the oldest goes once a newer one is whole */
+  keep?: number;
+  /** Whether copies are made by themselves */
+  on?: boolean;
+}
+
+/**
+ * backup.put-away#1
+ * Access pattern: singleton (key strategy: fixed:default)
+ */
+export interface BackupPutAwayV1 {
+  /** By the computer and its trouble, as warning() names them: until (seconds since 1970); fine and unread: left as it is unless more files are missing */
+  away: Record<string, unknown>;
 }

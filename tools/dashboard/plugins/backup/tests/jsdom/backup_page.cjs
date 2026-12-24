@@ -24,6 +24,7 @@ function check(name, cond) {
 }
 
 const FIXTURES = {
+  "/api/backup/node": { old: true },
   "/api/backup/summary": {
     overall: "failing",
     tiers: [
@@ -113,6 +114,11 @@ setTimeout(() => {
       d.querySelector("header").classList.contains("app-topbar-active"));
     check("topbar titled Backup",
       d.querySelector("#app-topbar-slot").textContent.includes("Backup"));
+
+    // A computer whose backups were arranged another way keeps this page.
+    check("the arranged page is the one shown",
+      !d.querySelector("[data-backup-arranged]").hidden
+      && d.querySelector('[data-testid="backup-own"]').style.display === "none");
 
     // Hero: verdict + a WHY in words.
     const overall = d.querySelector('[data-testid="backup-overall"]');

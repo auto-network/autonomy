@@ -2,9 +2,9 @@ id: backup
 api_version: 1
 org: personal
 
-# Ships dormant while the epic builds (auto-qyirn); the operator flips
-# the dashboard.plugin row when the state surface is worth watching.
-default_enabled: false
+# In everybody's menu: a computer nobody set up a backup for says so there, and
+# does nothing until its owner chooses a place.
+default_enabled: true
 
 paths:
   - /backup
@@ -30,3 +30,6 @@ entrypoints:
     - tools.dashboard.plugins.backup.entrypoints.schemas:BackupConfigV1
     - tools.dashboard.plugins.backup.entrypoints.schemas:BackupRunV1
     - tools.dashboard.plugins.backup.entrypoints.schemas:BackupDrillV1
+    - tools.dashboard.plugins.backup.entrypoints.schemas:BackupPlaceV1
+    - tools.dashboard.plugins.backup.entrypoints.schemas:BackupPutAwayV1
+  background: tools.dashboard.plugins.backup.entrypoints.background:tasks

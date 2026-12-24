@@ -1,3 +1,116 @@
+<!-- This computer's own backups (node_run.py). Where backups were arranged
+     another way, this stays away and the page below it shows. -->
+<style>
+@font-face{font-family:"FP News";src:url(/static/plugins/summary/page/fonts/newsreader-latin.woff2) format("woff2");font-weight:300 600;font-display:swap}
+@font-face{font-family:"FP Text";src:url(/static/plugins/summary/page/fonts/hanken-grotesk-latin.woff2) format("woff2");font-weight:300 600;font-display:swap}
+.bkn{--serif:"FP News","Iowan Old Style",Charter,Georgia,serif;--sans:"FP Text",-apple-system,"Segoe UI",system-ui,sans-serif;
+ --bg:#F6F1E8;--in:#FFFCF6;--rule:#DDD3C3;--ink:#1B1830;--ink2:#4A4560;--ink3:#5F5A73;--act:#4D44DB;--link:#3F37C9;--mark:#6C63FF;--ok:#1F7A4D;--al:#A8402B;--ring:#4D44DB}
+@media(prefers-color-scheme:dark){.bkn{--bg:#17152B;--in:#1E1B38;--rule:#3B3762;--ink:#F4EFE6;--ink2:#CFC9DC;--ink3:#A39DBF;--act:#5B52F0;--link:#ABA6FF;--mark:#8C85FF;--ok:#9BDDB3;--al:#FF8F7E;--ring:#ABA6FF}
+}
+.bkn{box-sizing:border-box;min-height:100svh;background:var(--bg);color:var(--ink);font:400 17px/1.45 var(--sans);-webkit-font-smoothing:antialiased;padding:28px 24px calc(36px + env(safe-area-inset-bottom))}
+.bkn *{box-sizing:border-box}
+.bkn main{max-width:600px;margin:0 auto}
+.bkn h1{font:400 40px/1.06 var(--serif);letter-spacing:-.022em;margin:0;text-wrap:balance}
+.bkn .lede{margin:12px 0 0;color:var(--ink2);font-size:17.5px;text-wrap:pretty}
+.bkn .main{appearance:none;border:0;width:100%;min-height:54px;margin-top:28px;border-radius:14px;background:var(--act);color:#fff;font:600 17px/1 var(--sans);cursor:pointer}
+.bkn .main:hover{filter:brightness(1.09)}
+.bkn .main:disabled{opacity:.5;cursor:default;filter:none}
+.bkn .quiet{appearance:none;background:none;border:0;min-height:44px;padding:0;color:var(--link);font:500 16px var(--sans);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.bkn button:focus-visible,.bkn input:focus-visible,.bkn summary:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
+.bkn .places{margin:24px 0 0;padding:0;border:0;display:grid;gap:12px}
+.bkn .place{display:grid;grid-template-columns:22px 1fr auto;column-gap:14px;align-items:start;padding:16px;border-radius:14px;background:var(--in);box-shadow:inset 0 0 0 1px var(--rule);cursor:pointer}
+.bkn .place.on{box-shadow:inset 0 0 0 2px var(--act)}
+.bkn .place input[type=radio]{width:20px;height:20px;margin:2px 0 0;accent-color:var(--act)}
+.bkn .place b{font-weight:600}
+.bkn .place small{display:block;font-size:14.5px;line-height:1.4;color:var(--ink3);margin-top:2px;overflow-wrap:anywhere}
+.bkn .more{grid-column:2/-1}
+.bkn .free{font-size:14.5px;color:var(--ink3);white-space:nowrap;padding-top:2px}
+.bkn .own{grid-column:2/-1;margin-top:10px}
+.bkn .own input{width:100%;min-height:48px;border:0;border-radius:10px;background:var(--bg);box-shadow:inset 0 0 0 1.5px var(--rule);padding:0 12px;font:16px var(--sans);color:var(--ink)}
+.bkn .bad{color:var(--al);font-size:15px;font-weight:600;margin:8px 0 0}
+.bkn .note{margin:22px 0 0;padding-top:18px;border-top:1px solid var(--rule);font-size:15.5px;color:var(--ink2);text-wrap:pretty}
+.bkn .note+.note{margin-top:12px;padding-top:0;border:0}
+.bkn .more_{border:0!important;padding:0!important;margin-top:8px!important}
+.bkn .more_ summary{color:var(--link);min-height:44px;display:flex;align-items:center;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.bkn .more_ p{margin:4px 0 10px}
+.bkn .steps{list-style:none;margin:28px 0 0;padding:20px 0 0;border-top:1px solid var(--rule);display:grid;gap:14px}
+.bkn .steps li{display:grid;grid-template-columns:22px 1fr;column-gap:14px;align-items:center;color:var(--ink3)}
+.bkn .steps .now{color:var(--ink);font-weight:600}
+.bkn .steps .done{color:var(--ink2)}
+.bkn .dot{width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--rule);display:grid;place-items:center}
+.bkn .now .dot{box-shadow:none;border:2px solid var(--rule);border-top-color:var(--mark);animation:bkn-sp 1s linear infinite}
+.bkn .done .dot{background:var(--ok);box-shadow:none}
+.bkn .done .dot:after{content:"";width:9px;height:5px;border-left:2px solid var(--bg);border-bottom:2px solid var(--bg);transform:translateY(-1px) rotate(-45deg)}
+@keyframes bkn-sp{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.bkn .now .dot{animation:none}
+}
+.bkn dl{margin:28px 0 0;border-top:1px solid var(--rule)}
+.bkn dl div{display:grid;grid-template-columns:104px 1fr;gap:16px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.bkn dt{color:var(--ink3)}
+.bkn dd{margin:0;overflow-wrap:anywhere}
+.bkn dd small{display:block;color:var(--ink3);font-size:14.5px}
+.bkn .row{display:flex;flex-wrap:wrap;gap:4px 26px;margin-top:14px}
+.bkn h2{font:500 23px/1.25 var(--serif);margin:36px 0 0}
+.bkn .made{list-style:none;margin:10px 0 0;padding:0}
+.bkn .made li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--rule);font-variant-numeric:tabular-nums}
+.bkn .made span{color:var(--ink3)}
+.bkn .made .no{color:var(--al)}
+.bkn .unread{flex-basis:100%;color:var(--ink3);font-size:15px}
+.bkn .unread summary{min-height:44px;display:flex;align-items:center;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.bkn .unread ul{list-style:none;margin:0;padding:0}
+.bkn .unread li{display:block;padding:4px 0;border:0;overflow-wrap:anywhere}
+.bkn .unread p{margin:4px 0 8px}
+.bkn pre{margin:14px 0 0;padding:14px;border-radius:10px;background:var(--in);box-shadow:inset 0 0 0 1px var(--rule);font:14px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+@media(min-width:900px){.bkn{padding-top:64px}
+.bkn h1{font-size:54px}
+.bkn .lede{font-size:19px}
+.bkn .main{width:auto;min-width:190px;padding:0 30px}
+}
+
+</style>
+<div class="bkn" x-data="backupNode()" x-show="view" x-cloak data-testid="backup-own"><main>
+
+<section x-show="view==='none'">
+ <h1>Nothing is backed up yet</h1>
+ <p class="lede">Autonomy can copy everything in it once a day: sessions, notes, code, settings and attachments.</p>
+ <button class="main" @click="choose()">Set up backups</button>
+</section>
+
+<section x-show="view==='choose'">
+ <h1>Where should backups go?</h1>
+ <p class="lede" x-show="looking" role="status">Looking for disks…</p>
+ <fieldset class="places">
+  <template x-for="p in places" :key="p.id"><label class="place" :class="{on:pick===p.id}">
+   <input type="radio" name="place" :value="p.id" x-model="pick" @change="error=''">
+   <b x-text="p.name"></b><span class="free" x-text="gb(p.free)+' free'"></span>
+   <span class="more"><small x-text="p.path"></small><small x-show="p.same_disk">This protects you from mistakes, not if this disk fails.</small></span></label></template>
+  <label class="place" :class="{on:pick==='own'}"><input type="radio" name="place" value="own" x-model="pick" @change="error=''"><span><b>Another folder</b></span><span></span>
+   <span class="own" x-show="pick==='own'"><input type="text" x-model="own" aria-label="Folder" autocapitalize="off" autocorrect="off" spellcheck="false" :placeholder="places.length?places[0].path:''"></span></label>
+ </fieldset>
+ <p class="bad" role="alert" x-show="error" x-text="error"></p>
+ <p class="note">Backups aren’t encrypted. Whoever finds one can read your sessions, notes and files. Your saved secrets are locked with your password, so a strong one matters.</p>
+ <details class="note more_"><summary>What’s in a backup</summary><p>Sessions, notes, settings, attachments, designs and your sessions’ code, except files a session never committed. Open sign-ins and signed-in websites are left out: you sign in again after restoring.</p><p><span x-show="tracker">Tasks in the tracker aren’t in it yet. </span>A password you typed to an assistant is in there as you typed it. Text you deleted may still be in it.</p></details>
+ <p class="note">One is made every day. The last 7 are kept.</p>
+ <button class="main" :disabled="checking||looking||!pick||(pick==='own'&&!own.trim())" @click="start()" x-text="checking?'Checking the folder…':'Start backups'"></button>
+ <div class="row" x-show="dest||!looking"><button class="quiet" @click="view=dest?'home':'none'">Cancel</button></div>
+</section>
+
+<section x-show="view==='home'">
+ <h1 x-text="title()"></h1>
+ <p class="lede" x-show="line()" x-text="line()"></p>
+ <ol class="steps" x-show="running"><template x-for="(s,i) in steps" :key="i"><li :class="i<at?'done':i===at?'now':''"><i class="dot"></i><span x-text="s"></span></li></template></ol>
+ <button class="main" x-show="!running" @click="run()" x-text="problem?'Try again':'Back up now'"></button>
+ <dl x-show="dest"><div><dt>Where</dt><dd><span x-text="dest&&dest.name"></span><small x-text="dest&&dest.path"></small><small x-show="dest&&dest.same_disk">This protects you from mistakes, not if this disk fails.</small></dd></div>
+  <div><dt>When</dt><dd>Every day. The last 7 are kept.</dd></div></dl>
+ <div class="row"><button class="quiet" x-show="!running" @click="choose()">Choose another place</button></div>
+ <template x-if="made.length"><div><h2>Your backups</h2><ul class="made"><template x-for="m in made" :key="m.at"><li><b x-text="when(m.at)" style="font-weight:500"></b><span :class="{no:!m.ok}" x-text="m.ok?mb(m.bytes):'Failed'"></span>
+   <template x-if="m.unread"><details class="unread"><summary x-text="m.unread===1?'1 file couldn’t be read':m.unread+' files couldn’t be read'"></summary><ul><template x-for="n in m.names" :key="n"><li x-text="n"></li></template></ul><p x-show="m.unread>m.names.length" x-text="'and '+(m.unread-m.names.length)+' more'"></p></details></template></li></template></ul>
+  <h2>Restore one</h2><p class="lede">On a computer without Autonomy, once this one won’t be used any more: copy the newest backup there and run this with it.</p>
+  <pre x-text="restore"></pre><p class="note" x-show="releases"><a :href="releases" target="_blank" rel="noopener">Autonomy’s releases</a></p></div></template>
+</section>
+</main></div>
+
+<div data-backup-arranged hidden>
 <div x-data="backupPage()"
      data-testid="backup-fragment-root"
      class="bk-page max-w-3xl mx-auto px-3 md:px-6 pb-12">
@@ -140,13 +253,15 @@
       <h2 x-show="isSource()">
         Restore drill
         <button class="bk-btn ml-2" data-testid="backup-drill-run"
-                :disabled="!!summary.running_drill"
+                :disabled="!!summary.running_drill || summary.drill_possible === false"
                 @click="runDrill()">run drill now</button>
       </h2>
       <p class="bk-sub" x-show="isSource()">A drill restores the newest offsite snapshot to a
         scratch area and verifies every database — proof the backups can
         actually be restored, not just written.</p>
       <div class="bk-card" data-testid="backup-drill-panel" x-show="isSource()">
+        <div x-show="summary.drill_possible === false" class="text-sm bk-warn mb-1">It can’t be tried from this page: the program for the
+          offsite copies (restic) isn’t installed where Autonomy runs. On the computer itself: <span class="bk-mono">tools/graph/backup-restore.sh drill</span></div>
         <div x-show="drillMessage" class="text-sm bk-warn mb-1"
              x-text="drillMessage"></div>
         <template x-if="summary.running_drill">
@@ -267,4 +382,5 @@
       </div>
     </div>
   </template>
+</div>
 </div>

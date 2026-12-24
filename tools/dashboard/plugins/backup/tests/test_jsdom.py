@@ -12,17 +12,18 @@ from pathlib import Path
 
 import pytest
 
-_HARNESS = Path(__file__).parent / "jsdom" / "backup_page.cjs"
+_HARNESSES = Path(__file__).parent / "jsdom"
 
 
-def test_backup_page_fragment_sweep():
+@pytest.mark.parametrize("page", ["backup_page", "backup_own"])
+def test_backup_page_fragment_sweep(page):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available")
     proc = subprocess.run(
-        [node, str(_HARNESS)], capture_output=True, text=True, timeout=120)
+        [node, str(_HARNESSES / f"{page}.cjs")], capture_output=True, text=True, timeout=120)
     combined = (proc.stdout or "") + (proc.stderr or "")
     if "MODULE_NOT_FOUND" in combined or "Cannot find module 'jsdom'" in combined:
         pytest.skip("jsdom not resolvable")
-    assert proc.returncode == 0, f"backup_page failed:\n{combined}"
-    assert "PASS backup_page" in proc.stdout, combined
+    assert proc.returncode == 0, f"{page} failed:\n{combined}"
+    assert f"PASS {page}" in proc.stdout, combined
