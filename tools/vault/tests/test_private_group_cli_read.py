@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.graph import settings_ops, vault_cmd
-from tools.graph.client import GraphHttpError
+from tools.graph.client import GraphHttpError, _translate_http_error
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID,
     ORG_VAULT_SECURED_SET_ID,
@@ -25,6 +25,11 @@ from tools.graph.schemas.vault_credential import (
 from tools.vault.tests.org_vault_harness import ORG, LifecycleOrg
 
 _SESSION = "host-1102-000000"
+
+
+def _refused():
+    """What the client raises when the dashboard refuses to take a request."""
+    return _translate_http_error(400, {"error": "invalid_request"})
 
 
 @pytest.fixture
@@ -99,7 +104,7 @@ def _cli_client(kind=None):
         if path == "/api/approvals":
             # What the approvals route answers any request that vault_open's
             # planner refuses; the planner itself is tested below.
-            raise GraphHttpError("invalid_request", 400)
+            raise _refused()
         response = routes.request(method, path, json=body)
         if response.status_code >= 400:
             raise RuntimeError(response.json().get("error"))
@@ -296,7 +301,7 @@ class _SessionClient:
     def request_vault_open(self, set_id, key, *, org, ttl_seconds=0, wait_seconds=None):
         self.asked.append((set_id, key, org))
         if key not in self.asks_for:
-            raise GraphHttpError("invalid_request", 400)
+            raise _refused()
         return {"pending": True, "approval_id": "ap-1", "name": key, "path": f"/run/secrets/{key}"}
 
 

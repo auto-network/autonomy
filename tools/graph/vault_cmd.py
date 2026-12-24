@@ -365,9 +365,9 @@ def _asked_by_name(client, args, org):
     try:
         return release(client, ORG_VAULT_SECURED_SET_ID, args.name, org=org,
                        wait_seconds=getattr(args, "wait", 0) or 0)
-    except GraphHttpError as exc:
-        if exc.status == 400:
-            return None
+    except ValueError:                  # the client's word for a refused request (400)
+        return None
+    except Exception as exc:  # the server's message is the useful part
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 

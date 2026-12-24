@@ -6,7 +6,7 @@ import argparse
 
 import pytest
 
-from tools.graph.client import GraphHttpError
+from tools.graph.client import _translate_http_error
 from tools.graph import vault_cmd
 from tools.graph.schemas.vault_credential import (
     ORG_VAULT_AUDITED_SET_ID as ORG_AUDITED,
@@ -362,7 +362,7 @@ def test_unscoped_miss_names_both_vaults(monkeypatch, capsys):
     client = ScopedClient({})
 
     def refused(*_a, **_kw):
-        raise GraphHttpError("invalid_request", 400)
+        raise _translate_http_error(400, {"error": "invalid_request"})
     monkeypatch.setattr(client, "request_vault_open", refused, raising=False)
     _use(monkeypatch, client)
     with pytest.raises(SystemExit):
@@ -473,3 +473,41 @@ def test_find_member_searches_the_organization_set_first_whatever_the_set_order(
     for order in ([AUDITED, ORG_AUDITED], [ORG_AUDITED, AUDITED]):
         monkeypatch.setattr(vault_cmd, "_vaulted_sets", lambda order=order: list(order))
         assert vault_cmd._find_member(c, "jira.token", "anchore") == (ORG_AUDITED, org_row)
+
+
+def test_a_refused_request_over_http_is_a_name_nobody_holds(monkeypatch, capsys):
+    """The real client against a dashboard that shows no secret and takes no
+    request: the plain sentence, no traceback."""
+    import http.server
+    import threading
+
+    from tools.graph.client import HttpClient
+
+    asked = []
+
+    class Dashboard(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = b'{"error": "invalid_request"}'
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Dashboard)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = HttpClient(f"http://127.0.0.1:{server.server_port}")
+    client.read_set = lambda *a, **kw: FakeMembers([])
+    client.org_audiences = lambda org: []
+    _use(monkeypatch, client)
+    try:
+        with pytest.raises(SystemExit):
+            vault_cmd.cmd_vault_read(_args(name="k", org="library"))
+    finally:
+        server.shutdown()
+    assert asked == ["/api/approvals"]
+    assert capsys.readouterr().err == "Error: no vault secret named 'k' in the --org vault\n"
