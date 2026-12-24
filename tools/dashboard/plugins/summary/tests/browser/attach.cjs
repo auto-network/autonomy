@@ -14,7 +14,7 @@ const got = [], server = http.createServer((q, r) => {
   let b = ''; q.on('data', d => b += d); q.on('end', () => {
     if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(html); }
     if (q.url === '/seam') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end('<!doctype html><script>' + seam + '</script><script>window.SUMMARY_VIEW={state:()=>({orgs:[]}),replace(){},work(){}}</script>'); }
-    if (/\/output\//.test(q.url)) { if (down === 'cut') return q.socket.destroy(); if (down) { r.writeHead(503); return r.end(); } const there = !/gone/.test(q.url); r.writeHead(there ? 200 : 404, {'Content-Type': there ? 'image/svg+xml' : 'text/plain'}); return r.end(there ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' : ''); }
+    if (/\/output\//.test(q.url)) { if (down === 'cut') return q.socket.destroy(); if (down === 'hangs') return; if (down) { r.writeHead(503); return r.end(); } const there = !/gone/.test(q.url); r.writeHead(there ? 200 : 404, {'Content-Type': there ? 'image/svg+xml' : 'text/plain'}); return r.end(there ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' : ''); }
     got.push([q.method, decodeURIComponent(q.url), b]); r.setHeader('Content-Type', 'application/json');
     r.end(JSON.stringify(q.url.endsWith('/upload') ? {ok: true, files: [{path: '/tmp/a.png', rel_path: '.uploads/a.png', filename: 'a.png', mime: 'image/png', size: 3}]} : q.url.split('?')[0] === '/api/summary/state' ? state : {ok: true}));
   });
@@ -89,6 +89,7 @@ const got = [], server = http.createServer((q, r) => {
     for (const how of ['503', 'cut']) { down = how; await again(); await t.wait(500); out[how + ': they stay, and nothing is said'] = await here() === 'two.png' && !await lostIs(); down = ''; await t.js(`dispatchEvent(new Event('online'))`); await t.wait(400);
       out[how + ': shown once it answers again'] = await here() === 'two.png' && await t.js(`(i=>i.complete&&i.naturalWidth>0)(document.querySelector('.say .strip img'))`); }
     down = '503'; await again(); await type(S, 'Sent all the same'); await t.tap('.say .send'); await t.wait(400); out['sent while the file can\'t be asked for'] = await t.js(`sent.length===1&&sent[0].files[0].path==='/tmp/two.png'`); down = '';
+    down = 'hangs'; await pick(S, 'three.png'); await type(S, 'On a line that hangs'); await again(); await t.tap('.say .send'); await t.wait(2500); const held = await t.js('sent.length'); await t.wait(2200); out['nobody answers at all: it goes out after four seconds'] = held === 0 && await t.js(`sent.length===1&&sent[0].files[0].path==='/tmp/three.png'`); down = '';
     // only a clear no takes one out, a photo or any other file
     for (const [name, says] of [['gone.png', 'The photo isn’t here any more, please add it again.'], ['gone.pdf', 'A file isn’t here any more, please add it again.']]) { await pick(S, name); await type(S, 'Without it'); await again();
       out[name + ': its session has it no longer: that is said, and the words stay'] = (s => s.n === 0 && s.words === 'Without it')(await strips(S)) && await lostIs() && await t.js(`document.querySelector('.say .lost_').textContent.trim()`) === says; await t.js(`document.querySelector('.say .ed').value='';0`); await t.wait(100); }

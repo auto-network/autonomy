@@ -563,7 +563,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
     Send waits for them, and tries again what failed. ---- */
  var added={},onWay={},MOST=10;
  function upload(f,ref){f.bad=false;f.ref=ref;f.got=window.SUMMARY_TRANSPORT.upload(ref,f.file).then(function(r){f.meta=r;return r},function(){f.bad=true;return null}).then(function(r){drawStrips();return r});return f.got}
- function uploaded(l,ref){return Promise.all(l.map(function(f){return f.meta&&f.ask&&f.sure!==true?f.ask().then(function(x){return x===false?null:f.meta}):f.meta&&(f.kept||f.ref===ref)?f.meta:(f.bad||!f.got||f.ref!==ref?upload(f,ref):f.got)})).then(function(r){return r.every(Boolean)?r:null})}
+ function uploaded(l,ref){return Promise.all(l.map(function(f){return f.meta&&f.ask&&f.sure!==true?Promise.race([f.ask(),new Promise(function(r){setTimeout(r,4000,null)})]).then(function(x){       /* a line that hangs says nothing: it goes out */
+     return x===false?null:f.meta}):f.meta&&(f.kept||f.ref===ref)?f.meta:(f.bad||!f.got||f.ref!==ref?upload(f,ref):f.got)})).then(function(r){return r.every(Boolean)?r:null})}
  function drawStrips(){root.querySelectorAll('.ed').forEach(function(e){if(e.strip)e.strip()});noteFiles_()}
  /* What has been uploaded survives a closing of the page, beside the words: it lies with its session, and only where is noted. Written from
     *added* alone, so what was sent or taken off is noted no longer; one that was still on its way can't be kept (photo_). */
