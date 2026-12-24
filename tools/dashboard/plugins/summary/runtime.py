@@ -3139,18 +3139,20 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if n is not None:
             t["working"] = n
     out = []
-    # What holds something up comes first, oldest first: in its section, and its section in the row.
-    def held(t: dict) -> str:
-        return min((a["asked_at"] for a in t["asks"] if a.get("holds_up")), default="~")
-    for t in sorted(topics.values(), key=lambda x: (not x["asks"] and not x.get("status"), held(x),
-                                                    -sum(1 for a in x["asks"] if "answer" not in a and (a.get("recheck") or {}).get("counts", True)), x["_t"])):
+    from tools.dashboard.plugins.summary import good, rank
+    shown = [a for t in topics.values() for a in t["asks"]]
+    talks, hid = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown if a.get("ref")}, seen), {k: r.get("good_said") or "" for k, r in rows}
+    for a in shown:
+        if a["id"] in talks:
+            a["talk"] = talks[a["id"]]
+        if a.get("good"):
+            good.heard(a, hid[a["id"]], [v["since"] for v in wanted if v["state"] == "done" and v["message"] in {x["id"].rpartition(":")[2] for x in (a.get("talk") or {}).get("lines") or [] if x["who"] == "you"}])
+        if "answer" not in a:
+            a["rank"] = rank.of(a)
+    for t in sorted(topics.values(), key=lambda x: (*rank.section(x), x["_t"])):
         t.pop("_t")
         t.pop("_said", None)
-        # What holds something up, then a card that came back and that they haven't seen since, then the rest;
-        # a question that may not wait for them any more after those that do.
-        t["asks"].sort(key=lambda a: ("answer" in a or not a.get("holds_up"),
-                                      (a.get("answer") or {}).get("back", "") <= (a.get("seen_at") or ""), "answer" in a, not (a.get("recheck") or {}).get("counts", True),
-                                      a["asked_at"] if a.get("holds_up") else "~", (a.get("answer") or {}).get("at") or ""))
+        t["asks"].sort(key=rank.card)
         if not t["now"]:
             n = sum(1 for a in t["asks"] if "answer" not in a)
             told = any(((a.get("answer") or {}).get("work") or {}).get("update") for a in t["asks"])
@@ -3161,11 +3163,6 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         out.append(t)
     with_line_talks(org, out, seen, named)
     stamps = [r.get("updated_at", "") for _, r in rows]
-    shown = [a for t in out for a in t["asks"] if a.get("ref")]
-    talks = card_talks(org, {a["id"]: a["ref"]["ref"] for a in shown}, seen)
-    for a in shown:
-        if a["id"] in talks:
-            a["talk"] = talks[a["id"]]
     sections = section_talks(org, {t["id"]: t["source"]["ref"] for t in out if t.get("status") and (t["source"] or {}).get("ref")}, seen)
     for t in out:
         if t["id"] in sections:

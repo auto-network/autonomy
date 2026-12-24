@@ -249,6 +249,9 @@ def join(row: dict, op: dict | None, now: float | None = None) -> dict:
     """The card as it is: the operator's row decides whether and what they
     answered, the ask's row what came of it. ``earlier``: :func:`earlier`."""
     out = _join(row, op, now)
+    if (op or {}).get("good_at"):
+        from tools.dashboard.plugins.summary import good
+        out = {**out, **good.stands(out, op)}
     before = earlier(op, (out.get("answer") or {}).get("at") or "" if out.get("state") == "answered" else "")
     return {**out, "earlier": before} if before else out
 

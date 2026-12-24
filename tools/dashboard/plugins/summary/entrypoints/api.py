@@ -1445,6 +1445,34 @@ async def post_dismiss(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code=404 if out.get("status") == "missing" else 200)
 
 
+async def post_good(request: Request) -> JSONResponse:
+    """An open question is good for now, or stands there again: {ask, on, org},
+    *asked* and *said* as in good.put."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    rt = _asks()
+    try:
+        body = await request.json()
+        key, on, named = str(body.get("ask") or ""), body.get("on"), str(body.get("org") or "")
+        asked, said = str(body.get("asked") or ""), str(body.get("said") or "")[:40]
+    except (ValueError, AttributeError):
+        key, on = "", None
+    if ":" not in key or not isinstance(on, bool):
+        return _err("ask and on required", 400)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    org = await _found(rt.card_org, key, n, named)
+    if isinstance(org, JSONResponse):
+        return org
+    from tools.dashboard.plugins.summary import good
+    out = await _act(rt, lambda: good.put(rt.ask_service(), org, key, on, n, asked, said))
+    if isinstance(out, JSONResponse):
+        return out
+    return JSONResponse(out, status_code={"missing": 404, "rejected": 400}.get(out["status"], 200))
+
+
 async def post_put_back(request: Request) -> JSONResponse:
     """The operator undoes a dismissal: {ask, org}, for an answered card also
     {only | at} as in the dismissal, for what they asked for {with: [ids of its
@@ -2271,6 +2299,7 @@ routes: list[Route] = [
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),
     Route("/api/summary/shots", get_shots, methods=["GET"]),
     Route("/api/summary/shots/{id}", get_shot, methods=["GET"]),
+    Route("/api/summary/good", post_good, methods=["POST"]),
     Route("/api/summary/putback", post_put_back, methods=["POST"]),
     Route("/api/summary/project/status", post_project_status, methods=["POST"]),
     Route("/api/summary/overview/status", post_overview_status, methods=["POST"]),

@@ -12,7 +12,7 @@ const state = q => { const u = new URL(q, 'http://x'), top = u.searchParams.get(
   const names = only ? only.split(',') : Object.keys(five), asks = [...names.filter(n => n === top), ...names.filter(n => n !== top)].map(n => ask(n, {...five[n], ...seen}));
   return {version: 'x', generated_at: NOW, selected: {org: 'o', topic: top ? 'a' : 'b'}, orgs: [{id: 'o', name: 'Library', updated_at: NOW, messages: [], ...(u.searchParams.has('over') ? {overview: over} : {}), topics: [topic('a', asks), topic('b', [ask('b1')])]}]}; };
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
-  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url)) + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={answer:m=>{sent.push(['answer',m.ask]);return Promise.resolve({})},dismiss:m=>{sent.push(['dismiss',m.ask]);return Promise.resolve({status:'dismissed',undo_s:6})}}</script>` + page); });
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url)) + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={answer:m=>{sent.push(['answer',m.ask]);return Promise.resolve({})},good:m=>{sent.push(['good',m.ask]);return Promise.resolve({status:'good'})},dismiss:m=>{sent.push(['dismiss',m.ask]);return Promise.resolve({status:'dismissed',undo_s:6})}}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-recheck-' + process.pid);
@@ -41,7 +41,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
 
     await go('?over&only=quiet,ended,kept&top=quiet'); out['only such ones: no number'] = await numbers() === '0,0,0,0'; await t.js(`SUMMARY_NEXT('ask')`); await t.wait(900); out['Next passes them'] = await front() === 'b1';
     await tab('a'); out['they are still found'] = /quiet|ended|kept/.test(await front()); await t.js(`document.querySelector('.topics button[data-id="@"]').click()`); await t.wait(900); out['the overview says nothing of them'] = !/shelf|Question (quiet|ended|kept)/.test(await text('.card.over'));
-    await go('?top=ended'); await flipTo('ended'); await t.wait(800); await t.tap('.card:not([inert]) .never_'); await t.wait(700); out['it can be dismissed as ever'] = await t.js('sent.join()') === 'dismiss,ended'; await go('?top=quiet'); await flipTo('quiet'); await t.wait(800); await t.tap('.card:not([inert]) .opt'); await t.wait(700); out['and answered'] = await t.js('sent.join()') === 'answer,quiet';
+    await go('?top=ended'); await flipTo('ended'); await t.wait(800); await t.tap('.card:not([inert]) .never_'); await t.wait(700); out['it can be dismissed as ever'] = await t.js('sent.join()') === 'good,ended'; await go('?top=quiet'); await flipTo('quiet'); await t.wait(800); await t.tap('.card:not([inert]) .opt'); await t.wait(700); out['and answered'] = await t.js('sent.join()') === 'answer,quiet';
     out['no errors'] = (await t.js('bad')).length === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true); assert.deepEqual(failed, [], JSON.stringify(failed));
     console.log('PASS front page recheck (' + Object.keys(out).length + ' checks)');

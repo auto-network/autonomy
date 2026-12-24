@@ -14,7 +14,7 @@ function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o
     if (k === 'message') s.orgs[0].messages = [{id: 'msg:' + x.body.n, place: x.body.ask ? {kind: 'card', ref: x.body.ask, about: x.body.about} : {kind: 'section', ref: 'a', about: ''}, to: ref, text: x.body.text, at, state: 'delivered', updated_at: at, seen_at: at}];
     if (k === 'answer' && a) a.answer = {option: x.body.option, label: x.body.text, text: x.body.text || 'A photo', ...(x.body.files ? {files: x.body.files.map(({name, ...up}) => ({name, href: '/api/session/' + up.session + '/output/' + up.rel_path, image: true, up}))} : {}), at: at + x.body.n, work: x.body.option === 'own-words' ? {state: 'queued', title: 'Sent to the session', title_ours: true, steps: [], at} : {state: 'working', title: 'Turning the block on', steps: [], at}};
     if (k === 'better' && a) a.better = {state: 'asked'};
-    if (k === 'revert' && a) delete a.answer; if (k === 'dismiss') asks.splice(asks.indexOf(a), 1); }
+    if (k === 'revert' && a) delete a.answer; if (k === 'dismiss') asks.splice(asks.indexOf(a), 1); if (k === 'good' && a) { if (x.body.on) a.good = at; else delete a.good; } }
   return change(s); }
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
@@ -26,7 +26,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (/^\/api\/session\/[^/]+\/output\//.test(q.url) && !/\/gone\./.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/svg+xml'}); return r.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }       // what was uploaded lies with its session, except a file called "gone"
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
-  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|putback|better|cancel|start|resume|stopped\/away|backup\/away)$/.test(path_)) return json({});
+  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|good|putback|better|cancel|start|resume|stopped\/away|backup\/away)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
   if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply
@@ -35,7 +35,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (path_.endsWith('answer') && body.waited && body.ask === 'k:2') return json({status: 'ask'});
   const refused = rule(path_, body); if (refused) return json(refused);
   const own = more(path_, body); if (own && own.code) return json(own.body, own.code);
-  const known = stored.find(x => x.body.n === body.n), out = {status: 'ok', delivered: true, at: at + body.n, ...(path_.endsWith('dismiss') ? {status: 'dismissed', undo_s: 6} : path_.endsWith('better') ? {status: 'asked', better: {state: 'asked'}} : {})};
+  const known = stored.find(x => x.body.n === body.n), out = {status: 'ok', delivered: true, at: at + body.n, ...(path_.endsWith('dismiss') ? {status: 'dismissed', undo_s: 6} : path_.endsWith('/good') ? {status: body.on ? 'good' : 'open'} : path_.endsWith('better') ? {status: 'asked', better: {state: 'asked'}} : {})};
   if (!known) stored.push({path: path_, body});
   if (mode.startsWith('lost')) { mode = mode === 'lost' ? 'well' : 'away'; return q.socket.destroy(); }                    // it is stored, and nobody hears of it
   Object.assign(out, own); json(known ? {...out, repeat: true} : out); }); });

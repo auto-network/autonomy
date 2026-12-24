@@ -85,6 +85,8 @@
     dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
+    // {ask, on, asked, said, org} -> {status: good | open, changed?}: an open question is hidden until it needs them, or is back.
+    good: function (m) { return until('/api/summary/good', m, m.ask, SOON); },
     // Undo of a dismissal, right behind it: {ask, at | only, with?}. An open question comes back by revert.
     putBack: function (m) { return until('/api/summary/putback', m, m.ask, SOON, true); },
     // {ask, asked, wrote?} -> {status, better}: its session makes better choices for this question.
@@ -118,7 +120,7 @@
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
           return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,
-            !!(a.answer && a.answer.undelivered), !!(a.answer && a.answer.stays), !!a.dismissed, a.talk || null, a.earlier || null];
+            !!(a.answer && a.answer.undelivered), !!(a.answer && a.answer.stays), !!a.dismissed, a.good || null, !!a.good_reply, a.talk || null, a.earlier || null];
         })];
       })];
     })]);

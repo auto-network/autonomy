@@ -163,7 +163,8 @@ def _build_ask(args) -> dict:
         options.append(item)
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
             "options": options, "look_first": bool(args.look_first), "section": args.section or "",
-            "open": bool(args.open), "design": args.design or "", "changes": args.changes or "", "holds_up": args.holds_up or ""}
+            "open": bool(args.open), "design": args.design or "", "changes": args.changes or "", "holds_up": args.holds_up or "",
+            "needed_by": args.needed_by or ""}
     if args.link:
         label, _, href = args.link.partition("=")
         body["link"] = {"label": label.strip(), "href": href.strip()}
@@ -198,7 +199,7 @@ def _make_picture(revision: str | None) -> None:
 
 
 GONE = {"question": "  (they dismissed the question: it isn't needed any more)", "dismissed": "  (no longer on their page: they dismissed it, or it was finished and made room)",
-        "for good": "  (left their page twice: it stays away)", "old": "  (more than a week old: no longer on their page)"}
+        "old": "  (more than a week old: no longer on their page)"}
 
 
 def _print_progress(ask_id: str, out: dict) -> None:
@@ -550,6 +551,7 @@ def register(sub) -> None:
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
     a.add_argument("--holds-up", metavar="SENTENCE", help="what stands still until this is answered (puts it first; one question at a time)")
+    a.add_argument("--needed-by", metavar="TIME", help="when the answer is needed at the latest, in UTC: \"2026-12-25 15:00Z\"")
     a.add_argument("--option", action="append", metavar="ID=LABEL", help="an answer button (1–4)")
     a.add_argument("--text", action="append", metavar="ID=TEXT", help="the full answer the session receives")
     a.add_argument("--then", action="append", metavar="ID=TITLE", help="what happens after this answer")

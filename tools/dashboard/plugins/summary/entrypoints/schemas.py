@@ -234,6 +234,7 @@ class SessionAskV1(SettingSchema):
     history: list = field(default_factory=list, description="[{at, state, note}]")
     section: str = field(default="", description="Plain two- or three-word name of the page section it belongs to")
     holds_up: str = field(default="", description="What stands still until this is answered, in one sentence; puts it first")
+    needed_by: str = field(default="", description="ISO-8601 (UTC), when the answer is needed at the latest; empty = any time")
     link: dict = field(default_factory=dict, description="{label, href}: something to open before answering; "
                                                          "a dashboard path or https")
     design: str = field(default="", description="The design or deck it is about, as the session named it: an id or path")
@@ -503,12 +504,16 @@ class AskAnswerV1(SettingSchema):
     replaces: str = field(default="", description="They edited their answer: the `at` of the one this stands instead of")
     taken_back_at: str = field(default="", description="ISO-8601; the answer no longer stands")
     dismissed_at: str = field(default="", description="ISO-8601; the card is put away until a newer answer")
+    good_at: str = field(default="", description="ISO-8601; the open question is good for now: hidden until it needs them (good.py); empty = it stands there")
+    good_face: str = field(default="", description="Digest of the question and its choices as they were then: another one shows")
+    good_said: str = field(default="", description="ISO-8601 of the newest reply they had seen on it then")
+    good_held: bool = field(default=False, description="Work stood still on it already then")
     remark: bool = field(default=False, description="Taken back, and the words went to the session as a message on the card, which says so")
     remark_from: str = field(default="", description="Tag of the machine they were at then: it writes that message, now or on its next look")
     past: list = field(default_factory=list, description="Their earlier answers on this card, for its conversation: [{option, label, at, how: back | changed | '', "
                                                          "text?, files?, remark?}], oldest first")
     did: list = field(default_factory=list, description="What they did to this card in the last two days, each under the number their page gave it: "
-                                                        "[{n, what: answered | reverted | dismissed | put_back, of: digest of the answer, at}]; the same number again changes nothing")
+                                                        "[{n, what: answered | reverted | dismissed | put_back | good | not_good, of: digest of the answer, at}]; the same number again changes nothing")
 
 
 MESSAGE_REPLY_SET_ID = "session.message.reply"

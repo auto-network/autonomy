@@ -50,6 +50,7 @@ OPERATOR_ROUTES = [
     ("POST", "/api/summary/revert", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/dismiss", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/putback", {"ask": "s1@tag:q1"}),
+    ("POST", "/api/summary/good", {"ask": "s1@tag:q1", "on": True}),
     ("POST", "/api/summary/better", {"ask": "s1@tag:q1"}),
     ("POST", "/api/summary/seen", {"ask": "s1@tag:q1", "at": "2026-12-22T21:00:00Z"}),
     ("POST", "/api/summary/project/run", {"project": "p"}),

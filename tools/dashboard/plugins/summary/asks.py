@@ -203,8 +203,27 @@ def normalize(raw: dict) -> dict:
         "changes": " ".join(redact(str(raw.get("changes") or "")).split())[:300],
         "section": " ".join(redact(str(raw.get("section") or "")).split())[:40],
         "holds_up": " ".join(redact(str(raw.get("holds_up") or "")).split())[:300],
+        "needed_by": needed(raw.get("needed_by")),
     }
     return out
+
+
+def needed(said: Any) -> str:
+    """The time an answer is needed by, "2026-12-25 15:00Z", as the page writes
+    times; "" without one, and what was said as it is when it is no time."""
+    said = " ".join(str(said or "").split())[:40]
+    try:
+        at = datetime.fromisoformat(said.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return said
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at.tzinfo else said
+
+
+def needed_problem(a: dict) -> str:
+    said = a.get("needed_by") or ""
+    if not said or re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", said) and said > now_iso():
+        return ""
+    return "--needed-by takes a time that is still to come, in UTC, such as \"2026-12-25 15:00Z\"."
 
 
 HOLDS_MAX = 90
@@ -338,6 +357,8 @@ def fixed_checks(a: dict) -> list[str]:
             out.append(f"Detail block type {b.get('type')!r} is not available yet; use text, quotes or facts.")
     if claim_problem(a):
         out.append(claim_problem(a))
+    if needed_problem(a):
+        out.append(needed_problem(a))
     if a["peek"] and a["peek"]["block"] not in {b["id"] for b in a["detail"]}:
         out.append("--peek names a detail block that is not in --detail.")
     return out
@@ -403,6 +424,7 @@ def page_ask(row: dict, key: str) -> dict:
         from tools.dashboard.plugins.summary import attached
         out["earlier"] = [{"at": x["at"], "how": x["how"], "own": x["option"] == "own-words", "text": x.get("text") or x["label"],
                            **({"files": attached.for_page(x["files"])} if x.get("files") else {})} for x in row["earlier"] if not x.get("remark")]
+    out.update({k: row[was] for k, was in (("good", "good_for_now"), ("back", "good_back"), ("needed_by", "needed_by")) if row.get(was) and row.get("state") == "shown"})    # good.py
     out["asked_at"] = row.get("created_at", "")
     out["state"], out["updated_at"] = card_state(row), updated_at(row)
     return out
@@ -411,15 +433,14 @@ def page_ask(row: dict, key: str) -> dict:
 RECEIPT_DAYS = 7
 BACK_FOR = {"failed": "the work stopped", "yours": "a step waits on them", "open": "there is something new to open"}
 ELSEWHERE = "What they still need to know belongs in your overview, or in a question of its own."
-WILL_BE_BACK = ("This card has left their page. Your words bring something new to open, so it comes back, once, as soon as the words "
+WILL_BE_BACK = ("This card has left their page. Your words bring something new to open, so it comes back as soon as the words "
                 "are shown.")
 #: What a session is told of a card that is not on the page, by :func:`gone`.
 GONE_NOTES = {
     "question": "They dismissed this question: it isn't needed any more. There is no card, and nobody sees what you report on it.",
     # The page itself dismisses finished cards when a section is full, so not every dismissal is theirs.
-    "dismissed": "They dismissed this card, or it was finished and made room for others: nobody sees these words. It comes back once, by itself, when the work stops "
+    "dismissed": "They dismissed this card, or it was finished and made room for others: nobody sees these words. It comes back by itself when the work stops "
                  "(--failed), a step newly waits on them (--yours), or there is something new to open (--link, --design).",
-    "for good": f"This card left their page a second time: it stays away, and nobody sees these words. {ELSEWHERE}",
     "old": f"They answered this more than {RECEIPT_DAYS} days ago and the card is no longer on their page: nobody sees these "
            f"words. {ELSEWHERE}"}
 
@@ -429,7 +450,7 @@ def gone(row: dict, now: float, days: int = RECEIPT_DAYS) -> str:
     of GONE_NOTES, or "" when it is (or was never answered)."""
     ans = row.get("answer") or {}
     if row.get("dismissed"):
-        return "question" if ans.get("dismissal") else "for good" if ans.get("back") else "dismissed"
+        return "question" if ans.get("dismissal") else "dismissed"
     since = max(ans.get("at") or "", (ans.get("back") or {}).get("at") or "")
     return "old" if row.get("state") == "answered" and now - _ts(since) > days * 86400 else ""
 
@@ -997,7 +1018,7 @@ class AskService:
         if prev and prev["state"] in ("shown", "withdrawn") and (prev.get("was_shown") or {}).get("replaced", True):
             row["was_shown"] = {k: prev[k] for k in answers_mod.FACE if k in prev}       # they may have it open
         row.update({k: a[k] for k in ("ask", "why", "default", "options", "peek", "detail", "look_first", "link", "open_question", "design",
-                                      "section", "holds_up")})
+                                      "section", "holds_up", "needed_by")})
         row.update({"session_label": label or row.get("session_label", ""), "submitted": a, "updated_at": t})
         from tools.dashboard.plugins.summary import better, recheck
         row["recheck"] = recheck.fresh(row, t, "asked again" if prev else "")
@@ -1671,7 +1692,7 @@ class AskService:
             return {"status": "put_back"}
 
     def _comes_back(self, org: str, key: str, row: dict) -> bool:
-        """End the dismissal of an answered card, once per answer, when its
+        """End the dismissal of an answered card, each time its
         session has since reported something for the operator: the work failed,
         a step waits on them, or there is something new to open (``worth``).
         Never for a step, nor for being finished. Changes *row* in memory; the
@@ -1679,7 +1700,7 @@ class AskService:
         ans, op = row.get("answer") or {}, self.answers.get(org, key) or {}
         worth, w, d = ans.get("worth") or {}, ans.get("work") or {}, op.get("dismissed_at") or ""
         fresh = worth.pop("fresh", False)
-        if row.get("state") != "answered" or ans.get("at") != op.get("at") or ans.get("dismissal") or ans.get("back") \
+        if row.get("state") != "answered" or ans.get("at") != op.get("at") or ans.get("dismissal") \
                 or not worth or d <= op["at"]:
             return False
         if fresh and worth["at"] <= d:              # reported now, with their dismissal already here: newer, whatever the clocks say
@@ -1689,7 +1710,7 @@ class AskService:
         t = w["at"] = answers_mod.after(now_iso(), w.get("at"))        # coming back is a change of the card: new until they see it
         ans["back"], row["updated_at"] = {"of": d, "at": t, "why": worth["why"]}, t
         row["history"] = (list(row.get("history") or []) + [{"at": t, "state": "answered",
-                                                               "note": f"dismissed, and back once: {BACK_FOR[worth['why']]}"}])[-40:]
+                                                               "note": f"dismissed, and back: {BACK_FOR[worth['why']]}"}])[-40:]
         return True
 
     def _act(self, row: dict, option: str | None) -> None:
@@ -1739,7 +1760,7 @@ class AskService:
             if live_from:
                 w["live_from"] = live_from
             moves = bool(done or failed or yours or plan or step is not None)
-            was, had_back = (w.get("state") == "failed", bool(w.get("yours"))), bool(row["answer"].get("back"))
+            was, had_back = (w.get("state") == "failed", bool(w.get("yours"))), row["answer"].get("back")
             if plan:
                 w["steps"] = [{"text": updates.clip(x, 90), "state": "next"} for x in plan]
                 step = 1 if step is None else step
@@ -1819,7 +1840,7 @@ class AskService:
                 out["live"] = {"problem": f"it can't be read: {wrong}. The card shows no ring until you name one that can."}
         return out
 
-    def _where_it_is(self, row: dict, had_back: bool) -> str:
+    def _where_it_is(self, row: dict, had_back: dict | None) -> str:
         """What a report's session is told when its card is not simply on the
         page: that nobody sees the words, or that the card is back."""
         ans, why = row["answer"], told_gone(row, self.clock())
@@ -1828,8 +1849,8 @@ class AskService:
             return WILL_BE_BACK
         if why:
             return GONE_NOTES[why]
-        return f"This card had left their page. It is on their page again, this once: {BACK_FOR[ans['back']['why']]}." \
-            if ans.get("back") and not had_back else ""
+        return f"This card had left their page. It is on their page again: {BACK_FOR[ans['back']['why']]}." \
+            if ans.get("back") and ans["back"] != had_back else ""
 
     # ---- the words of a report -----------------------------------------
     def _take_words(self, row: dict, words: dict, *, title: str, plan: list[str], plan_missing: bool) -> dict:

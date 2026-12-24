@@ -483,10 +483,10 @@ FOR_THEM = {"failed": {"failed": "The scanner is broken."}, "yours": {"step": 1,
 
 @pytest.mark.parametrize("home,sjc", SKEWS)
 @pytest.mark.parametrize("why", FOR_THEM)
-def test_it_comes_back_once_with_something_for_them_and_never_again(monkeypatch, home, sjc, why):
+def test_it_comes_back_with_something_for_them_each_time(monkeypatch, home, sjc, why):
     w = put_away(monkeypatch, home, sjc)
     out = w.at(w.sjc).progress("autonomy", KEY, **FOR_THEM[why])
-    assert ("comes back, once, as soon as" if why == "open" else "on their page again") in out["note"]
+    assert ("comes back as soon as" if why == "open" else "on their page again") in out["note"]
     w.settle()
     assert here(w) and here(w, w.sjc) and w.card(w.home)["answer"]["back"]["why"] == why
     ans = w.card(w.home)["answer"]              # what the page sends as seen: never older than the return, or it stays on top
@@ -494,12 +494,15 @@ def test_it_comes_back_once_with_something_for_them_and_never_again(monkeypatch,
     w.at(w.sjc).progress("autonomy", KEY, step=1)                    # it stays, whatever comes next
     w.settle()
     assert here(w)
-    w.at(w.home).dismiss("autonomy", KEY)
-    w.settle()
-    for n, more in enumerate(FOR_THEM.values()):
-        assert "left their page a second time" in w.at(w.sjc).progress("autonomy", KEY, **{**more, **said(n + 5), **link(n + 5)})["note"]
+    for n in range(2):
+        w.at(w.home).dismiss("autonomy", KEY)
+        w.settle()
+        w.at(w.sjc).progress("autonomy", KEY, step=1, **said(n + 5), **link(0))          # nothing for them in it
         w.settle()
         assert not here(w) and not here(w, w.sjc)
+        w.at(w.sjc).progress("autonomy", KEY, step=1, **said(n + 7), **link(n + 7))
+        w.settle()
+        assert here(w) and here(w, w.sjc) and w.card(w.home)["answer"]["back"]["why"] == "open"
     assert w.one_writer_each()
 
 
@@ -519,7 +522,7 @@ def test_words_that_were_sent_back_bring_it_back_when_they_are_shown(monkeypatch
     for resend in (True, False):
         w = put_away(monkeypatch)
         out = w.at(w.sjc).progress("autonomy", KEY, step=1, **WORDS, **link(1))         # the last update's words again
-        assert out["words"]["status"] == "returned" and "comes back, once" in out["note"] and not here(w, w.sjc)
+        assert out["words"]["status"] == "returned" and "comes back as soon as" in out["note"] and not here(w, w.sjc)
         if resend:
             assert "on their page again" in w.at(w.sjc).progress("autonomy", KEY, **said(1), **link(1))["note"]
         else:

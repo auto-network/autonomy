@@ -43,7 +43,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     // their own words on an open card
     await fresh(); await t.js(`document.querySelector('.stack .card[data-id=q1] h2').click()`); await t.wait(800); await type('.foot', 'Ask Robin first'); await send('.foot'); await t.wait(200); await go('again'); await t.js(`document.querySelector('.stack .card[data-id=q1] h2').click()`); await t.wait(800); out['own words survive as well'] = await box('.foot') === 'Ask Robin first';
     // dismissed, and nobody answers
-    await fresh(); await t.js(`document.querySelector('.topics [data-id=b]').click()`); await t.wait(500); await t.js(`(b=>b&&b.click())([...document.querySelectorAll('.stack .card[data-id=q3] button')].find(b=>b.textContent==='Dismiss'))`); await t.wait(700);
+    await fresh(); await t.js(`document.querySelector('.topics [data-id=b]').click()`); await t.wait(500); await t.js(`(b=>b&&b.click())([...document.querySelectorAll('.stack .card[data-id=q3] button')].find(b=>b.textContent==='Good for now'))`); await t.wait(700);
     if ((await t.js('sent')).some(x => x[0] === 'dismiss')) { out['dismissed, it goes'] = !await t.js(`document.querySelector('.stack .card[data-id=q3]')`); await t.wait(3400); out['without an answer it is back'] = await t.js(`!!document.querySelector('.topics [data-id=b] .pips i')`); }
     out['no errors'] = (await t.js('bad')).join() || true;
     // the header's word: after 5 s, at least 2 s, and not for time spent in the background

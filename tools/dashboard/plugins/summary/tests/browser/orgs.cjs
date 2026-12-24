@@ -11,7 +11,7 @@ const only = (id, now, trouble) => ({id, name: id || 'Home', trouble, updated_at
 function one(o) {
   if (lost.includes(o)) return only(o, LOST, 'unreadable'); if (o === 'cedar') return only(o, 'This organization isn’t set up yet. Until it is, its sessions can’t ask you anything here.', 'not set up');
   const mine = got.filter(x => x.body.org === o), cards = bare.includes(o) ? [] : [ask(o), ask(o, 2)];
-  for (const x of mine) { const a = cards.find(a => a.id === x.body.ask); if (!a) continue; if (x.what === 'answer') a.answer = {option: x.body.option, label: x.body.text, text: x.body.text, at: at + x.body.n, work: {state: 'working', title: 'Opening it', steps: [], at}}; if (x.what === 'dismiss') cards.splice(cards.indexOf(a), 1); }
+  for (const x of mine) { const a = cards.find(a => a.id === x.body.ask); if (!a) continue; if (x.what === 'answer') a.answer = {option: x.body.option, label: x.body.text, text: x.body.text, at: at + x.body.n, work: {state: 'working', title: 'Opening it', steps: [], at}}; if (x.what === 'dismiss') cards.splice(cards.indexOf(a), 1); if (x.what === 'good') a.good = at; }
   return {id: o, name: o[0].toUpperCase() + o.slice(1), unattended: !off.includes(o), updated_at: at + ++served_, messages: said ? [exchange(o, horn === o ? 'horn' : 'bell')] : [], ...(off.includes(o) || bare.includes(o) ? {} : {overview: {where: 'The ' + o + ' garden is quiet.', at, done: [], now: said ? [{text: 'Ringing', topic: 'p-desk', session: bell(o)}, {text: 'Blowing', topic: 'p-desk', session: bell(o, 'horn')}] : [], next: [], waiting: []}}),
     topics: [{id: 'p-desk', label: 'Desk', title: 'Desk', now: '', source: src(o), asks: cards}, {id: 'other-work', label: 'Other work', title: 'Other work', now: '', source: src(o), asks: [], ...(bare.includes(o) || mine.some(x => x.body.ask === 'status:other-work') ? {} : {status: status(o)})}]};
 }
@@ -37,8 +37,8 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
     await go(); await tab('birch', 'p-desk'); out['each shows its own card'] = /Open the birch gate 1/.test(await text('.stack'));
     await press('Yes'); await t.wait(1600); out['the same key: the answer goes to the one it is on'] = did() === 'answer birch s@a:1' && /Opening it/.test(await text('.stack'));
     await tab('acorn', 'p-desk'); out['and the other one is still open'] = /Open the acorn gate 1\?/.test(await text('.stack')) || /Open the acorn gate 1/.test(await text('.stack'));
-    await t.wait(400); await t.js(`document.querySelector('.card:not([inert]) .never_').click()`); await t.wait(1600); out['a dismissal as well'] = did() === 'answer birch s@a:1,dismiss acorn s@a:1';
-    got = got.filter(x => x.what !== 'seen'); await tab('birch', 'other-work'); out['"Other work" is each one\'s own'] = /birch shed is dry/.test(await text('.stack')); await press('Dismiss'); await t.wait(1500); out['dismissed in one of them'] = did().endsWith('dismiss birch status:other-work');
+    await t.wait(400); await t.js(`document.querySelector('.card:not([inert]) .never_').click()`); await t.wait(1600); out['a dismissal as well'] = did() === 'answer birch s@a:1,good acorn s@a:1';
+    got = got.filter(x => x.what !== 'seen'); await tab('birch', 'other-work'); out['"Other work" is each one\'s own'] = /birch shed is dry/.test(await text('.stack')); await press('Good for now'); await t.wait(1500); out['dismissed in one of them'] = did().endsWith('dismiss birch status:other-work');
     await tab('acorn', 'other-work'); out['and still there in the other'] = /acorn shed is dry/.test(await text('.stack'));
     // words
     await tab('birch', 'p-desk'); await t.js(`(()=>{const e=document.querySelector('.say .tx');e.focus();document.execCommand('insertText',false,'Is the hose there?')})()`); await tab('acorn', 'p-desk'); out['words begun in one stay with it, and the box says so'] = await text('.whose_') === 'To The birch desk';
