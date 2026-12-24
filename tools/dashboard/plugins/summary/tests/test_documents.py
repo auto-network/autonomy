@@ -668,3 +668,59 @@ def test_the_session_is_told_when_its_answer_is_read_aloud(d):
     assert all(text.endswith("write what sounds right when spoken.") for _ref, text in d.out[-2:])
     d.docs.aloud = lambda: 1 / 0
     assert d.say("Then rest.", "Shorter.")["delivered"] and "read aloud" not in d.out[-1][1]
+
+
+ASKER = "asker@alpha"
+
+
+def test_opened_from_a_card_the_session_that_asked_answers(d):
+    started, ended, new = [], set(), set()
+    d.docs.writers, d.docs.fresh = runtime.MemorySetStore("DocumentWriterV1"), lambda ref: ref in new
+    start = lambda org, doc: started.append(1) or "new@alpha"  # noqa: E731
+    gone = lambda ref: ref in ended  # noqa: E731
+    attend = lambda **kw: d.docs.attend("autonomy", d.note, start, gone=gone, **kw)  # noqa: E731
+    d.say("Push hard.", "Softer.")                                       # said before anybody was found
+    assert attend(asker=ASKER) == {"status": "ok", "started": False} and not started and d.docs.writer("autonomy", d.note) == ASKER
+    d.docs.bring("autonomy", d.note)
+    assert d.out[-1][0] == ASKER
+    d.say("Both doors stick.", "Which door?")
+    d.say("Then rest.", "Shorter.")
+    told = [documents.FROM_CARD in text for _ref, text in d.out[-2:]]
+    assert told == [True, False]                                         # once: what the operator sees
+    ended.add(ASKER)
+    new.add("new@alpha")
+    assert attend(asker=ASKER)["started"] and started == [1]             # it runs no more
+    ended.clear()
+    assert attend()["started"] is False and d.docs.writer("autonomy", d.note) == "new@alpha"
+    attend(asker=ASKER)
+    assert d.docs.writer("autonomy", d.note) == ASKER                    # rather than one that was only started for it
+    d.docs.take("autonomy", d.note, W)
+    attend(asker=ASKER)
+    assert d.docs.writer("autonomy", d.note) == W                        # but not in place of one that took it itself
+
+
+def test_another_organizations_note_opens_as_text_and_nothing_can_be_said(d, monkeypatch):
+    theirs = ops.create_note("# Theirs\n\nReally.\n", org="anchore")["id"]
+    text = {**ops.note_document(theirs, org="anchore")}
+    d.docs.read = lambda org, note: dict(text) if note == theirs else ops.note_document(note, org=org)      # as a published one reads from here
+    c, _e = client(OPERATOR, monkeypatch)
+    monkeypatch.setattr(runtime, "document_service", lambda: d.docs)
+    monkeypatch.setattr(runtime, "note_orgs", lambda note, named="": ["autonomy"])
+    got = c.get(f"/api/summary/document/{theirs}").json()
+    assert got["theirs"] is True and got["title"] == "Theirs" and "source" not in got and (got["writer"], got["said"], got["suggestions"]) == (None, [], [])
+    assert "theirs" not in c.get(f"/api/summary/document/{d.note}").json()
+    assert c.post(f"/api/summary/document/{theirs}/say", json={"everything": True, "version": 1, "text": "x"}).status_code == 404
+    assert c.post(f"/api/summary/document/{theirs}/attend", json={}).status_code in (404, 409) and d.docs.writer("autonomy", theirs) == ""
+
+
+def test_the_asker_is_the_one_whose_card_leads_to_this_note(d, monkeypatch):
+    other = ops.create_note("Another one.", org="autonomy")["id"]
+    rows = {"a": {"session": "s", "session_ref": ASKER, "link": {"label": "Read", "href": f"/graph/{d.note}"}},
+            "b": {"session": "s", "session_ref": "else@alpha", "link": {"label": "Read", "href": f"/graph/{other}"}}, "c": {"session": "s", "session_ref": "c@alpha"},
+            "r": {"session": "s", "session_ref": "r@alpha", "answer": {"work": {"update": {"link": {"label": "See it", "href": f"/graph/{d.note[:12]}"}}}}}}
+
+    class Asks:
+        view = staticmethod(lambda org: list(rows.items()))
+    monkeypatch.setattr(runtime, "ask_service", Asks)
+    monkeypatch.setattr(runtime, "message_service", lambda: d.messages)
+    assert [runtime._asker("autonomy", d.note, k) for k in ("a", "b", "c", "r", "gone", "")] == [ASKER, "", "", "r@alpha", "", ""]

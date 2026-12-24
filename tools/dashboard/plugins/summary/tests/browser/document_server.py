@@ -86,7 +86,8 @@ def front_page():
     """The real front page, with one card that links the document."""
     at = "2026-12-22T22:00:00Z"
     ask = {"id": "q", "ask": "Are the closing rules right?", "why": "New volunteers read them first.", "default": "y",
-           "ref": {"kind": "session", "ref": "s@a"}, "link": {"label": "Read it and talk it over", "href": f"/summary?document={S['note']}"},
+           "ref": {"kind": "session", "ref": "s@a"}, "link": {"label": "Read it", "href": f"/graph/{'00000000-0000-4000-8000-000000000000' if S['card'] == 'gone' else S['note'][:12]}"} if S.get("card") else
+                   {"label": "Read it and talk it over", "href": f"/summary?document={S['note']}"},
            "options": [{"id": "y", "label": "Yes", "then": {"title": "Using them", "steps": []}}, {"id": "n", "label": "Not yet", "then": {"title": "Waiting", "steps": []}}]}
     topic = {"id": "a", "label": "Desk", "title": "Desk", "now": "", "source": {"kind": "session", "ref": "s@a"}, "asks": [ask]}
     return {"version": "x", "generated_at": at, "selected": {"org": "o", "topic": "a"},
@@ -110,7 +111,10 @@ async def script(_request):
 
 
 async def read(request):
-    return JSONResponse({**await asyncio.to_thread(S["docs"].view, "autonomy", request.path_params["note"], lambda _ref: "The keeper"), "aloud": S.get("aloud", False)})
+    if request.path_params["note"].startswith("00000000"):
+        return JSONResponse({"error": "not here"}, status_code=404)
+    return JSONResponse({**await asyncio.to_thread(S["docs"].view, "autonomy", request.path_params["note"], lambda _ref: "The keeper"), "aloud": S.get("aloud", False),
+                         **({"theirs": True, "writer": None} if S.get("card") == "theirs" else {})})
 
 
 async def speech(request):
@@ -135,6 +139,7 @@ async def attend(request):
             raise documents.CantStart("No session can answer you here.")
         S.update(live=False, starting=not S.get("dies"), gone=bool(S.get("dies")), starts=S.get("starts", 0) + 1)
         return "new@a"
+    S["ask"] = body.get("ask")
     return JSONResponse(out := await asyncio.to_thread(lambda: S["docs"].attend("autonomy", request.path_params["note"], start, anew=body.get("anew") is True)),
                         status_code=200 if out["status"] == "ok" else 409)
 
@@ -163,6 +168,8 @@ async def control(request):
         S["gone"] = q["gone"] == "1"
     if "slow" in q:
         S["slow"] = float(q["slow"])
+    if "card" in q:
+        S["card"] = q["card"]
     if "dies" in q:                         # every session ends as soon as it is started
         S["dies"] = q["dies"] == "1"
     if "cannot" in q:
@@ -177,7 +184,7 @@ async def control(request):
     if "edit" in q:
         old, new = q["edit"].split("|")
         await asyncio.to_thread(lambda: ops.update_note(S["note"], source().replace(old, new), org="autonomy"))
-    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"]})
+    return JSONResponse({"source": source(), "heard": S.get("heard"), "asked": S.get("asked", 0), "starts": S.get("starts", 0), "aloud": S.get("aloud", False), "note": S["note"], "ask": S.get("ask")})
 
 
 async def events(_request):

@@ -1052,11 +1052,12 @@ async def get_document(request: Request) -> JSONResponse:
     rt, note = _asks(), request.path_params["note"]
 
     def find():
-        for org in rt.note_orgs(note, request.query_params.get("org") or ""):
+        orgs = rt.note_orgs(note, request.query_params.get("org") or "")
+        for org in orgs:
             out = rt.document_service().view(org, note, rt.session_name)
             if out:
                 return {**out, "aloud": _aloud(rt)}
-        return None
+        return next((x for x in (rt.document_service().theirs(org, note) for org in orgs) if x), None)
     try:
         return _document_reply(await asyncio.to_thread(find))
     except (ValueError, LookupError) as exc:
@@ -1090,15 +1091,16 @@ async def post_document_speech(request: Request) -> JSONResponse:
 async def post_document_attend(request: Request) -> JSONResponse:
     """The operator is about to talk about a document: somebody answers for it,
     started now when nobody does, or in any case with ``{anew: true}``.
+    ``{ask}``: the card it was opened from, whose session then answers.
     ``{started, session?}``, or 409 with why not."""
     denied = _operator_guard(request)
     if denied:
         return denied
     try:
         body = await request.json()
-        named, anew = str(body.get("org") or ""), body.get("anew") is True
+        named, anew, ask = str(body.get("org") or ""), body.get("anew") is True, str(body.get("ask") or "")
     except (ValueError, AttributeError):
-        named, anew = "", False
+        named, anew, ask = "", False, ""
     rt, note = _asks(), request.path_params["note"]
     try:
         org = await _holder(rt, lambda o: rt.document_service()._own(o, note), named)
@@ -1106,7 +1108,7 @@ async def post_document_attend(request: Request) -> JSONResponse:
         return _document_refused(exc)
     if isinstance(org, JSONResponse):
         return org
-    out = await rt.attend_document(org, note, anew)
+    out = await rt.attend_document(org, note, anew, ask)
     return JSONResponse(out, status_code={"ok": 200, "missing": 404}.get(out["status"], 409))
 
 

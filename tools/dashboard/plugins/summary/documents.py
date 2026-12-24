@@ -44,6 +44,8 @@ class DocumentService:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
         self.me, self.ended, self.starting, self.fresh, self.undo_wording = me, ended, starting, fresh, undo
         self.aloud = aloud
+        #: Sessions that answer because of their card and haven't been told yet what their operator sees.
+        self._untold: set[tuple[str, str, str]] = set()
         self._deciding, self._attending = threading.Lock(), threading.Lock()
 
     def writer(self, org: str, note: str) -> str:
@@ -59,18 +61,25 @@ class DocumentService:
         return {"status": "ok", "note": document["note"], "title": document["title"], "version": document["version"], "screen": SCREEN}
 
     def attend(self, org: str, note: str, start: Callable[[str, dict], str], *, gone: Callable[[str], bool] | None = None,
-               anew: bool = False) -> dict:
+               anew: bool = False, asker: str = "") -> dict:
         """Somebody answers for this document: who already does, or a session
         started for it. *start* gets the organization and the document, with
         what was said ``earlier``, and returns the new session's name@machine,
         or raises CantStart. *gone*: whether who answered has ended, asked
-        further away than :attr:`ended`. *anew*: start one in any case."""
+        further away than :attr:`ended`. *anew*: start one in any case. *asker*:
+        the session whose card the document was opened from. While it runs it
+        is the one, unless another session took the document itself."""
         with self._attending:                       # tapped twice at once still starts one
             document, me = self._own(org, note), self.me(org)
             if document is None or not me:
                 return {"status": "missing", "error": "that document isn't here"}
-            ref = self.writer(org, document["note"])
-            if ref and not anew and not (gone or self.ended)(ref):
+            ref, gone = self.writer(org, document["note"]), gone or self.ended
+            if asker and not anew and asker != ref and (not ref or self.fresh(ref) or gone(ref)) and not gone(asker):
+                self.writers.write(org, f"{me}:{document['note']}", {"session": asker, "at": asks.now_iso()})
+                self._untold.add((org, document["note"], asker))
+                self._pass_on(org, document["note"], asker)
+                return {"status": "ok", "started": False}
+            if ref and not anew and not gone(ref):
                 return {"status": "ok", "started": False}
             remarks = self._remarks(org, document["note"])[-EARLIER:]
             try:
@@ -141,6 +150,13 @@ class DocumentService:
         return out
 
     # ---- the operator ---------------------------------------------------
+    def theirs(self, org: str, note: str) -> dict | None:
+        """Another organization's note, as text only: nothing can be said about it here."""
+        document = self.read(org, note)
+        if document is None or document["org"] == org:
+            return None
+        return {**{k: v for k, v in document.items() if k != "source"}, "suggestions": [], "writer": None, "said": [], "theirs": True}
+
     def view(self, org: str, note: str, label_of: Callable[[str], str]) -> dict | None:
         """The document, who answers for it, what was said about it, and the
         new wording that waits, each in its place in the text as it is now."""
@@ -186,9 +202,10 @@ class DocumentService:
         document = self._own(org, note)
         if document is None:
             return {"status": "missing", "error": "that document isn't here"}
-        return self.messages.send(org, to=self.writer(org, document["note"]), text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
+        ref = self.writer(org, document["note"])
+        return self.messages.send(org, to=ref, text=text, by=by, machine_tag=machine_tag, files=files, n=n, place={
             "kind": "passage", "ref": document["note"], "about": "", "title": document["title"][:120], "version": version, "everything": True,
-            "start": 0, "end": 0, "source": "", "prefix": "", "suffix": "", **self._heard()})      # for a dashboard that doesn't know "everything" yet: a passage nowhere
+            "start": 0, "end": 0, "source": "", "prefix": "", "suffix": "", **self._heard(), **self._first(org, document["note"], ref)})      # for a dashboard that doesn't know "everything" yet: a passage nowhere
 
     def say(self, org: str, note: str, *, start, end, version, text: str, by: str, machine_tag: str,
             files: list[dict] | None = None, part: str = "", n: str = "") -> dict:
@@ -224,7 +241,7 @@ class DocumentService:
             "start": start, "end": end, "version": version, "source": passage, "prefix": prefix, "suffix": suffix,
             **({"paragraph": paragraph} if paragraph else {}), **({"whole": True} if (a, b) == (start, end) else {}),
             **({"follows": last[0], "waiting": last[1]["replies"][-1]["wording"]} if last else {}),
-            **({"part": part} if part else {}), **self._heard()})
+            **({"part": part} if part else {}), **self._heard(), **self._first(org, document["note"], ref)})
 
     def _heard(self) -> dict:
         """The answer will be read aloud to them; its session is told."""
@@ -232,6 +249,12 @@ class DocumentService:
             return {"aloud": True} if self.aloud() else {}
         except Exception:  # noqa: BLE001 — what they say goes out all the same
             return {}
+
+    def _first(self, org: str, note: str, ref: str) -> dict:
+        """With the first remark a session gets because of its card comes what they see."""
+        first = (org, note, ref) in self._untold
+        self._untold.discard((org, note, ref))
+        return {"first": True} if first else {}
 
     def decide(self, org: str, note: str, mid: str, *, keep: bool, persona_id: str | None = None) -> dict:
         """The operator keeps the new wording of remark *mid*, or puts it
@@ -374,7 +397,7 @@ def compose(row: dict, mid: str) -> str:
             f"graph document say {mid} \"One sentence to them.\" --sub \"A second one, when it helps.\"\n"
             f"That is all they read: at most {SENTENCE_MAX} characters, and {SUB_MAX} for --sub, plain words, no ids. This is for talking: what it should say, "
             "what is missing, what comes first. No wording changes here. When you both know what should change, tell them which sentence to tap; "
-            "from there you can reword it." + (HEARD if place.get("aloud") else "")])
+            "from there you can reword it." + (HEARD if place.get("aloud") else "")] + ([FROM_CARD] if place.get("first") else []))
     fence = "~" * max(3, 1 + max((len(m) for m in re.findall(r"~+", place["source"] + place.get("waiting", "") + (place.get("paragraph") or {}).get("source", ""))), default=0))
     out = [f"The operator is reading \u201c{place.get('title') or 'your document'}\u201d on their phone and chose this passage:",
            f"{fence}\n{place['source']}\n{fence}"]
@@ -394,7 +417,7 @@ def compose(row: dict, mid: str) -> str:
         f"The sentence is all they read: at most {SENTENCE_MAX} characters, plain words, no ids. --sub \"...\" adds a quieter second "
         "line. Leave --wording out (and the <<EOF part) when the text shouldn't change, for example when they asked a question."
         + (HEARD if place.get("aloud") else ""))
-    return "\n\n".join(out)
+    return "\n\n".join(out + ([FROM_CARD] if place.get("first") else []))
 
 
 #: What the operator sees and can do, for the session that answers: they ask it.
@@ -405,6 +428,9 @@ SCREEN = """What they see: the text, and nothing else until they tap a sentence.
 - New wording shows in its place in the text. Keep it saves it in the note at once; Undo takes that back, then or later. Put it back drops it. See the old wording shows what stood there. Saying "keep it", "put it back" or "next" does the same.
 - Get somebody to answer here appears when nobody has answered for two minutes.
 - Done closes the view, nothing more: what they kept is saved already, what they left undecided still waits when they open it again, and nobody is told, you neither."""
+
+
+FROM_CARD = "They opened this from your question to them, so you answer for it; the question stays open. " + SCREEN
 
 
 def brief(document: dict, wrote: str = "") -> str:

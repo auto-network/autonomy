@@ -1592,7 +1592,16 @@ async def _ended_there(ref: str) -> bool:
         return False
 
 
-async def attend_document(org: str, note: str, anew: bool = False) -> dict:
+def _asker(org: str, note: str, key: str) -> str:
+    """The session that asked the card *key*, when *note* is linked on it."""
+    row = dict(ask_service().view(org)).get(key) if key else None
+    if not row or asks.is_dashboards(row) \
+            or not any(note.startswith(i) for i in re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row))):
+        return ""
+    return message_service().follow(org, row["session_ref"])
+
+
+async def attend_document(org: str, note: str, anew: bool = False, ask: str = "") -> dict:
     """Somebody answers for the document from now on (documents.attend). What
     the operator says while the session starts goes to it once it runs."""
     from tools.dashboard.plugins.summary import documents
@@ -1617,7 +1626,8 @@ async def attend_document(org: str, note: str, anew: bool = False) -> dict:
         text = documents.brief(document, wrote if re.fullmatch(r"[\w-]{1,80}", wrote) else "")
         return f"{asyncio.run_coroutine_threadsafe(launch(workspace, text), loop).result(60)}@{machine_label()}"
 
-    out = await asyncio.to_thread(functools.partial(docs.attend, org, note, start, gone=gone, anew=anew))
+    out = await asyncio.to_thread(functools.partial(docs.attend, org, note, start, gone=gone, anew=anew,
+                                                    asker=await asyncio.to_thread(_asker, org, note, ask)))
     if out.get("started"):
         task = asyncio.create_task(_bring_when_running(docs, org, note, out["session"].partition("@")[0]))
         _ATTENDING.add(task)

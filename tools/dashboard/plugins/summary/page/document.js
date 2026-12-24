@@ -2,6 +2,9 @@
  *
  *   DocumentView.open({note, from})   from = the element it grows out of
  *
+ * Every link to a note on the front page opens it here (follow, below); its own page, with comments and versions, is one
+ * quiet link under the text.
+ *
  * Tap a sentence, say what you think, and the session that answers for the
  * document replies with one line and, when the text should change, new wording
  * that is written into the page. Keep it, put it back, or undo it later.
@@ -43,6 +46,7 @@
     '.dv-any{flex:1;min-width:0}#sv .dv-any .ed,#sv .dv-any .dv-ed{background:var(--raise)}#sv .dv-any .ed:not(.row_) .tx,#sv .dv-any .dv-tx{padding-left:18px}#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .pic,#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .send,#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .keys{display:none}#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .name_{padding-left:18px}.dv-bar:has(.dv-any .has,.dv-any .with,.dv-any .talking) .dv-all.hint{display:none!important}',
     '.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus){flex-wrap:wrap}.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus) .dv-any{flex-basis:100%}.dv-row:has(.dv-any .has,.dv-any .with) .dv-done{order:-1;margin-left:auto}.dv-row:has(.dv-any :focus) .dv-done,.dv-row:has(.talking) .dv-done{display:none}',
     '.dv-bar>.dv-row{max-width:628px;margin:0 auto;display:flex;align-items:flex-end;gap:12px;color:var(--sub);line-height:1.3}.dv-bar.away{opacity:0;transform:translateY(16px);pointer-events:none}',
+    '#sv .dv-page{display:inline-flex;align-items:center;min-height:44px;margin-top:18px;font-size:15px;color:var(--sub);text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:4px;transition:opacity .25s}.picked .dv-page{opacity:.36}',
     '#sv .dv-done{flex:none;min-height:48px;padding:0 24px;border-radius:50px;font-weight:600;background:var(--ink);color:var(--sheet)}',
     '.dv-tray{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:0 8px calc(8px + env(safe-area-inset-bottom));transform:translateY(110%);touch-action:none;will-change:transform}',
     '.dv-tray>div{max-width:560px;margin:0 auto;background:var(--raise);border-radius:28px;padding:8px 12px 12px;box-shadow:0 -10px 40px rgb(0 0 0/.35),inset 0 1px 0 var(--rule)}',
@@ -169,6 +173,8 @@
         if (doc.suggestions.some(function (g) { return g.state === 'kept' && g.at != null && b.sentences.some(function (s) { return s.start < g.end && g.at < s.end; }); })) p.classList.add('kept');
         text.appendChild(p);
       });
+      var page = el('a', 'dv-page', 'Comments and versions'); page.href = '/graph/' + encodeURIComponent(doc.note); page.target = '_top'; text.appendChild(page);
+      page.addEventListener('click', function (e) { try { var w = window.parent; if (w !== window && typeof w.navigateTo === 'function' && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); w.navigateTo(page.getAttribute('href')); } } catch (x) { /* the link itself goes there */ } });
       scroll.scrollTop = y; sel = null;
       if (keepSel) { var a = moved ? units.filter(function (u) { return u.nth[0] === keepSel.nth[0] && u.nth[1] >= keepSel.nth[1] && u.nth[1] <= keepSel.nth[2]; }) : units.filter(function (u) { return u.start < keepSel.end && keepSel.start < u.end; }); if (a.length) paint(a); else paint([]); }
       requestAnimationFrame(function () { requestAnimationFrame(function () { text.classList.remove('still'); }); });      // redrawn text is simply there; it doesn't fade in
@@ -277,7 +283,7 @@
     var put_away = null;
     function talkAll() {
       if (!doc) return; var m = sents.filter(function (x) { return x.all; }).pop(); allAt.textContent = ''; if (m && m === put_away) m = null; allAt.classList.toggle('hint', !m);
-      if (!m) { if (!touched && !put_away) allAt.textContent = 'Just talk, or tap a sentence'; allAt.style.display = allAt.textContent ? '' : 'none'; fit(); return; }
+      if (!m) { if (doc.theirs && attending) allAt.textContent = attending; else if (!touched && !put_away) allAt.textContent = 'Just talk, or tap a sentence'; allAt.style.display = allAt.textContent ? '' : 'none'; fit(); return; }
       var l = el('div', 'dv-line'), st = how(m), md = el('div', 'dv-mode' + (st.wait ? ' wait' : ''), m.reply ? '' : st.text), x = el('button', 'dv-x'); allAt.style.display = '';
       if (m.reply) add(l, el('p', null, m.reply.text), m.reply.sub ? el('p', null, m.reply.sub) : null); x.setAttribute('aria-label', 'Put this answer away'); x.innerHTML = shut.innerHTML; x.onclick = function () { hush(); put_away = m; talkAll(); };
       add(allAt, l, md); if (st.stuck) { var o = el('button', 'dv-link', other.textContent); o.onclick = function () { attend(true); }; add(allAt, o); } if (m.reply) add(allAt, add(el('span', 'dv-ends'), voiceSign(), x)); fit();
@@ -288,7 +294,7 @@
     /* At rest the box shows only its words and the microphone; where typing has a button of its own (dictate.js), a tap on the words is that button. */
     any.addEventListener('click', function (e) { var b = any.firstChild, k = b && b.querySelector('.keys'); if (k && b.matches('.row_:not(.has):not(.with):not(.talking):not(:focus-within)') && !e.target.closest('button')) k.click(); }, true);
     function sayAll(words, files) {
-      words = String(words || '').trim(); if (!words && !files) return Promise.resolve(false);
+      words = String(words || '').trim(); if (!words && !files) return Promise.resolve(false); if (doc.theirs) { attend(); return Promise.resolve(false); }
       var m = { all: true, state: 'sending', text: words, at: Date.now() }, version = doc.version; sents.push(m); touched = true; alone = false; attend(); talk();
       return Promise.resolve(files).then(function (up) { if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; } return post(m, version, up); });
     }
@@ -307,9 +313,10 @@
     /* Somebody to talk to. attending: true while one is found, or why there is none. What is said goes out at once all the same: the server keeps it for who comes. */
     var attending = '', asked = false, anewAt = 0, alone = false;
     function attend(anew) {
+      if (doc.theirs) { attending = 'This belongs to another organization. You can read it here, but not talk about it or change it.'; talk(); return; }
       var none = !doc.writer || doc.writer.ended; if (attending === true || !anew && asked && !none) return;
       asked = true; if (none || anew) attending = true; if (anew) anewAt = Date.now();
-      call('/api/summary/document/' + encodeURIComponent(note) + '/attend', { org: at_() || undefined, anew: anew || undefined }).then(function (r) {
+      call('/api/summary/document/' + encodeURIComponent(note) + '/attend', { org: at_() || undefined, anew: anew || undefined, ask: opts.ask || undefined }).then(function (r) {
         attending = ''; if (r.started) doc.writer = { ref: r.session, label: '', ended: false, starting: true }; refresh();
       }, function (e) { attending = none || anew ? e.status === 409 && e.message || 'Nobody could be found to answer you. You can still read it.' : ''; }).then(function () { if (!closed) talk(); });
       talk();
@@ -318,7 +325,7 @@
     function keptAt(s) { return s && doc.suggestions.filter(function (g) { return g.state === 'kept' && g.at != null && g.at < s.end && s.start < g.end; }).pop(); }
     /* files: from the page's box, a promise of what was uploaded, or of null when something wasn't (the box says so) */
     function say(words, files) {
-      words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false);
+      words = String(words || '').trim(); if (!sel || (!words && !files)) return Promise.resolve(false); if (doc.theirs) { attend(); return Promise.resolve(false); }
       var told = files ? '' : words.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
       if (ON.test(told)) { if (sel.sug) spoken(sel.sug.id, true); else goOn(sel.end); return Promise.resolve(true); }
       if (BACK.test(told) && sel.sug) { spoken(sel.sug.id, false); return Promise.resolve(true); }
@@ -495,7 +502,7 @@
     function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    load().then(function (d) { if (closed) return; doc = d; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
+    (opts.first ? Promise.resolve(opts.first) : load()).then(function (d) { if (closed) return; doc = d; note = d.note || note; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }
@@ -508,9 +515,22 @@
     if (app.Autonomy && app.Autonomy.goBack && /^\/(?:graph|source)\//.test(came)) app.Autonomy.goBack(); else app.location.replace('/graph/' + encodeURIComponent(id));
   }
   function noteOf(href) { try { var u = new URL(href, location.href); return u.origin === location.origin && u.pathname === '/summary' ? u.searchParams.get('document') : null; } catch (e) { return null; } }
+  /* Every link to a note opens it here, as something to talk about: the server says whether it can. What it can't, such as a
+     note that is a page of its own, goes where the link always went. */
+  function plainNote(href) { try { var u = new URL(href, location.href), m = /^\/graph\/([0-9a-f]{8}[0-9a-f-]*)$/.exec(u.pathname); return u.origin === location.origin && !u.search && !u.hash && m ? m[1] : null; } catch (e) { return null; } }
+  function cardOf(a) { var e = a.closest('[data-id]'), V = window.SUMMARY_VIEW, p = V && V.place && V.place(); return e ? e.dataset.id : p && p.card || ''; }
+  var going = null;
+  function follow(id, a) {
+    if (going === a) return; going = a; var late = setTimeout(function () { onward(); }, 4000);
+    function onward() { if (going !== a) return; going = null; clearTimeout(late); a.dataset.dvPlain = '1'; a.click(); delete a.dataset.dvPlain; }
+    fetch('/api/summary/document/' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
+      if (going !== a) return; going = null; clearTimeout(late); open({ note: d.note, first: d, ask: cardOf(a), from: a.closest('.card') || a });
+    }).catch(onward);
+  }
   document.addEventListener('click', function (e) {
-    if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey) return; var a = e.target.closest && e.target.closest('a[href]'), id = a && noteOf(a.href);
-    if (id) { e.preventDefault(); e.stopPropagation(); open({ note: id, from: a.closest('.card') || a }); }
+    if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return; var a = e.target.closest && e.target.closest('a[href]'); if (!a || a.dataset.dvPlain || a.closest('.dv')) return;
+    var id = noteOf(a.href), plain = !id && plainNote(a.href); if (!id && !plain) return; e.preventDefault(); e.stopPropagation();
+    if (id) open({ note: id, ask: cardOf(a), from: a.closest('.card') || a }); else follow(plain, a);
   }, true);
   (function first(n) { var id = noteOf(location.href); if (!id) return; if (!document.getElementById('sv') && n < 100) { setTimeout(first, 50, n + 1); return; } open({ note: id, onclose: function () { toNote(id); } }); })(0);
 
