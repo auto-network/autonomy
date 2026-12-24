@@ -21,8 +21,11 @@ def agent(use, label, runs, used, cost, controls, where, hit=()):
     return {"id": use, "label": label, "runs": runs, "used": used, "cost": cost, "hit": list(hit), "controls": controls, "hours": hours, "where": where}
 
 
+KEY = {"Desk": "aa11" * 16, "Home": "bb22" * 16}
+
+
 def session(name, label, used, *, org="tools", plan="Work", machine="Desk", **more):
-    return {"id": f"{name}@{machine}", "session": f"{name}@{machine}", "label": label, "org": org, "plan": plan, "used": used, **more}
+    return {"id": f"{name}@{machine}", "session": f"{name}@{KEY[machine]}", "label": label, "org": org, "plan": plan, "used": used, **more}
 
 
 SESSIONS = [

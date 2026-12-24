@@ -227,6 +227,7 @@ def test_the_screen_joins_the_machines_and_names_one_that_does_not_answer(db, mo
     reading = {"updated_at": "2026-12-23T19:30:00Z", "spend": {"usage_daily": 0.6, "limit": 10.0, "limit_remaining": 7.0, "balance": 3.0}}
     got = _screen(monkeypatch, three, _ask_peer=peer, _openrouter_reading=lambda: reading)
     assert got["machines"] == [{"label": "Desk", "missing": []}, {"label": "Home", "missing": []}, {"label": "Attic", "missing": ["days", "working"]}]
+    assert sorted((x["id"], x["session"]) for x in got["sessions"]) == [("s1@Desk", "s1@a"), ("s1@Home", "s1@b")]                 # its address has the machine's key
     assert got["days"][6]["sessions"] == 40 and len(asked) == 2     # 40 % in all: both machines' work, on both
     assert got["left"][0]["on"] == ["Desk", "Home"] and got["left"][1]["left"] == 3 and got["left"][1]["unexplained"] is None       # Attic didn't say what it recorded
     got = _screen(monkeypatch, three[:2], _ask_peer=peer, _openrouter_reading=lambda: reading)

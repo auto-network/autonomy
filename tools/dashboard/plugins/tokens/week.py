@@ -310,8 +310,9 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
             "hours": [[sum(h) for h in zip([0] * 24, *(m["data"]["starts"][use][d] for m in answers if use in m["data"].get("starts", {})))] for d in range(days)],
             "where": {label: [int(n) for n in runs] for label, runs in where[use].items()}})
     def one(m: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
+        # By the machine's key: that finds it whatever the machine is called, on either one.
         most = max(s["plans"], key=lambda plan: sum(p[1] for p in s["plans"][plan]), default="")
-        return {"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m['label']}", "label": s["label"] or s["session"], "org": s["org"],
+        return {"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m.get('machine_pub') or m['label']}", "label": s["label"] or s["session"], "org": s["org"],
                 "plan": (accounts.get(most) or {}).get("alias"), "used": share(weight(s["plans"])) if any_told(s["plans"]) else None,
                 **({"cost": [round(c, 4) for c in s["cost_usd"]]} if any(s["cost_usd"]) else {})}
     sessions = [one(m, s) for m in answers for s in m["data"]["sessions"]]

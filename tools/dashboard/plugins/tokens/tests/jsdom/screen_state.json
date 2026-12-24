@@ -1102,7 +1102,7 @@
  "sessions": [
   {
    "id": "auto-1@Desk",
-   "session": "auto-1@Desk",
+   "session": "auto-1@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Lending desk",
    "org": "tools",
    "plan": "Work",
@@ -1118,7 +1118,7 @@
   },
   {
    "id": "auto-2@Desk",
-   "session": "auto-2@Desk",
+   "session": "auto-2@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Garden website",
    "org": "seedlings",
    "plan": "Work",
@@ -1134,7 +1134,7 @@
   },
   {
    "id": "auto-3@Desk",
-   "session": "auto-3@Desk",
+   "session": "auto-3@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Phone app",
    "org": "seedlings",
    "plan": "Personal",
@@ -1150,7 +1150,7 @@
   },
   {
    "id": "auto-4@Desk",
-   "session": "auto-4@Desk",
+   "session": "auto-4@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Harvest planner",
    "org": "seedlings",
    "plan": "Work",
@@ -1166,7 +1166,7 @@
   },
   {
    "id": "auto-5@Home",
-   "session": "auto-5@Home",
+   "session": "auto-5@bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22",
    "label": "Volunteer rota",
    "org": "tools",
    "plan": "Personal",
@@ -1182,7 +1182,7 @@
   },
   {
    "id": "auto-6@Desk",
-   "session": "auto-6@Desk",
+   "session": "auto-6@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Launch plan",
    "org": "seedlings",
    "plan": "Work",
@@ -1198,7 +1198,7 @@
   },
   {
    "id": "auto-7@Desk",
-   "session": "auto-7@Desk",
+   "session": "auto-7@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Seed catalogue, with a title that is far too long for one line of a phone",
    "org": "seedlings",
    "plan": "Work",
@@ -1223,7 +1223,7 @@
   },
   {
    "id": "auto-8@Desk",
-   "session": "auto-8@Desk",
+   "session": "auto-8@aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11",
    "label": "Newsletter",
    "org": "tools",
    "plan": "Work",

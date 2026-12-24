@@ -23,6 +23,7 @@ async function open(answer) {
     const a = p.answer(url, opt);
     return Promise.resolve({ ok: a.status === undefined || a.status < 400, status: a.status || 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(a.body || {}))) });
   };
+  w.eval(read(REPO, "tools", "dashboard", "static", "js", "lib", "session-address.js"));
   w.eval(read(ROOT, "page.js"));
   w.eval(read(REPO, "tools", "dashboard", "static", "vendor", "alpine-3.15.12.min.js"));
   await wait(60);
@@ -75,7 +76,7 @@ async function open(answer) {
   check("the way back does", p.text(".tk > .say") === "");
   // -- the other views
   await p.tap('[data-part="sessions"] .r', "Seed catalogue");
-  check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/auto-7@Desk");
+  check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/session/auto-7@" + "aa11".repeat(16));
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "OpenRouter");
   check("who paid by the call, and what nobody recorded", /\$2\.91 left of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Personal");

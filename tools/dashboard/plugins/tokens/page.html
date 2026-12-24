@@ -85,7 +85,7 @@
    <div class="gap"><div class="r f"><span class="sub" x-text="dayName(day)"></span><span class="n" x-text="pct(it().used&&it().used[day])"></span></div>
    <div class="r f" x-show="it().cost"><span class="sub" x-text="W.paid"></span><span class="n" x-text="usd(it().cost&&it().cost[day])"></span></div>
    <div class="r f" x-show="it().plan"><span class="sub" x-text="W.plan"></span><span x-text="it().plan"></span></div></div>
-   <a class="btn" :href="'/session/'+it().session" x-text="W.openSession"></a></div></template>
+   <a class="btn" :href="SessionAddress.href(it().session)" x-text="W.openSession"></a></div></template>
 
   <template x-if="open.what==='money'"><div>
    <div class="sub n" x-text="moneyWords(it())"></div>
