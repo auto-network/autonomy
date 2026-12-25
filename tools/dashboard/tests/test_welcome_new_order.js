@@ -461,3 +461,31 @@ it('the page never stops asking for an address that is still wanted: advertised 
   assert.equal(p.reachLive(), true);
   assert.deepEqual([p.reachTimer, p.reachPollingStopped, p.handoffSeconds], [null, false, 5]);
 });
+
+// Begun in the order before (name and password first), closed, and updated
+// meanwhile: the account is a finished one, so nothing is asked twice. The way
+// in is chosen as ever, and what is missing is made on the page of that order.
+it('begun in the order before and closed after the password: goes on at the way in, then to the recovery code', async () => {
+  const made = [];
+  const { p, went, posted } = page({ held: 'finished', key: { beginHeld: async () => { made.push('key'); }, handOverLink: async () => { made.push('link'); }, hasRecoveryCode: async () => false, canCreatePasskey: () => true } });
+  p.splashSeen = true;
+  p.refreshReach = async function () { this.reach = { recorded: false }; };
+  await p.refresh();
+  assert.deepEqual([p.newOrder, p.heldUnfinished, p.step, p.stepCount()], [true, false, 2, 'Step 2 of 6']);
+  p.reachChoice = 'local';
+  window.dispatchEvent = () => {};
+  const answered = global.fetch;
+  global.fetch = async (url, options) => (url === '/api/network/remote-access/publish'
+    ? { ok: true, json: async () => ({ ok: true, remote_access: { mode: 'local', recorded: true } }) } : answered(url, options));
+  await p.submitReach();
+  assert.deepEqual([p.reachError, p.step, p.stepCount(), made], ['', 3, 'Step 3 of 6', []], 'Secure your account; no second key');
+  p.reach = AT; p.reachAwayFromFinal = () => true;
+  assert.equal(p.step, 2, 'with an address it goes on there');
+  await p.goToFinal();
+  assert.ok(posted.includes('/api/network/remote-access/handoff') && !made.length, 'with the plain sign-in, nothing is held');
+  p.reachAwayFromFinal = () => false; p.hasRecovery = true;
+  assert.equal(p.step, 'ways', 'the code is saved: only the passkey is asked for');
+  p.passkeysForHost = 1;
+  assert.equal(p.step, 'vault');
+  assert.deepEqual(went, []);
+});
