@@ -4599,16 +4599,25 @@ def _remote_access_org(request: Request) -> tuple[str | None, JSONResponse | Non
 
 async def get_remote_access_name(request: Request) -> JSONResponse:
     """The person's own name on the network (own_name.py). Without ``name``:
-    ``{domain, state: ready|unknown, mine}``; with it whether that one can be
-    had: ``{name, domain, address, state: free|yours|taken|refused|unknown,
-    reason, mine}``. Always 200; ``unknown`` says to go on without a name."""
+    ``{domain, domains, state: not_asked|ready|unknown, suggested, mine}``,
+    ``suggested`` made from ``for``, the person's name; with it whether that one
+    can be had under ``domain`` (the first of them when it isn't said): ``{name, domain, address, state:
+    free|yours|taken|refused|not_asked|unknown, reason, mine}``. Always 200.
+    ``not_asked``: before the person's yes to the network."""
     refused = require_global_api_authority(request)
     if refused is not None:
         return refused
     from tools.dashboard import own_name
 
-    name = request.query_params.get("name")
-    answer = await asyncio.to_thread(*((own_name.check, name) if name else (own_name.state,)))
+    from tools.dashboard.service_publication import ServicePublicationError
+
+    asked = request.query_params
+    try:
+        answer = await asyncio.to_thread(*(
+            (own_name.check, asked["name"], asked.get("domain")) if asked.get("name")
+            else (own_name.state, asked.get("for"))))
+    except ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
 
@@ -4623,7 +4632,9 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
     except Exception:
         return _service_publication_error("invalid_json")
     if not isinstance(body, dict) or not {"mode"} <= set(body) <= {
-            "mode", "app_label", "label", "origin", "name"}:
+            "mode", "app_label", "label", "origin", "name", "domain"}:
+        return _service_publication_error("unknown_fields")
+    if "domain" in body and "name" not in body:
         return _service_publication_error("unknown_fields")
     if "origin" in body and body.get("mode") != "tailscale":
         return _service_publication_error("unknown_fields")
@@ -4645,7 +4656,8 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
     try:
         row = await remote_access.publish(
             body.get("mode"), org=org, app_label=body.get("app_label"), label=body.get("label"),
-            request_origin=request_origin, origin=body.get("origin"), name=body.get("name"))
+            request_origin=request_origin, origin=body.get("origin"), name=body.get("name"),
+            domain=body.get("domain"))
     except service_publication.ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     except ValueError:

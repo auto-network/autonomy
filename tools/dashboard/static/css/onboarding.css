@@ -199,7 +199,8 @@
 .welcome.ob-theme .reach-names #welcome-reach-machine { min-height: 54px; font-size: 17px !important; }
 .welcome.ob-theme .reach-full { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ob-ink2); margin: 4px 0 4px; overflow-wrap: anywhere; }
 .welcome.ob-theme .reach-note { color: var(--ob-ink3) !important; font-size: 14px !important; margin: 0; }
-@media (max-width: 600px) { .welcome.ob-theme .reach-domain { flex-wrap: wrap; padding: 8px 12px; } }
+@media (max-width: 600px) { .welcome.ob-theme .reach-domain { flex-wrap: wrap; padding: 4px 12px; }
+  .welcome.ob-theme .reach-domain input, .welcome.ob-theme select.reach-domain-end { flex-basis: 100% !important; } }
 /* A pick-one choice shows a green check when chosen, not a radio dot
  * (operator, Mac run 5): Reach your dashboard and Choose your assistant. */
 .welcome.ob-theme .reach-option { position: relative; align-items: flex-start; }
@@ -210,8 +211,12 @@
 .welcome.ob-theme .reach-option input[type=radio]:focus-visible + .tick { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 .welcome.ob-theme .reach-option .tick { order: 2; margin-left: auto; }
 .welcome.ob-theme .reach-option > div { order: 1; flex: 1; }
-.welcome.ob-theme .reach-domain input { flex: 0 1 auto !important; field-sizing: content; }
-.welcome.ob-theme .reach-domain-end { flex: 1; }
+.welcome.ob-theme .reach-domain input { flex: 1 1 8ch !important; min-width: 0; }
+.welcome.ob-theme .reach-domain { cursor: text; }
+.welcome.ob-theme select.reach-domain-end { flex: 0 0 auto; max-width: 100%; min-height: 44px; padding: 0 24px 0 0; border: 0; background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a84a6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right center / 16px; appearance: none; font: inherit; color: var(--ob-ink2); cursor: pointer; }
+.welcome.ob-theme select.reach-domain-end:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; border-radius: 6px; }
+.welcome.ob-theme select.reach-domain-end:disabled { opacity: 1; background-image: none; cursor: default; }
+.welcome.ob-theme .reach-domain-end option { color: var(--ob-ink); background: var(--ob-field); }
 
 /* ── Connect beyond this computer (registry-offer.js) ─────────────── */
 #registry-offer.ob-theme { position: fixed; inset: 0; z-index: 80; overflow-y: auto; }

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.dashboard import own_name, registration_choice
+from tools.dashboard import own_name, registration_choice, remote_access
 from tools.dashboard.tests.test_remote_access_publish import (  # noqa: F401
     remote_api,
 )
@@ -74,11 +74,20 @@ def ask(api, name=None):
     return reply.json()
 
 
+FIRST = {"domain": "serve.auto.network", "domains": ["serve.auto.network"], "suggested": "", "mine": None}
+HAS_ONE = remote_access._has_address_with_digits
+
+
+def an_address_from_before(monkeypatch):
+    monkeypatch.setattr(remote_access, "_has_address_with_digits", lambda org: True)
+
+
 @pytest.fixture
-def api(remote_api, network):  # noqa: F811
+def api(remote_api, network, monkeypatch):  # noqa: F811
     from starlette.routing import Route
 
     from tools.dashboard import network_routes
+    monkeypatch.setattr(remote_access, "_has_address_with_digits", HAS_ONE)      # a new person
     remote_api.app.router.routes.append(
         Route("/api/network/remote-access/name", network_routes.get_remote_access_name, methods=["GET"]))
     return remote_api
@@ -91,7 +100,7 @@ def publish(api, **more):
 
 def test_asked_before_anything_is_published_the_connection_comes_up(api, network):
     network.up = False
-    assert ask(api) == {"domain": "serve.auto.network", "state": "ready", "mine": None}
+    assert ask(api) == {**FIRST, "state": "ready"}
     assert network.started == 1
 
 
@@ -140,13 +149,34 @@ def test_the_certificate_and_the_passkey_belong_to_the_name(api, network, monkey
 @pytest.mark.parametrize("name, error", [
     ("corner", "name_taken"), ("c0rner", "name_refused"), ("maya", "name_refused"),
     (7, "name_refused"), ("", "name_refused")])
-def test_a_name_that_cannot_be_had_changes_nothing_and_the_other_way_is_open(api, network, name, error):
+def test_a_name_that_cannot_be_had_changes_nothing(api, network, name, error):
     network.ask(network.ben, "serve.name.claim", {"name": "corner"})
     refused = publish(api, name=name)
     assert (refused.status_code, refused.json()["error"]) == (409, error)
     assert api.service.list_reservations("personal") == [] and api.remote_access.current() is None
-    origin = publish(api).json()["remote_access"]["origin"]
+
+
+@pytest.mark.parametrize("more", [{}, {"label": "maya"}])
+def test_nobody_new_gets_an_address_with_digits(api, network, more, monkeypatch):
+    """Also not when the network can't be asked, nor by an older page."""
+    for up in (True, False):
+        network.up = network.can_start = up
+        refused = publish(api, **more)
+        assert (refused.status_code, refused.json()["error"]) == (409, "name_needed")
+    assert api.service.list_reservations("personal") == [] and api.remote_access.current() is None
+
+    def unreadable(org):
+        raise remote_access.LabelCheckUnavailable("busy")
+    monkeypatch.setattr(remote_access, "_has_address_with_digits", unreadable)
+    assert publish(api, **more).json()["error"] == "name_unavailable"
+
+
+def test_who_has_such_an_address_keeps_it(api, network, monkeypatch):
+    with monkeypatch.context() as before:
+        an_address_from_before(before)
+        origin = publish(api).json()["remote_access"]["origin"]
     assert origin.startswith("https://home.jeremy-") and origin.endswith(".serve.auto.network")
+    assert publish(api).json()["remote_access"]["origin"] == origin
 
 
 def test_a_bad_computers_name_claims_nothing(api, network):
@@ -160,14 +190,15 @@ def test_a_network_that_cannot_be_asked_or_knows_no_names(api, network, what, mo
     monkeypatch.setattr(own_name, "TYPING_WAIT_S", 0.01)
     setattr(network, what, False)
     network.up = what == "knows"
-    assert ask(api) == {"domain": "serve.auto.network", "state": "unknown", "mine": None}
+    assert ask(api) == {**FIRST, "state": "unknown"}
     assert ask(api, "maya12")["state"] == "unknown"
     refused = publish(api, name="maya12")
     assert (refused.status_code, refused.json()["error"]) == (409, "name_unavailable")
-    assert publish(api).status_code == 200
+    assert publish(api).json()["error"] == "name_needed"
 
 
-def test_an_address_from_before_goes_on_beside_the_name(api, network):
+def test_an_address_from_before_goes_on_beside_the_name(api, network, monkeypatch):
+    an_address_from_before(monkeypatch)
     old = publish(api).json()["remote_access"]
     new = publish(api, name="maya12").json()["remote_access"]
     assert old["origin"] != new["origin"] == "https://home.maya12.serve.auto.network"
@@ -207,8 +238,11 @@ def test_before_the_persons_yes_nothing_goes_out(api, network, choice, monkeypat
     monkeypatch.setattr(own_name, "FIRST_WAIT_S", 60.0)             # it must not wait either
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(socket, "create_connection", no_network)
-    assert ask(api) == {"domain": "serve.auto.network", "state": "unknown", "mine": None}
-    assert ask(api, "maya12")["state"] == "unknown"
+    assert ask(api) == {**FIRST, "state": "not_asked"}
+    said = {name: (a["state"], a["reason"]) for name in ("Maya12", "maya", "maya_12", "network")
+            for a in [ask(api, name)]}
+    assert said == {"Maya12": ("not_asked", None), "maya": ("refused", "short"),
+                    "maya_12": ("refused", "letters"), "network": ("refused", "reserved")}
     assert publish(api, name="maya12").json()["error"] == "name_unavailable"
     assert (network.asked, network.started) == (0, 0)
 
@@ -278,3 +312,30 @@ def test_who_goes_on_after_all_takes_the_name_back(api, network):
     assert own_name.give_back() == "free"
     assert own_name.claim("maya12") == "maya12.serve.auto.network"
     assert own_name.check("maya12")["state"] == "yours"
+
+
+@pytest.mark.parametrize("who, name", [
+    ("Maya Chen", "maya-chen"), ("  José  O'Brien ", "jose-obrien"), ("Jürgen Groß", "jurgen-gross"),
+    ("Maya", "maya"), ("Алиса", ""), ("...", ""), (None, ""), ("x" * 39 + " y", "x" * 39)])
+def test_the_persons_name_is_filled_in_before_anything_is_asked(api, network, who, name):
+    network.choice = {"registry": False, "choice": None, "bound": False}
+    said = api.client.get("/api/network/remote-access/name", headers=LOCAL,
+                          params={} if who is None else {"for": who}).json()
+    assert said == {**FIRST, "state": "not_asked", "suggested": name}
+    assert network.asked == 0
+
+
+def test_the_ending_is_one_that_can_be_had(api, network):
+    status = api.client.get("/api/network/remote-access/status", headers=LOCAL).json()["status"]
+    assert status["domains"] == ["serve.auto.network"] == ask(api)["domains"]
+    for domain, code in (("serve.auto.network", 200), ("uni.lat", 400), ("", 400)):
+        reply = api.client.get("/api/network/remote-access/name", headers=LOCAL,
+                               params={"name": "maya12", "domain": domain})
+        assert reply.status_code == code
+        if code == 400:
+            assert reply.json()["error"] == "domain_unknown"
+            assert publish(api, name="maya12", domain=domain).json()["error"] == "domain_unknown"
+            assert network.store.names_given() == []
+    assert publish(api, domain="serve.auto.network").status_code == 400                 # an ending without a name
+    assert publish(api, name="maya12", domain="serve.auto.network").json()["remote_access"]["origin"] \
+        == "https://home.maya12.serve.auto.network"
