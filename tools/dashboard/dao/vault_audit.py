@@ -21,7 +21,6 @@ deleting the row, so the audit of a delivery outlives the secret.
 from __future__ import annotations
 
 import logging
-import threading
 import time
 
 from tools.graph import settings_ops
@@ -39,6 +38,7 @@ __all__ = [
     "get",
     "outstanding",
     "outstanding_sessions",
+    "close",
     "mark_shredded",
 ]
 
@@ -46,56 +46,20 @@ logger = logging.getLogger(__name__)
 
 _ORG = "machine"
 
-#: Serialises read-modify-write transitions (``mark_shredded``) within this
-#: process. The executor, the launcher's session-end hook, and the sweeper
-#: all run in the one dashboard process; the lock preserves the
-#: first-destruction-wins property the old store enforced with a
-#: conditional UPDATE.
-_transition_lock = threading.Lock()
-
+#: So many rows are closed in one transaction, with a pause before the next:
+#: this store has other writers, and the pages are served beside it.
+CLOSE_AT_ONCE = 500
+CLOSE_PAUSE_S = 0.05
 
 
 class VaultAuditStoreError(RuntimeError):
     """The vault audit table could not be read or written."""
 
 
-def _upsert(release_id: str, payload: dict) -> None:
-    try:
-        settings_ops.upsert_by_key(
-            VAULT_AUDIT_SET_ID,
-            VAULT_AUDIT_REVISION,
-            release_id,
-            payload,
-            org=_ORG,
-        )
-    except Exception as exc:
-        raise VaultAuditStoreError(
-            f"could not write vault audit row: {exc}"
-        ) from exc
-
-
-def _members() -> list[dict]:
-    try:
-        members = settings_ops.read_owned_set(
-            VAULT_AUDIT_SET_ID,
-            org=_ORG,
-            target_revision=VAULT_AUDIT_REVISION,
-        ).members
-    except Exception as exc:
-        raise VaultAuditStoreError(
-            f"could not read vault audit rows: {exc}"
-        ) from exc
-    rows = []
-    for member in members:
-        if not isinstance(member.payload, dict):
-            continue
-        rec = dict(member.payload)
-        rec.setdefault("shredded_at", None)
-        rec.setdefault("shred_reason", None)
-        rec.setdefault("expires_at", None)  # absent = session lifetime
-        rec["id"] = member.key
-        rows.append(rec)
-    return rows
+def _record(release_id: str, payload: dict) -> dict:
+    return {"shredded_at": None, "shred_reason": None,
+            "expires_at": None,       # absent = session lifetime
+            **payload, "id": release_id}
 
 
 def record_release(
@@ -158,25 +122,38 @@ def record_release(
     if expires_at is not None:
         payload["expires_at"] = int(expires_at)
     VaultAuditV1.validate(payload)
-    with _transition_lock:
-        if get(id) is not None:
-            raise VaultAuditStoreError(f"release id {id!r} already recorded")
-        _upsert(id, payload)
-    return get(id)
+    try:
+        settings_ops.upsert_by_key(VAULT_AUDIT_SET_ID, VAULT_AUDIT_REVISION, id, payload, org=_ORG, if_absent=True)
+    except settings_ops.SettingExists as exc:
+        raise VaultAuditStoreError(f"release id {id!r} already recorded") from exc
+    except Exception as exc:
+        raise VaultAuditStoreError(f"could not write vault audit row: {exc}") from exc
+    return _record(id, payload)
 
 
 def get(release_id: str) -> dict | None:
-    for rec in _members():
-        if rec["id"] == release_id:
-            return rec
-    return None
+    """One release, found by its key however many there are."""
+    try:
+        members = settings_ops.read_set(
+            VAULT_AUDIT_SET_ID, org=_ORG, peers=[],
+            target_revision=VAULT_AUDIT_REVISION, key_equals=release_id).members
+    except Exception as exc:
+        raise VaultAuditStoreError(f"could not read vault audit rows: {exc}") from exc
+    return next((_record(m.key, m.payload) for m in members if isinstance(m.payload, dict)), None)
 
 
-def outstanding() -> list[dict]:
-    """Every release not yet shredded — the sweeper's and reconciliation's
-    work-list. Deadline rows first (oldest deadline leading); session-
-    lifetime rows (no deadline) after them."""
-    rows = [rec for rec in _members() if rec["shredded_at"] is None]
+def outstanding(session: str | None = None) -> list[dict]:
+    """Every release not yet shredded, or those of *session* — the sweeper's
+    and reconciliation's work-list. Deadline rows first (oldest deadline
+    leading); session-lifetime rows (no deadline) after them. The database
+    picks them: closed rows stay for good, and there are far more of those."""
+    try:
+        found = settings_ops.rows_lacking(
+            VAULT_AUDIT_SET_ID, VAULT_AUDIT_REVISION, "shredded_at", org=_ORG,
+            where=None if session is None else {"session": session})
+    except Exception as exc:
+        raise VaultAuditStoreError(f"could not read vault audit rows: {exc}") from exc
+    rows = [_record(key, payload) for key, payload in found]
     rows.sort(key=lambda rec: (
         rec["expires_at"] is None, rec["expires_at"] or 0, rec["id"],
     ))
@@ -189,34 +166,29 @@ def outstanding_sessions() -> set[str]:
     return {rec["session"] for rec in outstanding()}
 
 
-def mark_shredded(
-    release_id: str,
-    *,
-    reason: str,
-    now: int | None = None,
-) -> bool:
-    """Record that a release's file was destroyed. Idempotent: a second
-    call on an already-shredded row keeps the FIRST reason and timestamp,
+def close(release_ids: "list[str]", *, reason: str, now: int | None = None) -> int:
+    """Record that these releases' files were destroyed; how many this call
+    closed. One that is closed already keeps its FIRST reason and timestamp,
     because the first destruction is the true one and a re-sweep must not
-    rewrite history. Returns True iff this call performed the transition."""
+    rewrite history: also when two workers do it side by side."""
     if reason not in SHRED_REASONS:
         raise ValueError(
             f"shred reason {reason!r} not in {sorted(SHRED_REASONS)}"
         )
     stamp = int(time.time() * 1000) if now is None else int(now)
-    with _transition_lock:
-        rec = get(release_id)
-        if rec is None or rec["shredded_at"] is not None:
-            return False
-        payload = {
-            k: v for k, v in rec.items()
-            if k not in ("id", "shredded_at", "shred_reason")
-            # A session-lifetime release surfaces expires_at=None from
-            # _members(); the stored row simply omits the field.
-            and not (k == "expires_at" and rec[k] is None)
-        }
-        payload["shredded_at"] = stamp
-        payload["shred_reason"] = reason
-        VaultAuditV1.validate(payload)
-        _upsert(release_id, payload)
-    return True
+    closed = 0
+    for at in range(0, len(release_ids), CLOSE_AT_ONCE):
+        if at:
+            time.sleep(CLOSE_PAUSE_S)
+        try:
+            closed += len(settings_ops.fill_where_lacking(
+                VAULT_AUDIT_SET_ID, VAULT_AUDIT_REVISION, release_ids[at:at + CLOSE_AT_ONCE],
+                {"shredded_at": stamp, "shred_reason": reason}, lacking="shredded_at", org=_ORG))
+        except Exception as exc:
+            raise VaultAuditStoreError(f"could not write vault audit row: {exc}") from exc
+    return closed
+
+
+def mark_shredded(release_id: str, *, reason: str, now: int | None = None) -> bool:
+    """:func:`close` for one release. True iff this call performed the transition."""
+    return close([release_id], reason=reason, now=now) == 1
