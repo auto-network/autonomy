@@ -9,10 +9,10 @@ from tools.dashboard import capability_gate as gate
 
 def test_require_capability_is_correct_under_concurrent_threads(env):  # noqa: F811
     grant()
-    outcomes = collections.Counter()
+    each = [collections.Counter() for _ in range(16)]       # its own: += on a shared one loses counts without a GIL
     start = threading.Barrier(16)
 
-    def worker():
+    def worker(outcomes):
         start.wait()
         for _ in range(50):
             try:
@@ -23,9 +23,10 @@ def test_require_capability_is_correct_under_concurrent_threads(env):  # noqa: F
             except Exception as exc:  # noqa: BLE001 - the defect under test
                 outcomes[f"error {type(exc).__name__}: {str(exc)[:60]}"] += 1
 
-    threads = [threading.Thread(target=worker) for _ in range(16)]
+    threads = [threading.Thread(target=worker, args=(own,)) for own in each]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    outcomes = sum(each, collections.Counter())
     assert outcomes == {"ok": 800}, dict(outcomes)
