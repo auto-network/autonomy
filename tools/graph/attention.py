@@ -108,7 +108,7 @@ def read(content: str | None) -> Reading:
     if ops._is_machine_message(content):
         return Reading("crosstalk" if text.startswith("<crosstalk") else "notice", text)
     if _TO_AUTO in text:
-        return Reading("framed", text.partition(_TO_AUTO)[0].strip(), where="auto")
+        return Reading("framed", _FILES.sub("", text.partition(_TO_AUTO)[0]).strip(), where="auto")
     for begins, words, where in _FRAMES:
         if not begins.match(text):
             continue
