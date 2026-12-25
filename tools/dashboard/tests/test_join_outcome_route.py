@@ -468,15 +468,38 @@ def test_a_choice_from_before_they_left_does_not_come_back_with_its_invitation(m
     _registry_says(monkeypatch, _state_of(sim, 1))
     client, body = _client(), _body(sim, persona, invite_id)
     trust.choose(invite_id, True)
+    monkeypatch.setattr("tools.dashboard.api_auth.require_global_api_authority", lambda _request: None)
+    shown = lambda: client.get(f"/api/network/join/workspace-access?invite_ref={invite_id}").json()["full"]
     slug = client.post("/api/network/join/outcome", json=body).json()["org"]
-    assert trust.is_full(slug) is True
+    assert trust.is_full(slug) is True and shown() is True
     org_ops.remove_org(slug, everywhere=True)
     GraphDB.close_all_pooled()
+    assert shown() is None                               # the page shows what they'd get
     assert client.post("/api/network/join/outcome", json=body).json()["org"] == slug
     assert trust.is_full(slug) is False
 
     org_ops.remove_org(slug, everywhere=True)
     GraphDB.close_all_pooled()
     trust.choose(invite_id, True)                        # asked anew, and chosen anew
+    assert shown() is True
     assert client.post("/api/network/join/outcome", json=body).json()["org"] == slug
     assert trust.is_full(slug) is True
+
+
+@pytest.mark.real_organization_trust
+def test_a_joining_that_broke_off_still_shows_the_choice_it_ends_with(monkeypatch, trust):
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    monkeypatch.setattr("tools.dashboard.api_auth.require_global_api_authority", lambda _request: None)
+    client, body = TestClient(_client().app, raise_server_exceptions=False), _body(sim, persona, invite_id)
+    trust.choose(invite_id, True)
+
+    def breaks_off(*_args, **_kwargs):
+        raise RuntimeError("the computer went away")
+    with monkeypatch.context() as broken:
+        broken.setattr(org_ops, "create_org", breaks_off)
+        assert client.post("/api/network/join/outcome", json=body).status_code >= 500
+    assert client.get(f"/api/network/join/workspace-access?invite_ref={invite_id}").json() == {"full": True}
+    assert trust.is_full(client.post("/api/network/join/outcome", json=body).json()["org"]) is True

@@ -113,8 +113,21 @@ def choose(invite_ref: str, full: bool) -> None:
 
 
 def chosen(invite_ref: str) -> bool | None:
-    said = _choice(invite_ref)
-    return None if said is None else said.get("full") is True
+    """None as well for a choice that ended when they left the organization
+    they had joined with it: what is shown is what they'd get."""
+    from tools.graph.schemas.organization_trust import SET_ID
+
+    choice = _choice(invite_ref)
+    if choice is None:
+        return None
+    said = _row(SET_ID, choice["genesis"]) if choice.get("genesis") else None
+    if said is not None and said.get("by") == "left" and not _later(choice, said):
+        return None
+    return choice.get("full") is True
+
+
+def _later(choice: dict, said: dict) -> bool:
+    return datetime.fromisoformat(choice["at"]) > datetime.fromisoformat(said["said_at"])
 
 
 def _choice(invite_ref: str) -> dict | None:
@@ -130,11 +143,14 @@ def joined(genesis: str, invite_ref: str | None = None) -> None:
     that was here before. Of two words of their own the later one counts, for
     a joining can end more than once, and what they chose before they left it
     ended with leaving."""
-    from tools.graph.schemas.organization_trust import SET_ID
+    from tools.graph import settings_ops
+    from tools.graph.schemas.organization_trust import ASKED_SET_ID, SCHEMA_REVISION, SET_ID
 
     choice, said = _choice(invite_ref) if invite_ref else None, _row(SET_ID, genesis)
+    if choice is not None and choice.get("genesis") != genesis:  # proven only now
+        settings_ops.upsert_by_key(ASKED_SET_ID, SCHEMA_REVISION, invite_ref, {**choice, "genesis": genesis}, org="personal")
     if choice is not None and (said is None or said.get("by") not in ("person", "left")
-                               or datetime.fromisoformat(choice["at"]) > datetime.fromisoformat(said["said_at"])):
+                               or _later(choice, said)):
         _say(genesis, choice.get("full") is True, "person")
     elif said is None:
         _say(genesis, False, "join")

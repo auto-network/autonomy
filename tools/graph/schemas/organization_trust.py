@@ -75,6 +75,7 @@ class OrganizationTrustAskedV1(SettingSchema):
 
     full: bool = field(required=True, description="Whether they chose full trust")
     at: str = field(required=True, description="When (ISO time)")
+    genesis: str = field(required=False, description="The id of the organization they joined with it, once that is proven")
 
 
 @publication_band(max="raw")
