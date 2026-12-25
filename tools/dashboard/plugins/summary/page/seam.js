@@ -13,7 +13,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'summary.auto': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'summary.auto': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.ask.page': 1, 'session.ask.page.back': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
 
   // What THEY did and got no answer to. After WAIT_MS the app header says so
   // (SUMMARY_WAITING); it stands at least HOLD_MS, so a short restart doesn't make it flicker.
@@ -122,7 +122,7 @@
       return [o.id, o.name, o.trouble || null, o.joining || null, o.line || null, o.unattended, o.quiet || null, o.stopped || null, o.sessions || null, o.projects || null, o.overview || null, o.messages || null, o.talk ? [o.talk.to, o.talk.state, o.talk.seen_at || null, o.talk.lines.map(function (x) { return x.kind === 'comment' ? [x.id, x.state, x.started || null, x.who, (x.replies || []).length, x.seen_at || null, x.can_cancel, !(x.left_s > 0)] : x; })] : null, o.topics.map(function (t) {
         return [t.id, t.label, t.title, t.now, t.progress || null,
           t.status ? [t.status.at, t.status.where, t.status.note || '', t.status.decided] : null, t.run || null, t.status || t.asked || (t.asks || []).length || t.working == null ? null : t.working, t.last ? [t.last.at, t.last.where] : null, t.talk || null, t.asked || null, (t.asks || []).map(function (a) {
-          return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.answer ? a.answer.option : null,
+          return [a.id, a.ask, a.why, a.holds_up || null, a.options, a.detail, a.link || null, a.preview || null, a.page || null, a.answer ? a.answer.option : null,
             !!(a.answer && a.answer.undelivered), !!(a.answer && a.answer.stays), !!a.dismissed, a.good || null, !!a.good_reply, a.talk || null, a.earlier || null];
         })];
       })];
