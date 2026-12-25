@@ -8,10 +8,10 @@
   'use strict';
   var CSS = '#sv .au-b{flex:none;position:relative;width:46px;height:46px;margin-left:12px;display:grid;place-items:center;border-radius:23px;touch-action:manipulation}.au-b[hidden]{display:none!important}.au-b img{width:34px;height:34px;display:block;opacity:.82;transition:opacity .15s,transform .15s}#sv .au-b[aria-pressed=true] img{opacity:1;transform:scale(1.1)}.au-b i{position:absolute;right:4px;top:5px;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152);box-shadow:0 0 0 2px var(--bg)}.au-b~.orgs{padding-left:8px}'
     + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on:not(.au-over){padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on:not(.au-over)>:not(.top):not(.au):not(.toast):not(.look):not(.file_):not(.pm_):not(.pmb_),#sv.au-up.au-on:not(.au-over)>.top{display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}#sv.au-up.au-on>.au{height:100vh}}'
-    /* where the flame stands, on the upper edge of its page; as high as the row that stood here */
-    + '.au-edge{display:none}#sv.au-up .au-edge{display:block;flex:none;height:46px;position:relative}.au-edge i{position:absolute;bottom:-2px;left:max(16px,calc((100vw - 1040px)/2 + 24px));width:40px;height:40px}#sv.au-up .au-place{border-radius:22px 22px 0 0;overflow:hidden}'
+    /* where the flame stands: on its page, at the beginning of the first line, which leaves it the room */
+    + '.au-edge{display:none}#sv.au-up .au-edge{display:block;flex:none;height:0;position:relative;z-index:1;pointer-events:none;container-type:inline-size}.au-edge i{position:absolute;top:6px;left:calc(max(0px,(100cqw - 1040px)/2) + 16px);width:40px;height:40px}@container(min-width:760px){.au-edge i{margin-left:12px}}'
     /* on its way: it lies over the page, which stands there until it is covered */
-    + '#sv.au-over>.au{display:flex;flex-direction:column;position:fixed;inset:0;z-index:40;height:auto;padding-bottom:env(safe-area-inset-bottom)}#sv.au-over .au-place{background:var(--bg)}#sv.au-over .au-low{max-width:none;background:var(--bg)}#sv.au-over .au-low>*{max-width:608px;margin-left:auto;margin-right:auto}#sv.au-over:not(.au-on)>.au{pointer-events:none}'
+    + '#sv.au-over>.au{display:flex;flex-direction:column;position:fixed;inset:0 var(--au-r,0) 0 var(--au-l,0);z-index:40;height:auto;padding-bottom:env(safe-area-inset-bottom)}#sv.au-over .au-place{background:var(--bg)}#sv.au-over .au-low{max-width:none;background:var(--bg)}#sv.au-over .au-low>*{max-width:608px;margin-left:auto;margin-right:auto}#sv.au-over:not(.au-on)>.au{pointer-events:none}'
     + '.au-place{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}.au-none{margin:auto;padding:0 32px;font-size:17px;color:var(--sub);text-align:center;text-wrap:pretty}'
     + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{display:flex;align-items:center;min-width:0;height:44px;margin:0 0 6px;border-radius:14px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));animation:au-new .25s ease-out}.au-said[hidden],.kb .au-said{display:none}#sv .au-t{flex:1;min-width:0;height:44px;padding:0 4px 0 16px;display:flex;align-items:center;gap:9px;background:none;border-radius:14px;font-size:15px;color:var(--sub);text-align:left}#sv .au-t.it_{font-size:16px;color:var(--ink)}.au-w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.au-d{flex:none;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}.au-s{flex:none;width:15px;height:15px;opacity:.8}.au-s svg,.au-x svg{display:block;width:100%;height:100%}.au-s.work_ svg{animation:au-turn 1.4s linear infinite}#sv .au-x{flex:none;width:44px;height:44px;display:grid;place-items:center;background:none;color:var(--sub)}.au-x i{width:15px;height:15px}@keyframes au-turn{to{transform:rotate(360deg)}}@keyframes au-new{from{opacity:0}}@media(prefers-reduced-motion:reduce){.au-said,.au-s.work_ svg{animation:none}}';
   var A = null, on = false, up = null, edge, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', away = {}, begun = false, LAST = 'sv.auto.page';
@@ -46,6 +46,9 @@
   function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden; }
   /* where the flame stands, in the window of the app */
   function spot() { var r = edge.lastChild.getBoundingClientRect(), f = window.frameElement.getBoundingClientRect(); return { left: f.left + r.left, bottom: f.top + r.bottom, width: r.width }; }
+  /* the same on its page, whose title begins beside it; and how long after a tap the flame has come to rest there */
+  function room() { var r = edge.lastChild.getBoundingClientRect(), e = edge.getBoundingClientRect(); return { left: Math.round(r.left - e.left), width: r.width - 6, feet: r.bottom - e.top }; }      /* its body ends 6 px before the picture does */
+  var LANDS = 420;
   /* A tap on the flame. Auto's page rises over what is there, which goes only once it is covered; and sinks away from it again. All of it in the flame's
    * own time (auto-flame.js), and at once for whoever wants less motion. */
   var over = null;
@@ -54,6 +57,7 @@
   function tap() {
     var top = sv().querySelector('.top'), low = view.lastChild, goes = !matchMedia('(prefers-reduced-motion: reduce)').matches && !!top.animate, HERE = { transform: 'none' }, BELOW;
     settle(); if (!goes) { on ? close() : show(); return; }
+    var b = sv().getBoundingClientRect(); view.style.setProperty('--au-l', b.left + 'px'); view.style.setProperty('--au-r', document.documentElement.clientWidth - b.right + 'px');      /* as wide as the page is: a phone that lies has it in a column */
     var shows = !on; over = { moves: [], t: setTimeout(settle, 450) }; sv().classList.add('au-over'); shows ? show() : close();
     BELOW = { transform: 'translateY(' + Math.ceil(innerHeight - place.getBoundingClientRect().top) + 'px)' };      /* one solid sheet: nothing is seen through it */
     over.moves = [place, low].map(function (e) { return shows ? moves(e, BELOW, HERE, { ms: 360, wait: 60, up: 1 }) : moves(e, HERE, BELOW, { ms: 260 }); })
@@ -69,7 +73,7 @@
   }
   function show() {
     if (!A) return; drop_(); front(); shut(); place.textContent = '';
-    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', went: went, failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now. It comes by itself; you can write meanwhile.')); } });
+    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', room: up && room(), lands: up && over ? Date.now() + LANDS : 0, went: went, failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now. It comes by itself; you can write meanwhile.')); } });
     stands();
   }
   function front() { if (window.CardTalk) CardTalk.close(true); on = true; sv().classList.add('au-on'); }
@@ -92,7 +96,7 @@
     if (!A || !window.AutoFrame) return;                /* not known yet: asked again with the next state */
     if (!A.opens || !free()) { asked = 0; return; }
     var s = soon = { f: null }; sv().classList.add('au-soon'); place.textContent = '';
-    s.f = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', went: went,
+    s.f = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', room: up && room(), went: went,
       state: function () { if (soon === s) setTimeout(function () { if (soon !== s) return; if (!free()) { drop_(); return; }
         clearTimeout(lateT); asked = 0; soon = null; open_ = s.f; front(); sv().classList.remove('au-soon'); stands(); }, 150); },       /* its fonts are in by then */
       failed: function () { if (soon === s) drop_(); } });
@@ -151,7 +155,7 @@
   function seen() { A.seen_at = newest().at; window.SUMMARY_TRANSPORT.seen({ ask: A.seen_key, at: A.seen_at, org: A.org }); button(); }
   function read(now) { clearTimeout(seenT); if (!on || !unread()) return; if (now) { seen(); drawn = ''; lines(); return; } seenT = setTimeout(function () { if (!on || document.hidden || !unread()) return; seen(); drawn = ''; lines(); }, 1200); }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { drawn = ''; if (on) lines(); } });
-  addEventListener('resize', function () { if (up && on) button(); });      /* the edge it stands on has moved */
+  addEventListener('resize', function () { if (!up || !on) return; button(); if (open_ && open_.room) open_.room(room()); });      /* the edge it stands on has moved */
   function send(text, files) {
     var m = { id: 'local' + Date.now(), who: 'you', text: text, files: [], at: new Date().toISOString(), state: 'sending' }; sending.push(m); lines();
     return Promise.resolve(files).then(function (got) {
