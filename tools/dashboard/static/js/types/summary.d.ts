@@ -364,6 +364,8 @@ export interface SummaryAutoV1 {
   org?: string;
   /** The stable id of its one design, whose newest version is its surface */
   design?: string;
+  /** Whether the front page opens on it, instead of keeping it behind its face */
+  opens?: boolean;
 }
 
 /**

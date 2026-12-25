@@ -56,6 +56,13 @@ def test_off_or_half_filled_nothing_of_it_is_there(w, row):
     assert w.auto() is None and w.write("Hello.").status_code == 404 and w.out == []
 
 
+@pytest.mark.parametrize("opens, says", [(None, False), (False, False), ("yes", False), (1, False), (True, True)])
+def test_the_front_page_opens_on_it_only_with_its_own_switch(opens, says):
+    them = auto.who({**ROW, **({} if opens is None else {"opens": opens})})
+    assert them["session"] == ROW["session"] and them.get("opens", False) is says
+    assert auto.for_page(them, [], "idle", lambda k, r: [], lambda lines: {"lines": lines}).get("opens", False) is says
+
+
 def test_an_unreadable_row_takes_nothing_else_with_it(w, monkeypatch):
     monkeypatch.setattr(auto, "read", lambda: 1 / 0)
     s = runtime.build_state()

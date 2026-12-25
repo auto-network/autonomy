@@ -1801,12 +1801,16 @@ function _recordLastSessionView(path) {
   } catch (_e) { /* private mode / quota — non-fatal */ }
 }
 
+// They come home, by the house or by starting the app: said to the page that is drawn next.
+let _opensHome = false;
+
 function _storedFrontPlace() {
   try { return JSON.parse(localStorage.getItem(_FRONT_PLACE_KEY)) || null; } catch (_e) { return null; }
 }
 
 // The installed app may be started again on the front page itself, with no history.
 function _frontPlaceOfARestart() {
+  if (window.navigator.standalone === true && window.location.pathname === '/summary' && !(history.state && history.state.front)) _opensHome = true;
   if (window.navigator.standalone === true && window.location.pathname === '/summary'
       && !(history.state && history.state.front) && _storedFrontPlace()) {
     history.replaceState({ ...history.state, front: _storedFrontPlace() }, '');
@@ -1830,6 +1834,7 @@ async function _landAtHome() {
     history.replaceState(start ? { from: '', front: _storedFrontPlace() } : history.state, '', '/summary' + window.location.hash);
   } catch (_e) { /* the address keeps ?home=1 */ }
   if (!start) return;
+  _opensHome = true;
   // A pending device enrollment OWNS this landing: the unlock flow routed here
   // deliberately so the profile drawer can greet with the enrollment dialog,
   // which immersive session views do not render. Jumping into the last session
@@ -1906,7 +1911,14 @@ function _samePage(a, b) {
 
 function navigateTo(path, opts) {
   // Home, at the place they left there, not its top.
-  if (path === '/') { path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; }
+  if (path === '/') {
+    path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; _opensHome = true;
+    // They are there already: the page may still lead to its beginning (auto.js).
+    if (path === window.location.pathname + window.location.search) {
+      _opensHome = false;
+      try { document.getElementById('summary-frame').contentWindow.AutoPage.home(); } catch (_e) { /* not drawn, or without it */ }
+    }
+  }
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
@@ -2132,6 +2144,8 @@ function renderSummaryFragment() {
   window.Autonomy._activePluginId = 'summary';
   _recordLastSessionView('/summary');
   window.FRONT_PAGE_PLACE = (history.state && history.state.front) || null;
+  window.FRONT_PAGE_OPENS = _opensHome;    // once: coming back to this entry is coming back, not coming home
+  _opensHome = false;
   // Its own address in the frame: the plain one is this whole app. What a link asks for goes along.
   const inner = new URLSearchParams(window.location.search);
   inner.delete('home');

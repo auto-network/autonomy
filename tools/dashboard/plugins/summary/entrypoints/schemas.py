@@ -396,6 +396,7 @@ class SummaryAutoV1(SettingSchema):
     session: str = field(default="", description="name@machine of the session")
     org: str = field(default="", description="The organization it runs in")
     design: str = field(default="", description="The stable id of its one design, whose newest version is its surface")
+    opens: bool = field(default=False, description="Whether the front page opens on it, instead of keeping it behind its face")
 
 
 LOOK_SET_ID = "summary.look"

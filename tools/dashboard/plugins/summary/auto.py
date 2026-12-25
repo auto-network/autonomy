@@ -45,13 +45,13 @@ def who(row: dict | None = None) -> dict:
     """{session, org, design} when Auto is on and all three are there; {} otherwise."""
     row = read() if row is None else row
     ok = row.get("on") is True and REF_RE.fullmatch(str(row.get("session") or "")) and row.get("org") and DESIGN_RE.fullmatch(str(row.get("design") or ""))
-    return {k: row[k] for k in ("session", "org", "design")} if ok else {}
+    return {**{k: row[k] for k in ("session", "org", "design")}, **({"opens": True} if row.get("opens") is True else {})} if ok else {}
 
 
 def for_page(them: dict, rows: list[tuple[str, dict]], state: str, said: Callable[[str, dict], list[dict]],
              talk: Callable[[list[dict]], dict]) -> dict[str, Any]:
-    """What the page gets: {org, to, state, design, machine, lines, seen_key?, seen_at?}."""
+    """What the page gets: {org, to, state, design, machine, opens?, lines, seen_key?, seen_at?}."""
     lines = [x for k, r in rows if is_its(r) for x in said(k, r)]
     return {"org": them["org"], "to": {"ref": them["session"], "label": "Auto"}, "state": state, "design": them["design"],
-            "machine": them["session"].partition("@")[2],
+            "machine": them["session"].partition("@")[2], **({"opens": True} if them.get("opens") else {}),
             **talk(sorted(lines, key=lambda y: (y["at"], y["who"] == "them"))[-LINES:])}
