@@ -388,3 +388,56 @@ def test_no_thread_reads_another_threads_frames_without_a_gil(tmp_path, monkeypa
                      loop_thread_ident=lambda: threading.get_ident())
     t.tick(); t.tick()
     assert "SPIKE" in dump.read_text()
+
+
+def test_a_worker_on_many_cores_for_long_writes_down_every_thread(tmp_path, monkeypatch):
+    """Which ones, and whether in the kernel or beneath Python: a stack can't
+    say it on a Python without a GIL."""
+    hz, clock = pt._CLK_TCK, [100.0]
+    worker = "python3 -c from multiprocessing.spawn import spawn_main"
+    fake, tids = FakeProc(tmp_path, self_pid=10), list(range(10, 40))
+    log = tmp_path / "perf-spikes.log"
+    t = pt.Telemetry(sampler=pt.Sampler(proc_root=str(tmp_path), self_pid=10, clock=lambda: clock[0]), dump_path=log)
+
+    def second(n, cores, ended=()):
+        """All *cores* busy: thread 10 for us, the others in the kernel."""
+        live = [tid for tid in tids if tid not in ended]
+        fake.set(10, int(n * cores * hz), worker, dict.fromkeys(live, 0))
+        for tid in live:
+            at = tmp_path / "10" / "task" / str(tid)
+            user, system = (n * hz, 0) if tid == 10 else (0, n * hz)
+            fields = ["R"] + ["0"] * 6 + [str(n * 7)] + ["0"] * 3 + [str(user), str(system)] + ["0"] * 30
+            (at / "stat").write_text("1 (a (b) c) " + " ".join(fields))
+            (at / "status").write_text(f"voluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t{n * 3}\n")
+            (at / "wchan").write_text("0" if tid == 10 else "mmap_lock_wait")
+        for tid in ended:
+            for f in (tmp_path / "10" / "task" / str(tid)).glob("*"):
+                f.unlink()
+        clock[0] += 1.0
+        t.tick()
+
+    def written():
+        return [b for b in log.read_text().split("\n\n") if "ALL THREADS" in b] if log.exists() else []
+
+    for n in range(1, 6):
+        second(n, 30)
+    assert written() == []                                  # four seconds could be anything
+    second(6, 30), second(7, 30, ended=(39,))
+    [one] = written()
+    rows = one.splitlines()[2:]
+    assert "user 100% system 2800%" in one and len(rows) == 29      # all of them, not the first eight
+    assert rows[0].split()[:6] in (["100%", "0%", "7", "3", "R", "-"], ["0%", "100%", "7", "3", "R", "mmap_lock_wait"])
+    assert sum("mmap_lock_wait" in r for r in rows) == 28
+    for n in range(8, 30):
+        second(n, 30, ended=(39,))
+    assert len(written()) == 1                              # once a minute
+    clock[0] += 60
+    for n in range(30, 33):
+        second(n, 5, ended=(39,))
+    assert len(written()) == 1                              # not on five cores
+
+
+def test_all_threads_of_this_very_process_are_read(monkeypatch):
+    found = pt.Sampler().all_threads()
+    import threading
+    assert threading.get_native_id() in found and all(len(v) == 6 and isinstance(v[1], int) for v in found.values())

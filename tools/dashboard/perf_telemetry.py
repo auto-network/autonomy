@@ -62,6 +62,11 @@ HOT_RATIO = 0.05
 MAX_STACKS = 12
 #: At most this many dumped samples per episode, then one line per second.
 MAX_DUMPS_PER_EPISODE = 20
+#: So many cores for so many seconds on end, and every thread of the worker is
+#: written down with where its time goes (:func:`render_all_threads`), at most
+#: once a minute. A stack can't say it: without a GIL none is read, and time
+#: spent beneath Python has none.
+ALL_THREADS_CORES, ALL_THREADS_AFTER_S, ALL_THREADS_EVERY_S = 10.0, 5, 60.0
 #: Lag histogram bucket bounds, seconds.
 LAG_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
 
@@ -204,6 +209,22 @@ class Sampler:
             return [int(t) for t in os.listdir(f"{self.proc_root}/{self.self_pid}/task") if t.isdigit()]
         except OSError:
             return []
+
+    def all_threads(self) -> dict[int, tuple]:
+        """``{tid: (state, user ticks, system ticks, page faults, switches it was
+        made to take, what it waits for in the kernel)}`` of the worker."""
+        out = {}
+        for tid in self._tids():
+            at = f"{self.proc_root}/{self.self_pid}/task/{tid}"
+            stat = _read_text(f"{at}/stat").rsplit(")", 1)[-1].split()
+            waits = _read_text(f"{at}/wchan")
+            made_to = re.search(r"nonvoluntary_ctxt_switches:\s*(\d+)", _read_text(f"{at}/status"))
+            try:
+                out[tid] = (stat[0], int(stat[11]), int(stat[12]), int(stat[7]) + int(stat[9]),
+                            int(made_to.group(1)) if made_to else 0, waits if waits not in ("", "0") else "-")
+            except (IndexError, ValueError):
+                continue                                    # it has ended
+        return out
 
     def sample(self, *, thread_names: dict[int, str] | None = None) -> Sample | None:
         now = self.clock()
@@ -486,6 +507,11 @@ class Telemetry:
         self._episode_dumps = 0
         self._in_episode = False
         self._episode_started = 0.0
+        self._hot_for = 0
+        self._before: tuple[float, dict[int, tuple]] | None = None
+        self._all_threads_at = float("-inf")
+        self._came_and_went: deque[tuple[int, int]] = deque(maxlen=60)
+        self._tids_seen: set[int] = set()
 
     # Called from the event-loop watchdog on every tick (cheap: a lock + adds).
     def note_lag(self, lag_s: float) -> None:
@@ -531,7 +557,25 @@ class Telemetry:
             for label, ratio in sample.by_thread_label().items():
                 self.thread_cpu_seconds[label] = self.thread_cpu_seconds.get(label, 0.0) + ratio * sample.elapsed
         self._maybe_dump(sample, idents)
+        self._maybe_all_threads(sample, names)
         return sample
+
+    def _maybe_all_threads(self, s: Sample, names: dict[int, str]) -> None:
+        tids = set(names)
+        if self._tids_seen:
+            self._came_and_went.append((len(tids - self._tids_seen), len(self._tids_seen - tids)))
+        self._tids_seen = tids
+        self._hot_for = self._hot_for + 1 if s.worker >= ALL_THREADS_CORES else 0
+        now = getattr(self.sampler, "clock", time.monotonic)()
+        if self._hot_for < ALL_THREADS_AFTER_S or now - self._all_threads_at < ALL_THREADS_EVERY_S:
+            self._before = None
+            return
+        threads, before = self.sampler.all_threads(), self._before
+        self._before = (now, threads)
+        if before is None or now <= before[0]:
+            return                                          # two looks, a second apart
+        self._all_threads_at, self._before = now, None
+        self._write(render_all_threads(s, names, before[1], threads, now - before[0], list(self._came_and_went)))
 
     # ── spikes ──
 
@@ -693,6 +737,25 @@ def _headline(s: Sample, reasons: list[str], *, short: bool = False) -> str:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s.at))
     head = f"{stamp} SPIKE {'; '.join(reasons)} | hottest process {top_proc} | hottest worker thread {top_thread}"
     return head if not short else head + " (episode continues; dump cap reached)"
+
+
+def render_all_threads(s: Sample, names: dict[int, str], before: dict[int, tuple], now: dict[int, tuple],
+                       elapsed: float, came_and_went: list[tuple[int, int]]) -> list[str]:
+    """Every thread of the worker over the last second. Mostly system time: the
+    kernel, memory or starting programs. Mostly user time that is no job's: the
+    interpreter or its allocator."""
+    rows = []
+    for tid, (state, user, system, faults, made_to, waits) in now.items():
+        old = before.get(tid, (state, user, system, faults, made_to, waits))
+        rows.append(((user - old[1]) / _CLK_TCK / elapsed * 100, (system - old[2]) / _CLK_TCK / elapsed * 100,
+                     faults - old[3], made_to - old[4], state, waits, tid, names.get(tid, "not a Python thread")))
+    rows.sort(key=lambda r: -(r[0] + r[1]))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s.at))
+    return ["", f"{stamp} ALL THREADS worker CPU {s.worker * 100:.0f}% | user {sum(r[0] for r in rows):.0f}% "
+                f"system {sum(r[1] for r in rows):.0f}% | {len(rows)} threads, in the last "
+                f"{len(came_and_went)} s {sum(c for c, _ in came_and_went)} began and {sum(w for _, w in came_and_went)} ended",
+            "      user  system  faults  preempted  state  waits for                 thread"] + [
+        f"    {u:5.0f}%  {y:5.0f}%  {f:6d}  {m:9d}  {st:<5}  {w[:24]:<24}  {tid} {name[:48]}" for u, y, f, m, st, w, tid, name in rows]
 
 
 def render_dump(s: Sample, reasons: list[str], idents: dict[int, int],
