@@ -253,6 +253,77 @@ it('Go back from the relay page: the choice stands as it was, and the next tap a
   assert.ok(steps.length && steps.every((s) => s === 2), steps.join());
 });
 
+/** The choice with its real checks of the names; *signedIn* says whether they are answered. */
+function withNames(offers, published = []) {
+  const { p } = page({ held: 'none', key: { beginHeld: async () => {
+    // As it really comes: the status is read, and the names asked about, before there is a sign-in.
+    p.reach = { recorded: false, default_machine: 'studio', address: { default_slug: 'maya', app: 'home' } };
+    p.reachSettle(); await p.clock();
+    p.signedIn = true; return { ok: true };
+  } } });
+  const clocks = [];
+  p.clock = async () => { clocks.splice(0).forEach((f) => f()); for (let i = 0; i < 6; i++) await tick(); };
+  const real = global.setTimeout;
+  p.refreshReach = async function () {};
+  p.asked = []; p.signedIn = false; p.startReachPolling = () => {};
+  window.dispatchEvent = () => {};
+  window.AutonomyRegistry = { offer: async () => { p.asked.push('offer'); return offers.shift(); } };
+  global.fetch = async (url, options) => {
+    if (url.startsWith('/api/network/remote-access/label/check')) {
+      p.asked.push(p.signedIn ? 'check' : 'check refused');
+      const q = new URLSearchParams(url.split('?')[1]), name = q.get('app_label') || q.get('label');
+      if (!p.signedIn) return { ok: false, status: 401, json: async () => ({ error: 'authentication required' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, [q.get('app_label') ? 'app_label' : 'label']: { ok: name !== 'platform', label: name, reason: 'That is reserved.' } }) };
+    }
+    if (url === '/api/network/remote-access/publish') { p.asked.push('publish ' + JSON.parse(options.body).mode); return published.shift() || { ok: true, json: async () => ({ ok: true, remote_access: { mode: 'local', recorded: true } }) }; }
+    return { ok: true, json: async () => ({}) };
+  };
+  p.newOrder = true; p.hasIdentity = false; p.heldName = 'Maya Chen'; p.reach = null; p.reachChoice = 'autonomy';
+  p.loadNames = async function () {};
+  p.with = async (go) => { global.setTimeout = (f, ms) => (ms === 250 ? (clocks.push(f), 0) : real(f, ms)); try { return await go(); } finally { global.setTimeout = real; } };
+  return p;
+}
+const bright = (p) => [p.step, p.reachBusy, p.reachCanSubmit(), p.reachMachineText(), p.reachLabelText(), p.reachError];
+
+it('Continue, Go back, Continue, Confirm: nothing red, and it goes on to publish', async () => {
+  const p = withNames(['back', 'chosen']);
+  await p.with(async () => {
+    await p.submitReach();
+    assert.ok(p.asked.includes('check refused'), 'the names were asked about while nobody was signed in');
+    assert.deepEqual([p.step, p.reachBusy, p.reachMachineText()], [2, false, '']);
+    await p.clock();
+    assert.deepEqual(bright(p), [2, false, true, '', 'Available', '']);
+    await p.submitReach();
+  });
+  assert.equal(p.asked.filter((x) => x === 'offer').length, 2);
+  assert.equal(p.asked.at(-1), 'publish autonomy');
+});
+
+it('and with no answer about the names at all Continue stays as well', async () => {
+  const p = withNames(['back', 'chosen']);
+  await p.with(async () => { await p.submitReach(); p.signedIn = false; await p.clock(); });
+  assert.deepEqual(bright(p), [2, false, true, '', '', '']);
+});
+
+it('Continue, Go back, This computer only: on to the end', async () => {
+  const p = withNames(['back']);
+  await p.with(async () => { await p.submitReach(); p.reachChoice = 'local'; assert.equal(p.reachCanSubmit(), true); await p.submitReach(); });
+  assert.deepEqual([p.asked.at(-1), p.reachError], ['publish local', '']);
+});
+
+it('Confirm, and publishing fails: its sentence, and Continue can be tapped again', async () => {
+  const p = withNames(['chosen'], [{ ok: false, status: 503, json: async () => ({ ok: false, error: 'not_published' }) }]);
+  await p.with(async () => { await p.submitReach(); await p.clock(); });
+  assert.ok(p.reachError);
+  assert.deepEqual([p.step, p.reachBusy, p.reachCanSubmit()], [2, false, true]);
+});
+
+it('a name that really cannot be had still holds Continue, with its sentence', async () => {
+  const p = withNames(['back']);
+  await p.with(async () => { await p.submitReach(); p.reachLabel = 'platform'; p.checkReachLabel(); await p.clock(); });
+  assert.deepEqual([p.reachCanSubmit(), p.reachLabelText()], [false, 'That is reserved.']);
+});
+
 it('Continue without it after a failure: the choice never went away and can be tapped again', async () => {
   const { p, steps } = atTheChoice({ offer: 'declined' });
   await p.submitReach();

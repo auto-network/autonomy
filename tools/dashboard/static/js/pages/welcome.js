@@ -768,19 +768,30 @@ function welcomeApp() {
       this.reachError = '';
       return this.submitReach();
     },
+    // A check that brought no judgement on the name (nobody is signed in just
+    // then, or no answer) is no refusal: nothing is said, Continue stays, and
+    // publishing looks at the name itself.
+    reachMayPass(check, name) {
+      return !!check && check.label === name && (check.ok || !!check.unjudged);
+    },
+    // Asked again once somebody is signed in.
+    reachCheckAgain() {
+      if (this.reachMachineCheck && this.reachMachineCheck.unjudged) this.checkReachMachine();
+      if (this.reachLabelCheck && this.reachLabelCheck.unjudged) this.checkReachLabel();
+    },
     reachCanSubmit() {
       if (this.reachChoice === 'autonomy' && this.namesMode()) {
         var m = (this.reachMachine || '').trim().toLowerCase();
-        var mOk = !m || (this.reachMachineCheck && this.reachMachineCheck.ok && this.reachMachineCheck.label === m);
+        var mOk = !m || this.reachMayPass(this.reachMachineCheck, m);
         // A name that can't be checked goes on with today's kind of address.
         var c = this.reachNameCheck;
         return mOk && (this.reachNameOk() || !!(c && c.state === 'unknown'));
       }
       if (this.reachChoice === 'autonomy') {
         var label = (this.reachLabel || '').trim();
-        var labelOk = !label || (this.reachLabelCheck && this.reachLabelCheck.ok && this.reachLabelCheck.label === label.toLowerCase());
+        var labelOk = !label || this.reachMayPass(this.reachLabelCheck, label.toLowerCase());
         var machine = (this.reachMachine || '').trim().toLowerCase();
-        var machineOk = !machine || (this.reachMachineCheck && this.reachMachineCheck.ok && this.reachMachineCheck.label === machine);
+        var machineOk = !machine || this.reachMayPass(this.reachMachineCheck, machine);
         return labelOk && machineOk;
       }
       if (this.reachChoice === 'tailscale') return /^https?:\/\/[^\s/]+$/.test((this.reachOrigin || '').trim());
@@ -796,12 +807,13 @@ function welcomeApp() {
       if (!label) return '';
       if (!this.reachLabelCheck) return 'Checking…';
       if (this.reachLabelCheck.ok) return 'Available';
+      if (this.reachLabelCheck.unjudged) return '';
       return this.reachLabelCheck.reason || 'Not available.';
     },
     reachMachineText() {
       var machine = (this.reachMachine || '').trim();
       if (!machine || !this.reachMachineCheck) return '';
-      if (this.reachMachineCheck.ok) return '';
+      if (this.reachMachineCheck.ok || this.reachMachineCheck.unjudged) return '';
       return this.reachMachineCheck.reason || 'Use letters, digits and hyphens for this computer\u2019s name.';
     },
     checkReachMachine() {
@@ -818,9 +830,9 @@ function welcomeApp() {
           var r = body && body.app_label;
           self.reachMachineCheck = r ? { ok: !!r.ok, label: r.label || machine,
             reason: r.ok ? '' : 'Use letters, digits and hyphens for this computer\u2019s name.' }
-            : { ok: false, label: machine, reason: 'This name could not be checked. Try again in a moment.' };
+            : { ok: false, label: machine, unjudged: true };
         } catch (e) {
-          self.reachMachineCheck = { ok: false, label: machine, reason: 'This name could not be checked. Try again in a moment.' };
+          self.reachMachineCheck = { ok: false, label: machine, unjudged: true };
         }
       }, 250);
     },
@@ -835,11 +847,9 @@ function welcomeApp() {
           var response = await fetch('/api/network/remote-access/label/check?label=' + encodeURIComponent(label), { cache: 'no-store' });
           var body = await response.json().catch(function () { return {}; });
           if ((self.reachLabel || '').trim() !== label) return;   // superseded
-          self.reachLabelCheck = (body && body.label) || { ok: false, reason: response.status === 503
-            ? 'This dashboard cannot check names right now. Try again in a moment.'
-            : 'This name could not be checked. Try again, or choose another name.' };
+          self.reachLabelCheck = (body && body.label) || { ok: false, label: label.toLowerCase(), unjudged: true };
         } catch (e) {
-          self.reachLabelCheck = { ok: false, reason: 'This dashboard cannot check names right now. Try again in a moment.' };
+          self.reachLabelCheck = { ok: false, label: label.toLowerCase(), unjudged: true };
         }
       }, 250);
     },
@@ -872,6 +882,7 @@ function welcomeApp() {
         }
         var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
         if (choice === 'back') {      // Go back: the choices as they were, nothing recorded
+          this.reachCheckAgain();
           this.reachBusy = false;
           return;
         }
@@ -1373,6 +1384,7 @@ function welcomeApp() {
       // is asked for behind it.
       if (!this.reach) this.reach = { recorded: false };
       await ob.beginHeld({ name: this.heldName });
+      this.reachCheckAgain();       // between the key and its sign-in nobody was there to ask
       this.refreshReach();
       this.hasIdentity = true;
       this.heldUnfinished = true;
