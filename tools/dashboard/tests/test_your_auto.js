@@ -120,3 +120,17 @@ it('its mouth moves only while it speaks', () => {
   played[0].onended();
   assert.ok(!me.classList.contains('ya-talks'));
 });
+
+it('folded: Auto and its sentence, and one line that opens the choice and closes it', () => {
+  YA.mount(host(), {}, null, true);
+  const more = w.document.querySelector('.ya-more'), choice = w.document.querySelector('.ya-choice');
+  assert.deepEqual([more.textContent, choice.hidden], ['Make Auto yours', true]);
+  more.click();
+  assert.deepEqual([more.textContent, choice.hidden, more.getAttribute('aria-expanded')], ['Done', false, 'true']);
+  w.document.querySelectorAll('.ya-voice')[1].click();
+  assert.equal(choice.hidden, false, 'a choice leaves it open');
+  more.click();
+  assert.equal(choice.hidden, true);
+  YA.mount(host(), {});
+  assert.deepEqual([w.document.querySelector('.ya-more').hidden, w.document.querySelector('.ya-choice').hidden], [true, false]);
+});

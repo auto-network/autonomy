@@ -1,10 +1,15 @@
 /* Your own Auto (your-auto.js): the figure, what it says, and its voices. */
 .ya { display: grid; gap: 14px; min-width: 0; }
-.ya-top { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 126px; }
+.ya-top { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 16px; align-items: start; }
+.ya-beside { display: grid; min-width: 0; }
+.ya-foot { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+.ya .ya-more { min-height: 44px; font-size: 15px; color: var(--ob-link, #a5b4fc); }
+.ya-more[hidden], .ya-choice[hidden] { display: none; }
+.ya-choice { display: grid; gap: 14px; }
 .ya button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .ya .ya-me { width: 92px; height: 92px; margin-top: 14px; }
 .ya-me svg, .ya-look svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.ya-said { margin: 0; font-size: 18px; line-height: 1.35; text-wrap: pretty; }
+.ya-said { margin: 0; min-height: 6.75em; display: block; font-size: 18px; line-height: 1.35; text-wrap: pretty; }
 .ya-looks { display: flex; gap: 10px; }
 .ya-looks[hidden] { display: none; }
 .ya .ya-look { width: 60px; height: 60px; padding: 7px; border-radius: 16px; background: var(--ob-bg2, rgba(127, 127, 127, .14)); }
@@ -13,7 +18,9 @@
 .ya-voice b { font-weight: 600; font-size: 16px; }
 .ya-voice span { font-size: 13.5px; color: var(--ob-ink3, #9ca3af); }
 .ya [aria-pressed="true"]:not(.ya-quiet) { box-shadow: inset 0 0 0 2px var(--ob-act, #7c74ff); }
-.ya .ya-quiet { justify-self: start; min-height: 44px; font-size: 14px; color: var(--ob-ink3, #9ca3af); }
+.ya .ya-quiet { width: 44px; height: 44px; margin-left: auto; display: grid; place-items: center; color: var(--ob-ink3, #9ca3af); }
+.ya-quiet svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ya-quiet[aria-pressed="true"] .ya-off, .ya-quiet[aria-pressed="false"] .ya-on { display: none; }
 .ya button:focus-visible { outline: 2px solid var(--ob-ring, #818cf8); outline-offset: 2px; border-radius: 16px; }
 /* While it speaks: the open mouth in place of the smile. */
 .ya-talks [data-p="smile"] { opacity: 0; }
@@ -28,4 +35,5 @@
 .welcome.ob-theme .ya .ya-look { padding: 7px !important; border-radius: 16px !important; }
 .welcome.ob-theme .ya .ya-voice { padding: 8px 13px !important; border-radius: 14px !important; min-height: 58px; align-content: center; }
 .welcome.ob-theme .ya [aria-pressed="true"]:not(.ya-quiet) { box-shadow: inset 0 0 0 2px var(--ob-act, #5B52F0) !important; }
-.welcome.ob-theme .ya .ya-quiet { min-height: 44px; color: var(--ob-ink3) !important; font-size: 14px !important; }
+.welcome.ob-theme .ya .ya-quiet { min-height: 44px; color: var(--ob-ink3) !important; }
+.welcome.ob-theme .ya .ya-more { min-height: 44px; color: var(--ob-link) !important; font-size: 15px !important; }
