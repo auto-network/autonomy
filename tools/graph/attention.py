@@ -192,10 +192,16 @@ def _where(place: dict, comment: bool) -> str:
     return "auto" if place.get("kind") == "overview" and not comment else "page"
 
 
+_PERSONA = re.compile(r"[0-9a-f]{64}")
+
+
 def page_lines(known: Known) -> list[dict]:
     """A line for each thing the operator wrote or chose on the front page."""
     def mine(row: dict) -> bool:
-        return not (row.get("by") and known.me and row["by"] not in known.me)
+        """Only a persona can be another member's. Without one the row has the
+        sign-in or the session it was written by, and is the person's own."""
+        by = str(row.get("by") or "")
+        return not (known.me and _PERSONA.fullmatch(by)) or by in known.me
 
     out, answered = [], set()
     for key, row in known.answers:

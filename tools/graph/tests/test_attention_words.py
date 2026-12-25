@@ -107,6 +107,12 @@ def test_what_another_member_wrote_is_not_theirs(db):
     assert texts(db, known) == ["From me"]
 
 
+@pytest.mark.parametrize("by", ["c" * 32, "auto-1", "operator", ""])
+def test_a_front_page_message_filed_without_a_persona_is_theirs(db, by):
+    """In an organization where they have none it has their sign-in instead."""
+    assert texts(db, Known(messages=[message("0a1b2c3d", "From me", 4, by=by)], me={ME})) == ["From me"]
+
+
 def test_a_members_words_stay_with_them_whichever_way_a_session_asks(db):
     hers = session(db, "auto-hers")
     said(db, hers, "My own secret plan", 5, turn=3)
