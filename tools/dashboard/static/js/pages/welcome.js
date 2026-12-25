@@ -1415,17 +1415,14 @@ function welcomeApp() {
       if (!this.yourAuto || !A || !window.AutoMoves || this._auto) return;
       if (!this.auto) this.auto = A.defaults();
       var host = document.createElement('div');
-      this._auto = A.mount(host, this.auto, () => this.keepBegun());
+      this._auto = A.mount(host, this.auto, () => this.keepBegun(), true);
       this._auto.host = host;
-      this._auto.top = host.querySelector('.ya-top');
       if (speaks) this._auto.greet();
     },
-    // What it says stands above the question, what is chosen below the picture.
-    async placeAuto(above, below) {
+    // It stands above the question, its choice folded away.
+    async placeAuto(place) {
       if (this.yourAuto && !this._auto) { await this.loadAuto(); this.makeAuto(false); }
-      if (!this._auto || !above || !below) return;
-      above.appendChild(this._auto.top);
-      below.appendChild(this._auto.host);
+      if (this._auto && place) place.appendChild(this._auto.host);
     },
     // The key, held until the password is saved (the key's part,
     // network-onboarding.js); the picture is stored once it exists.
