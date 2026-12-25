@@ -502,6 +502,17 @@
       align-items: center; justify-content: center; gap: 8px;
       font-size: 15px; font-weight: 550; color: var(--fp-soft); background: none; border: 0;
     }
+    /* Auto's flame, right beside the menu button (js/lib/auto-flame.js): 28 px in a finger's 44. Down on
+       Auto's page it is the same button and the same picture, 40 px, standing on its feet. */
+    #auto-flame { display: none; }
+    body.front-page #auto-flame:not([hidden]) {
+      position: absolute; left: calc(var(--page-gutter) + env(safe-area-inset-left, 0px) + 40px); top: auto; z-index: 2; width: 44px; height: 44px; padding: 0; border: 0; background: none;
+      display: block; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    }
+    #auto-flame:focus-visible { outline: none; } #auto-flame:focus-visible img { outline: 2px solid #60a5fa; outline-offset: 3px; border-radius: 12px; }
+    #auto-flame span { position: absolute; inset: 0; display: block; }
+    #auto-flame img { position: absolute; left: 2px; bottom: 2px; width: 40px; height: 40px; transform: translateY(-6px) scale(.7); transform-origin: 50% 100%; }
+    #auto-flame i { position: absolute; right: 6px; top: 6px; width: 9px; height: 9px; border-radius: 9px; background: #4fc07a; box-shadow: 0 0 0 2px var(--fp-bg); }
     /* What the app does by itself, left of the status (js/lib/front-notices.js).
        On the front page it takes the place of the restart bar. */
     #front-page-notices, #front-page-notices-panel { display: none; }
@@ -524,6 +535,13 @@
     .fn-icon :is(.fill, .turn) { transform: rotate(-90deg); transform-origin: 13px 13px; }
     .fn-icon .fill { transition: stroke-dasharray .7s linear; }
     .fn-icon .turn { animation: front-page-turn 1.5s linear infinite; }
+    /* Beside the flame a notice moves over, and then there is no room to center the words: they keep clear of both sides. */
+    @media (max-width: 899px) {
+      body.front-page #auto-flame:not([hidden]) ~ #front-page-status { left: 94px; right: 94px; }
+      body.front-page #auto-flame:not([hidden]) ~ #front-page-notices:not([hidden]) { left: 90px; }
+      body.front-page #auto-flame:not([hidden]) ~ #front-page-notices:not([hidden]) ~ #front-page-status { left: 136px; right: 60px; }
+      body.front-page #auto-flame:not([hidden]) ~ #front-page-notices:has(> :nth-child(2)) ~ #front-page-status { left: 158px; right: 60px; }
+    }
     #front-page-notices .fn-icon { animation: fn-come .34s cubic-bezier(.22,.9,.28,1); }
     @keyframes fn-come { from { transform: scale(.4); opacity: 0; } }
     body.front-page #front-page-notices-panel {
@@ -1866,6 +1884,14 @@
       z-index: 10;
       padding: 0 22px max(0px, calc(var(--sab) - 8px)) 0;
     }
+    /* On a phone's session page the box has the same air all around: 16 to the
+       line above it, 16 to the right edge, as iOS leaves below it and the plus
+       has on its left. Padding above the first thing in it, so a picture's row
+       keeps its place beside the box. Spacing only: where the box stands is
+       decided from its lower edge, which this does not touch. */
+    @media (max-width: 767px) {
+      .session-viewer[data-mode="page"] .sv-input { padding-top: 9px; padding-right: 8px; }
+    }
     .sv-input-row {
       display: flex;
       align-items: center;
@@ -2444,6 +2470,8 @@
           </svg>
         </button>
       </div>
+      <!-- Auto's flame (js/lib/auto-flame.js): only at home, only where Auto is on. -->
+      <button type="button" id="auto-flame" hidden></button>
       <button type="button" id="front-page-notices" aria-haspopup="dialog" aria-expanded="false" hidden></button>
       <button type="button" id="front-page-status"><i aria-hidden="true"></i><span></span></button>
       <div id="app-topbar-slot" class="order-4 hidden items-center gap-2"></div>
@@ -3007,6 +3035,7 @@
   <script src="/static/js/lib/haptics.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/status-shape.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/way-back.js?v=__STATIC_VERSION__"></script>
+  <script src="/static/js/lib/auto-flame.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/front-notices.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-store.js?v=__STATIC_VERSION__"></script>
   <script src="/static/js/lib/voice-capture.js?v=__STATIC_VERSION__"></script>

@@ -66,7 +66,129 @@
    "background": 0.3,
    "unknown": 0.5,
    "calls": 900,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0.229,
+     "background": 0.021,
+     "unknown": 0.036
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1797573600,
@@ -74,7 +196,129 @@
    "background": 0.8,
    "unknown": 0,
    "calls": 901,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.3,
+     "background": 0.057,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1797660000,
@@ -82,7 +326,129 @@
    "background": 0.3,
    "unknown": 0,
    "calls": 902,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.136,
+     "background": 0.021,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1797746400,
@@ -90,7 +456,129 @@
    "background": 2.4,
    "unknown": 0,
    "calls": 903,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.079,
+     "background": 0.171,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1797832800,
@@ -98,7 +586,129 @@
    "background": 1.0,
    "unknown": 0,
    "calls": 904,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.336,
+     "background": 0.071,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1797919200,
@@ -106,7 +716,129 @@
    "background": 0.5,
    "unknown": 0,
    "calls": 905,
-   "uncounted": 12
+   "uncounted": 12,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0.436,
+     "background": 0.036,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   },
   {
    "at": 1798005600,
@@ -114,7 +846,129 @@
    "background": 0.6,
    "unknown": 0,
    "calls": 906,
-   "uncounted": 0
+   "uncounted": 0,
+   "hours": [
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 1.1,
+     "background": 0.1,
+     "unknown": 0.0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    },
+    {
+     "sessions": 0,
+     "background": 0,
+     "unknown": 0
+    }
+   ]
   }
  ],
  "background": {

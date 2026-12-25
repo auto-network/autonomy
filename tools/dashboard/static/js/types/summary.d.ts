@@ -14,6 +14,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAreasV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAutoV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentSpeechV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
@@ -232,7 +233,7 @@ export interface SessionAskV1 {
  * Access pattern: keyed_per_entity (key strategy: subject:ask)
  */
 export interface AskSeenV1 {
-  /** ISO-8601 (UTC, seconds): the card's newest change the operator saw; for away:asked:<request>, when it was dismissed and its state then, <time>/<state>; for any away: mark that was undone, <time>/open/<what counts instead, mostly nothing> (seen.py) */
+  /** ISO-8601 (UTC, seconds): the card's newest change the operator saw; for looked:<card>, when it last lay on top before them, which the order of the cards goes by; for away:asked:<request>, when it was dismissed and its state then, <time>/<state>; for any away: mark that was undone, <time>/open/<what counts instead, mostly nothing> (seen.py) */
   at: string;
 }
 
@@ -351,6 +352,23 @@ export interface SummaryLookV1 {
 }
 
 /**
+ * summary.auto#1
+ * Access pattern: singleton (key strategy: fixed:auto)
+ */
+export interface SummaryAutoV1 {
+  /** Whether Auto is on the front page */
+  on?: boolean;
+  /** name@machine of the session */
+  session?: string;
+  /** The organization it runs in */
+  org?: string;
+  /** The stable id of its one design, whose newest version is its surface */
+  design?: string;
+  /** Whether the front page opens on it, instead of keeping it behind its face */
+  opens?: boolean;
+}
+
+/**
  * document.speech#1
  * Access pattern: singleton (key strategy: fixed:speech)
  */
@@ -372,7 +390,7 @@ export interface SessionMessageV1 {
   text: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
-  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, {kind: check | closed, ref: request id, about, of, back} (lines.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them */
+  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, {kind: check | closed, ref: request id, about, of, back} (lines.py), or {kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
   showing?: Record<string, unknown>;

@@ -65,6 +65,8 @@ async function check(size, kind, code) {
   await check(phone, 'empty', `out.saysItOnce=(D.body.innerText.match(/Nothing needs you/g)||[]).length===1&&gone()&&row().join()==='3 quiet';out.andOffersToHaveItWritten=all('.stack .plain').map(b=>b.textContent).join()==='Have this written'&&!all('.stack .opt').length&&!$('.stack .why');
     next(t=>{t[2].asks=[${JSON.stringify(ask('q7'))}]});await wait(1200);out.thenAQuestion=$('.card').dataset.id==='q7'&&row().join()==='Section d,2 quiet';`);
   for (const size of [phone, desk]) await check(size, 'told', `const c=()=>$('.card,.big.info'),b=()=>[...c().querySelectorAll('button')].find(x=>x.textContent==='Good for now');
+    // it opens on the section with a question; what is only told comes after it
+    if(innerWidth<900){out.aQuestionLeads=$('.card').dataset.id==='q3';$('.topics [data-id=a]').click();await wait(900)}
     out.aStatusCanBeDismissed=!!b()&&b().getBoundingClientRect().height>=44;b().click();await wait(900);
     out.itsSectionIsLeft=!row().includes('Section a')&&D.querySelector('.topics [aria-selected=true], .big.at')!==null&&!/desk is ready/.test($('.stack').textContent+$('.wall').textContent);
     out.andWaitsWithTheQuietOnes=row().pop()==='3 quiet';out.told=sent.some(m=>m.gone==='status:a'&&m.at===${JSON.stringify(written.at)});

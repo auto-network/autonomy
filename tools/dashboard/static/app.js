@@ -1801,12 +1801,17 @@ function _recordLastSessionView(path) {
   } catch (_e) { /* private mode / quota — non-fatal */ }
 }
 
+// They come home, by the house ('house') or by starting the app (true): said to the page that is drawn next.
+let _opensHome = false;
+
 function _storedFrontPlace() {
   try { return JSON.parse(localStorage.getItem(_FRONT_PLACE_KEY)) || null; } catch (_e) { return null; }
 }
 
 // The installed app may be started again on the front page itself, with no history.
 function _frontPlaceOfARestart() {
+  if (new URLSearchParams(window.location.search).get('card')) return;    // a link to one card: that one, not the place from before
+  if (window.navigator.standalone === true && window.location.pathname === '/summary' && !(history.state && history.state.front)) _opensHome = true;
   if (window.navigator.standalone === true && window.location.pathname === '/summary'
       && !(history.state && history.state.front) && _storedFrontPlace()) {
     history.replaceState({ ...history.state, front: _storedFrontPlace() }, '');
@@ -1830,6 +1835,7 @@ async function _landAtHome() {
     history.replaceState(start ? { from: '', front: _storedFrontPlace() } : history.state, '', '/summary' + window.location.hash);
   } catch (_e) { /* the address keeps ?home=1 */ }
   if (!start) return;
+  _opensHome = true;
   // A pending device enrollment OWNS this landing: the unlock flow routed here
   // deliberately so the profile drawer can greet with the enrollment dialog,
   // which immersive session views do not render. Jumping into the last session
@@ -1906,7 +1912,16 @@ function _samePage(a, b) {
 
 function navigateTo(path, opts) {
   // Home, at the place they left there, not its top.
-  if (path === '/') { path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; }
+  if (path === '/') {
+    path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; _opensHome = 'house';
+    // They are there already: what they haven't looked at for the longest time comes to the top, and the page may still lead to its beginning (auto.js).
+    if (path === window.location.pathname + window.location.search) {
+      _opensHome = false;
+      const there = document.getElementById('summary-frame');
+      try { there.contentWindow.SUMMARY_VIEW.home(); } catch (_e) { /* not drawn */ }
+      try { there.contentWindow.AutoPage.home(); } catch (_e) { /* not drawn, or without it */ }
+    }
+  }
   if (path === window.location.pathname + window.location.search) return;
   _recordOperatorActivity();
   const fromPath = window.location.pathname;
@@ -2099,6 +2114,11 @@ function _frontPageStatus(frame) {
 // capsule doesn't stand over the page. This is looks alone: nothing is claimed,
 // stopped or cleared, and a microphone that is on, or words not sent yet, are
 // never hidden. Returns what undoes it.
+//
+// With front_page.own_microphone the page has its own microphone, in the box
+// they write in, and nothing of the capsule is ever there. So nothing may listen
+// there unseen: what isn't that microphone's (surfaceClaim) is paused on the
+// way in. Its words stay with their session, where it is again, paused.
 function _quietCapsuleOnFrontPage() {
   let effect = null;
   const watch = () => {
@@ -2108,7 +2128,10 @@ function _quietCapsuleOnFrontPage() {
       const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
         && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
         && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
-      document.body.classList.toggle('front-capsule-away', atRest);
+      const own = !!voice && !!flags && flags.get('front_page.own_microphone') === true;
+      document.body.classList.toggle('front-capsule-away', atRest || own);
+      document.body.classList.toggle('front-own-microphone', own);
+      if (own && !voice.surfaceClaim && (voice.micMode === 'listening' || voice.micMode === 'vad_paused')) voice.setMicMode('muted');
     });
   };
   // Opened directly at /summary, this runs before Alpine is loaded (base.html defers it).
@@ -2117,7 +2140,7 @@ function _quietCapsuleOnFrontPage() {
   return () => {
     document.removeEventListener('alpine:initialized', watch);
     if (effect) Alpine.release(effect);
-    document.body.classList.remove('front-capsule-away');
+    document.body.classList.remove('front-capsule-away', 'front-own-microphone');
   };
 }
 
@@ -2132,6 +2155,8 @@ function renderSummaryFragment() {
   window.Autonomy._activePluginId = 'summary';
   _recordLastSessionView('/summary');
   window.FRONT_PAGE_PLACE = (history.state && history.state.front) || null;
+  window.FRONT_PAGE_OPENS = _opensHome;    // once: coming back to this entry is coming back, not coming home
+  _opensHome = false;
   // Its own address in the frame: the plain one is this whole app. What a link asks for goes along.
   const inner = new URLSearchParams(window.location.search);
   inner.delete('home');
@@ -2222,6 +2247,12 @@ function renderSummaryFragment() {
       frame.contentWindow.SUMMARY_NEXT(status.dataset.go);
     }
   };
+  // Auto's flame beside the menu button: the page in the frame says what it looks like and
+  // where it stands when Auto's page is open; a tap is the page's to answer.
+  const flame = window.AutoFlame.mount(document.getElementById('auto-flame'), {
+    tap: () => { try { frame.contentWindow.AutoPage.tap(); } catch (_e) { /* the page isn't there */ } },
+  });
+  window.AUTO_FLAME = (what) => flame.set(what);
   // The page says what it looks like now, and the header around it matches.
   window.FRONT_PAGE_LOOK = ({ bg, ink, day }) => {
     // Kept on the device, so the next start has the right colors before the page is there (base.html).
@@ -2272,6 +2303,8 @@ function renderSummaryFragment() {
     }
     window.closeSidebar();
     delete window.FRONT_PAGE_LOOK;
+    delete window.AUTO_FLAME;
+    flame.stop();
     ['--fp-bg', '--fp-ink', '--fp-dot', '--fp-shade'].forEach((k) => document.body.style.removeProperty(k));
     document.body.classList.remove('front-page');
     window.dispatchEvent(new Event('resize'));

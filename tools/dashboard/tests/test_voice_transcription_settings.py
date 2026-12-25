@@ -92,3 +92,12 @@ def test_read_error_returns_all_defaults(monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_words_to_put_right_come_as_they_can_be_used(monkeypatch):
+    monkeypatch.setattr(vts.settings_ops, "read_set", lambda *a, **k: _members(
+        {"words": {" Otto ": "Auto", "shed  door": "Shedoor", "": "x", "blank": " ", "number": 3, "long" * 30: "x"}}))
+    assert vts.resolve_transcription_config().words == {"otto": "Auto", "shed door": "Shedoor"}
+    for other in (None, ["otto"], "otto"):
+        monkeypatch.setattr(vts.settings_ops, "read_set", lambda *a, _o=other, **k: _members({"words": _o}))
+        assert vts.resolve_transcription_config().words == {}

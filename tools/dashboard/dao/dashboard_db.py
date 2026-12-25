@@ -644,6 +644,10 @@ def _init_db(db_path: Path | None) -> None:
         except sqlite3.OperationalError:
             _conn.execute(f"ALTER TABLE token_usage ADD COLUMN {column} {declared}")
             _conn.commit()
+    try:
+        _ensure_usage_sums(_conn)
+    except sqlite3.Error:               # sums for a screen: the ledger's next sweep makes them
+        logger.exception("dashboard_db: the calls could not be added up yet")
     logger.info("dashboard_db: initialised at %s", path)
 
 
@@ -1611,6 +1615,72 @@ _USAGE_EVENT_COLUMNS = (
     "event_key", "tmux_name", "at", "kind", "harness", "account", "org",
     "model", *USAGE_COMPONENTS, "detail", "use", "paid_by", "provider", "run_id", "duration_ms", "cost_usd",
 )
+
+
+#: The sums a screen reads are of quarter hours: every time zone's midnight is
+#: the start of one.
+USAGE_SLOT_S = 900
+#: How long they are kept. The screens look back a week at most; what is older
+#: is in the settled days (tokens_rollup).
+USAGE_SUMS_KEPT_S = 10 * 86400
+_SUM_KEYS = ("account", "harness", "tmux_name", "run_id", "use", "paid_by", "org", "model")
+
+
+def _ensure_usage_sums(conn: sqlite3.Connection) -> None:
+    """``token_usage_sums``: the calls of ``token_usage`` added up by quarter
+    hour, session, account, use and model, so that a week is a few thousand rows
+    however many calls it had.
+
+    The database keeps it in step itself, in the transaction that records or
+    corrects a call, so nobody who writes ``token_usage`` has to know of it. It
+    holds nothing that isn't there, and is filled from it once. In the same step
+    the call's day is counted up in ``token_usage_settled.touched``: only such a
+    day has to be settled again (tokens_rollup)."""
+    there = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'token_usage_sums'"
+    if conn.execute(there).fetchone():
+        return
+    key = lambda row: ", ".join([f"CAST({row}at / {USAGE_SLOT_S} AS INTEGER)", *(f"COALESCE({row}{c}, '')" for c in _SUM_KEYS)])
+    sums = {"calls": "1", **{c: "{0}" + c for c in USAGE_COMPONENTS}, "cost_usd": "COALESCE({0}cost_usd, 0)", "cost_unknown": "({0}cost_usd IS NULL)", "duration_ms": "COALESCE({0}duration_ms, 0)"}
+    keys = ", ".join(("slot", *_SUM_KEYS))
+    add = (f"INSERT INTO token_usage_sums ({keys}, {', '.join(sums)}) VALUES ({key('NEW.')}, {', '.join(v.format('NEW.') for v in sums.values())}) "
+           f"ON CONFLICT ({keys}) DO UPDATE SET {', '.join(f'{c} = {c} + excluded.{c}' for c in sums)};")
+    of_old = f"({keys}) = ({key('OLD.')})"
+    take = (f"UPDATE token_usage_sums SET {', '.join(f'{c} = {c} - ' + v.format('OLD.') for c, v in sums.items())} WHERE {of_old}; "
+            f"DELETE FROM token_usage_sums WHERE {of_old} AND calls <= 0;")
+    touch = lambda row: (f"INSERT INTO token_usage_settled (day, digest, touched) VALUES (date({row}at, 'unixepoch'), '', 1) "
+                         "ON CONFLICT (day) DO UPDATE SET touched = touched + 1;")
+    counted = ("kind", "at", *_SUM_KEYS, *USAGE_COMPONENTS, "cost_usd", "duration_ms")
+    differs = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in counted)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute(there).fetchone():          # another process may have been first
+            if "touched" not in {r[1] for r in conn.execute("PRAGMA table_info(token_usage_settled)")}:
+                conn.execute("ALTER TABLE token_usage_settled ADD COLUMN touched INTEGER NOT NULL DEFAULT 0")
+            # Every day there is once more: calls may have come while nobody marked them.
+            conn.execute("INSERT INTO token_usage_settled (day, digest, touched) SELECT DISTINCT date(at, 'unixepoch'), '', 1 FROM token_usage WHERE kind = 'usage' "
+                         "ON CONFLICT (day) DO UPDATE SET touched = 1")
+            conn.execute(f"CREATE TABLE token_usage_sums (slot INTEGER NOT NULL, {', '.join(f'{c} TEXT NOT NULL' for c in _SUM_KEYS)}, "
+                         f"{', '.join(f'{c} REAL NOT NULL' if c == 'cost_usd' else f'{c} INTEGER NOT NULL' for c in sums)}, PRIMARY KEY ({keys})) WITHOUT ROWID")
+            conn.execute(f"INSERT INTO token_usage_sums SELECT {key('')}, {', '.join('SUM(' + v.format('') + ')' for v in sums.values())} "
+                         f"FROM token_usage WHERE kind = 'usage' AND at >= ? GROUP BY {', '.join(str(n + 1) for n in range(len(_SUM_KEYS) + 1))}",
+                         (time.time() - USAGE_SUMS_KEPT_S,))
+            for name in ("add", "take", "change"):
+                conn.execute(f"DROP TRIGGER IF EXISTS token_usage_sums_{name}")
+            conn.execute(f"CREATE TRIGGER token_usage_sums_add AFTER INSERT ON token_usage WHEN NEW.kind = 'usage' BEGIN {add} {touch('NEW.')} END")
+            conn.execute(f"CREATE TRIGGER token_usage_sums_take AFTER DELETE ON token_usage WHEN OLD.kind = 'usage' BEGIN {take} {touch('OLD.')} END")
+            conn.execute(f"CREATE TRIGGER token_usage_sums_change AFTER UPDATE ON token_usage WHEN OLD.kind = 'usage' AND NEW.kind = 'usage' AND ({differs}) BEGIN {take} {add} {touch('OLD.')} {touch('NEW.')} END")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def prune_usage_sums(conn: sqlite3.Connection, *, now: float) -> int:
+    """Drop the sums past :data:`USAGE_SUMS_KEPT_S`; the calls themselves stay."""
+    _ensure_usage_sums(conn)
+    gone = conn.execute("DELETE FROM token_usage_sums WHERE slot < ?", (int((now - USAGE_SUMS_KEPT_S) // USAGE_SLOT_S),)).rowcount
+    conn.commit()
+    return gone
 
 
 def _insert_usage_events(conn: sqlite3.Connection, events: list[dict[str, Any]]) -> None:

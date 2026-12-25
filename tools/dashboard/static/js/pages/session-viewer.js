@@ -1752,7 +1752,8 @@
           window.visualViewport.addEventListener('resize', function() {
             var bar = document.querySelector('.sv-input');
             if (!bar) return;
-            var kbOpen = window.visualViewport.height < window.screen.height * 0.75;
+            var height = window.visualViewport.height;
+            var kbOpen = height > 0 && height < window.screen.height * 0.75;   // iOS has said -62 (keyboard-room.js)
             bar.style.paddingBottom = kbOpen ? '0px' : '';
           });
         }

@@ -9,6 +9,7 @@ from the Settings UI or ``graph set`` with no code change.
 
 LIVE vs RESTART:
 
+- ``words`` is applied here, to the text that comes back (voice_words.py).
 - ``no_speech_thresh``, ``vad_threshold``, ``language``, ``use_vad`` are
   sent in the per-connection WhisperLive init payload, so a change takes
   effect on the NEXT mic connection — no restart.
@@ -25,13 +26,13 @@ default, so the voice path keeps working even if the row is absent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 
 from tools.graph import settings_ops
 from tools.graph.schemas.registry import SettingSchema, field, singleton, publication_band
 from tools.graph.schemas.registry import home
 
-from tools.dashboard import voice_whisperlive as _vw
+from tools.dashboard import voice_whisperlive as _vw, voice_words
 
 
 VOICE_TRANSCRIPTION_SET_ID = "dashboard.voice.transcription"
@@ -93,6 +94,16 @@ class VoiceTranscriptionV1(SettingSchema):
             "connection."
         ),
     )
+    words: dict = field(
+        default_factory=dict,
+        description=(
+            "Words the dictation keeps hearing wrong: {\"what it writes\": "
+            "\"what is meant\"}, such as {\"shed or\": \"Shedoor\"}. Whole words, "
+            "whatever their capitals; more than one word is fine. Only while "
+            "the language is English: in another one the same word may be right. "
+            "Live: next mic connection."
+        ),
+    )
 
 
 @dataclass
@@ -104,6 +115,7 @@ class TranscriptionConfig:
     use_vad: bool
     no_speech_thresh: float
     vad_threshold: float
+    words: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 def _module_defaults() -> TranscriptionConfig:
@@ -163,4 +175,5 @@ def resolve_transcription_config(
         use_vad=_bool("use_vad", defaults.use_vad),
         no_speech_thresh=_num("no_speech_thresh", defaults.no_speech_thresh),
         vad_threshold=_num("vad_threshold", defaults.vad_threshold),
+        words=voice_words.valid(payload.get("words")),
     )

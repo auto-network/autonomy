@@ -1,7 +1,7 @@
 /* The organization's overview, the first card of all on a phone (auto-4e7fj), with real touches: the served page over an invented library. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = require('./served.cjs').page;
+const {page, inOrder} = require('./served.cjs');
 const at = m => `2026-12-22T22:${String(m).padStart(2, '0')}:00Z`, line = (text, m, topic, ref) => ({text, at: m == null ? undefined : at(m), topic, detail: 'What it is, and what remains to be done about it.', refs: [], ...(ref ? {session: {ref, label: 'Returns desk'}} : {})});
 const ask = (id, ref) => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [], ref: {kind: 'session', ref, label: 'Returns desk'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const overview = {where: 'The lending desk works, and members get their letters by themselves.', at: at(41), aim: 'Tools for everybody in the street.',
@@ -15,7 +15,7 @@ const topics = [['a', []], ['b', [ask('b1', 's1@alpha'), ask('b2', 's1@alpha')]]
 const state = kind => ({version: 'x', generated_at: at(45), ...(kind === 'disk' ? {disk: {text: 'Attic has 60 GB left on its disk, about 9 days at this pace', tight: false}} : {}), selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', color: '#7a5cc8', updated_at: at(41), messages: [], topics: kind === 'tall' ? [{...topics[0], status: undefined, asks: [{...ask('a1', 's1@alpha'), options: ['y', 'n', 'c', 'd', 'e', 'f'].map(id => ({id, label: 'Answer ' + id, then: {title: 'Doing it', steps: []}}))}]}, ...topics.slice(1)] : kind === 'calm' ? topics.map(t => ({...t, asks: []})) : topics, ...(kind === 'none' ? {} : {overview})}]});
 const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setHeader('Content-Type', 'text/html; charset=utf-8');
   if (kind.startsWith('back=')) { r.end('<!doctype html><meta name="viewport" content="width=device-width"><style>*{margin:0}</style><script>window.SUMMARY_VIEW=1;window.FRONT_PAGE_PLACE=' + decodeURIComponent(kind.slice(5)) + '</script><iframe id="f" src="/all" style="border:0;width:100vw;height:100vh"></iframe>'); return; }
-  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(kind)) + ';window.bad=[];addEventListener("error",e=>bad.push(e.message));window.sent=[];window.SUMMARY_TRANSPORT={message:m=>(sent.push(m),Promise.resolve({delivered:true}))};</script>'
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(inOrder(state(kind))) + ';window.bad=[];addEventListener("error",e=>bad.push(e.message));window.sent=[];window.SUMMARY_TRANSPORT={message:m=>(sent.push(m),Promise.resolve({delivered:true}))};</script>'
     + (kind === 'off' ? page.replace('var OVERVIEW=true', 'var OVERVIEW=false') : page)); });
 (async () => {
   assert.equal(page.split('var OVERVIEW=true').length, 2, 'one line turns it off');
@@ -33,13 +33,13 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
       out[n + 'its last line can be read'] = await t.js(`(()=>{const i=document.querySelector('${card} .in');i.scrollTop=9999;return i.lastElementChild.textContent.startsWith('Updated ')&&i.lastElementChild.getBoundingClientRect().bottom<=document.querySelector('${card}').getBoundingClientRect().bottom})()`);
       await t.drag([w * .7, h * .5], [-40, 2], 200, {still: true}); await t.wait(700); out[n + 'a short drag springs back'] = (await see()).top === 'org:o';
       // the section's card lies under it all along and keeps its size when it is uncovered
-      await t.js(`window.H=[];(function f(){const c=[...document.querySelectorAll('.stack .card')].find(c=>c.dataset.id==='status:a');H.push(c?Math.round(c.offsetHeight):0);if(H.length<100)requestAnimationFrame(f)})()`);
+      await t.js(`window.H=[];(function f(){const c=[...document.querySelectorAll('.stack .card')].find(c=>c.dataset.id==='c1');H.push(c?Math.round(c.offsetHeight):0);if(H.length<100)requestAnimationFrame(f)})()`);
       await t.drag([w * .75, h * .5], [-w * .5, 4], 130); await t.wait(1300); s = await see();
-      out[n + 'swiped away, the first section'] = s.top === 'status:a' && s.tab.startsWith('Section a') && !s.need && s.box; out[n + 'which was there and keeps its size'] = await t.js(`new Set(H).size===1&&H[0]>0`);
+      out[n + 'swiped away, the section with a question on top'] = s.top === 'c1' && s.tab.startsWith('Section c') && !s.need && s.box; out[n + 'which was there and keeps its size'] = await t.js(`new Set(H).size===1&&H[0]>0`);
       await t.tap('.topics .home'); await t.wait(500); out[n + 'the tile leads back'] = (await see()).top === 'org:o';
       await t.tap('.need button'); await t.wait(700); s = await see(); out[n + 'the button leads to the first question'] = s.top === 'b1' && s.tab.startsWith('Section b') && s.box;
       await t.tap('.orgs button'); await t.wait(500); out[n + 'so does the name lead back'] = (await see()).top === 'org:o';
-      await t.tap('.topics [data-id=a]'); await t.wait(500); out[n + 'the tab of the section under it'] = (await see()).top === 'status:a';
+      await t.tap('.topics [data-id=a]'); await t.wait(500); out[n + 'a tab leads to its section'] = (await see()).top === 'status:a';
     }
     // a card with more answers than a small phone has room for: it ends where this one does, and its last answer can be reached
     await t.go(url + 'tall', 375, 602); const tall = () => t.js(`(()=>{const o=document.querySelector('${card}'),k=[...document.querySelectorAll('.stack .card')].find(c=>c.dataset.id==='a1');return [o?o.offsetHeight:0,k.offsetHeight]})()`);
@@ -64,7 +64,7 @@ const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setH
     const back = async place => { await t.go(url + 'back=' + encodeURIComponent(JSON.stringify(place)), 402, 874); const W = `document.getElementById('f').contentWindow`; for (let i = 0; i < 60 && !await t.js(`!!${W}.SUMMARY_VIEW`); i++) await t.wait(50); await t.wait(500); return t.js(`[${W}.SUMMARY_VIEW.place().card,${W}.bad.length].join()`); };
     out['coming back to it'] = await back({org: 'o', topic: 'a', card: 'org:o', open: false, line: null, at: [0]}) === 'org:o,0'; out['coming back to a question'] = await back({org: 'o', topic: 'c', card: 'c1', open: false, line: null, at: [0]}) === 'c1,0';
     await t.go(url + 'calm', 402, 874); let s = await see(); out['nothing needs you'] = s.top === 'org:o' && await t.js(`document.querySelector('.need').textContent`) === 'Nothing needs you.';
-    for (const kind of ['none', 'off']) { await t.go(url + kind, 402, 874); s = await see(); out[kind + ': the page as it was'] = s.top === 'status:a' && s.tab.startsWith('Section a') && !s.need && s.box && await t.js(`!document.querySelector('.home,.over')`); }
+    for (const kind of ['none', 'off']) { await t.go(url + kind, 402, 874); s = await see(); out[kind + ': the page without it'] = s.top === 'c1' && s.tab.startsWith('Section c') && !s.need && s.box && await t.js(`!document.querySelector('.home,.over')`); }
     // a machine that runs out of disk: one line under the headline, in both faces; it opens nothing and is nothing that needs them
     for (const [w, h, face] of [[402, 874, card], [1440, 900, '.big.first']]) { await t.go(url + 'disk', w, h);
       out[w + ': the disk line'] = await t.js(`(()=>{const l=[...document.querySelectorAll('.disk_')].filter(e=>e.offsetParent),h=document.querySelector('${face} h2');return l.length===1&&l[0].textContent==='Attic has 60 GB left on its disk, about 9 days at this pace'&&l[0].closest('${face}')!=null&&h.getBoundingClientRect().bottom<=l[0].getBoundingClientRect().top&&!l[0].closest('button,a')&&!bad.length})()`); }

@@ -50,6 +50,13 @@ def bars(ats):
     return [{"at": at, "sessions": 2 + (i * 7) % 5, "background": .3 + (i % 3) / 4 if i > len(ats) - 3 else 0, "unknown": 0 if i > len(ats) - 3 else .6} for i, at in enumerate(ats)]
 
 
+def day_hours(d):
+    """The day's sums over the hours from eight on; today it is two in the afternoon."""
+    to = 14 if d == 6 else 22
+    share = lambda v, h: round(v / (to - 8), 3) if 8 <= h < to else 0         # noqa: E731
+    return [{"sessions": share(total(SESSIONS, d) + .2, h), "background": share(total(AGENTS, d), h), "unknown": share(.5 if d == 0 else 0, h)} for h in range(24)]
+
+
 def hours():
     this = NOW // 3600 * 3600
     return [{"t": this + (i - 12) * 3600, "sessions": None if i > 20 else 3 + i % 5, "background": None if i > 20 else i % 3, "guess": i > 12} for i in range(25)]
@@ -64,7 +71,7 @@ STATE = {
              {"id": "a3", "kind": "plan", "name": None, "harness": "codex", "left": None, "resets_at": None, "on": []},
              {"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": 2.91, "used": 7.09, "of": 10.0, "per": "monthly", "resets_at": "2027-01-01T00:00:00Z", "read_at": NOW - 600, "today": 1.4, "unexplained": .28}],
     "estimated": True, "week_known": True,
-    "days": [{"at": MIDNIGHT - (6 - d) * DAY, "sessions": round(total(SESSIONS, d) + .2, 2), "background": total(AGENTS, d), "unknown": .5 if d == 0 else 0, "calls": 900 + d, "uncounted": 12 if d == 5 else 0} for d in range(7)],
+    "days": [{"at": MIDNIGHT - (6 - d) * DAY, "sessions": round(total(SESSIONS, d) + .2, 2), "background": total(AGENTS, d), "unknown": .5 if d == 0 else 0, "calls": 900 + d, "uncounted": 12 if d == 5 else 0, "hours": day_hours(d)} for d in range(7)],
     "background": {"agents": AGENTS, "most_in_a_day": 5.4}, "sessions": SESSIONS, "others": {"n": 3, "used": [.2] * 7},
     "local": [{"id": "voice.dictation", "label": "Dictation", "minutes": [12, 31, 8, 4, 25, 38, 42.4]}],
     "working": {"sessions": 8, "background": 1, "hours": hours()},

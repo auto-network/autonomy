@@ -2,7 +2,7 @@
  * room down to the bar, what doesn't fit in a card scrolls inside it, and its buttons stay where they are. Real touches. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = require('./served.cjs').page;
+const {page, inOrder} = require('./served.cjs');
 const src = {kind: 'session', ref: 's1@SJC', label: 'Desk'}, many = 'The drills are checked and the list of names is printed. What is missing is somebody who carries the table over, and a second key for the side door, which the shop has promised for Friday. ';
 const opt = (id, label) => ({id, label, then: {title: 'x', steps: []}});
 const ask = (id, o) => ({id, ask: 'Should late tools be blocked?', why: 'Four are late.', default: 'y', detail: [], ref: src, options: [opt('y', 'Block them'), opt('n', 'Leave them')], ...o});
@@ -12,17 +12,19 @@ const kinds = {status: {status, asks: [ask('q1'), ask('q2'), ask('q3')]}, long: 
 const state = kind => ({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-21T01:00:00Z', messages: [], topics: [
   {id: 'a', label: 'Desk', title: 'Desk', now: '', source: src, ...kinds[kind]}, {id: 'b', label: 'Shed', title: 'Shed', now: '', source: src, asks: [ask('q8')]}]}]});
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
-  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url.slice(1))) + `;window.sent=[];window.SUMMARY_TRANSPORT={answer:m=>(sent.push(m),Promise.resolve()),message:m=>Promise.resolve({delivered:true})}</script>` + page); });
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(inOrder(state(q.url.slice(1)))) + `;window.sent=[];window.SUMMARY_TRANSPORT={answer:m=>(sent.push(m),Promise.resolve()),message:m=>Promise.resolve({delivered:true})}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-fits-' + process.pid);
   const look = () => t.js(`(()=>{const D=document,q=s=>D.querySelector(s),R=e=>e.getBoundingClientRect(),c=[...D.querySelectorAll('.card')].sort((a,b)=>b.style.zIndex-a.style.zIndex),i=c[0]&&c[0].querySelector('.in');
     return {page:D.scrollingElement.scrollTop+scrollY+q('#sv').scrollTop,over:D.scrollingElement.scrollHeight-innerHeight,box:R(q('.say .ed')).top,say:R(q('.say')).top,card:c[0]&&R(c[0]).bottom,edge:Math.max(...c.map(x=>R(x).bottom)),tall:[...new Set(c.map(x=>x.offsetHeight))].length,
       top:c[0]&&c[0].dataset.id,at:i&&i.scrollTop,rest:i&&i.scrollHeight-i.clientHeight-i.scrollTop,t:i&&i.style.getPropertyValue('--t'),b:i&&i.style.getPropertyValue('--b'),open:q('.sheet').classList.contains('open')||!!q('.ct'),x:c[0]&&R(c[0]).left}})()`);
+  // it opens on the section with a question on top; these are about the first one
+  const go = async (kind, w, h) => { await t.go(url + kind, w, h); if (await t.js(`(b=>!!b&&(b.click(),true))(document.querySelector('.topics [data-id=a]:not([aria-selected=true])'))`)) await t.wait(700); };
   const mid = () => t.js(`(r=>[r.left+r.width/2,r.top+r.height*.4])(document.querySelector('.card').getBoundingClientRect())`);
   try {
     for (const [w, h] of [[402, 874], [402, 740], [375, 667]]) for (const kind of ['status', 'long', 'short']) {
-      const k = `${w}x${h} ${kind}: `; await t.go(url + kind, w, h); let a = await look(); const m = await mid();
+      const k = `${w}x${h} ${kind}: `; await go(kind, w, h); let a = await look(); const m = await mid();
       out[k + 'nothing between the pile and the box'] = a.box - a.edge >= 6 && a.box - a.edge <= 16; out[k + 'one height'] = a.tall === 1;
       await t.drag([w / 2, h - 10], [0, -200], 120); await t.drag([w / 2, 20], [0, 200], 120); await t.drag(m, [0, 220], 160); await t.wait(150); let b = await look();
       out[k + 'the page never scrolls'] = a.over <= 0 && b.page === 0 && b.at === 0 && !b.open && b.card === a.card;
@@ -55,7 +57,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       return {edge:Math.max(...c.map(x=>R(x).bottom)),card:R(c[0]).bottom,th:th&&th.top,thEnd:th&&th.bottom,tall:th&&th.height,box:R(q('.say .ed')).top,p:R(q('.say .th .you .said_'))&&R(q('.say .th .you .said_')).height,low:c[0].classList.contains('low'),title:h.top>=R(c[0]).top&&h.top+30<=R(c[0]).bottom,
         buttons:b.every(o=>{const r=R(o);return o.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}),page:document.scrollingElement.scrollTop}})()`);
     for (const [w, h] of [[402, 874], [375, 667]]) for (const kind of ['long', 'status']) {
-      const k = `${w}x${h} ${kind}, `; await t.go(url + kind, w, h); const alone = await rects(); let r;
+      const k = `${w}x${h} ${kind}, `; await go(kind, w, h); const alone = await rects(); let r;
       const clear = (name, r) => { out[k + name + ': under the card, over the box'] = r.th >= r.edge && r.thEnd <= r.box && r.page === 0; out[k + name + ': title and buttons stay'] = r.title && (r.buttons || r.low && kind === 'long' && h < 700); };
       await tell([said(1)]); await t.wait(1000); clear('sent', r = await rects()); out[k + 'sent: the card is shorter'] = r.card < alone.card;
       await tell([said(1, many.slice(0, 120))]); await t.wait(1000); clear('a reply', await rects());

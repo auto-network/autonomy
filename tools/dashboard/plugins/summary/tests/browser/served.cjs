@@ -10,5 +10,12 @@ exports.scripts = names.filter(n => !SERVER.includes(n));
 exports.server = names.filter(n => SERVER.includes(n)).map(code).join('');
 const join = list => list.map(code).join('') + fs.readFileSync(path.join(root, 'page/summary-view.html'), 'utf8');
 exports.page = join(exports.scripts);
+/* Every card was looked at since it last changed, in the order the state lists them: so that is the order they stand in. The section that opens
+ * is still the first with a question. For a test that is about something else than the order (that is least_seen.cjs). */
+exports.inOrder = given => {
+  const state = JSON.parse(JSON.stringify(given)); let n = 0; const from = Date.parse(state.generated_at), look = () => new Date(from + 1000 * ++n).toISOString().slice(0, 19) + 'Z';
+  for (const o of state.orgs) for (const t of o.topics) { if (t.status) t.status = {...t.status, looked_at: look()}; if (t.asked) t.looked_at = look(); t.asks = (t.asks || []).map(a => ({looked_at: look(), ...a})); }
+  return state;
+};
 /* for a test that plays one of the scripts itself */
 exports.without = name => { if (!exports.scripts.includes(name)) throw new Error('no such script: ' + name); return join(exports.scripts.filter(n => n !== name)); };

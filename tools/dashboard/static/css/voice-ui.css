@@ -905,3 +905,4 @@ body.voice-caption-active .sv-entries {
 /* The front page has its own microphone button; the capsule at rest is out of
    the way there (app.js, _quietCapsuleOnFrontPage). */
 body.front-page.front-capsule-away :is(.voice-capsule, .voice-caption) { display: none !important; }
+body.front-page.front-own-microphone :is(.voice-capsule, .voice-caption, .voice-sheet, .voice-sheet-backdrop, .voice-rebind-confirm) { display: none !important; }
