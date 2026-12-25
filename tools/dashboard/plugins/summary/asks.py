@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 MAX_RETURNS = 2
 WHY_MAX = 140
 TITLE_AIM, TITLE_MAX = 60, 80     # a card's title, whatever its state (operator, 2026-12-22)
-REVIEWS_PER_DAY = 100     # model reviews per organization per UTC day
+REVIEWS_PER_DAY = 100     # model readings per organization per UTC day, on each machine
 REVIEW_DEADLINE_S = 120
 RETURN_GRACE_S = 15 * 60
 DELIVERY_RETRY_S = 60
@@ -1389,8 +1389,8 @@ class AskService:
 
     def answer(self, org: str, key: str, option: str, text: str, by: str, asked: str = "",
                files: list[dict] | None = None, dismissal: bool = False, n: str = "", waited: bool = False,
-               instead: dict | None = None) -> dict:
-        """The operator's answer (:meth:`_answer`). *n*: its number; the same
+               instead: dict | None = None, page: dict | None = None) -> dict:
+        """The operator's answer (:meth:`_answer`). *page*: they said yes to the page on the card, in these words (page_words.py). *n*: its number; the same
         one again gets the first result and changes nothing. Another answer that
         stands is not replaced; it is told ("other"). *instead*: they edited
         that very answer, named ``only`` (its number) or ``at`` (its time). In
@@ -1401,11 +1401,12 @@ class AskService:
         saw, only if nothing has happened to it since, and never where an answer
         can't be undone or is about what is always theirs."""
         with self._acts:
-            out, op = self._answer(org, key, option, text, by, asked, files, dismissal, n, waited, instead)
+            out, op = self._answer(org, key, option, text, by, asked, files, dismissal, n, waited, instead, page)
         return self._done_here(org, key, out, op) if op else out
 
     def _answer(self, org: str, key: str, option: str, text: str, by: str, asked: str,
-                files: list[dict] | None, dismissal: bool, n: str, waited: bool, instead: dict | None = None) -> tuple[dict, dict | None]:
+                files: list[dict] | None, dismissal: bool, n: str, waited: bool, instead: dict | None = None,
+                page: dict | None = None) -> tuple[dict, dict | None]:
         """The operator's answer, in their own row. On the machine that owns
         the card it is carried out at once; elsewhere ``op`` is handed back, to
         tell that machine now instead of when it syncs. *asked*: the question
@@ -1453,7 +1454,7 @@ class AskService:
         # The card's face quotes the label; an answer in the operator's own
         # words is kept whole in "text".
         op = {"option": option, "label": opt["label"] if opt else updates.clip(" ".join(text.split()), 300), "text": text,
-              "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"dismissal": True} if dismissal else {}),
+              "asked": row["ask"], "by": by, **({"files": files} if files else {}), **({"page": page} if page else {}), **({"dismissal": True} if dismissal else {}),
               **({"replaces": replaces} if replaces else {}), **answers_mod.past(was, bool(replaces)),
               "at": answers_mod.after(now_iso(), was.get("at"), was.get("taken_back_at"),
                                       *(x.get("at") for x in row.get("reverted") or []))}
@@ -1558,7 +1559,8 @@ class AskService:
                 + f". This stands instead of the earlier one: {ans['text']}\n"
                 + ("You have already begun on that one: undo what no longer fits, keep what does." if old.get("begun") else
                    "If you have started anything for the earlier one, stop it and undo it."))
-        msg = (f"{said}{attached.lines(ans.get('files'))}\n"
+        from tools.dashboard.plugins.summary import page_words
+        msg = (f"{said}{attached.lines(ans.get('files'))}{page_words.lines(ans['page']) if ans.get('page') else ''}\n"
                f"(ask {id_for(row)}; option {ans['option']})" + follow)
         return self._delivered(org, key, row, ans, msg)
 

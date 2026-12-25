@@ -34,7 +34,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       const talk = `{lines:[{id:'msg:1',who:'you',text:'I think this is there already.',at:'${ago(0)}',state:'replied'},{id:'msg:2/0',who:'them',text:${Q(LONG)},at:'${new Date(now + 6e4).toISOString()}'}],seen_key:'msg:2',seen_at:null}`;
       await comes(`(q)=>{Object.assign(q.open[0],{state:'live',stands:'Live',check:{found:'changed',at:'${new Date(now + 6e4).toISOString()}'},talk:${talk}})}`);
       o('the answer: the line has changed, and one sentence is large', await text('.stands') === 'Live' && await text('.ct-foot .better_') === 'Checked just now' && await text('.now_ h2') === 'The bell hangs at the desk since this morning.' && /^It rings/.test(await text('.now_ p')) && (await said()).filter(x => /^me/.test(x)).length === 2); await shot(name + '-3');
-      await t.wait(1700); o('read', Q(await t.js('saw.map(m=>m.ask)')) === Q(['msg:2']));
+      await t.wait(1700); o('read', Q(await t.js('saw.filter(m=>!m.looked).map(m=>m.ask)')) === Q(['msg:2']));
       await comes(`(q)=>{Object.assign(q.open[0],{state:'making',stands:'Being built',check:{found:'changed',at:'${new Date(now + 6e4).toISOString()}'},talk:${talk}})}`); o('it says something else since: it can be checked again', await text('.ct-foot .better_') === 'Check this');
       await comes(`(q)=>{Object.assign(q.open[0],{state:'live',stands:'Live',check:{found:'changed',at:'${new Date(now + 6e4).toISOString()}'},talk:${talk}})}`); await back(); await t.wait(1200); await open('A bell at the desk'); o('and at the next opening', await text('.ct-foot .better_') === 'Check this' && !await t.js('bad.length')); await back();
       // no answer

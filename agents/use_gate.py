@@ -236,6 +236,19 @@ def hits(*, since: float) -> dict[str, list[float]]:
         conn.close()
 
 
+def starts_since(use: str, *, org: str, since: float) -> int:
+    """How often *use* started for *org* on this machine. Raises when it can't
+    be read: whoever limits by it must not take that for none. A database that
+    is gone counts as that: it is made anew when opened, without its runs."""
+    conn = _connect()
+    try:
+        conn.execute("SELECT 1 FROM dispatch_runs LIMIT 1")
+        return int(conn.execute("SELECT COUNT(*) FROM use_starts WHERE org = ? AND use = ? AND started_at >= ?",
+                                (org, use, since)).fetchone()[0])
+    finally:
+        conn.close()
+
+
 def starts_by_hour(bounds: list[float]) -> dict[str, list[list[int]]]:
     """How often each use started on this machine: for each day between two of
     *bounds* its 24 hours. The hour a clock change adds counts with the last."""

@@ -28,7 +28,9 @@ FLAGS = {
     "layout.follow_keyboard": (False, "a trial for the installed iPhone app"),
     "layout.recorder_enabled": (False, "records how a page was laid out, for us, when we look for a fault"),
     "front_page.words_above": (False, "a trial of where the front page's words stand"),
+    "front_page.own_microphone": (False, "a trial: the front page has its own microphone, and never shows the capsule"),
     "front_page.words_wide": (False, "a trial of a wider text box"),
+    "front_page.page_on_card": (False, "a trial: a page stands on its card and changes while they talk about it"),
     "disclosure.publish_gate": (False, "asks the operator of this project before a push"),
     "onboarding.new_order": (True, "the set-up asks for the password at the address where it will be used"),
 }

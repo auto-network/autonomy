@@ -13,7 +13,7 @@
  */
 (function () {
   'use strict';
-  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
+  var POLL_MS = 20000, SETS = { 'session.ask': 1, 'session.overview': 1, 'summary.project': 1, 'summary.overview': 1, 'summary.look': 1, 'summary.auto': 1, 'session.message': 1, 'session.message.reply': 1, 'session.ask.answer': 1, 'session.say': 1, 'session.answering': 1, 'session.successor': 1 };
 
   // What THEY did and got no answer to. After WAIT_MS the app header says so
   // (SUMMARY_WAITING); it stands at least HOLD_MS, so a short restart doesn't make it flicker.
@@ -83,6 +83,8 @@
     cancel: function (m) { return until('/api/summary/message/cancel', m, m.id, SOON); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
+    // {ask, page: {n, revision}} -> {page}: the last change on the card's page is put back.
+    pageBack: function (m) { return until('/api/summary/page/back', m, m.ask, SOON); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
     // {ask, on, asked, said, org} -> {status: good | open, changed?}: an open question is hidden until it needs them, or is back.
@@ -137,13 +139,16 @@
   // "Seen" only moves forward, on both sides: a mark this page just made is kept
   // when an older state arrives, and one made on another device is taken over.
   function seenBoth(s, page) {
-    var here = {}, status = {};
-    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { if (t.status) status[t.id] = t.status; (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
+    var here = {}, status = {}, topic = {};
+    // when a card was last looked at, the later of the two: the order of the cards goes by it (summary-view.html)
+    function looked(a, b) { if (a && b && (a.looked_at || b.looked_at)) a.looked_at = b.looked_at = [a.looked_at || '', b.looked_at || ''].sort()[1]; }
+    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { topic[o.id + ' ' + t.id] = t; if (t.status) status[t.id] = t.status; (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
     s.orgs.forEach(function (o) { o.topics.forEach(function (t) {
-      var was = status[t.id];
+      var was = status[t.id], same = topic[o.id + ' ' + t.id];
+      looked(t, same); looked(t.status, same && same.status);
       if (t.status && was && t.status.seen_at !== undefined) t.status.seen_at = [t.status.seen_at || '', was.seen_at || ''].sort()[1] || null;
       (t.asks || []).forEach(function (a) {
-      var h = here[a.id]; if (!h || a.seen_at === undefined) return;
+      var h = here[a.id]; looked(a, h); if (!h || a.seen_at === undefined) return;
       var before = h.seen_at;
       a.seen_at = h.seen_at = [a.seen_at || '', h.seen_at || ''].sort()[1] || null;
       if (h.seen_at !== before && a.updated_at <= h.seen_at) {      // seen elsewhere: its dot stops glowing now
@@ -188,6 +193,7 @@
       // A change to a card the page does not show yet (a held redraw, or a new
       // section) is not dropped: it rides in the full state handed to replace(),
       // which the page applies once the person is not busy.
+      if (window.AutoPage) AutoPage.heard(s.auto);       // beside the cards: nothing they are busy with holds it up
       seenBoth(s, V.state());
       var w = works(s), onPage = works(V.state()), needReplace = false;
       Object.keys(w).forEach(function (id) {
@@ -240,7 +246,7 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
   addEventListener('summary:ask', function () { schedule(0); });       // the page expects something to have changed
   try {
-    var es = new EventSource('/api/events');
+    var es = window.SUMMARY_EVENTS = new EventSource('/api/events');      // auto-frame.js listens to it as well
     es.addEventListener('setting.changed', function (ev) {
       try { var d = JSON.parse(ev.data); if (d && SETS[d.set_id]) schedule(250); } catch (e) { /* ignore */ }
     });

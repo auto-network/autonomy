@@ -93,7 +93,7 @@ def after(now: str, *known: str) -> str:
 def of_legacy(answer: dict) -> dict:
     """The operator's row of a card answered under the old scheme."""
     return {**{k: answer.get(k) or "" for k in ("option", "label", "text", "asked", "at", "by")},
-            **({"files": answer["files"]} if answer.get("files") else {})}
+            **({"files": answer["files"]} if answer.get("files") else {}), **({"page": answer["page"]} if answer.get("page") else {})}
 
 
 def stands(op: dict | None) -> bool:

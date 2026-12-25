@@ -99,8 +99,8 @@ def record_review(*, row: dict, verdict: str, notes: list[str], by: str, org: st
                          + (" Answers: " + " / ".join(o.get("label", "") for o in orig.get("options") or [])
                             if orig.get("options") else ""))
         if limited:
-            notes.append("The librarian's daily limit is reached; reviewed on the fixed checks only.")
-            _stopped_once(org=org, reason=f"daily limit of {_limit()} model reviews reached")
+            notes.append("The librarian's daily limit on this computer is reached; reviewed on the fixed checks only.")
+            _stopped_once(org=org, reason=f"this computer's daily limit of {_limit()} model readings reached")
         cost = sum(c["cost_usd"] for c in calls if c.get("cost_usd") is not None)
         tokens = sum(c.get("input_tokens", 0) + c.get("cache_read_tokens", 0) + c.get("output_tokens", 0)
                      for c in calls)
@@ -301,17 +301,24 @@ def _stopped_once(*, org: str, reason: str) -> None:
 
 
 def reviews_today(org: str) -> int:
-    """Model reviews this machine has recorded today (UTC): runs of this org
-    with at least one call, read from the Activity rows so the count survives
-    a restart. Raises CountUnreadable when they cannot be read."""
-    return sum(1 for r in _today_runs() if r.get("org") == org and r.get("calls") and r.get("use") != COMPARE_USE)
+    """How often this machine asked the model for *org* today (UTC), from the
+    starts written down before each reading (use_gate.admit), so a restart
+    changes nothing. Not from Activity: a question read twice is one entry
+    there, and one that changed while it was read is none (auto-yeq4a).
+    Raises CountUnreadable when they cannot be read."""
+    from agents import use_gate
+    now = time.time()
+    try:
+        return use_gate.starts_since(use_gate.QUESTION_REVIEW_USE, org=org, since=now - now % 86400)
+    except Exception as exc:  # noqa: BLE001
+        raise CountUnreadable(str(exc)) from None
 
 
 class ReviewBudget:
     """The daily ceiling on model reviews, failing CLOSED.
 
-    Each model review is counted in this process BEFORE the call is made; the
-    count used is the higher of that and the stored Activity count; and a
+    Each reading is counted in this process BEFORE the call is made; the
+    count used is the higher of that and the stored one of this machine; and a
     stored count that cannot be read means "limit reached" (fixed checks
     only). So a locked dispatch.db or a full disk stops reviews instead of
     lifting the limit (study coordinator's review, 2026-12-22)."""
@@ -336,7 +343,7 @@ class ReviewBudget:
             if self.limit > used >= self.limit - keep:
                 return False, f"today's last {keep} reviews are kept for questions; fixed checks only"
             if used >= self.limit:
-                return False, f"daily review limit reached ({used}/{self.limit}); fixed checks only"
+                return False, f"this computer's daily limit is reached ({used} of {self.limit} readings); fixed checks only"
             self._taken[(org, day)] = used + 1
             return True, ""
 

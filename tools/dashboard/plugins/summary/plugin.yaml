@@ -34,6 +34,7 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryOverviewV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAreasV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryLookV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:SummaryAutoV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentSpeechV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:AskAnswerV1
@@ -44,5 +45,7 @@ entrypoints:
     - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageV1
+    - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageBackV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
     - tools.dashboard.plugins.summary.entrypoints.schemas:SessionRequestV1

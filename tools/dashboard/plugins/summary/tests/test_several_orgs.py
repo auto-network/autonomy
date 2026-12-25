@@ -12,7 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from tools.dashboard import api_auth, server  # noqa: F401 — loading it installs the real signer, so before the fixture
+from tools.dashboard import api_auth, feature_flags, server  # noqa: F401 — loading it installs the real signer, so before the fixture
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs, runtime, seen
 from tools.dashboard.plugins.summary.entrypoints import api
 from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401 — the signed-organization fixture
@@ -123,20 +123,22 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
     assert runtime.ask_service().card(ORG, "twin@tag:q9")["state"] == "shown"
 
 
-OPERATORS = {"line", "stopped/away", "shots", "shots/{id}", "state", "answer", "message", "message/dismiss", "message/putback", "putback", "good", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
+OPERATORS = {"line", "stopped/away", "shots", "shots/{id}", "state", "answer", "message", "message/dismiss", "message/putback", "page/back", "putback", "good", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/speech", "document/{note}/attend", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended", "start"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "signins/local", "reviews/local", "project/run/local"}
 
 
 @pytest.mark.parametrize("who, other", [("s1", "p1"), ("p1", "s1")])
-def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, other):
+def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, monkeypatch, who, other):
     """Every route of the plugin, from its own list, asked with the other's
     ids and with the other's organization named in the request."""
     theirs, tried = SESSIONS[other], 0
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: name == "front_page.page_on_card")
     before = _rows(theirs)
     body = {**question(who, "mine"), "org": theirs, "ask": f"{other}@tag:q1", "on": f"{other}@tag:q1", "from": other, "session": f"{other}@alpha", "text": "x",
             "to": other, "reason": "still needed", "step": 1, "headline": "h", "detail": "d", "line": "l", "words": "w", "markdown": "# x", "option": "yes",
-            "at": asks.now_iso(), "project": "@overview", "message": "m", "keep": True, "key": f"{other}@tag:q1", "row": {}, "op": {}, "tag": "tag"}
+            "at": asks.now_iso(), "project": "@overview", "message": "m", "keep": True, "key": f"{other}@tag:q1", "row": {}, "op": {}, "tag": "tag",
+            "design": "d1", "state": "Draft"}
     for r in api.routes:
         path = r.path.removeprefix("/api/summary/")
         if not r.path.startswith("/api/summary/") or path.startswith("session/"):
@@ -155,7 +157,7 @@ def test_no_route_gives_a_session_anothers_or_lets_it_write_there(page, who, oth
 
 def test_every_route_is_a_sessions_the_operators_or_a_machines():
     """A new one has to be put into its place above."""
-    known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "adopt", "handover", "say", "say/seen", "answers",
+    known = {"overview", "ask", "asks", "ask/{ask_id}/withdraw", "ask/{ask_id}/keep", "ask/{ask_id}/progress", "ask/{ask_id}/page", "adopt", "handover", "say", "say/seen", "answers",
              "took", "took/{request_id}", "took/{request_id}/checked", "message/{message_id}/reply", "message/{message_id}/file/{number:int}", "document/{note}/take", "document/{note}/propose", "document/answer/{message_id}", "project/status",
              "overview/status", "waiting", "waiting/verdicts", "attention", "attention/result", "look/session", "areas", "section"}
     paths = {r.path.removeprefix("/api/summary/") for r in api.routes if r.path.startswith("/api/summary/")}
@@ -785,3 +787,22 @@ def test_no_project_is_said_only_when_the_board_was_read_and_has_none(machine, p
     records.clear()
     monkeypatch.setattr(board, "list_groups", lambda: 1 / 0)
     assert not runtime.no_project_yet(ORG) and "projects" not in page.state()["orgs"][0]
+
+
+def test_a_page_on_a_card_leaves_the_front_page_as_it_is(page, monkeypatch):
+    """Its rows are there before anything shows them, and on a computer whose
+    version doesn't know them: the card stands there as the question it is."""
+    monkeypatch.setattr(runtime, "page_design", lambda org_name, named, state: {
+        "design": "d1", "machine": "alpha", "revision": "r1", "title": "Last screen", "state": "", "places": {"title": "A drill"}})
+    monkeypatch.setattr(runtime, "_PAGES", None)
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: name == "front_page.page_on_card")
+    assert page("s1", "POST", "ask", {**{k: v for k, v in question("s1", "q2").items() if k not in ("options", "default")}, "open": True})[0] == 200
+    page.tick()
+    before = page.state()
+    assert page("s1", "POST", "ask/q2/page", {"design": "d1"})[0] == 200
+    status, said = page("s1", "POST", "ask/q2/page", {"words": {"title": "Until Monday"}})
+    assert (status, said["words"]) == (200, {"title": "Until Monday"})
+    assert [a["id"] for a in page.state()["orgs"][0]["topics"][0]["asks"] if "page" in a] == ["s1@tag:q2"]
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: False)
+    after = page.state()
+    assert {k: v for k, v in after.items() if k != "generated_at"} == {k: v for k, v in before.items() if k != "generated_at"}

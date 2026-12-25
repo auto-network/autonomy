@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, PAGE_BACK_SET_ID, PAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1045,6 +1045,31 @@ def mark_seen(key: str, at: str, named: str = "") -> bool:
     return True
 
 
+LOOKED = "looked:"                      # + the mark of a card: when it last lay on top before the operator's eyes
+
+
+def mark_looked(key: str, named: str = "") -> bool:
+    """A card lay on top, in view, long enough to be looked at: the order of the
+    cards goes by it, on every device. The time is this machine's, not the
+    page's. A section's list of what was asked for has no row of its own, so it
+    counts for the organization the page names."""
+    if key.startswith("asked:"):
+        if not named or named not in orgs_now().members or len(key) > 120:
+            return False
+        org = named
+    elif key.startswith(("msg:", "say:")):
+        return False
+    else:
+        try:
+            org = org_holding(lambda o: _newest(o, key), named)
+        except LookupError as exc:
+            if type(exc) is not LookupError:
+                raise
+            return False
+    seen_book().mark(LOOKED + (section_mark(key, org) if key.startswith(("status:", "asked:")) else key), asks.now_iso())
+    return True
+
+
 def section_mark(key: str, org: str) -> str:
     """The mark of a section's card. "Other work", and a project two
     organizations take part in, have the same key in each."""
@@ -1423,7 +1448,7 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import better, documents, lines, messages
+        from tools.dashboard.plugins.summary import better, documents, lines, messages, page_words as pw
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
@@ -1435,8 +1460,10 @@ def message_service():
         _MESSAGES.section_name = section_name
         _MESSAGES.compose["passage"] = documents.compose
         _MESSAGES.compose[better.KIND] = better.compose(ask_service())
+        _MESSAGES.compose[messages.TOLD] = lambda row, mid: row["text"]
         _MESSAGES.compose[lines.CHECK] = lines.compose_check(asked_service, message_service)
         _MESSAGES.compose[lines.CLOSED] = lines.compose_closed(asked_service)
+        _MESSAGES.compose[pw.KIND] = pw.compose(page_words)
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
 
@@ -2084,7 +2111,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID, PAGE_SET_ID, PAGE_BACK_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 
@@ -2251,6 +2278,67 @@ def say_service():
                               seen=lambda key: (seen_book().all() or {}).get(key, ""), answers=lambda org: who_answers(org),
                               tag=lambda: librarian.machine_tag())
     return _SAY
+
+
+_PAGES = None
+
+
+def page_words():
+    global _PAGES
+    if _PAGES is None:
+        from tools.dashboard.plugins.summary import page_words as pw
+        _PAGES = pw.PageWords(MemorySetStore("AskPageV1") if MOCK else _SetStore(PAGE_SET_ID),
+                              MemorySetStore("AskPageBackV1") if MOCK else _SetStore(PAGE_BACK_SET_ID),
+                              card=lambda org, key: ask_service().card(org, key), find=page_design)
+    return _PAGES
+
+
+def pages_shown() -> bool:
+    from tools.dashboard import feature_flags
+    return feature_flags.is_enabled("front_page.page_on_card")
+
+
+def pages_on_cards(org: str, keys: list[str]) -> dict[str, dict]:
+    """``card.page`` of the open questions *keys*; none while it is switched off, and
+    none when they can't be read: the cards stand without."""
+    try:
+        return page_words().of_cards(org, keys) if keys and pages_shown() else {}
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the pages on the cards of %s are unreadable", org, exc_info=True)
+        return {}
+
+
+def page_design(org: str, named: str, state: str) -> dict:
+    """The newest version of a design of *org*, on whichever of the operator's
+    machines it is, with the words of its fixture by their places."""
+    from tools.dashboard.plugins.summary import page_words as pw, previews
+    ref = previews.parse(named)
+    if not ref:
+        raise pw.Refused("Name the design by its id or its path, /design/ID?machine=NAME.")
+    finder = _finder()
+    try:
+        found = finder.find(org, ref)
+    except RuntimeError as exc:
+        raise pw.Refused(f"The design can't be looked up right now: {exc}. Try again in a minute.") from None
+    if not found:
+        raise pw.Refused("There is no such design in this organization.")
+    if found["machine"].lower() == machine_label().lower():
+        from agents import design_db
+        fixture = (design_db.get_design(found["revision"]) or {}).get("fixture") or ""
+    else:
+        from tools.dashboard import remote_api
+        try:
+            status, data, _record = finder.run(remote_api.call_json((remote_api.FLEET, finder.peers()[found["machine"]]), "GET",
+                                                                    f"/api/design/{found['revision']}/full", timeout=previews.LOOKUP_TIMEOUT_S, acting_org=org))
+        except Exception:  # noqa: BLE001
+            logger.info("summary: the page of a card is unreadable on %s", found["machine"], exc_info=True)
+            status, data = 0, None
+        if status != 200 or not isinstance(data, dict):
+            raise pw.Refused(f"{found['machine']} has the design and doesn't answer right now. Try again in a minute.")
+        fixture = data.get("fixture") or ""
+    name, words = pw.state_of(fixture if isinstance(fixture, str) else json.dumps(fixture), state)
+    return {"design": found["id"], "machine": found["machine"], "revision": found["revision"], "title": found["title"], "state": name,
+            "places": pw.places(words)}
 
 
 def session_state(ref: str) -> str:
@@ -2762,8 +2850,10 @@ def flush_seen() -> int:
         from tools.dashboard.plugins.summary import lines
         marked = {k[len(mark):] for k in stored for mark in (ASKED_AWAY, lines.AWAY) if k.startswith(mark)}
         requests = {mark + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().with_ids(org, marked) for mark in (ASKED_AWAY, lines.AWAY)}
-        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
-            not on_page(cards[k], now) if k in cards else at < old)}
+        def left(k: str, at: str) -> bool:
+            k = k.removeprefix(LOOKED)
+            return not on_page(cards[k], now) if k in cards else at < old
+        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and left(k, at)}
     return seen_book().flush(gone)
 
 
@@ -3060,6 +3150,87 @@ def backup_warning() -> dict | None:
         return None
 
 
+_TELLER = None
+
+
+def back_again(org: str, cards: list[tuple[str, dict]]) -> dict[str, str]:
+    """{key: why} for the questions of *cards* that were good for now and need the operator again (good.py)."""
+    from tools.dashboard.plugins.summary import good
+    out = {k: r["good_back"] for k, r in cards if r.get("good_back")}
+    hid = {k: r for k, r in cards if r.get("good_for_now")}
+    if hid:
+        talks, wanted = card_talks(org, {k: r["session_ref"] for k, r in hid.items()}, None), asked_for(org)
+        for k, r in hid.items():
+            card = {"good": r["good_for_now"], "talk": talks.get(k)}
+            good.heard(card, r.get("good_said") or "", done_on(card, wanted))
+            if card.get("back"):
+                out[k] = card["back"]
+    return out
+
+
+def done_on(card: dict, wanted: list[dict]) -> list[str]:
+    """When what they had asked for on *card* was reported done, for each."""
+    theirs = {x["id"].rpartition(":")[2] for x in (card.get("talk") or {}).get("lines") or [] if x["who"] == "you"}
+    return [v["since"] for v in wanted if v["state"] == "done" and v["message"] in theirs]
+
+
+#: What the last look for Auto went by, and when it was. What depends on the time alone is found within TOLD_ANYWAY_S.
+_TOLD_BY: tuple[object, float] = (None, float("-inf"))
+TOLD_ANYWAY_S = 60
+
+
+def stirred(org: str) -> tuple:
+    """Another value once any row behind the cards of *org* was written, here or by a
+    sync. Reading them costs a signature each, about 1 ms; this is one question."""
+    from tools.graph import settings_ops
+    sets = (ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, REQUEST_SET_ID)
+    db = settings_ops._open_read(org, ASK_SET_ID)
+    try:
+        return tuple(db.conn.execute(
+            "SELECT count(*), max(rowid), sum(CAST(strftime('%s', updated_at) AS INTEGER)), sum(length(payload)) FROM settings "
+            f"WHERE set_id IN ({','.join('?' * len(sets))}) AND updated_at >= ?", (*sets, _changed_since())).fetchone())
+    finally:
+        db.close()
+
+
+def tell_auto() -> bool:
+    """One look at the cards for Auto's session (told.py). Whether to look again at once."""
+    global _TELLER, _TOLD_BY
+    import time as _time
+    from tools.dashboard.plugins.summary import addresses, auto, told
+    if _TELLER is None:
+        def cards(org: str) -> tuple[list, dict]:
+            rows = ask_service().current(org)
+            return rows, ask_service()._ops(org, [k for k, _r in rows])
+        _TELLER = told.Teller(cards=cards, messages=message_service(), back=back_again, tag=lambda: librarian.machine_tag(),
+                              is_here=lambda ref: addresses.is_here(ref), clock=lambda: ask_service().clock())
+    them = auto.who()
+    if them and (them["org"] not in shown_orgs() or not_writable(them["org"])):
+        return False
+    by = (them, stirred(them["org"])) if them and not MOCK else None
+    if by and not _TELLER.waits and by == _TOLD_BY[0] and _time.monotonic() - _TOLD_BY[1] < TOLD_ANYWAY_S:
+        return False
+    soon = _TELLER.tick(them)
+    _TOLD_BY = (by, _time.monotonic())
+    return soon
+
+
+def page_auto() -> dict | None:
+    """Auto, before all organizations (auto.py); None while it isn't on.
+    ``unreadable``: it can't be told right now, and the page keeps what it has."""
+    from tools.dashboard.plugins.summary import auto
+    try:
+        them = auto.who()
+        if not them:
+            return None
+        them["session"] = succession().follow(them["org"], them["session"])
+        seen = seen_book().all() or {}
+        return auto.for_page(them, message_service().current(them["org"]), session_state(them["session"]), _said, lambda lines: _talk(lines, seen), seen)
+    except Exception:  # noqa: BLE001 — the page stands without it
+        logger.warning("summary: Auto is unreadable", exc_info=True)
+        return {"unreadable": True}
+
+
 SIGNINS_S = 20.0                    # what another computer said of its refused sign-ins is asked anew after this
 _SIGNINS: dict[str, tuple[float, list[dict]]] = {}
 
@@ -3178,6 +3349,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if status is not None and not projects.is_away(rec["status"], mark):
             if seen is not None:
                 status["seen_at"] = section_seen(seen, STATUS_SEEN + pkey, org) or None
+                status["looked_at"] = seen.get(LOOKED + section_mark(STATUS_SEEN + pkey, org))
         else:                               # nothing written, or put away: what was decided since still has to be found
             status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
         run = run_info(org, projs, pkey) if writes else None
@@ -3211,6 +3383,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     except Exception:  # noqa: BLE001 — the cards stand without it
         logger.warning("summary: what was asked of the choices in %s is unreadable", org, exc_info=True)
         wanted_better = {}
+    pages = pages_on_cards(org, [k for k, r in rows if r["state"] == "shown" and on_page(r, now)])
     for key, row in rows:
         if not on_page(row, now):
             continue
@@ -3219,6 +3392,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key), now=now)      # "~", unknown: nothing is new
         if said:
             card["better"] = said
+        if key in pages:
+            card["page"] = pages[key]
         if card["ref"]:                     # its working title, for the link that names it
             title = titles.get(row["session_ref"]) or row.get("session_label") or ""
             if title and not SESSION_ID.match(title):
@@ -3227,7 +3402,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
             from tools.dashboard import use_control
             card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
         if seen is not None:                # null: never seen; left out: unknown, so nothing glows
-            card["seen_at"] = seen.get(key)
+            card["seen_at"], card["looked_at"] = seen.get(key), seen.get(LOOKED + key)
             if (row.get("answer") or {}).get("old") and card["state"] != "yours":
                 card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
         t["asks"].append(card)
@@ -3281,6 +3456,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if asked_is_away(items, seen):
             continue
         t["asked"] = asked_service().for_page(items, named)
+        t["looked_at"] = (seen or {}).get(LOOKED + section_mark("asked:" + t["id"], org))
     # A project with neither a question nor a status is sent only when a
     # status could be written: the page keeps it among its quiet sections.
     topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}
@@ -3312,7 +3488,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if a["id"] in talks:
             a["talk"] = talks[a["id"]]
         if a.get("good"):
-            good.heard(a, hid[a["id"]], [v["since"] for v in wanted if v["state"] == "done" and v["message"] in {x["id"].rpartition(":")[2] for x in (a.get("talk") or {}).get("lines") or [] if x["who"] == "you"}])
+            good.heard(a, hid[a["id"]], done_on(a, wanted))
         if "answer" not in a:
             a["rank"] = rank.of(a)
     for t in sorted(topics.values(), key=lambda x: (*rank.section(x), x["_t"])):
@@ -3422,8 +3598,8 @@ def build_state(selected: dict | None = None) -> dict:
     left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()
     _no_start_on_a_refused_one(orgs, signins)
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
-    waiting = address_waiting()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
+    waiting, auto = address_waiting(), page_auto()
+    return {**({"auto": auto} if auto else {}), "version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 
@@ -3684,7 +3860,7 @@ def _recheck_look(org: str, refs: list[str]) -> tuple[dict[str, dict], float]:
     did something here: answered, took back, dismissed or wrote. Not what they
     saw: a page nobody touches marks its top card as seen by itself."""
     import time as _time
-    from tools.dashboard.plugins.summary import projects
+    from tools.dashboard.plugins.summary import messages, projects
     found = _attention_look(org, refs, _time.time() - 2 * 86400)
     here = machine_label().lower()
     up = {here} | {ref.partition("@")[2].lower() for ref in _sessions_everywhere()}
@@ -3698,7 +3874,7 @@ def _recheck_look(org: str, refs: list[str]) -> tuple[dict[str, dict], float]:
         changed[r["session_ref"]] = max(at, changed.get(r["session_ref"], 0.0))
     overviews = newest_overviews(org, {r.partition("@")[0] for r in refs})
     acts = [asks._ts(op.get(k) or "") for op in ask_service().answers.all(org).values() for k in ("at", "taken_back_at", "dismissed_at")]
-    acts += [asks._ts(r.get("at") or "") for _k, r in message_service().current(org)]
+    acts += [asks._ts(r.get("at") or "") for _k, r in message_service().current(org) if (r.get("place") or {}).get("kind") != messages.TOLD]
     acts += [t for f in found.values() for t in f["times"]]
     return {ref: {"times": sorted(said.get(projects.project_of(projs, ref) or ref, [])), "ended": found[ref]["ended"],
                   "up": ref.partition("@")[2].lower() in up,

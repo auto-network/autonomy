@@ -57,7 +57,11 @@ function app(answer, start = '/design') {
     ${slice('function _frontPagePlace() {', "// The front page's status,")}
     window.addEventListener('popstate', (e) => { if (!_passingBy(e.state)) route(); });
   `);
-  w.settle = () => new Promise((r) => setTimeout(r, 30));
+  // A step back is done when the page hears of it, however busy the machine is.
+  let going = 0;
+  for (const name of ['back', 'go']) { const real = w.history[name].bind(w.history); w.history[name] = (...a) => { going = Date.now(); real(...a); }; }
+  w.addEventListener('popstate', () => { going = 0; });
+  w.settle = async () => { do await new Promise((r) => setTimeout(r, 30)); while (going && Date.now() - going < 600); };
   w.text = () => w.document.getElementById('content').textContent;
   w.links = () => [...w.document.querySelectorAll('#content a')].map((a) => a.getAttribute('href'));
   return w;
