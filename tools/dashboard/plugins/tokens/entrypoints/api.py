@@ -206,9 +206,12 @@ def merge(machines: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def _machines() -> list[dict[str, Any]]:
-    """This machine, then every other active roster machine."""
+    """This machine, then every other active roster machine. One that has
+    joined no fleet has no key yet, and is alone."""
     from tools.dashboard import fleet_machines
     local, roster, names, _last = await asyncio.to_thread(fleet_machines._context)
+    if local is None:
+        return [{"machine_pub": "", "local": True, "label": "This machine"}]
     out = [{"machine_pub": local.machine_pub, "local": True,
             "label": fleet_machines._label(local.machine_pub, roster, names)}]
     out += [{"machine_pub": pub, "local": False,

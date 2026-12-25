@@ -262,6 +262,13 @@ def settled_work(rows: Iterable[tuple[str, str, list[dict[str, Any]]]], *, machi
     return out
 
 
+def address(session: str, machine: dict[str, Any]) -> str:
+    """A session by its machine's key, which finds it from any other. Alone in
+    no fleet a machine has none, and the session its name only."""
+    pub = machine.get("machine_pub", machine["label"])
+    return f"{session}@{pub}" if pub else session
+
+
 def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[str, dict[str, Any]],
           label_of: Callable[[str], str], controls: dict[str, list[dict[str, Any]]] | None = None, absent: dict[str, float] | None = None) -> dict[str, Any]:
     """The seven days of the view state, from each machine's ``{label, data}``.
@@ -318,7 +325,7 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
     def one(m: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
         # By the machine's key: that finds it whatever the machine is called, on either one.
         most = max(s["plans"], key=lambda plan: sum(p[1] for p in s["plans"][plan]), default="")
-        return {"id": f"{s['session']}@{m['label']}", "session": f"{s['session']}@{m.get('machine_pub') or m['label']}", "label": s["label"] or s["session"], "org": s["org"],
+        return {"id": f"{s['session']}@{m['label']}", "session": address(s["session"], m), "label": s["label"] or s["session"], "org": s["org"],
                 "plan": (accounts.get(most) or {}).get("alias"), "used": share(weight(s["plans"])) if any_told(s["plans"]) else None,
                 **({"cost": [round(c, 4) for c in s["cost_usd"]]} if any(s["cost_usd"]) else {})}
     sessions = [one(m, s) for m in answers for s in m["data"]["sessions"]]

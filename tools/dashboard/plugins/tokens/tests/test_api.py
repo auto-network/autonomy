@@ -275,3 +275,13 @@ def test_openrouters_calls_are_summed_for_the_day_of_the_reading(db):
     out = ledger_read.summarize(db, since=T0, until=T0 + HOUR, bucket=HOUR, now=T0, openrouter_at=T0 + 100)
     assert out["openrouter"] == {"cost_usd": pytest.approx(0.3), "cost_unknown": 1}
     assert "openrouter" not in _summary(db)
+
+
+def test_a_computer_that_joined_no_fleet_is_alone_and_has_its_page(monkeypatch):
+    """As every new installation begins."""
+    from tools.dashboard import fleet_machines
+    from tools.dashboard.plugins.tokens import week
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (None, {}, {}, {}))
+    [alone] = asyncio.run(api._machines())
+    assert alone == {"machine_pub": "", "local": True, "label": "This machine"}
+    assert week.address("auto-1", alone) == "auto-1" and week.address("auto-1", {"label": "Desk", "machine_pub": "ab"}) == "auto-1@ab"
