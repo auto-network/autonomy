@@ -187,7 +187,7 @@ def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_agai
     out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "label_taken", "detail": "Somebody has it."}})
     assert out["after_steps"]["choiceError"] == "Somebody has it." and out["after_steps"]["choosing"] is True
     # No code of ours and no words of the browser's are shown.
-    for reply, says in (({"http": False, "ok": False, "error": "reservation_conflict"}, "Nothing was changed"), ({"throws": "Failed to fetch"}, "didn’t answer just now")):
+    for reply, says in (({"http": False, "ok": False, "error": "reservation_conflict"}, "That didn’t work. Try again."), ({"throws": "Failed to fetch"}, "didn’t answer just now")):
         out, _calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: reply})
         assert says in out["after_steps"]["choiceError"] and out["after_steps"]["busy"] is None
 

@@ -1132,7 +1132,7 @@ function remoteAccessControl(machine) {
         origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
         through_gateway: 'Open Autonomy on this computer to change this.',
       }[error && error.code] || (error && error.detail) || (error && error.code
-        ? 'That didn\u2019t work. Nothing was changed; try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
+        ? 'That didn\u2019t work. Try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
     },
     async _namesFit() {
       const asked = [['app_label', this.machineName.trim().toLowerCase()]];
