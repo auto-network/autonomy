@@ -199,3 +199,10 @@ def test_the_pages_invented_plan_is_what_the_code_answers(db, fleet):
     assert drawn == json.loads(json.dumps(plan_state.make()))
     db(NOW - 5 * H, 3)
     assert set(_get()[1]) == set(drawn) and set(_get()[1]["who"][0]) == set(drawn["who"][0])
+
+
+def test_a_computer_in_no_fleet_has_the_page_and_links_that_lead_somewhere(db, fleet):
+    fleet[0][0].update(machine_pub="", label="This machine")
+    db(NOW - 5 * H, 3)
+    got = _get()[1]
+    assert got["missing"] == [] and got["who"][0]["session"] == "s1" and got["who"][0]["used"] == 50.0

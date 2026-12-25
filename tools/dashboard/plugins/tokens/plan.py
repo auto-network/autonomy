@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from tools.dashboard.dao.dashboard_db import USAGE_SLOT_S
 from tools.dashboard.harness_usage_settings import FELL_PERCENT, same_week
-from tools.dashboard.plugins.tokens.week import _SUMS, SESSIONS, WEEK_S, _weight, worked
+from tools.dashboard.plugins.tokens.week import _SUMS, SESSIONS, WEEK_S, _weight, address, worked
 
 #: Sessions and kinds of work a machine names; the rest is one sum.
 NAMED = 30
@@ -127,7 +127,7 @@ def build(answers: list[dict[str, Any]], *, account: dict[str, Any], points: lis
             if w["kind"] == "use":
                 uses[w["id"]] = uses.get(w["id"], 0.0) + w["weight"]
             else:
-                who.append({"id": f"{w['id']}@{m['label']}", "session": f"{w['id']}@{m.get('machine_pub') or m['label']}", "label": w["label"] or w["id"], "weight": w["weight"]})
+                who.append({"id": f"{w['id']}@{m['label']}", "session": address(w["id"], m), "label": w["label"] or w["id"], "weight": w["weight"]})
     who += [{"id": f"use:{use}", "session": None, "label": label_of(use) if use else None, "weight": w} for use, w in uses.items()]
     share = lambda w: round(w / size * 100, 2) if size else None
     joined = [slots[s] for s in sorted(slots)]
