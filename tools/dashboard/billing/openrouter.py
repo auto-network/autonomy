@@ -6,14 +6,10 @@ enforces for the key: the key's own credit limit or a budget of its workspace.
 """
 from __future__ import annotations
 
-import json
-import urllib.error
-import urllib.request
 from typing import Any, Callable
 
 from tools.dashboard import billing
 
-TIMEOUT_S = 15
 ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z"/></svg>'
 
 
@@ -27,16 +23,10 @@ def implied() -> str | None:
     return str(librarian.SettingsStore().config().get("credential") or "") or None
 
 
-def _get(path: str, key: str, *, opener: Callable[..., Any] = urllib.request.urlopen) -> dict[str, Any]:
+def _get(path: str, key: str) -> dict[str, Any]:
     from tools.inference.openrouter import BASE
-    request = urllib.request.Request(BASE + path, headers={"Authorization": f"Bearer {key}"})
-    try:
-        with opener(request, timeout=TIMEOUT_S) as response:
-            data = json.loads(response.read()).get("data")
-    except urllib.error.HTTPError as exc:
-        raise (billing.Refused if exc.code in (401, 403) else billing.Failed)(f"{path} answered HTTP {exc.code}") from None
-    except (OSError, ValueError, AttributeError) as exc:
-        raise billing.Failed(f"{path}: {type(exc).__name__}") from None
+    got = billing.ask(BASE + path, {"Authorization": f"Bearer {key}"}, what=path)
+    data = got.get("data") if isinstance(got, dict) else None
     if not isinstance(data, dict):
         raise billing.Failed(f"{path} answered without data")
     return data
@@ -67,7 +57,7 @@ def before() -> dict[str, Any] | None:
     spend, figure = row.get("spend"), billing.figure
     if not spend:
         return None
-    return {"as_of": openrouter_usage.hus.reading_epoch(row), "today": figure(spend.get("usage_daily")), "month": figure(spend.get("usage_monthly")),
+    return {"as_of": int(openrouter_usage.hus.reading_epoch(row) or 0) or None, "today": figure(spend.get("usage_daily")), "month": figure(spend.get("usage_monthly")),
             "limit": figure(spend.get("limit")), "left_of_limit": figure(spend.get("limit_remaining")), "balance": figure(spend.get("balance")),
             "every": spend.get("limit_reset"), "resets_at": spend.get("resets_at"), "limit_by": spend.get("limit_by")}
 

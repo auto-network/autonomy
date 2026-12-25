@@ -1,8 +1,8 @@
 """Dollar accounts: rows, readings, and that one company's trouble is its own."""
-import io
+import http.server
 import json
+import threading
 import types
-import urllib.error
 
 import pytest
 
@@ -46,7 +46,10 @@ def two(graph_db_env, monkeypatch):  # noqa: F811
             writes.append(key)
         accounts.tick(updated_at=AT, upsert_by_key=upsert, now=now, opened=opened)
         return writes
-    return types.SimpleNamespace(acme=of["acme"], bolt=of["bolt"], accounts=rows[accounts.ACCOUNT_SET_ID], readings=rows[accounts.READING_SET_ID], tick=tick)
+    def add(*names, company="acme", **more):
+        for name in names:
+            rows[accounts.ACCOUNT_SET_ID][name] = {"provider": company, "credential": billing.credential_name(company, name), **more}
+    return types.SimpleNamespace(add=add, acme=of["acme"], bolt=of["bolt"], accounts=rows[accounts.ACCOUNT_SET_ID], readings=rows[accounts.READING_SET_ID], tick=tick)
 
 
 def test_without_an_account_nobody_is_asked(two):
@@ -54,14 +57,14 @@ def test_without_an_account_nobody_is_asked(two):
 
 
 def test_a_second_key_of_a_company_needs_no_code(two):
-    two.accounts.update(work={"provider": "acme", "credential": "k1", "label": "Work"}, studio={"provider": "acme", "credential": "k2", "label": "Studio"})
-    assert two.tick() == ["studio", "work"] and two.acme.asked == ["secret-k2", "secret-k1"]
+    two.add("work", label="Work"), two.add("studio", label="Studio")
+    assert two.tick() == ["studio", "work"] and two.acme.asked == ["secret-billing.acme.studio", "secret-billing.acme.work"]
     assert [(a["id"], a["name"], a["label"], a["month"]["usd"], a["balance"]) for a in accounts.shown([{}])] == [("studio", "Acme", "Studio", 12.4, None), ("work", "Acme", "Work", 12.4, None)]
     assert accounts.read_at() == {} and accounts.shown([{"acme": {"cost_usd": 0, "cost_unknown": 0}}])[0]["unexplained"] is None        # whose calls they were is not known
 
 
 def test_one_that_fails_keeps_its_figures_and_leaves_the_others_alone(two):
-    two.accounts.update(a={"provider": "acme", "credential": "k"}, b={"provider": "bolt", "credential": "k"})
+    two.add("a"), two.add("b", company="bolt")
     two.tick()
     two.acme.says = billing.Refused("/cost answered HTTP 401")
     assert two.tick(NOW + 1000) == ["a"]
@@ -79,7 +82,7 @@ def test_one_that_fails_keeps_its_figures_and_leaves_the_others_alone(two):
 
 
 def test_the_first_read_that_fails_says_so_without_a_figure(two):
-    two.accounts["a"] = {"provider": "acme", "credential": "k"}
+    two.add("a")
     two.acme.says = billing.Failed("down")
     two.tick()
     [a] = accounts.shown()
@@ -87,13 +90,63 @@ def test_the_first_read_that_fails_says_so_without_a_figure(two):
 
 
 def test_a_company_is_asked_every_quarter_hour_and_written_when_something_changed(two):
-    two.accounts["a"] = {"provider": "acme", "credential": "k"}
+    two.add("a")
     assert [two.tick(NOW + s) for s in (0, 600, 900, 1800, 3600)] == [["a"], [], [], [], ["a"]] and len(two.acme.asked) == 4
-    assert two.tick(NOW + 9999, opened=lambda name: None) == [] and len(two.acme.asked) == 4         # a locked vault is no trouble of the company's
+
+
+def test_a_locked_vault_is_no_trouble_and_a_missing_key_is(two):
+    from tools.dashboard import own_key
+
+    def locked(name):
+        raise own_key.Locked("the vault is locked")
+    two.add("a")
+    two.tick()
+    assert two.tick(NOW + 9999, opened=locked) == [] and accounts.shown()[0]["trouble"] is None
+    two.tick(NOW + 9999, opened=lambda name: None)
+    assert accounts.shown()[0]["trouble"] == {"since": NOW + 9999, "why": "no-key"} and accounts.shown()[0]["today"]["usd"] == 1 and len(two.acme.asked) == 1
+
+
+@pytest.mark.parametrize("name", ["github.token", "billing.bolt.a", "billing.acme.other", "org:billing.acme.a", ""])
+def test_a_row_that_names_another_key_opens_nothing_and_asks_nobody(two, name):
+    """However it came here: another company's key goes to none but that one."""
+    two.accounts["a"] = {"provider": "acme", "credential": name}
+    opened = []
+    two.tick(opened=lambda key: opened.append(key) or "secret")
+    assert opened == [] and two.acme.asked == [] and accounts.shown()[0]["trouble"]["why"] == "no-key"
+
+
+def test_a_second_key_leaves_the_one_in_use_as_it_is(two):
+    """It stays on the page, and what hangs on it is changed by its own readings alone."""
+    followed = []
+    two.acme.implied, two.acme.after = lambda: "org:acme.key", lambda reading, **k: followed.append(reading["today"]["usd"])
+    two.add("studio")
+    assert two.tick() == ["acme", "studio"] and [a["id"] for a in accounts.shown()] == ["acme", "studio"] and followed == [1]
+    two.accounts["acme"] = two.accounts.pop("studio")
+    two.accounts["mine"] = {"provider": "acme", "credential": "org:acme.key"}
+    assert sorted(accounts.accounts()) == ["acme", "mine"]                                # a row about that very key takes its place
+    del two.accounts["mine"]
+    assert sorted(accounts.accounts()) == ["acme", "acme-in-use"]
+
+
+def test_a_preset_name_without_a_key_is_no_account(two):
+    """As on every new computer."""
+    two.acme.implied = lambda: "org:acme.key"
+    assert two.tick(opened=lambda name: None) == [] and accounts.shown() == []
+    two.tick()
+    two.tick(NOW + 5000, opened=lambda name: None)
+    assert accounts.shown()[0]["trouble"]["why"] == "no-key"                              # it was there, and is gone
+
+
+def test_a_first_reading_that_fails_keeps_the_figures_from_before(two):
+    two.acme.implied, two.acme.before = lambda: "org:acme.key", lambda: {"as_of": NOW - 60, "today": USD(0.25)}
+    two.acme.says = billing.Failed("down")
+    two.tick()
+    [a] = accounts.shown()
+    assert a["today"]["usd"] == 0.25 and a["as_of"] == NOW - 60 and a["trouble"]["why"] == "failed"
 
 
 def test_what_no_recorded_call_accounts_for(two):
-    two.accounts["a"] = {"provider": "acme", "credential": "k"}
+    two.add("a")
     two.tick()
     assert accounts.read_at() == {"acme": NOW}
     said = lambda *costs: accounts.shown([None if c is None else {"acme": {"cost_usd": c, "cost_unknown": 0}} for c in costs])[0]["unexplained"]     # noqa: E731
@@ -108,15 +161,39 @@ def test_a_row_that_makes_no_account_is_refused(row):
         validate_payload(accounts.ACCOUNT_SET_ID, 1, row)
 
 
-def test_rows_go_through_the_store(graph_db_env, monkeypatch):  # noqa: F811
+def test_rows_go_through_the_store_and_only_the_dashboard_writes_them(graph_db_env, monkeypatch):  # noqa: F811
+    from tools.graph import settings_ops
     monkeypatch.setattr(openrouter, "implied", lambda: "org:or.key")
     assert accounts.accounts() == {"openrouter": {"provider": "openrouter", "credential": "org:or.key"}}        # in use already, without a row
-    ops.upsert_by_key(accounts.ACCOUNT_SET_ID, 1, "mine", {"provider": "openrouter", "credential": "or.other", "label": "Mine"}, org="personal", state="raw")
-    assert list(accounts.accounts()) == ["mine"]
+    row = {"provider": "openrouter", "credential": "billing.openrouter.mine", "label": "Mine"}
+    with settings_ops.generic_write(), pytest.raises(Exception, match="(?i)dashboard"):                         # as graph set does in a terminal
+        ops.upsert_by_key(accounts.ACCOUNT_SET_ID, 1, "mine", row, org="personal", state="raw")
+    ops.upsert_by_key(accounts.ACCOUNT_SET_ID, 1, "mine", row, org="personal", state="raw")
+    assert sorted(accounts.accounts()) == ["mine", "openrouter"]
     monkeypatch.setattr(openrouter, "read", lambda key, **k: {"today": USD(1), "limit": None, "every": "monthly"})
     monkeypatch.setattr(openrouter, "after", lambda *a, **k: None)
     accounts.tick(updated_at=AT, upsert_by_key=ops.upsert_by_key, now=NOW, opened=lambda name: "s")
-    assert accounts.readings() == {"mine": {"as_of": NOW, "today": USD(1), "every": "monthly"}}
+    assert accounts.readings() == {name: {"as_of": NOW, "read_at": NOW, "today": USD(1), "every": "monthly"} for name in ("mine", "openrouter")}
+
+
+def test_a_company_that_is_hours_behind_is_not_asked_all_the_time(two):
+    two.add("a")
+    two.acme.says = {"as_of": NOW - 5 * 3600, "month": USD(3)}
+    two.tick(), two.tick(NOW + 600)
+    assert len(two.acme.asked) == 1 and accounts.shown()[0]["as_of"] == NOW - 5 * 3600 and accounts.read_at() == {"acme": NOW - 5 * 3600}
+
+
+def test_a_key_that_no_session_may_have_is_opened_here(monkeypatch):
+    from tools.dashboard import own_key
+    from tools.graph import settings_ops
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda set_id, key, **k: {"vault_access": "dashboard", "payload": {"value": "sk-admin"}} if key == "anthropic.admin-key" else None)
+    assert accounts._open("anthropic.admin-key") == "sk-admin" and accounts._open("nothing") is None
+
+    def locked(key):
+        raise own_key.Locked("the vault is locked")
+    monkeypatch.setattr(own_key, "read", locked)
+    with pytest.raises(own_key.Locked):
+        accounts._open("anthropic.admin-key")
 
 
 def test_openrouter_is_there_before_its_first_reading(graph_db_env, monkeypatch):  # noqa: F811
@@ -131,13 +208,47 @@ def test_openrouter_is_there_before_its_first_reading(graph_db_env, monkeypatch)
     assert {k: a[k] for k in reading} == reading and a["unexplained"] == 0.18 and accounts.read_at() == {"openrouter": 1_798_200_000.0}
 
 
-@pytest.mark.parametrize("code, error", [(401, billing.Refused), (403, billing.Refused), (500, billing.Failed)])
-def test_an_http_error_names_the_status_and_never_the_key(code, error):
-    def refuse(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, code, "no", {}, io.BytesIO(b"sk-secret"))
+@pytest.fixture
+def server():
+    """Answers what ``says`` has for the path, and keeps the headers it got."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        says, got = {}, []
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.got.append((self.path, self.headers.get("Authorization")))
+            code, headers, body = self.says[self.path]
+            self.send_response(code)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    Handler.at = f"http://127.0.0.1:{s.server_address[1]}"
+    yield Handler
+    s.shutdown()
+
+
+@pytest.mark.parametrize("answer, error, words", [
+    ((401, {}, b"sk-secret"), billing.Refused, "/x answered HTTP 401"), ((403, {}, b""), billing.Refused, "/x answered HTTP 403"), ((500, {}, b""), billing.Failed, "/x answered HTTP 500"),
+    ((200, {"Content-Length": "99"}, b"{"), billing.Failed, "/x: IncompleteRead"), ((200, {}, b"<html>"), billing.Failed, "/x: JSONDecodeError")])
+def test_what_goes_wrong_is_told_apart_and_never_with_the_key(server, answer, error, words):
+    server.says["/x"] = answer
     with pytest.raises(billing.Failed) as e:
-        openrouter._get("/key", "sk-secret", opener=refuse)
-    assert type(e.value) is error and str(e.value) == f"/key answered HTTP {code}"
+        billing.ask(server.at + "/x", {"Authorization": "Bearer sk-secret"}, what="/x")
+    assert type(e.value) is error and str(e.value) == words and e.value.__cause__ is None
+
+
+@pytest.mark.parametrize("code", [301, 302, 307, 308])
+def test_no_redirect_takes_the_key_along(server, code):
+    server.got.clear()
+    server.says.update({"/x": (code, {"Location": server.at + "/elsewhere"}, b""), "/elsewhere": (200, {}, b"{}")})
+    with pytest.raises(billing.Failed, match=f"HTTP {code}"):
+        billing.ask(server.at + "/x", {"Authorization": "Bearer sk-secret"}, what="/x")
+    assert [path for path, _ in server.got] == ["/x"]
 
 
 def test_every_company_says_who_it_is_and_no_page_or_route_knows_one():

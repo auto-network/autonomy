@@ -11,20 +11,25 @@ and, where they apply, ``implied()``, the name of a key that is in use without
 an account of its own, ``before()``, the figures from before its first reading,
 and ``after(reading, ...)`` for what else hangs on one.
 
-A reading has ``as_of`` and the figures of :data:`FIGURES`, each
+A reading has ``as_of``, the moment it is about, unless that is now, and the figures of :data:`FIGURES`, each
 ``{"usd", "from"}``: reported by the company, or estimated by us. What a company
 doesn't tell is None, never 0. Everything that shows an account goes by these
 figures and by ``describe()``; no page and no route knows a company.
 """
 from __future__ import annotations
 
+import http.client
 import importlib
+import json
+import urllib.error
+import urllib.request
 from types import ModuleType
 from typing import Any
 
-PROVIDERS = {"openrouter": "tools.dashboard.billing.openrouter"}
+PROVIDERS = {name: f"tools.dashboard.billing.{name}" for name in ("openrouter",)}
 FIGURES = ("today", "month", "limit", "left_of_limit", "balance")
 REPORTED, ESTIMATED = "reported", "estimated"
+TIMEOUT_S = 20
 
 
 class Failed(RuntimeError):
@@ -33,6 +38,33 @@ class Failed(RuntimeError):
 
 class Refused(Failed):
     """The company doesn't accept the key."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a: Any, **k: Any) -> None:
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def ask(url: str, headers: dict[str, str], *, what: str) -> Any:
+    """The JSON a company answers; *headers* have its key. Follows no redirect:
+    that would take the key to wherever it points. *what* names the question in
+    an error, which never has the key or the address."""
+    try:
+        with _opener.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_S) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raise (Refused if exc.code in (401, 403) else Failed)(f"{what} answered HTTP {exc.code}") from None
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise Failed(f"{what}: {type(exc).__name__}") from None
+
+
+def credential_name(company: str, account: str) -> str:
+    """Where the key of an account lies in the vault. No account has another
+    one, so no company is ever sent a key that isn't its own."""
+    return f"billing.{company}.{account}"
 
 
 def provider(name: str) -> ModuleType:

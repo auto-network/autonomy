@@ -7,7 +7,7 @@ import time
 from typing import Any, Callable
 
 from tools.dashboard import billing
-from tools.graph.schemas.registry import SchemaValidationError, SettingSchema, field, home, keyed_per_entity, publication_band
+from tools.graph.schemas.registry import SchemaValidationError, SettingSchema, field, home, keyed_per_entity, publication_band, written_by
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ FRESH_S = 15 * 60
 SAME_S = 3600
 
 
+@written_by("dashboard")
 @publication_band(max="raw")
 @home(ORG)
 @keyed_per_entity(key_strategy="account")
@@ -32,7 +33,7 @@ class DashboardBillingAccountV1(SettingSchema):
     schema_revision = REVISION
 
     provider: str = field(required=True, enum=sorted(billing.PROVIDERS), description="The company, as billing.PROVIDERS names it.")
-    credential: str = field(required=True, description="The NAME of its key in the vault, never the key. Only the dashboard opens it.")
+    credential: str = field(required=True, description="The NAME of its key in the vault, never the key: billing.<company>.<this account>, or the name of the key that is in use there already. No other one is opened.")
     label: str = field(required=False, description="What tells it from another account at the same company.")
     credit_usd: float = field(required=False, description="The credit that is given anew each month, where the company doesn't report a balance.")
     credit_day: int = field(required=False, description="The day of the month it is given anew, 1 to 28.")
@@ -47,6 +48,7 @@ class DashboardBillingAccountV1(SettingSchema):
             raise SchemaValidationError(f"{cls.__name__}: a credit needs dollars above 0 and a day from 1 to 28")
 
 
+@written_by("dashboard")
 @publication_band(max="raw")
 @home(ORG)
 @keyed_per_entity(key_strategy="account")
@@ -60,7 +62,8 @@ class DashboardBillingReadingV1(SettingSchema):
     set_id = READING_SET_ID
     schema_revision = REVISION
 
-    as_of: int = field(required=False, description="When the figures were read, in epoch seconds; None when they never were.")
+    as_of: int = field(required=False, description="What moment the figures are about, in epoch seconds: when they were read, or up to when the company says they are complete.")
+    read_at: int = field(required=False, description="When the company was last asked and answered.")
     today: dict = field(required=False, description="Spent today, by the company's day.")
     month: dict = field(required=False, description="Spent this month.")
     limit: dict = field(required=False, description="What the company lets this key spend.")
@@ -69,7 +72,7 @@ class DashboardBillingReadingV1(SettingSchema):
     every: str = field(required=False, description="How often limit or credit begin anew: daily, weekly, monthly.")
     resets_at: str = field(required=False, description="When they do next, ISO 8601.")
     limit_by: str = field(required=False, description="What sets the limit, in the company's words.")
-    trouble: dict = field(required=False, description="{since, why}: since when it can't be read; why is 'refused' or 'failed'.")
+    trouble: dict = field(required=False, description="{since, why}: since when it can't be read; why is 'refused', 'failed' or 'no-key'.")
 
     @classmethod
     def validate(cls, payload: Any) -> None:
@@ -87,17 +90,20 @@ def _rows(set_id: str) -> dict[str, dict[str, Any]]:
 
 
 def accounts() -> dict[str, dict[str, Any]]:
-    """Every account by its key: the rows, and for a company without one the
-    key that is in use there already."""
+    """Every account by its key: the rows, and the key of a company that is in
+    use already, unless a row is about that one."""
     out = {key: row for key, row in _rows(ACCOUNT_SET_ID).items() if row.get("provider") in billing.PROVIDERS}
     for name in billing.PROVIDERS:
-        if any(a["provider"] == name for a in out.values()):
-            continue
-        implied = getattr(billing.provider(name), "implied", None)
-        credential = implied() if implied else None
-        if credential:
-            out[name] = {"provider": name, "credential": credential}
+        credential = in_use(name)
+        if credential and not any((a["provider"], a["credential"]) == (name, credential) for a in out.values()):
+            out[name if name not in out else f"{name}-in-use"] = {"provider": name, "credential": credential}
     return out
+
+
+def in_use(company: str) -> str | None:
+    """The name of the key that is used there already, apart from any account."""
+    implied = getattr(billing.provider(company), "implied", None)
+    return implied() if implied else None
 
 
 def readings() -> dict[str, dict[str, Any]]:
@@ -105,9 +111,13 @@ def readings() -> dict[str, dict[str, Any]]:
 
 
 def _open(credential: str) -> str | None:
-    from agents.session_launcher import _resolve_credential
+    """Also a key that no session may have: nothing is handed on here, it goes
+    to its own company and to nobody else."""
+    from tools.dashboard import own_key
     try:
-        return _resolve_credential(credential)
+        return own_key.read(credential)
+    except own_key.Locked:
+        raise
     except Exception as exc:  # noqa: BLE001 — never format it: it may name the value
         logger.warning("billing: a key could not be opened (%s)", type(exc).__name__)
         return None
@@ -116,27 +126,34 @@ def _open(credential: str) -> str | None:
 def take(key: str, account: dict[str, Any], last: dict[str, Any] | None, *, now: float, upsert_by_key: Callable[..., Any],
          opened: Callable[[str], str | None] = _open) -> dict[str, Any] | None:
     """Read one account and keep what it says. None when nothing new was read:
-    it is too soon, or its key can't be opened just now."""
-    last = last or {}
+    it is too soon, the vault is locked, or it failed, which its row then says."""
+    from tools.dashboard import own_key
+    last = last or _before(account) or {}
     module, trouble = billing.provider(account["provider"]), last.get("trouble")
-    if not trouble and last.get("as_of") and 0 <= now - last["as_of"] < FRESH_S:
+    if not trouble and last.get("read_at") and 0 <= now - last["read_at"] < FRESH_S:
         return None
-    secret = opened(account["credential"])
-    if not secret:
+    try:
+        # Whatever a row names, and however it came here: only its own key, or the one in use.
+        own = account["credential"] in (billing.credential_name(account["provider"], key), in_use(account["provider"]))
+        secret = opened(account["credential"]) if own else None
+    except own_key.Locked:
         return None
 
     def keep(payload: dict[str, Any]) -> None:
         payload = {k: v for k, v in payload.items() if v is not None}
-        same = {k: v for k, v in payload.items() if k != "as_of"} == {k: v for k, v in last.items() if k != "as_of" and v is not None}
-        if not same or (payload.get("as_of") or 0) - (last.get("as_of") or 0) >= SAME_S:
+        what = lambda reading: {k: v for k, v in reading.items() if k not in ("as_of", "read_at") and v is not None}        # noqa: E731
+        if what(payload) != what(last) or (payload.get("read_at") or 0) - (last.get("read_at") or 0) >= SAME_S:
             upsert_by_key(READING_SET_ID, REVISION, key, payload, org=ORG, state="raw")
-    try:
-        got = {**module.read(secret, account=account, now=now), "as_of": int(now)}
-    except billing.Failed as exc:
-        why = "refused" if isinstance(exc, billing.Refused) else "failed"
-        logger.warning("billing: %s was not read: %s", key, exc)
+    def failed(why: str) -> None:
         keep({**last, "trouble": {"since": (trouble or {}).get("since") or int(now), "why": why}})
-        return None
+    if not secret:
+        # The name of a key in use is there from the start, on a computer that never had one, too: that is no account.
+        return None if not last and account["credential"] == in_use(account["provider"]) else failed("no-key")
+    try:
+        got = {"as_of": int(now), **module.read(secret, account=account, now=now), "read_at": int(now)}
+    except billing.Failed as exc:
+        logger.warning("billing: %s was not read: %s", key, exc)
+        return failed("refused" if isinstance(exc, billing.Refused) else "failed")
     keep(got)
     return got
 
@@ -154,7 +171,8 @@ def tick(*, updated_at: str, upsert_by_key: Callable[..., Any], now: float | Non
         try:
             got = take(key, account, last.get(key), now=now, upsert_by_key=upsert_by_key, opened=opened)
             after = getattr(billing.provider(account["provider"]), "after", None)
-            if got is not None and after is not None:
+            # What hangs on the key in use, one row and one set of cards, is not for another account to change.
+            if got is not None and after is not None and account["credential"] == in_use(account["provider"]):
                 after(got, updated_at=updated_at, upsert_by_key=upsert_by_key)
         except Exception:  # noqa: BLE001
             logger.exception("billing: %s was not read", key)
@@ -165,10 +183,12 @@ def tick(*, updated_at: str, upsert_by_key: Callable[..., Any], now: float | Non
 def _last(key: str, account: dict[str, Any], seen: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     """An account's last reading; before its first one, what the company's
     module still knows from the time before there were accounts."""
-    if key in seen:
-        return seen[key]
+    return seen[key] if key in seen else _before(account)
+
+
+def _before(account: dict[str, Any]) -> dict[str, Any] | None:
     before = getattr(billing.provider(account["provider"]), "before", None)
-    return before() if before else None
+    return before() if before and account["credential"] == in_use(account["provider"]) else None
 
 
 def read_at() -> dict[str, float]:
