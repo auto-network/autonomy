@@ -278,9 +278,9 @@
     tray.addEventListener('pointermove', function (e) { if (!held) return; held.v = .6 * ((e.clientY - held.l) / Math.max(1, e.timeStamp - held.t) * 1000) + .4 * held.v; held.l = e.clientY; held.t = e.timeStamp; ty = held.b + (e.clientY - held.y); if (ty < 0) ty *= .25; putTray(); });
     function drop() { if (!held) return; tv = held.v; var away = ty + tv * .16 > low() * .4; held = null; if (away) letGo(); else go(0); }
     tray.addEventListener('pointerup', drop); tray.addEventListener('pointercancel', drop);
-    /* above the keyboard */
+    /* above the keyboard; a height of nothing or less, as an iPhone gives after a turn, is none */
     var lift = 0, vv = window.visualViewport;
-    function keyboard() { lift = tray.contains(document.activeElement) || bar.contains(document.activeElement) ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; tray.style.bottom = bar.style.bottom = lift + 'px'; setTimeout(bring, 60); }
+    function keyboard() { lift = vv.height >= 120 && (tray.contains(document.activeElement) || bar.contains(document.activeElement)) ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; tray.style.bottom = bar.style.bottom = lift + 'px'; setTimeout(bring, 60); }
     if (vv) { vv.addEventListener('resize', keyboard); vv.addEventListener('scroll', keyboard); }
 
     /* ---- the conversation ---- */
