@@ -626,3 +626,89 @@ def test_only_the_browser_sign_in_store_may_go_to_the_browser(monkeypatch):
     with pytest.raises(PermissionError):
         approvals.freeze_request(principal, {"set_id": "autonomy.vault.secured",
                                              "key": "STOREADDR", "deliver_to": "browser"})
+
+
+# ── the shared browser's sign-in store ─────────────────────────────────────
+
+@pytest.fixture
+def signins(env, tmp_path, monkeypatch):
+    """The person's own store of sign-ins and what the browser asks for it
+    with: the capability's own code, on the real vault and approval service."""
+    from tools.dashboard import approvals_routes, vault_routes
+    from tools.dashboard.plugins.browser import grants, logins
+    from tools.dashboard.plugins.browser.entrypoints import api
+
+    monkeypatch.setattr(grants, "ROOT", tmp_path / "grants")
+    monkeypatch.setattr(api, "_PENDING_GRANTS", {})
+    monkeypatch.setattr(vault_routes, "resolve_personal_root_class_id",
+                        lambda _selector: env.world.policy_class.class_id)
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: SimpleNamespace(
+        create=lambda *args: env.approvals.create_from_principal(*args).approval_id))
+
+    def at(address):
+        monkeypatch.setattr(logins, "store_address", lambda: address)
+        return address
+    at("S" + "a" * 42)
+    return SimpleNamespace(api=api, logins=logins, at=at)
+
+
+def _local(subject="auto-real"):
+    return api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.LOCAL_SESSION, subject=subject)
+
+
+@pytest.mark.parametrize("first", ["S", "-", "_"])          # a digest may begin with either sign
+@pytest.mark.parametrize("who, organization", [
+    (lambda: _agent(org="autonomy"), "autonomy"), (lambda: _agent(org="acorn"), "acorn"),
+    (lambda: _agent(org="personal"), "personal"), (_local, "local")])
+def test_every_session_gets_the_persons_sign_ins_through_the_browser(env, signins, who, organization, first):
+    address = signins.at(first + "a" * 42)
+    with pytest.raises(signins.logins.GrantNeeded) as needed:
+        signins.logins.open_store("auto-real")
+    status, reply = signins.api._grant_reply(who(), needed.value)
+    assert (status, reply["reason"]) == (202, "approval-required")
+    approval_id = reply["approval_id"]
+
+    # The person is told who asks and that it is for the browser.
+    payload = env.approvals.status(approval_id).request.payload
+    assert payload["safe_review"]["title"] == central.BROWSER_TITLE
+    assert payload["request"]["requester"]["organization"] == organization
+    assert payload["request"]["requester"]["session"] == "auto-real"
+
+    key = _content_key(env, env.delivery.bootstrap(approval_id)["bundle"])
+    assert _code(env.delivery.deliver, approval_id, {"content_key": key}) == "not_actionable"
+    _grant(env, approval_id)
+    done = env.delivery.deliver(approval_id, {"content_key": key})
+    assert done["receipt"]["delivery"] == "capability"
+
+    # The browser holds it for this session alone; no session has it.
+    held = signins.logins.open_store("auto-real")
+    assert len(held._backend._sealed_index) == 32
+    assert env.delivered == {}
+    assert held._backend._sealed_index.hex() not in json.dumps(
+        [done, payload, env.delivery.requester_result(env.approvals.status(approval_id)), env.notes])
+    with pytest.raises(signins.logins.GrantNeeded):
+        signins.logins.open_store("auto-another")
+
+
+def test_there_is_one_store_and_no_session_is_handed_it(env, signins):
+    address = signins.logins.store_address()
+    assert signins.logins.ensure_sealed_index(address) is True
+    assert signins.logins.ensure_sealed_index(address) is False
+    for principal in (_agent(org="autonomy"), _agent(org="personal"), _local()):
+        with pytest.raises(ApprovalServiceError):
+            env.approvals.create_from_principal(central.KIND, principal, {
+                "set_id": VAULT_SECURED_SET_ID, "key": address})
+    # Another secret of the person's own is not reached by calling it the browser's.
+    _seal(env)
+    for key in ("test.disposable", "autonomy:test.disposable"):
+        with pytest.raises(ApprovalServiceError):
+            env.approvals.create_from_principal(central.KIND, _agent(), {
+                "set_id": VAULT_SECURED_SET_ID, "key": key, "deliver_to": "browser"})
+
+
+def test_a_refused_request_for_the_sign_ins_says_why_in_the_log(env, signins, caplog):
+    address = signins.logins.store_address()                # nothing is stored there
+    status, reply = signins.api._grant_reply(_agent(), signins.logins.GrantNeeded(address))
+    assert (status, reply["reason"]) == (200, "approval-unavailable")
+    assert "no secured Setting matches" in caplog.text and address not in caplog.text
+    assert "matches" not in json.dumps(reply)

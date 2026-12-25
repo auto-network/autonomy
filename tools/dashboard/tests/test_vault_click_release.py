@@ -229,3 +229,17 @@ def test_an_audited_entry_that_needs_no_approval_cannot_be_filed_as_one(world):
         world.approvals.create_from_principal(
             central.KIND, CONTAINER, {"set_id": VAULT_AUDITED_SET_ID, "key": GH})
     assert world.filed == {}
+
+
+# ── what the shared browser types ────────────────────────────────────────
+
+
+def test_what_the_browser_keeps_for_a_sign_in_a_session_has_to_ask_for(world, caplog):
+    from tools.dashboard.plugins.browser import logins
+
+    value = "typed only on the site"
+    logins.store_secret("knew", value)                      # a passkey it made; a password: test_vault_seal_central
+    assert logins.read_password("knew") == value and logins.read_password("knothing") is None
+    asked = _deliver(world, "knew")
+    assert asked.status_code == 202 and asked.json()["pending"] is True
+    assert world.written == [] and value not in asked.text and value not in caplog.text

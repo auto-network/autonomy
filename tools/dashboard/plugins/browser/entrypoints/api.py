@@ -381,12 +381,20 @@ def _request_grant(principal, address: str) -> str:
     return approval_id
 
 
+def _why(exc: BaseException, address: str) -> str:
+    """The first reason beneath *exc*, for the log. Which row is the sign-in
+    store's stands nowhere in the clear, so its address is left out."""
+    while exc.__cause__ is not None:
+        exc = exc.__cause__
+    return f"{type(exc).__name__}: {exc}".replace(address, "<the sign-in store>")[:300]
+
+
 def _grant_reply(principal, needed) -> tuple[int, dict]:
     try:
         approval_id = _request_grant(principal, needed.address)
     except Exception as exc:
         logger.warning("browser sign-in: store approval could not be filed for %s: %s",
-                       principal.subject, type(exc).__name__)
+                       principal.subject, _why(exc, needed.address))
         return 200, {"authenticated": False, "human_required": False,
                      "reason": "approval-unavailable"}
     return 202, {"authenticated": False, "human_required": False, "reason": "approval-required",

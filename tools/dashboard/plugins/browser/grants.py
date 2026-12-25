@@ -21,11 +21,13 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("AUTONOMY_KEYCACHE_MOUNT") or "/run/autonomy-keycache") / "browser-grants"
 _COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+#: A store's address is a digest in base64url: it may begin with either sign.
+NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")
 
 
 def _path(session: str, name: str) -> Path:
-    for label, value in (("session", session), ("name", name)):
-        if not isinstance(value, str) or not _COMPONENT.fullmatch(value):
+    for label, value, form in (("session", session, _COMPONENT), ("name", name, NAME)):
+        if not isinstance(value, str) or not form.fullmatch(value):
             raise ValueError(f"unsafe {label} for a browser grant")
     return ROOT / session / name
 

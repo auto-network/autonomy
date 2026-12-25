@@ -25,6 +25,7 @@ from __future__ import annotations
 import secrets
 
 from tools.dashboard.plugins.browser import grants
+from tools.vault.storage_object import DASHBOARD_ONLY
 
 STORE_NAME = "browser.logins"
 
@@ -205,7 +206,8 @@ def passkey_vault_name(store, origin: str, credential_id: str) -> str:
 def store_secret(name: str, value: str) -> None:
     """Seal a value the capability itself produced (a passkey's private key)
     into the operator's audited vault: a public-key seal, no person needed;
-    every later reveal is audited."""
+    every later reveal is audited. The dashboard uses it; a session gets it
+    only if the operator says so."""
     from tools.graph import settings_ops
     from tools.graph.schemas.vault_credential import (
         VAULT_AUDITED_SET_ID,
@@ -213,4 +215,4 @@ def store_secret(name: str, value: str) -> None:
     )
 
     settings_ops.write_by_key(VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, name,
-                              {"value": value}, org=None, state="raw")
+                              {"value": value}, org=None, state="raw", vault_access=DASHBOARD_ONLY)

@@ -551,8 +551,9 @@ async def deposit_vault_secret(request: Request):
                       vault_group_id=destination["group_id"],
                       # The access the registry definition declares is stored
                       # on the secret at deposit (vault_definition: "dashboard
-                      # (never delivered into a session), session, or all").
-                      vault_access=definition["access"] if definition is not None else None)
+                      # (never delivered into a session), session, or all"), or
+                      # the one a capability's own secret has.
+                      vault_access=definition["access"] if definition is not None else destination["access"])
         try:
             setting_id = settings_ops.write_by_key(*args, **kwargs)
         except settings_ops.SettingsSignerRefused as refused:

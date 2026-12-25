@@ -181,7 +181,11 @@ def deliver_to_capability(row: dict, payload: dict, capability: str, *,
     routed_key = setting.get("key")
     if not isinstance(routed_key, str) or not routed_key:
         raise VaultDeliveryError("vault release has no frozen Setting target")
-    credential_name = _validated_component("credential name", routed_key.rsplit(":", 1)[-1])
+    from tools.dashboard.plugins.browser import grants
+
+    credential_name = routed_key.rsplit(":", 1)[-1]
+    if not grants.NAME.fullmatch(credential_name):
+        raise VaultDeliveryError("unsafe credential name for vault delivery")
     setting_name = request.get("target") or f"{setting.get('set_id')}/{routed_key}"
     delivered_at_ms = int((time.time() if now is None else float(now)) * 1000)
     locator = f"capability:{capability}"
@@ -195,8 +199,6 @@ def deliver_to_capability(row: dict, payload: dict, capability: str, *,
         host_path=f"{locator}:{session}:{credential_name}",
         delivered_at=delivered_at_ms,
     )
-    from tools.dashboard.plugins.browser import grants
-
     try:
         grants.deliver(session, credential_name, value)
     except OSError as exc:

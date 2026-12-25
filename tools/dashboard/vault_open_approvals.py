@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -341,6 +342,10 @@ def _ceremony_bootstrap(class_snapshot: dict, org: str | None) -> dict:
     }
 
 
+#: What a sealed store's address looks like (sealed_settings.hidden_address).
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
 def _is_browser_store(key: str) -> bool:
     from tools.dashboard.plugins.browser import logins
 
@@ -400,8 +405,16 @@ def freeze_request(
     if not workspace:
         raise PermissionError("the authenticated session has no workspace binding")
 
-    routed_key, read_org = _setting_route(principal, set_id, key,
-                                          operator_org=operator_org)
+    if deliver_to == "browser":
+        # Checked above: the one store of sign-ins, which is the person's own
+        # and lies under its bare address, whichever session asks. Its value
+        # goes to the browser capability, never to that session.
+        routed_key, read_org = key, None
+    else:
+        routed_key, read_org = _setting_route(principal, set_id, key,
+                                              operator_org=operator_org)
+        if read_org in (None, "personal") and _ADDRESS_RE.fullmatch(routed_key) and _is_browser_store(routed_key):
+            raise PermissionError("the browser sign-in store is not released into sessions")
     if tier == "audited":
         return _freeze_click(principal, set_id, routed_key, read_org, ttl,
                              launcher, workspace)

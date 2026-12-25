@@ -539,8 +539,34 @@ def test_the_browser_capability_presents_its_sign_in_secret(personal_store, monk
     payload = approvals.store.get_request(approval_id).payload
     ApprovalRequestV1.validate(payload)
     assert payload["safe_review"]["presentation"] == BROWSER
-    # The deposit lands where any vault_seal of that name would.
-    assert payload["staged"]["key"] == "autonomy:kabc"
+    # It is the person's own, where the capability reads it, and for the
+    # dashboard's use; an agent's own request of that name goes elsewhere.
+    assert payload["staged"]["key"] == "kabc" and payload["staged"]["access"] == "dashboard"
+    assert central.frozen_destination(payload)["access"] == "dashboard"
+
+
+@pytest.mark.parametrize("organization", ["autonomy", "personal"])
+def test_a_sign_in_the_person_typed_is_where_the_browser_reads_it(central_runtime, monkeypatch, organization):
+    from tools.dashboard import approvals_routes
+
+    approvals, bridge, _world = central_runtime
+    monkeypatch.setattr(approvals_routes, "_approval_http_bridge", lambda: bridge)
+    who = api_auth.ApiPrincipal(api_auth.ApiPrincipalKind.ORG_SESSION, subject="auto-real", org=organization)
+    monkeypatch.setattr(central, "_requesting_session", lambda _context: "auto-real")
+    approval_id = central.request_from_capability(
+        who, name="kabc", tier="audited", description="browser sign-in", presentation=BROWSER)
+    with _deposit_client(monkeypatch) as client:
+        deposited = client.post(f"/api/vault/deposit/{approval_id}", json={"value": SECRET})
+    assert deposited.status_code == 201 and deposited.json()["key"] == "kabc"
+    assert SECRET not in deposited.text
+    approvals.decide(approval_id, _actor(), outcome="granted",
+                     decision={"setting_id": deposited.json()["setting_id"]}, now=1002.0)
+    # Under the one name the browser reads (logins.read_password), and for the
+    # dashboard's use (test_vault_click_release shows what a session gets).
+    stored = settings_ops.read_set_member(VAULT_AUDITED_SET_ID, "kabc", org=None)
+    assert stored.key == "kabc" and stored.vault_access == "dashboard"
+    # And no organization's sessions have it under their own name.
+    assert settings_ops.read_set_key(VAULT_AUDITED_SET_ID, "autonomy:kabc", org=None, peers=[]) is None
 
 
 def test_a_request_body_cannot_claim_the_presentation(personal_store):

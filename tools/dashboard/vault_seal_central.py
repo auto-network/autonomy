@@ -81,6 +81,7 @@ from tools.graph.schemas.vault_credential import (
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
 )
+from tools.vault.storage_object import DASHBOARD_ONLY
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +367,10 @@ def build_request_planner():
             )
         # A defined name (graph://52d41773-fb9 §9) is stored where its
         # organization's definition says, with the definition's own prompt.
-        org = definition_org(context)
+        # A capability's own secret (the browser's sign-ins) is the person's,
+        # whichever session asked: no organization defines or keeps it.
+        presentation = _CAPABILITY_PRESENTATION.get()
+        org = definition_org(context) if presentation is None else None
         try:
             private, own_group = requester_scope(context)
             definition = (read_definition(org, name, private=True if private else own_group)
@@ -429,7 +433,7 @@ def build_request_planner():
         else:
             dest_org = None
             set_id = TIER_SET[tier]
-            key = routed_key(context, set_id, name)
+            key = routed_key(context, set_id, name) if presentation is None else name
         # Tier is immutable per name (mirrors ``graph vault seal``): a deposit
         # must never silently move a secret between release rules, and an
         # accidental re-request must not overwrite a live credential.
@@ -456,7 +460,6 @@ def build_request_planner():
             "tier_label": TIER_LABELS[tier],
             "replace": replace,
         }
-        presentation = _CAPABILITY_PRESENTATION.get()
         if presentation is not None:
             safe_review["presentation"] = presentation
         if _PERSONA_SIGNATURE.get():
@@ -487,6 +490,8 @@ def build_request_planner():
             # Frozen with the destination, so the signature step rebuilds the
             # change from the request after a dashboard restart.
             staged["access_change"] = dict(_ACCESS_CHANGE.get())
+        if presentation is not None:
+            staged["access"] = DASHBOARD_ONLY       # the capability uses it, no session
         if definition is not None:
             # Frozen with the destination: the deposit validates the value by
             # kind, and access is the default stored on the secret.
@@ -759,6 +764,7 @@ def frozen_destination(payload: Mapping[str, Any]) -> dict[str, Any]:
             staged.get("definition"), Mapping) else None,
         "access_change": dict(staged["access_change"]) if isinstance(
             staged.get("access_change"), Mapping) else None,
+        "access": staged.get("access"),
     }
 
 
