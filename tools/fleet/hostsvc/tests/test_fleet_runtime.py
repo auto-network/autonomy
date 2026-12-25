@@ -119,9 +119,10 @@ def test_the_scheduler_starts_and_stops_without_binding_a_port(host, monkeypatch
     assert [f for f in listened if f in (socket.AF_INET, socket.AF_INET6)] == []
 
 
-def test_fleet_transfer_reads_the_installed_holder_and_falls_back_to_the_dashboard():
+def test_fleet_transfer_reads_the_installed_holder_and_falls_back_to_the_dashboard(monkeypatch):
     from tools.network.fleet_sync_scheduler import dashboard_fleet_sync_service
 
+    monkeypatch.setattr(dashboard_fleet_sync_service, "_scheduler", None)     # another test's dashboard leaves its own
     class Holder:
         scheduler = object()
 
@@ -130,7 +131,6 @@ def test_fleet_transfer_reads_the_installed_holder_and_falls_back_to_the_dashboa
         assert fleet_transfer._scheduler() is Holder.scheduler
     finally:
         fleet_transfer.install_holder(None)
-    assert dashboard_fleet_sync_service.scheduler is None
     with pytest.raises(fleet_transfer.TransferUnavailable):
         fleet_transfer._scheduler()
 
