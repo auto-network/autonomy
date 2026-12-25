@@ -276,7 +276,9 @@ def test_the_front_page_gets_the_page_with_its_words(card, monkeypatch):
 def test_put_back_from_the_front_page_and_the_session_hears_of_it_once(card):
     card.hand(), card.words(title="One"), card.words(title="Two")
     card.out.clear()
+    changed = _card()["page"]["heard"]
     r = card.post("page/back", {"ask": KEY, "page": {"n": 2}})
+    assert r.json()["page"]["heard"] > changed                                      # what they said before that is dealt with
     assert r.status_code == 200 and r.json()["page"]["words"]["title"] == "One" and _card()["page"]["n"] == 1
     assert card.post("page/back", {"ask": KEY, "page": {"n": 2}}).status_code == 200
     assert len(card.out) == 1 and card.out[0][0] == "s1@alpha" and "title says again \u201cOne\u201d" in card.out[0][1] and "graph ask words q1" in card.out[0][1]
@@ -292,7 +294,7 @@ def test_yes_is_to_the_words_they_saw(card):
     assert _yes(card, 1).status_code == 200                                         # the second came in that moment
     said = card.sent[-1]
     assert "Yes, like this" in said and "- title: One\n" in said and "Two" not in said and "- line: Free for members." in said
-    assert "page" not in _card() and _card()["answer"]["label"] == "Yes, like this"
+    assert "page" not in _card() and (_card()["answer"]["label"], _card()["answer"]["page"]) == ("Yes, like this", True)
     assert card.words(title="Three").status_code == 400                             # and from then on nothing changes
 
 
@@ -322,4 +324,4 @@ def test_what_they_say_names_the_line_they_mean_and_what_it_said(card):
 def test_an_answer_without_a_page_is_as_it_was(card):
     card.hand()
     assert card.post("answer", {"ask": KEY, "option": "own-words", "text": "Leave it"}).status_code == 200
-    assert "The page as they saw it" not in card.sent[-1]
+    assert "The page as they saw it" not in card.sent[-1] and "page" not in _card()["answer"]

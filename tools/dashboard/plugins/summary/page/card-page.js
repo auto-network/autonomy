@@ -4,7 +4,7 @@
  *   CardPage.seen(id)            {n, revision, place?}: what stands there now and the line they mean. It goes along with what they say, and with their yes.
  *   CardPage.hint(id)            what the box under the card says; CardPage.sent(id): what they said has gone out.
  *   CardPage.heard(id, page)     its words as the server has them now.
- *   CardPage.changed(id)         when the last change that shows was made: what they said before that is answered by it.
+ *   CardPage.changed(id)         when a change was last made or put back: what they said before that is dealt with.
  *
  * - The page stands in a closed frame (auto-frame.js) that no finger reaches: a tap on it is judged here, by where its places stand.
  * - A frame that is moved in the document loads anew. So its card stays where it is while it is on the page (keep, used by the page's drawStack).
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
   var W = 390, TYPED = 2000, P = {}, typed = 0, fingers = 0, css = false;
-  var CSS = '#sv .card.page_ .in{overflow:hidden;-webkit-mask:none;mask:none;padding-bottom:0}#sv .card.page_ h2{flex:none;font-size:calc(23px*var(--ns));line-height:1.15;margin-bottom:12px}#sv .card.page_ .holds{flex:none;margin-bottom:10px}'
+  var CSS = '#sv .card.page_ .in{overflow:hidden;-webkit-mask:none;mask:none;padding-bottom:0}#sv .card.page_ h2{flex:none;font-size:calc(23px*var(--ns));line-height:1.15;margin-bottom:12px}#sv .card.page_ .why{flex:none;margin:-6px 0 12px}#sv .card.page_ .holds{flex:none;margin-bottom:10px}'
     + '.cp-win{flex:1 1 0;min-height:120px;margin:0 -20px;overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent);mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent)}.cp-win::-webkit-scrollbar{display:none}'
     + '.cp-sheet{position:relative;overflow:hidden}.cp-page{position:absolute;left:0;top:0;width:390px;transform-origin:0 0;pointer-events:none}'
     + '.cp-under{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;height:52px;padding-top:4px}#sv .cp-back{min-height:44px;padding:0;font-size:15px;color:var(--ink);text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1px}.cp-back[hidden],.cp-under[hidden]{display:none}'
@@ -56,7 +56,7 @@
     place.style.height = '300px'; sheet.appendChild(place); win.appendChild(sheet); under.appendChild(p.back); under.appendChild(two);
     c.textContent = ''; c.className = 'card ask page_'; c.setAttribute('aria-label', a.ask); c._page = a.id;
     var acts = el('div', 'acts'); acts.appendChild(p.yes); if (k.never) acts.appendChild(k.never);
-    var top = el('div', 'in'); top.tabIndex = -1; [k.title, k.holds, win, under].forEach(function (x) { if (x) top.appendChild(x); }); c.appendChild(top); c.appendChild(acts);
+    var top = el('div', 'in'); top.tabIndex = -1; [k.title, k.why, k.holds, win, under].forEach(function (x) { if (x) top.appendChild(x); }); c.appendChild(top); c.appendChild(acts);
     win.addEventListener('scroll', function () { p.y = win.scrollTop; edges(p); }, { passive: true });
     win.addEventListener('click', function (e) { e.stopPropagation(); tap(p, e); });
     if (window.ResizeObserver) { p.sized = new ResizeObserver(function () { lay(p); }); p.sized.observe(win); }
@@ -131,7 +131,7 @@
     keep: function (c, a) { var p = c._page && P[c._page]; return !!p && p.c === c && !!p.frame && !!a && a.id === c._page && !!a.page && !a.answer && a.page.revision === p.given.revision; },
     hint: function (id) { var p = P[id]; return !p || !p.page ? '' : p.pick ? 'Say this line differently' : 'Say what to change'; },
     sent: function (id) { var p = P[id]; if (!p) return; p.meant = p.pick; p.pick = null; if (p.shows !== 'now') show(p, 'now'); mark(p); },
-    changed: function (id) { var p = P[id]; return p && p.page && p.page.last ? p.page.last.at : ''; },
+    changed: function (id) { var p = P[id]; return p && p.page && p.page.heard || ''; },
     /* a new state of the front page may have to wait until they have written what they are writing; the words on a page don't */
     heard: function (id, page) { var p = P[id]; if (p && p.frame && page && page.revision === p.given.revision) given(p, page); }
   };

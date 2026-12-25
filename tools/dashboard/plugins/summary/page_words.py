@@ -115,8 +115,10 @@ def for_page(row: dict, back: dict | None = None) -> dict:
     """What the front page draws: which page, its words now and as they began, and the
     number of the last change that counts, by which they put it back or say yes to it."""
     it = last(row, back)
+    # What they said before the newest change, or before they put one back, is dealt with.
+    heard = max([c["at"] for c in row.get("changes") or [] if c["n"] > row["since"]] + [x["at"] for x in (back or {}).get("put_back") or [] if x["n"] > row["since"]], default="")
     return {**{k: row.get(k) or "" for k in ("design", "machine", "revision", "title", "state")}, "n": it["n"] if it else row["since"],
-            "begin": row["begin"], "words": words(row, back), **({"last": {"at": it["at"], "places": sorted(it["words"])}} if it else {})}
+            "begin": row["begin"], "words": words(row, back), **({"heard": heard} if heard else {}), **({"last": {"at": it["at"], "places": sorted(it["words"])}} if it else {})}
 
 
 KIND = "page_back"              # a message that says a change was put back: no line of the conversation, and nobody replies to it

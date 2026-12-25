@@ -410,6 +410,8 @@ def page_ask(row: dict, key: str) -> dict:
         out["answer"] = {"option": ans.get("option"), "label": ans.get("label") or ans.get("text", ""),
                          "text": ans.get("text", ""),
                          "at": ans.get("at"), "work": shown_work(row)}
+        if ans.get("page"):
+            out["answer"]["page"] = True        # yes to a page: what they said about it before is dealt with
         if ans.get("back"):
             out["answer"]["back"] = ans["back"]["at"]
         if ans.get("files"):
