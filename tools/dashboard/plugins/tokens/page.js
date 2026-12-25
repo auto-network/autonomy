@@ -23,7 +23,7 @@ window.TOKENS_WORDS = {
   pace: function (v, reset) { return v + ' an hour since ' + (reset ? 'the reset' : 'the week began'); }, usedUp: function (day, hour) { return 'At this pace it\u2019s used up ' + day + ' around ' + hour; }, lasts: 'At this pace it lasts until the new week',
   mostIn: function (from, to) { return 'Most used: ' + from + ' to ' + to; }, about: 'About ', ofWeek: ' of the week in that time', thenAt: function (v) { return 'Then at ' + v + ' of the week'; }, to: ' to ', sinceAt: function (t) { return 'Since ' + t; }, newWeek: function (d) { return 'new week ' + d; }, by: { org: 'Organization', model: 'Model', plan: 'Plan' },
   per: { daily: 'a day', weekly: 'a week', monthly: 'a month' },
-  noAnswer: function (names) { return 'No answer from ' + names.join(' and ') + ', so this is not everything.'; },
+  noAnswer: function (names) { return 'No answer from ' + names.join(' and '); },
   notLoaded: 'This can\u2019t be loaded right now.', notSaved: 'That wasn\u2019t saved. Try again.',
 };
 

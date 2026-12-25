@@ -109,13 +109,13 @@ async function open(answer) {
   check("nothing is drawn that isn't a number", !/NaN|undefined|null/.test(pic().outerHTML));
   p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { body: { ...PLAN, missing: ["Home"], used: null, line: [], slots: PLAN.slots.map((x) => [x[0], null]), who: PLAN.who.map((w) => ({ ...w, used: null })), others: null, reset: false } } : good(url);
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Codex");
-  check("no reading: nothing made up", /^No answer from Home, so this is not everything\. No reading/.test(plan().replace(/^(.*?) \| .*/, "$1")) && !/NaN|an hour since/.test(plan()) && /Lending desk \u2013/.test(plan('[data-part="who"]')));
+  check("no reading: nothing made up", /^No answer from Home No reading/.test(plan().replace(/^(.*?) \| .*/, "$1")) && !/NaN|an hour since/.test(plan()) && /Lending desk \u2013/.test(plan('[data-part="who"]')));
   p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { status: 503 } : good(url);
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Work");
   check("it could not be read", plan().startsWith("This can\u2019t be loaded right now."));
   p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { body: { ...PLAN, missing: ["Home"] } } : { body: { ...STATE, machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] } };
   await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Work");
-  check("a computer that doesn't answer is said once", p.text(".sheet .say") === "No answer from Home, so this is not everything.");
+  check("a computer that doesn't answer is said once", p.text(".sheet .say") === "No answer from Home");
   p.answer = good; await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
   await p.tap(".sheet .back"); await p.tap('[data-part="working"]');
   check("working now, with the hours to come", /8 Your sessions 1 Background 2 AM now 2 AM Expected$/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .guess").length === 12);
@@ -140,7 +140,7 @@ async function open(answer) {
   check("the bars stand against a round number", [scale(d(.9)), scale(d(7.2)), scale(d(39.8, { background: 1.5 })), scale(d(null))].join() === "1,8,50,1");
   check("a day most of which can't be measured is marked", card.mostlyMissing(d(.3, { uncounted: 6 })) && !card.mostlyMissing(d(.3, { uncounted: 5 })) && !card.mostlyMissing(d(0, { calls: 0 })));
   check("no hole where the bars would be, and the days can still be chosen", p.w.document.querySelector('[data-part="use"] .plot').classList.contains("flat") && p.w.document.querySelectorAll('[data-part="use"] .plot button').length === 7);
-  check("a machine that didn't answer is named", p.text(".tk > .say") === "No answer from Home, so this is not everything.");
+  check("a machine that didn't answer is named", p.text(".tk > .say") === "No answer from Home");
   check("no history, no way to it", p.text('[data-part="history"]') === "" && p.text('[data-part="sessions"]').endsWith("Nothing"));
   check("no error without figures", p.errors.length === 0 || (console.error(p.errors.slice(0, 3)), false));
   p = await open(() => ({ status: 503 }));
