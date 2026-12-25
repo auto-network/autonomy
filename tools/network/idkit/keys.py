@@ -7,7 +7,10 @@ directly usable as a signature-verification key.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import threading
+from collections import OrderedDict
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -76,15 +79,38 @@ def load_public_key(public_hex: str) -> Ed25519PublicKey:
         raise MalformedError("public key bytes are not a valid Ed25519 point") from exc
 
 
+#: Checks that came out good in this process, by a digest of everything that
+#: went into them: whoever builds a ledger anew checks the same entries again,
+#: thousands of times for one save into a private group. A yes for the same
+#: key, signature and bytes is a yes for good. A no is never kept, and nothing
+#: else is: not the bytes, and not what they permit.
+_GOOD_KEPT = 32768
+_GOOD_MAX_BYTES = 64 * 1024     # longer ones cost as much to digest as to check
+_good: "OrderedDict[bytes, None]" = OrderedDict()
+_good_lock = threading.Lock()   # nothing is waited for under it
+
+
 def verify_signature(public_hex: str, sig_hex: str, data: bytes) -> None:
     """Verify *sig_hex* over *data* against *public_hex*.
 
     Raises :class:`SignatureError` on mismatch, :class:`MalformedError` on
     undecodable inputs. Returns None on success.
     """
-    pub = load_public_key(public_hex)
+    key = _decode_hex(public_hex, PUBLIC_KEY_HEX_LEN, "public key")
     sig = _decode_hex(sig_hex, SIGNATURE_HEX_LEN, "signature")
+    # Both have a fixed length, so no two different checks share a digest.
+    check = hashlib.sha256(key + sig + data).digest() if len(data) <= _GOOD_MAX_BYTES else None
+    if check is not None:
+        with _good_lock:
+            if check in _good:
+                _good.move_to_end(check)
+                return
     try:
-        pub.verify(sig, data)
+        load_public_key(public_hex).verify(sig, data)
     except InvalidSignature as exc:
         raise SignatureError("signature does not verify") from exc
+    if check is not None:
+        with _good_lock:
+            _good[check] = None
+            while len(_good) > _GOOD_KEPT:
+                _good.popitem(last=False)
