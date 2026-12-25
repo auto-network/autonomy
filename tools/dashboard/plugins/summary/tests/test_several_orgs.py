@@ -123,7 +123,7 @@ def test_the_same_key_in_two_is_refused_until_the_page_says_which(page):
     assert runtime.ask_service().card(ORG, "twin@tag:q9")["state"] == "shown"
 
 
-OPERATORS = {"line", "stopped/away", "shots", "shots/{id}", "state", "answer", "message", "message/dismiss", "message/putback", "putback", "good", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
+OPERATORS = {"line", "stopped/away", "shots", "shots/{id}", "state", "answer", "message", "message/dismiss", "message/putback", "page/back", "putback", "good", "message/cancel", "revert", "dismiss", "better", "seen", "look", "live", "reviews", "waiting/reset", "attention/reset",
              "project/run", "project/reset", "document/{note}", "document/speech", "document/{note}/attend", "document/{note}/say", "document/{note}/decide", "document/{note}/undo", "unattended", "start"}
 MACHINES = {"succeed", "answer/arrived", "message/arrived", "comment/decide", "tasks/local", "live/local", "signins/local", "reviews/local", "project/run/local"}
 
@@ -796,9 +796,13 @@ def test_a_page_on_a_card_leaves_the_front_page_as_it_is(page, monkeypatch):
         "design": "d1", "machine": "alpha", "revision": "r1", "title": "Last screen", "state": "", "places": {"title": "A drill"}})
     monkeypatch.setattr(runtime, "_PAGES", None)
     monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: name == "front_page.page_on_card")
+    assert page("s1", "POST", "ask", {**{k: v for k, v in question("s1", "q2").items() if k not in ("options", "default")}, "open": True})[0] == 200
+    page.tick()
     before = page.state()
-    assert page("s1", "POST", "ask/q1/page", {"design": "d1"})[0] == 200
-    status, said = page("s1", "POST", "ask/q1/page", {"words": {"title": "Until Monday"}})
+    assert page("s1", "POST", "ask/q2/page", {"design": "d1"})[0] == 200
+    status, said = page("s1", "POST", "ask/q2/page", {"words": {"title": "Until Monday"}})
     assert (status, said["words"]) == (200, {"title": "Until Monday"})
+    assert [a["id"] for a in page.state()["orgs"][0]["topics"][0]["asks"] if "page" in a] == ["s1@tag:q2"]
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: False)
     after = page.state()
-    assert {k: v for k, v in after.items() if k != "now"} == {k: v for k, v in before.items() if k != "now"}
+    assert {k: v for k, v in after.items() if k != "generated_at"} == {k: v for k, v in before.items() if k != "generated_at"}

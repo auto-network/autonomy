@@ -1,0 +1,86 @@
+/* A page on its card: it stands there in a closed frame, its words change in front of them while it stays the same page, new words wait while they
+ * speak or write, and what they say yes to or put back is what they see. Real touches. */
+'use strict';
+const assert = require('assert/strict'), http = require('http'), fs = require('fs'), path = require('path'), served = require('./served.cjs'), at = '2026-12-22T22:00:00Z';
+/* a design that draws itself from its state, each named place one element */
+const PAGE = `<!doctype html><html><head><style>body{margin:0;background:#17152b;color:#fff;font:18px/1.4 sans-serif}main{padding:24px}h1{font-size:32px}p,button{display:block;margin:0 0 60px;font:inherit}</style></head><body><main><h1 data-place="title"></h1><p data-place="line"></p><p data-place="needs.0"></p><div style="height:420px"></div><p data-place="quiet.0"></p></main>
+<script>window.BORN=Math.random();function draw(s){document.querySelectorAll('[data-place]').forEach(e=>{const k=e.dataset.place.split('.');const v=k.length>1?s[k[0]][k[1]]:s[k[0]];if(e.textContent!==v)e.textContent=v})}draw(FIXTURE);
+addEventListener('message',e=>{if(e.source!==parent||!e.data)return;if(e.data.type==='auto:state')draw(e.data.state);if(e.data==='say')parent.postMessage({type:'said',born:BORN,marked:[...document.querySelectorAll('[data-auto-on]')].map(e=>e.dataset.place+':'+e.dataset.autoOn),words:Object.fromEntries([...document.querySelectorAll('[data-place]')].map(e=>[e.dataset.place,e.textContent])),html:document.querySelector('h1').innerHTML},'*')});
+parent.postMessage({type:'auto:places',key:'guess',at:{title:{left:0,top:0,right:390,bottom:9000}},height:9000},'*');</script></body></html>`;
+const DRAFT = {title: 'A drill for the weekend', line: 'Bring it back on Monday.', needs: ['A member card'], quiet: ['The rules of the house']}, STATES = {states: {Today: {title: 'Borrow a drill', line: 'x', needs: ['y'], quiet: ['z']}, Draft: DRAFT}};
+const later = n => new Date(Date.now() + n * 60000).toISOString().slice(0, 19) + 'Z';
+const BEGIN = {title: DRAFT.title, line: DRAFT.line, 'needs.0': DRAFT.needs[0], 'quiet.0': DRAFT.quiet[0]}, page = (n, words, last) => ({design: 'd1', machine: 'a', revision: 'r1', title: 'Last screen', state: 'Draft', n, begin: BEGIN, words: {...BEGIN, ...words}, ...(last ? {last: {at: later(n), places: last}} : {})});
+const ask = (id, more) => ({id, ask: 'Is the last screen right? ' + id, why: '', options: [], detail: [], open: true, ref: {kind: 'session', ref: 's@a', label: 'Desk builder'}, state: 'ask', updated_at: at, asked_at: at, looked_at: at, ...more});
+const world = (p, more = {}) => ({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'}, orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: {kind: 'session', ref: 's@a', label: 'Desk builder'}, asks: [ask('q1', p ? {page: p} : {}), ask('q2')]}], ...more}]});
+/* the same between two other sections, with an overview before them */
+const three = (p, more = []) => { const w = world(p), o = w.orgs[0], sec = (id, label) => ({id, label, title: label, now: '', source: {kind: 'session', ref: 's@a', label: 'Desk builder'}, asks: [ask(id + '1'), ...more.filter(x => x[0] === id).map(x => ask(x))]}); o.topics.unshift(sec('z', 'Rules')); o.topics.push(sec('c', 'Fair')); o.overview = {where: 'The fair is ready.', at}; return w; };
+let broken = false, reads = 0;
+const server = http.createServer((q, r) => {
+  if (q.url.startsWith('/api/design/')) { reads++; if (broken) { r.statusCode = 503; return r.end('{}'); } r.setHeader('Content-Type', 'application/json'); return r.end(JSON.stringify({id: 'r1', design_id: 'd1', fixture: JSON.stringify(STATES), variants: [{id: 'main', html: PAGE}]})); }
+  if (q.url !== '/' && q.url !== '/all') { r.statusCode = 404; return r.end('{}'); }
+  r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.ERR=[];onerror=(m,s,l)=>{ERR.push(m+':'+l)};window.FIXTURE=${JSON.stringify(q.url === '/all' ? three(page(0, {})) : world(page(0, {})))};window.SENT=[];const ok=(k,v)=>m=>{SENT.push([k,m]);return Promise.resolve(typeof v==='function'?v(m):v)};
+    window.SUMMARY_TRANSPORT={seen:ok('seen',{}),message:ok('message',{delivered:true}),answer:m=>{SENT.push(['answer',m]);return Promise.resolve(window.SAYS||{ok:true,delivered:true,at:'2026-12-22T22:30:00Z'})},pageBack:m=>{SENT.push(['back',m]);return Promise.resolve({page:window.BACK})},dismiss:ok('dismiss',{status:'dismissed',at:'x'}),good:ok('good',{})};
+    window.AT={};addEventListener('message',e=>{if(e.data&&e.data.type==='said')window.SAID=e.data;if(e.data&&e.data.type==='auto:places'&&e.data.key!=='guess')AT=e.data.at})</script>` + served.page);
+});
+(async () => {
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok)); const url = 'http://127.0.0.1:' + server.address().port + '/', all = {}, t = await require('./touch.cjs').open('front-page-card-page-' + process.pid);
+  const until = async (e, ms = 5000) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(40)) if (await t.js(`(()=>{try{return !!(${e})}catch(_){return false}})()`)) return true; return false; };
+  const F = `document.querySelector('.stack [data-id=q1] iframe')`, inside = async () => { await t.js(`SAID=null;${F}.contentWindow.postMessage('say','*')`); await until('SAID'); return t.js('SAID'); };
+  const words = async (k, v, ms = 5000) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(60)) { const s = await inside(); if (s && s.words[k] === v) return true; } return false; };
+  const give = (p, more) => t.js(`SUMMARY_VIEW.replace(${JSON.stringify(world(p, more))})`), sent = k => t.js(`SENT.filter(x=>x[0]==='${k}').map(x=>x[1])`);
+  const mid = q => t.js(`(r=>[r.left+r.width/2,r.top+r.height/2])(document.querySelector(${JSON.stringify(q)}).getBoundingClientRect())`), press = async (x, y) => { await t.touch('touchStart', x, y); await t.wait(30); await t.touch('touchEnd'); await t.wait(120); }, tap = async q => press(...await mid(q));
+  const place = k => t.js(`(()=>{const w=document.querySelector('.cp-sheet').getBoundingClientRect(),s=w.width/390,e=window.AT['${k}'];return [w.left+(e.left+40)*s,w.top+(e.top+e.bottom)/2*s]})()`), type = v => t.js(`(b=>{b.focus();b.textContent=${JSON.stringify(v)};b.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.say .tx'))`);
+  const shot = async n => { if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, n + '.png'), Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64')); };
+  const start = async (w, h) => { await t.go(url, w, h); await until(`${F}&&${F}.style.visibility===''&&AT.title`); await t.wait(250); };
+  try {
+    for (const [W, H] of [[402, 874], [375, 667]]) {
+      const out = {}, S = `document.querySelector('.stack [data-id=q1]')`; await start(W, H); let s = await inside(); const born = s.born;
+      out['the page stands on the card, with the words of the state it was given in'] = s.words.title === DRAFT.title && s.words['quiet.0'] === DRAFT.quiet[0]; await shot(W + '-1');
+      out['closed in: scripts and nothing else'] = await t.js(`${F}.getAttribute('sandbox')==='allow-scripts'&&getComputedStyle(${F}.parentNode).pointerEvents==='none'`);
+      out['as wide as the card, as high as it is, and it scrolls'] = await t.js(`(w=>Math.abs(document.querySelector('.cp-sheet').getBoundingClientRect().width-w.clientWidth)<1&&w.scrollHeight>w.clientHeight+40&&w.scrollHeight<1200)(document.querySelector('.cp-win'))`);
+      out['nothing to compare or put back before a change'] = await t.js(`document.querySelector('.cp-two').hidden&&document.querySelector('.cp-back').hidden`);
+      out['the box says what it is for'] = await t.js(`document.querySelector('.say .tx').dataset.hint`) === 'Say what to change';
+      out['nothing on the card is cut off'] = await t.js(`(c=>{const b=c.getBoundingClientRect();return [...c.querySelectorAll('h2,.cp-win,.opt,.never_')].every(e=>{const r=e.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1&&r.bottom<=b.bottom+1})&&c.querySelector('.opt').getBoundingClientRect().bottom<innerHeight-60})(${S})`);
+      /* a line is tapped, and what they say goes with it */
+      await press(...await place('line')); s = await inside(); out['a tapped line is marked, and the box speaks of it'] = s.marked.join() === 'line:pick' && await t.js(`document.querySelector('.say .tx').dataset.hint`) === 'Say this line differently' && await t.js(`!document.querySelector('.sheet.open')`); await shot(W + '-2');
+      await type('Shorter please'); await tap('.say .send'); await until(`SENT.some(x=>x[0]==='message')`); const m = (await sent('message'))[0];
+      out['what they say goes with the line and the version'] = m && m.ask === 'q1' && m.text === 'Shorter please' && JSON.stringify(m.page) === JSON.stringify({n: 0, revision: 'r1', place: 'line'});
+      s = await inside(); out['the line stays marked while the session thinks'] = s.marked.join() === 'line:pick'; await t.js('document.activeElement.blur()'); await t.wait(200); await shot(W + '-3');
+      /* the change comes: with a draft in the box, and once they have stopped writing */
+      const said = {messages: [{id: 'msg:s@t:m1', place: {kind: 'card', ref: 'q1', about: 'q'}, to: {ref: 's@a', label: 'Desk builder'}, text: 'Shorter please', at: later(0), state: 'delivered', updated_at: later(0)}]};
+      await t.wait(1200); await give(page(0, {}), said); await until(`document.querySelector('.say .th')&&document.querySelector('.say .th').innerText.includes('Shorter please')`); out['their sentence stands above the box'] = await t.js(`!!document.querySelector('.say .th')&&document.querySelector('.say .th').innerText.includes('Shorter please')`);
+      await type('And another'); await t.wait(100); const before = await t.js('document.activeElement.textContent'); await t.wait(2300);
+      await give(page(1, {line: 'Back on Monday.'}, ['line']), said); out['a draft alone holds nothing back'] = await words('line', 'Back on Monday.'); out['and it is still there'] = before === 'And another' && await t.js(`document.querySelector('.say .tx').textContent`) === 'And another'; await type(''); await t.js('document.activeElement.blur()'); await t.wait(400);
+      s = await inside(); out['it is the same page, not loaded anew'] = s.born === born && reads <= 2; out['the words are plain text afterwards'] = !/w-n|w-x/.test(s.html); out['the line is no longer marked'] = s.marked.length === 0;
+      await until(`!document.querySelector('.say .th:not(.ghost_)')`); out['the change answers what they said'] = await t.js(`!document.querySelector('.say .th:not(.ghost_)')`); await shot(W + '-4');
+      /* before and now */
+      await tap('.cp-two [data-k=before]'); out['Before shows how it began'] = await words('line', DRAFT.line); s = await inside(); out['and points at what differs'] = s.marked.join() === 'line:glow'; await shot(W + '-5');
+      out['no yes to what is no longer meant'] = await t.js(`(b=>b.disabled&&getComputedStyle(b).visibility==='hidden')(document.querySelector('.card.page_ .opt.go'))&&document.querySelector('.cp-back').hidden`);
+      await tap('.cp-two [data-k=now]'); out['Now is back'] = await words('line', 'Back on Monday.');
+      /* while a finger is down new words wait, then only the newest come */
+      /* Playwright's WebKit can only tap: a finger that stays down is not to be had there */
+      const [x, y] = await mid('.cp-win'), HOLDS = !!t.send; await t.touch('touchStart', x, y); await give(page(2, {line: 'Monday.'}, ['line'])); await t.wait(400); await give(page(3, {line: 'By Monday.'}, ['line'])); await t.wait(400); s = await inside(); if (HOLDS) out['nothing changes under a finger'] = s.words.line === 'Back on Monday.';
+      if (HOLDS) out['and the number is still the one they see'] = await t.js(`CardPage.seen('q1').n`) === 1; for (let i = 1; i < 9; i++) { await t.touch('touchMove', x, y - i * 5); await t.wait(16); } await t.wait(400); s = await inside(); if (HOLDS) out['nor while it scrolls'] = s.words.line === 'Back on Monday.'; await t.touch('touchEnd'); out['then the newest is there'] = await words('line', 'By Monday.') && await t.js(`CardPage.seen('q1').n`) === 3;
+      /* a change further down comes into sight */
+      await give(page(4, {line: 'By Monday.', 'quiet.0': 'House rules'}, ['quiet.0'])); await words('quiet.0', 'House rules'); await t.wait(1300); out['a change out of sight comes into sight'] = await t.js(`(()=>{const w=document.querySelector('.cp-win').getBoundingClientRect(),s=document.querySelector('.cp-sheet').getBoundingClientRect(),k=s.width/390,b=s.top+AT['quiet.0'].bottom*k;return b<=w.bottom&&b>w.top})()`);
+      /* put back */
+      await t.js(`BACK=${JSON.stringify(page(3, {line: 'By Monday.'}, ['line']))}`); await tap('.cp-back'); out['put back at once'] = await words('quiet.0', DRAFT.quiet[0]); const b = (await sent('back'))[0]; out['by its number'] = b && b.ask === 'q1' && b.page.n === 4 && b.page.revision === 'r1';
+      await give(page(4, {line: 'By Monday.', 'quiet.0': 'House rules'}, ['quiet.0'])); await t.wait(500); s = await inside(); out['a state from before doesn\u2019t bring it again'] = s.words['quiet.0'] === DRAFT.quiet[0]; await give(page(3, {line: 'By Monday.'}, ['line'])); await t.wait(1200);
+      /* other cards come and go around it */
+      s = await inside(); out['through all of it the same page'] = s.born === born;
+      /* yes, and the page moved on in that moment */
+      await t.js(`SAYS={status:'changed'}`); await tap('.card.page_ .opt.go'); await until(`SENT.some(x=>x[0]==='answer')`); await t.wait(900); out['too late: nothing was sent, and the page stands there'] = await t.js(`!!document.querySelector('.stack [data-id=q1].page_')&&document.querySelector('.toast').innerText.includes('just changed')&&document.querySelector('.say .tx').textContent===''`);
+      await t.js(`SAYS=null;SENT=[]`); await until(`${F}&&${F}.style.visibility===''`); await t.wait(500); await press(...await place('title')); await tap('.card.page_ .opt.go'); await until(`SENT.some(x=>x[0]==='answer')`); const a = (await sent('answer'))[0]; out['yes is to the number they saw'] = a && a.option === 'own-words' && a.text === 'Yes, like this' && JSON.stringify(a.page) === JSON.stringify({n: 3, revision: 'r1'});
+      await until(`!document.querySelector('.stack [data-id=q1].page_')`); await t.wait(500); out['then the card says so, without the page'] = await t.js(`(c=>!c||!c.querySelector('iframe')&&c.innerText.includes('Yes, like this'))(${S})`); await shot(W + '-6');
+      out['no error'] = (await t.js('ERR')).length === 0; if (!out['no error']) console.log(await t.js('ERR')); for (const k in out) all[W + ': ' + k] = !!out[k];
+    }
+    /* all open questions at once: there it stays the same page as well, whatever is answered above and below it */
+    { const F2 = `document.querySelector('.deck_ [data-id=q1] iframe')`, said = async () => { await t.js(`SAID=null;${F2}.contentWindow.postMessage('say','*')`); await until('SAID'); return t.js('SAID'); };
+      await t.go(url + 'all', 402, 874); await until(`document.querySelector('.need button')`); await t.wait(400); await tap('.need button'); all['all questions: the page is there'] = await until(`${F2}&&${F2}.style.visibility===''`); await t.wait(1200); const born = (await said()).born;
+      await t.js(`SUMMARY_VIEW.replace(${JSON.stringify(three(page(1, {line: 'Back on Monday.'}, ['line']), ['z2', 'c2']))})`); let s = null; for (const z = Date.now(); Date.now() - z < 5000 && !(s && s.words.line === 'Back on Monday.'); await t.wait(80)) s = await said(); all['all questions: its words change, and it is the same page'] = s.born === born && s.words.line === 'Back on Monday.';
+      all['all questions: what came around it is there, in order'] = await t.js(`[...document.querySelectorAll('.deck_')].map(d=>d.querySelector('h3').firstChild.textContent+d.querySelectorAll('.stack>.card').length).sort().join()`) === 'Desk2,Fair2,Rules2' && await t.js(`[...document.querySelectorAll('.deck_')].every(d=>d.firstElementChild.tagName==='H3'&&d.lastElementChild.className==='stack')`); await shot('all'); }
+    /* a page that can't be had: the question stands there as every other */
+    broken = true; await t.go(url, 402, 874); await until(`document.querySelector('.stack [data-id=q1]')&&!document.querySelector('.stack [data-id=q1].page_')`); all['without its page the question is there'] = await t.js(`(c=>!!c&&!c.querySelector('.cp-win')&&c.innerText.includes('Is the last screen right')&&!!c.querySelector('.opt'))(document.querySelector('.stack [data-id=q1]'))`);
+    const bad = Object.keys(all).filter(k => !all[k]); if (bad.length) console.log('RED\n' + bad.join('\n')); assert.equal(bad.length, 0, bad.length + ' of ' + Object.keys(all).length); console.log('PASS ' + Object.keys(all).length + ' checks');
+  } finally { await t.close(); server.close(); }
+})().catch(e => { console.error(e.message); process.exit(1); });

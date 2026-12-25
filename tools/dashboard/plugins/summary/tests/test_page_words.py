@@ -9,7 +9,7 @@ from tools.dashboard.plugins.summary import page_words as pw
 from tools.dashboard.plugins.summary import runtime
 from tools.dashboard.plugins.summary.entrypoints import api, cli
 from tools.dashboard.plugins.summary.entrypoints.schemas import PAGE_BACK_SET_ID, PAGE_SET_ID
-from tools.dashboard.plugins.summary.tests.test_asks import GOOD
+from tools.dashboard.plugins.summary.tests.test_asks import GOOD, OPEN
 from tools.dashboard.plugins.summary.tests.test_say import A, p  # noqa: F401  (the page over in-memory stores)
 from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401  (the signed-organization fixture)
 
@@ -20,7 +20,7 @@ STATES = {"states": {"Today": {"title": "Borrow a drill", "line": "Free for memb
 
 @pytest.fixture
 def card(p, monkeypatch):  # noqa: F811
-    p.submit(GOOD)
+    p.submit({**OPEN, "id": "q1"})
     p.svc.tick(A)
     p.fixture, p.revision = STATES, "rev-1"
 
@@ -46,14 +46,14 @@ def test_handed_over_changed_and_put_back(card):
     row = card.pages.store.get(A, KEY)
     assert row["begin"]["title"] == "A drill for the weekend"                                            # Before is how it began
     assert row["changes"][1]["words"] == {"title": ["A drill until Monday", "Until Monday"], "line": ["Bring it back on Monday.", "Then it goes on."]}
-    assert card.pages.undo(A, KEY, 2)["words"]["title"] == "A drill until Monday"                        # one change, with all its places
+    assert card.pages.undo(A, KEY, 2)["page"]["words"]["title"] == "A drill until Monday"                        # one change, with all its places
     assert card.pages.undo(A, KEY, 2)["status"] == "put back"                                            # twice is once
     assert card.now_words()["line"] == "Bring it back on Monday."
     assert card.get("ask/q1/page").json()["put_back"] == [2]
     assert card.words(title="Out until Monday").json()["n"] == 3
     assert card.pages.store.get(A, KEY)["changes"][-1]["words"]["title"][0] == "A drill until Monday"    # from what stood there
-    assert card.pages.undo(A, KEY, 3)["words"]["title"] == "A drill until Monday"
-    assert card.pages.undo(A, KEY, 1)["words"] == row["begin"]
+    assert card.pages.undo(A, KEY, 3)["page"]["words"]["title"] == "A drill until Monday"
+    assert card.pages.undo(A, KEY, 1)["page"]["words"] == row["begin"]
 
 
 def test_only_the_last_change_that_counts_can_be_put_back(card):
@@ -114,6 +114,13 @@ def test_the_same_page_again_loses_nothing(card):
     assert card.hand().json()["status"] == "there already" and card.now_words()["line"] == "Another"
 
 
+def test_a_question_with_choices_takes_no_page(card):
+    card.submit({**GOOD, "id": "q5"})
+    card.svc.tick(A)
+    r = card.post("ask/q5/page", {"design": DESIGN})
+    assert r.status_code == 400 and "--open" in r.json()["error"] and card.pages.store.get(A, "s1@tag:q5") is None
+
+
 def test_the_same_words_are_no_change(card):
     card.hand()
     assert card.words(title="Borrow a drill").json()["status"] == "as it was" and card.pages.store.get(A, KEY)["changes"] == []
@@ -138,7 +145,7 @@ def test_what_was_put_back_stays_so_after_very_many(card):
         card.pages.undo(A, KEY, n)
     for i in range(3):
         n = card.words(title=f"Then {i}").json()["n"]
-        assert card.pages.undo(A, KEY, n)["words"]["title"] == "Borrow a drill", i
+        assert card.pages.undo(A, KEY, n)["page"]["words"]["title"] == "Borrow a drill", i
     assert len(card.pages.backs.get(A, KEY)["put_back"]) == pw.KEPT
 
 
@@ -160,7 +167,7 @@ def test_only_a_card_of_its_own_and_only_while_it_is_open(card):
     card.who = "s2"
     assert card.words(title="x").status_code == 404 and card.get("ask/q1/page").status_code == 404
     card.who = "s1"
-    card.svc.answer(A, KEY, "coord", "", "op")
+    card.svc.answer(A, KEY, "own-words", "Fine", "op")
     r = card.words(title="x")
     assert r.status_code == 400 and "is over" in r.json()["error"]
     with pytest.raises(pw.Refused, match="is over"):
@@ -243,3 +250,76 @@ def test_on_the_signed_store_and_with_a_real_design(org, monkeypatch, tmp_path):
     for other in ("not a design", "99999999-2222-3333-4444-555555555555"):
         with pytest.raises(pw.Refused):
             pages.hand_over(ORG, KEY, other)
+
+
+# ---- what the front page gets, and what they do there ----
+def _card():
+    return next(a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"] if a["id"] == KEY)
+
+
+def _yes(card, n, revision="rev-1", **kw):
+    return card.post("answer", {"ask": KEY, "option": "own-words", "text": "Yes, like this", "page": {"n": n, "revision": revision}, **kw})
+
+
+def test_the_front_page_gets_the_page_with_its_words(card, monkeypatch):
+    assert "page" not in _card()
+    card.hand(state="Draft")
+    assert _card()["page"] == {"design": DESIGN, "machine": "alpha", "revision": "rev-1", "title": "Last screen", "state": "Draft", "n": 0,
+                               "begin": pw.places(STATES["states"]["Draft"]), "words": pw.places(STATES["states"]["Draft"])}
+    card.words(title="Until Monday")
+    page = _card()["page"]
+    assert (page["n"], page["words"]["title"], page["begin"]["title"], page["last"]["places"]) == (1, "Until Monday", "A drill for the weekend", ["title"])
+    monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: False)
+    assert "page" not in _card()
+
+
+def test_put_back_from_the_front_page_and_the_session_hears_of_it_once(card):
+    card.hand(), card.words(title="One"), card.words(title="Two")
+    card.out.clear()
+    r = card.post("page/back", {"ask": KEY, "page": {"n": 2}})
+    assert r.status_code == 200 and r.json()["page"]["words"]["title"] == "One" and _card()["page"]["n"] == 1
+    assert card.post("page/back", {"ask": KEY, "page": {"n": 2}}).status_code == 200
+    assert len(card.out) == 1 and card.out[0][0] == "s1@alpha" and "title says again \u201cOne\u201d" in card.out[0][1] and "graph ask words q1" in card.out[0][1]
+    assert runtime.build_state()["orgs"][0]["messages"] == []                      # no line of the conversation
+    assert card.post("page/back", {"ask": KEY, "page": {"n": 7}}).status_code == 409 and len(card.out) == 1
+    for body in ({"ask": KEY}, {"ask": KEY, "page": {"n": "2"}}, {"page": {"n": 2}}):
+        assert card.post("page/back", body).status_code == 400
+
+
+def test_yes_is_to_the_words_they_saw(card):
+    card.hand(), card.words(title="One"), card.words(title="Two")
+    card.out.clear()
+    assert _yes(card, 1).status_code == 200                                         # the second came in that moment
+    said = card.sent[-1]
+    assert "Yes, like this" in said and "- title: One\n" in said and "Two" not in said and "- line: Free for members." in said
+    assert "page" not in _card() and _card()["answer"]["label"] == "Yes, like this"
+    assert card.words(title="Three").status_code == 400                             # and from then on nothing changes
+
+
+@pytest.mark.parametrize("n, revision", [(9, "rev-1"), (2, "rev-1"), (1, "rev-0")])
+def test_yes_to_words_that_nobody_knows_is_no_answer(card, n, revision):
+    card.hand(), card.words(title="One"), card.words(title="Two"), card.pages.undo(A, KEY, 2)
+    r = _yes(card, n, revision)
+    assert r.json()["status"] == "changed" and _card()["state"] == "ask"
+
+
+def test_yes_to_the_page_as_it_was_handed_over(card):
+    card.hand()
+    assert _yes(card, 0).status_code == 200 and "- title: Borrow a drill\n" in card.sent[-1]
+
+
+def test_what_they_say_names_the_line_they_mean_and_what_it_said(card):
+    card.hand(), card.words(title="One")
+    def say(**page):
+        r = card.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "about": "q", "text": "Shorter", "page": {"n": 1, "revision": "rev-1", **page}})
+        assert r.status_code == 200
+        return card.out[-1][1]
+    assert "They mean the line \u201ctitle\u201d on its page, which said: One\n" in say(place="title") and "graph ask words q1 PLACE" in say(place="title")
+    assert "They were looking at its page." in say() and "They mean" not in say(place="nowhere")
+    assert "page" not in say(revision="rev-0").partition("front page")[2]                     # another page by now: only their words
+
+
+def test_an_answer_without_a_page_is_as_it_was(card):
+    card.hand()
+    assert card.post("answer", {"ask": KEY, "option": "own-words", "text": "Leave it"}).status_code == 200
+    assert "The page as they saw it" not in card.sent[-1]

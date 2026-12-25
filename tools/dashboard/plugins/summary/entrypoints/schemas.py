@@ -483,10 +483,12 @@ class SessionMessageV1(SettingSchema):
     place: dict = field(default_factory=dict,
                         description="Where it was written: {kind: card | line | section, ref: ask key or section id, about}, "
                                     "with inside where they saw it stand when they sent it; "
+                                    "on a card with a page: page {n: the change that stood there, place?: the line they mean, words?: what it said}; "
                                     "on a card with taken_back: the time of the answer these words were, and withdrawn; or "
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, "
                                     "{kind: check | closed, ref: request id, about, of, back} (lines.py), or "
+                                    "{kind: page_back, ref: ask key, about, n: the change they put back} (page_words.py), or "
                                     "{kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
@@ -531,6 +533,8 @@ class AskAnswerV1(SettingSchema):
     text: str = field(default="", description="The whole answer the session receives")
     files: list = field(default_factory=list, description="Photos and files added to it: [{name, path, rel_path, mime, session}]; "
                                                           "session = name@machine whose run directory holds the file")
+    page: dict = field(default_factory=dict, description="They said yes to the page on the card: {n, revision, words: {place: its words}} as it stood "
+                                                         "on theirs (page_words.py)")
     asked: str = field(default="", description="The question as it read when they answered")
     at: str = field(default="", description="ISO-8601; names this answer, and always moves forward on one card")
     by: str = field(default="", description="The operator's identity")

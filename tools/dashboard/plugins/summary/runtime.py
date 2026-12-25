@@ -1448,7 +1448,7 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import better, documents, lines, messages
+        from tools.dashboard.plugins.summary import better, documents, lines, messages, page_words as pw
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
@@ -1463,6 +1463,7 @@ def message_service():
         _MESSAGES.compose[messages.TOLD] = lambda row, mid: row["text"]
         _MESSAGES.compose[lines.CHECK] = lines.compose_check(asked_service, message_service)
         _MESSAGES.compose[lines.CLOSED] = lines.compose_closed(asked_service)
+        _MESSAGES.compose[pw.KIND] = pw.compose(page_words)
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
 
@@ -2110,7 +2111,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID, PAGE_SET_ID, PAGE_BACK_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 
@@ -2290,6 +2291,21 @@ def page_words():
                               MemorySetStore("AskPageBackV1") if MOCK else _SetStore(PAGE_BACK_SET_ID),
                               card=lambda org, key: ask_service().card(org, key), find=page_design)
     return _PAGES
+
+
+def pages_shown() -> bool:
+    from tools.dashboard import feature_flags
+    return feature_flags.is_enabled("front_page.page_on_card")
+
+
+def pages_on_cards(org: str, keys: list[str]) -> dict[str, dict]:
+    """``card.page`` of the open questions *keys*; none while it is switched off, and
+    none when they can't be read: the cards stand without."""
+    try:
+        return page_words().of_cards(org, keys) if keys and pages_shown() else {}
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the pages on the cards of %s are unreadable", org, exc_info=True)
+        return {}
 
 
 def page_design(org: str, named: str, state: str) -> dict:
@@ -3367,6 +3383,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     except Exception:  # noqa: BLE001 — the cards stand without it
         logger.warning("summary: what was asked of the choices in %s is unreadable", org, exc_info=True)
         wanted_better = {}
+    pages = pages_on_cards(org, [k for k, r in rows if r["state"] == "shown" and on_page(r, now)])
     for key, row in rows:
         if not on_page(row, now):
             continue
@@ -3375,6 +3392,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key), now=now)      # "~", unknown: nothing is new
         if said:
             card["better"] = said
+        if key in pages:
+            card["page"] = pages[key]
         if card["ref"]:                     # its working title, for the link that names it
             title = titles.get(row["session_ref"]) or row.get("session_label") or ""
             if title and not SESSION_ID.match(title):

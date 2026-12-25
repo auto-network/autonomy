@@ -101,6 +101,45 @@ def put_back(back: dict | None) -> set[int]:
     return {x["n"] for x in (back or {}).get("put_back") or []}
 
 
+def as_seen(row: dict, back: dict | None, n: int) -> dict[str, str] | None:
+    """The words as the change *n* left them: what stood on a page that hadn't heard of
+    a later one. None when no such words are known: another page stands there now, the
+    change was put back, or it is too long ago."""
+    changes, gone = row.get("changes") or [], put_back(back)
+    if n in gone or not (n == row["since"] and not row.get("settled") or any(c["n"] == n for c in changes)):
+        return None
+    return words({**row, "changes": [c for c in changes if c["n"] <= n]}, back)
+
+
+def for_page(row: dict, back: dict | None = None) -> dict:
+    """What the front page draws: which page, its words now and as they began, and the
+    number of the last change that counts, by which they put it back or say yes to it."""
+    it = last(row, back)
+    return {**{k: row.get(k) or "" for k in ("design", "machine", "revision", "title", "state")}, "n": it["n"] if it else row["since"],
+            "begin": row["begin"], "words": words(row, back), **({"last": {"at": it["at"], "places": sorted(it["words"])}} if it else {})}
+
+
+KIND = "page_back"              # a message that says a change was put back: no line of the conversation, and nobody replies to it
+
+
+def compose(pages):
+    """What the session gets when they put a change back; "" when the page is another one by now."""
+    def text(row: dict, _mid: str) -> str:
+        place = row["place"]
+        it = pages().store.get(row["org"], place["ref"])
+        if not it or place["n"] <= it["since"]:
+            return ""
+        cid = place["ref"].rpartition(":")[2]
+        return (f"The operator put your last change on the page of your question \u201c{place.get('about')}\u201d back: {row['text']}. Don't make it again. "
+                f"How its words stand now: graph ask words {cid}. No answer here is needed. (ask {cid})")
+    return text
+
+
+def lines(agreed: dict) -> str:
+    """The words they said yes to, for the session that gets the answer."""
+    return "\nThe page as they saw it, all of its words:\n" + "\n".join(f"- {place}: {text}" for place, text in agreed["words"].items())
+
+
 def last(row: dict, back: dict | None = None) -> dict | None:
     """The last change that still counts."""
     gone = put_back(back)
@@ -125,6 +164,8 @@ class PageWords:
         """The page goes on the card. The same one again changes nothing; another
         one, or a newer version, begins anew."""
         card = self._open(org, key)
+        if card.get("options"):
+            raise Refused("That question has choices of its own. A page brings its own: they say what to change, or yes. Ask with --open instead.")
         found = self.find(org, design, state)
         with self._lock:
             was = self.store.get(org, key)
@@ -187,7 +228,26 @@ class PageWords:
                 oldest = min(c["n"] for c in row["changes"])        # what is newer than this row knows stays: the row may be behind the operator's
                 back = {"put_back": [*(x for x in back["put_back"] if x["n"] >= oldest), {"n": n, "at": asks.now_iso()}]}
                 self.backs.write(org, key, back)
-        return {"status": "put back", "n": n, "words": words(row, back)}
+        it = next((c for c in row["changes"] if c["n"] == n), {"words": {}})
+        return {"status": "put back", "n": n, "revision": row["revision"], "page": for_page(row, back),
+                "said": "; ".join(f"{place} says again \u201c{old}\u201d" for place, (old, _new) in it["words"].items())}
+
+    def agreed(self, org: str, key: str, n: int, revision: str) -> dict:
+        """The words they said yes to: those of the change *n*, which is the one that
+        stood on their page, also when a newer one has come in that second."""
+        row, back = self.store.get(org, key), self.backs.get(org, key)
+        seen = as_seen(row, back, n) if row and row["revision"] == revision else None
+        if seen is None:
+            raise Refused("The page has changed meanwhile. Look at it once more.")
+        return {"n": n, "revision": revision, "words": seen}
+
+    def of_cards(self, org: str, keys: list[str]) -> dict[str, dict]:
+        """The pages on the cards *keys*, for the front page."""
+        def some(store) -> dict[str, dict]:
+            return dict(store.some(org, keys)) if hasattr(store, "some") else {k: r for k, r in store.rows(org) if k in keys}
+        rows = some(self.store) if keys else {}
+        backs = some(self.backs) if rows else {}
+        return {k: for_page(r, backs.get(k)) for k, r in rows.items()}
 
     def stands(self, org: str, key: str) -> dict:
         """For the session: every place with its words now, and what they put back."""

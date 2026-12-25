@@ -34,8 +34,8 @@ BEHIND = 200                    # how many older ones it names
 REPLIES = 9                     # how many answers to one message are kept, all of them on the page
 QUIET_S = 10 * 60
 TOLD = "told"                   # what the dashboard tells the session that is Auto (told.py)
-KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed", TOLD)
-UNSAID = ("better", "check", "closed", TOLD)       # no line of a conversation, and nobody replies to them (better.py, lines.py)
+KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed", "page_back", TOLD)
+UNSAID = ("better", "check", "closed", "page_back", TOLD)       # no line of a conversation, and nobody replies to them (better.py, lines.py, page_words.py)
 
 
 MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
@@ -220,6 +220,7 @@ class MessageService:
                + (f", about \u201c{about}\u201d" if about else "") + self._where_it_stood(org, row) + f": {said}\n")
                + ("They are talking about that question, not answering it: it is still open, and its answer comes to you by itself.\n"
                   if (row.get("showing") or {}).get("ask") and row["showing"]["ask"] == (row.get("place") or {}).get("ref") else "")
+               + _on_page(row.get("place") or {})
                + "Your reply shows there, under what they wrote. One to three plain sentences, no ids or addresses: "
                  f"graph ask reply {mid} \"...\"\nIf they ask for something, name each thing in their words, so that they see it "
                  "was heard: --took \"A button to add a photo\" (once for each)." + lines.about(row.get("place") or {}) + "\nIf your graph has no such command, commit your work and run "
@@ -410,6 +411,15 @@ class MessageService:
             first.setdefault(where, m)
             out.append(m)
         return out
+
+
+def _on_page(place: dict) -> str:
+    """Written on a card while its page stood there: which line they mean, and how it is changed (page_words.py)."""
+    page, cid = place.get("page") or {}, str(place.get("ref") or "").rpartition(":")[2]
+    if not page:
+        return ""
+    return ((f"They mean the line \u201c{page['place']}\u201d on its page, which said: {page.get('words')}\n" if page.get("place") else "They were looking at its page.\n")
+            + f"To change words on it, which they see at once: graph ask words {cid} PLACE \"new words\". A change is an answer; reply as well only when there is more to say.\n")
 
 
 def _taken_back(place: dict, said: str) -> str:
