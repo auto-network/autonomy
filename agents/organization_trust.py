@@ -128,11 +128,12 @@ def joined(genesis: str, invite_ref: str | None = None) -> None:
     when they asked by *invite_ref*, else not trusted fully. Said before
     anything of it lies here, so that no computer of theirs takes it for one
     that was here before. Of two words of their own the later one counts, for
-    a joining can end more than once."""
+    a joining can end more than once, and what they chose before they left it
+    ended with leaving."""
     from tools.graph.schemas.organization_trust import SET_ID
 
     choice, said = _choice(invite_ref) if invite_ref else None, _row(SET_ID, genesis)
-    if choice is not None and (said is None or said.get("by") != "person"
+    if choice is not None and (said is None or said.get("by") not in ("person", "left")
                                or datetime.fromisoformat(choice["at"]) > datetime.fromisoformat(said["said_at"])):
         _say(genesis, choice.get("full") is True, "person")
     elif said is None:

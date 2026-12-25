@@ -457,3 +457,26 @@ def test_the_choice_made_while_asking_is_used_when_the_joining_ends(monkeypatch,
     assert client.put(where, json={"full": True}).json() == client.get(where).json() == {"full": True}
     out = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()
     assert out["ok"] is True and trust.is_full(out["org"])
+
+
+@pytest.mark.real_organization_trust
+def test_a_choice_from_before_they_left_does_not_come_back_with_its_invitation(monkeypatch, trust):
+    from tools.graph import org_ops
+    from tools.graph.db import GraphDB
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    client, body = _client(), _body(sim, persona, invite_id)
+    trust.choose(invite_id, True)
+    slug = client.post("/api/network/join/outcome", json=body).json()["org"]
+    assert trust.is_full(slug) is True
+    org_ops.remove_org(slug, everywhere=True)
+    GraphDB.close_all_pooled()
+    assert client.post("/api/network/join/outcome", json=body).json()["org"] == slug
+    assert trust.is_full(slug) is False
+
+    org_ops.remove_org(slug, everywhere=True)
+    GraphDB.close_all_pooled()
+    trust.choose(invite_id, True)                        # asked anew, and chosen anew
+    assert client.post("/api/network/join/outcome", json=body).json()["org"] == slug
+    assert trust.is_full(slug) is True
