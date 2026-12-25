@@ -548,6 +548,11 @@ class TestLeftAndJoinedAgain:
         assert not left.store.exists()
         GraphDB(org="ember").close()                     # one they never left, as before
 
+    def test_nor_does_an_empty_one(self, left):
+        left.leave()
+        left.store.touch()
+        assert left.join_again() == "boatlore"
+
     @pytest.mark.parametrize("holds", [False, True])
     def test_a_file_somebody_made_meanwhile_holds_no_name(self, left, holds):
         from tools.graph import org_ops

@@ -24,6 +24,7 @@ import functools
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass, asdict, field
@@ -38,6 +39,12 @@ from .schemas.registry import SchemaValidationError
 
 
 logger = logging.getLogger(__name__)
+
+#: Held while an organization's store is made here, and by a joining until the
+#: fleet's list has the organization again: one that was left stands there as
+#: left till then. Whoever clears away what was left takes it too, or waits
+#: for its next round (:func:`fleet_sync_scheduler.forget_kicked_org_scopes`).
+COMING_IN = threading.RLock()
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ORGS_DIR = DATA_ROOT / "orgs"
@@ -293,7 +300,7 @@ def _stub_rows(path: Path) -> int | None:
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
             tables = [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-            if not tables or ("orgs" in tables and conn.execute("SELECT 1 FROM orgs LIMIT 1").fetchone()):
+            if "orgs" in tables and conn.execute("SELECT 1 FROM orgs LIMIT 1").fetchone():
                 return None
             return sum(conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in tables
                        if "_fts" not in name and name != "ledger_meta" and not name.startswith("sqlite_"))
@@ -303,7 +310,8 @@ def _stub_rows(path: Path) -> int | None:
 
 def clear_stub(path: Path | str) -> bool:
     """Remove the stub at *path*; one that holds something is put aside
-    beside it first. False, and nothing done, when it is no stub."""
+    beside it first. False, and nothing done, when it is no stub. The caller
+    holds :data:`COMING_IN`: a store being made has no orgs row yet either."""
     path = Path(path)
     rows = _stub_rows(path)
     if rows is None:
@@ -685,27 +693,28 @@ def create_org(
         raise OrgError(
             f"invalid type {type_!r}; valid: {VALID_ORG_TYPES}"
         )
-    path = _slug_db_path(slug, root)
-    if path.exists() and slug in _slugs_before():
-        clear_stub(path)        # left here, and opened again by somebody since
-    if path.exists():
-        raise OrgExistsError(
-            f"org already exists: {slug} ({path})"
-        )
-
-    try:
-        db = GraphDB.create_org_db(slug, type_=type_, path=path, org_id=org_id)
-    except FileExistsError as e:
-        raise OrgExistsError(str(e)) from e
-    try:
-        info = _read_orgs_row(db)
-        assert info is not None, "create_org_db did not seed bootstrap row"
-        if identity_payload is not None:
-            _seed_identity_setting(
-                db, slug, identity_payload, state=identity_state,
+    with COMING_IN:
+        path = _slug_db_path(slug, root)
+        if path.exists() and slug in _slugs_before():
+            clear_stub(path)        # left here, and opened again by somebody since
+        if path.exists():
+            raise OrgExistsError(
+                f"org already exists: {slug} ({path})"
             )
-    finally:
-        db.close()
+
+        try:
+            db = GraphDB.create_org_db(slug, type_=type_, path=path, org_id=org_id)
+        except FileExistsError as e:
+            raise OrgExistsError(str(e)) from e
+        try:
+            info = _read_orgs_row(db)
+            assert info is not None, "create_org_db did not seed bootstrap row"
+            if identity_payload is not None:
+                _seed_identity_setting(
+                    db, slug, identity_payload, state=identity_state,
+                )
+        finally:
+            db.close()
     return OrgRef(
         id=info["id"], slug=info["slug"], type=info["type"],
         created_at=info["created_at"], db_path=str(path),

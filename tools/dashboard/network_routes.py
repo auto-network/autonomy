@@ -1179,8 +1179,29 @@ async def post_join_outcome(request: Request) -> JSONResponse:
         )
         return slug, None
 
+    warnings = []
+
+    def _come_in():
+        # One the person had left counts as left until the fleet's list has it
+        # again, and what was left is cleared away: not while it comes in.
+        with org_ops.COMING_IN:
+            slug, conflict = _install()
+            if conflict is None:
+                # Every machine of the operator's fleet learns its organizations
+                # from the fleet org roster; joining is the moment this one comes
+                # to belong, as founding is for a founder (auto-5pafd). After a
+                # Forget, publish_org re-enrols it citing the kick, so the rejoin
+                # is fleet-wide too.
+                try:
+                    from tools.network import fleet_org_roster
+
+                    fleet_org_roster.publish_org(slug, stable_id)
+                except Exception as exc:
+                    warnings.append(f"joined, but not added to the fleet org roster: {exc}")
+        return slug, conflict
+
     try:
-        slug, conflict = await asyncio.to_thread(_install)
+        slug, conflict = await asyncio.to_thread(_come_in)
     except (LedgerError, OSError, ValueError) as exc:
         return JSONResponse({"ok": False, "error": f"installing the organization failed: {exc}"},
                             status_code=500)
@@ -1202,17 +1223,6 @@ async def post_join_outcome(request: Request) -> JSONResponse:
     # it left every earlier joiner unable to prove membership (calibration
     # TransitionDowngradeNoJoinAdopt).
     adoption = await asyncio.to_thread(_adopt_bundle_checkpoint, slug, body.get("checkpoint"))
-    # Every machine of the operator's fleet learns its organizations from the
-    # fleet org roster; joining is the moment this one comes to belong, as
-    # founding is for a founder (auto-5pafd). After a Forget, publish_org
-    # re-enrols it citing the kick, so the rejoin is fleet-wide too.
-    warnings = []
-    try:
-        from tools.network import fleet_org_roster
-
-        await asyncio.to_thread(fleet_org_roster.publish_org, slug, stable_id)
-    except Exception as exc:
-        warnings.append(f"joined, but not added to the fleet org roster: {exc}")
     await asyncio.to_thread(onboarding_state.note_org_made, setup_was_open)
     return JSONResponse({"ok": True, "org": slug, "org_id": stable_id,
                          "org_uuid": org_uuid, "genesis_id": genesis_id,

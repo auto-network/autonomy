@@ -503,3 +503,45 @@ def test_a_joining_that_broke_off_still_shows_the_choice_it_ends_with(monkeypatc
         assert client.post("/api/network/join/outcome", json=body).status_code >= 500
     assert client.get(f"/api/network/join/workspace-access?invite_ref={invite_id}").json() == {"full": True}
     assert trust.is_full(client.post("/api/network/join/outcome", json=body).json()["org"]) is True
+
+
+@pytest.mark.real_organization_trust
+def test_what_was_left_is_not_cleared_away_while_it_comes_in_again(monkeypatch, trust):
+    """Another round of the sync runs at every step of the joining."""
+    import threading
+
+    from tools.graph import org_ops
+    from tools.graph.db import GraphDB
+    from tools.network import fleet_org_roster
+    from tools.network.fleet_sync_scheduler import forget_kicked_org_scopes
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    client, body = _client(), _body(sim, persona, invite_id)
+    first = client.post("/api/network/join/outcome", json=body).json()["org"]
+    org_ops.remove_org(first, everywhere=True)
+    GraphDB.close_all_pooled()
+    rounds = []
+
+    def a_round():
+        thread = threading.Thread(target=lambda: rounds.append(forget_kicked_org_scopes()))
+        thread.start(), thread.join(20)
+
+    def with_a_round(module, name):
+        whole = getattr(module, name)
+
+        def run(*args, **kwargs):
+            a_round()
+            found = whole(*args, **kwargs)
+            a_round()
+            return found
+        monkeypatch.setattr(module, name, run)
+    with_a_round(GraphDB, "_seed_org_row")               # the file is there, its orgs row not yet
+    with_a_round(org_ops, "create_org")
+    with_a_round(org_ops, "_record_persona_setting")
+    with_a_round(fleet_org_roster, "publish_org")
+    again = client.post("/api/network/join/outcome", json=body).json()
+    a_round()
+    assert again["ok"] is True and again["org"] == first and "warnings" not in again
+    assert rounds == [[]] * 9
+    assert org_ops.get_org(first).id == _genesis_org(sim) and not fleet_org_roster.kicked_orgs()

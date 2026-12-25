@@ -148,3 +148,15 @@ def test_what_a_kicked_slugs_stub_holds_is_put_aside(machine):
     [kept] = machine.glob("boatlore.db.forgotten-*")
     assert not (machine / "boatlore.db").exists()
     assert sqlite3.connect(kept).execute("SELECT description FROM tags").fetchall() == [("counted",)]
+
+
+def test_an_empty_file_is_cleared_and_one_they_follow_since_stays(machine):
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync_scheduler import forget_kicked_org_scopes
+
+    (machine / "boatlore.db").touch()                    # nothing in it, not even a table
+    GraphDB.create_org_db("ember", type_="followed", org_id=ORG_ID).close()
+    fleet_org_roster.kick_org("boatlore", ORG_ID)
+    fleet_org_roster.kick_org("ember", ORG_ID)
+    assert forget_kicked_org_scopes() == []
+    assert not (machine / "boatlore.db").exists() and (machine / "ember.db").exists()

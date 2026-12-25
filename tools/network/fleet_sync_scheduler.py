@@ -639,7 +639,21 @@ def forget_kicked_org_scopes(*, disarm=None) -> list:
     under the same slug with a different org id is not touched. A Forget that
     refuses (a genuine cross-DB reference) is logged and the org kept: the
     operator resolves it. *disarm(slug)* drops the org's sync channel first
-    (org_sync_channels.disarm in the dashboard). Returns the reports."""
+    (org_sync_channels.disarm in the dashboard). Returns the reports.
+
+    Nothing is forgotten while an organization comes in here: one that is
+    joined again counts as left until its joining is through."""
+    from tools.graph import org_ops
+
+    if not org_ops.COMING_IN.acquire(blocking=False):
+        return []                                        # the next round sees to it
+    try:
+        return _forget_kicked(disarm)
+    finally:
+        org_ops.COMING_IN.release()
+
+
+def _forget_kicked(disarm) -> list:
     from tools.graph import org_ops
     from tools.network import fleet_org_roster
 
@@ -649,8 +663,8 @@ def forget_kicked_org_scopes(*, disarm=None) -> list:
     reports = []
     _remove_kicked_stubs({slug for slug, _org_id in kicked})
     for ref in org_ops.list_orgs():
-        if (ref.slug, ref.id) not in kicked:
-            continue
+        if (ref.slug, ref.id) not in kicked or ref.type == "followed":
+            continue        # one they follow since is here because of that
         if disarm is not None:
             disarm(ref.slug)
         try:
