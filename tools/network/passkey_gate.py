@@ -70,6 +70,9 @@ def gate_rp_id(hostname: str) -> str:
     operator owns, never a public suffix. A host too short to carry a label
     above such a suffix is its own relying party."""
     host = (hostname or "").strip().lower().rstrip(".")
+    if host in (RELAY_BASE, "uni.lat") or _UNI_WORD.fullmatch(host):
+        # Everybody's: a passkey for it would reach every name beneath it.
+        raise ValueError(f"no relying party: {host!r} is shared")
     labels = host.split(".")
     if len(labels) >= 4:
         suffix = ".".join(labels[1:])

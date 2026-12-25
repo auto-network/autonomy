@@ -53,7 +53,7 @@ MAX_UDP_REPLY = 4096
 CLASSIC_UDP_LIMIT = 512
 
 _TYPE_A, _TYPE_NS, _TYPE_SOA, _TYPE_TXT = 1, 2, 6, 16
-_TYPE_AAAA, _TYPE_OPT = 28, 41
+_TYPE_MX, _TYPE_AAAA, _TYPE_OPT = 15, 28, 41
 _TYPE_IXFR, _TYPE_AXFR, _TYPE_ANY = 251, 252, 255
 _CLASS_IN, _CLASS_CH = 1, 3
 _RCODE_FORMERR, _RCODE_NOTIMP, _RCODE_REFUSED = 1, 4, 5
@@ -295,6 +295,11 @@ def handle_query(raw: bytes, state: ZoneState, *, tcp: bool = False,
             return nodata()
         return finish(0, aa=True, answers=[
             _rr(_QPTR, _TYPE_SOA, _CLASS_IN, NS_TTL, _soa_rdata(now, mname=ns_names[0]))])
+
+    if qtype == _TYPE_MX and qname == UNI_DOMAIN:
+        # "No mail here" (RFC 7505), else a sender would try the relay's address.
+        return finish(0, aa=True, answers=[
+            _rr(_QPTR, _TYPE_MX, _CLASS_IN, NS_TTL, b"\x00\x00\x00")])
 
     if qtype == _TYPE_TXT:
         if qname in _FIXED_TXT:

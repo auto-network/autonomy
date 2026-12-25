@@ -625,3 +625,9 @@ def test_the_link_hands_the_hold_to_the_tab_and_sends_it_nowhere(runtime, dashbo
     page = _client(runtime, dashboard[1]).get("/oauth2/handoff").text
     assert "sessionStorage.setItem('autonomy.setup.hold'" in page
     assert page.count("redeem',{token:token}") == 1 and "Go on at your computer." in page
+
+
+@pytest.mark.parametrize("host", ["serve.auto.network", "uni.lat", "home.uni.lat", "HOME.uni.lat."])
+def test_a_name_everybody_stands_under_is_no_relying_party(host):
+    with pytest.raises(ValueError):
+        gate.gate_rp_id(host)
