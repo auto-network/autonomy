@@ -32,9 +32,10 @@ MESSAGES, ANSWERS = "session.message", "session.ask.answer"
 MESSAGES_SINCE, ANSWERS_SINCE = "2026-12-23", "2026-12-24"
 #: A message can reach its session long after it was written.
 ARRIVES_WITHIN = timedelta(days=1)
-#: Before December 2026 a message typed during work was filed twice, as it was
-#: queued and as it was taken up. The second is looked for this long.
-TAKEN_UP_WITHIN = timedelta(hours=6)
+#: Until then a message typed during work was filed twice, as it was queued and
+#: as it was taken up (ingest.ClaudeTurnExtractor), and the second is looked for
+#: this long. From then on the same words again are another message.
+FILED_ONCE_SINCE, TAKEN_UP_WITHIN = "2026-12-25T12", timedelta(hours=6)
 #: What was said just now may not be filed yet.
 FILED_WITHIN = timedelta(minutes=2)
 DEFAULT_LAST = 50
@@ -276,7 +277,9 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
         source = sources.get(sid)
         if source is None or message_id.startswith("supersedes:"):
             continue
-        said, why = read(content), ""
+        # A timer's text always comes through the queue. What the operator typed
+        # to a session that waited has an id of its own, also with the same words.
+        said, why, in_queue = read(content), "", message_id.startswith("claude-queued-user:")
         place, about = said.where or source["where"], said.about
         if said.kind == "framed":
             row = by_mid.get(said.mid) or by_words.get((said.ask, said.text))
@@ -290,14 +293,15 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
             why = said.kind
         elif source["name"] in known.others:
             why = "another member"
-        elif source["timers"] and _said(content) in source["timers"]:
+        elif in_queue and source["timers"] and _said(content) in source["timers"]:
             why = "timer"
         elif source["name"] in known.briefed and (turn or 0) <= 1:
             why = "brief"
         if not said.text:
             continue
-        if message_id.startswith("claude-queued-user:"):
-            queued.setdefault((sid, said.text), []).append(at)
+        if in_queue:
+            if why != "timer" and at < FILED_ONCE_SINCE:
+                queued.setdefault((sid, said.text), []).append(at)
         elif queued.get((sid, said.text)):
             first = queued[(sid, said.text)].pop(0)
             if epoch(at) - epoch(first) <= TAKEN_UP_WITHIN.total_seconds():
