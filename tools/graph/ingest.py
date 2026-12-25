@@ -305,6 +305,11 @@ def _seconds(before: str, after: str) -> float:
         return float("inf")
 
 
+def _timers(had: list | None, new: list | None) -> list[str]:
+    """What timers said in one session, each text once."""
+    return sorted({*(had or []), *(new or [])})
+
+
 def _keep(state: dict, name: str, those: list) -> None:
     if those:
         state[name] = those
@@ -441,8 +446,17 @@ class ClaudeTurnExtractor:
                 s["pending_compact_meta"] = None
             return turn_entry
 
-        # Skip isMeta system entries
+        # Skip isMeta system entries. A timer's text is one, but it also stood in
+        # the queue, unmarked, and is filed from there: remember that it is a
+        # timer's, so that it is not taken for the operator's (attention.py).
         if entry.get("isMeta"):
+            if entry.get("turnOrigin") == "scheduled":
+                raw = (entry.get("message") or {}).get("content", "")
+                if isinstance(raw, list):
+                    raw = "\n".join(c.get("text", "") for c in raw if isinstance(c, dict) and c.get("type") == "text")
+                if isinstance(raw, str) and raw.strip():
+                    self._was_queued(raw, ts)
+                    s["timers"] = _timers(s.get("timers"), [_said(raw)])
             return None
 
         # Queue operations are human messages sent while agent was working
@@ -566,6 +580,7 @@ def parse_claude_code_session(file_path: Path) -> tuple[dict, list[dict]]:
     meta["total_input_tokens"] = s["total_input_tokens"]
     meta["total_output_tokens"] = s["total_output_tokens"]
     meta["total_turns"] = len(turns)
+    meta["timers"] = s.get("timers")
 
     return meta, turns
 
@@ -1379,6 +1394,8 @@ def _build_summary_meta(existing_meta: dict, parsed_meta: dict, file_path: Path,
         "ended_at": parsed_meta.get("ended_at"),
         "file_size": current_size,
     })
+    if parsed_meta.get("timers"):
+        out["timers"] = _timers(out.get("timers"), parsed_meta["timers"])
     # Overlay session_meta fields (session_type, bead_id, etc.) — these are
     # immutable across the session lifetime, so write them every time in case
     # .session_meta.json appeared after first ingest.

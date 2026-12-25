@@ -130,6 +130,20 @@ def install_override_index(db: "GraphDB") -> bool:
     return True
 
 
+#: "What did the operator say since then" (attention.py). Without it a day's
+#: words read every turn there is. Installed as the one above.
+SAID_INDEX_DDL = "CREATE INDEX IF NOT EXISTS idx_thoughts_role_created ON thoughts(role, created_at)"
+
+
+def install_said_index(db: "GraphDB") -> bool:
+    """As :func:`install_override_index`."""
+    if getattr(db, "read_only", False) or db.conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_thoughts_role_created'").fetchone():
+        return False
+    db.conn.execute(SAID_INDEX_DDL)
+    db.conn.commit()
+    return True
+
+
 def _schema_sections() -> tuple[str, str]:
     text = SCHEMA_PATH.read_text()
     head, sep, tail = text.partition(_SCHEMA_SECTION_SENTINEL)

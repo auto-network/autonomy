@@ -25,6 +25,8 @@ ASKED = [
     ("GET", "/api/graph/source/abcdef12", None),
     ("GET", "/api/graph/search?q=ladders", None),
     ("GET", "/api/graph/attention", None),
+    ("GET", "/api/graph/attention/lines", None),
+    ("GET", "/api/graph/attention/lines/tcador-817301", None),
     ("GET", "/api/graph/settings/autonomy.workspace", None),
 ]
 

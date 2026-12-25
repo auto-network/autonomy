@@ -3493,38 +3493,81 @@ def cmd_link(args):
                 print(f'  → "{short}..."')
 
 
+def _short(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "\u2026"
+
+
+def _said_head(line: dict) -> str:
+    """Id, when, where, to whom: the line above the operator's words."""
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(line["at"].replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        at = line["at"][:16]
+    about = _short(line.get("about") or "", 80)
+    turn = f" t{line['turn']}" if line.get("turn") is not None else ""
+    return (f"{line['id']}  {at}  {line['where']}" + (f" \u201c{about}\u201d" if about else "")
+            + (f"  -> {line['session']}{turn}" if line.get("session") else "")
+            + ("  [corrected]" if line.get("original") else "")
+            + (f"  [left out: {line['left_out']}]" if line.get("left_out") else ""))
+
+
+def _said_text(line: dict) -> str:
+    return "\n".join(x for x in (line["text"], ", ".join(f"[{f}]" for f in line.get("files") or [])) if x)
+
+
 def cmd_attention(args):
-    """Show human input from sessions, chronologically. Fast query for sovereign content."""
+    """What the operator said: their words alone, whole, each once."""
+    import textwrap
+    from .client import GraphHttpError, NotFoundError
     client = get_client()
-    # W4 (auto-gah4g): no more host-only auto-ingest refresh — eager
-    # source creation (W2) + the tail-primary appender (W3) keep the
-    # graph current without a per-call estate scan. Nothing sweeps by
-    # itself: what they missed comes when the session ends, or with
-    # `graph sessions --all`.
-
-    ctx = getattr(args, "context", 0)
-    rows = client.list_attention(
-        since=getattr(args, "since", None),
-        search=getattr(args, "search", None),
-        last=getattr(args, "last", None),
-        session=getattr(args, "session", None),
-        context=ctx,
-    )
-
-    for m in rows:
-        ts = m["created_at"][:16]
-        preview = m["content"][:200].replace("\n", " ")
-        if len(m["content"]) > 200:
-            preview += "…"
-        print(f"  [{ts}]  ({m['session_name']}) {preview}")
-        if ctx and "context" in m:
-            for d in m["context"]:
-                d_preview = d["content"][:200].replace("\n", " ")
-                if len(d["content"]) > 200:
-                    d_preview += "…"
-                print(f"      AGENT: {d_preview}")
-
-    print(f"\n  {len(rows)} messages")
+    if not hasattr(client, "attention_lines"):
+        print("graph attention reads through the dashboard; it has no --force-host form.", file=sys.stderr)
+        sys.exit(1)
+    wanted = list(args.what or [])
+    if wanted and (wanted[0] != "show" or len(wanted) != 2):
+        print("Usage: graph attention [filters], or graph attention show ID [--turns N | --tokens N]", file=sys.stderr)
+        sys.exit(2)
+    try:
+        if wanted:
+            got = client.attention_line(wanted[1], turns=args.turns, tokens=args.tokens)
+        else:
+            got = client.attention_lines(
+                since=args.since or "", to=args.to or "", last=args.last, session=args.session or "", where=args.where or "",
+                words=(args.search or "").split(), any_word=args.any_word, everything=args.all)
+    except (GraphHttpError, NotFoundError) as exc:
+        old = "404" in str(exc) and not wanted
+        print("graph attention: this computer's dashboard is older than your checkout and can't do this yet." if old
+              else f"graph attention: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(got, ensure_ascii=False, indent=2))
+        return
+    if wanted:
+        for line in got["lines"]:
+            for turn in line["before"]:
+                print(f"t{turn['turn']}  {turn['who']}  {turn['at'][:16]}\n{textwrap.indent(turn['text'], '    ')}\n")
+            print(f">>> {_said_head(line)}\n{textwrap.indent(_said_text(line), '    ')}")
+            if line.get("original"):
+                print(f"    as it was typed:\n{textwrap.indent(line['original'], '    ')}")
+            print()
+            for turn in line["after"]:
+                print(f"t{turn['turn']}  {turn['who']}  {turn['at'][:16]}\n{textwrap.indent(turn['text'], '    ')}\n")
+            notes = [f"at most {line['tokens']} tokens"]
+            if line.get("over"):
+                notes.append("the message alone is longer than you asked for")
+            if line.get("context"):
+                notes.append(line["context"])
+            print(f"  {' · '.join(notes)}")
+        return
+    for line in got["lines"]:
+        if args.short:
+            print(f"{_said_head(line)}  {_short(_said_text(line), 120)}")
+        else:
+            print(f"{_said_head(line)}\n{textwrap.indent(_said_text(line), '    ')}\n")
+    print(f"  {len(got['lines'])} messages" + (" · there are older ones: use --since or --last" if got["more"] else "")
+          + ("" if not got["lines"] else " · around one: graph attention show ID"))
 
 
 def _age_str(created_at: str) -> str:
@@ -6828,13 +6871,23 @@ def main():
     p.set_defaults(func=cmd_follow_router)
 
     # attention
-    p = sub.add_parser("attention", help="Show human input from sessions chronologically")
-    p.add_argument("--session", help="Filter to a specific session_id (e.g. auto-0325-000318)")
-    p.add_argument("--last", type=int, help="Show only last N messages")
-    p.add_argument("--since", help="Duration filter, e.g. 1h, 30m, 2d, 1w")
-    p.add_argument("--search", "-s", help="Filter to messages containing this text")
-    p.add_argument("--context", type=int, default=0,
-                   help="Include N surrounding agent responses per message")
+    p = sub.add_parser("attention", help="What the operator said, in their words: whole, each once",
+                       description="What the operator said, wherever they said it. Times are UTC. "
+                                   "graph attention show ID gives one message and what stands around it.")
+    p.add_argument("what", nargs="*", metavar="show ID", help="One message, whole, with its context")
+    p.add_argument("--since", "--from", dest="since", help="From then on: 6h, 2d, 2026-12-25 or 2026-12-25T02:14")
+    p.add_argument("--to", help="Before then; the same forms")
+    p.add_argument("--last", type=int, help="Only the newest N (50 when no time is given)")
+    p.add_argument("--session", help="Only what they said to this session: its name, name@computer or source id")
+    p.add_argument("--where", choices=("card", "page", "auto", "session", "terminal"),
+                   help="Only what they said there: on a card, elsewhere on the front page, to Auto, in a session, in a host terminal")
+    p.add_argument("--search", "-s", help="Only messages with all of these words")
+    p.add_argument("--or", dest="any_word", action="store_true", help="With --search: any of the words")
+    p.add_argument("--short", action="store_true", help="One line each, cut")
+    p.add_argument("--all", action="store_true", help="Also what was left out as not theirs, and why")
+    p.add_argument("--turns", type=int, help="With show: this many turns on each side (5)")
+    p.add_argument("--tokens", type=int, help="With show: as many whole turns as fit in this many tokens, the message included")
+    p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_attention)
 
     # note (handles both create and update)

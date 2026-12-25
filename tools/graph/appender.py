@@ -59,6 +59,7 @@ from .ingest import (
     CodexTurnExtractor,
     GrokTurnExtractor,
     _dedup_new_turns,
+    _timers,
     _derive_session_title,
     _ingest_persona,
     _write_new_turns,
@@ -231,6 +232,8 @@ class GraphAppender:
 
                 existing_meta = json.loads(source["metadata"]) if source.get("metadata") else {}
                 existing_meta["extractor_state"] = state
+                if state.get("timers"):
+                    existing_meta["timers"] = _timers(existing_meta.get("timers"), state["timers"])
                 existing_meta["graph_ingest_offset"] = new_byte_offset
                 existing_meta["total_turns"] = max(max_turn, dedup_turns[-1]["turn_number"] if dedup_turns else max_turn)
                 if state.get("total_input_tokens") is not None:

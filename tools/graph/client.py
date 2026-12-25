@@ -490,6 +490,17 @@ class HttpClient:
             return result["rows"]
         return result if isinstance(result, list) else []
 
+    def attention_lines(self, *, org=None, since="", to="", last=None, words=(), any_word=False,
+                        session="", where="", everything=False) -> dict:
+        """What the operator said: ``{lines, more, until}`` (attention.listing)."""
+        params = {"since": since or None, "to": to or None, "last": last, "word": list(words) or None, "any": "1" if any_word else None,
+                  "session": session or None, "where": where or None, "all": "1" if everything else None}
+        return self._get("/api/graph/attention/lines", params, org=org)
+
+    def attention_line(self, ref, *, org=None, turns=None, tokens=None) -> dict:
+        """One of those lines, with what stands around it (attention.show)."""
+        return self._get(f"/api/graph/attention/lines/{urllib.parse.quote(ref, safe='')}", {"turns": turns, "tokens": tokens}, org=org)
+
     def list_collab_topics(self, *, org=None):
         result = self._get("/api/graph/collab-topics", org=org)
         if isinstance(result, dict) and "topics" in result:

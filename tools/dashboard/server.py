@@ -23364,6 +23364,48 @@ async def api_graph_attention(request):
     return JSONResponse({"rows": rows})
 
 
+async def api_graph_attention_lines(request):
+    """GET /api/graph/attention/lines — what the operator said: their words
+    alone, whole, each once (tools/graph/attention.py). The route above stays
+    as it is for older checkouts and for the hourly review."""
+    from tools.dashboard import operator_words
+
+    q = request.query_params
+    org = api_auth.organization_scope_from_request(request)
+    try:
+        last = int(q["last"]) if q.get("last") else None
+        if last is not None and last < 1:
+            raise ValueError("last must be at least 1")
+        if q.get("where") and q["where"] not in operator_words.attention.WHERE:
+            raise ValueError("where is one of " + ", ".join(operator_words.attention.WHERE))
+        return JSONResponse(await asyncio.to_thread(
+            operator_words.listing, org, since=q.get("since") or "", to=q.get("to") or "", last=last,
+            words=q.getlist("word"), any_word=q.get("any") == "1", session=q.get("session") or "",
+            where=q.get("where") or "", everything=q.get("all") == "1"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_graph_attention_line(request):
+    """GET /api/graph/attention/lines/{ref} — one of those lines and what
+    stands around it: ``turns`` on each side, or as much as fits ``tokens``."""
+    from tools.dashboard import operator_words
+
+    q = request.query_params
+    org = api_auth.organization_scope_from_request(request)
+    try:
+        turns = int(q["turns"]) if q.get("turns") else None
+        tokens = int(q["tokens"]) if q.get("tokens") else None
+        if (turns is not None and not 0 <= turns <= 200) or (tokens is not None and tokens < 1):
+            raise ValueError("turns is 0 to 200, tokens at least 1")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    found = await asyncio.to_thread(operator_words.show, org, request.path_params["ref"], turns=turns, token_limit=tokens)
+    if not found:
+        return JSONResponse({"error": "no line with that id here"}, status_code=404)
+    return JSONResponse({"lines": found})
+
+
 async def api_graph_stats(request):
     """GET /api/graph/stats — DB table counts."""
     org = api_auth.organization_scope_from_request(request)
@@ -27562,6 +27604,8 @@ routes = [
     Route("/api/graph/attachment/{attachment_id}", api_graph_attachment_get, methods=["GET"]),
     Route("/api/graph/collab-topics", api_graph_collab_topics, methods=["GET"]),
     Route("/api/graph/attention", api_graph_attention, methods=["GET"]),
+    Route("/api/graph/attention/lines", api_graph_attention_lines, methods=["GET"]),
+    Route("/api/graph/attention/lines/{ref}", api_graph_attention_line, methods=["GET"]),
     Route("/api/graph/stats", api_graph_stats, methods=["GET"]),
     Route("/api/graph/tree", api_graph_tree, methods=["GET"]),
     # Settings primitive (graph://0d3f750f-f9c). Routes ordered specific → generic.
@@ -28141,12 +28185,13 @@ def _reconcile_payload_indexes_all_stores() -> None:
 
 
 def _install_override_index_all_stores() -> None:
-    """The index every Settings write needs (graph.db.OVERRIDE_INDEX_DDL), on
+    """The index every Settings write needs (graph.db.OVERRIDE_INDEX_DDL) and
+    the one that finds what the operator said (SAID_INDEX_DDL), on
     every store of this machine that lacks it, the operator's own and the
     machine's too. One store's failure is logged and holds up no other; the
     next start tries again."""
     from tools.graph.cross_org import all_store_slugs
-    from tools.graph.db import GraphDB, install_override_index
+    from tools.graph.db import GraphDB, install_override_index, install_said_index
 
     for slug in all_store_slugs():
         try:
@@ -28155,10 +28200,13 @@ def _install_override_index_all_stores() -> None:
                 began = time.monotonic()
                 if install_override_index(db):
                     logger.info("the index of Settings overrides was built for %s in %.1f s", slug, time.monotonic() - began)
+                began = time.monotonic()
+                if install_said_index(db):
+                    logger.info("the index of what was said was built for %s in %.1f s", slug, time.monotonic() - began)
             finally:
                 db.close()
         except Exception:
-            logger.exception("the index of Settings overrides could not be built for %r; its writes stay slow until the next start", slug)
+            logger.exception("an index could not be built for %r; Settings writes or graph attention stay slow until the next start", slug)
 
 
 async def _on_design_thumbnail_rendered(meta: dict) -> None:
