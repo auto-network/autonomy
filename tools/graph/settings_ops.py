@@ -794,6 +794,10 @@ def set_emit_hook(hook: Callable[..., None] | None) -> None:
     the contract. Pattern mirrors the action-registry's services
     injection — the dashboard wires this at lifespan startup; CLI / test
     contexts that don't import the dashboard leave it unregistered.
+
+    A write may still hold a lock of its own when it calls the hook (a private
+    group's view does). So no step of the hook may wait for a lock under which
+    somebody reads Settings: both would stand still for good.
     """
     global _emit_hook
     _emit_hook = hook
