@@ -55,6 +55,9 @@ def remote_api(tmp_path, monkeypatch):
     # The status cache is process-wide; each test starts with a cold one.
     monkeypatch.setattr(remote_access, "_status_cache", None)
     monkeypatch.setattr(remote_access, "_status_lock", None)
+    # The person here has an address from before names were given out; who has
+    # none is test_own_name's.
+    monkeypatch.setattr(remote_access, "_has_address_with_digits", lambda org: True)
 
     monkeypatch.setattr(service, "_persona_for_org", lambda org: (PERSONA, "Jeremy"))
     monkeypatch.setattr(service, "_read_local_machine_id", lambda: MACHINE_ID)
@@ -502,7 +505,7 @@ def test_status_before_recording_carries_what_the_question_needs(remote_api, mon
     status = remote_api.client.get("/api/network/remote-access/status", headers=_headers()).json()["status"]
     address = status.pop("address")   # the fill-in-the-blank parts (auto-ft7nt)
     assert set(address) == {"app", "default_slug", "suffix", "zone"}
-    assert status == {"mode": None, "origin": None, "recorded": False,
+    assert status == {"mode": None, "origin": None, "recorded": False, "domains": ["serve.auto.network"],
                       "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net",
                       "default_machine": "macbook-air"}
 

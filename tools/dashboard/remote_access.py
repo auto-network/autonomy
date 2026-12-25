@@ -325,7 +325,8 @@ def request_came_through_gateway(headers, relay_origin: str | None) -> bool:
 
 async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | None = None,
                   label: str | None = None, request_origin: str | None = None,
-                  origin: str | None = None, name: str | None = None) -> dict:
+                  origin: str | None = None, name: str | None = None,
+                  domain: str | None = None) -> dict:
     """Perform the whole publish deterministically and idempotently.
 
     ``autonomy``: reserve the origin (or reuse it), bind this dashboard as the
@@ -333,9 +334,10 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
     (a publication paused by an earlier switch resumes), ask the certificate
     manager and the gateway to converge, and record the row. Re-running
     returns the same origin and makes no second reservation. ``name`` is the
-    person's own name on the network (own_name.py): it is claimed first, and
+    person's own name on the network, under ``domain`` (own_name.py): it is claimed first, and
     when it can't be had nothing here has changed. Somebody who has one keeps
-    publishing under it, also when a later call doesn't say it again.
+    publishing under it, also when a later call doesn't say it again. Without
+    a name, and without an address from before, it is refused (``name_needed``).
     ``tailscale`` / ``local``: record the validated origin the operator
     reached the dashboard on, and PAUSE the relay publication if one exists so
     the dashboard is not reachable remotely while the setting says otherwise.
@@ -373,8 +375,17 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
         from tools.dashboard import own_name
 
         service_publication.validate_app_label(app)     # before a name is claimed for it
-        zone = await asyncio.to_thread(*((own_name.claim, name) if name is not None
+        zone = await asyncio.to_thread(*((own_name.claim, name, domain) if name is not None
                                          else (own_name.recorded,)))
+        if zone is None:
+            # An address with the digits of the key is nobody's choice: only
+            # who has one already goes on under it.
+            try:
+                from_before = await asyncio.to_thread(_has_address_with_digits, org)
+            except LabelCheckUnavailable as exc:
+                raise service_publication.ServicePublicationError("name_unavailable", 409) from exc
+            if not from_before:
+                raise service_publication.ServicePublicationError("name_needed", 409)
     elif name is not None:
         raise service_publication.ServicePublicationError("name_refused", 409)
     reservation, _created = await asyncio.to_thread(
@@ -416,6 +427,12 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
     except Exception:
         logger.warning("could not open gate enrollment after the publish", exc_info=True)
     return saved
+
+
+def _has_address_with_digits(org: str) -> bool:
+    """Whether the person got such an address before names were given out.
+    Raises LabelCheckUnavailable when that can't be read."""
+    return bound_slug(org) is not None
 
 
 def _app_label_before(previous: dict | None) -> str | None:
@@ -699,7 +716,9 @@ def _what_the_question_needs() -> dict:
         bound = bound_slug(DEFAULT_PUBLISHER)
     except LabelCheckUnavailable:
         bound = None
-    return {"bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
+    from tools.dashboard import own_name
+
+    return {"domains": list(own_name.DOMAINS), "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
             "default_machine": default_machine_label(), "address": address_preview()}
 
 

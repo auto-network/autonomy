@@ -5,21 +5,31 @@ person's own connection and says what came back. That connection runs only
 while something is published, so before the first publish it is brought up for
 the question, as for a first share link (ServingSupervisor.start).
 
-``unknown`` is an answer of its own: not registered, no connection, or a
-network whose server knows no names. Then the set-up goes on with the address
-that carries the digits of the person's key, which needs nobody's yes.
+``not_asked``: the person hasn't said yes to the network, so nothing went out.
+What needs no question is said all the same: the endings there are, a name
+made from the person's own, and what is wrong with a name by itself.
+``unknown``: they said yes, but there is no connection, or the network's server
+knows no names. Nobody gets another kind of address instead
+(remote_access.publish, ``name_needed``).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
+import unicodedata
 from typing import Callable
 
 from tools.graph.schemas.serve_zone import SERVE_BASE_DOMAIN
+from tools.network.registry import names
 
 logger = logging.getLogger(__name__)
+
+#: The endings a name can have, as the choice offers them. One is here only
+#: when the network's server really gives names out under it.
+DOMAINS = (SERVE_BASE_DOMAIN,)
 
 SCOPE = "personal"
 #: How long the first question waits for the connection, and one while typing.
@@ -92,18 +102,42 @@ def _try(op: str, name: str, wait_s: float, **args) -> dict | None:
     return None
 
 
-def state() -> dict:
-    """Can a name be chosen here, and which one is already this person's?"""
+def suggested(display_name: object) -> str:
+    """A person's name made fit for an address: "Maya Chen" ->
+    ``maya-chen``, "" when nothing usable is left. Never lengthened: what
+    is too short is theirs to change, and the check says so."""
+    if not isinstance(display_name, str):
+        return ""
+    text = unicodedata.normalize("NFKD", display_name.replace("\u00df", "ss"))
+    text = text.encode("ascii", "ignore").decode("ascii").lower().replace("'", "")
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:names.MAX_LENGTH].strip("-")
+
+
+def state(display_name: object = None) -> dict:
+    """The choice as the page shows it on its first look, and which name is
+    already this person's."""
+    answer = {"domain": DOMAINS[0], "domains": list(DOMAINS), "state": "not_asked",
+              "suggested": suggested(display_name), "mine": None}
+    if not _registered():
+        return answer
     # An empty name is nobody's: the answer only says that names exist.
     reply = _try("serve.name.check", "", FIRST_WAIT_S)
-    return {"domain": SERVE_BASE_DOMAIN, "state": "unknown" if reply is None else "ready",
+    return {**answer, "state": "unknown" if reply is None else "ready",
             "mine": (reply or {}).get("mine")}
 
 
-def check(name: str) -> dict:
-    name = name.strip().lower()
-    answer = {"name": name, "domain": SERVE_BASE_DOMAIN, "address": f"{name}.{SERVE_BASE_DOMAIN}",
+def check(name: str, domain: str | None = None) -> dict:
+    """What the page says of *name* under *domain* (one of DOMAINS, the first
+    when it isn't named)."""
+    name, domain = name.strip().lower(), _one_of_ours(domain)
+    answer = {"name": name, "domain": domain, "address": f"{name}.{domain}",
               "state": "unknown", "reason": None, "mine": None}
+    if not _registered():
+        # The registry's own rule about the name itself (registry/names.py).
+        wrong = names.own_rule(name)
+        answer["state"], answer["reason"] = ("not_asked", None) if wrong is None \
+            else _SAID.get(wrong, ("refused", None))
+        return answer
     reply = _try_with_ticket("serve.name.check", name, TYPING_WAIT_S)
     if reply is None:
         return answer
@@ -115,12 +149,23 @@ def check(name: str) -> dict:
     return answer
 
 
-def claim(name: str) -> str:
+def _one_of_ours(domain: object) -> str:
+    from tools.dashboard.service_publication import ServicePublicationError
+
+    if domain is None:
+        return DOMAINS[0]
+    if domain not in DOMAINS:
+        raise ServicePublicationError("domain_unknown", 400)
+    return domain
+
+
+def claim(name: str, domain: str | None = None) -> str:
     """Make *name* this person's and record it here; its domain. Asking again
     for one's own name is no second claim."""
     from tools.dashboard import service_publication
     from tools.dashboard.service_publication import ServicePublicationError
 
+    _one_of_ours(domain)
     if not isinstance(name, str):
         raise ServicePublicationError("name_refused", 409)
     name = name.strip().lower()
