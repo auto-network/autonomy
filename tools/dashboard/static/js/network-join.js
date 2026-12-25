@@ -625,14 +625,16 @@
   function offerResume(button) {
     // Only what is known: that the invitation was used, and the
     // organization's name where it is here already.
-    say("accept-hint", "This invitation has been used.");
+    say("accept-hint", "This invitation has been used. If it was you, finish joining.");
+    var hint = $("accept-hint");
+    if (hint) hint.classList.add("plain");      // nothing went wrong
     say("joins-line", "");
     show("invite-gets", false);
     // The choice was made when asking and is kept; what was said later on
     // the organization's page stands. Finishing neither shows nor keeps it.
     show("invite-access-box", false);
     var name = knownOrgName();
-    show("invite-kicker", !!name);
+    show("invite-kicker", false);         // used: the name alone
     show("org-name", !!name);
     if (!name) show("org-fallback", false);
     if (!button) return;
@@ -642,6 +644,7 @@
     button.onclick = function () {
       button.disabled = true;
       say("accept-hint", "");
+      if (hint) hint.classList.remove("plain");   // what goes wrong now is red
       var brandName = ($("org-name") && $("org-name").textContent) || "";
       session.resume()
         .then(function (result) {
