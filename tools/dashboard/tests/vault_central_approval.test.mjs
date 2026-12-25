@@ -119,6 +119,13 @@ test('state wording for every delivery state',()=>{
   assert.equal(vaultReviewState(null,['declined']).unavailable,'This request is no longer available.');
 });
 
+test('for the shared browser no state says that a secret goes to the session',()=>{
+  assert.equal(vaultReviewState({state:'delivered'},[],false,true).unavailable,'You allowed this already.');
+  assert.equal(vaultReviewState({state:'delivered'},[]).unavailable,'The secret reached the session.');
+  for(const state of ['delivered','delivery_failed','session_gone','elsewhere'])
+    assert.doesNotMatch(vaultReviewState({state},[],false,true).unavailable,/secret/i,state);
+});
+
 test('a browser sign-in names the session, not a site or secret, and the session never receives it',async()=>{
   const browser=item();browser.safeReview={...browser.safeReview,target:'autonomy.vault.secured/S6f8NRUl',deliver_to:'browser',ttl_seconds:3600};
   await openVaultCentralApproval(browser,opts);

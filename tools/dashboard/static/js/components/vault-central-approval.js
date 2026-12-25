@@ -56,8 +56,9 @@ async function readJson(url, init) {
   return data;
 }
 
-/* What the review says for each delivery state; '' means the action is open. */
-export function vaultReviewState(result, actions, click = false) {
+/* What the review says for each delivery state; '' means the action is open.
+ * *browser*: the shared browser holds it, the session gets nothing. */
+export function vaultReviewState(result, actions, click = false, browser = false) {
   const state = result?.state || 'pending';
   if (click && state === 'awaiting_delivery') {
     return {state, deliver: false, unavailable: 'Approved. The secret is on its way to the session.'};
@@ -69,9 +70,11 @@ export function vaultReviewState(result, actions, click = false) {
   if (state === 'session_gone') {
     return {state, deliver: false, unavailable: 'Approved, but the session ended before delivery. It must ask again.'};
   }
-  if (state === 'delivered') return {state, deliver: false, unavailable: 'The secret reached the session.'};
+  if (state === 'delivered') return {state, deliver: false, unavailable: browser ? 'You allowed this already.' : 'The secret reached the session.'};
   if (state === 'delivery_failed') {
-    return {state, deliver: false, unavailable: 'The secret could not reach the session. The session must ask again.'};
+    return {state, deliver: false, unavailable: browser
+      ? 'Approved, but it didn\u2019t work. The session must ask again.'
+      : 'The secret could not reach the session. The session must ask again.'};
   }
   return {state, deliver: false,
     unavailable: (actions || []).includes('granted') ? '' : 'This request is no longer available.'};
@@ -87,13 +90,13 @@ export async function openVaultCentralApproval(item, {
   const itemUrl = '/api/attention/items/' + encodeURIComponent(item.id);
   const detail = await read(itemUrl);
   const result = detail.review?.application_result || null;
-  const view = vaultReviewState(result, item.actions, click);
   const label = review.requester_label || 'A session';
   const session = await requestingSession(label.split(' · ')[0], label);
   const organization = session.organization || null;
   // deliver_to=browser: the browser capability holds the sign-in store for
   // the session's sign-ins and the session never receives it.
   const browser = review.deliver_to === 'browser';
+  const view = vaultReviewState(result, item.actions, click, browser);
   const secret = review.friendly_name || review.target || 'Secret';
   const orgName = organization?.name || review.organization_name || '';
   const sessionName = session.name || label;
@@ -105,7 +108,8 @@ export async function openVaultCentralApproval(item, {
     ...(orgName ? [{label: 'Organization', value: orgName}] : []),
   ];
   const lasting = review.ttl_seconds ? 'for ' + lifetime(review.ttl_seconds) : 'while it runs';
-  const effect = (view.deliver ? 'You approved this earlier, but it did not reach the session. ' : '') + (browser
+  const effect = (!view.deliver ? '' : browser ? 'You approved this earlier, but it isn\u2019t in force yet. '
+    : 'You approved this earlier, but it did not reach the session. ') + (browser
     ? 'The shared browser can sign in to the sites stored for the session; the session never sees the passwords.'
     : `The session receives the secret and can use it ${lasting}.`);
 
