@@ -1601,7 +1601,13 @@ def remove_org(
     no reason to refuse for anybody: whoever used an organization has such rows
     (each session, a key kept for it), and nobody could leave. They stay, and
     are reported; no other organization gets this slug
-    (:func:`local_slug_for_org`), so none finds them.
+    by joining or following (:func:`local_slug_for_org`). Founding takes the
+    name the person types and doesn't ask: one founded under the name of one
+    they left finds what they kept under it. How far they trusted the
+    organization ends with leaving (``organization_trust.left``).
+
+    An organization they only follow is no member's to leave: refused, with the
+    command that ends the following.
 
     The rows outside the file that exist only for this org (auto-epr2e,
     :func:`_org_leftovers`) are reported, and removed only when
@@ -1623,6 +1629,9 @@ def remove_org(
     org = get_org(slug, root=root)
     if org is None:
         raise OrgNotFoundError(f"org not found: {slug}")
+    if kick and org.type == "followed":
+        raise OrgError(f"you only follow {slug}, you are no member; "
+                       f"to stop following: graph follow remove {slug}")
     from .schemas.beads_tracker_home import TRACKER_HOME_SET_ID
 
     found = find_references(slug, root=root)
@@ -1644,6 +1653,10 @@ def remove_org(
     leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_tracker_note(slug))
                   for r in tracker]
     leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_THEIRS) for r in theirs]
+    if kick:  # once, where they leave; the word reaches their other computers by itself
+        from agents import organization_trust
+
+        organization_trust.left(slug)  # its id is read from the file that goes now
     # Pooled handles must go before the file does (auto-bsc9l): a handle kept
     # open on the unlinked inode keeps answering for this slug, so an org
     # created again under the same name read the OLD database (its sealed key

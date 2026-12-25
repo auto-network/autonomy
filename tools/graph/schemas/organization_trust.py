@@ -41,7 +41,7 @@ class OrganizationTrustV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     full: bool = field(required=True, description="Whether its workspaces may control the computer and use the person's own keys")
-    by: str = field(required=True, description="person: they said it; join: from a joining; founder: the joining was of their own")
+    by: str = field(required=True, description="person: they said it; join: from a joining; founder: the joining was of their own; left: they left it")
     said_at: str = field(required=True, description="Since when (ISO time)")
 
 

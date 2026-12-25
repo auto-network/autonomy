@@ -119,8 +119,20 @@ def joined_their_own(genesis: str) -> None:
     full, unless they have said something themselves."""
     from tools.graph.schemas.organization_trust import SET_ID
 
-    if (_row(SET_ID, genesis) or {}).get("by") == "join":
+    if (_row(SET_ID, genesis) or {}).get("by") in ("join", "left"):
         _say(genesis, True, "founder")
+
+
+def left(org: str) -> None:
+    """The person leaves *org*, whose store is still here: what they said of it
+    ends, so that it isn't trusted fully when they join it again. A mark of its
+    own, for it is no word about the organization: a founder who comes back has
+    theirs trusted fully, as in a first joining."""
+    try:
+        genesis, made = _ids_of(org)
+    except LookupError:
+        return  # no id: nothing can have been said of it
+    _say(genesis or made, False, "left")
 
 
 def _now() -> str:

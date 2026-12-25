@@ -223,6 +223,17 @@ def test_no_other_organization_gets_the_name_of_one_they_left(stores):
     assert org_ops.local_slug_for_org("Ember", other) == "ember"
 
 
+def test_one_they_only_follow_is_not_theirs_to_leave(stores):
+    from tools.network import fleet_org_roster
+
+    GraphDB.create_org_db("boatlore", type_="followed").close()
+    GraphDB.close_all_pooled()
+    for how in ({}, {"force": True}, {"everywhere": True}):
+        with pytest.raises(org_ops.OrgError, match="graph follow remove boatlore"):
+            org_ops.remove_org("boatlore", **how)
+    assert (stores / "boatlore.db").exists() and not fleet_org_roster.kicked_orgs()
+
+
 #: Every set of the person's own stores: what of an organization's becomes of it
 #: when they leave. "goes" and "counters" are removed with the organization,
 #: "stays" is theirs and names it by its short name, "elsewhere" doesn't (by

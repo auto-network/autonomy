@@ -406,19 +406,38 @@ def test_without_the_word_nothing_is_joined(monkeypatch, trust):
 
 
 @pytest.mark.real_organization_trust
-def test_they_leave_it_and_join_it_again(monkeypatch, trust):
-    """What they said of it stays, and so does its name here."""
+@pytest.mark.parametrize("own", [False, True])
+def test_they_leave_it_and_join_it_again(monkeypatch, trust, own):
+    """Its name here stays. What they said of it ends with leaving: it is
+    trusted as in a first joining, so fully only when it is their own."""
+    from tools.dashboard import org_storage_delegate
     from tools.graph import org_ops
     from tools.graph.db import GraphDB
+    from tools.graph.schemas.organization_trust import SET_ID
 
     sim, _founder, persona, invite_id = _joined_org()
     _registry_says(monkeypatch, _state_of(sim, 1))
+    monkeypatch.setattr(org_storage_delegate, "_is_founder", lambda _org, pub: own and pub == persona.public_hex)
     client = _client()
     first = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()["org"]
-    trust.say(first, True)
+    trust.say(first, not own)
     report = org_ops.remove_org(first, everywhere=True)
     assert report.removed and org_ops.get_org(first) is None
+    assert trust._row(SET_ID, sim.genesis_id)["full"] is False
 
     GraphDB.close_all_pooled()
     again = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()
-    assert again["ok"] is True and again["org"] == first and trust.is_full(first) is True
+    assert again["ok"] is True and again["org"] == first and trust.is_full(first) is own
+
+
+@pytest.mark.real_organization_trust
+def test_another_computer_that_follows_says_nothing_of_its_own(monkeypatch, trust):
+    """It may follow late, when they have joined again and said something new."""
+    from tools.graph import org_ops
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    slug = _client().post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()["org"]
+    trust.say(slug, True)
+    assert org_ops.remove_org(slug, kick=False).removed
+    assert trust._is_full(sim.genesis_id, None) is True
