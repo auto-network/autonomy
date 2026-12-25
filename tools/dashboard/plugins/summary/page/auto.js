@@ -98,7 +98,7 @@
       failed: function () { if (soon === s) drop_(); } });
     lateT = setTimeout(function () { if (soon === s) drop_(); }, LATE - (Date.now() - asked));
   }
-  function home() { asked = Date.now(); touched = false; ahead(); }
+  function home() { settle(); asked = Date.now(); touched = false; ahead(); }
   ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (n) { addEventListener(n, function () { touched = true; }, { capture: true, passive: true }); });
   function leaves() { left = Date.now(); kept(LEFT, String(left)); }
   addEventListener('pagehide', leaves);
