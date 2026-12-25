@@ -219,3 +219,31 @@ def test_on_the_real_store_it_reads_the_cards_only_when_something_was_written(or
     runtime._TELLER.clock = lambda: time.time() + 5
     assert runtime.tell_auto() is False
     assert [(ref, text.partition("to you: ")[2]) for ref, text in out] == [("s7@alpha", "s3:q1 put it away with \u201cGood for now\u201d")]
+
+
+def test_it_goes_from_this_computer_to_the_one_the_session_is_on_whatever_version_that_has(w, monkeypatch):
+    """The way of every message to a session elsewhere; the other computer is asked for nothing of this kind, and its loop has no part in it."""
+    from tools.dashboard import remote_api
+    calls, up = [], [False]
+
+    async def call_json(target, method, path, body=None, **kw):
+        calls.append((target, method, path, body))
+        return (200 if up[0] else None), {}, None
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(addresses, "at", lambda ref: (remote_api.FLEET, "the-other"))
+    monkeypatch.setattr(addresses, "is_here", lambda ref: False)
+    monkeypatch.setattr(runtime, "deliver", lambda ref, text, cid: asyncio.run(runtime._deliver_async(ref, text, cid)))
+    monkeypatch.setattr(runtime.message_service(), "deliver", runtime.deliver)
+    monkeypatch.setattr(runtime.message_service(), "hand", lambda *a: calls.append(("handed", *a)))
+    w.answer()
+    w.look()
+    key, row = next((k, r) for k, r in runtime.message_service().current(A) if (r.get("place") or {}).get("kind") == messages.TOLD)
+    assert row["delivery"] == "waiting" and len(calls) == 1                     # the other one is away
+    up[0], w.now = True, w.now + 120
+    runtime.message_service().tick(A, "@other:")                                # a computer sends what was written on it, and nothing else
+    assert len(calls) == 1 and "@tag:" in key
+    runtime.message_service().tick(A, "@tag:")
+    target, method, path, body = calls[-1]
+    assert (len(calls), target, method, path, body["tmux_session"]) == (2, (remote_api.FLEET, "the-other"), "POST", "/api/session/send", "s7")
+    assert body["message"].endswith("s1:q1 answered: \u201cBlock them\u201d")
+    assert dict(runtime.message_service().current(A))[key]["delivery"] == "delivered"
