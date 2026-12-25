@@ -6,7 +6,7 @@ const card = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y0', d
 const topic = (id, label, asks) => ({id, label, title: label, now: '', source: src, asks: asks.map(card), status: {where: label + ' is fine.', at: D, seen_at: D, changed: [], next: [], risks: [], decided: []}});
 const org = (id, name, topics) => ({id, name, updated_at: D, messages: [], topics});
 const state = {version: 'x', generated_at: D, selected: {org: 'lib', topic: 'a'}, orgs: [org('lib', 'Library', [topic('a', 'Desk', ['a1', 'a2', 'a3']), topic('b', 'Yard', ['b1', 'b2'])]), org('shed', 'Shed', [topic('c', 'Tools', ['c1', 's1@0a1b:hours', 's2@0a1b:same']), topic('d', 'Paint', ['d1', 'd2', 'd3', 's2@9f9f:same'])])]};
-const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + `;window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={}</script>` + page); });
+const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state) + `;window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={};if(/away/.test(location.search))localStorage.setItem('sv.gone',String(Date.now()-36e5))</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r)); const url = 'http://127.0.0.1:' + server.address().port + '/', wrong = [], t = await require('./touch.cjs').open('front-page-card-link-' + process.pid); let n = 0;
   const eq = (what, is, should) => { n++; try { assert.deepEqual(is, should); } catch (_) { wrong.push(what); console.log(what, JSON.stringify(is)); } };
@@ -20,6 +20,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await go('?frame=1&card=d2'); await has(k + 'of another organization', 'shed', 'd2');
       for (const i of ['s1@0a1b:hours', 's1:hours', 's1@Bench:hours']) { await go('?frame=1&card=' + i); await has(k + 'a question by its session and name: ' + i, 'shed', 's1@0a1b:hours'); }
       await go('?frame=1&card=s2@9f9f:same'); await has(k + 'the whole id finds its own', 'shed', 's2@9f9f:same'); await go('?frame=1&card=s2:same'); eq(k + 'two that fit: none', (await seen())[3], 'This card isn\u2019t here any more.');
+      await go('?frame=1&away&card=a3'); await has(k + 'after a long time away, too', 'lib', 'a3');
       await go('?frame=1&card=gone'); let s = await seen(); eq(k + 'gone: that is said, and the page is there', [s[0], s[3]], ['lib', 'This card isn\u2019t here any more.']);
       await go('?frame=1'); s = await seen(); eq(k + 'without a link: as ever', [s[0], s[3]], ['lib', '']);
       for (const [id, o, whole = id] of [['b2', 'lib'], ['s1:hours', 'shed', 's1@0a1b:hours'], ['d3', 'shed'], ['d2', 'shed'], ['a2', 'lib']]) { eq(k + id + ' is found', await t.js(`window.k=0,SUMMARY_VIEW.toCard('${id}',()=>k++)&&k`), 1); await t.wait(900); await has(k + 'followed on the page: ' + id, o, whole); }

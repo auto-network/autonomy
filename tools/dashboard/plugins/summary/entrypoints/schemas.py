@@ -284,6 +284,7 @@ class AskSeenV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw; for "
+                                               "looked:<card>, when it last lay on top before them, which the order of the cards goes by; for "
                                                "away:asked:<request>, when it was dismissed and its state then, <time>/<state>; for any away: mark that was undone, "
                                                "<time>/open/<what counts instead, mostly nothing> (seen.py)")
 

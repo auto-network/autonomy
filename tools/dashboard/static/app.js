@@ -1801,7 +1801,7 @@ function _recordLastSessionView(path) {
   } catch (_e) { /* private mode / quota — non-fatal */ }
 }
 
-// They come home, by the house or by starting the app: said to the page that is drawn next.
+// They come home, by the house ('house') or by starting the app (true): said to the page that is drawn next.
 let _opensHome = false;
 
 function _storedFrontPlace() {
@@ -1913,11 +1913,13 @@ function _samePage(a, b) {
 function navigateTo(path, opts) {
   // Home, at the place they left there, not its top.
   if (path === '/') {
-    path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; _opensHome = true;
-    // They are there already: the page may still lead to its beginning (auto.js).
+    path = '/summary'; opts = { ...opts, front: _storedFrontPlace() }; _opensHome = 'house';
+    // They are there already: what they haven't looked at for the longest time comes to the top, and the page may still lead to its beginning (auto.js).
     if (path === window.location.pathname + window.location.search) {
       _opensHome = false;
-      try { document.getElementById('summary-frame').contentWindow.AutoPage.home(); } catch (_e) { /* not drawn, or without it */ }
+      const there = document.getElementById('summary-frame');
+      try { there.contentWindow.SUMMARY_VIEW.home(); } catch (_e) { /* not drawn */ }
+      try { there.contentWindow.AutoPage.home(); } catch (_e) { /* not drawn, or without it */ }
     }
   }
   if (path === window.location.pathname + window.location.search) return;

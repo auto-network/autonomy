@@ -1583,7 +1583,8 @@ async def get_shot(request: Request):
 
 
 async def post_seen(request: Request) -> JSONResponse:
-    """The operator has seen a card: {ask, at}, *at* being the change they saw."""
+    """The operator has seen a card: {ask, at}, *at* being the change they saw;
+    or {ask, looked: true}: it lay on top before them just now, whatever is new in it."""
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -1592,11 +1593,11 @@ async def post_seen(request: Request) -> JSONResponse:
     except ValueError:
         return _err("body must be JSON", 400)
     body = body if isinstance(body, dict) else {}
-    key, at = str(body.get("ask") or ""), str(body.get("at") or "")
-    if ":" not in key or not at:
+    key, at, looked = str(body.get("ask") or ""), str(body.get("at") or ""), body.get("looked") is True
+    if ":" not in key or not (at or looked):
         return _err("ask and at required", 400)
-    rt = _asks()
-    ok = await _act(rt, lambda: rt.mark_seen(key, at, str(body.get("org") or "")))
+    rt, org = _asks(), str(body.get("org") or "")
+    ok = await _act(rt, lambda: rt.mark_looked(key, org) if looked else rt.mark_seen(key, at, org))
     if isinstance(ok, JSONResponse):
         return ok
     return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)

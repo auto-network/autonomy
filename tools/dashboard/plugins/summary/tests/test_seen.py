@@ -208,3 +208,29 @@ def test_a_question_that_may_not_wait_for_them_any_more_stands_behind_those_that
     page.store.write("autonomy", first, {**row, "recheck": {**(row.get("recheck") or {}), "state": "silent"}})
     got = asks_()
     assert [a["id"] for a in got].index(first) == 2 and got[2]["recheck"]["counts"] is False
+
+
+def test_what_lay_on_top_is_marked_apart_from_what_is_new(page):
+    """The order of the cards goes by it; whether a card glows doesn't."""
+    assert page.card()["looked_at"] is None
+    assert runtime.mark_looked(KEY)
+    first = page.card()["looked_at"]
+    assert first and page.card()["seen_at"] is None and page.new()
+    assert runtime.mark_looked(KEY) and page.card()["looked_at"] > first
+    assert not runtime.mark_looked("s1@tag:nothing") and not runtime.mark_looked("msg:s1:1")
+    runtime.flush_seen()
+    assert page.book.store.rows[runtime.LOOKED + KEY] == page.card()["looked_at"]
+
+
+def test_the_look_goes_with_its_card(page):
+    runtime.mark_looked(KEY)
+    page.book.store.rows.update({runtime.LOOKED + "s9@tag:old": "2020-01-01T00:00:00Z", runtime.LOOKED + KEY: "2020-01-01T00:00:00Z"})
+    runtime.flush_seen()
+    assert set(page.book.store.rows) == {runtime.LOOKED + KEY}          # the card is still there, however old the look
+
+
+def test_a_list_of_what_was_asked_for_is_looked_at_too(page):
+    from tools.dashboard.plugins.summary.runtime import orgs_now
+    org = next(iter(orgs_now().members))
+    assert runtime.mark_looked("asked:s1", org) and runtime.LOOKED + "asked:s1@" + org in page.book.all()
+    assert not runtime.mark_looked("asked:s1", "nowhere") and not runtime.mark_looked("asked:s1")

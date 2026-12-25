@@ -9,7 +9,7 @@ const msg = i => ({id: 'msg:' + i, place: {kind: 'section', ref: 'a', about: '',
 const state = only => ({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'b'}, orgs: [{id: 'o', name: 'Library', updated_at: T(30), messages: [msg(3), msg(2), msg(1)],
   topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: src, asks: only ? [] : [ask('a1')]}, {id: 'b', label: 'Yard', title: 'Yard', now: '', source: src, asks: [ask('b1')]}]}]});
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8');
-  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url === '/only')) + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={seen:m=>{sent.push('seen '+m.ask);return Promise.resolve({})},dismissMessage:m=>{sent.push('away '+m.id);return Promise.resolve({})}}</script>` + page); });
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(state(q.url === '/only')) + `;window.sent=[];window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={seen:m=>{if(!m.looked)sent.push('seen '+m.ask);return Promise.resolve({})},dismissMessage:m=>{sent.push('away '+m.id);return Promise.resolve({})}}</script>` + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-replies-' + process.pid);

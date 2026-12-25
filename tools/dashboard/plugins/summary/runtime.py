@@ -1022,6 +1022,31 @@ def mark_seen(key: str, at: str, named: str = "") -> bool:
     return True
 
 
+LOOKED = "looked:"                      # + the mark of a card: when it last lay on top before the operator's eyes
+
+
+def mark_looked(key: str, named: str = "") -> bool:
+    """A card lay on top, in view, long enough to be looked at: the order of the
+    cards goes by it, on every device. The time is this machine's, not the
+    page's. A section's list of what was asked for has no row of its own, so it
+    counts for the organization the page names."""
+    if key.startswith("asked:"):
+        if not named or named not in orgs_now().members or len(key) > 120:
+            return False
+        org = named
+    elif key.startswith(("msg:", "say:")):
+        return False
+    else:
+        try:
+            org = org_holding(lambda o: _newest(o, key), named)
+        except LookupError as exc:
+            if type(exc) is not LookupError:
+                raise
+            return False
+    seen_book().mark(LOOKED + (section_mark(key, org) if key.startswith(("status:", "asked:")) else key), asks.now_iso())
+    return True
+
+
 def section_mark(key: str, org: str) -> str:
     """The mark of a section's card. "Other work", and a project two
     organizations take part in, have the same key in each."""
@@ -2697,8 +2722,10 @@ def flush_seen() -> int:
         cards = {k: r for org in got.members for k, r in ask_service().current(org)}
         from tools.dashboard.plugins.summary import lines
         requests = {mark + k.rpartition(":")[2] for org in got.members for k, _r in asked_service().store.rows(org) for mark in (ASKED_AWAY, lines.AWAY)}
-        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and (
-            not on_page(cards[k], now) if k in cards else at < old)}
+        def left(k: str, at: str) -> bool:
+            k = k.removeprefix(LOOKED)
+            return not on_page(cards[k], now) if k in cards else at < old
+        return {k for k, at in stored.items() if not k.startswith((STATUS_SEEN, STATUS_AWAY)) and k not in requests and left(k, at)}
     return seen_book().flush(gone)
 
 
@@ -3096,6 +3123,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if status is not None and not projects.is_away(rec["status"], mark):
             if seen is not None:
                 status["seen_at"] = section_seen(seen, STATUS_SEEN + pkey, org) or None
+                status["looked_at"] = seen.get(LOOKED + section_mark(STATUS_SEEN + pkey, org))
         else:                               # nothing written, or put away: what was decided since still has to be found
             status = projects.decided_only([x for x in kept["p-" + pkey] if x["at"] > mark])
         run = run_info(org, projs, pkey) if writes else None
@@ -3145,7 +3173,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
             from tools.dashboard import use_control
             card.update(use_control.name_for_operator((row.get("submitted") or {}).get("action") or {}))
         if seen is not None:                # null: never seen; left out: unknown, so nothing glows
-            card["seen_at"] = seen.get(key)
+            card["seen_at"], card["looked_at"] = seen.get(key), seen.get(LOOKED + key)
             if (row.get("answer") or {}).get("old") and card["state"] != "yours":
                 card["seen_at"] = card["updated_at"]        # answered days ago, delivered now: no news to them
         t["asks"].append(card)
@@ -3199,6 +3227,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if asked_is_away(items, seen):
             continue
         t["asked"] = asked_service().for_page(items, named)
+        t["looked_at"] = (seen or {}).get(LOOKED + section_mark("asked:" + t["id"], org))
     # A project with neither a question nor a status is sent only when a
     # status could be written: the page keeps it among its quiet sections.
     topics = {k: t for k, t in topics.items() if t["asks"] or t.get("status") or t.get("run") or t.get("asked") or t.pop("_said", False)}

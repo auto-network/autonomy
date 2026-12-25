@@ -136,13 +136,16 @@
   // "Seen" only moves forward, on both sides: a mark this page just made is kept
   // when an older state arrives, and one made on another device is taken over.
   function seenBoth(s, page) {
-    var here = {}, status = {};
-    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { if (t.status) status[t.id] = t.status; (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
+    var here = {}, status = {}, topic = {};
+    // when a card was last looked at, the later of the two: the order of the cards goes by it (summary-view.html)
+    function looked(a, b) { if (a && b && (a.looked_at || b.looked_at)) a.looked_at = b.looked_at = [a.looked_at || '', b.looked_at || ''].sort()[1]; }
+    page.orgs.forEach(function (o) { o.topics.forEach(function (t) { topic[o.id + ' ' + t.id] = t; if (t.status) status[t.id] = t.status; (t.asks || []).forEach(function (a) { here[a.id] = a; }); }); });
     s.orgs.forEach(function (o) { o.topics.forEach(function (t) {
-      var was = status[t.id];
+      var was = status[t.id], same = topic[o.id + ' ' + t.id];
+      looked(t, same); looked(t.status, same && same.status);
       if (t.status && was && t.status.seen_at !== undefined) t.status.seen_at = [t.status.seen_at || '', was.seen_at || ''].sort()[1] || null;
       (t.asks || []).forEach(function (a) {
-      var h = here[a.id]; if (!h || a.seen_at === undefined) return;
+      var h = here[a.id]; looked(a, h); if (!h || a.seen_at === undefined) return;
       var before = h.seen_at;
       a.seen_at = h.seen_at = [a.seen_at || '', h.seen_at || ''].sort()[1] || null;
       if (h.seen_at !== before && a.updated_at <= h.seen_at) {      // seen elsewhere: its dot stops glowing now

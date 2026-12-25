@@ -26,7 +26,7 @@ test('the installed app starts on the page itself: home', async () => { const a 
 test('the page is loaded anew where they were, or opened by its address: not home', async () => {
   for (const o of [{ state: { front: { org: 'x' } }, standalone: true }, { state: { front: { org: 'x' } }, search: '?home=1' }, {}]) { const a = run(o); await a.land(); a.restart(); a.route(); assert.equal(a.drawn[0][1], false, JSON.stringify(o)); }
 });
-test('the house: home, once; coming back to it later is coming back', () => { const a = run({ at: '/beads' }); a.go('/'); a.go('/sessions'); a.location.pathname = '/summary'; a.route(); assert.deepEqual(a.drawn.map((d) => d.slice(0, 2)), [['/summary', true], ['/sessions', false], ['/summary', false]]); });
+test('the house: home, once; coming back to it later is coming back', () => { const a = run({ at: '/beads' }); a.go('/'); a.go('/sessions'); a.location.pathname = '/summary'; a.route(); assert.deepEqual(a.drawn.map((d) => d.slice(0, 2)), [['/summary', 'house'], ['/sessions', false], ['/summary', false]]); });
 test('a link to the page: not home', () => { const a = run({ at: '/beads' }); a.go('/summary?document=n1'); assert.equal(a.drawn[0][1], false); });
 test('the house on the page itself: the page is told, nothing is drawn anew, and nothing is left over', () => {
   let told = 0; const a = run({ page: { AutoPage: { home: () => { told += 1; } } } }); a.go('/'); assert.deepEqual([told, a.drawn], [1, []]); a.go('/beads'); assert.equal(a.drawn[0][1], false);

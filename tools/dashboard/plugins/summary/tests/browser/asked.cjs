@@ -1,7 +1,7 @@
 /* "You asked for" (auto-vcpfh), with real touches: the served page over an invented library. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert/strict');
-const page = require('./served.cjs').page, seam = fs.readFileSync(path.resolve(__dirname, '../../page/seam.js'), 'utf8');
+const {page, inOrder} = require('./served.cjs'), seam = fs.readFileSync(path.resolve(__dirname, '../../page/seam.js'), 'utf8');
 const ref = {kind: 'session', ref: 's1@alpha', label: 'Lending desk'};
 const wish = (id, line, state, stands, more = {}) => ({id, line, words: 'Could you please ' + line.toLowerCase() + '?', state, stands, at: '2026-12-22T21:00:00Z', since: '2026-12-22T21:30:00Z', ref, ...(more.ref === null ? {} : {to: ref}), ...more});
 const open = [wish('o1', 'A bell at the desk', 'heard', 'Heard \u00b7 after the door'), wish('o2', 'A door that opens by itself for people with full hands', 'making', 'Being built'), wish('o3', 'Longer hours on Saturday', 'built', 'Built \u00b7 live when the dashboard restarts'),
@@ -13,7 +13,7 @@ const topics = kind => kind === 'empty' ? [{id: 'quiet', label: 'All', title: 'N
   {id: 'b', label: 'Yard', title: 'Yard', now: '', source: null, asks: [], asked: kind === 'done' ? {open: [], today: [wish('d1', 'My card has the wrong times', 'done', 'Done \u00b7 your card has the new times')], earlier: []} : kind === 'old' || kind === 'none' ? {open: [], today: [], earlier} : {open: open.slice(0, 1), today: today.slice(0, 1), earlier: []}}];
 const messages = kind => kind === 'none' ? [] : [{id: 'msg:1', place: {kind: 'section', ref: 'a'}, to: src, text: 'Three things', at: '2026-12-22T21:50:00Z', state: 'replied', reply: {text: 'All three are taken.', at: '2026-12-22T21:52:00Z'}, updated_at: '2026-12-22T21:52:00Z', seen_at: '2026-12-22T21:53:00Z', heard}];
 const server = http.createServer((q, r) => { const kind = q.url.slice(1); r.setHeader('Content-Type', 'text/html; charset=utf-8');
-  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: kind === 'empty' ? 'quiet' : 'a'}, orgs: [{id: 'o', name: 'Library', color: '#7a5cc8', updated_at: '2026-12-22T22:00:00Z', messages: messages(kind), topics: topics(kind)}]})
+  r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(inOrder({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: kind === 'empty' ? 'quiet' : 'a'}, orgs: [{id: 'o', name: 'Library', color: '#7a5cc8', updated_at: '2026-12-22T22:00:00Z', messages: messages(kind), topics: topics(kind)}]}))
     + ';window.bad=[];addEventListener("error",e=>bad.push(e.message));window.sent=[];window.dismissed=[];window.SUMMARY_TRANSPORT={message:m=>(sent.push(m),Promise.resolve({delivered:true})),dismiss:m=>(dismissed.push(m),new Promise((ok,no)=>setTimeout(()=>window.answer==="fails"?no(new Error("HTTP 503")):window.answer==="gone"?no(new Error("HTTP 404")):ok({ok:true,changed:window.answer==="changed"}),40)))};</script>' + page); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
