@@ -1087,6 +1087,19 @@ async def _close_quietly(ws: WebSocket, code: int, reason: str = "") -> None:
             await ws.close(code=code)
 
 
+#: Longer than a connector takes for its proof before it says hello
+#: (relaykit/connector.py HANDSHAKE_TIMEOUT_S).
+TUNNEL_HELLO_TIMEOUT_S = 60.0
+#: How long the goodbye to a line may take.
+CLOSE_TIMEOUT_S = 10.0
+_closing: set = set()
+
+
+async def _close_within(ws: WebSocket, code: int, reason: str = "") -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(_close_quietly(ws, code, reason), CLOSE_TIMEOUT_S)
+
+
 # -- auto-0zdky: serving hostname ownership + live leases ------------------
 
 #: The delegated serving zone every registered hostname must live under.
@@ -2381,7 +2394,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
     """Handle one dashboard tunnel connection for its whole lifetime."""
     await websocket.accept()
     try:
-        raw_hello = await websocket.receive_text()
+        raw_hello = await asyncio.wait_for(websocket.receive_text(), TUNNEL_HELLO_TIMEOUT_S)
+    except TimeoutError:
+        await _close_within(websocket, CLOSE_UNAUTHENTICATED, "no hello")
+        return
     except (WebSocketDisconnect, KeyError, RuntimeError):
         return
     try:
@@ -2437,7 +2453,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
         # leases fail closed immediately — never silently migrated.
         if host_routes is not None:
             host_routes.drop_connection(replaced)
-        await _close_quietly(replaced.ws, CLOSE_REPLACED)
+        # Beside the answer, not before it: the old line may be a dead one.
+        closing = asyncio.create_task(_close_within(replaced.ws, CLOSE_REPLACED))
+        _closing.add(closing)
+        closing.add_done_callback(_closing.discard)
     # Every accepted hello is v2 or v3 now, so the reply always carries the
     # negotiated capabilities; there is no versionless branch left.
     await websocket.send_json({

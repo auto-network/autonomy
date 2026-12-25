@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import socket
 
 from tools.network.relaykit.frames import (
     FRAME_CLOSE,
@@ -171,6 +172,13 @@ class RelayRawStream:
                 FRAME_STREAM_CTRL, self.channel_id, build_ctrl_reset(code)
             )
 
+    async def _end(self, code: int) -> None:
+        """The visitor's side is over for both directions: the other pump, which
+        owns the stream's lifetime, ends as well, and the visit's place under
+        the limits is free again at once."""
+        await self._send_reset(code)
+        self.inbound.put_nowait(("close", None))
+
     async def _pump_to_tunnel(self, first_bytes: bytes) -> None:
         """Public TCP → DATA, governed by the connector's grant. The
         buffered ClientHello is the first payload — sent only here, i.e.
@@ -205,7 +213,7 @@ class RelayRawStream:
                         self.inbound.put_nowait(("eof-sent", None))
                     return
                 if not await self._charge(len(chunk)):
-                    await self._send_reset(RESET_BYTE_BUDGET)
+                    await self._end(RESET_BYTE_BUDGET)
                     return
                 self.send_window.consume(len(chunk))
                 self._touch()
@@ -215,9 +223,9 @@ class RelayRawStream:
                     FRAME_DATA, self.channel_id, chunk
                 )
         except (ConnectionError, OSError):
-            await self._send_reset(RESET_ORDERLY)
+            await self._end(RESET_ORDERLY)
         except StreamProtocolError:
-            await self._send_reset(RESET_PROTOCOL)
+            await self._end(RESET_PROTOCOL)
 
     async def _pump_from_tunnel(self) -> None:
         try:
@@ -336,6 +344,16 @@ async def _peek_client_hello(reader) -> tuple[str, bytes]:
     raise StreamProtocolError("ClientHello exceeds peek bound")
 
 
+def _notice_who_vanished(sock) -> None:
+    """Have the system ask whether the visitor is still there: one whose line
+    broke sends no goodbye. Whoever is only slow or quiet answers and stays."""
+    with contextlib.suppress(OSError, AttributeError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 15)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 4)
+
+
 async def handle_stream_connection(
     reader, writer, *, host_routes, abuse_limiter=None,
     idle_timeout: float = STREAM_IDLE_TIMEOUT, metrics=None,
@@ -348,6 +366,7 @@ async def handle_stream_connection(
             metrics.stream_refused(reason)
 
     abuse_lease = None
+    _notice_who_vanished(writer.get_extra_info("socket"))
     # The ingress binds the public serve IP directly, so the socket peer IS
     # the real client — no PROXY header, source is native.
     peer = writer.get_extra_info("peername") or ("unknown",)
