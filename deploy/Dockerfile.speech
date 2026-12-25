@@ -1,0 +1,13 @@
+# Auto's voice (deploy/speech): one model, its libraries, and the one door.
+# Weights are not in the image: they are the operator's data, checked against
+# deploy/speech/SHA256SUMS and mounted read-only. An RTX 50 card needs CUDA 12.8.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+RUN pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+COPY deploy/speech/requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.lock && rm /tmp/requirements.lock
+RUN useradd -u 1000 -m autonomy
+COPY deploy/speech /opt/speech
+USER autonomy
+WORKDIR /opt/speech
+ENV HF_HUB_OFFLINE=1 HF_HOME=/tmp/hf NUMBA_CACHE_DIR=/tmp/numba SPEECH_PORT=8880
+CMD ["python", "serve.py"]

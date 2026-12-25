@@ -15,7 +15,7 @@ set -uo pipefail
 PROJECT=label=com.docker.compose.project=autonomy  # `name:` in docker-compose.yml
 VOLUMES="autonomy-code autonomy-data autonomy-orgs autonomy-tmux autonomy-service-gateway-control autonomy-prometheus-data"
 LEASES=autonomy_leases                              # tools/dashboard/plugins/browser
-IMAGES="autonomy-node autonomy-service-gateway autonomy-session autonomy-session-platform autonomy-session-dind autonomy-host-terminal autonomy-browser autonomy-whisper autonomy-comfyui autonomy-python"
+IMAGES="autonomy-node autonomy-service-gateway autonomy-session autonomy-session-platform autonomy-session-dind autonomy-host-terminal autonomy-browser autonomy-whisper autonomy-comfyui autonomy-speech autonomy-python"
 
 LIST_ONLY=0
 case "${1:-}" in
