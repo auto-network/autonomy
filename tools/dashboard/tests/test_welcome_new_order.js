@@ -489,3 +489,22 @@ it('begun in the order before and closed after the password: goes on at the way 
   assert.equal(p.step, 'vault');
   assert.deepEqual(went, []);
 });
+
+it('loaded anew after "Not now": what this browser remembers is known before a step can stand', async () => {
+  const { p } = page({ held: 'finished', key: { hasRecoveryCode: async () => true, canCreatePasskey: () => true } });
+  const kept = { [p._skipKey()]: '1', [p._splashKey()]: '1', [p._vaultSeenKey()]: '1' };
+  global.localStorage = { getItem: (k) => kept[k] || null, setItem() {}, removeItem() {} };
+  Object.assign(global.location, { host: 'localhost' });
+  Object.assign(kept, { [p._skipKey()]: '1', [p._splashKey()]: '1', [p._vaultSeenKey()]: '1' });
+  global.document = { documentElement: { classList: { remove() {} } }, addEventListener() {}, visibilityState: 'visible', querySelector: () => null };
+  window.addEventListener = () => {};
+  p.$root = { dataset: { newOrder: 'true' } };
+  p.loadUpdatePref = p.loadNamesIfRegistered = p.resumeSignin = async () => {};
+  const steps = [];
+  const refresh = p.refresh;
+  p.refresh = async function () { await refresh.call(this); steps.push(this.step); };
+  await p.init();
+  assert.deepEqual(steps, [4], 'never the page with the three ways, which would stay once it has opened');
+  assert.deepEqual([p.step, p.splashSeen], [4, true]);
+  delete global.document;
+});

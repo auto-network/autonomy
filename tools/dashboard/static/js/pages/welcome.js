@@ -470,6 +470,11 @@ function welcomeApp() {
       // says 'an organization' until the name is known (the join page asks).
       this.inviteName = '';
       this.inviteInitial = '?';
+      // What this browser remembers, before anything is asked: a page that opens
+      // for a moment without it ("Three ways back in" after a "Not now") stays.
+      try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
+      try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
+      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       if (this.comeBackHolds) this.comeBackHolds();
       // New order: the hold a link brought is taken out of the address line
       // before anything asks how the set-up stands.
@@ -494,9 +499,6 @@ function welcomeApp() {
       // screen) fires these — the rail re-reads and advances live.
       window.addEventListener('autonomy:identity-changed', () => this.refresh());
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
-      try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
-      try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
-      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       var starting = null;
       try { starting = JSON.parse(localStorage.getItem(this._firstKey()) || 'null'); } catch (e) { starting = null; }
       if (starting && starting.name && this.hasIdentity) {
