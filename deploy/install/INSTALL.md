@@ -277,13 +277,36 @@ installer's last lines show and which works once, for 30 minutes. If it ran out,
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
 Hand the link to the user only; do not enter the code for them.
 
-The **Get started** flow runs in the
-browser: the user creates their personal identity (a key generated
-client-side, protected by a password they choose), saves a recovery code,
-enrolls a passkey, creates or joins an organization, and at the end signs in to
-their assistant. Your move is to *wait*. Do not ask for, accept, or transcribe
-the password or recovery material — if the user tries to
-paste it to you, decline and say why. When they say they're in, continue.
+**Get started** leads through the set-up in the browser. In this order, the user
+
+1. gives their name, and a picture if they like;
+2. chooses how they reach the dashboard: **Autonomy Network** (an address at
+   auto.network), **This computer only**, or **My Tailnet**. Autonomy Network asks
+   once more before it connects. The address is usually there within minutes; in
+   rare cases it takes days. Until then they can go on at this computer, and it
+   comes by itself. Whoever waits goes on there, so the page moves; for whoever
+   went on here, the front page says when it's ready;
+3. gets three ways back in, on one page: a recovery code to keep, a password, and
+   a passkey ("Not now" leaves it for later);
+4. reads how their vault keeps secrets;
+5. creates an organization, joins one, or goes on alone ("Just me for now");
+6. chooses how updates come, and signs in to their assistant. The first session
+   then starts. While the sessions are still being prepared, that can take about
+   ten minutes; it isn't stuck.
+
+**If the page was closed in between,** nothing is lost: on the same computer, in the
+same browser, the set-up goes on where it stopped. In another browser it needs the
+recovery code, once that is saved. Never advise "Start again" or a new
+installation because a page was closed.
+
+**My Tailnet** needs HTTPS in Tailscale for this computer first
+(`tailscale serve`). The set-up doesn't check it. Without it their browser shows a
+certificate warning at that address, or nothing.
+
+Their identity's key is made in the browser and never passes through you. Your
+move is to *wait*. Do not ask for, accept, or transcribe the password or
+the recovery code — if the user tries to paste it to you, decline and say why.
+When they say they're in, continue.
 
 ### 6a. Invitation in hand? Join first.
 
@@ -291,7 +314,9 @@ Joining an established organization grants its knowledge graph and its
 workspaces at once, the fastest route from an empty node to a working one. In
 the set-up, where it offers to create an organization, the user chooses "I have
 an invitation" and pastes the link they were sent. Don't open or convert it for
-them. Somebody in the organization may have to let them in, so do this early,
+them. Before they paste it, tell them: "The other members can then write to your
+sessions there, and your sessions act on it. Join only people you trust with
+that." Somebody in the organization may have to let them in, so do this early,
 track "watch for admission", and go on with the rest.
 
 ## 7. Sessions — the handover point

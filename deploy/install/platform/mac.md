@@ -13,5 +13,4 @@ and OrbStack haven't been tried either.
 - File-watching and bind mounts are slower than Linux; Autonomy keeps its
   state in a named volume, which is the fast path — don't move the data
   volume to a bind mount for convenience.
-- Safari counts as a WebAuthn platform authenticator: the identity step's
-  passkey enrolls in iCloud Keychain natively.
+- In Safari the passkey of the set-up goes into iCloud Keychain.

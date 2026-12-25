@@ -31,7 +31,7 @@ Windows asks for two things in between that nobody expects; they are named here.
    in Windows Settings, Apps, Startup.
 9. **Open the address it prints** (`http://localhost`) in your Windows browser.
 10. **Passkey:** it uses Windows Hello. If Windows asks for a USB security key
-    instead, Hello isn't set up: press Cancel, then "Skip the passkey".
+    instead, Hello isn't set up: press Cancel, then "Not now".
 
 ## Good to know
 

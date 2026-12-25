@@ -52,10 +52,11 @@ bash install-published.sh --lock <address of the release's .env file>
 
 Either asks before it changes anything and prints the address to open. At first
 only this computer can open it. For your phone or another computer you choose a
-way at the first set-up: your own Tailscale network, or an address at
-auto.network. After this computer restarts, sign in on it once. Until then your
-address doesn't answer. `--open-to-network` also makes it reachable from the
-other devices in your local network, but not on Windows.
+way at the first set-up: an address at auto.network, or your own Tailscale
+network, where you set up HTTPS in Tailscale first. After this computer
+restarts, sign in on it once. Until then your address doesn't answer.
+`--open-to-network` also makes it reachable from the other devices in your local
+network, but not on Windows.
 
 **The first assistant takes about ten minutes.** Your machine first builds the
 images assistants run in; with a slow connection it takes longer. Meanwhile you
