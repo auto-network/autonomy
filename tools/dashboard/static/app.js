@@ -1810,6 +1810,7 @@ function _storedFrontPlace() {
 
 // The installed app may be started again on the front page itself, with no history.
 function _frontPlaceOfARestart() {
+  if (new URLSearchParams(window.location.search).get('card')) return;    // a link to one card: that one, not the place from before
   if (window.navigator.standalone === true && window.location.pathname === '/summary' && !(history.state && history.state.front)) _opensHome = true;
   if (window.navigator.standalone === true && window.location.pathname === '/summary'
       && !(history.state && history.state.front) && _storedFrontPlace()) {

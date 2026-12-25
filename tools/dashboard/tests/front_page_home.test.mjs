@@ -21,6 +21,7 @@ function run({ at = '/summary', search = '', state = null, standalone = false, s
 }
 
 test('the app starts: home', async () => { const a = run({ search: '?home=1' }); await a.land(); a.restart(); a.route(); assert.deepEqual(a.drawn, [['/summary', true, true]]); });
+test('the installed app started by a link to one card: that card, not the place from before', async () => { const a = run({ standalone: true, search: '?card=a1' }); await a.land(); a.restart(); a.route(); assert.deepEqual(a.drawn, [['/summary', false, false]]); });
 test('the installed app starts on the page itself: home', async () => { const a = run({ standalone: true }); await a.land(); a.restart(); a.route(); assert.deepEqual(a.drawn, [['/summary', true, true]]); });
 test('the page is loaded anew where they were, or opened by its address: not home', async () => {
   for (const o of [{ state: { front: { org: 'x' } }, standalone: true }, { state: { front: { org: 'x' } }, search: '?home=1' }, {}]) { const a = run(o); await a.land(); a.restart(); a.route(); assert.equal(a.drawn[0][1], false, JSON.stringify(o)); }
