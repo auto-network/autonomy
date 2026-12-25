@@ -1081,7 +1081,11 @@ class GraphDB:
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 pass
         self._conn = None
-        self._thread_conns = None
+        # A thread may have taken this shared handle from the pool just before:
+        # its next read opens a connection of its own instead of finding none.
+        # The handle is out of the pool, so that connection goes with it.
+        if self._thread_conns is not None:
+            self._thread_conns = threading.local()
 
     def _connect_ro(self) -> sqlite3.Connection:
         """One read-only connection to this database: ``mode=ro``, falling
@@ -1100,15 +1104,17 @@ class GraphDB:
                 _register_fleet_sync_sql_functions(conn)
                 return conn
             except (sqlite3.OperationalError, OSError):
-                self._immutable = True
+                pass
+        # mode=ro here too: without it a file that is gone would be made anew.
         conn = sqlite3.connect(
-            f"file:{self.db_path}?immutable=1",
+            f"file:{self.db_path}?mode=ro&immutable=1",
             uri=True,
             check_same_thread=False,
             timeout=_SQLITE_CONNECT_TIMEOUT_S,
         )
         conn.row_factory = sqlite3.Row
         _register_fleet_sync_sql_functions(conn)
+        self._immutable = True
         return conn
 
     def _open_ro(self):

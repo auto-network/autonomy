@@ -432,7 +432,14 @@ class SettingsUnsigned(SettingsSignerRefused):
     """A write inside :func:`signed_only` that would have carried no
     signature. ``reason``: ``no_signer`` (this process holds none for the
     organization now, e.g. its vault is locked) or ``not_founded`` (the store
-    has no ledger to sign against). Nothing is written."""
+    has no ledger to sign against). Outside it too: ``signer_unreadable``,
+    whether this process holds one could not be read. Nothing is written."""
+
+    def __init__(self, org: str, set_id: str, key: str, reason: str, persona=None):
+        super().__init__(org, set_id, key, reason, persona)
+        if reason == "signer_unreadable":
+            self.args = (f"Not saved: this computer couldn't read its key for the organization "
+                         f"{org!r} just now. Please try again.",)
 
 
 class VaultNameInOtherTier(ValueError):
@@ -3527,11 +3534,22 @@ class PreparedSigner:
     """What ``_envelope_columns`` looks up per write, looked up once for a
     batch (the signing pass): the store's genesis, this process's signing
     context for the organization, and the store's fold at the batch's
-    ledger depth. ``context`` None means the batch writes unsigned."""
+    ledger depth. ``context`` None means the batch writes unsigned, unless
+    ``unreadable``: then nothing is written."""
 
     genesis: "str | None"
     context: "SigningContext | None"
     fold: object
+    unreadable: bool = False
+
+
+def _signer_read(org: str) -> "SigningContext | None":
+    """The provider's answer, asked once more when the first read fails: a
+    store may be busy or its shared handle just closed."""
+    try:
+        return _SIGNER_PROVIDER(org)
+    except Exception:  # noqa: BLE001 - the second failure is the caller's
+        return _SIGNER_PROVIDER(org)
 
 
 def prepare_signer(db, org: "str | None") -> PreparedSigner:
@@ -3546,10 +3564,10 @@ def prepare_signer(db, org: "str | None") -> PreparedSigner:
     if genesis is None:
         return PreparedSigner(None, None, None)
     try:
-        context = _SIGNER_PROVIDER(org)
+        context = _signer_read(org)
     except Exception:
         logger.warning("signed settings: signer provider failed for %r", org, exc_info=True)
-        context = None
+        return PreparedSigner(genesis, None, None, unreadable=True)
     if context is None:
         return PreparedSigner(genesis, None, None)
     from tools.network.settingskit.authority import store_fold
@@ -3562,6 +3580,8 @@ def _unsigned_reason(org: "str | None", prepared: PreparedSigner) -> "str | None
 
     if org is None or org in LOCAL_STORE_KEYS or prepared.context is not None:
         return None
+    if prepared.unreadable:
+        return "signer_unreadable"
     return "no_signer" if prepared.genesis is not None or _SIGNER_PROVIDER is None else "not_founded"
 
 
@@ -3620,6 +3640,11 @@ def _envelope_columns(
         raise SettingsUnsigned(org, set_id, key, why)
     if genesis is None:
         return unsigned
+    if prepared.unreadable:
+        # Not "holds none": it is not known. An unsigned row is refused by every
+        # other computer, and in place of a signed one it takes that one away
+        # there too, so the caller is told instead.
+        raise SettingsUnsigned(org, set_id, key, "signer_unreadable")
     if context is None:
         # auto-r2lpw.11, the narrow slice of auto-4zzxd (design row 16): an
         # organization secret or secured-layer generation written unsigned
@@ -3774,7 +3799,7 @@ def _persona_authority(db, org: "str | None", set_id: str, key: str) -> tuple:
     context = None
     if _SIGNER_PROVIDER is not None:
         try:
-            context = _SIGNER_PROVIDER(org)
+            context = _signer_read(org)
         except Exception:
             logger.warning("persona write: signer provider failed for %r", org, exc_info=True)
     if context is None:

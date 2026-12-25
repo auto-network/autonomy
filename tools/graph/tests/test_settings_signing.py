@@ -245,3 +245,40 @@ def test_the_write_boundary_folds_with_the_current_time(founded_org, monkeypatch
     settings_ops.add_setting(SET_ID, 1, "k-now", {"label": "x"}, org=ORG)
     assert seen, "the boundary folded nothing"
     assert all(isinstance(n, int) and abs(n - now_ms()) < 60_000 for n in seen)
+
+
+def _failing(provider, times):
+    """*provider*, whose first *times* answers are the error of a store whose
+    handle was closed at a hand-over."""
+    left = [times]
+
+    def ask(org):
+        if left[0]:
+            left[0] -= 1
+            raise AttributeError("'NoneType' object has no attribute 'execute'")
+        return provider(org)
+    return ask
+
+
+def test_a_signer_that_is_read_at_the_second_try_signs(founded_org):
+    settings_ops.install_signer_provider(_failing(_provider_for(founded_org), 1))
+    settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
+    [row] = _rows(ORG)
+    verify_record(record_from_row(row, founded_org.genesis_id), row["signature"])
+
+
+def test_a_signer_that_cannot_be_read_stores_nothing_and_says_so(founded_org):
+    """It is not known whether this process could sign: an unsigned row would
+    be refused by every other computer, and take the signed one away there."""
+    settings_ops.install_signer_provider(_provider_for(founded_org))
+    settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
+    before = _rows(ORG)
+    settings_ops.install_signer_provider(_failing(_provider_for(founded_org), 99))
+    for write in (lambda: settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG),
+                  lambda: settings_ops.add_setting(SET_ID, 1, "new", {"label": "two"}, org=ORG),
+                  lambda: settings_ops.override_setting(before[0]["id"], {"label": "two"}, org=ORG)):
+        with pytest.raises(settings_ops.SettingsUnsigned, match="^Not saved: .* Please try again.$") as refused:
+            write()
+        assert refused.value.reason == "signer_unreadable"
+    assert _rows(ORG) == before
+    assert settings_ops.signature_missing(ORG) == "signer_unreadable"
