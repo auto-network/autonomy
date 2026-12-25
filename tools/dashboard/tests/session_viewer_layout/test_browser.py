@@ -177,6 +177,31 @@ def h(tmp_path_factory):
 # ══════════════════════════════════════════════════════════════════════
 
 class TestStandaloneShell:
+    def test_the_box_has_the_same_air_all_around_on_a_phone(self, h):
+        """16 to the line above and to the right edge; the box itself stands
+        where it stood, and a wide screen stays as it was."""
+        h.open_session_page("autonomy", "auto-test-live")
+        deadline = time.time() + 15
+        while time.time() < deadline and not ab_eval("return !!document.querySelector('.sv-input')?.offsetHeight;"):
+            time.sleep(0.3)
+
+        def air(width):
+            ab_raw("set", "viewport", str(width), "812")
+            return ab_eval("""
+                const bar = document.querySelector('.sv-input'), box = bar.querySelector('.sv-editable').parentElement;
+                const at = (pad) => {
+                    bar.style.paddingTop = bar.style.paddingRight = pad;
+                    const b = box.getBoundingClientRect(), l = bar.getBoundingClientRect();
+                    return {above: b.top - l.top, right: innerWidth - b.right, place: [b.left, b.top, b.bottom]};
+                };
+                const bare = at('0px'), now = at('');
+                return {above: Math.round(now.above), right: Math.round(now.right), stays: String(bare.place) === String(now.place)};
+            """)
+
+        assert air(402) == {"above": 16, "right": 16, "stays": True}
+        wide = air(1280)
+        assert (wide["above"], wide["right"]) == (7, 30)
+
     def test_the_page_height_recovers_only_when_css_decides_it(self, h):
         """The iPhone fault of 2026-12-23 in real layout: a window of 874 that
         is 812 again. Chrome has no iOS keyboard or safe areas; this shows
