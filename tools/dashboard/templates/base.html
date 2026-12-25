@@ -176,10 +176,16 @@
     // keeps no number: 100dvh is the browser's own, was right in every state
     // recorded on the phone, and cannot outlive the state it describes. A
     // browser that does not know dvh stays with the measurement.
+    //
+    // On a computer the installed app (Safari, Add to Dock) says standalone as
+    // well, and there a window does get shorter at the same width: leaving full
+    // screen, or an edge pulled up. Kept, the taller number put the bottom of
+    // the page below the window until the app was quit. No screen to touch, no
+    // keyboard on it: a computer always takes the browser's own height.
     if (window.navigator.standalone === true) (function () {
       document.documentElement.classList.add('ios-standalone');
       var fromCss = {{ 'true' if css_app_height else 'false' }};
-      if (fromCss && window.CSS && CSS.supports && CSS.supports('height', '100dvh')) {
+      if ((fromCss || !window.navigator.maxTouchPoints) && window.CSS && CSS.supports && CSS.supports('height', '100dvh')) {
         document.documentElement.style.setProperty('--app-height', '100dvh');
         return;
       }

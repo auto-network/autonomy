@@ -19,12 +19,12 @@ const HTML = fs.readFileSync(path.join(REPO_ROOT, 'tools/dashboard/templates/bas
 const SWITCH = "{{ 'true' if css_app_height else 'false' }}";
 const SCRIPT = HTML.slice(HTML.indexOf('// iOS standalone detection')).split('</script>')[0];
 
-function phone({ flag, standalone = true, dvh = true }) {
+function phone({ flag, standalone = true, dvh = true, touch = 5 }) {
   const listeners = {};
   const css = {};
   const classes = new Set();
   const window = {
-    navigator: { standalone }, innerWidth: 402, innerHeight: 812,
+    navigator: { standalone, maxTouchPoints: touch }, innerWidth: 402, innerHeight: 812,
     addEventListener: (type, cb) => (listeners[type] ||= []).push(cb),
   };
   const CSS = { supports: (_property, value) => dvh && value === '100dvh' };
@@ -61,6 +61,12 @@ describe('page height of the installed app', () => {
     const p = phone({ flag: false });
     assert.equal(p.reads(402, 443), '812px');
     assert.equal(p.reads(402, 812), '812px');
+  });
+
+  it('on a computer: a window that gets shorter takes the page along, with the flag off', () => {
+    const mac = phone({ flag: false, touch: 0 });
+    const seen = [[1440, 900], [1440, 780], [1440, 860]].map((reading) => mac.reads(...reading));
+    assert.deepEqual([...new Set([mac.height, ...seen])], ['100dvh']);
   });
 
   it('flag on: nothing is stored, whatever the window says', () => {
