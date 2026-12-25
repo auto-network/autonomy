@@ -532,6 +532,19 @@ class FoldState:
             return member.roles
         return self._bare_roles.get(persona, ())
 
+    def let_go(self, ledger: Optional[Ledger] = None) -> None:
+        """Drop what only the folding needed: every entry's whole ancestry,
+        which grows with the square of the chain, and the folder's own caches.
+        Whoever keeps a state calls this; the queries still answer, from the
+        ledger. *ledger*: read from this one from now on, which must hold the
+        state's heads too, so that kept states don't each hold one."""
+        folder = self._folder
+        if ledger is not None:
+            folder.ledger = ledger
+        folder.anc = _AncestryAsked(folder)
+        folder._auth_cache, folder._members_cache = {}, {}
+        folder._lineage_cache, folder._race_cache = {}, {}
+
     def fingerprint(self) -> str:
         """SHA-256 over a canonical rendering of the whole state (L1)."""
         state = {
@@ -575,6 +588,21 @@ class FoldState:
 
 
 # -- the folder -----------------------------------------------------------------
+
+
+class _AncestryAsked:
+    """:attr:`_Folder.anc` of a state that let go: worked out when asked."""
+
+    def __init__(self, folder: "_Folder"):
+        self._folder = folder
+
+    def __getitem__(self, eid: str) -> FrozenSet[str]:
+        if eid not in self._folder.ctx:
+            raise KeyError(eid)
+        return self._folder.ledger.ancestry([eid]) - {eid}
+
+    def get(self, eid: str, default=None):
+        return self[eid] if eid in self._folder.ctx else default
 
 
 class _Folder:
