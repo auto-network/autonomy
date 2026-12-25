@@ -658,16 +658,25 @@ def _tell_assistant_of_missing(missing: list[dict], global_claude_md, run_dir) -
     they were written for this one session: it need not search for them."""
     if global_claude_md is None or Path(global_claude_md).parent != Path(run_dir):
         return
-    names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in missing)
+    keys = [key for key in missing if not key.get("file")]
+    files = [key for key in missing if key.get("file")]
+    names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in keys)
+    file_names = "\n".join(f"- `{key['name']}` (vault entry `{key['entry']}`)" for key in files)
     # Written before anybody knew: they stand among the variables that are set.
     with open_session_file(global_claude_md) as f:
         before = f.read()
     for key in missing:
         before = before.replace(f"- `{key['name']}=credential:{key['entry']}`\n", "")
     before = re.sub(r"\nThese environment variables are already exported[^:]*:\n\n(?!- )", "\n", before)
-    write_in_run_dir(run_dir, Path(global_claude_md).name, before + "\n\n## Keys missing in this session\n\nThis workspace names these keys, and this computer didn't "
-                   f"have them when the session started, so these variables are not set:\n\n{names}\n\n"
-                   "Don't search for them. The person is told on the session's page. If the work needs one, "
+    said = []
+    if keys:
+        said.append("This workspace names these keys, and this computer didn't "
+                    f"have them when the session started, so these variables are not set:\n\n{names}\n\n")
+    if files:
+        said.append("This workspace names these files from the vault, and this computer couldn't "
+                    f"open them when the session started, so they aren't there:\n\n{file_names}\n\n")
+    write_in_run_dir(run_dir, Path(global_claude_md).name, before + "\n\n## Keys missing in this session\n\n" + "".join(said)
+                   + "Don't search for them. The person is told on the session's page. If the work needs one, "
                    "say so and go on with what doesn't.\n")
 
 
@@ -3132,6 +3141,12 @@ def prepare_launch(
     else:
         vault_payloads, vault_dests, vault_accounts = (
             _vault_link_payloads(vault_links, carried, credential_group))
+    # A file it couldn't open: the session starts without it, as it always
+    # has, and is told so like a key it lacks (the session's page, its
+    # instructions).
+    missing_files = [] if handed_to else [
+        {"name": link.path, "entry": link.key, "file": True} for link in vault_links
+        if f"{VAULT_LINK_FILE_PREFIX}{link.vault}" not in vault_dests]
     vault_entrypoint = None
     if vault_payloads or (handed_to and vault_dests):
         vault_entrypoint = _image_entrypoint(image)
@@ -3153,7 +3168,7 @@ def prepare_launch(
     # secret value came from the vault (a ``credential:`` binding); a
     # container takes it as an env var, a microVM bundle never carries it.
     env: list[tuple[str, str, bool]] = []
-    missing: list[dict] = []
+    missing: list[dict] = list(missing_files)
     if extra_env:
         for k, v in extra_env.items():
             # Workspace env resolves ONLY the credential: scheme through the
