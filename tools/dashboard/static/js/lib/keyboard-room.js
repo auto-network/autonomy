@@ -17,11 +17,17 @@
   // first everything below looks covered, then less and less until nothing is.
   // Only a cover that stays is one to fit, and never one that large.
   var MOST = 120;
+  // No keyboard leaves less than this of a phone held upright. After the phone
+  // had been turned and the app left and opened again, iOS reported a visible
+  // height of -62 and kept to it; taken for a keyboard, it squeezed the front
+  // page to nothing until the app was started anew (recorded on an iPhone).
+  var LEAST = 120;
   var STILL_MS = 150;
 
   function read(win) {
     var vv = win.visualViewport;
-    var up = !!vv && vv.height < win.screen.height * 0.75 && win.innerWidth < 768 && !(vv.scale > 1.05);
+    var up = !!vv && vv.height >= LEAST && vv.height < win.screen.height * 0.75
+      && win.innerWidth < 768 && !(vv.scale > 1.05);
     if (!up) return { up: false, above: 0, cover: 0 };
     return {
       up: true, above: vv.offsetTop,
