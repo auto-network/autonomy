@@ -2111,6 +2111,11 @@ function _frontPageStatus(frame) {
 // capsule doesn't stand over the page. This is looks alone: nothing is claimed,
 // stopped or cleared, and a microphone that is on, or words not sent yet, are
 // never hidden. Returns what undoes it.
+//
+// With front_page.own_microphone the page has its own microphone, in the box
+// they write in, and nothing of the capsule is ever there. So nothing may listen
+// there unseen: what isn't that microphone's (surfaceClaim) is paused on the
+// way in. Its words stay with their session, where it is again, paused.
 function _quietCapsuleOnFrontPage() {
   let effect = null;
   const watch = () => {
@@ -2120,7 +2125,10 @@ function _quietCapsuleOnFrontPage() {
       const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
         && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
         && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
-      document.body.classList.toggle('front-capsule-away', atRest);
+      const own = !!voice && !!flags && flags.get('front_page.own_microphone') === true;
+      document.body.classList.toggle('front-capsule-away', atRest || own);
+      document.body.classList.toggle('front-own-microphone', own);
+      if (own && !voice.surfaceClaim && (voice.micMode === 'listening' || voice.micMode === 'vad_paused')) voice.setMicMode('muted');
     });
   };
   // Opened directly at /summary, this runs before Alpine is loaded (base.html defers it).
@@ -2129,7 +2137,7 @@ function _quietCapsuleOnFrontPage() {
   return () => {
     document.removeEventListener('alpine:initialized', watch);
     if (effect) Alpine.release(effect);
-    document.body.classList.remove('front-capsule-away');
+    document.body.classList.remove('front-capsule-away', 'front-own-microphone');
   };
 }
 
