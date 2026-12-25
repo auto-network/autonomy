@@ -124,3 +124,149 @@ def test_a_capability_held_release_is_destroyed_when_its_session_is_gone_or_ends
     sweeper.on_session_end("auto-ended", now=20)
     assert grants.held("auto-ended", "STOREADDR") is None
     assert grants.held("auto-live", "STOREADDR") == "ab" * 32
+
+
+# ── many rows (2026-12-25: 30,536 open ones held up a start for hours) ─────
+
+
+def _many(count, session="ended", *, expires_at=None, name="cred", first=0):
+    """*count* releases as they lie in the store, written in one go."""
+    import json
+
+    from tools.graph import settings_ops
+
+    _record(f"{session}-{first:06d}", session, expires_at=expires_at,
+            container_path=f"/run/secrets/{name}", host_path=f"container-ns:{session}:/run/secrets/{name}")
+    db = settings_ops._open("machine", vault_audit.VAULT_AUDIT_SET_ID)
+    try:
+        row = dict(db.conn.execute("SELECT * FROM settings WHERE key = ?", (f"{session}-{first:06d}",)).fetchone())
+        assert json.loads(row["payload"])["session"] == session
+        db.conn.executemany(
+            f"INSERT INTO settings({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
+            [tuple({**row, "id": f"{session}-{n}", "key": f"{session}-{n:06d}"}.values())
+             for n in range(first + 1, first + count)])
+        db.conn.commit()
+    finally:
+        db.close()
+
+
+def _until_nothing_is_left(one_pass, session_exists, now=None):
+    passes = []
+    while not passes or passes[-1].get("more"):
+        passes.append(one_pass(session_exists=session_exists, now=now))
+        assert len(passes) < 50
+    return passes
+
+
+def test_thirty_thousand_rows_of_a_session_that_ended_are_closed_in_short_passes(destroyed):
+    import time
+
+    _many(30_000)
+    began = time.monotonic()
+    passes = _until_nothing_is_left(sweeper.reconcile_on_startup, lambda s: False)
+    assert sum(p["closed"] for p in passes) == 30_000
+    assert max(p["closed"] for p in passes) <= sweeper.PASS_CLOSES
+    assert vault_audit.outstanding() == [] and destroyed == []
+    assert vault_audit.get("ended-029999")["shred_reason"] == "orphaned"
+    assert time.monotonic() - began < 120        # some seconds; one a second would be eight hours
+
+
+def test_what_is_overdue_goes_before_many_rows_of_mere_bookkeeping(destroyed, monkeypatch):
+    monkeypatch.setattr(sweeper, "PASS_CLOSES", 100)
+    _many(300)
+    _record("urgent", "live", host_path="container-ns:live:/run/secrets/key",
+            container_path="/run/secrets/key", expires_at=1000)
+    first = sweeper.sweep(session_exists=lambda s: s == "live", now=2000)
+    assert destroyed == [("live", "key")] and first["more"]
+    assert vault_audit.get("urgent")["shred_reason"] == "expired"
+
+
+def test_one_file_released_many_times_is_destroyed_once_and_a_gone_session_asks_nobody(destroyed):
+    _many(400, "live", expires_at=1000)
+    _many(400, "ended", expires_at=1000)
+    out = sweeper.sweep(session_exists=lambda s: s == "live", now=2000)
+    assert destroyed == [("live", "cred")]
+    assert out == {"destroyed": 1, "closed": 800}
+    assert vault_audit.get("ended-000007")["shred_reason"] == "expired"
+
+
+def test_a_file_that_cant_be_destroyed_stays_open_and_keeps_no_other_waiting(monkeypatch):
+    tried = []
+
+    def destroy(container, filename, **kw):
+        tried.append(container)
+        if container.startswith("bad"):
+            raise OSError("no")
+
+    monkeypatch.setattr("agents.secret_ramfs.destroy_secret_file", destroy)
+    monkeypatch.setattr(sweeper, "PASS_DESTROYS", 2)
+    monkeypatch.setattr(sweeper, "_failed", set())
+    for n, session in enumerate(("bad1", "bad2", "good")):
+        _record(session, session, host_path=f"container-ns:{session}:/run/secrets/cred", expires_at=1000 + n)
+    assert "more" not in sweeper.sweep(session_exists=lambda s: True, now=5000)     # not at once again
+    sweeper.sweep(session_exists=lambda s: True, now=5000)
+    assert tried[:3] == ["bad1", "bad2", "good"]
+    assert [rec["id"] for rec in vault_audit.outstanding()] == ["bad1", "bad2"]
+
+
+def test_an_old_answer_to_who_is_alive_closes_nothing(tmp_path, monkeypatch, destroyed):
+    """Destroying took long; meanwhile the session may have started again and
+    hold a new grant of the same name."""
+    from tools.dashboard.plugins.browser import grants
+
+    monkeypatch.setattr(grants, "ROOT", tmp_path / "grants")
+    grants.deliver("back", "login", "value")
+    _record("grant", "back", host_path="capability:browser:back:login", container_path="capability:browser")
+    _record("due", "live", host_path="container-ns:live:/run/secrets/cred", expires_at=1000)
+    monkeypatch.setattr(sweeper, "LIVENESS_HOLDS_S", -1.0)
+    assert sweeper.sweep(session_exists=lambda s: s == "live", now=2000)["more"]
+    assert (tmp_path / "grants" / "back" / "login").exists()
+    assert vault_audit.get("grant")["shredded_at"] is None
+
+
+def test_the_end_of_a_session_closes_its_many_rows_and_no_other(destroyed):
+    _many(2_000, "ending")
+    _many(3, "other")
+    assert sweeper.on_session_end("ending", now=5) == {"closed": 2_000}
+    assert {rec["session"] for rec in vault_audit.outstanding()} == {"other"}
+
+
+def test_a_new_installation_has_nothing_to_close():
+    assert vault_audit.outstanding() == [] and vault_audit.get("none") is None
+    assert sweeper.sweep(session_exists=lambda s: False) == {"destroyed": 0, "closed": 0}
+
+
+_OTHER_WORKER = """
+import sys
+from tools.dashboard.dao import vault_audit
+ids = [f"ended-{n:06d}" for n in range(3000)]
+print("ready", flush=True); sys.stdin.readline()
+print(vault_audit.close(ids, reason=sys.argv[1], now=int(sys.argv[2])))
+"""
+
+
+def test_two_workers_side_by_side_close_each_release_once(destroyed):
+    import subprocess
+    import sys
+
+    _many(3_000)
+    root = Path(__file__).resolve().parents[3]
+    both = [subprocess.Popen([sys.executable, "-c", _OTHER_WORKER, *how], cwd=root, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for how in (("orphaned", "11"), ("session_end", "22"))]
+    for worker in both:
+        assert worker.stdout.readline() == "ready\n"
+    for worker in both:
+        worker.stdin.write("go\n"); worker.stdin.flush()
+    said = [int(worker.communicate(timeout=60)[0]) for worker in both]
+    assert sum(said) == 3_000 and vault_audit.outstanding() == []
+    whose = [(rec["shred_reason"], rec["shredded_at"]) for rec in map(vault_audit.get, ("ended-000000", "ended-002999"))]
+    assert set(whose) <= {("orphaned", 11), ("session_end", 22)}
+
+
+def test_a_release_is_recorded_once_and_never_over_another():
+    _record("r", "s", host_path="container-ns:s:/run/secrets/cred", now=1)
+    vault_audit.mark_shredded("r", reason="session_end", now=7)
+    with pytest.raises(vault_audit.VaultAuditStoreError, match="already recorded"):
+        _record("r", "s", host_path="container-ns:s:/run/secrets/cred", now=9)
+    assert vault_audit.get("r")["shredded_at"] == 7
