@@ -347,23 +347,44 @@ def _coordinator_of(org: str | None, mission_id: str,
     return _address_here((me or {}).get("coordinator_session") or "")
 
 
-async def _relay_to_coordinator(org: str | None, mission_id: str,
+def _not_relayed(text: str) -> dict:
+    """What the answer adds when *text* is stored and no session is sent it."""
+    from tools.dashboard.crosstalk_delivery import CLOSES_BLOCK, closes_block
+    return {"not_relayed": CLOSES_BLOCK} if closes_block(text) else {}
+
+
+async def _may_reach(request: Request, by: str, target: str) -> bool:
+    """Whether what *request* wrote may be sent to the session *target* of a
+    mission's record: a plain session name, with a machine or without, and
+    for a session's own token one it reaches by CrossTalk."""
+    from tools.dashboard import server
+    from tools.graph.schemas.personal_session_presence import is_tmux_name
+
+    if not is_tmux_name(target.partition("@")[0]):
+        return False
+    return not principal_from_request(request).org_bound or not await asyncio.to_thread(
+        server._crosstalk_hidden, request, by, target)
+
+
+async def _relay_to_coordinator(request: Request, org: str | None, mission_id: str,
                                 pillar_id: str, by: str,
                                 note: str) -> bool:
     """Best-effort CrossTalk to the pillar's coordinator (storage always
     precedes delivery; a failed relay never loses the write)."""
     try:
         target = _coordinator_of(org, mission_id, pillar_id)
-        if not target or target == by:
+        if not target or target == by or not await _may_reach(request, by, target):
             return False
-        from tools.dashboard.crosstalk_delivery import deliver_from_chat
+        from tools.dashboard.crosstalk_delivery import closes_block, deliver_from_chat
+        if closes_block(note):
+            return False
         out = await deliver_from_chat(by, target, note)
         return bool(out.get("delivered"))
     except Exception:                             # noqa: BLE001
         return False
 
 
-async def _relay_to_asker(org: str | None, mission_id: str,
+async def _relay_to_asker(request: Request, org: str | None, mission_id: str,
                           pillar_id: str, item: dict | None, by: str,
                           note: str) -> bool:
     """Best-effort CrossTalk to the session that asked a question.
@@ -381,13 +402,15 @@ async def _relay_to_asker(org: str | None, mission_id: str,
         asker = _address_here((item or {}).get("asked_by") or "")
         if not asker or asker == by:
             return False
-        if asker == _coordinator_of(org, mission_id, pillar_id):
+        if asker == _coordinator_of(org, mission_id, pillar_id) or not await _may_reach(request, by, asker):
             return False
         from tools.dashboard.dao import dashboard_db
         if "@" not in asker and not await asyncio.to_thread(
                 dashboard_db.session_exists, asker):
             return False
-        from tools.dashboard.crosstalk_delivery import deliver_from_chat
+        from tools.dashboard.crosstalk_delivery import closes_block, deliver_from_chat
+        if closes_block(note):
+            return False
         out = await deliver_from_chat(by, asker, note)
         return bool(out.get("delivered"))
     except Exception:                             # noqa: BLE001
@@ -412,19 +435,20 @@ def _entry_route(fn, what: str = "entry", **fixed):
         # (found live by the operator on the first cross-org mission).
         link = _item_link(pp["mission_id"], pp["pillar_id"], pp["item_id"])
         relayed = await _relay_to_coordinator(
-            org, pp["mission_id"], pp["pillar_id"], by,
+            request, org, pp["mission_id"], pp["pillar_id"], by,
             f"[mission {what} \u00b7 {pp['pillar_id']}] "
             f"on item {pp['item_id']}: {text}\n"
             f"View: [{link}]({link})")
         asker_notified = await _relay_to_asker(
-            org, pp["mission_id"], pp["pillar_id"], item, by,
+            request, org, pp["mission_id"], pp["pillar_id"], item, by,
             f"[mission {what} \u00b7 {pp['pillar_id']}] "
             f"on your question {pp['item_id']}: {text}\n"
             f"Reply with: graph mission reply {pp['mission_id']} "
             f"{pp['pillar_id']} {pp['item_id']} \"...\"\n"
             f"View: [{link}]({link})")
         return JSONResponse({"ok": True, "relayed": relayed,
-                             "asker_notified": asker_notified, "url": link})
+                             "asker_notified": asker_notified, "url": link,
+                             **_not_relayed(text)})
     return handler
 
 
@@ -445,11 +469,11 @@ async def post_chat(request: Request) -> JSONResponse:
     # coordinator hears about the message over CrossTalk when one is
     # declared and live; a failed relay never loses the message.
     relayed = await _relay_to_coordinator(
-        org, pp["mission_id"], pp["pillar_id"], by,
+        request, org, pp["mission_id"], pp["pillar_id"], by,
         f"[mission chat \u00b7 {pp['pillar_id']}] {text}\n"
         f"Reply with: graph mission chat {pp['mission_id']} "
         f"{pp['pillar_id']} \"...\"")
-    return JSONResponse({"ok": True, "entries": entries, "relayed": relayed})
+    return JSONResponse({"ok": True, "entries": entries, "relayed": relayed, **_not_relayed(text)})
 
 
 async def allocation(request: Request) -> JSONResponse:
