@@ -544,3 +544,10 @@ def test_an_unreadable_new_order_switch_changes_nothing(test_client, monkeypatch
         return default
     monkeypatch.setattr(feature_flags, "is_enabled", boom)
     assert "data-new-order='true'" in test_client.get("/pages/welcome").text
+
+
+def test_auto_is_on_the_name_page_only_when_somebody_switched_it_on(test_client, monkeypatch):
+    from tools.dashboard import feature_flags
+    for rows, on in (({}, False), ({"onboarding.auto": {"enabled": True}}, True)):
+        monkeypatch.setattr(feature_flags, "_flags_snapshot", lambda org, _rows=rows: _rows)
+        assert f"data-your-auto='{str(on).lower()}'" in test_client.get("/pages/welcome").text

@@ -101,6 +101,7 @@
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
      data-new-order='{{ new_order|default(false)|tojson }}'
+     data-your-auto='{{ your_auto|default(false)|tojson }}'
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
@@ -268,11 +269,16 @@
     <div class="ob-two ob-tall">
       <div class="ob-left" data-testid="welcome-step-name">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
+        <div class="ya" x-show="yourAuto" x-cloak data-testid="welcome-auto" x-ref="autoSpeaks"></div>
         <h1 class="ob-h1">What’s your name?</h1>
         <form class="ob-name" @submit.prevent="nameContinue()" autocomplete="on">
           <label class="ob-label ob-sr" for="welcome-name">Your name</label>
           <input id="welcome-name" data-testid="welcome-name" class="ob-field" autocomplete="name" maxlength="80" x-model="nameDraft">
           <div class="ob-picture" data-testid="welcome-picture" x-ref="pictureHost" x-init="$nextTick(() => mountPicture($refs.pictureHost))"></div>
+          <div x-show="yourAuto" x-cloak data-testid="welcome-auto-choice" class="ob-picture">
+            <b class="ip-label">Your Auto</b>
+            <div x-ref="autoHost" x-init="$nextTick(() => placeAuto($refs.autoSpeaks, $refs.autoHost))"></div>
+          </div>
           <p class="ob-note">You can change all of it later.</p>
           <div class="ob-go"><button type="submit" data-testid="welcome-name-continue" :disabled="!(nameDraft || '').trim()">Continue</button></div>
         </form>

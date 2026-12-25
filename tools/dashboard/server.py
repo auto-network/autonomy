@@ -16701,6 +16701,16 @@ def _new_order() -> bool:
         return True
 
 
+def _your_auto() -> bool:
+    """Whether the set-up's name page lets one choose how Auto looks and
+    sounds (onboarding.auto). Not unless somebody switched it on."""
+    try:
+        from tools.dashboard import feature_flags
+        return feature_flags.is_enabled("onboarding.auto", default=False)
+    except Exception:
+        return False
+
+
 def _fleet_waiting() -> bool:
     """One's own second computer that hasn't got everything from the other
     one yet; finishes its set-up once it has. Unreadable reads as not."""
@@ -16819,6 +16829,7 @@ async def page_welcome_fragment(request):
             # The set-up in the new order (onboarding.new_order): one switch,
             # read here only, carried to the page.
             "new_order": await asyncio.to_thread(_new_order),
+            "your_auto": await asyncio.to_thread(_your_auto),
         },
         headers={"Cache-Control": "no-store"},
     )
