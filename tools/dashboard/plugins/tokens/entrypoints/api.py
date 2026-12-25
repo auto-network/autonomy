@@ -370,6 +370,14 @@ def _uses() -> tuple[list[dict[str, Any]], dict[str, str]]:
     return rows, names
 
 
+def _plain(use: str, names: dict[str, str]) -> str:
+    """What people read for a kind of work: its action's label, the one we gave
+    it, or, for one that has neither yet, its key in plain words."""
+    from agents import use_gate
+    said = names.get(use) or use_gate.label_for(use)
+    return said if said != use else use.rpartition(".")[2].replace("_", " ").replace("-", " ").strip().capitalize() or use
+
+
 def _week_here(bounds: list[float], readings: dict[str, tuple[float, float]], openrouter_at: float | None) -> dict[str, Any]:
     from tools.dashboard.dao import dashboard_db
     return week.local(dashboard_db.get_conn(), bounds=bounds, readings=readings, now=time.time(), openrouter_at=openrouter_at)
@@ -416,7 +424,6 @@ async def get_screen(request: Request) -> JSONResponse:
         bounds = week.bounds_of(request.query_params.get("days") or "")
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    from agents import use_gate
     now = time.time()
     accounts, reading, (uses, names), machines, what_runs, rows = await asyncio.gather(
         asyncio.to_thread(_accounts), asyncio.to_thread(_openrouter_reading), asyncio.to_thread(_uses), _machines(), _running(now), asyncio.to_thread(_settled, now))
@@ -433,7 +440,7 @@ async def get_screen(request: Request) -> JSONResponse:
             return {**machine, "data": None, "error": type(exc).__name__}
     asked = await asyncio.gather(*(ask(m) for m in machines))
     answers = [m for m in asked if m.get("data")]
-    label_of = lambda use: names.get(use) or use_gate.label_for(use)
+    label_of = lambda use: _plain(use, names)
     silent = await asyncio.to_thread(_machine_ids, {m["machine_pub"] for m in asked if not m.get("data")})
     if silent and rows is None:         # then nobody knows what they did, and no share could be right
         readings = {}
@@ -477,7 +484,6 @@ async def get_plan(request: Request) -> JSONResponse:
     refused = _refuse_unless_operator(request)
     if refused is not None:
         return refused
-    from agents import use_gate
     from tools.dashboard import harness_usage_settings as hus
     account, now = request.query_params.get("account") or "", time.time()
     accounts, (_uses_, names), machines = await asyncio.gather(asyncio.to_thread(_accounts), asyncio.to_thread(_uses), _machines())
@@ -507,7 +513,7 @@ async def get_plan(request: Request) -> JSONResponse:
         size = week.sizes({account: mine}, {account: absent.get(account, 0.0) + sum(m["data"]["worked"] for m in answers)}).get(account)
     return JSONResponse({"id": account, "name": mine.get("alias"), "harness": mine["harness"],
                          "missing": [m["label"] for m in asked if not m.get("data")],
-                         **plan.build(answers, account=mine, points=points, size=size, now=now, label_of=lambda use: names.get(use) or use_gate.label_for(use))})
+                         **plan.build(answers, account=mine, points=points, size=size, now=now, label_of=lambda use: _plain(use, names))})
 
 
 routes: list = [

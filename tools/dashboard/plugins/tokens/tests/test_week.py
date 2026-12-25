@@ -213,7 +213,7 @@ def test_the_most_background_work_could_use_in_a_day(db):
     data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings=week.readings_of(accounts, NOW), now=NOW)
     most = lambda controls, machines=1: week.build([{"label": f"m{i}", "data": data} for i in range(machines)], bounds=CHICAGO, accounts=accounts,  # noqa: E731
                                                    label_of=label, controls={SCAN: controls})["background"]["most_in_a_day"]
-    assert most([limit]) == 120 and most([limit, {**limit, "state": "stopped"}]) == 240 and most([]) == 0
+    assert most([limit]) == 120 and most([limit, {**limit, "state": "stopped"}]) == 240 and most([]) is None        # no limit, nothing to say
     assert most([limit], machines=2) == 120                         # twice the runs, of a week twice as large
 
 
@@ -282,6 +282,12 @@ def test_a_session_whose_work_cannot_be_weighed_is_named_beside_the_heavy_ones(d
     db(6, 9, name="new", model="claude-new-9")
     got = _whole({"a1": _account(50)})
     assert {s["label"]: s["used"] is None for s in got["sessions"]} == {"b5": False, "b4": False, "new": True}
+
+
+def test_no_kind_of_work_goes_by_our_name_for_it():
+    names = {"summary.page": "Page summaries"}
+    assert [api._plain(use, names) for use in ("summary.page", "librarian.disclosure_scan", "summary.org-overview", "odd")] == [
+        "Page summaries", "Checks for private information", "Org overview", "Odd"]
 
 
 def test_only_the_operator_sees_it():

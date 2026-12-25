@@ -365,7 +365,7 @@ def build(answers: list[dict[str, Any]], *, bounds: list[float], accounts: dict[
     return {
         "week": week, "sizes": known, "estimated": True, "week_known": week is not None,
         "days": [{"at": bounds[d], **{n: v[d] if v else None for n, v in sums.items()}, "calls": calls[d], "uncounted": uncounted[d], "hours": hours[d]} for d in range(days)],
-        "background": {"agents": agents, "most_in_a_day": round(most / week * 100, 1) if week else None},
+        "background": {"agents": agents, "most_in_a_day": round(most / week * 100, 1) if week and most else None},
         "sessions": sorted(sessions, key=lambda s: -sum(s["used"] or none)),
         "others": {"n": sum(m["data"]["others"]["n"] for m in answers), "used": share(weight(others))},
         "local": [{"id": use, "label": label_of(use), "minutes": [round(ms / 60000, 1) for ms in k["ms"]]} for (use, paid_by), k in sorted(kinds.items(), key=lambda x: str(x[0])) if paid_by == "local" and use],
