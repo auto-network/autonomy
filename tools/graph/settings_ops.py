@@ -428,18 +428,34 @@ class SettingsSignerRefused(PermissionError):
         )
 
 
+def _organization_name(org: str) -> str:
+    """*org*'s name as people see it; its slug when that can't be read."""
+    from tools.graph.schemas.org import ORG_SET_ID
+
+    try:
+        row = read_set_key(ORG_SET_ID, org, org=org, peers=[])
+        return str(((row or {}).get("payload") or {}).get("name") or org)
+    except Exception:  # noqa: BLE001 - a name never hides the refusal it is for
+        return org
+
+
 class SettingsUnsigned(SettingsSignerRefused):
     """A write inside :func:`signed_only` that would have carried no
     signature. ``reason``: ``no_signer`` (this process holds none for the
     organization now, e.g. its vault is locked) or ``not_founded`` (the store
     has no ledger to sign against). Outside it too: ``signer_unreadable``,
-    whether this process holds one could not be read. Nothing is written."""
+    whether this process holds one could not be read; ``signed_row_kept``, it
+    holds none and the change would have taken the place of a signed row.
+    Nothing is written."""
 
     def __init__(self, org: str, set_id: str, key: str, reason: str, persona=None):
         super().__init__(org, set_id, key, reason, persona)
         if reason == "signer_unreadable":
-            self.args = (f"Not saved: this computer couldn't read its key for the organization "
-                         f"{org!r} just now. Please try again.",)
+            self.args = (f"Not saved. This computer couldn't read its key for "
+                         f"{_organization_name(org)} just now. Try again.",)
+        elif reason == "signed_row_kept":
+            self.args = ("Not saved. Your vault is locked on this computer. "
+                         "Unlock it, then save again.",)
 
 
 class VaultNameInOtherTier(ValueError):
@@ -3753,6 +3769,17 @@ def _envelope_columns(
     return (signed_at, context.key.public_hex, signature, witness_json, verdict.persona)
 
 
+def _keep_signed(org: "str | None", set_id: str, key: str, held: "str | None") -> None:
+    """Refuse an unsigned change in the place of a signed row (*held*, its
+    signing key). Every other computer would take the signed row away and refuse
+    the unsigned one, so the setting would be gone there. A new row takes nothing
+    away and is still written unsigned."""
+    from tools.data_paths import LOCAL_STORE_KEYS
+
+    if held is not None and org is not None and org not in LOCAL_STORE_KEYS:
+        raise SettingsUnsigned(org, set_id, key, "signed_row_kept")
+
+
 def _resigned_columns(db, org, row, *, state: str, deprecated: bool,
                       successor_id: "str | None") -> tuple:
     """The envelope columns for *row* after an in-place change of its signed
@@ -3766,11 +3793,14 @@ def _resigned_columns(db, org, row, *, state: str, deprecated: bool,
 
     A row another signer signed is that signer's statement and is never
     re-signed in place (:func:`upsert_by_key`'s rule); the change is
-    refused rather than forged. Unsigned destinations (personal, machine,
-    unfounded, no signer held) get five Nones, as every write does.
+    refused rather than forged. An unsigned row of a destination without a
+    signer (personal, machine, unfounded, none held) gets five Nones, as every
+    write does; a signed one stays as it is (:func:`_keep_signed`).
     """
     prepared = prepare_signer(db, org)
     held = row["signing_key"]
+    if prepared.context is None and not prepared.unreadable:
+        _keep_signed(org, row["set_id"], row["key"], held)
     ours = prepared.context.key.public_hex if prepared.context is not None else None
     if held is not None and ours is not None and held != ours:
         raise SettingsSignerRefused(
@@ -4099,7 +4129,7 @@ def _store_base_row(
             # lock: a concurrent writer may already have replaced the one the
             # caller saw, and the last writer wins, as it always has.
             old = db.conn.execute(
-                "SELECT id, set_id, schema_revision, key, publication_state, deprecated "
+                "SELECT id, set_id, schema_revision, key, publication_state, deprecated, signing_key "
                 "FROM settings WHERE set_id = ? AND schema_revision = ? AND key = ? "
                 "  AND supersedes IS NULL AND excludes IS NULL "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -4108,6 +4138,8 @@ def _store_base_row(
             if old is None:
                 raise LookupError(f"no live {set_id}/{key} row to replace")
             _assert_not_permanent(old["set_id"], old["schema_revision"], "replaced")
+            if envelope[1] is None:
+                _keep_signed(org, set_id, key, old["signing_key"])
             if old["publication_state"] != "raw":
                 raise ValueError(
                     f"can only replace raw Settings; {replaces!r} is "
@@ -4378,6 +4410,12 @@ def upsert_by_key(
             current = db.conn.execute(
                 "SELECT signing_key FROM settings WHERE id = ?", (sid,)
             ).fetchone()
+            if envelope[1] is None and current is not None:
+                try:
+                    _keep_signed(org, set_id, key, current[0])
+                except SettingsUnsigned:
+                    db.conn.execute("ROLLBACK")
+                    raise
             other_signer = (
                 current is not None and current[0] is not None
                 and envelope[1] is not None and current[0] != envelope[1]

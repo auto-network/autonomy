@@ -204,6 +204,25 @@ const SCENARIOS = {
     check("progress entry styled", !!page.querySelector(".qprog"));
     check("reply composer with doctrine hint",
       page.querySelector(".qhint").textContent.includes("does not resolve"));
+    // a reply that was not saved goes back into the box, with the reason
+    const box = page.querySelector("textarea");
+    const entries = page.querySelectorAll(".qe").length;
+    const REASON = "Not saved. Your vault is locked on this computer. Unlock it, then save again.";
+    const harnessFetch = window.fetch;
+    window.fetch = () => Promise.resolve({ok: false, json: () => Promise.resolve({error: REASON})});
+    box.value = "Use the second drill";
+    page.querySelector(".qsend").click();
+    check("reply shown at once", page.querySelectorAll(".qe").length === entries + 1 && box.value === "");
+    await tick(); await tick();
+    check("refused reply is back in the box", box.value === "Use the second drill"
+      && page.querySelectorAll(".qe").length === entries
+      && page.querySelector(".qhint").textContent === REASON);
+    window.fetch = () => Promise.resolve({ok: true, json: () => Promise.resolve({ok: true})});
+    page.querySelector(".qsend").click();
+    await tick(); await tick();
+    check("saved reply stays", box.value === "" && page.querySelectorAll(".qe").length === entries + 1
+      && page.querySelector(".qhint").textContent.includes("does not resolve"));
+    window.fetch = harnessFetch;
     page.remove();
 
     // ── decisions: key legend, favorite star round trip ──

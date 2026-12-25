@@ -511,3 +511,26 @@ def test_the_dashboards_own_run_rows_are_still_written(org):
             "SELECT id FROM settings WHERE set_id=? AND key=?", JOB_RUN_SET_ID, started["run"]))
         with pytest.raises(settings_ops.ProtectedSettingError):
             settings_ops.remove_setting(run_id, org=ORG)
+
+
+def test_a_run_whose_end_cannot_be_signed_yet_is_saved_when_it_can(org, monkeypatch):
+    """The vault is locked, or its key can't be read, while the run ends: its
+    container is waited for, and its end is saved with its exit code."""
+    monkeypatch.setattr(jobs, "SAVE_AGAIN_S", (0, 0, 0))
+    _sign_definition(org)
+    write, left = settings_ops.upsert_by_key, [0]
+
+    def refused_at_first(set_id, *args, **kwargs):
+        if set_id == JOB_RUN_SET_ID and left[0]:
+            left[0] -= 1
+            raise settings_ops.SettingsUnsigned(ORG, set_id, KEY, "signed_row_kept")
+        return write(set_id, *args, **kwargs)
+    monkeypatch.setattr(settings_ops, "upsert_by_key", refused_at_first)
+
+    def launch(definition, holder, slug):
+        left[0] = 3                      # the note of the container, and the end twice
+        return "c1"
+    started, cleaned = _start(launch, lambda holder: 0)
+    run = _ended(started["run"])
+    assert (run["state"], run["exit_code"], run["container"]) == ("succeeded", 0, "c1")
+    assert left == [0] and cleaned == [started["holder"]]

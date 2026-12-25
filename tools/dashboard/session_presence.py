@@ -256,6 +256,10 @@ def _members(prefix: str | None = None, *, org: str = _ORG):
 
 #: (organization, session, why) of the rows named in the log as left alone.
 _said_refused: set[tuple[str, str, str]] = set()
+#: Refusals that pass by themselves (settings_ops.SettingsUnsigned): the pass
+#: is made again after a while, also when no session starts or ends meanwhile.
+_FOR_NOW = ("signer_unreadable", "signed_row_kept")
+RECONCILE_AGAIN_S = 30
 
 
 def _leave(org: str, tmux_name: str, why: str) -> None:
@@ -302,6 +306,7 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
             continue
         stored[parts[1]] = member
     upserted = deprecated = 0
+    again = False
     for tmux_name, payload in wanted.items():
         member = stored.get(tmux_name)
         if member is not None and member.payload == payload:
@@ -312,6 +317,7 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
             )
         except settings_ops.SettingsSignerRefused as refused:
             _leave(org, tmux_name, refused.reason)
+            again = again or refused.reason in _FOR_NOW
             continue
         upserted += 1
     for tmux_name, member in stored.items():
@@ -321,9 +327,10 @@ def reconcile(machine: LocalMachine, live: list[dict], *, sink: OrgSink | None =
             _take_back(member, set_id, revision, org)
         except settings_ops.SettingsSignerRefused as refused:
             _leave(org, tmux_name, refused.reason)
+            again = again or refused.reason in _FOR_NOW
             continue
         deprecated += 1
-    return {"upserted": upserted, "deprecated": deprecated}
+    return {"upserted": upserted, "deprecated": deprecated, **({"again": 1} if again else {})}
 
 
 def reconcile_local() -> dict[str, int] | None:
@@ -345,7 +352,7 @@ def reconcile_local() -> dict[str, int] | None:
         except Exception:
             logger.warning("session_presence: organization %r roster reconcile failed", sink.org, exc_info=True)
             continue
-        total = {k: total[k] + result[k] for k in total}
+        total = {k: total.get(k, 0) + result.get(k, 0) for k in {**total, **result}}
     return total
 
 
@@ -784,6 +791,8 @@ class PresenceWriter:
         except Exception:
             logger.warning("session_presence: reconcile (%s) failed", why, exc_info=True)
             return
+        if result and result.get("again") and self._loop is not None:
+            self._loop.call_later(RECONCILE_AGAIN_S, self._wake.set)
         if result and (result["upserted"] or result["deprecated"]):
             logger.info("session_presence: %s -> %s", why, result)
 

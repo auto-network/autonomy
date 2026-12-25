@@ -235,7 +235,10 @@ def _org_rows(**kwargs):
     return {r["tmux_name"]: r for r in sp.read_org_presence(ACME, **kwargs)}
 
 
-def test_an_org_roster_holds_only_that_organizations_sessions_and_names_the_member(org_store):
+def test_an_org_roster_holds_only_that_organizations_sessions_and_names_the_member(org_store, monkeypatch):
+    # The signatures here are imitated and this process holds no key; taking a
+    # signed row back with the key is test_session_presence_renewed_key's.
+    monkeypatch.setattr(sp.settings_ops, "_keep_signed", lambda *_a: None)
     live = [_session("auto-1", project="acme-dev"), _session("auto-2")]   # auto-2 is personal
     assert _reconcile_org(HOME, live, ORG_MACHINE) == {"upserted": 1, "deprecated": 0}
     rows = _org_rows()

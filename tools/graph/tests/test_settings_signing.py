@@ -269,7 +269,7 @@ def test_a_signer_that_is_read_at_the_second_try_signs(founded_org):
 
 def test_a_signer_that_cannot_be_read_stores_nothing_and_says_so(founded_org):
     """It is not known whether this process could sign: an unsigned row would
-    be refused by every other computer, and take the signed one away there."""
+    be refused by every other computer."""
     settings_ops.install_signer_provider(_provider_for(founded_org))
     settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
     before = _rows(ORG)
@@ -277,8 +277,44 @@ def test_a_signer_that_cannot_be_read_stores_nothing_and_says_so(founded_org):
     for write in (lambda: settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG),
                   lambda: settings_ops.add_setting(SET_ID, 1, "new", {"label": "two"}, org=ORG),
                   lambda: settings_ops.override_setting(before[0]["id"], {"label": "two"}, org=ORG)):
-        with pytest.raises(settings_ops.SettingsUnsigned, match="^Not saved: .* Please try again.$") as refused:
+        with pytest.raises(settings_ops.SettingsUnsigned, match="^Not saved. This computer couldn't read its key for .* just now. Try again.$") as refused:
             write()
         assert refused.value.reason == "signer_unreadable"
     assert _rows(ORG) == before
     assert settings_ops.signature_missing(ORG) == "signer_unreadable"
+
+
+LOCKED = "Not saved. Your vault is locked on this computer. Unlock it, then save again."
+
+
+def test_without_a_signer_a_signed_row_stays_as_it_is(founded_org):
+    """The vault is locked: a change stored unsigned in the place of a signed
+    row takes that row away on every other computer. It is refused; a new row,
+    which takes nothing away, is written as before."""
+    settings_ops.install_signer_provider(_provider_for(founded_org))
+    sid = settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
+    before = _rows(ORG)
+    settings_ops.install_signer_provider(lambda org: None)
+    for change in (lambda: settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG),
+                   lambda: settings_ops.write_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG),
+                   lambda: settings_ops.promote_setting(sid, "published", org=ORG),
+                   lambda: settings_ops.deprecate_setting(sid, org=ORG)):
+        with pytest.raises(settings_ops.SettingsUnsigned) as refused:
+            change()
+        assert (refused.value.reason, str(refused.value)) == ("signed_row_kept", LOCKED)
+    assert _rows(ORG) == before
+    settings_ops.upsert_by_key(SET_ID, 1, "new", {"label": "x"}, org=ORG)
+    settings_ops.upsert_by_key(SET_ID, 1, "new", {"label": "y"}, org=ORG)     # and its own unsigned row is its own
+    assert [json.loads(r["payload"])["label"] for r in _rows(ORG)] == ["one", "y"]
+
+
+def test_without_a_signer_another_members_signed_row_stays_too(founded_org):
+    their_member, theirs = founded_org.storage_member()
+    settings_ops.install_signer_provider(_provider_for(founded_org, theirs, their_member.public_hex))
+    settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "theirs"}, org=ORG)
+    before = _rows(ORG)
+    for provider in (lambda org: None, None):              # locked, and a process that never signs
+        settings_ops.install_signer_provider(provider)
+        with pytest.raises(settings_ops.SettingsUnsigned):
+            settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "ours"}, org=ORG)
+    assert _rows(ORG) == before

@@ -117,3 +117,28 @@ def test_a_reader_takes_one_row_per_bucket_from_any_writer():
     out = hh.read("boatlore", HOST, kind="h", since="2026-11-29T11",
                   rows=lambda org, kind: iter(rows))
     assert [r["bucket"] for r in out] == ["2026-11-30T09", "2026-11-30T10"]
+
+
+def test_a_settled_hour_that_cannot_be_saved_yet_is_kept_and_stops_no_other():
+    written, locked = {}, {"boatlore"}
+    now = [_t("2026-11-30T10:00")]
+
+    async def ask(org, host):
+        return 200, _report()
+
+    def write(org, key, payload):
+        if org in locked:
+            raise RuntimeError("the vault is locked")
+        written[(org, key)] = payload
+
+    history = hh.History(ask=ask, hosts=lambda: [("boatlore", HOST), ("toollibrary", HOST)],
+                         write=write, remove=lambda org, prefix: 0, keys=lambda org: [],
+                         machine=lambda: ME, clock=lambda: now[0])
+    asyncio.run(history.sample())
+    now[0] = _t("2026-11-30T11:00")
+    key = host_usage.make_key("h", "2026-11-30T10", HOST, ME)
+    assert asyncio.run(history.sample()) == [key] and list(written) == [("toollibrary", key)]
+    locked.clear()
+    now[0] += 300
+    assert asyncio.run(history.sample()) == [key]
+    assert written[("boatlore", key)] == written[("toollibrary", key)] and history.unsaved == {}
