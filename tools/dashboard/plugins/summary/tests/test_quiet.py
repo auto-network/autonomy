@@ -219,3 +219,34 @@ def test_none_can_start_or_it_is_refused(web, monkeypatch):
     assert r.status_code == 409 and "secret detail" not in r.text and "back in the box" in r.json()["error"] and web.msgs.current(ORG) == []
     assert web.say(text="  ").status_code == 400 and web.say(org="nobody").status_code == 404
     assert web.client.post("/api/summary/start", json={"org": ORG}).status_code == 400
+
+
+def test_a_key_named_only_in_the_environment_doesnt_keep_a_session_from_starting(monkeypatch):
+    """The Workspaces page counts such a key as needed, but the session starts
+    without it (and is told so): the front page starts in the same workspace
+    as before. A missing secret FILE still refuses."""
+    from tools.graph.schemas.workspace import env_credential_findings, vault_link_findings
+    from tools.graph.schemas import vault_definition
+
+    monkeypatch.setattr(vault_definition, "read_definition", lambda org, name: None)
+
+    key_only = env_credential_findings({"T": "credential:lantern:map-token"}, "lantern",
+                                       exists=lambda k: False, org_exists=lambda o, n: False)
+    file_missing = vault_link_findings([{"vault": "map-config", "path": "/etc/map.json"}], "lantern",
+                                       exists=lambda k: False)
+    assert [f.kind for f in key_only] == ["missing_vault_credential"]
+    spaces = {"desk": SimpleNamespace(name="Desk", blocking=key_only),
+              "van": SimpleNamespace(name="Van", blocking=[])}
+    s, _ = make(ready=lambda org, w: spaces[w])
+    assert s.of(ORG) == {"can": True, "workspace": "desk"}                     # the first, as before
+    s.forget()
+    spaces["desk"] = SimpleNamespace(name="Desk", blocking=key_only + file_missing)
+    assert s.of(ORG) == {"can": True, "workspace": "van"}                      # the file refuses
+    s.forget()
+    spaces["van"] = SimpleNamespace(name="Van", blocking=key_only)
+    spaces["desk"] = SimpleNamespace(name="Desk", blocking=file_missing)
+    assert s.of(ORG)["workspace"] == "van"
+    s.forget()
+    spaces["van"] = SimpleNamespace(name="Van", blocking=key_only + file_missing)
+    said = s.of(ORG)
+    assert said["can"] is False and "map-config" in said["why"]                # the reason is the file, not the key

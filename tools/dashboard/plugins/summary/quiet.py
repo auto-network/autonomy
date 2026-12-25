@@ -129,9 +129,16 @@ def plain_workspace(name: str, harness: str) -> dict:
             "harness": harness, "working_dir": "/workspace/output", "network_host": False}
 
 
+def refusing(found: Any) -> list:
+    """What keeps a session from starting in the workspace: its blocking
+    findings but those it starts without (a key of its environment, which the
+    session is told it lacks)."""
+    return [f for f in found.blocking if not getattr(f, "starts_without", False)]
+
+
 def why_blocked(found: Any) -> str:
     """One sentence for the first thing a workspace still needs here."""
-    first = found.blocking[0]
+    first = (refusing(found) or found.blocking)[0]
     name = str(getattr(first, "name", "") or getattr(first, "subject", "") or "").strip()
     return (f"\u201c{found.name}\u201d still needs \u201c{name}\u201d on this computer before a session can start." if name
             else f"\u201c{found.name}\u201d isn\u2019t ready on this computer yet, so no session can start.")
@@ -205,7 +212,7 @@ class Starts:
             except Exception:  # noqa: BLE001 — unknown is not "no"
                 logger.warning("summary: what workspace %s needs can't be told", name, exc_info=True)
                 return {"can": True, "workspace": name}
-            if not found.blocking:
+            if not refusing(found):
                 return {"can": True, "workspace": name}
             why = why or why_blocked(found)
         return {"can": False, "why": why}

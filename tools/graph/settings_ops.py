@@ -2188,6 +2188,10 @@ class CheckFinding:
     #: Exact commands that repair it, when the hook that found it can name
     #: them. A reader given these has nothing left to work out.
     fix: tuple[str, ...] = ()
+    #: Needed, but a session starts without it (a key of a workspace's
+    #: environment, which the session is told it lacks): counted, and never
+    #: the reason a start is refused.
+    starts_without: bool = False
 
 
 @dataclass
@@ -2721,6 +2725,7 @@ def check_setting(
                         help=str(getattr(issue, "help", "") or ""),
                         thing=str(getattr(issue, "thing", "") or ""),
                         fix=tuple(getattr(issue, "fix", ()) or ()),
+                        starts_without=bool(getattr(issue, "starts_without", False)),
                         **_remediation_kwargs(field_spec, issue=issue),
                     ))
                 if _passed is not None and not declared_findings:

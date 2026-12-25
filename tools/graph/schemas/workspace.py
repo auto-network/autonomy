@@ -121,11 +121,14 @@ class _VaultLinkIssue:
 
     __slots__ = ("kind", "detail", "field", "subject", "looked_in", "severity",
                  "frame", "remediation_id", "remediation_params",
-                 "name", "description")
+                 "name", "description", "starts_without")
 
     def __init__(self, *, detail, field, subject, name, description,
-                 kind="missing_vault_credential"):
+                 kind="missing_vault_credential", starts_without=False):
         self.kind = kind
+        # Needed, but a session starts without it (a key of its environment
+        # goes unset); a missing FILE refuses the start.
+        self.starts_without = starts_without
         self.detail = detail
         # The secret's display text as separate fields, so a reader never
         # parses ``detail``.
@@ -197,6 +200,84 @@ def vault_link_findings(links, org: str, *, exists=None) -> list:
         findings.append(_VaultLinkIssue(
             detail=detail, field=f"vault_links[{i}]", subject=key,
             name=name, description=description))
+    return findings
+
+
+def org_audited_entry_exists(org: str, name: str) -> bool:
+    """Whether *org*'s own audited vault holds *name* (bare). The launcher
+    opens an ``<org>:<name>`` key there first. An existence probe only; an
+    organization this computer has no copy of holds nothing here."""
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDBMissing
+    from .vault_credential import ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION
+
+    try:
+        return settings_ops._existing_base_id(
+            ORG_VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, name, org) is not None
+    except GraphDBMissing:
+        return False
+
+
+def env_credential_findings(env, org: str, *, links=(), exists=None, org_exists=None) -> list:
+    """``missing_vault_credential`` for each ``credential:<key>`` value of the
+    workspace's ``env`` whose entry is in neither vault the launcher opens it
+    from: the organization's own (for an ``<org>:<name>`` key), then the
+    personal audited vault. Without this a workspace that names a secret only
+    in its environment counted as ready and its session then went without it.
+    A key a vault link already names is that link's finding, counted once.
+    Existence probes only, nothing decrypted."""
+    from agents.env_sources import parse_workspace_env_source
+
+    if exists is None:
+        exists = audited_entry_exists
+    if org_exists is None:
+        org_exists = org_audited_entry_exists
+    from .vault_definition import read_definition
+    linked = {vault_link_key(org, link["vault"]) for link in (links or ())
+              if isinstance(link, dict) and isinstance(link.get("vault"), str)}
+    findings, seen = [], set()
+    for variable, source in sorted((env or {}).items()):
+        if not isinstance(source, str):
+            continue
+        parsed = parse_workspace_env_source(source)
+        if parsed.kind != "credential" or not parsed.valid:
+            continue
+        # As the launch reads it: the part before the colon is the row's
+        # writer's name for the organization (workspace_settings, entry_here).
+        from .github_credential import entry_here
+        key = entry_here(parsed.locator, org)
+        if key in linked or key in seen:
+            continue
+        seen.add(key)
+        owner, sep, bare = key.partition(":")
+        field = f"env.{variable}"
+        if sep and owner and bare:
+            try:
+                if org_exists(owner, bare):
+                    continue
+            except Exception as exc:
+                findings.append(_VaultLinkIssue(
+                    kind="unreadable_vault",
+                    detail=(f"could not read {owner}'s vault to look for {bare!r} "
+                            f"({type(exc).__name__}: {exc})"[:300]),
+                    field=field, subject=key, name=bare, description="",
+                    starts_without=True))
+                continue
+        present, unreadable = probe_audited_entry(key, exists, field=field, name=bare or key)
+        if unreadable is not None:
+            unreadable.starts_without = True
+            findings.append(unreadable)
+            continue
+        if present:
+            continue
+        defined = (read_definition(owner, bare) if sep and owner == org else None) or {}
+        name = str(defined.get("title") or bare or key)
+        description = str(defined.get("description") or "")
+        detail = (f"vault entry {key!r} for ${variable} is not in the vault"
+                  f" ({' — '.join(t for t in (name, description) if t)})")
+        findings.append(_VaultLinkIssue(
+            detail=detail, field=field, subject=key, name=name, description=description,
+            starts_without=True))
     return findings
 
 
@@ -659,11 +740,14 @@ class WorkspaceV1(SettingSchema):
 
     @classmethod
     def readiness_findings(cls, *, key, payload, org, read):
-        """Each declared vault link whose entry the audited vault lacks, and
-        each declared repository the launch has no credential to fetch."""
+        """Each declared vault link whose entry the audited vault lacks, each
+        ``credential:`` of its environment the vault lacks, and each declared
+        repository the launch has no credential to fetch."""
         if not isinstance(payload, dict) or not org:
             return ()
         findings = vault_link_findings(payload.get("vault_links") or (), org)
+        findings += env_credential_findings(
+            payload.get("env") or {}, org, links=payload.get("vault_links") or ())
         findings += repository_credential_findings(
             payload.get("repos") or (), org, read=read)
         return tuple(findings)
