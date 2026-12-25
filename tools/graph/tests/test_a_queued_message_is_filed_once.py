@@ -13,11 +13,16 @@ from tools.graph.ingest import ClaudeTurnExtractor, ingest_session_file
 
 class Transcript:
     def __init__(self):
-        self.lines, self.n = [], 0
+        self.lines, self.n, self.at = [], 0, 0
 
     def _add(self, **entry):
         self.n += 1
-        self.lines.append({"timestamp": f"2026-05-01T10:{self.n:02}:00Z", **entry})
+        self.lines.append({"timestamp": f"2026-05-01T10:{self.at // 60:02}:{self.at % 60:02}.{self.n:03}Z", **entry})
+        return self
+
+    def later(self):
+        """Two minutes go by."""
+        self.at += 120
         return self
 
     def queue(self, text): return self._add(type="queue-operation", operation="enqueue", content=text)
@@ -58,14 +63,17 @@ def test_also_when_the_reader_is_set_down_in_between(cut):
 @pytest.mark.parametrize("t, filed", [
     # two at once, taken up one after the other (the assistant had no way out)
     (Transcript().queue("Oil it").queue("Sweep up").next_up().next_up().user("Oil it").user("Sweep up"), ["Oil it", "Sweep up"]),
+    # the end of the answer is written after the queue was asked, before the entry
+    (Transcript().user("Count them").queue("Oil it").queue("Sweep up").next_up().next_up().claude("Nine ladders")
+     .user("Oil it").user("Sweep up"), ["Count them", "Oil it", "Sweep up", "Nine ladders"]),
     # sent and never taken up; and the same words typed later, by themselves
     (Transcript().queue("Lock the door").claude("Good night").user("Lock the door"),
      ["Lock the door", "Good night", "Lock the door"]),
     # said twice while it worked, and once more after
     (Transcript().queue("Go on now").queue("Go on now").into_the_turn("Go on now").into_the_turn("Go on now")
      .claude("On it now").user("Go on now"), ["Go on now", "Go on now", "On it now", "Go on now"]),
-    # taken up, but no entry came; after the answer the same words are new
-    (Transcript().queue("Lock the door").next_up().claude("Good night").user("Lock the door"),
+    # taken up, but no entry came; a while later the same words are new
+    (Transcript().queue("Lock the door").next_up().claude("Good night").later().user("Lock the door"),
      ["Lock the door", "Good night", "Lock the door"]),
     # what the program queues keeps its place and is filed as little as before
     (Transcript().queue("<task-notification>x</task-notification>").queue("Oil it").next_up()

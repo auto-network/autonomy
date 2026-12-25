@@ -10,6 +10,7 @@ import os
 import hashlib
 import logging
 import re
+from datetime import datetime
 import subprocess
 from pathlib import Path
 
@@ -290,6 +291,20 @@ def _said(text: str) -> str:
     return hashlib.sha1(_clean(text).encode("utf-8", "replace")).hexdigest()[:16]
 
 
+#: An entry follows the row that takes it from the queue within some hundredths
+#: of a second (110 of 110 in one long session); this is for a busy computer.
+TAKEN_UP_S = 60.0
+
+
+def _seconds(before: str, after: str) -> float:
+    """Between two rows of a transcript; without end when it can't be told."""
+    try:
+        first, then = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (before, after))
+        return (then - first).total_seconds()
+    except (ValueError, TypeError, AttributeError):
+        return float("inf")
+
+
 def _keep(state: dict, name: str, those: list) -> None:
     if those:
         state[name] = those
@@ -346,7 +361,7 @@ class ClaudeTurnExtractor:
     def from_state(cls, state: dict) -> "ClaudeTurnExtractor":
         return cls(state=state)
 
-    def _queued(self, op: str | None, text: str, filed: bool) -> bool:
+    def _queued(self, op: str | None, text: str, filed: bool, at: str) -> bool:
         """Follow the queue; whether this row repeats a message that is filed."""
         s, waiting = self._s, self._s.get("waiting") or []
         said = _said(text)
@@ -354,16 +369,19 @@ class ClaudeTurnExtractor:
         if op == "enqueue":
             waiting = [*waiting, [said, filed]]
         elif op == "dequeue" and waiting:
-            s["taken_up"] = [*(s.get("taken_up") or []), waiting[0]]
+            s["taken_up"] = [*(s.get("taken_up") or []), [*waiting[0], at]]
             waiting = waiting[1:]
         elif waiting and waiting[0][0] == said:
             again, waiting = waiting[0][1], waiting[1:]
         _keep(s, "waiting", waiting)
         return again
 
-    def _was_queued(self, text: str) -> bool:
-        """Whether this entry is one just taken from the queue, and filed there."""
-        taken = self._s.get("taken_up") or []
+    def _was_queued(self, text: str, at: str) -> bool:
+        """Whether this entry is one just taken from the queue, and filed there.
+        The end of the answer before it can stand between the two rows, so it
+        goes by the time: they are written together."""
+        taken = [one for one in self._s.get("taken_up") or [] if _seconds(one[2], at) <= TAKEN_UP_S]
+        _keep(self._s, "taken_up", taken)
         found = next((one for one in taken if one[0] == _said(text)), None)
         if found is not None:
             _keep(self._s, "taken_up", [one for one in taken if one is not found])
@@ -433,7 +451,7 @@ class ClaudeTurnExtractor:
             text = qcontent if isinstance(qcontent, str) else ""
             # Task notifications and command outputs are skipped
             filed = bool(text.strip()) and not text.startswith(("<task-notification", "<local-command", "<command-name"))
-            again = self._queued(entry.get("operation"), text, filed)
+            again = self._queued(entry.get("operation"), text, filed, ts)
             if filed:
                 from tools.dashboard.session_harness import claude_queue_message_id
 
@@ -498,9 +516,7 @@ class ClaudeTurnExtractor:
         s["total_output_tokens"] += usage.get("output_tokens", 0)
 
         number = _number_turn(s, text)
-        if etype == "assistant":
-            s.pop("taken_up", None)     # what was taken up stands before the answer to it
-        elif self._was_queued(text):
+        if etype == "user" and self._was_queued(text, ts):
             return None
         return {
             **number,
