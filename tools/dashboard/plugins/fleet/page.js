@@ -1103,13 +1103,20 @@ function remoteAccessControl(machine) {
     choiceError: '',
     machineName: '',
     domainName: '',
+    endings: ['serve.auto.network'],
+    ending: '',
+    ownName: '',
     tailnetOrigin: '',
     startChoice() {
       const st = this.status || {}, address = st.address || {};
       this.draft = this.mode() || 'local';
       this.choiceError = '';
       this.machineName = st.default_machine || address.app || '';
-      this.domainName = st.bound_label || address.default_slug || '';
+      this.domainName = st.bound_label || '';
+      this.endings = st.domains && st.domains.length ? st.domains : ['serve.auto.network'];
+      this.ending = this.endings[0];
+      this.ownName = '';
+      if (this.firstAddress() && !this.domainFixed()) this._proposeName(address.default_slug || '');
       this.tailnetOrigin = (this.mode() === 'tailscale' && st.origin) || st.tailnet_origin || '';
       this.choosing = true;
     },
@@ -1120,10 +1127,52 @@ function remoteAccessControl(machine) {
     firstAddress() { return !!this.status && !this.status.relay_origin && this.mode() !== 'autonomy'; },
     domainFixed() { return !!(this.status && this.status.bound_label); },
     addressShown() {
-      const a = (this.status && this.status.address) || null;
-      if (!a) return '';
-      return (this.machineName.trim().toLowerCase() || a.app) + '.' + (this.domainName.trim().toLowerCase() || a.default_slug) + '-' + a.suffix + '.' + a.zone;
+      const a = (this.status && this.status.address) || {}, name = this.domainName.trim().toLowerCase();
+      const machine = this.machineName.trim().toLowerCase() || a.app || 'home';
+      if (this.domainFixed()) return a.suffix ? machine + '.' + name + '-' + a.suffix + '.' + a.zone : '';
+      return name ? machine + '.' + name + '.' + this.ending : '';
     },
+    // The name an address on the network gets: proposed from the person's own,
+    // theirs already if they have one. Nothing goes out before they connect.
+    async _name(query) {
+      try {
+        const reply = await fetch('/api/network/remote-access/name?' + query, { cache: 'no-store' });
+        return (reply.ok && await reply.json()) || {};
+      } catch (e) { return {}; }
+    },
+    async _proposeName(whose) {
+      const said = await this._name('for=' + encodeURIComponent(whose));
+      if (said.domains && said.domains.length) { this.endings = said.domains; if (said.domains.indexOf(this.ending) < 0) this.ending = said.domains[0]; }
+      this.ownName = said.mine || '';
+      if (said.mine || !this.domainName) this.domainName = said.mine || said.suggested || '';
+    },
+    // Whether it can be had, asked before the connection for what is wrong
+    // with the name itself and after it for whether it is free.
+    async _nameFits(connected) {
+      const name = this.domainName.trim().toLowerCase();
+      if (!name) { this.choiceError = 'Choose a domain first.'; return false; }
+      const query = 'name=' + encodeURIComponent(name) + (this.ending !== this.endings[0] ? '&domain=' + encodeURIComponent(this.ending) : '');
+      let said = await this._name(query);
+      for (const wait of connected ? this.nameAgainMs : []) {
+        if (said.state && said.state !== 'unknown' && said.state !== 'not_asked') break;
+        await new Promise((done) => setTimeout(done, wait));
+        said = await this._name(query);
+      }
+      if (said.state === 'free' || said.state === 'yours') return true;
+      if (said.state === 'taken' || said.state === 'refused') {
+        this.choiceError = said.state === 'taken' ? 'That domain is taken. Try another.' : {
+          short: 'Your domain needs at least six characters.',
+          letters: 'Use small letters, digits and dashes for your domain.',
+          looks_alike: 'That is too close to a domain that is taken.',
+          reserved: 'That name is kept for Autonomy.',
+          have_one: said.mine ? 'You have ' + said.mine + ' already; one name each.' : 'You have a name already; one name each.',
+        }[said.reason] || 'That domain can\u2019t be had.';
+        return false;
+      }
+      if (connected) this.choiceError = 'Can\u2019t check names right now. Try again.';
+      return !connected;
+    },
+    nameAgainMs: [2000, 5000],
     choiceErrorText(error) {
       return {
         invalid_app_label: 'Use letters, digits and hyphens for this computer\u2019s name.',
@@ -1131,22 +1180,21 @@ function remoteAccessControl(machine) {
         origin_invalid: this.draft === 'tailscale' ? 'A Tailnet address ends in .ts.net.' : 'Open Autonomy on this computer to choose this.',
         origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
         through_gateway: 'Open Autonomy on this computer to change this.',
+        name_taken: 'Somebody took that domain a moment ago. Try another.',
+        name_refused: 'That domain can\u2019t be had.',
+        name_have_one: 'You have a name already; one name each.',
+        name_needed: 'Choose a domain first.',
+        name_unavailable: 'Can\u2019t check names right now. Try again.',
       }[error && error.code] || (error && error.detail) || (error && error.code
         ? 'That didn\u2019t work. Try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
     },
-    async _namesFit() {
-      const asked = [['app_label', this.machineName.trim().toLowerCase()]];
-      if (!this.domainFixed()) asked.push(['label', this.domainName.trim().toLowerCase()]);
-      for (const [what, name] of asked) {
-        if (!name) continue;
-        const reply = await fetch('/api/network/remote-access/label/check?' + what + '=' + encodeURIComponent(name), { cache: 'no-store' });
-        const said = ((await reply.json().catch(() => ({}))) || {})[what];
-        if (said && said.ok === false) {
-          this.choiceError = what === 'app_label' ? this.choiceErrorText({ code: 'invalid_app_label' }) : (said.reason || 'That name can\u2019t be used.');
-          return false;
-        }
-      }
-      return true;
+    async _machineFits() {
+      const name = this.machineName.trim().toLowerCase();
+      if (!name) return true;
+      const reply = await fetch('/api/network/remote-access/label/check?app_label=' + encodeURIComponent(name), { cache: 'no-store' });
+      const said = ((await reply.json().catch(() => ({}))) || {}).app_label;
+      if (said && said.ok === false) this.choiceError = this.choiceErrorText({ code: 'invalid_app_label' });
+      return !this.choiceError;
     },
     async applyMode() {
       if (!this.canChooseMode() || this.unchanged()) { this.choosing = false; return; }
@@ -1157,14 +1205,19 @@ function remoteAccessControl(machine) {
         const body = { mode };
         if (mode === 'tailscale') body.origin = this.tailnetOrigin.trim();
         if (mode === 'autonomy') {
+          const naming = this.firstAddress() && !this.domainFixed();
           if (this.firstAddress()) {
-            if (!(await this._namesFit())) return;
+            if (!(await this._machineFits()) || (naming && !(await this._nameFits(false)))) return;
             if (this.machineName.trim()) body.app_label = this.machineName.trim().toLowerCase();
-            if (this.domainName.trim() && !this.domainFixed()) body.label = this.domainName.trim().toLowerCase();
           }
           const registry = window.AutonomyRegistry;
           if (!registry || !registry.ensurePerson) { this.choiceError = 'This page didn\u2019t load completely. Reload it and try again.'; return; }
           if (!(await registry.ensurePerson({ reason: 'reach' }))) return;
+          if (naming) {
+            if (!(await this._nameFits(true))) return;
+            body.name = this.domainName.trim().toLowerCase();
+            if (this.ending !== this.endings[0]) body.domain = this.ending;
+          }
         }
         await this._call('POST', '/api/network/remote-access/publish', body);
         this.choosing = false;

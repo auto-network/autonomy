@@ -95,21 +95,19 @@ function welcomeApp() {
     // auto.network registers this dashboard there, which the person chooses
     // knowingly (graph://dcdba7fe-3f8; Mac run 2026-12-03, D4).
     reachChoice: '',
-    reachLabel: '',
-    reachLabelCheck: null,     // last label/check result
-    reachLabelBound: '',       // the persona's permanent label, when it has one
-    reachAddress: null,        // {app, default_slug, suffix, zone} for the live preview
-    names: null,               // {domain, mine}: the server gives out names of one's own
+    // The address, <this computer>.<their name>.<ending>. It stands there as
+    // soon as the network is chosen; the network is asked only after their yes.
+    names: null,               // {state, domains, mine}, what the dashboard says of names
     reachName: '',
-    reachNameCheck: null,      // the server's answer for reachName
+    reachNameTyped: false,     // changed by hand: no longer proposed from the person's name
+    reachNameCheck: null,      // {name, state, reason} for reachName
     reachNameTimer: null,
-    reachNameFailed: false,    // publish refused the name: today's kind of address is offered
-    reachNameOff: false,       // the person took today's kind of address instead
-    reachRegistered: false,    // the registration offer was answered yes on this page
+    reachUnder: '',            // the ending they chose, '' is the first one
+    reachRegistered: false,    // connected with the network, as far as this page knows
     reachNameRetryMs: [2000, 5000],   // asked again after 'unknown' before saying it
     reachAskingNames: false,   // asking the server for names right after registering
     // The address's first piece names this computer (operator, 2026-12-04):
-    // home.maya-….serve.auto.network, prefilled from the machine's name.
+    // home.maya-chen.serve.auto.network, prefilled from the machine's name.
     reachMachine: '',
     reachMachineCheck: null,
     reachMachineTimer: null,
@@ -120,7 +118,6 @@ function welcomeApp() {
     reachError: '',
     reachStatus: null,         // live status while the relay publish converges
     reachTimer: null,
-    reachLabelTimer: null,
     reachPolls: 0,             // polls so far: 2 s for two minutes, then 10 s, then stops at the gate
     reachPollingStopped: false,
     // Software updates (design c35fe726; operator decision D8): check and
@@ -486,11 +483,11 @@ function welcomeApp() {
       await this.refresh();
       if (this.hasIdentity) this.forgetBegun();
       else if (this.newOrder && this.heldName) this.refreshReach();       // what the choice proposes, as after Continue
-      if (this.$watch) this.$watch('reachChoice', () => this.keepBegun());
+      if (this.$watch) this.$watch('reachChoice', (way) => { this.keepBegun(); if (way === 'autonomy' && !this.names) this.loadNames(); });
       if (this.lookWhetherBack) await this.lookWhetherBack();
       this.returnFrom = this.step === 'reach-wait' ? 2 : this.step;
       this.loadUpdatePref();
-      this.loadNamesIfRegistered();   // only after their yes to auto.network
+      if (this.heldName || this.userName) this.loadNames();
       if (this.fleetEnrollment) {
         await this.resumeFleetEnrollment();
         this.fleetResumeTimer = setInterval(
@@ -653,15 +650,8 @@ function welcomeApp() {
     reachSettle() {
       if (this.reach && !this.reach.recorded) {
         // Not recorded yet: the status carries what the question needs.
-        this.reachLabelBound = this.reach.bound_label || '';
-        this.reachAddress = this.reach.address || null;
-        if (!this.reachLabel && this.reachAddress && this.reachAddress.default_slug) {
-          // Start from the name the person gave; they can change it.
-          this.reachLabel = this.reachAddress.default_slug;
-          this.checkReachLabel();
-        }
         if (!this.reachMachine) {
-          this.reachMachine = this.reach.default_machine || (this.reachAddress && this.reachAddress.app) || 'dashboard';
+          this.reachMachine = this.reach.default_machine || 'home';
           this.checkReachMachine();
         }
         if (!this.reachOrigin && this.reach.tailnet_origin) this.reachOrigin = this.reach.tailnet_origin;
@@ -673,7 +663,7 @@ function welcomeApp() {
       // may outlive the welcome rail.
       if (this.reachTimer) clearInterval(this.reachTimer);
       this.reachTimer = null;
-      if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
+      if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       if (this.reachMachineTimer) clearTimeout(this.reachMachineTimer);
       if (this.imagesTimer) clearTimeout(this.imagesTimer);
       if (this.firstTimer) clearTimeout(this.firstTimer);
@@ -683,39 +673,41 @@ function welcomeApp() {
       if (this.handoffTimer) clearInterval(this.handoffTimer);
       if (this.signinTimer) clearInterval(this.signinTimer);
     },
-    // ── A name of one's own under the network's domain (operator,
-    //    2026-12-23). The server says on arrival whether it gives names out
-    //    and which one this person has; 'unknown' or an older dashboard
-    //    without the call means today's kind of address, never a dead end.
-    namesMode() { return !!this.names && !this.reachNameOff; },
-    // Asking for names starts the connection to auto.network, so on arrival
-    // it is asked only when the person has said yes to registering (another
-    // computer of theirs, or earlier); otherwise only right after that yes.
-    async loadNamesIfRegistered() {
-      try {
-        var response = await fetch('/api/network/registration-choice', { cache: 'no-store' });
-        if (!response.ok) return;
-        var body = await response.json().catch(function () { return {}; });
-        if (body && body.registry === true) await this.loadNames();
-      } catch (e) { /* not asked */ }
-    },
+    // ── A name of one's own on the network ─────────────────────────────
+    // What the dashboard proposes for the person's name, under which endings,
+    // and which name they have already. Before their yes to the network it
+    // answers by itself and nothing goes out.
     async loadNames() {
+      var whose = this.heldName || this.userName || '';
       try {
-        var response = await fetch('/api/network/remote-access/name', { cache: 'no-store' });
-        if (!response.ok) return;
-        var body = await response.json().catch(function () { return {}; });
-        if (!body || body.state !== 'ready' || !body.domain) return;
-        this.names = { domain: body.domain, mine: body.mine || null };
-        // 'ready' is only answered once registered: not offered again.
-        this.reachRegistered = true;
-        if (body.mine) { this.reachName = body.mine; this.reachNameCheck = { name: body.mine, state: 'yours' }; }
-      } catch (e) { /* today's kind of address */ }
+        var response = await fetch('/api/network/remote-access/name?for=' + encodeURIComponent(whose), { cache: 'no-store' });
+        var body = response.ok ? await response.json().catch(function () { return null; }) : null;
+        if (!body || !body.state || whose !== (this.heldName || this.userName || '')) return;
+        this.names = { state: body.state, domains: body.domains && body.domains.length ? body.domains : null, mine: body.mine || null };
+        if (body.state === 'ready') this.reachRegistered = true;
+        var name = body.mine || (this.reachNameTyped ? this.reachName : body.suggested || '');
+        if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
+      } catch (e) { /* asked again with Continue */ }
+    },
+    reachEndings() { return (this.names && this.names.domains) || ['serve.auto.network']; },
+    reachEnding() { return this.reachEndings().indexOf(this.reachUnder) > 0 ? this.reachUnder : this.reachEndings()[0]; },
+    chooseEnding(under) { this.reachUnder = under; this.checkReachName(); },
+    reachNameWanted() { return (this.reachName || '').trim().toLowerCase(); },
+    // One question about the name as it stands there. No answer before the
+    // network is connected says nothing against it; afterwards it is 'unknown'.
+    async askReachName(name) {
+      var url = '/api/network/remote-access/name?name=' + encodeURIComponent(name);
+      if (this.reachEnding() !== this.reachEndings()[0]) url += '&domain=' + encodeURIComponent(this.reachEnding());
+      try {
+        var response = await fetch(url, { cache: 'no-store' });
+        var answer = response.ok ? await response.json().catch(function () { return null; }) : null;
+        if (answer && answer.state) return answer;
+      } catch (e) { /* no answer */ }
+      return this.reachRegistered ? { name: name, state: 'unknown' } : { name: name, state: 'not_asked', unjudged: true };
     },
     checkReachName() {
-      var self = this;
-      var name = (this.reachName || '').trim().toLowerCase();
+      var self = this, name = this.reachNameWanted(), under = this.reachEnding();
       this.reachNameCheck = null;
-      this.reachNameFailed = false;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       if (!name) return;
       // 'unknown' can come from typing fast (one question a second) or a
@@ -723,23 +715,37 @@ function welcomeApp() {
       var waits = [250].concat(this.reachNameRetryMs);
       var ask = function (i) {
         self.reachNameTimer = setTimeout(async function () {
-          var answer;
-          try {
-            var response = await fetch('/api/network/remote-access/name?name=' + encodeURIComponent(name), { cache: 'no-store' });
-            answer = response.ok ? await response.json().catch(function () { return null; }) : null;
-          } catch (e) { answer = null; }
-          if ((self.reachName || '').trim().toLowerCase() !== name) return;   // superseded
-          if ((!answer || !answer.state || answer.state === 'unknown') && i + 1 < waits.length) { ask(i + 1); return; }
-          self.reachNameCheck = answer && answer.state ? answer : { name: name, state: 'unknown' };
+          var answer = await self.askReachName(name);
+          if (self.reachNameWanted() !== name || self.reachEnding() !== under) return;   // superseded
+          if (answer.state === 'unknown' && i + 1 < waits.length) { ask(i + 1); return; }
+          self.reachNameCheck = answer;
         }, waits[i]);
       };
       ask(0);
     },
+    // Connected: whether the name that stands there can be had. Only then the
+    // address is made; otherwise the page says why, with the name still in it.
+    async reachNameHad() {
+      this.reachAskingNames = true;
+      if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
+      try {
+        await this.loadNames();
+        if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
+        var name = this.reachNameWanted(), waits = [0].concat(this.reachNameRetryMs), answer = { name: name, state: 'unknown' };
+        for (var i = 0; name && answer.state === 'unknown' && i < waits.length; i++) {
+          if (waits[i]) await new Promise(function (r) { setTimeout(r, waits[i]); });
+          answer = await this.askReachName(name);
+        }
+        // Connected, and the dashboard hasn't noticed: no judgement either.
+        this.reachNameCheck = answer.state === 'not_asked' ? { name: name, state: 'unknown' } : answer;
+        return this.reachNameOk();
+      } finally { this.reachAskingNames = false; }
+    },
     reachNameText() {
-      var name = (this.reachName || '').trim();
-      if (!name) return '';
+      if (!this.reachNameWanted()) return '';
       var c = this.reachNameCheck;
       if (!c) return 'Checking…';
+      if (c.state === 'not_asked') return 'Checked for availability after you connect.';
       if (c.state === 'free') return 'Free.';
       if (c.state === 'yours') return 'This is your name.';
       if (c.state === 'taken') return 'Taken. Try another.';
@@ -750,29 +756,21 @@ function welcomeApp() {
         reserved: 'That name is kept for Autonomy.',
         have_one: c.mine ? 'You have ' + c.mine + ' already; one name each.' : 'You have a name already; one name each.',
       }[c.reason] || 'That name can\u2019t be had.';
-      return 'This can\u2019t be checked right now. If you go on, your address gets a few letters and digits added.';
+      return 'Can\u2019t check names right now.';
     },
     reachNameTone() {
       var c = this.reachNameCheck;
-      return c && (c.state === 'free' || c.state === 'yours') ? 'ok' : (c && c.state !== 'unknown' ? 'bad' : '');
+      return !c || c.state === 'not_asked' ? '' : c.state === 'free' || c.state === 'yours' ? 'ok' : 'bad';
     },
     reachNameOk() {
       var c = this.reachNameCheck;
-      var name = (this.reachName || '').trim().toLowerCase();
-      return !!(c && name && (c.state === 'free' || c.state === 'yours'));
+      return !!(c && this.reachNameWanted() && (c.state === 'free' || c.state === 'yours'));
     },
+    // The address as it will read, while nothing speaks against the name.
     reachNameAddress() {
-      if (!this.names || !this.reachNameOk()) return '';   // only an address they'll get
-      var name = (this.reachName || '').trim().toLowerCase();
-      if (!name) return '';
-      var machine = (this.reachMachine || '').trim().toLowerCase() || (this.reachAddress && this.reachAddress.app) || 'home';
-      return machine + '.' + name + '.' + this.names.domain;
-    },
-    useTodaysAddress() {
-      this.reachNameOff = true;
-      this.reachNameFailed = false;
-      this.reachError = '';
-      return this.submitReach();
+      var c = this.reachNameCheck, name = this.reachNameWanted();
+      if (!name || (c && (c.state === 'taken' || c.state === 'refused'))) return '';
+      return ((this.reachMachine || '').trim().toLowerCase() || 'home') + '.' + name + '.' + this.reachEnding();
     },
     // A check that brought no judgement on the name (nobody is signed in just
     // then, or no answer) is no refusal: nothing is said, Continue stays, and
@@ -783,22 +781,15 @@ function welcomeApp() {
     // Asked again once somebody is signed in.
     reachCheckAgain() {
       if (this.reachMachineCheck && this.reachMachineCheck.unjudged) this.checkReachMachine();
-      if (this.reachLabelCheck && this.reachLabelCheck.unjudged) this.checkReachLabel();
+      if (!this.names) this.loadNames();
+      else if (this.reachNameCheck && this.reachNameCheck.unjudged) this.checkReachName();
     },
     reachCanSubmit() {
-      if (this.reachChoice === 'autonomy' && this.namesMode()) {
-        var m = (this.reachMachine || '').trim().toLowerCase();
-        var mOk = !m || this.reachMayPass(this.reachMachineCheck, m);
-        // A name that can't be checked goes on with today's kind of address.
-        var c = this.reachNameCheck;
-        return mOk && (this.reachNameOk() || !!(c && c.state === 'unknown'));
-      }
       if (this.reachChoice === 'autonomy') {
-        var label = (this.reachLabel || '').trim();
-        var labelOk = !label || this.reachMayPass(this.reachLabelCheck, label.toLowerCase());
         var machine = (this.reachMachine || '').trim().toLowerCase();
         var machineOk = !machine || this.reachMayPass(this.reachMachineCheck, machine);
-        return labelOk && machineOk;
+        var check = this.reachNameCheck;
+        return machineOk && !!this.reachNameWanted() && !!check && check.state !== 'taken' && check.state !== 'refused';
       }
       if (this.reachChoice === 'tailscale') return /^https?:\/\/[^\s/]+$/.test((this.reachOrigin || '').trim());
       return this.reachChoice === 'local';
@@ -806,15 +797,8 @@ function welcomeApp() {
     reachSubmitText() {
       if (this.reachAskingNames) return 'One moment…';
       if (this.reachBusy) return 'Publishing…';
+      if (this.reachChoice === 'autonomy' && this.reachNameCheck && this.reachNameCheck.state === 'unknown') return 'Try again';
       return 'Continue';
-    },
-    reachLabelText() {
-      var label = (this.reachLabel || '').trim();
-      if (!label) return '';
-      if (!this.reachLabelCheck) return 'Checking…';
-      if (this.reachLabelCheck.ok) return 'Available';
-      if (this.reachLabelCheck.unjudged) return '';
-      return this.reachLabelCheck.reason || 'Not available.';
     },
     reachMachineText() {
       var machine = (this.reachMachine || '').trim();
@@ -842,22 +826,15 @@ function welcomeApp() {
         }
       }, 250);
     },
-    checkReachLabel() {
-      var self = this;
-      var label = (this.reachLabel || '').trim();
-      this.reachLabelCheck = null;
-      if (this.reachLabelTimer) clearTimeout(this.reachLabelTimer);
-      if (!label) return;
-      this.reachLabelTimer = setTimeout(async function () {
-        try {
-          var response = await fetch('/api/network/remote-access/label/check?label=' + encodeURIComponent(label), { cache: 'no-store' });
-          var body = await response.json().catch(function () { return {}; });
-          if ((self.reachLabel || '').trim() !== label) return;   // superseded
-          self.reachLabelCheck = (body && body.label) || { ok: false, label: label.toLowerCase(), unjudged: true };
-        } catch (e) {
-          self.reachLabelCheck = { ok: false, label: label.toLowerCase(), unjudged: true };
-        }
-      }, 250);
+    // Connected already, on this page, earlier or on another computer of theirs.
+    async reachConnected() {
+      if (this.reachRegistered) return true;
+      try {
+        var response = await fetch('/api/network/registration-choice', { cache: 'no-store' });
+        var now = response.ok ? await response.json().catch(function () { return {}; }) : {};
+        this.reachRegistered = !!now && now.registry === true && now.bound === true;
+      } catch (e) { /* asked: registering twice is registering once */ }
+      return this.reachRegistered;
     },
     async submitReach() {
       if (this.reachBusy || !this.reachCanSubmit()) return;
@@ -875,7 +852,7 @@ function welcomeApp() {
       // The Autonomy Network needs this dashboard registered with
       // auto.network: the one opt-in for that is offered here, explained,
       // and declining keeps the dashboard on this machine with no error.
-      if (this.reachChoice === 'autonomy' && !this.reachRegistered) {
+      if (this.reachChoice === 'autonomy' && !(await this.reachConnected())) {
         // Never past registering because its script wasn't there yet.
         var t0 = Date.now();
         while (!window.AutonomyRegistry && Date.now() - t0 < this.scriptWait) {
@@ -899,22 +876,15 @@ function welcomeApp() {
         }
         this.reachRegistered = true;
       }
-      // Names can be asked only once registered: if the server gives them
-      // out, choosing one comes before publishing; else today's kind.
-      if (this.reachChoice === 'autonomy' && !this.names && !this.reachNameOff) {
-        this.reachAskingNames = true;
-        try { await this.loadNames(); } finally { this.reachAskingNames = false; }
-        if (this.namesMode() && !this.reachNameOk()) {
-          this.reachBusy = false;
-          return;
-        }
+      if (this.reachChoice === 'autonomy' && !(await this.reachNameHad())) {
+        this.reachBusy = false;
+        return;
       }
       var body = { mode: this.reachChoice };
-      if (this.reachChoice === 'autonomy' && (this.reachLabel || '').trim()) body.label = this.reachLabel.trim().toLowerCase();
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
-      if (this.reachChoice === 'autonomy' && this.namesMode() && this.reachNameOk()) {
-        body.name = this.reachName.trim().toLowerCase();
-        delete body.label;
+      if (this.reachChoice === 'autonomy') {
+        body.name = this.reachNameWanted();
+        if (this.reachEnding() !== this.reachEndings()[0]) body.domain = this.reachEnding();
       }
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {
@@ -925,14 +895,13 @@ function welcomeApp() {
         });
         var payload = await response.json().catch(function () { return {}; });
         if (response.status === 409 && /^name_/.test(String(payload.error || ''))) {
-          // Nothing was changed; the name couldn't be had: say why, and offer
-          // today's kind of address in one tap.
-          this.reachNameFailed = true;
+          // Nothing was changed; the name couldn't be had: say why.
           throw new Error({
-            name_taken: 'Somebody took that name a moment ago. Choose another, or go on without one.',
-            name_refused: 'That name can\u2019t be had. Choose another, or go on without one.',
+            name_taken: 'Somebody took that name a moment ago. Choose another.',
+            name_refused: 'That name can\u2019t be had. Choose another.',
             name_have_one: 'You have a name already; one name each.',
-          }[payload.error] || 'Names can\u2019t be given out right now. Go on without one.');
+            name_needed: 'Choose a name first.',
+          }[payload.error] || 'Can\u2019t check names right now. Try again.');
         }
         if (!response.ok || payload.ok === false) {
           throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
@@ -1020,19 +989,6 @@ function welcomeApp() {
     },
     checkReachAgain() {
       this.pollReach();
-    },
-    // The address as it will read, with the part the person types filled in:
-    // dashboard.<name>-<fixed suffix>.serve.auto.network.
-    reachPreview() {
-      var a = this.reachAddress;
-      if (!a || !a.suffix) return null;
-      var slug = (this.reachLabel || '').trim().toLowerCase() || a.default_slug || '';
-      // The fixed digest is shortened so the address reads at a glance; the
-      // full address is the tooltip.
-      var short = a.suffix.length > 9 ? a.suffix.slice(0, 4) + '\u2026' + a.suffix.slice(-4) : a.suffix;
-      var machine = (this.reachMachine || '').trim().toLowerCase() || a.app;
-      return { before: machine + '.', slug: slug, after: '-' + short + '.' + a.zone,
-               full: machine + '.' + slug + '-' + a.suffix + '.' + a.zone };
     },
     // The splash before step 1 sets the stage once per dashboard address
     // (operator, 2026-12-04); Get started goes straight to step 1.
@@ -1399,6 +1355,7 @@ function welcomeApp() {
       this.userName = name;
       if (this.picture) this.picture.name = name;
       this.keepBegun();
+      this.loadNames();
       // What the choice proposes (this computer's name, the address) is asked
       // for now; before there is a key the step stays the choice either way.
       if (!this.reach) this.refreshReach();

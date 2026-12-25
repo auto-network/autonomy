@@ -117,7 +117,8 @@
        <template x-if="draft==='autonomy' && firstAddress()">
         <div class="ra-names" data-testid="remote-access-names">
          <label><span>This computer’s name</span><input class="rename-input" x-model="machineName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-         <label x-show="!domainFixed()"><span>Your domain</span><input class="rename-input" x-model="domainName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <label x-show="!domainFixed()"><span>Your domain</span><input class="rename-input" x-model="domainName" :readonly="!!ownName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <label x-show="!domainFixed()"><span>Ending</span><select class="rename-input" x-model="ending" :disabled="!!ownName" data-testid="remote-access-ending"><template x-for="end in endings" :key="end"><option :value="end" x-text="'.' + end"></option></template></select></label>
          <p class="ra-link" x-show="addressShown()" x-text="addressShown()"></p>
         </div>
        </template>

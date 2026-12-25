@@ -38,7 +38,8 @@ const scenario = JSON.parse(process.env.SCENARIO);
 const calls = [];
 global.fetch = async (url, init) => {
   calls.push({ url, method: (init && init.method) || 'GET', body: init && init.body ? JSON.parse(init.body) : null });
-  const reply = scenario.replies[url.split('?')[0]] || { ok: true, status: scenario.status };
+  const told = scenario.replies[url.split('?')[0]];
+  const reply = Array.isArray(told) ? (told.length > 1 ? told.shift() : told[0]) : told || { ok: true, status: scenario.status };
   if (reply.throws) throw new TypeError(reply.throws);
   return { ok: reply.http !== false, status: reply.http === false ? 502 : 200, json: async () => reply };
 };
@@ -60,7 +61,9 @@ global.fetch = async (url, init) => {
     if (step === 'credentials') { window.AutonomyProfileSheet = { openCredentials() { out.credentials = (out.credentials || 0) + 1; } }; c.openCredentials(); }
     if (step.mode) {
       window.AutonomyRegistry = step.noRegistry ? undefined : { ensurePerson: async (o) => { calls.push({ asked: o.reason }); return step.yes !== false; } };
-      c.startChoice(); c.draft = step.mode;
+      c.nameAgainMs = [1, 1];
+      c.startChoice(); await new Promise((done) => setTimeout(done, 5)); c.draft = step.mode;
+      if (step.ending) c.ending = step.ending;
       if (step.machine !== undefined) c.machineName = step.machine;
       if (step.domain !== undefined) c.domainName = step.domain;
       if (step.tailnet !== undefined) c.tailnetOrigin = step.tailnet;
@@ -157,35 +160,41 @@ def test_another_fleet_machine_is_named_on_every_call_and_cannot_switch_mode():
 
 
 PUBLISH, CHECK = "/api/network/remote-access/publish", "/api/network/remote-access/label/check"
+NAME = "/api/network/remote-access/name"
+PROPOSED = {"state": "not_asked", "domains": ["serve.example.net", "home.example.org"], "suggested": "maya-chen", "mine": None}
+FREE = {"state": "free"}
 AT_HOME = {"mode": "local", "origin": "http://localhost", "recorded": True, "bound_label": None, "default_machine": "studio",
            "tailnet_origin": "https://studio.tail1234.ts.net",
            "address": {"app": "dashboard", "default_slug": "maya", "suffix": "4f1c", "zone": "serve.example.net"}}
 
 
 def _change(status, *steps, **replies):
-    out = _run({"machine": LOCAL, "status": {**AT_HOME, **status}, "replies": replies, "steps": list(steps)})
-    return out, [c for c in out["calls"] if "asked" in c or "label/check" in c["url"] or c["url"].endswith("/publish")]
+    out = _run({"machine": LOCAL, "status": {**AT_HOME, **status}, "replies": {NAME: [PROPOSED, {"state": "not_asked"}, FREE], **replies}, "steps": list(steps)})
+    return out, [c for c in out["calls"] if "asked" in c or "label/check" in c["url"] or "/name?" in c["url"] or c["url"].endswith("/publish")]
 
 
 def test_from_this_computer_only_to_the_network_the_question_comes_before_the_address():
     out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
-    assert out["names"] is True and out["shown"] == "studio.maya-4f1c.serve.example.net"
-    assert [c["url"].split("?")[1] for c in calls[:2]] == ["app_label=studio", "label=maya"]
-    assert calls[2:] == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy", "app_label": "studio", "label": "maya"}}]
+    assert out["names"] is True and out["shown"] == "studio.maya-chen.serve.example.net", "no letters and digits"
+    assert [c.get("asked") or c["url"].split("?")[-1] for c in calls] == ["for=maya", "app_label=studio", "name=maya-chen", "reach", "name=maya-chen", PUBLISH]
+    assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio", "name": "maya-chen"}
     assert out["after_steps"]["choosing"] is False and out["after_steps"]["choiceError"] == ""
 
 
 def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_again():
     for step, replies, said, asked in (
             ({"mode": "autonomy", "yes": False}, {}, "", 1), ({"mode": "autonomy", "noRegistry": True}, {}, "Reload it", 0),
-            ({"mode": "autonomy", "domain": "autonomy"}, {CHECK: {"ok": True, "label": {"ok": False, "reason": "That is reserved."}}}, "That is reserved.", 0),
+            ({"mode": "autonomy", "domain": ""}, {}, "Choose a domain first.", 0),
+            ({"mode": "autonomy", "domain": "maya"}, {NAME: [PROPOSED, {"state": "refused", "reason": "short"}]}, "at least six", 0),
+            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, {"state": "taken"}]}, "taken", 1),
+            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, {"state": "unknown"}]}, "check names right now", 1),
             ({"mode": "autonomy", "machine": "my mac"}, {CHECK: {"ok": True, "app_label": {"ok": False}}}, "Use letters, digits", 0)):
         out, calls = _change({}, step, **replies)
         assert not any(c.get("url") == PUBLISH for c in calls) and sum("asked" in c for c in calls) == asked, step
         after = out["after_steps"]
         assert said in after["choiceError"] and after["choosing"] is True and after["busy"] is None, step
-    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "label_taken", "detail": "Somebody has it."}})
-    assert out["after_steps"]["choiceError"] == "Somebody has it." and out["after_steps"]["choosing"] is True
+    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "name_taken"}})
+    assert out["after_steps"]["choiceError"].startswith("Somebody took that domain") and out["after_steps"]["choosing"] is True
     # No code of ours and no words of the browser's are shown.
     for reply, says in (({"http": False, "ok": False, "error": "reservation_conflict"}, "That didn’t work. Try again."), ({"throws": "Failed to fetch"}, "didn’t answer just now")):
         out, _calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: reply})
@@ -196,7 +205,16 @@ def test_an_address_they_had_comes_back_without_names_to_choose():
     out, calls = _change({"relay_publication": "paused", "relay_origin": ORIGIN}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}})
     assert out["names"] is False and calls == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy"}}]
     out, calls = _change({"bound_label": "maya"}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
+    assert out["shown"] == "studio.maya-4f1c.serve.example.net" and not any("/name?" in c.get("url", "") for c in calls)
     assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio"}, "a domain is never chosen twice"
+
+
+def test_another_ending_goes_along_and_a_name_they_have_is_theirs():
+    out, calls = _change({}, {"mode": "autonomy", "ending": "home.example.org"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
+    assert out["shown"] == "studio.maya-chen.home.example.org" and calls[-2]["url"].endswith("name=maya-chen&domain=home.example.org")
+    assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio", "name": "maya-chen", "domain": "home.example.org"}
+    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, NAME: [{**PROPOSED, "state": "ready", "mine": "boat-lore"}, {"state": "yours"}]})
+    assert calls[-1]["body"]["name"] == "boat-lore"
 
 
 def test_an_address_that_never_came_can_be_asked_for_again_and_a_live_one_is_left_alone():

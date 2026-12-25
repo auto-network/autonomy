@@ -185,9 +185,9 @@ function choicePage({ offer = 'chosen', names = null, publish = 'ok' } = {}) {
     return { ok: true, json: async () => ({}) };
   };
   p.newOrder = true; p.hasIdentity = false; p.heldName = 'Maya Chen'; p.reach = null;
-  p.reachChoice = 'autonomy'; p.reachCanSubmit = () => true; p.reachLabel = 'maya'; p.reachMachine = 'home';
-  if (names) { p.loadNames = async function () { this.names = names; }; p.namesMode = () => true; p.reachNameOk = () => false; }
-  else { p.reachNameOff = true; }
+  p.reachChoice = 'autonomy'; p.reachCanSubmit = () => true; p.reachName = 'maya-chen'; p.reachMachine = 'home';
+  p.loadNames = async function () { this.names = names; };
+  p.askReachName = async (name) => ({ name, state: names ? 'taken' : 'free' });
   return p;
 }
 
@@ -237,6 +237,7 @@ function atTheChoice({ offer = 'chosen', names = null, publish }) {
     return { ok: true, json: async () => (url === '/api/identity/status' ? { personal_identity: { display_name: 'Maya Chen' } } : {}) };
   };
   p.loadNames = async function () { if (names) this.names = names; };
+  p.reachName = 'maya-chen'; p.askReachName = async (name) => ({ name, state: 'free' });
   p.nameDraft = 'Maya Chen'; p.nameContinue();
   p.reachChoice = 'autonomy'; p.reachCanSubmit = () => true;
   return { p, steps };
@@ -256,43 +257,54 @@ it('Go back from the relay page: the choice stands as it was, and the next tap a
 /** The choice with its real checks of the names; *signedIn* says whether they are answered. */
 function withNames(offers, published = []) {
   const { p } = page({ held: 'none', key: { beginHeld: async () => {
-    // As it really comes: the status is read, and the names asked about, before there is a sign-in.
-    p.reach = { recorded: false, default_machine: 'studio', address: { default_slug: 'maya', app: 'home' } };
-    p.reachSettle(); await p.clock();
+    // As it really comes: between the key and its sign-in nobody is answered.
+    p.signedIn = false;
+    p.reach = { recorded: false, default_machine: 'studio', address: null };
+    p.reachSettle(); p.loadNames(); p.checkReachName(); await p.clock();
     p.signedIn = true; return { ok: true };
   } } });
   const clocks = [];
   p.clock = async () => { clocks.splice(0).forEach((f) => f()); for (let i = 0; i < 6; i++) await tick(); };
   const real = global.setTimeout;
   p.refreshReach = async function () {};
-  p.asked = []; p.signedIn = false; p.startReachPolling = () => {};
+  p.asked = []; p.signedIn = true; p.startReachPolling = () => {};
   window.dispatchEvent = () => {};
-  window.AutonomyRegistry = { offer: async () => { p.asked.push('offer'); return offers.shift(); } };
+  window.AutonomyRegistry = { offer: async () => { p.asked.push('offer'); const said = offers.shift(); p.connected = said === 'chosen'; return said; } };
   global.fetch = async (url, options) => {
     if (url.startsWith('/api/network/remote-access/label/check')) {
       p.asked.push(p.signedIn ? 'check' : 'check refused');
-      const q = new URLSearchParams(url.split('?')[1]), name = q.get('app_label') || q.get('label');
+      const name = new URLSearchParams(url.split('?')[1]).get('app_label');
       if (!p.signedIn) return { ok: false, status: 401, json: async () => ({ error: 'authentication required' }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, [q.get('app_label') ? 'app_label' : 'label']: { ok: name !== 'platform', label: name, reason: 'That is reserved.' } }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, app_label: { ok: true, label: name } }) };
+    }
+    if (url.startsWith('/api/network/remote-access/name')) {
+      const q = new URLSearchParams(url.split('?')[1]);
+      p.asked.push(p.signedIn ? 'name' : 'name refused');
+      if (!p.signedIn) return { ok: false, status: 401, json: async () => ({ error: 'authentication required' }) };
+      if (q.has('for')) return { ok: true, json: async () => ({ state: p.connected ? 'ready' : 'not_asked', domains: ['serve.example.net'], suggested: q.get('for').toLowerCase().replace(' ', '-'), mine: null }) };
+      return { ok: true, json: async () => (q.get('name') === 'autonomy' ? { state: 'refused', reason: 'reserved' } : { name: q.get('name'), state: p.connected ? 'free' : 'not_asked' }) };
     }
     if (url === '/api/network/remote-access/publish') { p.asked.push('publish ' + JSON.parse(options.body).mode); return published.shift() || { ok: true, json: async () => ({ ok: true, remote_access: { mode: 'local', recorded: true } }) }; }
     return { ok: true, json: async () => ({}) };
   };
   p.newOrder = true; p.hasIdentity = false; p.heldName = 'Maya Chen'; p.reach = null; p.reachChoice = 'autonomy';
-  p.loadNames = async function () {};
-  p.with = async (go) => { global.setTimeout = (f, ms) => (ms === 250 ? (clocks.push(f), 0) : real(f, ms)); try { return await go(); } finally { global.setTimeout = real; } };
+  // Before the key the dashboard is open, and proposes.
+  p.look = async () => { await p.loadNames(); await p.clock(); };
+  p.with = async (go) => { global.setTimeout = (f, ms) => (ms === 250 ? (clocks.push(f), 0) : real(f, ms)); try { await p.look(); return await go(); } finally { global.setTimeout = real; } };
   return p;
 }
-const bright = (p) => [p.step, p.reachBusy, p.reachCanSubmit(), p.reachMachineText(), p.reachLabelText(), p.reachError];
+const LATER = 'Checked for availability after you connect.';
+const bright = (p) => [p.step, p.reachBusy, p.reachCanSubmit(), p.reachMachineText(), p.reachNameText(), p.reachError];
 
 it('Continue, Go back, Continue, Confirm: nothing red, and it goes on to publish', async () => {
   const p = withNames(['back', 'chosen']);
   await p.with(async () => {
+    assert.deepEqual([p.reachName, p.reachNameText(), p.reachCanSubmit()], ['maya-chen', LATER, true]);
     await p.submitReach();
-    assert.ok(p.asked.includes('check refused'), 'the names were asked about while nobody was signed in');
+    assert.ok(p.asked.includes('check refused') && p.asked.includes('name refused'), 'the names were asked about while nobody was signed in');
     assert.deepEqual([p.step, p.reachBusy, p.reachMachineText()], [2, false, '']);
     await p.clock();
-    assert.deepEqual(bright(p), [2, false, true, '', 'Available', '']);
+    assert.deepEqual(bright(p), [2, false, true, '', LATER, '']);
     await p.submitReach();
   });
   assert.equal(p.asked.filter((x) => x === 'offer').length, 2);
@@ -301,8 +313,8 @@ it('Continue, Go back, Continue, Confirm: nothing red, and it goes on to publish
 
 it('and with no answer about the names at all Continue stays as well', async () => {
   const p = withNames(['back', 'chosen']);
-  await p.with(async () => { await p.submitReach(); p.signedIn = false; await p.clock(); });
-  assert.deepEqual(bright(p), [2, false, true, '', '', '']);
+  await p.with(async () => { await p.submitReach(); await p.clock(); p.signedIn = false; p.checkReachName(); await p.clock(); });
+  assert.deepEqual([p.reachCanSubmit(), p.reachNameText()], [true, LATER]);
 });
 
 it('Continue, Go back, This computer only: on to the end', async () => {
@@ -320,8 +332,8 @@ it('Confirm, and publishing fails: its sentence, and Continue can be tapped agai
 
 it('a name that really cannot be had still holds Continue, with its sentence', async () => {
   const p = withNames(['back']);
-  await p.with(async () => { await p.submitReach(); p.reachLabel = 'platform'; p.checkReachLabel(); await p.clock(); });
-  assert.deepEqual([p.reachCanSubmit(), p.reachLabelText()], [false, 'That is reserved.']);
+  await p.with(async () => { await p.submitReach(); await p.clock(); p.reachName = 'autonomy'; p.checkReachName(); await p.clock(); });
+  assert.deepEqual([p.reachCanSubmit(), p.reachNameText(), p.reachNameAddress()], [false, 'That name is kept for Autonomy.', '']);
 });
 
 it('Continue without it after a failure: the choice never went away and can be tapped again', async () => {
@@ -333,14 +345,13 @@ it('Continue without it after a failure: the choice never went away and can be t
 
 it('a name has to be chosen: its field stands on the page', async () => {
   const { p } = atTheChoice({});
-  p.namesMode = () => true; p.reachNameOk = () => false;
+  p.askReachName = async (name) => ({ name, state: 'taken' });
   await p.submitReach();
-  assert.deepEqual([p.step, p.reachBusy], [2, false]);
+  assert.deepEqual([p.step, p.reachBusy, p.reachName, p.reachNameText()], [2, false, 'maya-chen', 'Taken. Try another.']);
 });
 
 it('publishing is refused: its sentence is seen, and nothing proposed was made up meanwhile', async () => {
   const { p } = atTheChoice({ publish: async () => ({ ok: false, status: 503, json: async () => ({ ok: false, error: 'not_published' }) }) });
-  p.namesMode = () => false;
   await p.submitReach();
   assert.deepEqual([p.step, p.reachBusy, p.reachMachine || ''], [2, false, '']);
   assert.ok(p.reachError);
@@ -349,7 +360,6 @@ it('publishing is refused: its sentence is seen, and nothing proposed was made u
 it('a broken connection at the choice and at Open it is said in the pages\u2019 own words', async () => {
   const { p } = page({ held: 'finished', key: { openAddress: async () => { throw new TypeError('Failed to fetch'); } } });
   p.hasIdentity = true; p.newOrder = false; p.reach = { recorded: false }; p.reachChoice = 'local'; p.reachCanSubmit = () => true;
-  p.names = { mode: '' };
   global.fetch = async () => { throw new TypeError('Failed to fetch'); };
   await p.submitReach();
   assert.match(p.reachError, /didn\u2019t answer/);
@@ -371,17 +381,49 @@ it('the choice proposes this computer\u2019s name before there is a key; what wa
   }
 });
 
-it('known before the key that nothing is recorded: the address to propose is still asked for after it', async () => {
-  const { p } = atTheChoice({ offer: 'declined' });
+it('the first look at the choice of the network, before any key: name, ending and this computer are filled in', async () => {
+  const { p } = page({ held: 'none' });
+  p.checkReachMachine = () => {}; p.reachNameRetryMs = [];
+  const asked = [];
+  global.fetch = async (url) => {
+    asked.push(url);
+    if (url.startsWith('/api/network/remote-access/name?for=')) return { ok: true, json: async () => ({ state: 'not_asked', domains: ['serve.example.net', 'home.example.org'], suggested: 'maya-chen', mine: null }) };
+    if (url.startsWith('/api/network/remote-access/name?name=')) return { ok: true, json: async () => ({ state: 'not_asked' }) };
+    return { ok: true, json: async () => ({ status: { recorded: false, default_machine: 'studio', address: null } }) };
+  };
+  p.refreshReach = require('../static/js/pages/welcome.js').welcomeApp().refreshReach;
+  p.nameDraft = 'Maya Chen'; p.nameContinue();
+  await new Promise((done) => setTimeout(done, 300));
+  p.reachChoice = 'autonomy';
+  assert.deepEqual([p.hasIdentity, p.reachName, p.reachEndings(), p.reachEnding(), p.reachMachine], [false, 'maya-chen', ['serve.example.net', 'home.example.org'], 'serve.example.net', 'studio']);
+  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
+  p.chooseEnding('home.example.org');
+  await new Promise((done) => setTimeout(done, 300));
+  assert.equal(p.reachNameAddress(), 'studio.maya-chen.home.example.org');
+  assert.match(asked.at(-1), /name=maya-chen&domain=home\.example\.org$/);
+  // Another name given on step 1 is proposed anew; one typed here stays.
+  p.backToName(); p.nameDraft = 'Noor Haddad';
   const before = global.fetch;
-  global.fetch = async (url) => (url === '/api/network/remote-access/status'
-    ? { ok: true, json: async () => ({ status: { recorded: false, default_machine: 'studio', address: p.hasIdentity ? { default_slug: 'maya-chen', app: 'studio' } : null } }) } : before(url));
-  p.checkReachMachine = p.checkReachLabel = () => {};
-  await new Promise((done) => setTimeout(done, 5));
-  p.reach = { recorded: false, address: null };
+  global.fetch = async (url) => (url.includes('?for=') ? { ok: true, json: async () => ({ state: 'not_asked', domains: ['serve.example.net'], suggested: 'noor-haddad', mine: null }) } : before(url));
+  p.nameContinue(); await tick(); await tick(); await tick();
+  assert.equal(p.reachName, 'noor-haddad');
+  p.reachName = 'boat-lore'; p.reachNameTyped = true;
+  await p.loadNames();
+  assert.equal(p.reachName, 'boat-lore');
+});
+
+it('connected, and the names can\u2019t be asked: said on the page, Try again, and never an address made up', async () => {
+  const { p } = atTheChoice({ publish: async () => ({ ok: true, json: async () => ({ ok: true, remote_access: { mode: 'autonomy', recorded: true } }) }) });
+  const sent = []; const before = global.fetch;
+  global.fetch = async (url, options) => { if (url.endsWith('/publish')) sent.push(JSON.parse(options.body)); return before(url, options); };
+  p.startReachPolling = () => {}; window.dispatchEvent = () => {}; p.reachNameRetryMs = [1];
+  p.askReachName = async (name) => ({ name, state: 'unknown' });
   await p.submitReach();
-  await new Promise((done) => setTimeout(done, 5));
-  assert.deepEqual([p.step, p.reachLabel, p.reachAddress && p.reachAddress.app], [2, 'maya-chen', 'studio']);
+  assert.deepEqual([p.step, p.reachBusy, p.reachNameText(), p.reachSubmitText(), sent], [2, false, 'Can\u2019t check names right now.', 'Try again', []]);
+  let offers = 0; window.AutonomyRegistry = { offer: async () => { offers++; return 'chosen'; } };
+  p.askReachName = async (name) => ({ name, state: 'free' });
+  await p.submitReach();
+  assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen' }]]);
 });
 
 it('coming back while the address is ready: nobody is carried off behind the page, and after Go on it is counted down in sight', (t) => {
