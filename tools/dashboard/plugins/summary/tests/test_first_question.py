@@ -30,7 +30,7 @@ def test_the_question_of_the_primer_passes_and_stands_there_at_once(p, monkeypat
     p.svc.reviewer = None                       # a new computer has no key for one: the fixed checks alone decide
     p.svc.tick(A)
     [a] = [a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"]]
-    assert a["ask"] == "What could use a hand first?" and [o["id"] for o in a["options"]] == ["work", "home", "show"] and a["default"] == "show" and a["state"] == "ask"
+    assert a["ask"] == "What shall I do first?" and a["open"] and not a["options"] and not a["default"] and a["state"] == "ask"
 
 
 def test_the_overview_of_the_primer_is_a_headline_and_three_plain_sentences():
