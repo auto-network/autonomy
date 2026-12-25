@@ -63,7 +63,8 @@ yourself, slower, from here.
 
 ## 2. What Autonomy is (and preflight)
 
-**Autonomy is software a person owns.** A self-hosted node — dashboard,
+**Autonomy is software a person owns.** It is open source, under the MIT licence
+(`LICENSE` in the source). A self-hosted node — dashboard,
 knowledge graph, agent-session runner — where no central server holds
 accounts or data. Identity is a cryptographic key the user holds, never an
 account that can be suspended. Organizations are tamper-evident ledgers of
