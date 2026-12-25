@@ -30,6 +30,7 @@ FLAGS = {
     "front_page.words_above": (False, "a trial of where the front page's words stand"),
     "front_page.own_microphone": (False, "a trial: the front page has its own microphone, and never shows the capsule"),
     "front_page.words_wide": (False, "a trial of a wider text box"),
+    "front_page.page_on_card": (False, "a trial: a page stands on its card and changes while they talk about it"),
     "disclosure.publish_gate": (False, "asks the operator of this project before a push"),
     "onboarding.new_order": (False, "the set-up in the new order, until it is played on every kind of computer"),
 }

@@ -124,7 +124,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took", "checked")
+ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took", "checked", "page", "words")
 
 
 def _pairs(values, flag):
@@ -335,6 +335,8 @@ def cmd_ask(args) -> None:
         out = api("POST", f"/api/summary/ask/{urllib.parse.quote(args.words[1])}/keep", {"reason": " ".join(args.words[2:])})
         print(out.get("note") or ("kept; the operator's page stays as it is" if out["status"] == "kept" else f"not kept: it is {out['status']}"))
         return
+    if verb in ("page", "words"):
+        return cmd_page(api, args)
     if verb == "took":
         return cmd_took(api, args)
     if verb == "checked":
@@ -404,6 +406,29 @@ def cmd_ask(args) -> None:
     else:
         print(f"asked {out.get('ask')} · {st}" + (" (librarian's edit)" if out.get("edited") else ""))
     _make_picture(out.get("render"))
+
+
+def cmd_page(api, args) -> None:
+    """graph ask page CARD DESIGN [--state NAME] | graph ask words CARD [PLACE "words" ...]"""
+    verb, rest = args.words[0], args.words[1:]
+    if not rest or (verb == "page" and len(rest) != 2) or (verb == "words" and len(rest) % 2 == 0):
+        print('graph ask page CARD-ID DESIGN-ID [--state NAME]\n'
+              'graph ask words CARD-ID                              how its words stand now\n'
+              'graph ask words CARD-ID PLACE "new words" [PLACE "new words" ...]', file=sys.stderr)
+        raise SystemExit(2)
+    path = f"/api/summary/ask/{urllib.parse.quote(rest[0])}/page"
+    if verb == "page":
+        out = api("POST", path, {"design": rest[1], "state": args.state or ""})
+        print(f"{out['status']}: the page is on the card. Its places and their words:")
+    elif len(rest) == 1:
+        out = api("GET", path)
+        print(f"after change {out['n']}" + (f"; they put back: {', '.join(map(str, out['put_back']))}" if out["put_back"] else ""))
+    else:
+        out = api("POST", path, {"words": dict(zip(rest[1::2], rest[2::2]))})
+        print(f"change {out['n']} is on the page" if out["status"] == "changed" else "nothing changed: the words are the same")
+        return
+    for place, words in out["words"].items():
+        print(f"  {place}: {words}")
 
 
 def cmd_look(args) -> None:
@@ -546,7 +571,9 @@ def register(sub) -> None:
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
                      "--default ID   |   graph ask list | withdraw ID | keep ID REASON | progress ID --step N/--done/--failed WHY "
                      "--headline TEXT --detail TEXT "
-                     "| reply MESSAGE-ID TEXT [--took LINE ...] | took LINE --words TEXT | adopt OLD-SESSION | handover NEW-SESSION"))
+                     "| reply MESSAGE-ID TEXT [--took LINE ...] | took LINE --words TEXT | adopt OLD-SESSION | handover NEW-SESSION "
+                     "| page CARD-ID DESIGN-ID [--state NAME]: a page they can talk about, on that card; it draws its words from its fixture "
+                     "| words CARD-ID [PLACE \"new words\" ...]: how they stand, or other words for places of that page; plain text, never html"))
     a.add_argument("words", nargs="*", help="the question, or list / withdraw ID / keep ID REASON / progress ID / adopt SESSION")
     a.add_argument("--why", help="what the answer unblocks: two short lines (≤140 characters)")
     a.add_argument("--section", help="the page section it belongs to: two or three plain words, e.g. \"Front page\"")
@@ -581,6 +608,7 @@ def register(sub) -> None:
     a.add_argument("--title", help="progress: what the work is, for an answer in the operator's own words")
     a.add_argument("--plan", action="append", metavar="STEP", help="progress: a step of that work (repeat)")
     a.add_argument("--look-first", action="store_true", help="first tap opens the detail, second answers")
+    a.add_argument("--state", metavar="NAME", help="page: the named state of the design's fixture to begin with (default: its first)")
     a.add_argument("--id", help="stable ask id (to resend a returned ask)")
     a.add_argument("--from", dest="from_file", metavar="FILE", help="the whole ask as JSON")
     a.add_argument("--took", action="append", metavar="LINE", help="reply: something they asked for in that message, in a short line of their words (repeat)")

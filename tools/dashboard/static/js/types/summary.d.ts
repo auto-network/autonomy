@@ -25,6 +25,8 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageBackV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionRequestV1
 
@@ -574,6 +576,46 @@ export interface SessionSayReadV1 {
   text: string;
   /** ISO-8601 */
   at: string;
+}
+
+/**
+ * session.ask.page#1
+ * Access pattern: keyed_per_entity (key strategy: subject:ask_id)
+ */
+export interface AskPageV1 {
+  /** name@machine of the session whose card it is */
+  session_ref: string;
+  /** The design's id */
+  design: string;
+  /** Label of the machine that has it */
+  machine: string;
+  /** The version that is shown: its page never changes */
+  revision: string;
+  /** The design's title */
+  title?: string;
+  /** The named state of its fixture it began with; empty = the fixture itself */
+  state?: string;
+  /** {place: words} as it began: Before. Up to 40 places of 600 characters */
+  begin: Record<string, unknown>;
+  /** {place: words} of the changes that are too old to be kept one by one */
+  settled?: Record<string, unknown>;
+  /** [{n, at, words: {place: [before, after]}}], oldest first, the last 60 */
+  changes?: unknown[];
+  /** Number of the newest change; goes on when another page takes the place of this one */
+  n?: number;
+  /** The number before this page's first change */
+  since?: number;
+  /** ISO-8601, when it was handed over */
+  at: string;
+}
+
+/**
+ * session.ask.page.back#1
+ * Access pattern: keyed_per_entity (key strategy: subject:ask_id)
+ */
+export interface AskPageBackV1 {
+  /** [{n, at}]: numbers of changes that session.ask.page still has */
+  put_back?: unknown[];
 }
 
 /**

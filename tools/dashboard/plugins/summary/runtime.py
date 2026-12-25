@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, PAGE_BACK_SET_ID, PAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -2277,6 +2277,52 @@ def say_service():
                               seen=lambda key: (seen_book().all() or {}).get(key, ""), answers=lambda org: who_answers(org),
                               tag=lambda: librarian.machine_tag())
     return _SAY
+
+
+_PAGES = None
+
+
+def page_words():
+    global _PAGES
+    if _PAGES is None:
+        from tools.dashboard.plugins.summary import page_words as pw
+        _PAGES = pw.PageWords(MemorySetStore("AskPageV1") if MOCK else _SetStore(PAGE_SET_ID),
+                              MemorySetStore("AskPageBackV1") if MOCK else _SetStore(PAGE_BACK_SET_ID),
+                              card=lambda org, key: ask_service().card(org, key), find=page_design)
+    return _PAGES
+
+
+def page_design(org: str, named: str, state: str) -> dict:
+    """The newest version of a design of *org*, on whichever of the operator's
+    machines it is, with the words of its fixture by their places."""
+    from tools.dashboard.plugins.summary import page_words as pw, previews
+    ref = previews.parse(named)
+    if not ref:
+        raise pw.Refused("Name the design by its id or its path, /design/ID?machine=NAME.")
+    finder = _finder()
+    try:
+        found = finder.find(org, ref)
+    except RuntimeError as exc:
+        raise pw.Refused(f"The design can't be looked up right now: {exc}. Try again in a minute.") from None
+    if not found:
+        raise pw.Refused("There is no such design in this organization.")
+    if found["machine"].lower() == machine_label().lower():
+        from agents import design_db
+        fixture = (design_db.get_design(found["revision"]) or {}).get("fixture") or ""
+    else:
+        from tools.dashboard import remote_api
+        try:
+            status, data, _record = finder.run(remote_api.call_json((remote_api.FLEET, finder.peers()[found["machine"]]), "GET",
+                                                                    f"/api/design/{found['revision']}/full", timeout=previews.LOOKUP_TIMEOUT_S, acting_org=org))
+        except Exception:  # noqa: BLE001
+            logger.info("summary: the page of a card is unreadable on %s", found["machine"], exc_info=True)
+            status, data = 0, None
+        if status != 200 or not isinstance(data, dict):
+            raise pw.Refused(f"{found['machine']} has the design and doesn't answer right now. Try again in a minute.")
+        fixture = data.get("fixture") or ""
+    name, words = pw.state_of(fixture if isinstance(fixture, str) else json.dumps(fixture), state)
+    return {"design": found["id"], "machine": found["machine"], "revision": found["revision"], "title": found["title"], "state": name,
+            "places": pw.places(words)}
 
 
 def session_state(ref: str) -> str:

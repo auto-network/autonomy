@@ -751,6 +751,56 @@ class SessionSayReadV1(SettingSchema):
     at: str = field(required=True, description="ISO-8601")
 
 
+PAGE_SET_ID = "session.ask.page"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:ask_id")
+@own_computers_only
+@written_by("dashboard")
+class AskPageV1(SettingSchema):
+    """The page on a card whose words change while they talk about it
+    (page_words.py): one version of a design, the words by their places as it
+    began, and what its session changed. Key: the ask's, ``<session>@<machine>:<ask_id>``;
+    written only by that machine, on ``graph ask page`` and ``graph ask words``."""
+
+    set_id = PAGE_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    session_ref: str = field(required=True, description="name@machine of the session whose card it is")
+    design: str = field(required=True, description="The design's id")
+    machine: str = field(required=True, description="Label of the machine that has it")
+    revision: str = field(required=True, description="The version that is shown: its page never changes")
+    title: str = field(default="", description="The design's title")
+    state: str = field(default="", description="The named state of its fixture it began with; empty = the fixture itself")
+    begin: dict = field(required=True, description="{place: words} as it began: Before. Up to 40 places of 600 characters")
+    settled: dict = field(default_factory=dict, description="{place: words} of the changes that are too old to be kept one by one")
+    changes: list = field(default_factory=list, description="[{n, at, words: {place: [before, after]}}], oldest first, the last 60")
+    n: int = field(default=0, description="Number of the newest change; goes on when another page takes the place of this one")
+    since: int = field(default=0, description="The number before this page's first change")
+    at: str = field(required=True, description="ISO-8601, when it was handed over")
+
+
+PAGE_BACK_SET_ID = "session.ask.page.back"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="subject:ask_id")
+@own_computers_only
+@written_by("dashboard")
+class AskPageBackV1(SettingSchema):
+    """Which changes of a card's page the operator put back. Key: the ask's.
+    Written on the machine where they tap, so it needs neither the session nor
+    its machine."""
+
+    set_id = PAGE_BACK_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    put_back: list = field(default_factory=list, description="[{n, at}]: numbers of changes that session.ask.page still has")
+
+
 WRITER_SET_ID = "document.writer"
 
 

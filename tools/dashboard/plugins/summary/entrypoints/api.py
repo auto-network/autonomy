@@ -1020,6 +1020,40 @@ async def post_say(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
 
 
+async def ask_page(request: Request) -> JSONResponse:
+    """The page on a card of the calling session (page_words.py): GET how its words
+    stand, POST {design, state?} hands it over, POST {words: {place: words}} says some
+    places in other words. Words only: nothing here takes a page's code."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
+    key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
+    if not key:
+        return _err("no card of yours with that id (graph ask list)", 404)
+    from tools.dashboard import feature_flags
+    from tools.dashboard.plugins.summary import page_words
+    if not feature_flags.is_enabled("front_page.page_on_card"):
+        return _err("Cards can't show a page yet. Give the design with your question: graph ask … --design ID.", 409)
+    pages = rt.page_words()
+    try:
+        if request.method == "GET":
+            return JSONResponse(await asyncio.to_thread(pages.stands, org, key))
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err("body must be JSON", 400)
+        body = body if isinstance(body, dict) else {}
+        if "words" in body:
+            return JSONResponse(await asyncio.to_thread(pages.change, org, key, body["words"]))
+        return JSONResponse(await asyncio.to_thread(pages.hand_over, org, key, str(body.get("design") or ""), str(body.get("state") or "")))
+    except page_words.Refused as exc:
+        return _err(str(exc), 400)
+
+
 async def post_answers(request: Request) -> JSONResponse:
     """The calling session asks to be the one that answers the operator on the
     overview (`graph answers me`). It names nobody: it is the bearer's. The
@@ -2334,6 +2368,7 @@ routes: list[Route] = [
     Route("/api/summary/asks", get_my_asks, methods=["GET"]),
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/keep", post_keep, methods=["POST"]),
+    Route("/api/summary/ask/{ask_id}/page", ask_page, methods=["GET", "POST"]),
     Route("/api/summary/adopt", post_adopt, methods=["POST"]),
     Route("/api/summary/handover", post_handover, methods=["POST"]),
     Route("/api/summary/succeed", post_succeed, methods=["POST"]),
