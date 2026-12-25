@@ -751,6 +751,44 @@ def test_begun_again_and_the_answer_lost_it_is_still_done(dashboard):
     assert _again(dashboard).json() == {"ok": True, "name": "none"}
 
 
+# ── a password that nobody has is asked for nowhere ───────────────────
+
+
+def test_without_a_password_every_page_leads_to_where_the_set_up_goes_on(dashboard):
+    """Another browser, or this one without its sign-in: it gets the page
+    that says where the set-up was begun, whatever address it was given."""
+    import httpx
+
+    _begun(dashboard)
+    ask = lambda path, **kw: httpx.request(kw.pop("method", "GET"), dashboard.base + path, headers={"origin": dashboard.base}, timeout=30, **kw)  # noqa: E731
+    pages = ("/summary", "/sessions", "/session/one?x=1", "/unlock", "/unlock?next=%2Fsummary")
+    for cookies in ({}, dashboard.cookies):
+        for path in pages:
+            there = ask(path, cookies=cookies)
+            assert (there.status_code, there.headers["location"]) == (303, "/welcome"), path
+        assert ask("/welcome", cookies=cookies).status_code == 200              # and there it ends
+    assert ask("/summary", method="HEAD").headers["location"] == "/welcome"
+    for path, method in (("/pages/summary", "GET"), ("/sessions", "POST"), ("/api/identity/passkey/register", "POST")):
+        refused = ask(path, method=method)
+        assert refused.status_code == 409 and refused.json()["code"] == unfinished_setup.ERROR, path
+        assert "x-autonomy-unlock" not in refused.headers                       # a program led to /unlock would come back here
+    other = Browser(dashboard.base)
+    assert other.open("heldState")[0]["state"] == "elsewhere"
+
+    assert dashboard.open(("savePassword", PASSWORD)) == [{"ok": True}]
+    for path in ("/summary", "/sessions"):                                      # at once
+        assert ask(path).headers["location"].startswith("/unlock?next=")
+    assert ask("/unlock").status_code == 200 and "location" not in ask("/unlock").headers
+    assert ask("/pages/summary").headers["x-autonomy-unlock"] == "/unlock"
+
+
+def test_a_second_computer_that_finishes_its_joining_there_is_not_sent_away(dashboard):
+    import httpx
+
+    _begun(dashboard)
+    assert httpx.get(dashboard.base + "/unlock?fleet=1&next=%2Fwelcome", timeout=30).status_code == 200
+
+
 # ── "Your address is ready.": into the address, not signed in ─────────
 
 

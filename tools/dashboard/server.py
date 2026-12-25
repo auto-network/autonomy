@@ -17007,6 +17007,9 @@ async def page_unlock(request):
     if not unlock_routes.human_auth_enrolled():
         return RedirectResponse(
             url=unlock_routes.sanitize_next(request.query_params.get("next")))
+    if not fleet_root and await asyncio.to_thread(unfinished_setup.unfinished):
+        # No password exists yet that could be asked for.
+        return RedirectResponse(url="/welcome", status_code=303)
     if not fleet_root \
             and unlock_routes.session_from_request(request) is not None:
         # A signed-in browser still gets the card while the vault is locked:

@@ -1328,9 +1328,15 @@ class HumanGateMiddleware:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 4401})
             return
-        if scope.get("method") in ("GET", "HEAD") \
-                and not path.startswith("/pages/") \
-                and path not in _GATED_API_PATHS:
+        page = scope.get("method") in ("GET", "HEAD") and not path.startswith("/pages/") and path not in _GATED_API_PATHS
+        if await asyncio.to_thread(unfinished_setup.unfinished):
+            # Nobody has a password that could be asked for. /welcome says
+            # where the set-up goes on; programs are not sent to /unlock,
+            # which would lead back there.
+            await (RedirectResponse("/welcome", status_code=303) if page else JSONResponse(
+                {"ok": False, "error": unfinished_setup.SENTENCE, "code": unfinished_setup.ERROR}, status_code=409))(scope, receive, send)
+            return
+        if page:
             nxt = path
             query = scope.get("query_string") or b""
             if query:
