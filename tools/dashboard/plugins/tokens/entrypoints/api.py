@@ -27,7 +27,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import history, ledger_read, plan, running, week
+from tools.dashboard.plugins.tokens import history, hours, ledger_read, plan, running, week
 
 logger = logging.getLogger(__name__)
 
@@ -230,12 +230,12 @@ async def _ask(machine: dict, params: dict[str, Any]) -> dict:
     return await _ask_peer(machine, "/api/tokens/local", {**params, "paid_at": json.dumps(params["paid_at"])})
 
 
-async def _ask_peer(machine: dict, path: str, params: dict[str, Any]) -> dict:
+async def _ask_peer(machine: dict, path: str, params: dict[str, Any], body: dict[str, Any] | None = None) -> dict:
     from urllib.parse import urlencode
     query = urlencode({k: v for k, v in params.items() if v is not None})
     try:
         status, data, record = await asyncio.wait_for(remote_api.call_json(
-            (remote_api.FLEET, machine["machine_pub"]), "GET", path,
+            (remote_api.FLEET, machine["machine_pub"]), *(("GET", path) if body is None else ("POST", path, body)),
             query=query, timeout=PEER_TIMEOUT_S), PEER_TIMEOUT_S + 1)
     except asyncio.TimeoutError:
         return {**machine, "data": None, "error": "timed out"}
@@ -540,7 +540,80 @@ async def get_plan(request: Request) -> JSONResponse:
                          **plan.build(answers, account=mine, points=points, size=size, now=now, label_of=lambda use: _plain(use, names))})
 
 
+def _hours_here(names: list[str], readings: dict[str, tuple[float, float]], now: float) -> dict[str, Any]:
+    from tools.dashboard.dao import dashboard_db
+    return hours.local(dashboard_db.get_conn(), names, readings=readings, now=now)
+
+
+async def _body(request: Request) -> Any:
+    try:
+        return await request.json()
+    except ValueError:
+        return None
+
+
+@remote_api.remote(remote_api.FLEET)
+async def post_hours_local(request: Request) -> JSONResponse:
+    """POST /api/tokens/hours/local {sessions: [name], readings} -- this machine's part of post_hours."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    body = await _body(request)
+    try:
+        names = [str(name) for name in body["sessions"]][:hours.MOST_ITEMS * hours.MOST_SESSIONS]
+        readings = {str(k): (float(a), float(b)) for k, (a, b) in body["readings"].items()}
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return JSONResponse({"error": "sessions and readings are needed"}, status_code=400)
+    return JSONResponse(await asyncio.to_thread(_hours_here, names, readings, time.time()))
+
+
+#: The page asks again every few minutes, and more than one page may.
+HOURS_KEPT_S = 180
+_hours_kept: tuple[float, Any, dict[str, Any]] = (0.0, None, {})
+
+
+async def post_hours(request: Request) -> JSONResponse:
+    """POST /api/tokens/hours {items: {id: [name@machine]}} -- what the sessions
+    of each item used in the last twelve hours (hours.py), over all of the
+    operator's machines: {from, items: {id: twelve parts}, missing}."""
+    global _hours_kept
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    try:
+        items = hours.items_of(await _body(request))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    now = time.time()
+    at, of, answer = _hours_kept
+    if of == items and 0 <= now - at < HOURS_KEPT_S and answer["from"] == hours.starts(now)[0]:
+        return JSONResponse(answer)
+    accounts, machines = await asyncio.gather(asyncio.to_thread(_accounts), _machines())
+    readings = week.readings_of(accounts, now)
+
+    async def ask(machine: dict) -> dict:
+        names = sorted({s[0] for sessions in items.values() for s in sessions if hours.is_on(s, machine)})
+        if not machine["local"]:
+            return await _ask_peer(machine, "/api/tokens/hours/local", {}, body={"sessions": names, "readings": readings})
+        try:
+            return {**machine, "data": await asyncio.to_thread(_hours_here, names, readings, now)}
+        except Exception as exc:  # noqa: BLE001 — as a machine that did not answer
+            logger.exception("tokens: the hours of some sessions here could not be read")
+            return {**machine, "data": None, "error": type(exc).__name__}
+    asked = await asyncio.gather(*(ask(m) for m in machines))
+    answers, silent = [m for m in asked if m.get("data")], {m["machine_pub"] for m in asked if not m.get("data")}
+    rows = await asyncio.to_thread(_settled, now) if silent else ()
+    absent = week.settled_work(rows or (), machines=await asyncio.to_thread(_machine_ids, silent), readings=readings)
+    answer = {"from": hours.starts(now)[0], "items": hours.build(items, answers, accounts=accounts if rows is not None else {}, absent=absent),
+              "missing": [m["label"] for m in asked if not m.get("data")]}
+    if not silent:
+        _hours_kept = (now, items, answer)
+    return JSONResponse(answer)
+
+
 routes: list = [
+    Route("/api/tokens/hours", post_hours, methods=["POST"]),
+    Route("/api/tokens/hours/local", post_hours_local, methods=["POST"]),
     Route("/api/tokens/plan", get_plan, methods=["GET"]),
     Route("/api/tokens/plan/local", get_plan_local, methods=["GET"]),
     Route("/api/tokens/screen", get_screen, methods=["GET"]),

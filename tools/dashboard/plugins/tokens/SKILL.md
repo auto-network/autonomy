@@ -103,6 +103,7 @@ GET /api/tokens/screen?days=                                    # the Spend scre
 GET /api/tokens/week/local?days=&readings=&openrouter_at=       # one machine's seven days; fleet remote route
 GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
 GET /api/tokens/running/local?at=                               # one machine; fleet remote route
+POST /api/tokens/hours {items: {id: [name@machine]}}              # what each item's sessions used in the last twelve hours
 GET /api/tokens/plan?account=                                   # one plan over its last seven days
 GET /api/tokens/local?since=&until=&bucket=&account=&session=   # one machine; fleet remote route
 ```

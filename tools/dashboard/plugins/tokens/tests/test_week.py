@@ -287,7 +287,7 @@ def test_no_kind_of_work_goes_by_our_name_for_it():
 
 
 def test_only_the_operator_sees_it():
-    for handler in (api.get_screen, api.get_week_local, api.get_plan, api.get_plan_local):
+    for handler in (api.get_screen, api.get_week_local, api.get_plan, api.get_plan_local, api.post_hours, api.post_hours_local):
         assert asyncio.run(handler(_request(b""))).status_code == 403
 
 
