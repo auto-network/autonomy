@@ -314,3 +314,39 @@ def test_a_mount_row_of_an_older_form_is_read_as_a_start_reads_it(org, monkeypat
     [alpha] = org_readiness("anchore")
     assert "unreadable" not in {f.kind for f in (*alpha.blocking, *alpha.advisory, *alpha.unanswerable)}
     assert not [f for f in alpha.blocking if f.set_id == "autonomy.workspace.mount"]
+
+
+def test_a_key_named_only_in_the_environment_is_counted_and_starts_all_the_same(org):
+    """The real way, from the stored row: readiness counts the key as needed
+    (the Workspaces page), and the front page still starts a session in that
+    workspace, since the session starts without it. A missing secret file
+    beside it refuses the start."""
+    from agents.workspace_readiness import workspace_readiness
+    from tools.dashboard.plugins.summary import quiet
+
+    GraphDB.create_org_db("personal").close()
+    GraphDB.create_org_db("lantern").close()
+
+    def workspace(key, **extra):
+        settings_ops.add_setting("autonomy.workspace", 1, key,
+                                 {"name": key.title(), "image": "img", "harness": "claude", **extra},
+                                 org="lantern", state="raw")
+
+    workspace("alpha", env={"MAP_TOKEN": "credential:lantern:map-token"})
+    workspace("beta")
+    starts = quiet.Starts(workspaces=lambda o: ["alpha", "beta"], assistant=lambda: True,
+                          ready=lambda o, w: workspace_readiness(w, org=o))
+
+    rows = org_readiness("lantern")
+    [alpha] = [r for r in rows if r.workspace_id == "alpha"]
+    assert [f.starts_without for f in alpha.blocking] == [True] and not alpha.ready
+    assert [t["subject"] for t in _things_missing(rows) if t["kind"] == "missing_vault_credential"] == ["lantern:map-token"]
+    assert starts._look("lantern") == {"can": True, "workspace": "alpha"}
+
+    workspace("gamma", env={"MAP_TOKEN": "credential:lantern:map-token"},
+               vault_links=[{"vault": "map-config", "path": "/etc/map.json"}])
+    starts.workspaces = lambda o: ["gamma", "beta"]
+    assert starts._look("lantern") == {"can": True, "workspace": "beta"}
+    starts.workspaces = lambda o: ["gamma"]
+    said = starts._look("lantern")
+    assert said["can"] is False and "map-config" in said["why"]
