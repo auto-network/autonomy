@@ -1657,8 +1657,16 @@ def _ensure_usage_sums(conn: sqlite3.Connection) -> None:
             if "touched" not in {r[1] for r in conn.execute("PRAGMA table_info(token_usage_settled)")}:
                 conn.execute("ALTER TABLE token_usage_settled ADD COLUMN touched INTEGER NOT NULL DEFAULT 0")
             # Every day there is once more: calls may have come while nobody marked them.
-            conn.execute("INSERT INTO token_usage_settled (day, digest, touched) SELECT DISTINCT date(at, 'unixepoch'), '', 1 FROM token_usage WHERE kind = 'usage' "
-                         "ON CONFLICT (day) DO UPDATE SET touched = 1")
+            # Found day after day by the index: nobody else can write while this goes on.
+            conn.execute("""
+                INSERT INTO token_usage_settled (day, digest, touched)
+                WITH RECURSIVE days(day) AS (
+                    SELECT date(MIN(at), 'unixepoch') FROM token_usage
+                    UNION ALL SELECT date(day, '+1 day') FROM days WHERE day < (SELECT date(MAX(at), 'unixepoch') FROM token_usage))
+                SELECT day, '', 1 FROM days WHERE day IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM token_usage WHERE kind = 'usage'
+                    AND at >= CAST(strftime('%s', day) AS INTEGER) AND at < CAST(strftime('%s', day, '+1 day') AS INTEGER))
+                ON CONFLICT (day) DO UPDATE SET touched = 1""")
             conn.execute(f"CREATE TABLE token_usage_sums (slot INTEGER NOT NULL, {', '.join(f'{c} TEXT NOT NULL' for c in _SUM_KEYS)}, "
                          f"{', '.join(f'{c} REAL NOT NULL' if c == 'cost_usd' else f'{c} INTEGER NOT NULL' for c in sums)}, PRIMARY KEY ({keys})) WITHOUT ROWID")
             conn.execute(f"INSERT INTO token_usage_sums SELECT {key('')}, {', '.join('SUM(' + v.format('') + ')' for v in sums.values())} "

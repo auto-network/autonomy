@@ -64,11 +64,12 @@ def test_a_database_from_before_is_added_up_once_and_the_sums_do_not_grow(db, tm
     monkeypatch.setattr(dashboard_db.time, "time", lambda: NOW)
     for name in ("add", "take", "change"):
         conn.execute(f"DROP TRIGGER token_usage_sums_{name}")
-    conn.execute("DROP TABLE token_usage_sums"), conn.commit()
+    conn.execute("DROP TABLE token_usage_sums"), conn.execute("DELETE FROM token_usage_settled"), conn.commit()
     db(NOW - 40 * 86400), db(NOW - 86400), db(NOW - 86400 + 1)
     dashboard_db._ensure_usage_sums(conn)
     dashboard_db._ensure_usage_sums(conn)
     assert [r[0] for r in conn.execute("SELECT calls FROM token_usage_sums")] == [2]
+    assert [tuple(r) for r in conn.execute("SELECT day, touched FROM token_usage_settled ORDER BY day")] == [("2026-11-15", 1), ("2026-12-24", 1)]        # each day there is, none of those between
     db(NOW)
     assert dashboard_db.prune_usage_sums(conn, now=NOW + 9.5 * 86400) == 1
     assert [r[0] for r in conn.execute("SELECT calls FROM token_usage_sums")] == [1] and conn.execute("SELECT COUNT(*) FROM token_usage").fetchone()[0] == 4
