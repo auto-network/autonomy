@@ -397,6 +397,7 @@ it('the first look at the choice of the network, before any key: name, ending an
   p.reachChoice = 'autonomy';
   assert.deepEqual([p.hasIdentity, p.reachName, p.reachEndings(), p.reachEnding(), p.reachMachine], [false, 'maya-chen', ['serve.example.net', 'home.example.org'], 'serve.example.net', 'studio']);
   assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
+  assert.match(asked.at(-1), /name=maya-chen&domain=serve\.example\.net$/);
   p.chooseEnding('home.example.org');
   await new Promise((done) => setTimeout(done, 300));
   assert.equal(p.reachNameAddress(), 'studio.maya-chen.home.example.org');
@@ -431,7 +432,7 @@ it('connected, and the names can\u2019t be asked: said on the page, Try again, a
   let offers = 0; window.AutonomyRegistry = { offer: async () => { offers++; return 'chosen'; } };
   p.askReachName = async (name) => ({ name, state: 'free' });
   await p.submitReach();
-  assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen' }]]);
+  assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen', domain: 'serve.auto.network' }]]);
 });
 
 it('coming back while the address is ready: nobody is carried off behind the page, and after Go on it is counted down in sight', (t) => {

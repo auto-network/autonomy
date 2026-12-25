@@ -685,6 +685,7 @@ function welcomeApp() {
         if (!body || !body.state || whose !== (this.heldName || this.userName || '')) return;
         this.names = { state: body.state, domains: body.domains && body.domains.length ? body.domains : null, mine: body.mine || null };
         if (body.state === 'ready') this.reachRegistered = true;
+        if (body.mine) this.reachUnder = '';              // theirs stands under the first one
         var name = body.mine || (this.reachNameTyped ? this.reachName : body.suggested || '');
         if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
       } catch (e) { /* asked again with Continue */ }
@@ -696,8 +697,7 @@ function welcomeApp() {
     // One question about the name as it stands there. No answer before the
     // network is connected says nothing against it; afterwards it is 'unknown'.
     async askReachName(name) {
-      var url = '/api/network/remote-access/name?name=' + encodeURIComponent(name);
-      if (this.reachEnding() !== this.reachEndings()[0]) url += '&domain=' + encodeURIComponent(this.reachEnding());
+      var url = '/api/network/remote-access/name?name=' + encodeURIComponent(name) + '&domain=' + encodeURIComponent(this.reachEnding());
       try {
         var response = await fetch(url, { cache: 'no-store' });
         var answer = response.ok ? await response.json().catch(function () { return null; }) : null;
@@ -887,7 +887,7 @@ function welcomeApp() {
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
       if (this.reachChoice === 'autonomy') {
         body.name = this.reachNameWanted();
-        if (this.reachEnding() !== this.reachEndings()[0]) body.domain = this.reachEnding();
+        body.domain = this.reachEnding();
       }
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {

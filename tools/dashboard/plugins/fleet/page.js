@@ -1142,7 +1142,7 @@ function remoteAccessControl(machine) {
     },
     async _proposeName(whose) {
       const said = await this._name('for=' + encodeURIComponent(whose));
-      if (said.domains && said.domains.length) { this.endings = said.domains; if (said.domains.indexOf(this.ending) < 0) this.ending = said.domains[0]; }
+      if (said.domains && said.domains.length) { this.endings = said.domains; if (said.mine || said.domains.indexOf(this.ending) < 0) this.ending = said.domains[0]; }
       this.ownName = said.mine || '';
       if (said.mine || !this.domainName) this.domainName = said.mine || said.suggested || '';
     },
@@ -1151,7 +1151,7 @@ function remoteAccessControl(machine) {
     async _nameFits(connected) {
       const name = this.domainName.trim().toLowerCase();
       if (!name) { this.choiceError = 'Choose a domain first.'; return false; }
-      const query = 'name=' + encodeURIComponent(name) + (this.ending !== this.endings[0] ? '&domain=' + encodeURIComponent(this.ending) : '');
+      const query = 'name=' + encodeURIComponent(name) + '&domain=' + encodeURIComponent(this.ending);
       let said = await this._name(query);
       for (const wait of connected ? this.nameAgainMs : []) {
         if (said.state && said.state !== 'unknown' && said.state !== 'not_asked') break;
@@ -1216,7 +1216,7 @@ function remoteAccessControl(machine) {
           if (naming) {
             if (!(await this._nameFits(true))) return;
             body.name = this.domainName.trim().toLowerCase();
-            if (this.ending !== this.endings[0]) body.domain = this.ending;
+            body.domain = this.ending;
           }
         }
         await this._call('POST', '/api/network/remote-access/publish', body);
