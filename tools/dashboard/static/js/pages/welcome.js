@@ -742,7 +742,8 @@ function welcomeApp() {
       } finally { this.reachAskingNames = false; }
     },
     reachNameText() {
-      if (!this.reachNameWanted()) return '';
+      // A name in letters no address has proposes nothing.
+      if (!this.reachNameWanted()) return this.names ? 'At least six characters: small letters, digits and dashes.' : '';
       var c = this.reachNameCheck;
       if (!c) return 'Checking…';
       if (c.state === 'not_asked') return 'Checked for availability after you connect.';
@@ -760,6 +761,8 @@ function welcomeApp() {
     },
     reachNameTone() {
       var c = this.reachNameCheck;
+      // A short first name is nobody's mistake: red only for what was typed here.
+      if (c && c.state === 'refused' && !this.reachNameTyped) return '';
       return !c || c.state === 'not_asked' ? '' : c.state === 'free' || c.state === 'yours' ? 'ok' : 'bad';
     },
     reachNameOk() {

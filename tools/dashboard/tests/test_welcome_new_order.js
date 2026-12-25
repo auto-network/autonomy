@@ -407,7 +407,15 @@ it('the first look at the choice of the network, before any key: name, ending an
   global.fetch = async (url) => (url.includes('?for=') ? { ok: true, json: async () => ({ state: 'not_asked', domains: ['serve.example.net'], suggested: 'noor-haddad', mine: null }) } : before(url));
   p.nameContinue(); await tick(); await tick(); await tick();
   assert.equal(p.reachName, 'noor-haddad');
-  p.reachName = 'boat-lore'; p.reachNameTyped = true;
+  p.names = null; p.reachName = ''; p.heldName = '陈美雅';
+  global.fetch = async () => ({ ok: true, json: async () => ({ state: 'not_asked', domains: ['serve.example.net'], suggested: '', mine: null }) });
+  await p.loadNames();
+  assert.deepEqual([p.reachName, p.reachNameText(), p.reachCanSubmit()], ['', 'At least six characters: small letters, digits and dashes.', false]);
+  p.reachName = 'maya'; p.reachNameCheck = { name: 'maya', state: 'refused', reason: 'short' };
+  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachCanSubmit()], ['At least six characters.', '', false], 'proposed and too short: said, not in red');
+  p.reachNameTyped = true;
+  assert.equal(p.reachNameTone(), 'bad');
+  p.reachName = 'boat-lore';
   await p.loadNames();
   assert.equal(p.reachName, 'boat-lore');
 });

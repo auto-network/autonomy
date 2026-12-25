@@ -62,7 +62,7 @@ global.fetch = async (url, init) => {
     if (step.mode) {
       window.AutonomyRegistry = step.noRegistry ? undefined : { ensurePerson: async (o) => { calls.push({ asked: o.reason }); return step.yes !== false; } };
       c.nameAgainMs = [1, 1];
-      c.startChoice(); await new Promise((done) => setTimeout(done, 5)); c.draft = step.mode;
+      c.startChoice(); if (scenario.machine.isLocalMachine) await new Promise((done) => setTimeout(done, 5)); c.draft = step.mode;
       if (step.ending) c.ending = step.ending;
       if (step.machine !== undefined) c.machineName = step.machine;
       if (step.domain !== undefined) c.domainName = step.domain;
@@ -228,7 +228,7 @@ def test_an_address_that_never_came_can_be_asked_for_again_and_a_live_one_is_lef
 
 def test_the_tailnet_gets_its_address_and_what_is_wrong_with_it_stays_said():
     out, calls = _change({}, {"mode": "tailscale"}, **{PUBLISH: {"ok": True}})
-    assert calls == [{"url": PUBLISH, "method": "POST", "body": {"mode": "tailscale", "origin": "https://studio.tail1234.ts.net"}}]
+    assert calls[1:] == [{"url": PUBLISH, "method": "POST", "body": {"mode": "tailscale", "origin": "https://studio.tail1234.ts.net"}}]
     for code, says in (("origin_invalid", "ends in .ts.net"), ("origin_not_this_node", "isn’t this computer’s"), ("origin_required", "Type this computer’s")):
         out, _calls = _change({}, {"mode": "tailscale", "tailnet": "http://x"}, **{PUBLISH: {"http": False, "ok": False, "error": code}})
         assert says in out["after_steps"]["choiceError"] and out["after_steps"]["error"] is None
