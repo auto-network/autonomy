@@ -24,6 +24,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tools.dashboard import network_routes
@@ -264,6 +266,32 @@ def test_register_end_to_end(env, root, registry_app):
     assert [m.stored_revision for m in members] == [NETWORK_BINDING_REVISION_2]
     served = env.get(f"/api/network/binding?org={ORG}").json()
     assert served["binding_expires_at"] == binding["binding_expires_at"]
+
+
+def test_a_network_that_takes_nobody_new_is_told_from_one_that_cannot_be_reached(env, root, registry_app, monkeypatch):
+    """The real registry with its switch off: the page goes by one word, never by the text."""
+    from tools.network.registry.switches import flip
+
+    _store_key(env, root)
+    register = lambda: env.post("/api/network/register", json={"org": ORG, "envelope": _registration_envelope(root)})  # noqa: E731
+    assert flip(registry_app.state.store, "new-organizations", True, by_whom="the operator", reason="away", now=1)
+    closed = register()
+    assert closed.status_code == 502 and closed.json()["refusal"] == "no-new-organizations" and closed.json()["reached"] is True
+
+    def answers(status, detail):
+        app = Starlette(routes=[Route("/v1/orgs", lambda request: JSONResponse({"detail": detail}, status_code=status), methods=["POST"])])
+        monkeypatch.setattr(network_routes, "_registry_client", lambda base: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=base))
+        return register().json()
+    for status, detail in ((503, "accepted binding is unavailable"), (429, "try again in 5 minutes"), (429, closed.json()["error"])):
+        said = answers(status, detail)
+        assert said["reached"] is True and "refusal" not in said and detail in said["error"]
+
+    class Away(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            raise httpx.ConnectError("no route")
+    monkeypatch.setattr(network_routes, "_registry_client", lambda base: httpx.AsyncClient(transport=Away(), base_url=base))
+    away = register().json()
+    assert away["reached"] is False and "refusal" not in away
 
 
 def test_register_with_recovery_key_policy(env, root, registry_app):

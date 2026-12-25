@@ -261,10 +261,13 @@
 
       function render() {
         var failed = state.failures && state.failures.length;
-        var body = failed
+        // The network's own answer that it takes nobody new: trying again changes nothing.
+        var closed = failed && state.failures.some(function (f) { return f.reason === 'no-new-organizations'; });
+        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new people yet.</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
             ? '<h1 class="ob-title">Not registered yet</h1>' +
-              '<p class="ob-lede">auto.network couldn’t be reached from this computer.</p>'
+              '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
+                ? 'Autonomy Network refused the registration.' : 'auto.network couldn’t be reached from this computer.') + '</p>'
             : '<h1 class="ob-title">Not finished yet</h1>' +
               '<p class="ob-lede">It is registered, but auto.network didn’t finish connecting it.</p>') +
             '<details class="ob-tech"><summary>Technical detail</summary>' +
@@ -287,16 +290,17 @@
         el.innerHTML =
           '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
           '<div class="ob-body">' + body +
-          '<div class="ob-actions">' +
+          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">Go on without it</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +
           (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Connecting&hellip;' : primary) + '</button>' +
-          '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>' +
+          '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>') +
           '</div></div></div>';
         // Go back returns to where it was asked, with nothing recorded; after
         // a failure, Continue without it records the no as before.
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
           if (!state.busy) done(failed ? 'declined' : 'back');
         });
+        if (closed) return;
         el.querySelector('[data-testid="registry-offer-register"]').addEventListener('click', async function () {
           if (state.busy) return;
           state.busy = true;
@@ -305,7 +309,7 @@
           try {
             failures = await register(opts.reason, opts.org);
           } catch (e) {
-            failures = [{ step: 'registration', error: (e && e.message) || String(e) }];
+            failures = [{ step: 'registration', error: (e && e.message) || String(e), reason: e && e.refusal, reached: e && e.reached }];
           }
           state.busy = false;
           // Unlock cancelled: back to what stood there. After a failure that is

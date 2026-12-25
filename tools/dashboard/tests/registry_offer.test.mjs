@@ -132,6 +132,30 @@ test('a registry failure is one plain state: Try again, then Continue without it
     'Continue without it after a failure is recorded as declined');
 });
 
+test('the network takes nobody new: said in one line, and the one button goes on without it', async () => {
+  const { w, calls } = boot({ results: [[{ step: 'binding', org: 'personal', error: 'registry refused the registration (503): closed', reason: 'no-new-organizations', reached: true }]] });
+  const choice = w.AutonomyRegistry.offer({ reason: 'reach' });
+  btn(w, 'register').click(); await settle();
+  const screen = w.document.querySelector('#registry-offer');
+  assert.equal(screen.querySelector('.ob-body').textContent, 'Autonomy Network isn’t taking new people yet.Go on without it');
+  assert.equal(btn(w, 'register'), null, 'trying again would change nothing');
+  assert.equal(btn(w, 'decline').className, 'ob-btn');
+  btn(w, 'decline').click();
+  assert.equal(await choice, 'declined');
+  assert.deepEqual(calls.choices.map((c) => c.choice), ['opted_in', 'declined']);
+});
+
+test('where the network answered and refused, nobody is told that it could not be reached', async () => {
+  for (const [reached, says] of [[true, /Autonomy Network refused the registration\./], [false, /couldn’t be reached from this computer/], [undefined, /couldn’t be reached from this computer/]]) {
+    const { w } = boot({ results: [[{ step: 'binding', org: 'personal', error: 'registry refused the registration (429): try again in 5 minutes', reached }]] });
+    w.AutonomyRegistry.offer({ reason: 'reach' });
+    btn(w, 'register').click(); await settle();
+    assert.match(w.document.querySelector('#registry-offer .ob-lede').textContent, says);
+    assert.equal(btn(w, 'register').textContent, 'Try again');
+    assert.match(w.document.querySelector('[data-testid="registry-offer-detail"]').textContent, /try again in 5 minutes/);
+  }
+});
+
 test('cancelling the unlock returns to the explanation', async () => {
   const { w, calls } = boot({ cancel: true });
   const choice = w.AutonomyRegistry.offer({ reason: 'link' });

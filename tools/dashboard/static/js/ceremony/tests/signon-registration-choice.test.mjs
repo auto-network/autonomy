@@ -9,7 +9,7 @@
 //   node --test tools/dashboard/static/js/ceremony/tests/signon-registration-choice.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepareSignon, registryMode } from '../signon-phases.js';
+import { prepareSignon, registryMode, submitSignon } from '../signon-phases.js';
 import { deriveAuditedRecipient } from '../vault-unlock.js';
 import { sealToEncapsulationKey } from '../sealing.js';
 
@@ -104,4 +104,14 @@ test('registryMode: a preparation without the field keeps today’s sign-in', ()
   assert.deepEqual(registryMode({ registration: { registry: false } }, undefined),
     { personal: false, organizations: true, unregisteredOrgsQuiet: true });
   assert.deepEqual(registryMode({ registration: { registry: false } }, true), { personal: true, organizations: true });
+});
+
+test('a refused registration carries what the network answered, and one that did not says nothing of it', async () => {
+  for (const [answer, carries] of [
+    [{ ok: false, error: 'closed', refusal: 'no-new-organizations', reached: true }, { reason: 'no-new-organizations', reached: true }],
+    [{ ok: false, error: 'away', reached: false }, { reached: false }], [{ ok: false, error: 'odd' }, {}]]) {
+    const report = await submitSignon({ posts: [{ step: 'binding', url: '/api/network/register', body: { org: null } }] },
+      async (url) => (url === '/api/network/register' ? new Response(JSON.stringify(answer), { status: 502 }) : new Response('{}')));
+    assert.deepEqual(report.failed, [{ org: 'personal', step: 'binding', error: answer.error, ...carries }]);
+  }
 });
