@@ -578,12 +578,13 @@ it('something that is no name, no way and no picture is not taken up', async () 
 /** Auto's part of the page (your-auto.js), as far as the page speaks to it. */
 function autoOnThePage() {
   const heard = [];
-  const node = (name) => ({ name, has: [], appendChild(x) { this.has.push(x.name); }, querySelector: () => node('what it says') });
-  global.document.createElement = () => node('its choice');
+  const node = (name) => ({ name, has: [], appendChild(x) { this.has.push(x.name); } });
+  global.document.createElement = () => node('Auto');
   window.AutoMoves = {};
   window.AutonomyYourAuto = {
     defaults: () => ({ figure: 'flame', voice: 'walt' }),
-    mount: (host, state, changed) => {
+    mount: (host, state, changed, folded) => {
+      assert.equal(folded, true, 'the choice opens at a tap');
       heard.push(['made', state.figure, state.voice]);
       return { greet: () => heard.push('speaks'), stop: () => heard.push('stops'), choose: (voice) => { state.voice = voice; changed(state); } };
     },
@@ -599,14 +600,14 @@ it('Auto speaks inside the tap on Get started, before its page is drawn, and wha
   p.yourAuto = true; p._autoLoads = Promise.resolve();
   p.getStarted();
   assert.deepEqual(heard, [['made', 'flame', 'walt'], 'speaks'], 'synchronously: later no browser lets it');
-  const above = node(''), below = node('');
-  await p.placeAuto(above, below);
-  assert.deepEqual([above.has, below.has, heard.length], [['what it says'], ['its choice'], 2], 'the one that speaks is the one that is placed');
+  const place = node('');
+  await p.placeAuto(place);
+  assert.deepEqual([place.has, heard.length], [['Auto'], 2], 'the one that speaks is the one that is placed');
   p._auto.choose('pip');
   p = (await load()).p;
   ({ heard, node } = autoOnThePage());
   p.yourAuto = true; p._autoLoads = Promise.resolve();
-  await p.placeAuto(node(''), node(''));
+  await p.placeAuto(node(''));
   assert.deepEqual(heard, [['made', 'flame', 'pip']], 'loaded anew before a name was given: the choice is there, and it stays quiet');
   p.nameDraft = 'Maya Chen'; p.nameContinue();
   assert.equal(heard.pop(), 'stops');
@@ -623,7 +624,7 @@ it('switched off, or without its script, the page is the page without Auto', asy
     const { heard, node } = autoOnThePage();
     if (!script) delete window.AutonomyYourAuto;
     p.yourAuto = on; p._autoLoads = Promise.resolve();
-    p.getStarted(); await p.placeAuto(node(''), node(''));
+    p.getStarted(); await p.placeAuto(node(''));
     p.nameDraft = 'Maya Chen'; p.nameContinue();
     await p.beginHeld();
     assert.deepEqual([heard, p.heldUnfinished], [[], true]);
