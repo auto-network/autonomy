@@ -96,21 +96,31 @@
   };
   // One set of records: the delegation's NS names carry the organization id
   // (<org>.ns1/ns2.auto.network), so the same records both hand the name to
-  // Autonomy and bind it to this organization — no separate TXT.
+  // Autonomy and bind it to this organization — no separate TXT. Without the
+  // id (not registered yet, or not readable now) there are none to copy: what
+  // somebody enters at their provider has to be true.
   Controller.prototype.zoneRecords = function (zone) {
     zone = (zone || 'autonomy.example.com').toLowerCase();
     var parent = zone.indexOf('.') >= 0 ? zone.slice(zone.indexOf('.') + 1) : 'example.com';
-    var org = this.orgUuid || '<organization id>';
+    var org = this.orgUuid;
     return {
       zone: zone, parent: parent,
-      delegation: [{name: zone, type: 'NS', value: org + '.ns1.auto.network'}, {name: zone, type: 'NS', value: org + '.ns2.auto.network'}]
+      delegation: !org ? [] : [{name: zone, type: 'NS', value: org + '.ns1.auto.network'}, {name: zone, type: 'NS', value: org + '.ns2.auto.network'}]
     };
+  };
+  Controller.prototype.delegationHtml = function (rec) {
+    if (!rec.delegation.length) {
+      return '<p class="pl-step-text">' + (this.registered
+        ? 'The records can\u2019t be shown right now. Try again in a minute.'
+        : 'Press Verify to get the two records for your DNS provider.') + '</p>';
+    }
+    return '<p class="pl-step-text">Tell your DNS provider that Autonomy answers for <b data-role="zone">'+esc(rec.zone)+'</b>: in the zone for <b data-role="parent">'+esc(rec.parent)+'</b>, add these two NS records. The name servers carry your organization id, so the same records also prove the name is yours; no other record is needed. Nothing else under <span data-role="zone">'+esc(rec.zone)+'</span> will resolve from your provider after this, which is why a dedicated subdomain is used.</p>' + recordRows(rec.delegation);
   };
   // The registry's refusal, in words a DNS-provider user can act on.
   Controller.prototype.zoneReason = function (e) {
     var code = e && e.message || '', detail = e && e.detail || '';
     if (code === 'zone_unverified') {
-      if (/does not delegate/.test(detail)) return 'Your DNS provider is not pointing this name at the two Autonomy name servers below yet, or points it at other servers too. DNS changes can take a few minutes to appear; try again shortly.';
+      if (/does not delegate/.test(detail)) return 'Your DNS provider is not pointing this name at the two Autonomy name servers yet, or points it at other servers too. DNS changes can take a few minutes to appear; try again shortly.';
       if (/lookup failed/.test(detail)) return 'The name could not be looked up yet. Check the spelling and try again in a minute.';
       return 'Not verified yet: ' + detail;
     }
@@ -120,6 +130,11 @@
     if (code === 'zone_in_use') return 'Stop the services published under this domain first.';
     return detail ? code + ': ' + detail : code;
   };
+  function copyButtons(within) {
+    within.querySelectorAll('[data-copy]').forEach(function (b) {
+      b.onclick=function(e){e.stopPropagation();navigator.clipboard.writeText(b.dataset.copy).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy';},1400);});};
+    });
+  }
   function recordRows(records) {
     return records.map(function (r) {
       return '<div class="pl-record"><div class="pl-record-cell"><span class="pl-record-k">Name</span><code>'+esc(r.name)+'</code></div><div class="pl-record-cell pl-record-type"><span class="pl-record-k">Type</span><code>'+esc(r.type)+'</code></div><div class="pl-record-cell"><span class="pl-record-k">Value</span><code>'+esc(r.value)+'</code><button class="pl-copy" data-copy="'+esc(r.value)+'" aria-label="Copy value">Copy</button></div></div>';
@@ -243,7 +258,7 @@
     body += '<article class="pl-card" data-zone-add><div class="pl-row"><div class="pl-subtitle">Publish services directly under a subdomain you control, as <b>app.autonomy.yourdomain.com</b>.</div><div class="pl-footer" style="margin-top:10px"><button class="pl-secondary" data-action="zone-add">Add custom domain</button></div></div>'+
       '<div class="pl-detail '+(open?'open':'')+'">'+
         '<div class="pl-field"><label>Your domain</label><input data-field="zone" placeholder="autonomy.example.com" value="'+esc(this.zoneDraft||'')+'"><div class="pl-hint">A subdomain you control, for example autonomy.example.com. Support for a whole domain such as example.com is coming.</div><div class="pl-hint" data-role="preview">Services you publish here will appear as <b>'+esc(preview)+'</b>.</div></div>'+
-        '<div class="pl-step"><div class="pl-step-title">Name server delegation</div><p class="pl-step-text">Tell your DNS provider that Autonomy answers for <b data-role="zone">'+esc(rec.zone)+'</b>: in the zone for <b data-role="parent">'+esc(rec.parent)+'</b>, add these two NS records. The name servers carry your organization id, so the same records also prove the name is yours; no other record is needed. Nothing else under <span data-role="zone">'+esc(rec.zone)+'</span> will resolve from your provider after this, which is why a dedicated subdomain is used.</p><div data-role="delegation">'+recordRows(rec.delegation)+'</div></div>'+
+        '<div class="pl-step"><div class="pl-step-title">Name server delegation</div><div data-role="delegation">'+this.delegationHtml(rec)+'</div></div>'+
         '<div data-role="status">'+statusHtml+'</div>'+
         '<div class="pl-formactions"><button class="pl-secondary" data-action="cancel">Cancel</button><button class="pl-primary" data-action="zone-claim">Verify</button></div></div></article></div>';
     return body;
@@ -317,15 +332,12 @@
         self.zoneDraft=zoneInput.value.trim(); self.zoneStatus=null;
         var rec=self.zoneRecords(self.zoneDraft);
         add.querySelector('[data-role="preview"]').innerHTML='Services you publish here will appear as <b>'+esc('service.'+(self.zoneDraft||'autonomy.example.com').toLowerCase())+'</b>.';
-        add.querySelectorAll('[data-role="zone"]').forEach(function(n){n.textContent=rec.zone;});
-        add.querySelectorAll('[data-role="parent"]').forEach(function(n){n.textContent=rec.parent;});
-        add.querySelector('[data-role="delegation"]').innerHTML=recordRows(rec.delegation);
+        add.querySelector('[data-role="delegation"]').innerHTML=self.delegationHtml(rec);
+        copyButtons(add);
         add.querySelector('[data-role="status"]').innerHTML='';
       };
     }
-    this.root.querySelectorAll('[data-copy]').forEach(function (b) {
-      b.onclick=function(e){e.stopPropagation();navigator.clipboard.writeText(b.dataset.copy).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy';},1400);});};
-    });
+    copyButtons(this.root);
     var clear=this.root.querySelector('[data-action="clear-filter"]');
     if(clear) clear.onclick=function(){self.domainFilter='';self.render();};
   };
@@ -345,7 +357,13 @@
       // link. Not now leaves the form as it was.
       var registry=window.AutonomyRegistry, slug=this.slug;
       return Promise.resolve(registry&&slug!=='personal'?registry.ensureOrganization({org:slug,reason:'link'}):true).then(function(yes){
-      if(!yes){self.zoneStatus=null;return self.render();}
+        if(!yes){self.zoneStatus=null;self.render();return false;}
+        self.registered=true;
+        if(self.orgUuid)return true;
+        // Registered a moment ago: its id, and with it the two records, now.
+        return request('/api/network/published-links',{headers:{'X-Graph-Org':slug}}).then(function(d){self.absorb(d);self.render();return true;},function(){self.render();return true;});
+      }).then(function(go){
+      if(!go)return;
       return request('/api/network/serve-zones',{method:'POST',headers:{'Content-Type':'application/json','X-Graph-Org':slug},body:JSON.stringify({zone:zone,binding_kind:'ns-token'})}).then(function(r){
         self.zoneStatus={kind:'ok',text:(r&&r.zone&&r.zone.zone)||zone};
         return request('/api/network/published-links',{headers:{'X-Graph-Org':self.slug}}).then(function(d){self.absorb(d);self.error='';self.errorDetail='';self.render();});

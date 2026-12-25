@@ -47,3 +47,54 @@ for (const [name, answer] of [['registered now', true], ['Not now', false], ['th
     if (answer === null) assert.match(said(), /Try again in a moment/);
   });
 }
+
+const form = () => document.querySelector('[data-zone-add]');
+const entries = () => [...form().querySelectorAll('[data-role="delegation"] [data-copy]')].map((b) => b.dataset.copy);
+const type = (zone) => { const f = form().querySelector('[data-field="zone"]'); f.value = zone; f.dispatchEvent(new window.Event('input', {bubbles: true})); };
+
+test('before the registration there is nothing to copy, then the true records at once', async () => {
+  let registered;
+  window.AutonomyRegistry = {ensureOrganization: () => new Promise((done) => { registered = done; })};
+  claims.push(() => reply(422, {error: 'zone_unverified', detail: 'x does not delegate'}));
+  form().querySelector('[data-action="zone-add"]').click();
+  const nothing = () => {
+    assert.deepEqual(entries(), []);
+    assert.doesNotMatch(form().textContent, /organization id|\.ns1\.|\.ns2\./);
+    assert.match(form().textContent, /Press Verify to get the two records for your DNS provider\./);
+  };
+  nothing();
+  type('shed.example.com');
+  nothing();
+  form().querySelector('[data-action="zone-claim"]').click();
+  await until(() => registered);
+  listing = {zones: [], org_uuid: 'uuid-1'};
+  registered(true);
+  await until(() => /isn’t|not pointing/.test(form().querySelector('[data-role="status"]').textContent));
+  assert.ok(entries().includes('uuid-1.ns1.auto.network') && entries().includes('uuid-1.ns2.auto.network'), entries().join());
+  assert.equal(form().querySelector('[data-field="zone"]').value, 'shed.example.com');
+  assert.doesNotMatch(form().querySelector('[data-role="status"]').textContent, /below|above/);
+});
+
+test('an id that can’t be read gives no records either', async () => {
+  window.AutonomyRegistry = {ensureOrganization: async () => { listing = {zones: []}; return true; }};
+  claims.push(() => reply(503, {error: 'serving_unavailable'}));
+  form().querySelector('[data-action="zone-add"]').click();
+  type('shed.example.com');
+  form().querySelector('[data-action="zone-claim"]').click();
+  await until(() => /not connected to the network/.test(form().textContent));
+  assert.deepEqual(entries(), []);
+  assert.match(form().textContent, /The records can’t be shown right now\. Try again in a minute\./);
+});
+
+test('the records can still be copied after the domain was typed', async () => {
+  listing = {zones: [], org_uuid: 'uuid-1'};
+  document.body.replaceChildren(await page.render('acme', {}));
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {clipboard: {writeText: async (text) => { copied.push(text); }}}});
+  form().querySelector('[data-action="zone-add"]').click();
+  type('shed.example.com');
+  for (const button of form().querySelectorAll('[data-role="delegation"] [data-copy]')) button.click();
+  await tick();
+  assert.deepEqual(copied, entries());
+  assert.ok(copied.includes('uuid-1.ns1.auto.network'));
+});
