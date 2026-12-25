@@ -58,9 +58,11 @@ from tools.network.storagekit.keycontrol import KeyControlStore
 from tools.network.storagekit.object_header import ObjectKeyHeader
 from tools.network.storagekit.private_log import (
     PRIVATE_EVENT_TYPES,
+    KeptStates,
     augmented_ledger,
     content_entry_payload,
     event_group_id,
+    kept_seams,
     ledger_seams,
 )
 from tools.network.storagekit.records import parse_canonical, record_id
@@ -288,6 +290,8 @@ class PrivateView:
         self.key_control = KeyControlStore(":memory:")
         self.content = DbContentStore(":memory:")
         self.events: dict = {}          # event_id -> Event, every private event opened
+        self._chains: dict = {}         # group_id or None -> (what it was built of, its seams)
+        self._states = KeptStates()     # the states those chains were asked for
         self._class_rows: dict = {}     # row key -> (row, signing_key, digest)
         self._arrival: dict = {}        # row key -> position in the pool
         self._key_control_waiting: dict = {}   # row key -> body not yet accepted
@@ -477,13 +481,43 @@ class PrivateView:
         return max(((self.events[p] if p in self.events else public.get(p)).hlc for p in parents),
                    key=lambda h: (h.ts, h.count), default=HLC(0, 0))
 
+    def _private_events(self, group_id: "str | None") -> list:
+        """As they are at this moment: another thread may open more."""
+        events = list(self.events.copy().values())
+        return events if group_id is None else [e for e in events if event_group_id(e) == group_id]
+
+    def _seams(self, group_id: "str | None", extra) -> tuple:
+        """One save asks for these dozens of times, nearly always of the same
+        chain, so the last one is kept for each scope: for exactly the public
+        and private events it was built of. Both are looked at anew each time;
+        an event's id is the hash of all of it, signature included. With
+        *extra* it's one being tried, and nothing is kept."""
+        public, private = self._public(), self._private_events(group_id)
+        if extra:
+            return ledger_seams(augmented_ledger(
+                public, self._foldable_events(public, extra, events=private)))
+        built_of = (public.all_ids(), frozenset(e.event_id for e in private))
+        kept = self._chains.get(group_id)
+        if kept is None or kept[0] != built_of:
+            ledger = augmented_ledger(public, self._foldable_events(public, events=private))
+            if group_id is None:
+                self._states.carry_into(ledger)
+            kept = built_of, kept_seams(ledger, self._states)
+            self._chains[group_id] = kept               # in one piece: read without a lock
+            here = self.events.copy().keys()
+            for scope, (of, _seams) in list(self._chains.items()):
+                if not of[1] <= here:                   # of a group since deleted, or older
+                    self._chains.pop(scope, None)
+        return kept[1]
+
     def ledger(self, extra=()):
         public = self._public()
         return augmented_ledger(public, self._foldable_events(public, extra))
 
     def seams(self, extra=()) -> tuple:
-        """``(frontier, fold_at, ancestry)`` over the augmented ledger."""
-        return ledger_seams(self.ledger(extra))
+        """``(frontier, fold_at, ancestry)`` over the augmented ledger. What
+        is handed out may be shared: read it, never change it."""
+        return self._seams(None, extra)
 
     def ledger_for(self, group_id: str, extra=()):
         """The organization's public ledger and *group_id*'s own private
@@ -491,13 +525,13 @@ class PrivateView:
         group's events, which a member of only this group does not have and
         whose deletion would strand what cited them (auto-2y17c)."""
         public = self._public()
-        mine = [e for e in self.events.values() if event_group_id(e) == group_id]
-        return augmented_ledger(public, self._foldable_events(public, extra, events=mine))
+        return augmented_ledger(public, self._foldable_events(
+            public, extra, events=self._private_events(group_id)))
 
     def seams_for(self, group_id: str, extra=()) -> tuple:
         """``(frontier, fold_at, ancestry)`` scoped to *group_id*
         (:meth:`ledger_for`): every head a write for the group cites."""
-        return ledger_seams(self.ledger_for(group_id, extra))
+        return self._seams(group_id, extra)
 
     def recover(self, cache) -> int:
         """Load the generation keys this member's grants in the pool open into
