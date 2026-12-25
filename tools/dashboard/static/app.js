@@ -2245,6 +2245,12 @@ function renderSummaryFragment() {
       frame.contentWindow.SUMMARY_NEXT(status.dataset.go);
     }
   };
+  // Auto's flame beside the menu button: the page in the frame says what it looks like and
+  // where it stands when Auto's page is open; a tap is the page's to answer.
+  const flame = window.AutoFlame.mount(document.getElementById('auto-flame'), {
+    tap: () => { try { frame.contentWindow.AutoPage.tap(); } catch (_e) { /* the page isn't there */ } },
+  });
+  window.AUTO_FLAME = (what) => flame.set(what);
   // The page says what it looks like now, and the header around it matches.
   window.FRONT_PAGE_LOOK = ({ bg, ink, day }) => {
     // Kept on the device, so the next start has the right colors before the page is there (base.html).
@@ -2295,6 +2301,8 @@ function renderSummaryFragment() {
     }
     window.closeSidebar();
     delete window.FRONT_PAGE_LOOK;
+    delete window.AUTO_FLAME;
+    flame.stop();
     ['--fp-bg', '--fp-ink', '--fp-dot', '--fp-shade'].forEach((k) => document.body.style.removeProperty(k));
     document.body.classList.remove('front-page');
     window.dispatchEvent(new Event('resize'));

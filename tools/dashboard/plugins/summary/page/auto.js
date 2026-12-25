@@ -1,14 +1,20 @@
-/* Auto, before all organizations: a button with the face its page has now, and behind it that page with one box (auto.py says who it is).
+/* Auto: a flame with the face its page has now, and behind it that page with one box (auto.py says who it is).
+ * The flame is the app's, beside its menu button (static/js/lib/auto-flame.js), and jumps down onto the page's edge: this page says what it looks like and where it
+ * stands (AUTO_FLAME). In an app that doesn't know it yet, a button of our own stands before the organizations, as it did.
  * What Auto made is drawn by auto-frame.js in a closed frame and reaches this page by messages alone; from its state only the face is used here,
  * as the source of a picture, where an SVG runs nothing. What is written goes to Auto's session, and only its answers stand here.
  * With *opens* the front page opens on it: see ahead(). */
 (function () {
   'use strict';
   var CSS = '#sv .au-b{flex:none;position:relative;width:46px;height:46px;margin-left:12px;display:grid;place-items:center;border-radius:23px;touch-action:manipulation}.au-b[hidden]{display:none!important}.au-b img{width:34px;height:34px;display:block;opacity:.82;transition:opacity .15s,transform .15s}#sv .au-b[aria-pressed=true] img{opacity:1;transform:scale(1.1)}.au-b i{position:absolute;right:4px;top:5px;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152);box-shadow:0 0 0 2px var(--bg)}.au-b~.orgs{padding-left:8px}'
-    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on{padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on>:not(.top):not(.au):not(.toast):not(.look):not(.file_):not(.pm_):not(.pmb_){display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}}'
+    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on:not(.au-over){padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on:not(.au-over)>:not(.top):not(.au):not(.toast):not(.look):not(.file_):not(.pm_):not(.pmb_),#sv.au-up.au-on:not(.au-over)>.top{display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}#sv.au-up.au-on>.au{height:100vh}}'
+    /* where the flame stands, on the upper edge of its page; as high as the row that stood here */
+    + '.au-edge{display:none}#sv.au-up .au-edge{display:block;flex:none;height:46px;position:relative}.au-edge i{position:absolute;bottom:-2px;left:max(16px,calc((100vw - 1040px)/2 + 24px));width:40px;height:40px}#sv.au-up .au-place{border-radius:22px 22px 0 0;overflow:hidden}'
+    /* on its way: it lies over the page, which stands there until it is covered */
+    + '#sv.au-over>.au{display:flex;flex-direction:column;position:fixed;inset:0;z-index:40;height:auto;padding-bottom:env(safe-area-inset-bottom)}#sv.au-over .au-place{background:var(--bg)}#sv.au-over .au-low{max-width:none;background:var(--bg)}#sv.au-over .au-low>*{max-width:608px;margin-left:auto;margin-right:auto}#sv.au-over:not(.au-on)>.au{pointer-events:none}'
     + '.au-place{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}.au-none{margin:auto;padding:0 32px;font-size:17px;color:var(--sub);text-align:center;text-wrap:pretty}'
     + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{display:flex;align-items:center;min-width:0;height:44px;margin:0 0 6px;border-radius:14px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));animation:au-new .25s ease-out}.au-said[hidden],.kb .au-said{display:none}#sv .au-t{flex:1;min-width:0;height:44px;padding:0 4px 0 16px;display:flex;align-items:center;gap:9px;background:none;border-radius:14px;font-size:15px;color:var(--sub);text-align:left}#sv .au-t.it_{font-size:16px;color:var(--ink)}.au-w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.au-d{flex:none;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}.au-s{flex:none;width:15px;height:15px;opacity:.8}.au-s svg,.au-x svg{display:block;width:100%;height:100%}.au-s.work_ svg{animation:au-turn 1.4s linear infinite}#sv .au-x{flex:none;width:44px;height:44px;display:grid;place-items:center;background:none;color:var(--sub)}.au-x i{width:15px;height:15px}@keyframes au-turn{to{transform:rotate(360deg)}}@keyframes au-new{from{opacity:0}}@media(prefers-reduced-motion:reduce){.au-said,.au-s.work_ svg{animation:none}}';
-  var A = null, on = false, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', away = {}, begun = false, LAST = 'sv.auto.page';
+  var A = null, on = false, up = null, edge, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', away = {}, begun = false, LAST = 'sv.auto.page';
   function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
   function V() { return window.SUMMARY_VIEW; }
   function sv() { return document.getElementById('sv'); }
@@ -19,20 +25,39 @@
 
   function make() {
     var st = el('style'); st.textContent = CSS; document.head.appendChild(st);
+    up = outside('AUTO_FLAME') || null; sv().classList.toggle('au-up', !!up); if (up) { edge = el('div', 'au-edge'); edge.appendChild(el('i')); new MutationObserver(function () { if (on) button(); }).observe(sv().querySelector('.file_'), { attributes: true, attributeFilter: ['hidden'] }); }
     btn = el('button', 'au-b'); btn.type = 'button'; btn.onclick = function (e) { e.stopPropagation(); on ? close() : show(); };
     var top = sv().querySelector('.top'); top.insertBefore(btn, top.firstChild);
     view = el('div', 'au'); view.setAttribute('role', 'region'); view.setAttribute('aria-label', 'Auto'); place = el('div', 'au-place'); said = el('div', 'au-said'); said.setAttribute('role', 'log'); said.hidden = true;
     box = V().editor(send); box.to = function () { return A && A.to.ref; }; box.who = 'Auto'; box.placeholder = 'Say something to Auto'; box.draft('auto:' + A.to.ref);
-    var low = el('div', 'au-low'); low.appendChild(said); low.appendChild(box); view.appendChild(place); view.appendChild(low); top.after(view);
+    var low = el('div', 'au-low'); low.appendChild(said); low.appendChild(box); if (edge) view.appendChild(edge); view.appendChild(place); view.appendChild(low); top.after(view);
     if (window.ResizeObserver) new ResizeObserver(function () { if (window.SUMMARY_VIEW && SUMMARY_VIEW.low) SUMMARY_VIEW.low(); }).observe(low);      // what is said for a moment stands above the line, which stays to be tapped
     /* an organization that is chosen, also the one that was chosen before, leads back to the page */
     top.querySelector('.orgs').addEventListener('click', function (e) { if (on && e.target.closest('button')) close(); }, true);
   }
   function button() {
-    btn.hidden = !A; if (!A) return; btn.textContent = ''; btn.setAttribute('aria-pressed', String(on));
-    var news = !on && (unread() || !!page && kept(LAST) !== page);
+    btn.hidden = !A || !!up; if (up) { up(A && !(on && large()) && { face: face, news: news_(), on: on, spot: on ? spot() : null }); return; } if (!A) return; btn.textContent = ''; btn.setAttribute('aria-pressed', String(on));
+    var news = news_();
     if (face) { var i = el('img'); i.alt = ''; i.src = face; btn.appendChild(i); } else btn.appendChild(el('b', null, 'A'));
     if (news) btn.appendChild(el('i')); btn.setAttribute('aria-label', 'Auto' + (news ? ', something new' : ''));
+  }
+  function news_() { return !!A && !on && (unread() || !!page && kept(LAST) !== page); }
+  /* An answer read large lies over the page, and the flame of the app over both, just where "Back" is: meanwhile it is away. */
+  function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden; }
+  /* where the flame stands, in the window of the app */
+  function spot() { var r = edge.lastChild.getBoundingClientRect(), f = window.frameElement.getBoundingClientRect(); return { left: f.left + r.left, bottom: f.top + r.bottom, width: r.width }; }
+  /* A tap on the flame. Auto's page rises over what is there, which goes only once it is covered; and sinks away from it again. All of it in the flame's
+   * own time (auto-flame.js), and at once for whoever wants less motion. */
+  var over = null;
+  function moves(e, from, to, o) { return e && e.animate([from, to], { duration: o.ms, delay: o.wait || 0, easing: o.up ? 'cubic-bezier(.22,.9,.28,1)' : 'cubic-bezier(.4,0,.8,.4)', fill: 'both' }); }
+  function settle() { if (!over) return; var o = over; over = null; clearTimeout(o.t); o.moves.forEach(function (m) { if (m) m.cancel(); }); sv().classList.remove('au-over'); if (!on) { shut(); place.textContent = ''; } if (V().low) V().low(); }
+  function tap() {
+    var top = sv().querySelector('.top'), low = view.lastChild, goes = !matchMedia('(prefers-reduced-motion: reduce)').matches && !!top.animate, HERE = { transform: 'none' }, BELOW;
+    settle(); if (!goes) { on ? close() : show(); return; }
+    var shows = !on; over = { moves: [], t: setTimeout(settle, 450) }; sv().classList.add('au-over'); shows ? show() : close();
+    BELOW = { transform: 'translateY(' + Math.ceil(innerHeight - place.getBoundingClientRect().top) + 'px)' };      /* one solid sheet: nothing is seen through it */
+    over.moves = [place, low].map(function (e) { return shows ? moves(e, BELOW, HERE, { ms: 360, wait: 60, up: 1 }) : moves(e, HERE, BELOW, { ms: 260 }); })
+      .concat(shows ? moves(top, { opacity: 1 }, { opacity: 0 }, { ms: 160 }) : moves(top, { opacity: 0 }, { opacity: 1 }, { ms: 200, wait: 90, up: 1 }));
   }
   /* its state and which version it is, also while the page behind the button is closed */
   function state(s, revision) { face = safe(s && s.face); page = String(revision || '') || page; if (on && page) kept(LAST, page); button(); }
@@ -90,7 +115,8 @@
   function shut() { if (open_) open_.close(); open_ = null; }
   function close() {
     drop_(); if (!on) return; on = false; if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
-    shut(); place.textContent = ''; sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
+    if (!over) { shut(); place.textContent = ''; }      /* sinking away it is still seen: settle() */
+    sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
   }
   /* Above the box one line and never more: the newest thing. What they said, with a small sign how far it is, or the beginning of what Auto answered. A tap
    * opens all of it over the page, as everywhere; Dismiss puts it away, on all their computers, until something new is said. */
@@ -125,6 +151,7 @@
   function seen() { A.seen_at = newest().at; window.SUMMARY_TRANSPORT.seen({ ask: A.seen_key, at: A.seen_at, org: A.org }); button(); }
   function read(now) { clearTimeout(seenT); if (!on || !unread()) return; if (now) { seen(); drawn = ''; lines(); return; } seenT = setTimeout(function () { if (!on || document.hidden || !unread()) return; seen(); drawn = ''; lines(); }, 1200); }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { drawn = ''; if (on) lines(); } });
+  addEventListener('resize', function () { if (up && on) button(); });      /* the edge it stands on has moved */
   function send(text, files) {
     var m = { id: 'local' + Date.now(), who: 'you', text: text, files: [], at: new Date().toISOString(), state: 'sending' }; sending.push(m); lines();
     return Promise.resolve(files).then(function (got) {
@@ -142,5 +169,5 @@
     if (!begun) { begun = true; setTimeout(begins, 0); } else ahead();
     if (was && was.to.ref !== A.to.ref) box.draft('auto:' + A.to.ref);
     button(); lines(); }
-  window.AutoPage = { heard: heard, show: show, close: close, home: home, on: function () { return on; } };
+  window.AutoPage = { heard: heard, show: show, close: close, tap: tap, home: home, on: function () { return on; } };
 })();
