@@ -104,6 +104,29 @@ def test_the_page_opens_where_its_question_will_stand(page, monkeypatch, chosen,
     assert "personal" in shown and opened == opens
 
 
+@pytest.mark.parametrize("line,opens", [({"started": {"state": "starting"}}, "personal"), ({"started": {"state": "has"}}, "personal"),
+                                        ({"replies": [{"text": "Done."}]}, "acorn")])
+def test_what_they_wrote_in_their_own_space_stands_there(page, monkeypatch, line, opens):  # noqa: F811
+    """The session has their words now, so it is no first minute any more; the words are what is there."""
+    was = runtime._org_state
+    monkeypatch.setattr(runtime, "_org_state", lambda org, seen, now: {**was(org, seen, now), **({"talk": {"to": None, "lines": [
+        {"kind": "comment", "id": "msg:m1", "text": "Sort my photos.", **line}]}} if org == "personal" else {})})
+    shown, opened, _ = page("acorn", "birch", "personal")
+    assert shown == ["acorn", "birch", "personal"] and opened == opens
+    monkeypatch.setattr(runtime, "_org_state", lambda org, seen, now: {**was(org, seen, now), "talk": {"to": {"ref": "s1@x"}, "lines": []}})
+    assert page("acorn", "birch", "personal")[0] == ["acorn", "birch"]          # nothing was said
+
+
+def test_from_the_page_to_the_page(web, monkeypatch):  # noqa: F811
+    """Their sentence for the wordless first session: sent, and read back from what is stored."""
+    monkeypatch.setattr(runtime, "first_session", lambda org: {"state": "ready", "ref": "auto-7@x"})
+    web.state = "ACTIVE"
+    assert web.say("Sort my photos.").status_code == 200
+    monkeypatch.setattr(runtime, "first_session", lambda org: None)
+    [line] = [x for o in runtime.build_state()["orgs"] for x in runtime.said_there(o)]
+    assert line["text"] == "Sort my photos." and line["started"]["state"] == "has"
+
+
 def test_but_a_question_elsewhere_comes_first(page, monkeypatch):  # noqa: F811
     was = runtime._org_state
 

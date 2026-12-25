@@ -3370,6 +3370,12 @@ def without_comments(state: dict) -> dict:
     return state
 
 
+def said_there(one: dict) -> list[dict]:
+    """The lines of an organization's conversation on the page: what they
+    wrote there without a card, and what was answered."""
+    return (one.get("talk") or {}).get("lines") or []
+
+
 @one_load
 def build_state(selected: dict | None = None) -> dict:
     """summary-view/5: per organization, one topic per session with open
@@ -3397,7 +3403,7 @@ def build_state(selected: dict | None = None) -> dict:
         if org != PERSONAL and org in without_keys(got.shown):
             one["joining"] = True
         # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
-        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and not said_there(one) and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
                 and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
@@ -3408,8 +3414,9 @@ def build_state(selected: dict | None = None) -> dict:
         orgs = [_only_a_line("", page_orgs.NO_LIST if not got.known else "No organization is shown here.", "unreadable" if not got.known else "none")]
     sel = selected or {}
     # It opens where something is: not on an organization without a session while there is one elsewhere.
-    # Where the first session's question will stand, or where one stopped at work, as long as nothing else needs them.
-    first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped")), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
+    # Where the first session's question will stand, where one stopped at work, or where a session was begun with their
+    # sentence and hasn't answered yet, as long as nothing else needs them.
+    first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped") or o["id"] == PERSONAL and any(x.get("started") for x in said_there(o))), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()
