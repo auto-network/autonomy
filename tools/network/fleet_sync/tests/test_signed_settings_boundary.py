@@ -423,6 +423,27 @@ def test_signing_an_existing_row_in_place_moves_it_to_its_signer_slot(pair, monk
     assert _quarantine(b_db) == []
 
 
+def test_an_unsigned_row_in_place_of_a_signed_one_takes_it_away_elsewhere(pair):
+    """Why a write that cannot be signed must not go ahead when the signer
+    could not be read (settings_ops, signer_unreadable): the other computer
+    removes the signed row and refuses the unsigned one."""
+    a_db, a, b_db, b = pair
+    sim = Sim()
+    member = _member(sim, "member")
+    _write_ledger(a_db, a, 10, sim)
+    _write_ledger(b_db, b, 11, sim)
+    row = _signed_row(sim.genesis_id, member, member.public_hex, {"v": "signed"}, 1_000)
+    _write_signed(a_db, a, 100, row)
+    _exchange(a, "a" * 64, b)
+    assert _rows(b_db) == [(member.public_hex, "signed")]
+    with a.transaction(200, "unsigned-in-place"):
+        a_db.conn.execute(
+            "UPDATE settings SET payload=?, signed_at=NULL, signing_key=NULL, signature=NULL,"
+            " witness=NULL, terminal_persona=NULL WHERE id=?", (json.dumps({"v": "unsigned"}), row[0]))
+    _exchange(a, "a" * 64, b)
+    assert _rows(b_db) == [] and _quarantine(b_db) == [("settings_unsigned", 0)]
+
+
 def test_an_envelope_this_code_cannot_read_is_parked_forwarded_and_lands_after_the_update(pair, monkeypatch):
     """Live 2026-09-29 18:59-19:06Z: SJC-2, on the pre-float encoder, could
     not rebuild envelopes Home had signed with float payloads and filed

@@ -376,3 +376,59 @@ def test_closing_the_pool_does_not_close_a_read_in_flight_on_another_thread(orgs
     GraphDB.close_all_pooled()
     worker.join(30)
     assert result == {"count": rows_wanted}
+
+
+def test_a_handle_closed_right_after_it_was_taken_still_reads(orgs_root):
+    """auto-fdri4: a hand-over closes the pool's handle while another thread
+    has just taken it and not read yet. That read found no connection
+    ("'NoneType' object has no attribute 'execute'")."""
+    from tools.graph.db import _org_db_path, _pooled_read_handle
+
+    _seed("acme")
+    path = _org_db_path("acme")
+    taken, peer = _pooled_read_handle(path), GraphDB.for_org("acme", mode="ro")
+    GraphDB.close_pooled_path(path)
+    assert taken.conn.execute("SELECT COUNT(*) FROM orgs").fetchone()[0] == 1
+    assert peer.conn.execute("SELECT COUNT(*) FROM orgs").fetchone()[0] == 1
+    assert _pooled_read_handle(path)._db is not peer                 # it is not back in the pool
+    peer.close()                                                     # and closes like any other
+
+
+def test_a_closed_handle_of_a_store_that_is_gone_says_so(orgs_root):
+    from tools.graph.db import _org_db_path, _pooled_read_handle
+
+    _seed("acme")
+    path = _org_db_path("acme")
+    taken = _pooled_read_handle(path)
+    GraphDB.close_pooled_path(path)
+    for suffix in ("", "-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    with pytest.raises(sqlite3.OperationalError):
+        taken.conn
+    assert not path.exists()                                         # a read makes no new store
+
+
+def test_reads_go_on_while_the_pool_is_closed_again_and_again(orgs_root):
+    import threading
+    from tools.graph.db import _org_db_path, _pooled_read_handle
+
+    _seed("acme")
+    path = _org_db_path("acme")
+    done, errors, reads = threading.Event(), [], []
+
+    def reader():
+        try:
+            while not done.is_set():
+                reads.append(_pooled_read_handle(path).conn.execute("SELECT COUNT(*) FROM orgs").fetchone()[0])
+        except Exception as exc:  # noqa: BLE001 - the failure this test exists to catch
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for _ in range(400):
+        GraphDB.close_pooled_path(path)
+    done.set()
+    for t in threads:
+        t.join(30)
+    assert errors == [] and reads and set(reads) == {1}
