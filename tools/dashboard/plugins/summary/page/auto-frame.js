@@ -8,6 +8,7 @@
  * - It gets its state by message, {type: 'auto:state', state}, our fonts likewise, and asks for a link by message, {type: 'auto:open', href}. Only pages of this
  *   dashboard open, only on a tap, and it is this page that opens them (*went*, else the whole window).
  * - A new version with the same page and another state is only told the state; another page is put in its place once it has loaded.
+ *   Where they were in it goes along: what the page before has written into its own window.name ('auto:...') is the new one's name as it starts.
  *   *state* hears each state that shows, *failed* that nothing could be shown at all.
  *
  * The rule that holds for good: nothing is ever approved, signed in to, shown as a key or trusted inside this frame, and it never lies over what is.
@@ -17,6 +18,9 @@
   var SANDBOX = 'allow-scripts', OURS = /\/static\/plugins\/summary\/page\/fonts\/[\w-]+\.woff2/, NOTHING = "camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'", files = {}, AGAIN = 5000;      // asked for again after this long, while they look
   var POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
   var PAGES = /^\/(session|design|present|graph|bead|mission|tasks)\/[\w@.:~-]+(\/[\w@.:~-]+)*$/, CARD = /^\/summary\?card=[\w@.:~%-]+$/;
+
+  /* A frame's name is a name in this window as well: only one that nothing here can have. */
+  var NAME = /^auto:[\w:.,-]{0,100}$/;
 
   /* The address a frame may ask for, or '': a page of this dashboard or one card of the front page, never an API, a file or another site. */
   function page(href) {
@@ -41,7 +45,8 @@
      own with a key that only this page and it know. The browser's word for "somebody has just tapped" isn't enough: a tap on this page would count
      for the frame as well. */
   var OWN = "(function(p,key){document.currentScript.remove();addEventListener('click',function(e){if(e.isTrusted)p.postMessage({type:'auto:tap',key:key},'*')},true);" +
-    "addEventListener('message',function(e){var d=e.data;if(e.source!==p||!d||d.type!=='auto:font')return;e.stopImmediatePropagation();" +
+    "addEventListener('message',function(e){var d=e.data;if(e.source!==p||!d||d.type!=='auto:font'&&d.type!=='auto:name')return;e.stopImmediatePropagation();" +
+    "if(d.type==='auto:name'){p.postMessage({type:'auto:name',name:String(window.name)},'*');return}" +
     "new FontFace(d.family,d.data,{weight:d.weight,style:d.style}).load().then(function(f){document.fonts.add(f)},function(){})})})";
   function secret() { return [].map.call(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-'); }
   /* The policy and the state stand before anything of the page's own. */
@@ -76,13 +81,16 @@
   }
 
   function open(place, o) {
-    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false;
+    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false, name = '', asked = 0;
     function drop(f) { if (f) f.remove(); }
     function shows() { var s = JSON.stringify(state); if (s === told) return; told = s; if (o.state) o.state(JSON.parse(s)); }
     function tell() { frame.contentWindow.postMessage({ type: 'auto:state', state: state }, '*'); shows(); }       // a frame without an origin has no other address
+    /* the page that stands there is asked for its name first; one that doesn't answer holds nothing up */
+    function next() { if (!frame) { draw(); return; } clearTimeout(asked); asked = setTimeout(draw, 200); frame.contentWindow.postMessage({ type: 'auto:name' }, '*'); }
     function draw() {
+      clearTimeout(asked); asked = 0; if (closed) return;
       var f = document.createElement('iframe'), was = state; drop(coming); coming = f; f._key = secret();
-      f.setAttribute('sandbox', SANDBOX); f.setAttribute('referrerpolicy', 'no-referrer'); f.setAttribute('allow', NOTHING); f.setAttribute('title', o.title || 'Auto');
+      if (name) f.name = name; f.setAttribute('sandbox', SANDBOX); f.setAttribute('referrerpolicy', 'no-referrer'); f.setAttribute('allow', NOTHING); f.setAttribute('title', o.title || 'Auto');
       f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;visibility:hidden'; f.srcdoc = whole(html, state, f._key);
       f.onload = function () {
         f.onload = null; if (closed || coming !== f) return; drop(frame); frame = f; coming = null; f.style.visibility = ''; letter(f, html);
@@ -93,16 +101,17 @@
     var feed = follow(o, function (d) {
       var other = JSON.stringify(d.state) !== JSON.stringify(state); if (other) state = d.state;
       if (d.html === html) { if (other && frame && !coming) tell(); return; }
-      html = d.html; draw();
+      html = d.html; next();
     }, function (e) { if (html === null && o.failed) o.failed(e); }, true);
     function heard(e) {
       var d = e.data, to; if (!frame || e.source !== frame.contentWindow || e.origin !== 'null' || !d) return;
       if (d.type === 'auto:tap' && d.key === frame._key) tapped = Date.now();
+      if (d.type === 'auto:name') { if (asked) { name = NAME.test(d.name) ? d.name : ''; draw(); } return; }
       if (d.type !== 'auto:open' || Date.now() - tapped > 1000) return; tapped = 0;         // one link for one tap
       to = page(d.href); if (!to) return; if (o.went) o.went(to); else window.top.location.href = to;
     }
     addEventListener('message', heard);
-    return { close: function () { closed = true; feed.close(); removeEventListener('message', heard); drop(frame); drop(coming); frame = coming = null; } };
+    return { close: function () { closed = true; clearTimeout(asked); feed.close(); removeEventListener('message', heard); drop(frame); drop(coming); frame = coming = null; } };
   }
   window.AutoFrame = { open: open, watch: watch, page: page };
 })();
