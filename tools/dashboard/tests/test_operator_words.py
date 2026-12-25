@@ -51,7 +51,7 @@ def ask(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard_db, "DB_PATH", tmp_path / "dashboard.db", raising=False)
     monkeypatch.setattr(operator_words, "_machine", lambda: "Shed")
     monkeypatch.setattr(operator_words, "_machines", list)
-    monkeypatch.setattr(operator_words, "_sessions", lambda: ({"auto-2"}, {"auto-3"}))
+    monkeypatch.setattr(operator_words, "_sessions", lambda org: ({"auto-2"}, {"auto-3"}))
     _said("boatlore", "auto-1", "Tar the hull", f"Message from the operator, written on their front page: Mend the sail\n"
           f"Your reply shows there, under what they wrote. graph ask reply {MID} \"...\"")
     _said("boatlore", "auto-2", "You mend sails. Begin.", "Use the blue thread")
@@ -114,6 +114,19 @@ def test_what_was_left_out_can_be_seen_with_the_reason_but_a_members_words_only_
     for org, hers in (("boatlore", ""), (None, "Another member's words")):
         got = {x["text"]: x.get("left_out") for x in ask("", org=org, since="1h", all="1").json()["lines"]}
         assert got["You mend sails. Begin."] == "brief" and got[hers] == "another member" and got["Tar the hull"] is None
+
+
+def test_a_session_under_a_persona_of_the_operators_own_is_theirs(monkeypatch):
+    import sqlite3
+    from tools.dashboard import session_visibility
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE tmux_sessions (tmux_name, launched_by, owner_persona)")
+    db.executemany("INSERT INTO tmux_sessions VALUES (?, ?, ?)", [
+        ("auto-1", None, None), ("auto-2", "session:auto-1", None), ("auto-3", "persona:hers", "hers"), ("auto-4", "persona:mine", "mine"), ("auto-5", "local", "")])
+    monkeypatch.setattr(dashboard_db, "get_conn", lambda: db)
+    monkeypatch.setattr(session_visibility, "own_personas", lambda org: {"mine"} if org == "boatlore" else set())
+    assert operator_words._sessions("boatlore") == ({"auto-2"}, {"auto-3"})
+    assert operator_words._sessions("beekeeping") == ({"auto-2"}, {"auto-3", "auto-4"})
 
 
 def test_a_wrong_question_gets_a_plain_answer(ask):

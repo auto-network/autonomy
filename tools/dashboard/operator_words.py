@@ -31,13 +31,17 @@ def _me(org: str) -> set[str]:
     return personas | {"operator"} if personas else set()
 
 
-def _sessions() -> tuple[set[str], set[str]]:
-    """The sessions another session started, and those of other members."""
+def _sessions(org: str) -> tuple[set[str], set[str]]:
+    """The sessions another session started, and those of other members: whose
+    one is, session_visibility says. One started under a persona of the
+    operator's own is theirs."""
+    from tools.dashboard import session_visibility
     from tools.dashboard.dao import dashboard_db
     rows = dashboard_db.get_conn().execute(
         "SELECT tmux_name, COALESCE(launched_by, ''), COALESCE(owner_persona, '') FROM tmux_sessions "
         "WHERE launched_by LIKE 'session:%' OR COALESCE(owner_persona, '') != ''").fetchall()
-    return {r[0] for r in rows if r[1].startswith("session:")}, {r[0] for r in rows if r[2]}
+    return {r[0] for r in rows if r[1].startswith("session:")}, {
+        r[0] for r in rows if session_visibility.whose(r[2], org) != session_visibility.OPERATOR}
 
 
 def _machine() -> str:
@@ -50,7 +54,7 @@ def known(org: str, owner: bool = False) -> attention.Known:
     def rows(set_id: str) -> list[tuple[str, dict]]:
         return [(m.key, m.payload) for m in ops.read_set(set_id, org=org, peers=[]).members if isinstance(m.payload, dict)]
 
-    briefed, others = _sessions()
+    briefed, others = _sessions(org)
     return attention.Known(messages=rows(attention.MESSAGES), answers=rows(attention.ANSWERS), me=_me(org),
                            briefed=briefed, others=others, machine=_machine(), owner=owner)
 
