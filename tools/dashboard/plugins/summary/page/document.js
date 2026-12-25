@@ -1,6 +1,7 @@
 /* A document, opened from a card: text only, one sentence at a time.
  *
  *   DocumentView.open({note, from})   from = the element it grows out of
+ *   DocumentView.link(href, options, onward)   an address: true when it is a note's, which opens here, or calls onward when it can't
  *
  * Every link to a note on the front page opens it here (follow, below); its own page, with comments and versions, is one
  * quiet link under the text.
@@ -541,19 +542,23 @@
   function plainNote(href) { try { var u = new URL(href, location.href), m = /^\/graph\/([0-9a-f]{8}[0-9a-f-]*)$/.exec(u.pathname); return u.origin === location.origin && !u.search && !u.hash && m ? m[1] : null; } catch (e) { return null; } }
   function cardOf(a) { var e = a.closest('[data-id]'), V = window.SUMMARY_VIEW, p = V && V.place && V.place(); return e ? e.dataset.id : p && p.card || ''; }
   var going = null;
-  function follow(id, a) {
-    if (going === a) return; going = a; var late = setTimeout(function () { onward(); }, 4000);
-    function onward() { if (going !== a) return; going = null; clearTimeout(late); a.dataset.dvPlain = '1'; a.click(); delete a.dataset.dvPlain; }
+  /* *by*: what was tapped, only the last counts; *o*: how it opens; *onward*: where the link always went. */
+  function follow(id, by, o, onward) {
+    if (going === by) return; going = by; var late = setTimeout(function () { go(); }, 4000);
+    function go() { if (going !== by) return; going = null; clearTimeout(late); onward(); }
     fetch('/api/summary/document/' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
-      if (going !== a) return; going = null; clearTimeout(late); open({ note: d.note, first: d, ask: cardOf(a), from: a.closest('.card') || a });
-    }).catch(onward);
+      if (going !== by) return; going = null; clearTimeout(late); o.note = d.note; o.first = d; open(o); if (o.onopen) o.onopen();
+    }).catch(go);
   }
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return; var a = e.target.closest && e.target.closest('a[href]'); if (!a || a.dataset.dvPlain || a.closest('.dv')) return;
     var id = noteOf(a.href), plain = !id && plainNote(a.href); if (!id && !plain) return; e.preventDefault(); e.stopPropagation();
-    if (id) open({ note: id, ask: cardOf(a), from: a.closest('.card') || a }); else follow(plain, a);
+    if (id) open({ note: id, ask: cardOf(a), from: a.closest('.card') || a }); else follow(plain, a, { ask: cardOf(a), from: a.closest('.card') || a }, function () { a.dataset.dvPlain = '1'; a.click(); delete a.dataset.dvPlain; });
   }, true);
   (function first(n) { var id = noteOf(location.href); if (!id) return; if (!document.getElementById('sv') && n < 100) { setTimeout(first, 50, n + 1); return; } open({ note: id, onclose: function () { toNote(id); } }); })(0);
 
-  window.DocumentView = { open: open, close: function () { if (view) view.close(); }, current: function () { return view; } };
+  /* A link that is no element of this page (Auto's, which only names an address): whether it is one to a note, which is opened here then. */
+  function link(href, o, onward) { var id = plainNote(href); if (id) follow(id, href, o, onward); return !!id; }
+
+  window.DocumentView = { open: open, link: link, close: function () { if (view) view.close(); }, current: function () { return view; } };
 })();

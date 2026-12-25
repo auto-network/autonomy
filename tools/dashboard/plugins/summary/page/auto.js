@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   var CSS = '#sv .au-b{flex:none;position:relative;width:46px;height:46px;margin-left:12px;display:grid;place-items:center;border-radius:23px;touch-action:manipulation}.au-b[hidden]{display:none!important}.au-b img{width:34px;height:34px;display:block;opacity:.82;transition:opacity .15s,transform .15s}#sv .au-b[aria-pressed=true] img{opacity:1;transform:scale(1.1)}.au-b i{position:absolute;right:4px;top:5px;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152);box-shadow:0 0 0 2px var(--bg)}.au-b~.orgs{padding-left:8px}'
-    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on:not(.au-over){padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on:not(.au-over)>:not(.top):not(.au):not(.toast):not(.look):not(.file_):not(.pm_):not(.pmb_),#sv.au-up.au-on:not(.au-over)>.top{display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}#sv.au-up.au-on>.au{height:100vh}}'
+    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on:not(.au-over){padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on:not(.au-over)>:not(.top):not(.au):not(.toast):not(.look):not(.file_):not(.dv):not(.pm_):not(.pmb_),#sv.au-up.au-on:not(.au-over)>.top{display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}#sv.au-up.au-on>.au{height:100vh}}'
     /* where the flame stands: on its page, at the beginning of the first line, which leaves it the room */
     + '.au-edge{display:none}#sv.au-up .au-edge{display:block;flex:none;height:0;position:relative;z-index:1;pointer-events:none;container-type:inline-size}.au-edge i{position:absolute;top:6px;left:calc(max(0px,(100cqw - 1040px)/2) + 16px);width:40px;height:40px}@container(min-width:760px){.au-edge i{margin-left:12px}}'
     /* on its way: it lies over the page, which stands there until it is covered */
@@ -42,8 +42,8 @@
     if (news) btn.appendChild(el('i')); btn.setAttribute('aria-label', 'Auto' + (news ? ', something new' : ''));
   }
   function news_() { return !!A && !on && (unread() || !!page && kept(LAST) !== page); }
-  /* An answer read large lies over the page, and the flame of the app over both, just where "Back" is: meanwhile it is away. */
-  function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden; }
+  /* An answer read large, or a note, lies over the page, and the flame of the app over both, just where "Back" is: meanwhile it is away. */
+  function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden || !!window.DocumentView && !!DocumentView.current(); }
   /* where the flame stands, in the window of the app */
   function spot() { var r = edge.lastChild.getBoundingClientRect(), f = window.frameElement.getBoundingClientRect(); return { left: f.left + r.left, bottom: f.top + r.bottom, width: r.width }; }
   /* the same on its page, whose title begins beside it; and how long after a tap the flame has come to rest there */
@@ -66,9 +66,12 @@
   /* its state and which version it is, also while the page behind the button is closed */
   function state(s, revision) { face = safe(s && s.face); page = String(revision || '') || page; if (on && page) kept(LAST, page); button(); }
   function look() { if (watch) watch.close(); watch = A && window.AutoFrame ? AutoFrame.watch({ design: A.design, machine: A.machine }, state) : null; }
+  function leave(to) { window.top.location.href = to; }
+  /* A note opens over Auto's page, as from every card: something to talk about. Done leads back to where they were. */
+  function note(to) { return !!window.DocumentView && !!DocumentView.link && DocumentView.link(to, { onopen: button, onclose: button }, function () { leave(to); }); }
   /* A link on Auto's page, tapped. To a card of this page: Auto's page goes, and the card lies in front; one that isn't here any more leaves them where they are. */
   function went(to) {
-    var u = new URL(to, location.origin), id = u.pathname === '/summary' && u.searchParams.get('card'); if (!id) { window.top.location.href = to; return; }
+    var u = new URL(to, location.origin), id = u.pathname === '/summary' && u.searchParams.get('card'); if (!id) { if (!note(to)) leave(to); return; }
     if (!V().toCard(id, close)) V().say('This card isn\u2019t here any more.');
   }
   function show() {
