@@ -25790,8 +25790,9 @@ async def api_agent_action_dispatch(request):
     # The content hash is ALWAYS part of the key, not just for asset-less
     # dispatches: two rapid dispatches against the same asset with
     # different custom_input are different requests, and the replay cache
-    # must not hand the second caller the first one's response.
-    _content_hash = hashlib.sha256(custom_input.encode()).hexdigest()
+    # must not hand the second caller the first one's response. A note sent
+    # to another session, or with other words, is a send of its own.
+    _content_hash = hashlib.sha256(json.dumps([custom_input, target_session_name, custom_message]).encode()).hexdigest()
     idem_key = _agent_action_idempotency_key(
         f"{asset_id}:{_content_hash}" if asset_id else _content_hash,
         member_key, dispatched_by_session,

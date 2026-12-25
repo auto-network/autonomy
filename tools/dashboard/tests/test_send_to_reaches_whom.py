@@ -42,3 +42,19 @@ def test_send_to_refuses_what_closes_the_block(world, monkeypatch, title, messag
     out = world("auto-a").post("/api/agent-actions/dispatch", json={
         "member_key": "session.send-to", "asset_id": "s1", "target_session_name": "auto-a2", "custom_message": message})
     assert out.status_code == 400 and "</crosstalk>" in out.json()["error"] and world.delivered == []
+
+
+@pytest.mark.parametrize("second, arrives", [
+    ({}, False),                                                # the same once more: a double click
+    ({"target_session_name": "auto-own"}, True),
+    ({"custom_message": "something else"}, True)])
+def test_one_note_goes_to_each_session_it_is_sent_to(world, monkeypatch, second, arrives):
+    monkeypatch.setattr(srv.graph_ops, "get_source", lambda i: {"id": "s1", "org": "alpha", "title": "T", "type": "note"})
+    monkeypatch.setattr(srv, "_resolve_agent_action_member", lambda **kw: {"universal": True})
+    srv._recent_agent_action_dispatches.clear()
+    sent = {"member_key": "session.send-to", "asset_id": "s1", "target_session_name": "auto-a2", "custom_message": "x"}
+    c = world("operator")
+    assert c.post("/api/agent-actions/dispatch", json=sent).json()["sent_to"] == "auto-a2"
+    again = {**sent, **second}
+    assert c.post("/api/agent-actions/dispatch", json=again).json()["sent_to"] == again["target_session_name"]
+    assert world.delivered == ["auto-a2", *([again["target_session_name"]] if arrives else [])]
