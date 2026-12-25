@@ -57,28 +57,18 @@ def _org_scopes(request: Request) -> list[str]:
 
 
 def _operator_persona(org: str | None) -> str | None:
-    """This dashboard's member persona in *org* — one settings call.
-
-    ``autonomy.network.persona`` is written at the found/join ceremony,
-    keyed by the persona public key: the stable member id the signed-
-    settings envelope will carry as ``terminal_persona``. Storing THIS
-    (never a resolved label) is the final form — display name and icon
-    resolve from the member directory at render time.
-    """
+    """Who the operator is in *org*: the persona its members know them by, from
+    their own record of it (org_ops.own_row_in), never one of another
+    organization. Names and pictures are found by it (compose.load_directory).
+    None when they have no record of it."""
     if not org:
         return None
     try:
-        from tools.graph import ops as graph_ops
-        rows = list(graph_ops.read_set(
-            "autonomy.network.persona", org=org, peers=[]))
-        if len(rows) == 1:
-            return rows[0].key
-        for m in rows:
-            if (m.payload or {}).get("source") in ("found", "join"):
-                return m.key
+        from tools.graph import org_ops
+        row = org_ops.own_row_in(org)
     except Exception:
-        pass
-    return None
+        return None
+    return row[1] if row else None
 
 
 def _identity(request: Request, org: str | None = None) -> str:

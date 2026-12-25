@@ -206,6 +206,16 @@ def activity_summary(org: str, mission_id: str,
     }
 
 
+def _personal_name() -> dict | None:
+    """The person's own name, for an organization they have no profile in."""
+    try:
+        from tools.dashboard.identity_routes import _personal_member
+        name = (_personal_member().payload or {}).get("display_name")
+    except Exception:
+        return None
+    return {"display_name": name, "avatar": "", "color": ""} if name else None
+
+
 def load_directory(org: str) -> dict[str, dict]:
     """persona pub key -> presentation, for render-time attribution.
 
@@ -226,21 +236,15 @@ def load_directory(org: str) -> dict[str, dict]:
                     "avatar": payload.get("avatar") or "",
                     "color": payload.get("color") or "",
                 }
-        persona = None
-        for m in graph_ops.read_set(
-                "autonomy.network.persona", org=org or None, peers=[]):
-            if (m.payload or {}).get("source") in ("found", "join"):
-                persona = m.key
-                break
-        if persona and persona not in out:
-            try:
-                from tools.dashboard.identity_routes import _personal_member
-                name = (_personal_member().payload or {}).get("display_name")
-                if name:
-                    out[persona] = {"display_name": name, "avatar": "",
-                                    "color": ""}
-            except Exception:
-                pass
+        from tools.dashboard import server
+        from tools.graph import org_ops
+        persona = (org_ops.own_row_in(org) if org else None) or (None, None)
+        # Entries of before stand under an organization's id instead, this
+        # one's or the first the person had (server._org_operator_persona).
+        former = {persona[0], server._org_operator_persona(org)}
+        me = out.get(persona[1]) or _personal_name()
+        for key in {persona[1], *former} - {None} if me else ():
+            out.setdefault(key, me)
     except Exception:
         pass
     return out
