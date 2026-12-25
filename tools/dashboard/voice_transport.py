@@ -11,6 +11,7 @@ import uuid
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from tools.dashboard import voice_transcription_settings as _voice_transcription_settings
+from tools.dashboard import voice_words
 
 logger = logging.getLogger("tools.dashboard.server.voice")
 _VOICE_INCOMING_MAX_MESSAGES = 64
@@ -370,6 +371,7 @@ async def serve_voice(
             use_vad=_tx_cfg.use_vad,
             no_speech_thresh=_tx_cfg.no_speech_thresh,
             vad_threshold=_tx_cfg.vad_threshold,
+            correct=voice_words.corrector(_tx_cfg.words, _tx_cfg.language),
             wire_format=voice_wl.WHISPERLIVE_WIRE_FORMAT,
             on_partial=_on_partial,
             on_final=_on_final,

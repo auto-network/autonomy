@@ -108,7 +108,7 @@ def transcribers(gateway_env, monkeypatch):
     monkeypatch.setattr(voice_buffer, "MANAGER", voice_buffer.BufferManager())
     monkeypatch.setattr(voice_whisperlive, "WhisperLiveClient", Transcriber)
     monkeypatch.setattr(voice_transcription_settings, "resolve_transcription_config", lambda: SimpleNamespace(
-        model="test", language="en", use_vad=True, no_speech_thresh=0.6, vad_threshold=0.5,
+        model="test", language="en", use_vad=True, no_speech_thresh=0.6, vad_threshold=0.5, words={},
     ))
     return clients
 
