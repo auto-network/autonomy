@@ -51,7 +51,8 @@
     p.back = el('button', 'cp-back', 'Put it back'); p.yes = el('button', 'opt go', 'Yes, like this');
     two.setAttribute('role', 'group'); two.setAttribute('aria-label', 'Which words');
     [['before', 'Before'], ['now', 'Now']].forEach(function (x) { var b = el('button', '', x[1]); b.dataset.k = x[0]; b.onclick = function (e) { e.stopPropagation(); show(p, x[0]); }; two.appendChild(b); });
-    p.back.onclick = function (e) { e.stopPropagation(); undo(p); }; p.yes.onclick = function (e) { e.stopPropagation(); if (p.page && p.shows === 'now' && p.frame) p.k.yes({ n: p.page.n, revision: p.page.revision }); };
+    p.back.onclick = function (e) { e.stopPropagation(); if (meant(p, e)) undo(p); }; p.yes.onclick = function (e) { e.stopPropagation(); if (p.page && p.shows === 'now' && p.frame && meant(p, e)) p.k.yes({ n: p.page.n, revision: p.page.revision }); };
+    [p.back, p.yes].forEach(function (b) { b.addEventListener('pointerdown', function () { p.began = p.stands; }); });
     place.style.height = '300px'; sheet.appendChild(place); win.appendChild(sheet); under.appendChild(p.back); under.appendChild(two);
     c.textContent = ''; c.className = 'card ask page_'; c.setAttribute('aria-label', a.ask); c._page = a.id;
     var acts = el('div', 'acts'); acts.appendChild(p.yes); if (k.never) acts.appendChild(k.never);
@@ -60,20 +61,23 @@
     win.addEventListener('click', function (e) { e.stopPropagation(); tap(p, e); });
     if (window.ResizeObserver) { p.sized = new ResizeObserver(function () { lay(p); }); p.sized.observe(win); }
     p.frame = window.AutoFrame.open(place, { page: { revision: a.page.revision, machine: a.page.machine }, title: a.page.title || 'The page', hold: hold, went: function () {},
-      draw: function (fixture) { return draw(p, fixture); }, places: function (at, h) { places(p, at, h); }, failed: k.failed });
+      draw: function (fixture) { return draw(p, fixture); }, places: function (at, h, stands) { places(p, at, h, stands); }, failed: k.failed });
     bars(p);
   }
+  /* Yes and Put it back are about the words that stand there: before the page shows, and while new ones are still coming, a finger that was already on
+     its way does nothing. The buttons look the same meanwhile. */
+  function meant(p, e) { return !!p.stands && (!e.detail || p.began !== false); }
   function shut(p) { if (p.frame) p.frame.close(); if (p.sized) p.sized.disconnect(); p.frame = p.sized = null; }
 
   /* what the frame is to show: asked for only when new words may come */
   function draw(p, fixture) {
-    var was = p.page; p.page = p.given;
+    var was = p.page; p.page = p.given; p.stands = false;
     if (was && was.n !== p.page.n) { p.shows = 'now'; p.meant = null; p.go = p.page.last && p.page.n > was.n ? p.page.last.places : null; later(p); } else if (!was) later(p);
     if (p.go) setTimeout(function () { seek(p); }, 60); bars(p); return state(fixture, p.page.state, p.shows === 'now' ? p.page.words : p.page.begin);
   }
   function later(p) { setTimeout(function () { p.k.changed(); }, 0); }
-  function places(p, at, h) {
-    p.at = at; if (h > 40 && h !== p.height) { p.height = h; } lay(p);
+  function places(p, at, h, stands) {
+    p.at = at; p.stands = stands; if (h > 40 && h !== p.height) { p.height = h; } lay(p);
     if (p.y && !p.stood) { p.stood = true; p.win.scrollTop = p.y; }
     seek(p);
   }

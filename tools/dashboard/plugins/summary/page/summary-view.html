@@ -935,13 +935,13 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function steps(a){var w=a.answer.work;if(!w||!w.steps||!w.steps.length)return null;var u=add(el('ul','st'),el('h3',null,w.state==='done'?'What happened':'What happens now'));w.steps.forEach(function(s){add(u,add(el('li',s.state),stepMark(s.state),el('span',null,s.text)))});return u}
  /* a step that is under way turns, a done one is checked, one to come is a dash: none of them looks like something to tick */
  function stepMark(k){var v=k==='active'?{color:'var(--work)',part:null}:null,g=el('i','sm');g.innerHTML='<svg viewBox="0 0 18 18" aria-hidden="true">'+(v?ring(v,5.6,2):k==='done'?'<path d="M4.5 9.6l3 3 6-7" fill="none" stroke="var(--good)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>':'<path d="M5.5 9h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".6"/>')+'</svg>';return g}
- /* a card with a page stays where it is, the others are laid around it: moved, its page would load anew */
- function stays_(el_,l){return window.CardPage&&[].find.call(el_.children,function(c){return l.some(function(a){return paged_(a)&&CardPage.keep(c,a)})})||null}
- function drawStack(){var t=topic(),l=cards(t),stays=stays_(stack,l);[].slice.call(stack.childNodes).forEach(function(c){if(c!==stays)c.remove()});pile=[];
+ /* cards with a page stay where they are, all of them, and the others are laid around them: moved, a page would load anew */
+ function stays_(el_,l){return window.CardPage?[].filter.call(el_.children,function(c){return l.some(function(a){return paged_(a)&&CardPage.keep(c,a)})}):[]}
+ function drawStack(){var t=topic(),l=cards(t),stays=stays_(stack,l);function kept_at(a){return stays.find(function(c){return c.dataset.id===a.id})}[].slice.call(stack.childNodes).forEach(function(c){if(stays.indexOf(c)<0)c.remove()});pile=[];
    if(!l.length){stack.appendChild(add(el('div','clear'),el('h2',null,needs_(t)),wantsList_(t),known_(t,true)));return}
-   var past_=!stays;l.forEach(function(a){if(stays&&stays.dataset.id===a.id){past_=true;face(stays,a);pile.push(stays);return}var c=el('article','card');c.dataset.id=a.id;face(c,a);
+   l.forEach(function(a,i_){var k_=kept_at(a);if(k_){face(k_,a);pile.push(k_);return}var c=el('article','card');c.dataset.id=a.id;face(c,a);
      c.onkeydown=function(e){if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();expand(cur_(a),c)}else if(e.key==='ArrowRight'&&pile.length>1)toss(c,-1,0);else if(e.key==='ArrowLeft')back_()};
-     handle(c,a);stack.insertBefore(c,past_?null:stays);pile.push(c)});
+     handle(c,a);stack.insertBefore(c,stays.length&&l.slice(i_).map(kept_at).find(Boolean)||null);pile.push(c)});
    fit();rank();paint()}
  /* ---- all open questions, one after another. The cards, their stacks and all that can be done with them are the front page's own; here is only which ones stand
     there (wants_), where, and that an answered one folds to its headline, which keeps its "Undo". ---- */
@@ -975,7 +975,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function deckHigh_(){decksEl.style.setProperty('--H',Math.max(300,decksEl.clientHeight-14-28-(decks_.length>2?40:18))+'px')}
  function useDeck_(d,go){if(d!==deck_){deckTo_(d);root.style.setProperty('--h',hue(topic()));mark(topicsEl,d.t);drawUnder()}if(go)decksEl.scrollTo({top:d.box.offsetTop-(d.box.querySelector('.fold_')?0:0),behavior:calm.matches?'auto':'smooth'})}
  function drawDecks_(){var y=decksEl.scrollTop,on=state.selected.topic,l;deckTo_(decks_[0]);stack.textContent='';pile=[];l=sections_();
-   var stay_=decks_.filter(function(d){var t=d.box&&l.find(function(t){return t.id===d.t});return t&&stays_(d.el,cards(t))});decks_=[deck_];[].slice.call(decksEl.childNodes).forEach(function(b){if(!stay_.some(function(d){return d.box===b}))b.remove()});left_=0;
+   var stay_=decks_.filter(function(d){var t=d.box&&l.find(function(t){return t.id===d.t});return t&&stays_(d.el,cards(t)).length});decks_=[deck_];[].slice.call(decksEl.childNodes).forEach(function(b){if(!stay_.some(function(d){return d.box===b}))b.remove()});left_=0;
    l.forEach(function(t){var kd_=stay_[0]&&stay_[0].t===t.id?stay_.shift():null,box=kd_?kd_.box:el('section','deck_'),n=cards(t).length,d=kd_||{el:el('div','stack'),pile:[],t:t.id,box:box};if(kd_)[].slice.call(box.childNodes).forEach(function(x){if(x!==d.el)x.remove()});box.style.setProperty('--h',hue(t));box.setAttribute('aria-label',t.label);
      box.appendChild(add(el('h3',null,t.label),el('span',null,n?count(n):'')));folds_(t,box,!n);if(kd_)[].slice.call(box.childNodes).forEach(function(x){if(x!==d.el)box.insertBefore(x,d.el)});if(n){if(!kd_)box.appendChild(d.el);decks_.push(d)}if(!kd_)decksEl.insertBefore(box,stay_[0]?stay_[0].box:null);
      if(n){deckTo_(d);drawStack()}});

@@ -18,7 +18,7 @@
  *   frame whether it is there and how high it stands; the page has that as --auto-control, for its last lines.
  * - *page*, {revision, machine}: one version of a design for good, never a newer one. *draw*(fixture) says what it is to show of it; *anew*(now) asks that
  *   again. Then nothing changes under them: while *hold*() is true (they speak, a finger is down, they have just typed) it waits, and only the newest counts.
- * - *places*(at, height): where the elements with a data-place stand, {place: {left, top, right, bottom}}, each time that changes; the words that are new
+ * - *places*(at, height, stands): where the elements with a data-place stand, {place: {left, top, right, bottom}}, each time that changes; *stands*: the newest words are there, whole; the ones that are new
  *   come one by one. *mark*({pick, glow}): the place they mean, and places to point at. Only with *places*.
  *
  * The rule that holds for good: nothing is ever approved, signed in to, shown as a key or trusted inside this frame, and it never lies over what is.
@@ -77,22 +77,22 @@
     "addEventListener('message',function(e){var d=e.data;if(e.source!==p||!d||d.type!=='auto:control')return;e.stopImmediatePropagation();h.style.setProperty('--auto-control',+d.height+'px');listen(!d.up)})})";
   /* Only with *places*: which named places there are, and new words that come one by one, the ones they replace struck through before they go. It looks
      at the elements as the page's own script left them, and leaves plain text behind. */
-  var PLACES = "(function(p,key){var W='data-place',T=[],D=document,last='',mark={},calm=matchMedia('(prefers-reduced-motion: reduce)').matches,run=[];" +
+  var PLACES = "(function(p,key){var W='data-place',T=[],D=document,seq=0,moves=0,last='',mark={},calm=matchMedia('(prefers-reduced-motion: reduce)').matches,run=[];" +
     "var st=D.createElement('style');st.textContent='[data-auto-on]{border-radius:6px;background:rgba(125,116,255,.18);box-shadow:0 0 0 4px rgba(125,116,255,.18),0 0 0 5.5px rgba(125,116,255,.75)}[data-auto-on=glow]{background:rgba(125,116,255,.26);box-shadow:0 0 0 4px rgba(125,116,255,.26)}[data-place]{transition:background .5s,box-shadow .5s}w-x{text-decoration:line-through;transition:opacity .25s}w-n{opacity:0;transition:opacity .25s}';D.documentElement.appendChild(st);" +
     "function all(){var o=Object.create(null),n=0;[].forEach.call(D.querySelectorAll('['+W+']'),function(e){var k=e.getAttribute(W);if(k&&!o[k]&&n++<60)o[k]=e});return o}" +
     "function tell(){var o=all(),at={},h=0,s;Object.keys(o).forEach(function(k){var r=o[k].getBoundingClientRect();at[k]={left:r.left+scrollX,top:r.top+scrollY,right:r.right+scrollX,bottom:r.bottom+scrollY}});" +
     "if(D.body)[].forEach.call(D.body.querySelectorAll('*'),function(e){if(!/^(SCRIPT|STYLE)$/.test(e.tagName))h=Math.max(h,e.getBoundingClientRect().bottom+scrollY)});" +
-    "s=JSON.stringify([at,Math.ceil(h)]);if(s===last)return;last=s;p.postMessage({type:'auto:places',key:key,at:at,height:Math.ceil(h)},'*')}" +
+    "s=JSON.stringify([at,Math.ceil(h),seq,!moves]);if(s===last)return;last=s;p.postMessage({type:'auto:places',key:key,at:at,height:Math.ceil(h),seq:seq,still:!moves},'*')}" +
     "function show(){var o=all();Object.keys(o).forEach(function(k){var g=(mark.glow||[]).indexOf(k)>=0?'glow':mark.pick===k?'pick':'';if(g)o[k].setAttribute('data-auto-on',g);else o[k].removeAttribute('data-auto-on')})}" +
     "function later(f,ms){T.push(setTimeout(f,ms))}" +
-    "function stop(){T.forEach(clearTimeout);T=[];run.forEach(function(r){if(r.e.querySelector('w-x,w-n'))r.e.textContent=r.t});run=[]}" +
+    "function stop(){T.forEach(clearTimeout);T=[];moves=0;run.forEach(function(r){if(r.e.querySelector('w-x,w-n'))r.e.textContent=r.t});run=[]}" +
     "function words(t){return t.match(/\\S+\\s*/g)||[]}" +
     "function diff(a,b){var L=[],i,j,o=[];for(i=a.length;i>=0;i--){L[i]=[];for(j=b.length;j>=0;j--)L[i][j]=i===a.length||j===b.length?0:a[i].trim()===b[j].trim()?1+L[i+1][j+1]:Math.max(L[i+1][j],L[i][j+1])}" +
     "for(i=j=0;i<a.length||j<b.length;)if(i<a.length&&j<b.length&&a[i].trim()===b[j].trim()){o.push(['',b[j]]);i++;j++}else if(i<a.length&&(j>=b.length||L[i+1][j]>=L[i][j+1]))o.push(['w-x',a[i++]]);else o.push(['w-n',b[j++]]);return o}" +
-    "function bring(e,a,b){var A=words(a),B=words(b),x=[],n=[],pace=Math.min(90,1200/Math.max(1,B.length));if(e.children.length||A.length>120||B.length>120)return;run.push({e:e,t:b});e.textContent='';diff(A,B).forEach(function(w){var s=w[0]?D.createElement(w[0]):D.createTextNode(w[1]);if(w[0]){s.textContent=w[1];(w[0]==='w-x'?x:n).push(s)}e.appendChild(s)});" +
-    "later(function(){x.forEach(function(s){s.style.opacity=.2})},350);later(function(){x.forEach(function(s){s.remove()});tell();n.forEach(function(s,i){later(function(){s.style.opacity=1},i*pace)});later(function(){e.textContent=b;tell()},n.length*pace+300)},650)}" +
+    "function bring(e,a,b){var A=words(a),B=words(b),x=[],n=[],pace=Math.min(90,1200/Math.max(1,B.length));if(e.children.length||A.length>120||B.length>120)return;run.push({e:e,t:b});moves++;e.textContent='';diff(A,B).forEach(function(w){var s=w[0]?D.createElement(w[0]):D.createTextNode(w[1]);if(w[0]){s.textContent=w[1];(w[0]==='w-x'?x:n).push(s)}e.appendChild(s)});" +
+    "later(function(){x.forEach(function(s){s.style.opacity=.2})},350);later(function(){x.forEach(function(s){s.remove()});tell();n.forEach(function(s,i){later(function(){s.style.opacity=1},i*pace)});later(function(){e.textContent=b;moves--;tell()},n.length*pace+300)},650)}" +
     "addEventListener('message',function(e){var d=e.data;if(e.source!==p||!d)return;if(d.type==='auto:mark'){e.stopImmediatePropagation();mark=d.mark||{};show();return}if(d.type!=='auto:state')return;" +
-    "stop();var o=all(),was=Object.create(null);Object.keys(o).forEach(function(k){was[k]=o[k].textContent});setTimeout(function(){var o=all();if(!calm&&d.how==='words')Object.keys(o).forEach(function(k){var t=o[k].textContent;if(k in was&&was[k]!==t)bring(o[k],was[k],t)});show();tell()},0)});" +
+    "stop();seq=-1;var o=all(),was=Object.create(null);Object.keys(o).forEach(function(k){was[k]=o[k].textContent});setTimeout(function(){var o=all();if(!calm&&d.how==='words')Object.keys(o).forEach(function(k){var t=o[k].textContent;if(k in was&&was[k]!==t)bring(o[k],was[k],t)});seq=d.seq;show();tell()},0)});" +
     "addEventListener('load',function(){tell();show();if(window.ResizeObserver)new ResizeObserver(tell).observe(D.body)});addEventListener('resize',tell);if(D.fonts)D.fonts.addEventListener('loadingdone',tell)})";
   function secret() { return [].map.call(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-'); }
   /* The policy and the state stand before anything of the page's own. */
@@ -149,7 +149,7 @@
   }
 
   function open(place, o) {
-    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false, name = '', asked = 0, room = o.room || null, lands = o.lands || 0, finger = 0, there = { up: true, height: 0 }, fixture = null, waits = 0, marks = null, how = '';
+    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false, name = '', asked = 0, room = o.room || null, lands = o.lands || 0, finger = 0, there = { up: true, height: 0 }, fixture = null, waits = 0, marks = null, how = '', seq = 0;
     function knows(f) { return f._html.indexOf('--auto-feet') > 0; }
     function below(f) { var y = room && !knows(f) ? room.feet : 0; f.style.top = y + 'px'; f.style.height = 'calc(100% - ' + y + 'px)'; }
     function stands(f) { below(f); f._room = room; if (knows(f)) f.contentWindow.postMessage({ type: 'auto:room', room: room }, '*'); }
@@ -164,7 +164,7 @@
     function stand(f) { if (o.pull && f) f.contentWindow.postMessage({ type: 'auto:control', up: there.up, height: there.height }, '*'); }
     function drop(f) { if (f && f === frame) lost(); if (f) f.remove(); }
     function shows() { var s = JSON.stringify(state); if (s === told) return; told = s; if (o.state) o.state(JSON.parse(s)); }
-    function tell() { frame.contentWindow.postMessage(o.places ? { type: 'auto:state', state: state, how: how } : { type: 'auto:state', state: state }, '*'); shows(); }       // a frame without an origin has no other address
+    function tell() { frame.contentWindow.postMessage(o.places ? { type: 'auto:state', state: state, how: how, seq: ++seq } : { type: 'auto:state', state: state }, '*'); shows(); }       // a frame without an origin has no other address
     /* the page that stands there is asked for its name first; one that doesn't answer holds nothing up */
     function next() { if (!frame) { draw(); return; } clearTimeout(asked); asked = setTimeout(draw, 200); frame.contentWindow.postMessage({ type: 'auto:name' }, '*'); }
     function draw() {
@@ -173,7 +173,7 @@
       if (name) f.name = name; f.setAttribute('sandbox', SANDBOX); f.setAttribute('referrerpolicy', 'no-referrer'); f.setAttribute('allow', NOTHING); f.setAttribute('title', o.title || 'Auto');
       f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;visibility:hidden'; f._html = html; below(f); f._room = room; f.srcdoc = whole(html, state, f._key, knows(f) ? room : null, lands, !!o.pull, !!o.places); lands = 0;
       f.onload = function () {
-        f.onload = null; if (closed || coming !== f) return; drop(frame); frame = f; coming = null; f.style.visibility = ''; letter(f, html); if (f._room !== room) stands(f); stand(f); if (marks) mark(marks);
+        f.onload = null; if (closed || coming !== f) return; drop(frame); frame = f; coming = null; seq = 0; f.style.visibility = ''; letter(f, html); if (f._room !== room) stands(f); stand(f); if (marks) mark(marks);
         if (state !== was) tell(); else shows();                         // it changed while this was loading
       };
       place.appendChild(f);
@@ -193,7 +193,7 @@
       var d = e.data, to; if (!frame || e.source !== frame.contentWindow || e.origin !== 'null' || !d) return;
       if (d.type === 'auto:tap' && d.key === frame._key) tapped = Date.now();
       if (d.type === 'auto:pull') { if (o.pull && d.key === frame._key) pulled(d.what, d.d); return; }
-      if (d.type === 'auto:places') { if (o.places && d.key === frame._key) o.places(boxes(d.at), Math.max(0, Math.min(20000, +d.height || 0))); return; }
+      if (d.type === 'auto:places') { if (o.places && d.key === frame._key) o.places(boxes(d.at), Math.max(0, Math.min(20000, +d.height || 0)), !coming && d.still === true && d.seq === seq); return; }
       if (d.type === 'auto:name') { if (asked) { name = NAME.test(d.name) ? d.name : ''; draw(); } return; }
       if (d.type !== 'auto:open' || Date.now() - tapped > 1000) return; tapped = 0;         // one link for one tap
       to = page(d.href); if (!to) return; if (o.went) o.went(to); else window.top.location.href = to;
