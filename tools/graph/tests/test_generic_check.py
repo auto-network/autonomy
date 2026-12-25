@@ -997,3 +997,29 @@ def test_an_unknown_severity_is_refused_at_declaration():
             set_id = "probe.sev.badsev"
             schema_revision = 1
             v: str = field(required=True, description="v", severity="maybe")
+
+
+def test_the_client_passes_over_fields_a_newer_dashboard_sends(monkeypatch):
+    """A session's checkout older than the dashboard stopped with a TypeError
+    in 'graph set check' each time a field was added. It reads what it knows."""
+    from tools.graph import client as client_mod
+
+    answer = {"findings": [{"address": "a", "kind": "missing_path", "detail": "d",
+                            "looked_in": "here", "added_later": 1}],
+              "satisfied": []}
+    http = client_mod.HttpClient.__new__(client_mod.HttpClient)
+    monkeypatch.setattr(client_mod, "_resolve_client_org_arg", lambda org: org)
+    monkeypatch.setattr(client_mod.HttpClient, "_get_settings_member",
+                        lambda self, *a, **k: answer, raising=False)
+    (finding,), satisfied = http.inspect_setting("s", "k", org="o")
+    assert (finding.kind, finding.subject, satisfied) == ("missing_path", "", [])
+
+
+def test_the_check_route_sends_starts_without_only_when_set():
+    """An older client doesn't know the field; it travels only when true."""
+    import inspect
+
+    from tools.dashboard import server
+
+    source = inspect.getsource(server.api_graph_settings_check)
+    assert 'if k != "starts_without" or v' in source
