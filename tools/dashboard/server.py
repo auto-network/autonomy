@@ -247,6 +247,7 @@ from tools.dashboard.tmux_send import (
 from tools.graph import ops as graph_ops
 from agents import use_gate
 from tools.dashboard import use_control
+from tools.graph.db import OrganizationLeft
 from tools.graph.settings_ops import VaultSealerMissing
 from tools.vault.key_sealer import VaultSealerNotReady
 
@@ -29779,6 +29780,11 @@ async def _protected_setting_handler(request, exc):
     return JSONResponse({"error": str(exc)}, status_code=403)
 
 
+async def _organization_left_handler(request, exc):
+    """A session of an organization the person has left asks for something of it."""
+    return JSONResponse({"error": str(exc)}, status_code=409)
+
+
 app = Starlette(
     routes=routes,
     lifespan=_lifespan,
@@ -29787,6 +29793,7 @@ app = Starlette(
         # This process's delegate may not sign the row (the organization's
         # fold refuses it): 403, nothing written (auto-qrmlg.6 S3).
         settings_ops.SettingsSignerRefused: _protected_setting_handler,
+        OrganizationLeft: _organization_left_handler,
     },
     middleware=[
         Middleware(_RequestDurationMiddleware),

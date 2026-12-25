@@ -130,9 +130,19 @@ def organization_scope_from_request(request: Request) -> str | None:
     Route handlers must use this helper instead of re-parsing headers, query
     parameters, or request bodies.  Those values are inputs to the identity
     middleware, not independent sources of authority.
+
+    A session goes on running when the person leaves its organization. Asking
+    for notes and whatever else lies in that store, it is told so
+    (``OrganizationLeft``, which the application answers with a 409), instead
+    of each route failing in its own way on the missing file.
     """
 
-    return getattr(request.state, "api_organization", None)
+    org = getattr(request.state, "api_organization", None)
+    if org and request.scope.get("path", "").startswith("/api/graph/") and principal_from_request(request).org_bound:
+        from tools.graph.db import refuse_left
+
+        refuse_left(org)
+    return org
 
 
 def caller_org_scope_hides(request: Request, resource_org: str | None) -> bool:

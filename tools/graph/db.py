@@ -284,6 +284,14 @@ class GraphDBMissing(RuntimeError):
     """
 
 
+class OrganizationLeft(GraphDBMissing):
+    """The store asked for is that of an organization the person has left. Its
+    words are for whoever asked, so they name no path."""
+
+    def __init__(self):
+        super().__init__("This organization isn't on this computer any more.")
+
+
 class GraphDBNotReady(RuntimeError):
     """The database exists but cannot serve schema-backed reads yet."""
 
@@ -656,6 +664,13 @@ def _was_left(path: Path) -> bool:
         return False
 
 
+def refuse_left(org: str) -> None:
+    """Raise :class:`OrganizationLeft` when the person has left *org*."""
+    path = _org_db_path(org)
+    if not path.exists() and _was_left(path):
+        raise OrganizationLeft()
+
+
 # ── Per-org connection pool ────────────────────────────────────
 # Module-level because the pool is process-lifetime; tests should call
 # ``GraphDB.close_all_pooled()`` in teardown.
@@ -821,9 +836,7 @@ class GraphDB:
         if not existed and not self._for_organization and _was_left(self.db_path):
             # A session left running goes on writing for it: the file would
             # hold no organization, and what it holds would be found nowhere.
-            raise GraphDBMissing(
-                f"database does not exist: {self.db_path} (the person has left this organization)"
-            )
+            raise OrganizationLeft()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(
             str(self.db_path),
