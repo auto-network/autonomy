@@ -16,13 +16,13 @@
   'use strict';
   var SANDBOX = 'allow-scripts', OURS = /\/static\/plugins\/summary\/page\/fonts\/[\w-]+\.woff2/, NOTHING = "camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'", files = {}, AGAIN = 5000;      // asked for again after this long, while they look
   var POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
-  var PAGES = /^\/(session|design|present|graph|bead|mission|tasks)\/[\w@.:~-]+(\/[\w@.:~-]+)*$/;
+  var PAGES = /^\/(session|design|present|graph|bead|mission|tasks)\/[\w@.:~-]+(\/[\w@.:~-]+)*$/, CARD = /^\/summary\?card=[\w@.:~%-]+$/;
 
-  /* The address a frame may ask for, or '': a page of this dashboard, never an API, a file or another site. */
+  /* The address a frame may ask for, or '': a page of this dashboard or one card of the front page, never an API, a file or another site. */
   function page(href) {
     var u; if (typeof href !== 'string' || !/^\/[^\/\\]/.test(href)) return '';
     try { u = new URL(href, location.origin); } catch (e) { return ''; }
-    return u.origin === location.origin && PAGES.test(u.pathname) ? u.pathname + u.search + u.hash : '';
+    return u.origin === location.origin && (PAGES.test(u.pathname) || CARD.test(u.pathname + u.search + u.hash)) ? u.pathname + u.search + u.hash : '';
   }
   /* Its policy lets it load no font, so the ones of ours that it names are read here and handed in, as bytes: [{family, weight, style, path}]. */
   function fonts(html) {

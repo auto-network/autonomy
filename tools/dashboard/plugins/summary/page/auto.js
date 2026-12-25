@@ -37,9 +37,14 @@
   /* its state and which version it is, also while the page behind the button is closed */
   function state(s, revision) { face = safe(s && s.face); page = String(revision || '') || page; if (on && page) kept(LAST, page); button(); }
   function look() { if (watch) watch.close(); watch = A && window.AutoFrame ? AutoFrame.watch({ design: A.design, machine: A.machine }, state) : null; }
+  /* A link on Auto's page, tapped. To a card of this page: Auto's page goes, and the card lies in front; one that isn't here any more leaves them where they are. */
+  function went(to) {
+    var u = new URL(to, location.origin), id = u.pathname === '/summary' && u.searchParams.get('card'); if (!id) { window.top.location.href = to; return; }
+    if (!V().toCard(id, close)) V().say('This card isn\u2019t here any more.');
+  }
   function show() {
     if (!A) return; drop_(); front(); shut(); place.textContent = '';
-    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now. It comes by itself; you can write meanwhile.')); } });
+    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', went: went, failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now. It comes by itself; you can write meanwhile.')); } });
     stands();
   }
   function front() { if (window.CardTalk) CardTalk.close(true); on = true; sv().classList.add('au-on'); }
@@ -62,7 +67,7 @@
     if (!A || !window.AutoFrame) return;                /* not known yet: asked again with the next state */
     if (!A.opens || !free()) { asked = 0; return; }
     var s = soon = { f: null }; sv().classList.add('au-soon'); place.textContent = '';
-    s.f = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page',
+    s.f = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', went: went,
       state: function () { if (soon === s) setTimeout(function () { if (soon !== s) return; if (!free()) { drop_(); return; }
         clearTimeout(lateT); asked = 0; soon = null; open_ = s.f; front(); sv().classList.remove('au-soon'); stands(); }, 150); },       /* its fonts are in by then */
       failed: function () { if (soon === s) drop_(); } });
