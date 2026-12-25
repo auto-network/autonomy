@@ -12427,6 +12427,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
         phase = "launching"
         writer.set_state(tmux_name, "launching")
         launch_deadline = time.monotonic() + _LIFECYCLE_LAUNCHING_TIMEOUT_S
+        selection: dict = {}
 
         if kind == "host":
             cmd_str = _host_terminal_command(
@@ -12479,6 +12480,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
                 **kept,
+                selection_out=selection,
                 missing_out=missing,
                 initial_message=launch_message,
                 network_host=proj.network_host,
@@ -12502,9 +12504,13 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 model=cfg.get("model"),
                 resume_uuid=cfg["resume_uuid"],
                 **kept,
+                selection_out=selection,
                 initial_message=launch_message,
                 global_claude_md=_REPO_ROOT / "agents/shared/terminal/CLAUDE.md",
             )
+        if selection:
+            # What it starts from here on goes by this account, not by an earlier start's.
+            dashboard_db.set_account_selection(tmux_name, selection)
         _remaining_step_timeout(launch_deadline, "launching")
         if not cmd_str:
             raise _no_launch_command(cfg, cfg.get("harness"),

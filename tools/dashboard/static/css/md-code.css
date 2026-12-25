@@ -1,0 +1,58 @@
+/* Rendered code blocks: the clipboard icon and the block opened by a tap.
+   Structure (lib/code-copy.js): .md-code > pre, button.md-code-copy
+   The icon has its own column at the right, so it never covers the code; a
+   long line fades out before it. */
+.md-code { --md-code-bg: #1a2433; position: relative; margin: 0.625rem 0; max-width: 100%; }
+.markdown-body .md-code > pre {
+  margin: 0;
+  padding: 0.8125rem 3rem 0.8125rem 1rem;
+  min-height: 3rem;
+  box-sizing: border-box;
+  background: var(--md-code-bg);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.14);
+}
+.markdown-body .md-code > pre code { padding: 0 1.25rem 0 0; background: none; scrollbar-width: none; }
+.markdown-body .md-code > pre code::-webkit-scrollbar { display: none; }
+.md-code::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  right: 3rem;
+  width: 1.5rem;
+  background: linear-gradient(to right, transparent, var(--md-code-bg));
+  pointer-events: none;
+}
+.md-code.is-open::after { display: none; }
+.markdown-body .md-code.is-open > pre,
+.markdown-body .md-code.is-open > pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-code-copy {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: #94a3b8;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: color 0.15s, background-color 0.15s;
+}
+@media (hover: hover) { .md-code-copy:hover { color: #e2e8f0; } }
+.md-code-copy:active { background: rgba(148, 163, 184, 0.16); color: #e2e8f0; }
+.md-code-copy:focus-visible { outline: 2px solid #818cf8; outline-offset: -4px; }
+.md-code-copy.is-copied { color: #4ade80; }
+.md-code-copy.is-failed { color: #f87171; }
+@media print {
+  .md-code-copy, .md-code::after { display: none; }
+}

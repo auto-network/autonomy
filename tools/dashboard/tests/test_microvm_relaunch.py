@@ -240,6 +240,25 @@ def test_a_resumed_vm_starts_with_the_account_that_is_kept(
     assert seen == [asked]
 
 
+def test_a_resumed_vm_is_on_record_with_the_account_it_starts_with(
+        test_client, queued, host, monkeypatch, tmp_path):
+    """Its card, and the calls the ledger charges, follow the account chosen
+    at each start, from the moment of that choice."""
+    from agents import session_launcher
+
+    _vm(monkeypatch, tmp_path, "ENDED")
+    dashboard_db.note_session_account(NAME, "a1", since=1_000.0)
+    monkeypatch.setattr(session_launcher, "choose_launch_signins", lambda harness, account=None, org=None: (
+        "a2", [], {"account_id": "a2", "method": "headroom", "at": "2026-11-20T03:00:00+00:00"}))
+    host.replies.append(ACCEPTED)
+    assert test_client.post(f"/api/session/{NAME}/resume", json={}).status_code == 202
+    _run(queued)
+    assert dashboard_db.get_session(NAME)["harness_token"] == "a2"
+    assert [tuple(r) for r in dashboard_db.get_conn().execute(
+        "SELECT since, account FROM session_accounts WHERE tmux_name = ? ORDER BY since", (NAME,))] \
+        == [(1_000.0, "a1"), (1_795_143_600.0, "a2")]
+
+
 def test_two_queued_restarts_stop_and_relaunch_one_vm(
         test_client, queued, host, monkeypatch, tmp_path):
     """Both requests find the row ACTIVE and are admitted for its VM; the

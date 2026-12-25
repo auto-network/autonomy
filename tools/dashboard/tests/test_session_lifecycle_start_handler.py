@@ -713,14 +713,16 @@ def test_a_resume_starts_with_the_account_that_is_kept(monkeypatch, tmp_path, ki
     _init_db(tmp_path)
     dashboard_db.insert_session(tmux_name="auto-life", session_type="container",
                                 project="blindhash-operations", harness="claude")
+    dashboard_db.set_account_selection("auto-life", {"harness": "claude", "account_id": "first", "method": "explicit"})
     seen = []
+    chosen = {"harness": "claude", "account_id": kept.get("account_id") or "a2", "method": "headroom", "source": "personal"}
     monkeypatch.setattr(server, "_REPO_ROOT", tmp_path)
     monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda _pid: _project())
     monkeypatch.setattr(server.workspace_settings, "materialize_startup_script", lambda *_a: None)
     monkeypatch.setattr(server, "render_workspace_primer", lambda _proj, **_kw: "primer")
     monkeypatch.setattr(server, "prepare_session_mounts", lambda *_a, **_kw: {})
     monkeypatch.setattr(server.refused_signin, "kept", lambda row: kept if row["tmux_name"] == "auto-life" else None)
-    monkeypatch.setattr(server, "launch_session", lambda **kw: seen.append(kw) or "echo launched")
+    monkeypatch.setattr(server, "launch_session", lambda **kw: seen.append(kw) or kw["selection_out"].update(chosen) or "echo launched")
     monkeypatch.setattr(server.subprocess, "run", lambda cmd, **_kw: SimpleNamespace(returncode=1, stderr=b"stop here"))
     server._run_session_resume_start(
         LifecycleJob("start", "auto-life", {
@@ -729,6 +731,10 @@ def test_a_resume_starts_with_the_account_that_is_kept(monkeypatch, tmp_path, ki
             "jsonl_path": str(tmp_path / "x.jsonl"), "resume_uuid": "abc", "harness": "claude", "revived": True}),
         SessionLifecycleStateWriter())
     assert [kw.get("account_id") for kw in seen] == [kept.get("account_id")]
+    # A session it starts from here on gets the account it has now, not the one of its first start.
+    row = dashboard_db.get_session("auto-life")
+    assert json.loads(row["account_selection"]) == chosen
+    assert server._pinned_vault_account(row, "claude") == (chosen["account_id"], None)
 
 
 def test_stop_handler_reaches_dead_despite_step_errors(monkeypatch, tmp_path):

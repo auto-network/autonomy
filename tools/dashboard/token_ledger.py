@@ -146,14 +146,17 @@ def read_launch_account(resolution_dir: Path) -> tuple[str, float] | None:
     token = doc.get("harness_token")
     if not isinstance(token, str) or not token.strip():
         return None
-    selection = doc.get("account_selection") or {}
-    for raw in (selection.get("at"), doc.get("launched_at")):
+    return token.strip(), launch_time(doc.get("account_selection") or {}, doc.get("launched_at"))
+
+
+def launch_time(selection: dict[str, Any], launched_at: Any = None) -> float:
+    """When the account was chosen, else *launched_at*, else now."""
+    for raw in (selection.get("at"), launched_at):
         try:
-            return token.strip(), datetime.fromisoformat(
-                str(raw).replace("Z", "+00:00")).timestamp()
+            return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
         except ValueError:
             continue
-    return token.strip(), time.time()
+    return time.time()
 
 
 def _account_history(conn: Any, row: dict[str, Any]) -> list[tuple[float, str]]:
