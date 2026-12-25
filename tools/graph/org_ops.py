@@ -329,7 +329,9 @@ def local_slug_for_org(name: str, org_uuid: str, *, own: object = None,
     somebody else's word, and counts only in the form made here. Without one
     the name lowercased and hyphenated (the founder's own convention). Either
     is disambiguated with the uuid's prefix when a DIFFERENT
-    organization already holds it here. Names ``_validate_slug`` refuses
+    organization already holds it here, or held it before this person left it:
+    what they keep for that one (a key of its own, say) lies under its slug.
+    The same organization gets its slug back. Names ``_validate_slug`` refuses
     (the operator's local stores) are skipped. The name is a hint: a joined
     org's display name, or the slug a follow link's publisher claims
     (auto-iyxik).
@@ -339,12 +341,16 @@ def local_slug_for_org(name: str, org_uuid: str, *, own: object = None,
     for ref in list_orgs(root=root):
         if ref.id == org_uuid and ref.slug not in LOCAL_STORE_SLUGS:
             return ref.slug
+    before = _slugs_before()
+    for had, whose in before.items():
+        if whose == {org_uuid} and had not in LOCAL_STORE_SLUGS and not _slug_db_path(had, root).exists():
+            return had
     base = re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:48] or "organization"
     if isinstance(own, str) and len(own) <= 48 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", own) \
             and own not in LOCAL_STORE_SLUGS and own not in _STRINGIFIED_ABSENCE:
         base = own
     for candidate in (base, f"{base}-{org_uuid[:8]}"):
-        if candidate in _STRINGIFIED_ABSENCE:
+        if candidate in _STRINGIFIED_ABSENCE or before.get(candidate, set()) - {org_uuid}:
             continue
         try:
             _validate_slug(candidate)
@@ -360,6 +366,17 @@ def local_slug_for_org(name: str, org_uuid: str, *, own: object = None,
         if existing is not None and existing.id == org_uuid:
             return candidate
     raise ValueError("could not derive a free local slug for the organization")
+
+
+def _slugs_before() -> dict[str, set[str]]:
+    """Which organizations (their ids) ever had each slug on this person's
+    computers, those they have left included: the fleet's roster keeps it."""
+    from tools.network import fleet_org_roster
+
+    found: dict[str, set[str]] = {}
+    for entry in fleet_org_roster.load_entries():
+        found.setdefault(entry.org_slug, set()).add(entry.org_id)
+    return found
 
 
 def list_orgs(*, root: Path | str | None = None) -> list[OrgRef]:
@@ -1503,14 +1520,21 @@ def _bookkeeping_set_ids() -> frozenset[str]:
     run seeds it from the installer's first org, it carries no authority, and
     its resolver falls back to the first listed shared org when the row is
     absent. Counting it as a reference made the installer's org impossible to
-    remove through Leave without hand-deleting the row first.
+    remove through Leave without hand-deleting the row first. What this
+    machine knows of the org's workspaces and folders is another.
     """
     from .schemas.dashboard_shell import SHELL_DEFAULT_ORG_SET_ID
     from .schemas.fleet_sync_best_known import FLEET_SYNC_BEST_KNOWN_SET_ID
     from .schemas.org_install_seed import ORG_INSTALL_SEED_SET_ID
 
     return frozenset({ORG_INSTALL_SEED_SET_ID, FLEET_SYNC_BEST_KNOWN_SET_ID,
-                      SHELL_DEFAULT_ORG_SET_ID})
+                      SHELL_DEFAULT_ORG_SET_ID,
+                      "autonomy.workspace.image-build", "dashboard.session.missing-keys-put-away",
+                      "autonomy.machine.shared-folder-disabled", "autonomy.machine.shared-folder-suspension",
+                      "autonomy.machine.workspace-reach"})
+
+
+_THEIRS = "kept: it is this person's own (what they set, keep or did for the organization)"
 
 
 def _peer_scope_rows(slug: str) -> list[Leftover]:
@@ -1522,13 +1546,14 @@ def _peer_scope_rows(slug: str) -> list[Leftover]:
     these. Counters about an org mean nothing once it is forgotten
     (auto-2rqvu: telemetry and traffic were left behind)."""
     from . import settings_ops
+    from .schemas.fleet_counter_baseline import FLEET_COUNTER_BASELINE_SET_ID
     from .schemas.fleet_sync_peer_scope import FLEET_SYNC_PEER_SCOPE_SET_ID
     from .schemas.fleet_sync_telemetry import FLEET_SYNC_TELEMETRY_SET_ID
     from .schemas.fleet_sync_traffic import FLEET_SYNC_TRAFFIC_SET_ID
 
     return [Leftover("machine", set_id, member.key, member.id)
             for set_id in (FLEET_SYNC_PEER_SCOPE_SET_ID, FLEET_SYNC_TELEMETRY_SET_ID,
-                           FLEET_SYNC_TRAFFIC_SET_ID)
+                           FLEET_SYNC_TRAFFIC_SET_ID, FLEET_COUNTER_BASELINE_SET_ID)
             for member in settings_ops.read_set(set_id, org="machine")
             if member.key.rpartition(":")[2] == slug]
 
@@ -1567,9 +1592,16 @@ def remove_org(
     it forgets its copy at its next round. ``kick=False`` is that machine's
     own Forget, acting on a kick already written.
 
-    Refuses with :class:`OrgReferencedError` when peer-org Settings
-    reference the slug, unless ``force=True``. The exception carries the
-    list of references for the operator.
+    Nothing holds back a person who leaves (``everywhere``), nor their other
+    machines that follow (``kick=False``). A bare removal, the command in a
+    terminal, refuses with :class:`OrgReferencedError` when another
+    organization's Settings reference the slug, unless ``force=True``: whoever
+    leaves could often not change those, and they only point at nothing then.
+    The report lists them either way. What the person's own stores say of it is
+    no reason to refuse for anybody: whoever used an organization has such rows
+    (each session, a key kept for it), and nobody could leave. They stay, and
+    are reported; no other organization gets this slug
+    (:func:`local_slug_for_org`), so none finds them.
 
     The rows outside the file that exist only for this org (auto-epr2e,
     :func:`_org_leftovers`) are reported, and removed only when
@@ -1599,8 +1631,9 @@ def remove_org(
     # every installed org has it, so every Forget was refused.
     owned = [r for r in found if r.set_id in bookkeeping]
     tracker = [r for r in found if r.set_id == TRACKER_HOME_SET_ID]
-    refs = [r for r in found if r not in owned and r not in tracker]
-    if refs and not force:
+    theirs = [r for r in found if r.org in LOCAL_STORE_SLUGS and r not in owned and r not in tracker]
+    refs = [r for r in found if r.org not in LOCAL_STORE_SLUGS and r not in owned and r not in tracker]
+    if refs and kick and not (force or everywhere):
         raise OrgReferencedError(slug, refs)
     path = Path(org.db_path)
     backup = _backup_org_db(path)
@@ -1610,6 +1643,7 @@ def remove_org(
     bookkept += _peer_scope_rows(slug)
     leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_tracker_note(slug))
                   for r in tracker]
+    leftovers += [Leftover(r.org, r.set_id, r.key, r.setting_id, note=_THEIRS) for r in theirs]
     # Pooled handles must go before the file does (auto-bsc9l): a handle kept
     # open on the unlinked inode keeps answering for this slug, so an org
     # created again under the same name read the OLD database (its sealed key

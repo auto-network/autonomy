@@ -241,14 +241,13 @@ def test_remove_missing_errors(orgs_root, dashboard):
 def test_remove_refuses_when_referenced(orgs_root, stub_org_schema, dashboard):
     """Settings keyed by the org's slug in a peer DB block removal."""
     _make("anchore")
-    # Insert a Setting in personal.db keyed by 'anchore' to simulate
-    # an operator override referencing the anchore org.
+    _make("ember")
     import sqlite3
-    conn = sqlite3.connect(str(orgs_root.parent / "personal.db"))
+    conn = sqlite3.connect(str(orgs_root / "ember.db"))
     conn.execute(
         "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
         "publication_state, created_at, updated_at) "
-        "VALUES('s1','autonomy.org.identity-override',1,'anchore',"
+        "VALUES('s1','autonomy.org.peer-subscription',1,'anchore',"
         "'{\"name\": \"My Anchore\"}','canonical','t','t')"
     )
     conn.commit()
@@ -262,12 +261,13 @@ def test_remove_refuses_when_referenced(orgs_root, stub_org_schema, dashboard):
 
 def test_remove_force_overrides_references(orgs_root, stub_org_schema, dashboard):
     _make("anchore")
+    _make("ember")
     import sqlite3
-    conn = sqlite3.connect(str(orgs_root.parent / "personal.db"))
+    conn = sqlite3.connect(str(orgs_root / "ember.db"))
     conn.execute(
         "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
         "publication_state, created_at, updated_at) "
-        "VALUES('s1','autonomy.org.identity-override',1,'anchore',"
+        "VALUES('s1','autonomy.org.peer-subscription',1,'anchore',"
         "'{}','canonical','t','t')"
     )
     conn.commit()

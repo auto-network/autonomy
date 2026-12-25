@@ -403,3 +403,22 @@ def test_without_the_word_nothing_is_joined(monkeypatch, trust):
     client = TestClient(_client().app, raise_server_exceptions=False)
     assert client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).status_code >= 500
     assert org_ops.get_org("boatlore") is None
+
+
+@pytest.mark.real_organization_trust
+def test_they_leave_it_and_join_it_again(monkeypatch, trust):
+    """What they said of it stays, and so does its name here."""
+    from tools.graph import org_ops
+    from tools.graph.db import GraphDB
+
+    sim, _founder, persona, invite_id = _joined_org()
+    _registry_says(monkeypatch, _state_of(sim, 1))
+    client = _client()
+    first = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()["org"]
+    trust.say(first, True)
+    report = org_ops.remove_org(first, everywhere=True)
+    assert report.removed and org_ops.get_org(first) is None
+
+    GraphDB.close_all_pooled()
+    again = client.post("/api/network/join/outcome", json=_body(sim, persona, invite_id)).json()
+    assert again["ok"] is True and again["org"] == first and trust.is_full(first) is True

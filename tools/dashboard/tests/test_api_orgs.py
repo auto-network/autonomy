@@ -240,23 +240,23 @@ def _create_personal_store(orgs_root):
     ).close()
 
 
+def _another_organization_names(orgs_root, client, slug):
+    client.post("/api/orgs", json=create_org_body("ember"))
+    conn = sqlite3.connect(str(orgs_root / "ember.db"))
+    conn.execute(
+        "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
+        "publication_state, created_at, updated_at) "
+        "VALUES('s1','autonomy.org.peer-subscription',1,?,'{}','canonical','t','t')", (slug,)
+    )
+    conn.commit()
+    conn.close()
+
+
 def test_orgs_delete_refuses_with_references(
     orgs_root, stub_org_schema, client,
 ):
     client.post("/api/orgs", json=create_org_body("anchore"))
-    # "personal" is the operator's local store, not an organization the API
-    # can create (2745b3f5); provision it the way the node does.
-    _create_personal_store(orgs_root)
-    # Insert a reference in personal.db keyed by 'anchore'.
-    conn = sqlite3.connect(str(orgs_root / "personal.db"))
-    conn.execute(
-        "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
-        "publication_state, created_at, updated_at) "
-        "VALUES('s1','autonomy.org.identity-override',1,'anchore',"
-        "'{}','canonical','t','t')"
-    )
-    conn.commit()
-    conn.close()
+    _another_organization_names(orgs_root, client, "anchore")
 
     r = client.delete("/api/orgs/anchore")
     assert r.status_code == 409
@@ -265,6 +265,15 @@ def test_orgs_delete_refuses_with_references(
     assert any(ref["key"] == "anchore" for ref in body["references"])
     assert body["messages"] == [{"code": "leave.referenced", "params": {"org": "anchore"}}]
     assert (orgs_root / "anchore.db").exists()
+
+
+def test_whoever_leaves_is_not_held_back_by_another_organization(orgs_root, stub_org_schema, client):
+    """The page's Leave: they could often not change that one's settings."""
+    client.post("/api/orgs", json=create_org_body("anchore"))
+    _another_organization_names(orgs_root, client, "anchore")
+    r = client.delete("/api/orgs/anchore?everywhere=1")
+    assert r.status_code == 200 and [ref["org"] for ref in r.json()["references"]] == ["ember"]
+    assert not (orgs_root / "anchore.db").exists() and (orgs_root / "ember.db").exists()
 
 
 def test_orgs_delete_refuses_the_personal_store(orgs_root, client):
@@ -277,18 +286,7 @@ def test_orgs_delete_refuses_the_personal_store(orgs_root, client):
 
 def test_orgs_delete_force(orgs_root, stub_org_schema, client):
     client.post("/api/orgs", json=create_org_body("anchore"))
-    # "personal" is the operator's local store, not an organization the API
-    # can create (2745b3f5); provision it the way the node does.
-    _create_personal_store(orgs_root)
-    conn = sqlite3.connect(str(orgs_root / "personal.db"))
-    conn.execute(
-        "INSERT INTO settings(id, set_id, schema_revision, key, payload, "
-        "publication_state, created_at, updated_at) "
-        "VALUES('s1','autonomy.org.identity-override',1,'anchore',"
-        "'{}','canonical','t','t')"
-    )
-    conn.commit()
-    conn.close()
+    _another_organization_names(orgs_root, client, "anchore")
 
     r = client.delete("/api/orgs/anchore?force=1")
     assert r.status_code == 200

@@ -126,10 +126,11 @@ def test_forget_owns_the_orgs_bookkeeping_and_names_the_tracker_it_keeps(stores)
 def test_a_genuine_reference_still_refuses_and_deletes_nothing(stores):
     root = stores
     _installed(root, "boatlore")
-    _raw(root.parent / "personal.db", "autonomy.org.identity-override", "boatlore", {"name": "B"})
+    _installed(root, "ember")
+    _raw(root / "ember.db", "autonomy.org.peer-subscription", "boatlore", {"name": "B"})
     with pytest.raises(org_ops.OrgReferencedError) as refused:
         org_ops.remove_org("boatlore")
-    assert [r.set_id for r in refused.value.references] == ["autonomy.org.identity-override"]
+    assert [r.set_id for r in refused.value.references] == ["autonomy.org.peer-subscription"]
     assert (root / "boatlore.db").exists()
     rows = sqlite3.connect(str(root.parent / "machine.db")).execute(
         "SELECT key FROM settings WHERE key LIKE '%boatlore%'").fetchall()
@@ -175,3 +176,95 @@ def test_a_same_name_org_created_after_forget_is_read_from_its_new_file(stores):
     after = GraphDB.for_org("boatlore", mode="ro")
     new_id = after.conn.execute("SELECT id FROM orgs").fetchone()[0]
     assert new_id != old_id
+
+
+#: What somebody has in their own stores once they have used an organization.
+USED = [
+    ("personal", "autonomy.personal.session-presence", "ab:auto-1", {"org": "boatlore", "label": "x"}),
+    ("personal", "autonomy.vault.audited", "boatlore:github.token", {"sealed": "x"}),
+    ("personal", "autonomy.commit.identity", "boatlore", {"name": "Ada"}),
+    ("personal", "autonomy.use.limit", "boatlore:tasks", {}),
+    ("machine", "autonomy.artifact-path", "boatlore:photos", {"path": "/srv"}),
+    ("machine", "autonomy.workspace.image-build", "boatlore:desk", {}),
+    ("machine", "autonomy.machine.workspace-reach", "boatlore:desk", {}),
+]
+
+
+def _use(root):
+    for store, set_id, key, payload in USED:
+        _raw(root.parent / f"{store}.db", set_id, key, payload)
+    GraphDB.close_all_pooled()
+
+
+def test_somebody_who_used_an_organization_can_leave_it(stores):
+    root = stores
+    _installed(root, "boatlore")
+    _use(root)
+    report = org_ops.remove_org("boatlore", everywhere=True)
+    assert report.references == [] and not (root / "boatlore.db").exists()
+    gone = {(r.set_id, r.key) for r in report.leftovers if r.removed}
+    kept = {(r.set_id, r.key) for r in report.leftovers if not r.removed}
+    assert {(s, k) for _, s, k, _ in USED[:5]} <= kept                      # their key, their name, what they did
+    assert {(s, k) for _, s, k, _ in USED[5:]} <= gone
+    left = {tuple(r) for store in ("personal", "machine") for r in sqlite3.connect(str(root.parent / f"{store}.db")).execute(
+        "SELECT set_id, key FROM settings")}
+    assert {(s, k) for _, s, k, _ in USED[:5]} <= left and not {(s, k) for _, s, k, _ in USED[5:]} & left
+
+
+def test_no_other_organization_gets_the_name_of_one_they_left(stores):
+    """What they kept for it, a key of its own say, lies under that name."""
+    root = stores
+    mine, other = "1" * 8 + "-0000-4000-8000-000000000001", "2" * 8 + "-0000-4000-8000-000000000002"
+    org_ops.create_org("boatlore", org_id=mine)
+    _use(root)
+    org_ops.remove_org("boatlore", everywhere=True)
+    assert org_ops.local_slug_for_org("Boatlore", other, own="boatlore") == "boatlore-22222222"
+    assert org_ops.local_slug_for_org("Renamed since", mine, own="another") == "boatlore"     # the same one gets it back
+    assert org_ops.local_slug_for_org("Ember", other) == "ember"
+
+
+#: Every set of the person's own stores: what of an organization's becomes of it
+#: when they leave. "goes" and "counters" are removed with the organization,
+#: "stays" is theirs and names it by its short name, "elsewhere" doesn't (by
+#: another id, or not at all) and is never looked at. None of them refuses.
+FATE = {
+    "goes": """autonomy.machine.fleet-sync-best-known autonomy.machine.org-install-seed dashboard.shell.default-org
+        autonomy.workspace.image-build dashboard.session.missing-keys-put-away autonomy.machine.shared-folder-disabled
+        autonomy.machine.shared-folder-suspension autonomy.machine.workspace-reach""",
+    "counters": """autonomy.machine.fleet-sync-peer-scope autonomy.machine.fleet-sync-telemetry autonomy.machine.fleet-sync-traffic
+        autonomy.machine.fleet-counter-baseline""",
+    "stays": """autonomy.artifact-path autonomy.beads.tracker-home autonomy.browser.standing autonomy.commit.identity
+        autonomy.commit.signing-key autonomy.landing.home autonomy.machine.primer autonomy.org.follow
+        autonomy.personal.session-presence autonomy.network.service-certificate autonomy.sealed-settings.row
+        autonomy.use.limit autonomy.use.stop autonomy.vault.audited autonomy.vault.secured""",
+    "elsewhere": """autonomy.machine.vault.audited""",
+}
+
+
+def _homes():
+    from tools.graph import schemas
+    from tools.graph.schemas.registry import SCHEMAS
+
+    # The front page's and other parts' own sets are keyed by none.
+    for name in sorted({k.split("#")[0] for k in SCHEMAS}):
+        if schemas.declared_home(name) in ("personal", "machine") and name.startswith("autonomy."):
+            newest = max((k for k in SCHEMAS if k.split("#")[0] == name), key=lambda k: int(k.split("#")[1]))
+            yield name, SCHEMAS[newest]
+
+
+def test_what_becomes_of_each_personal_set_is_said():
+    """A new set that names an organization by its short name belongs into FATE.
+    Nothing refuses because one is missing here; it stays, until somebody says
+    that it should go."""
+    said = {fate: set(names.split()) for fate, names in FATE.items()}
+    assert said["goes"] == set(org_ops._bookkeeping_set_ids())
+    named = set().union(*said.values())
+    by_a_name = {"org_slug", "org_kind_row", "artifact_name", "setting_name", "scope", "peer_scope", "peer_transport_direction",
+                 "transport_direction_scope"}
+    missing = []
+    for name, schema in _homes():
+        way = str(getattr(schema, "_key_strategy", ""))
+        fields = getattr(schema, "_field_metadata", None) or {}
+        if (way in by_a_name or way.startswith(("org:", "org/", "org_slug")) or "org" in fields) and name not in named:
+            missing.append(f"{name} ({way})")
+    assert missing == []

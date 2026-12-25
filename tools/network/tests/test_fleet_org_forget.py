@@ -65,6 +65,10 @@ def test_a_machine_holding_a_kicked_org_forgets_it_with_a_backup(machine, caplog
     _held(root, "boatlore", ORG_ID)
     fleet_org_roster.publish_org("boatlore", ORG_ID)
     fleet_org_roster.kick_org("boatlore", ORG_ID)              # written by another machine
+    import sqlite3
+    with sqlite3.connect(str(root.parent / "personal.db")) as personal:      # it was used here: no reason to keep it
+        personal.execute("INSERT INTO settings (id, set_id, schema_revision, key, payload, publication_state, created_at, updated_at)"
+                         " VALUES ('s1', 'autonomy.personal.session-presence', 1, 'ab:auto-1', '{\"org\": \"boatlore\"}', 'raw', 'x', 'x')")
     disarmed = []
     with caplog.at_level(logging.INFO):
         reports = forget_kicked_org_scopes(disarm=disarmed.append)
