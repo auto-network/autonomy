@@ -69,6 +69,11 @@ def test_an_answered_card_is_put_away_and_an_open_question_dismissed(w):
     assert w.look() == [f"{Q1} they answered \u201cBlock them\u201d; {Q1} they put the card away, their answer stands"]
     w.svc.put_back(A, KEY, n=w.num())
     assert w.look() == [f"{Q1} it is back on their page"]
+    for again in (w.svc.dismiss, w.svc.put_back, w.svc.dismiss, w.svc.put_back):    # to and fro before anything was told
+        again(A, KEY, n=w.num())
+        w.now += 1
+    said, = w.look()
+    assert said.count("they put the card away, their answer stands") == 2 and "dismissed" not in said
     w.svc.revert(A, KEY, n=w.num())
     w.look()
     w.svc.dismiss(A, KEY, n=w.num())                                            # open again: this one is meant for good

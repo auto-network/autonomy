@@ -54,7 +54,7 @@ def _quoted(words: str, most: int = WORDS) -> str:
 def _did(x: dict, did: list[dict], op: dict) -> str:
     """What they did, in words. A card with an answer is only put away; an open question is dismissed."""
     if x["what"] == "dismissed" and not (op.get("dismissal") and op.get("at") == x["at"]):
-        before = [y["what"] for y in did[:did.index(x)] if y["what"] in ("answered", "dismissed", "reverted")]
+        before = [y["what"] for y in did[:did.index(x)] if y["what"] in ("answered", "reverted")]
         if op.get("dismissed_at") == x["at"] or before[-1:] == ["answered"]:
             return "they put the card away, their answer stands"
     return DID[x["what"]]
