@@ -402,7 +402,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function switch_(o,on,b){b.disabled=true;return wire('unattended',{org:o.id,on:on}).then(function(r){var n=state.orgs.find(function(y){return y.id===o.id})||o;n.unattended=r&&r.unattended!==undefined?r.unattended:on;b.disabled=false;drawTopics();draw();return true},function(e){b.disabled=false;say(e&&e.status===409&&e.data&&e.data.error?curly_(e.data.error):'That can\u2019t be changed right now. Nothing was changed.');return false})}
  function offer_(o){if(writes_(o)!==false||o.projects==='none'||new_(o))return null;       /* they are summaries of projects: not before there is one */
    var box=el('div','offer_'),b;
-   add(box,el('h3',null,'See where each project stands'),el('p','why','A short summary of each project and of what has been happening, written from what your sessions did. It uses your Claude plan, only when something has changed, at most 40 times a day for a project.'));
+   add(box,el('h3',null,'See where each project stands'),el('p','why','It uses your Claude plan, only when something has changed, at most 40 times a day for a project.'));
    if(state.writer_needs==='claude'){box.appendChild(el('p','why','Needs a Claude sign-in.'));return box}
    b=el('button','opt','Write summaries');b.type='button';b.onclick=function(e){e.stopPropagation();switch_(o,true,b).then(function(ok){if(ok)say('Switched on. The first comes once there is something to write about.')})};box.appendChild(b);return box}
  function switches_(){var l=state.orgs.filter(function(o){return writes_(o)!==null}),box=el('div','sums_');if(!l.length)return null;
