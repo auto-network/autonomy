@@ -98,7 +98,8 @@
     bring.onclick = function () { show(); var b = c.querySelector('.mic,.tx'); if (b) b.focus(); };
     function key(e) { if (e.key !== 'Escape' || e.defaultPrevented || !place.isConnected || !place.contains(document.activeElement) && document.activeElement !== document.body) return; if (up && speaks()) return; e.preventDefault(); if (up) hide(); else show(); }
     document.addEventListener('keydown', key);
-    var vv = window.visualViewport; function keys() { var l = c.contains(document.activeElement) && vv ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; c.style.bottom = l > 40 ? l + 8 + 'px' : ''; }
+    /* above the keyboard. After a turn or a return to the app an iPhone may give a height of nothing or less: that is no keyboard */
+    var vv = window.visualViewport; function keys() { var l = c.contains(document.activeElement) && vv && vv.height >= 120 ? Math.max(0, innerHeight - vv.height - vv.offsetTop) : 0; c.style.bottom = l > 40 ? l + 8 + 'px' : ''; }
     if (vv) vv.addEventListener('resize', keys); c.addEventListener('focusout', function () { setTimeout(keys, 0); });
     var sized = window.ResizeObserver ? new ResizeObserver(tell) : null; if (sized) sized.observe(c); bring.hidden = true; tell();
     return { say: say, quiet: quiet, show: show, hide: hide, pull: pull, busy: busy, get up() { return up; },
