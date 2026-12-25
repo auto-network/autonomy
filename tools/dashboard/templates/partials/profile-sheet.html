@@ -239,6 +239,15 @@
               </div>
             </div>
 
+            <div x-show="profAutoOn" x-cloak class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
+              <button type="button" @click="profGo({ kind: 'auto' })" data-testid="identity-auto"
+                      class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
+                <span class="flex-1 text-[15px] text-gray-200">Auto</span>
+                <span class="text-xs text-gray-500">Look and voice</span>
+                <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+
             <div class="space-y-2">
               <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">This dashboard</span>
               <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
@@ -284,6 +293,12 @@
           <!-- ===== credentials: the shipped manager, mounted ===== -->
           <div x-show="profPage && profPage.kind === 'credentials'" class="pb-10">
             <div x-ref="credMount"></div>
+          </div>
+
+          <!-- ===== Auto: how one's own looks and sounds ===== -->
+          <div x-show="profPage && profPage.kind === 'auto'" class="px-4 pt-4 pb-10">
+            <div x-ref="autoMount" class="text-gray-100"></div>
+            <p x-show="profAutoError" x-cloak class="mt-3 text-sm text-red-300" role="alert" data-testid="identity-auto-error" x-text="profAutoError"></p>
           </div>
 
           <!-- ===== Personal → Profile: the shipped personal editor ===== -->

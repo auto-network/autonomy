@@ -281,4 +281,32 @@ describe('the update in the sheet, from the tap to its end', () => {
       assert.equal(refused.s.profResult, 'The update could not be started. Nothing was changed.');
     } finally { global.setTimeout = real; }
   });
+
+  it('Auto: there only when switched on; a choice is saved, a failed one said, and leaving silences it', async () => {
+    const win = freshWindow({}), saved = [];
+    // As Alpine does it: an object that is kept comes back as another one.
+    const s = new Proxy(sheet(win), { get(t, k, r) { const v = Reflect.get(t, k, r); return k === '_auto' && v ? new Proxy(v, {}) : v; } });
+    let change, stopped = 0, fails = false;
+    s.loadAll = () => {}; s.$refs = { autoMount: { innerHTML: '' } }; s.$nextTick = (f) => f();
+    win.Autonomy = { flags: { get: async (n) => n === 'onboarding.auto' } };
+    win.AutoMoves = {};
+    win.AutonomyYourAuto = { load: async () => ({ figure: 'robot', voice: 'pip' }), save: async (x) => { if (fails) throw new Error('no'); saved.push({ ...x }); },
+      mount: (host, state, cb) => { change = () => { state.voice = 'gus'; cb(state); }; return { stop() { stopped += 1; } }; } };
+    assert.equal(s.profAutoOn, false);
+    s.openProfile();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(s.profAutoOn, true);
+    s.profGo({ kind: 'auto' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(s.profTitle, 'Auto');
+    change(); await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(saved, [{ figure: 'robot', voice: 'gus' }]);
+    fails = true; change(); await new Promise((r) => setTimeout(r, 0));
+    assert.match(s.profAutoError, /couldn’t be saved/);
+    s.backToMain();
+    assert.equal(stopped, 1);
+    s.profGo({ kind: 'auto' }); s.backToMain(); change = null;
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(change, null, 'left before it was there: nothing is drawn or speaks');
+  });
 });

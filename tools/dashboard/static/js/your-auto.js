@@ -1,7 +1,8 @@
 /* Your own Auto: which figure it is and which voice it has. Chosen in the
  * set-up beside the name, and in the profile.
  *
- * mount(host, state, onChange) draws the chooser; state is {figure, voice}.
+ * mount(host, state, onChange, folded) draws it; state is {figure, voice}.
+ * Folded, there is Auto and its sentence, and one line opens the choice.
  * greet() lets it say its sentence, once in this browser: call it inside the
  * tap that leads here, since no browser plays a sound without one.
  * save(state) stores the choice once there is an account.
@@ -37,14 +38,19 @@
   }
   function el(tag, cls, text) { var e = root.document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
-  function mount(host, state, onChange) {
+  var SPEAKER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/>' +
+    '<path class="ya-on" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/><path class="ya-off" d="M16 9.500l5 5M21 9.500l-5 5"/></svg>';
+
+  function mount(host, state, onChange, folded) {
     var d = defaults(), M = root.AutoMoves, FIGURES = figures(), move = null;
     if (!byId(FIGURES, state.figure)) state.figure = d.figure;
     if (!byId(VOICES, state.voice)) state.voice = d.voice;
     host.textContent = '';
     var wrap = el('div', 'ya'), top = el('div', 'ya-top'), me = el('button', 'ya-me'), said = el('p', 'ya-said'), quiet = el('button', 'ya-quiet');
+    var beside = el('div', 'ya-beside'), foot = el('div', 'ya-foot'), more = el('button', 'ya-more'), choice = el('div', 'ya-choice');
     var looks = el('div', 'ya-looks'), voices = el('div', 'ya-voices'), sound = null, turn = 0, timers = [];
-    me.type = quiet.type = 'button';
+    me.type = quiet.type = more.type = 'button'; quiet.innerHTML = SPEAKER;
+    more.setAttribute('data-testid', 'your-auto-more'); choice.setAttribute('data-testid', 'your-auto-choice');
     me.setAttribute('data-testid', 'your-auto'); quiet.setAttribute('data-testid', 'your-auto-quiet'); said.setAttribute('data-testid', 'your-auto-said');
     said.setAttribute('aria-live', 'polite');
 
@@ -68,8 +74,8 @@
     function done(mood) { stop(); draw(mood); words(9); show(); }
     function show() {
       me.setAttribute('aria-label', 'Auto. Hear it again');
-      quiet.textContent = kept(QUIET) ? 'Sound off' : 'Sound on';
-      quiet.setAttribute('aria-pressed', kept(QUIET) ? 'true' : 'false');
+      quiet.setAttribute('aria-label', 'Auto’s voice'); quiet.setAttribute('aria-pressed', kept(QUIET) ? 'false' : 'true');
+      more.textContent = choice.hidden ? 'Make Auto yours' : 'Done'; more.setAttribute('aria-expanded', String(!choice.hidden));
       Array.prototype.forEach.call(looks.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset.id === state.figure)); });
       Array.prototype.forEach.call(voices.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset.id === state.voice)); });
     }
@@ -106,8 +112,11 @@
     looks.setAttribute('role', 'group'); looks.setAttribute('aria-label', 'Its figure');
     voices.setAttribute('role', 'group'); voices.setAttribute('aria-label', 'Its voice');
     looks.hidden = FIGURES.length < 2;                 // nothing to choose from
-    top.appendChild(me); top.appendChild(said);
-    wrap.appendChild(top); wrap.appendChild(looks); wrap.appendChild(voices); wrap.appendChild(quiet);
+    choice.hidden = !!folded; more.hidden = !folded;
+    more.addEventListener('click', function () { choice.hidden = !choice.hidden; show(); });
+    foot.appendChild(more); foot.appendChild(quiet); beside.appendChild(said); beside.appendChild(foot);
+    top.appendChild(me); top.appendChild(beside); choice.appendChild(looks); choice.appendChild(voices);
+    wrap.appendChild(top); wrap.appendChild(choice);
     host.appendChild(wrap);
     draw(); words(9); show();
     return {
