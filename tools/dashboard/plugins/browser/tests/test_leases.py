@@ -243,15 +243,22 @@ def test_second_request_for_a_persistent_profile_gets_409(broker):
     assert len(store.list_leases()) == 1  # the refused request left no record
 
 
-def test_admission_refusals(broker, monkeypatch):
+def test_why_no_browser_starts_is_a_word_and_a_sentence_with_the_numbers(broker, monkeypatch):
     request = {"adapter": "chrome-headed", "profile": {"kind": "ephemeral"}}
+
+    def refused(reason, sentence):
+        return _call(routes.create_lease, "owner", request) == (
+            503, {"error": "admission", "reason": reason, "detail": sentence})
     monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 1})
     assert _call(routes.create_lease, "owner", request)[0] == 201
-    assert _call(routes.create_lease, "owner", request) == (
-        503, {"error": "admission", "reason": "lease-count"})
+    assert refused("lease-count", "This computer runs at most 1 browser at a time, and it is in use.")
+    monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 2})
+    assert _call(routes.create_lease, "owner", request)[0] == 201
+    assert refused("lease-count", "This computer runs at most 2 browsers at a time, and all are in use.")
     monkeypatch.setattr(routes, "_free_gib", lambda: 19.9)
-    assert _call(routes.create_lease, "owner", request) == (
-        503, {"error": "admission", "reason": "disk"})
+    assert refused("disk", "The browser needs 20 GB free on this computer; there are 19.")
+    monkeypatch.setattr(routes, "_free_gib", lambda: (_ for _ in ()).throw(OSError("/secret/path")))
+    assert refused("disk", "The browser isn't started: this computer's free disk space can't be read.")
 
 
 def test_damaged_profile_fails_with_a_diagnostic(broker, tmp_path):

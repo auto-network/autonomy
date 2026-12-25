@@ -90,6 +90,11 @@ def _free_gib() -> float:
     return containers.free_gib(path)
 
 
+def _no_room(reason: str, sentence: str) -> _Reply:
+    """Why no browser starts now: a word for programs, a sentence for people."""
+    return _Reply(503, {"error": "admission", "reason": reason, "detail": sentence})
+
+
 def create_lease(caller, body) -> tuple[int, dict]:
     scope = _scope(caller)
     adapter, kind, name, ttl = parse_request(body)
@@ -111,10 +116,11 @@ def create_lease(caller, body) -> tuple[int, dict]:
     else:
         path, container_name = None, "brw-e-" + secrets.token_hex(8)
     try:
-        if _free_gib() < limits["min_free_gib"]:
-            raise _Reply(503, {"error": "admission", "reason": "disk"})
+        free = _free_gib()
     except OSError as exc:
-        raise _Reply(503, {"error": "admission", "reason": "disk"}) from exc
+        raise _no_room("disk", "The browser isn't started: this computer's free disk space can't be read.") from exc
+    if free < limits["min_free_gib"]:
+        raise _no_room("disk", f"The browser needs {limits['min_free_gib']} GB free on this computer; there are {int(free)}.")
 
     limit = limits["persistent_ttl_s" if kind == "persistent" else "ephemeral_ttl_s"]
     expires_at = time.time() + min(ttl or limit, limit)
@@ -128,7 +134,10 @@ def create_lease(caller, body) -> tuple[int, dict]:
                     container_name=container_name, expires_at=expires_at,
                     secret=secret, vnc_password=vnc_password)
     except store.AdmissionRefused as exc:
-        raise _Reply(503, {"error": "admission", "reason": exc.reason}) from exc
+        # The count is the only thing it refuses for.
+        most = limits["max_leases"]
+        raise _no_room(exc.reason, f"This computer runs at most {most} browser{'' if most == 1 else 's'} at a time, "
+                                   f"and {'it is' if most == 1 else 'all are'} in use.") from exc
     except store.StaleEpoch as exc:
         raise _Reply(503, {"error": "unavailable", "reason": "broker-starting"}) from exc
 
