@@ -712,3 +712,31 @@ def test_a_refused_request_for_the_sign_ins_says_why_in_the_log(env, signins, ca
     assert (status, reply["reason"]) == (200, "approval-unavailable")
     assert "no secured Setting matches" in caplog.text and address not in caplog.text
     assert "matches" not in json.dumps(reply)
+
+
+@pytest.mark.parametrize("outcome", ["granted", "declined"])
+def test_the_session_reads_what_it_asked_for_without_the_stores_address(env, signins, outcome, monkeypatch):
+    from tools.dashboard import approval_http_bridge
+    from tools.dashboard.approval_http_bridge import ApprovalHttpBridge, ApprovalHttpRegistry
+
+    monkeypatch.setattr(approval_http_bridge, "is_central_approval_id", lambda _id: True)   # this file's ids are short
+
+    bridge = ApprovalHttpBridge(approvals=env.approvals, registry=ApprovalHttpRegistry(
+        approvals=env.approvals.registry, adapters={central.KIND: central.build_http_adapter(env.delivery)}))
+    address = signins.logins.store_address()
+    signins.logins.ensure_sealed_index(address)
+    _status, reply = signins.api._grant_reply(_agent(), signins.logins.GrantNeeded(address))
+    approval_id, read = reply["approval_id"], []
+    read.append(bridge.envelope(approval_id, _agent()))
+    key = _content_key(env, env.delivery.bootstrap(approval_id)["bundle"])
+    env.approvals.decide(approval_id, _actor(), outcome=outcome, decision={})
+    if outcome == "granted":
+        env.delivery.deliver(approval_id, {"content_key": key})
+    else:
+        central.VaultOpenCoordinator(delivery=env.delivery, approvals=env.approvals).reconcile_exact(approval_id)
+    read.append(bridge.envelope(approval_id, _agent()))
+    assert [r["request"]["target"] for r in read] == ["browser sign-ins"] * 2
+    assert read[1]["result"]["approved"] is (outcome == "granted")
+    [(session, _id, note)] = env.notes
+    assert session == "auto-real" and note["summary"].endswith(": browser sign-ins")
+    assert address not in json.dumps([reply, read, env.notes])

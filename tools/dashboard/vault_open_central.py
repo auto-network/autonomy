@@ -175,6 +175,12 @@ def title_for(review: Mapping[str, Any]) -> str:
     return BROWSER_TITLE if review.get("deliver_to") == "browser" else TITLE
 
 
+def _named(request: Mapping[str, Any], own: Any) -> Any:
+    """What the requesting session reads as the thing it asked for: its own
+    name, and for the browser's sign-in store what it is, not its address."""
+    return "browser sign-ins" if request.get("deliver_to") == "browser" else own
+
+
 def _field_names(staged: Mapping[str, Any], key: str) -> dict[str, str]:
     """What the dialog's fields show beside the frozen target: the
     registry's friendly name for the secret and the organization's name.
@@ -553,7 +559,7 @@ class VaultOpenDelivery:
         self._notify_released(approval_id, request, receipt)
 
     def _notify_released(self, approval_id: str, request: Mapping[str, Any], receipt: Mapping) -> None:
-        name = (request.get("setting") or {}).get("key") or "secret"
+        name = _named(request, (request.get("setting") or {}).get("key") or "secret")
         self._notify(
             (request.get("requester") or {}).get("session"), approval_id,
             status="released", summary=f"Vault secret released: {name}",
@@ -574,7 +580,7 @@ def build_http_adapter(
         request = payload.get("request")
         if not isinstance(request, Mapping):
             raise RuntimeError("vault_open request is unavailable")
-        return {"target": request.get("target"), "ttl_seconds": request.get("ttl_seconds")}
+        return {"target": _named(request, request.get("target")), "ttl_seconds": request.get("ttl_seconds")}
 
     def map_decision(body: Mapping[str, Any]) -> CanonicalLegacyDecision:
         # The legacy decision route carried the CEK; it is not accepted here.
@@ -623,7 +629,7 @@ class VaultOpenCoordinator(DashboardAccessCoordinator):
         if resolution is not None and resolution.payload.get("outcome") in ("declined", "expired") \
                 and self.delivery._here(payload):
             request = payload.get("request") or {}
-            name = (request.get("setting") or {}).get("key") or "secret"
+            name = _named(request, (request.get("setting") or {}).get("key") or "secret")
             outcome = resolution.payload["outcome"]
             self.delivery._notify(
                 (request.get("requester") or {}).get("session"), status.request.approval_id,
