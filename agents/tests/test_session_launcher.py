@@ -3076,6 +3076,27 @@ def test_a_vault_link_that_cannot_open_is_not_delivered(
     assert not any("vault.docker-config" in a for a in cmd)
 
 
+def test_a_vault_file_it_couldnt_open_is_told_like_a_missing_key(
+        tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, vault):
+    """Seen: a session started by hand without its file said nothing of it,
+    while a key it lacked was named. It still starts; the file is kept among
+    what it went without (the session's page) and named in its instructions."""
+    vault.clear()
+    link = VaultLink(key="lantern:map-config", vault="map-config", path="/etc/lantern/map.json")
+    run = tmp_path / "run"
+    run.mkdir()
+    primer = run / ".claude_md"
+    primer.write_text("# Maps")
+    missing: list = []
+    _run(name="auto-m", output_dir=str(run), vault_links=(link,), global_claude_md=primer,
+         missing_out=missing, extra_env={"TILL": "credential:lantern:till.code"})
+    assert captured_run, "it starts all the same"
+    assert {"name": "/etc/lantern/map.json", "entry": "lantern:map-config", "file": True} in missing
+    told = primer.read_text()
+    assert "files from the vault" in told and "- `/etc/lantern/map.json` (vault entry `lantern:map-config`)" in told
+    assert "these variables are not set" in told and "- `TILL`" in told
+
+
 def test_an_image_without_a_readable_entrypoint_refuses_a_vault_link(
         tmp_path, fake_creds, fake_crosstalk, captured_run, signin_deliveries, vault, monkeypatch, capsys):
     monkeypatch.setattr(session_launcher, "_image_entrypoint", lambda image: None)

@@ -141,3 +141,16 @@ def test_nothing_is_said_of_a_session_that_is_over_or_lacks_nothing(world):
 def test_a_page_never_fails_for_it(world, monkeypatch):
     monkeypatch.setattr(missing_keys, "_told", lambda kept: 1 / 0)
     assert missing_keys.told(world.session("auto-1", DOOR)) is None
+
+
+def test_a_file_from_the_vault_it_started_without_is_said_like_a_key(world):
+    """A file its workspace names and this computer couldn't open is kept the
+    same way, and the page says the same sentence with the same button."""
+    conn = dashboard_db.get_conn()
+    conn.execute("INSERT INTO tmux_sessions (tmux_name, type, project, created_at, state) "
+                 "VALUES ('auto-f', 'container', 'books', 1, 'ACTIVE')")
+    conn.commit()
+    server._keep_missing_keys("auto-f", SimpleNamespace(graph_project="library", id="books"),
+                              [{"name": "/etc/door.json", "entry": DOOR, "file": True}])
+    said = missing_keys.told(dashboard_db.get_session("auto-f"))
+    assert (said["text"], [a["label"] for a in said["add"]]) == ("Door code is missing here.", ["Add it now"])
