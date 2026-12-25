@@ -307,6 +307,35 @@ def _tombstones_permanent_row(conn: sqlite3.Connection, mutation: Mutation) -> b
     return False
 
 
+def _refused_unsigned(row: dict[str, object], require_signed: bool, genesis: str | None) -> bool:
+    """Whether *row* is refused for carrying no signature."""
+    return (
+        row.get("signature") is None and require_signed and genesis is not None
+        and row.get("set_id") != LEDGER_EVENT_SET_ID and not _declared_sealed(row)
+    )
+
+
+def _tombstones_signed_for_unsigned(conn: sqlite3.Connection, mutation: Mutation,
+                                    refused: list[dict[str, object]]) -> bool:
+    """Whether a settings tombstone would delete a signed row in favour of one
+    of *refused*, the unsigned rows of its batch: the same row rewritten in
+    place, or the new row of the same key."""
+    if not refused:
+        return False
+    where, params = _settings_tombstone_target(mutation)
+    for row_id, set_id, key, signature in conn.execute(
+        'SELECT id, set_id, "key", signature FROM settings WHERE ' + where, params,
+    ):
+        if signature is not None and any(
+            str(row.get("id")) == str(row_id) or (
+                (row.get("set_id"), row.get("key")) == (set_id, key)
+                and not (row.get("supersedes") or row.get("excludes")))
+            for row in refused
+        ):
+            return True
+    return False
+
+
 def _batch_records(conn: sqlite3.Connection, mutations: Iterable[Mutation],
                    genesis: str | None) -> dict[tuple[str, str], list[str]]:
     """``{(records set id, row key): [sig, ...]}`` of the deletion records
@@ -785,6 +814,15 @@ def _wire_is_private_charter(payload: object) -> bool:
 SIGNATURE_FINAL_REASONS = ("settings_signature_invalid", "settings_signer_stale")
 SIGNER_PENDING_PREFIX = "settings_signer_"
 UNSIGNED_REASON = "settings_unsigned"
+#: A tombstone that came with an unsigned row refused here (UNSIGNED_REASON)
+#: and would delete the signed row that one was to replace: what is refused
+#: changes nothing, so the signed row stays, the deletion is not entered in the
+#: catalog and never forwarded. Final: the writer's next signed statement is
+#: newer and takes the slot. LIMIT: a row written unsigned twice before anybody
+#: pulled leaves only the deletion in the first transaction (a row overwritten
+#: later is not served), which nothing tells from a rightful one; the writer
+#: carries that case (settings_ops._keep_signed).
+UNSIGNED_REPLACEMENT_REASON = "settings_unsigned_replacement"
 #: A tombstone that would delete a row its schema declares permanent
 #: (``@append_only_log(permanent=True)``: the fleet rosters). Final: the row
 #: stays, and the tombstone is never applied or retried.
@@ -1129,8 +1167,18 @@ def materialize(
                 ),
             )
             records = _batch_records(conn, table_mutations, genesis) if table == "settings" else {}
+            refused_unsigned = [
+                row for row in (_row(m) for m in table_mutations if not m.tombstone)
+                if _refused_unsigned(row, require_signed, genesis)
+            ] if table == "settings" else []
             for mutation in ordered:
                 if mutation.tombstone:
+                    if table == "settings" and _tombstones_signed_for_unsigned(
+                            conn, mutation, refused_unsigned):
+                        rejected.append((
+                            mutation.table, tuple(mutation.address), UNSIGNED_REPLACEMENT_REASON,
+                        ))
+                        continue
                     if table == "settings":
                         verdict = _locked_tombstone_verdict(conn, mutation, genesis, records)
                         if verdict is not None:
@@ -1203,9 +1251,7 @@ def materialize(
                         )
                         continue
                 elif (
-                    table == "settings" and require_signed and genesis is not None
-                    and row.get("set_id") != LEDGER_EVENT_SET_ID
-                    and not _declared_sealed(row)
+                    table == "settings" and _refused_unsigned(row, require_signed, genesis)
                 ) or tuple(mutation.address) in persona_required:
                     rejected.append((mutation.table, tuple(mutation.address), UNSIGNED_REASON))
                     continue

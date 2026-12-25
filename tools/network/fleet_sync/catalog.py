@@ -2301,7 +2301,8 @@ class MutationCatalog:
                 "SELECT frame,operation_index FROM fleet_sync_quarantine "
                 "WHERE origin=? AND transaction_id=? AND frame IS NOT NULL "
                 "AND operation_index IS NOT NULL "
-                "AND reason NOT IN ('settings_signature_invalid','settings_signer_stale')",
+                "AND reason NOT IN ('settings_signature_invalid','settings_signer_stale',"
+                "'settings_unsigned_replacement')",
                 (incarnation, transaction_id),
             ).fetchall()
         ]
@@ -2398,7 +2399,8 @@ class MutationCatalog:
                 "SELECT frame,operation_index FROM fleet_sync_quarantine "
                 "WHERE origin=? AND transaction_id=? AND frame IS NOT NULL "
                 "AND operation_index IS NOT NULL "
-                "AND reason NOT IN ('settings_signature_invalid','settings_signer_stale')",
+                "AND reason NOT IN ('settings_signature_invalid','settings_signer_stale',"
+                "'settings_unsigned_replacement')",
                 (incarnation, transaction_id),
             ).fetchall():
                 parked = decode_mutation_frame(bytes(frame))
@@ -2607,7 +2609,8 @@ class MutationCatalog:
                 "AND t2.transaction_id=q.transaction_id "
                 "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL "
                 "AND q.table_name='settings' "
-                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale')"
+                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale',"
+                "'settings_unsigned_replacement')"
             )
         if not parts:
             return "SELECT NULL AS ref WHERE 0", ()
@@ -2632,7 +2635,8 @@ class MutationCatalog:
                 " OR (o.incarnation, t.transaction_id) IN (SELECT q.origin, "
                 "q.transaction_id FROM fleet_sync_quarantine q "
                 "WHERE q.frame IS NOT NULL AND q.operation_index IS NOT NULL "
-                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale'))"
+                "AND q.reason NOT IN ('settings_signature_invalid','settings_signer_stale',"
+                "'settings_unsigned_replacement'))"
             )
         return sql + ")", params
 

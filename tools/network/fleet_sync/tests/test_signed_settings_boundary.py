@@ -423,10 +423,11 @@ def test_signing_an_existing_row_in_place_moves_it_to_its_signer_slot(pair, monk
     assert _quarantine(b_db) == []
 
 
-def test_an_unsigned_row_in_place_of_a_signed_one_takes_it_away_elsewhere(pair):
-    """Why a write that cannot be signed must not go ahead when the signer
-    could not be read (settings_ops, signer_unreadable): the other computer
-    removes the signed row and refuses the unsigned one."""
+@pytest.mark.parametrize("anew", [False, True], ids=["rewritten", "replaced"])
+def test_an_unsigned_row_in_place_of_a_signed_one_changes_nothing_here(pair, anew):
+    """A computer without its key (an older version; a new one refuses to write
+    it) replaces a signed row by an unsigned one: here the unsigned one is
+    refused, and the signed one it was to replace stays."""
     a_db, a, b_db, b = pair
     sim = Sim()
     member = _member(sim, "member")
@@ -437,11 +438,35 @@ def test_an_unsigned_row_in_place_of_a_signed_one_takes_it_away_elsewhere(pair):
     _exchange(a, "a" * 64, b)
     assert _rows(b_db) == [(member.public_hex, "signed")]
     with a.transaction(200, "unsigned-in-place"):
-        a_db.conn.execute(
-            "UPDATE settings SET payload=?, signed_at=NULL, signing_key=NULL, signature=NULL,"
-            " witness=NULL, terminal_persona=NULL WHERE id=?", (json.dumps({"v": "unsigned"}), row[0]))
+        if anew:
+            a_db.conn.execute("DELETE FROM settings WHERE id=?", (row[0],))
+            a_db.conn.execute(
+                "INSERT INTO settings (id,set_id,schema_revision,key,payload,publication_state)"
+                " VALUES (?,?,1,?,?,'published')", (str(uuid.uuid4()), SET_ID, KEY, json.dumps({"v": "unsigned"})))
+        else:
+            a_db.conn.execute(
+                "UPDATE settings SET payload=?, signed_at=NULL, signing_key=NULL, signature=NULL,"
+                " witness=NULL, terminal_persona=NULL WHERE id=?", (json.dumps({"v": "unsigned"}), row[0]))
     _exchange(a, "a" * 64, b)
-    assert _rows(b_db) == [] and _quarantine(b_db) == [("settings_unsigned", 0)]
+    assert _rows(b_db) == [(member.public_hex, "signed")]
+    assert _quarantine(b_db) == [("settings_unsigned", 0), ("settings_unsigned_replacement", 0)]
+    b.drain_pending_signatures()
+    assert _rows(b_db) == [(member.public_hex, "signed")]
+
+    # The writer signs again: its newer statement takes the slot.
+    now_id = a_db.conn.execute("SELECT id FROM settings WHERE set_id=?", (SET_ID,)).fetchone()[0]
+    again = _signed_row(sim.genesis_id, member, member.public_hex, {"v": "again"}, 2_000, row_id=now_id)
+    with a.transaction(300, "signed-again"):
+        a_db.conn.execute(
+            "UPDATE settings SET payload=?, signed_at=?, signing_key=?, signature=?, witness=?,"
+            " terminal_persona=? WHERE id=?", (again[4], *again[8:13], now_id))
+    _exchange(a, "a" * 64, b)
+    assert _rows(b_db) == [(member.public_hex, "again")]
+    # And a deletion of the signed row, with nothing unsigned beside it, is one.
+    with a.transaction(400, "deleted"):
+        a_db.conn.execute("DELETE FROM settings WHERE id=?", (now_id,))
+    _exchange(a, "a" * 64, b)
+    assert _rows(b_db) == []
 
 
 def test_an_envelope_this_code_cannot_read_is_parked_forwarded_and_lands_after_the_update(pair, monkeypatch):
@@ -640,3 +665,37 @@ def test_a_roster_entry_is_verified_once_as_it_arrives(tmp_path):
     finally:
         a_db.close()
         b_db.close()
+
+
+
+def test_a_refused_replacement_is_not_passed_on_and_not_entered_as_done(pair, tmp_path):
+    """A computer that takes from this one gets the signed row, never the
+    deletion it refused: one that had the signed row keeps it, a new one
+    receives it. Also when the row was written unsigned once more meanwhile,
+    which leaves the first transaction with the deletion alone."""
+    a_db, a, b_db, b = pair
+    c_db, c = _open(tmp_path / "c.db", "c" * 64)
+    d_db, d = _open(tmp_path / "d.db", "d" * 64)
+    try:
+        sim = Sim()
+        member = _member(sim, "member")
+        for ts, (db, catalog) in enumerate(((a_db, a), (b_db, b), (c_db, c), (d_db, d)), start=10):
+            _write_ledger(db, catalog, ts, sim)
+        row = _signed_row(sim.genesis_id, member, member.public_hex, {"v": "signed"}, 1_000)
+        _write_signed(a_db, a, 100, row)
+        _exchange(a, "a" * 64, b)
+        _exchange(b, "a" * 64, c)
+        for ts in (200, 201):
+            with a.transaction(ts, f"unsigned-{ts}"):
+                a_db.conn.execute(
+                    "UPDATE settings SET payload=?, signed_at=NULL, signing_key=NULL, signature=NULL,"
+                    " witness=NULL, terminal_persona=NULL WHERE id=?", (json.dumps({"v": ts}), row[0]))
+            _exchange(a, "a" * 64, b)
+        assert _rows(b_db) == [(member.public_hex, "signed")]
+        for db, catalog in ((c_db, c), (d_db, d)):
+            _exchange(b, "a" * 64, catalog)
+            assert _rows(db) == [(member.public_hex, "signed")]
+            assert "settings_unsigned_replacement" not in [reason for reason, _n in _quarantine(db)]
+    finally:
+        c_db.close()
+        d_db.close()
