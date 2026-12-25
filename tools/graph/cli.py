@@ -3513,11 +3513,10 @@ def cmd_attention(args):
 
     for m in rows:
         ts = m["created_at"][:16]
-        tag = " [queued]" if m["is_queued"] else ""
         preview = m["content"][:200].replace("\n", " ")
         if len(m["content"]) > 200:
             preview += "…"
-        print(f"  [{ts}]{tag}  ({m['session_name']}) {preview}")
+        print(f"  [{ts}]  ({m['session_name']}) {preview}")
         if ctx and "context" in m:
             for d in m["context"]:
                 d_preview = d["content"][:200].replace("\n", " ")
