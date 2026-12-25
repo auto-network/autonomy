@@ -25791,6 +25791,13 @@ async def api_agent_action_dispatch(request):
                 {"error": "target_session_name required for Send To"},
                 status_code=400,
             )
+        # A session's own token reaches with Send To whom it reaches with
+        # CrossTalk: the note is pasted into that session just the same.
+        # It names a session here by its plain name, whoever asks.
+        from tools.graph.schemas.personal_session_presence import is_tmux_name
+        if not is_tmux_name(target_session_name) or principal.org_bound and await asyncio.to_thread(
+                _crosstalk_hidden, request, dispatched_by_session, target_session_name):
+            return JSONResponse({"error": f"target session not found: {target_session_name}"}, status_code=404)
         primer = _build_send_to_primer(
             asset={
                 "id": asset_id,
