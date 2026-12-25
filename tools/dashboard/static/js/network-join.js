@@ -299,8 +299,12 @@
       b.textContent = String(role).charAt(0).toUpperCase() + String(role).slice(1);
       line.appendChild(b);
     }
-    var name = ($("org-name") && $("org-name").textContent) || "";
+    // The lines and the choice name the organization: only with its name,
+    // never a sentence with a gap.
+    var name = knownOrgName();
     Array.prototype.forEach.call(document.querySelectorAll(".njoin .org-name-here"), function (n) { n.textContent = name; });
+    show("invite-gets", !!name);
+    show("invite-access-box", !!name);
     readWorkspaceAccess();
     show("accept-block", true);
   }
@@ -612,14 +616,25 @@
     if (state && state.resumable && session) offerResume(button);
   }
 
+  // The organization's own name, when it has answered; '' otherwise.
+  function knownOrgName() {
+    var name = (session && session.brand && session.brand.orgName) || "";
+    return String(name).trim();
+  }
+
   function offerResume(button) {
-    say("accept-hint", "This invitation has already been used. If that was you and "
-      + "the organization has approved your request, you can finish joining "
-      + "from here.");
+    // Only what is known: that the invitation was used, and the
+    // organization's name where it is here already.
+    say("accept-hint", "This invitation has been used.");
     say("joins-line", "");
+    show("invite-gets", false);
     // The choice was made when asking and is kept; what was said later on
     // the organization's page stands. Finishing neither shows nor keeps it.
     show("invite-access-box", false);
+    var name = knownOrgName();
+    show("invite-kicker", !!name);
+    show("org-name", !!name);
+    if (!name) show("org-fallback", false);
     if (!button) return;
     button.textContent = "Finish joining";
     button.classList.remove("hidden");

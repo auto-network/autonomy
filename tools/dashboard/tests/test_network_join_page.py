@@ -352,3 +352,21 @@ def test_finishing_joining_neither_shows_nor_keeps_the_choice():
     assert 'show("invite-access-box", false)' in resume
     assert "keepWorkspaceAccess" not in resume
     assert 'id="invite-access-box"' in TEMPLATE
+
+
+def test_a_used_invitation_says_only_what_is_known_and_never_a_sentence_with_a_gap():
+    """Seen in a play: 'Run sessions in 's workspaces' where the name wasn't
+    known. The lines and the choice stand only with the organization's name;
+    a used invitation says 'This invitation has been used.' and hides them,
+    and the header's name only where it is known."""
+    resume = PAGE_JS[PAGE_JS.index("function offerResume"):PAGE_JS.index("function wireAccept")]
+    assert 'say("accept-hint", "This invitation has been used.")' in resume
+    assert 'show("invite-gets", false)' in resume and 'show("invite-access-box", false)' in resume
+    assert 'show("org-name", !!name)' in resume and 'show("invite-kicker", !!name)' in resume
+    assert "has already been used" not in PAGE_JS
+    offer = PAGE_JS[PAGE_JS.index("function offerAccept"):PAGE_JS.index("function accessAddress")]
+    assert 'show("invite-gets", !!name)' in offer and 'show("invite-access-box", !!name)' in offer
+    # every place a name goes into a sentence sits inside one of the two that hide
+    org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):TEMPLATE.index('id="step-broken"')]
+    gets = org_step[org_step.index('id="invite-gets"'):org_step.index('</fieldset>')]
+    assert org_step.count('class="org-name-here"') == gets.count('class="org-name-here"')
