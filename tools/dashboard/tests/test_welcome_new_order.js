@@ -435,6 +435,25 @@ it('connected, and the names can\u2019t be asked: said on the page, Try again, a
   assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen', domain: 'serve.auto.network' }]]);
 });
 
+it('the ending they saw isn\u2019t given after connecting: the page stops and says so, and never takes another in silence', async () => {
+  const { p } = atTheChoice({ publish: async () => ({ ok: true, json: async () => ({ ok: true, remote_access: { mode: 'autonomy', recorded: true } }) }) });
+  const sent = [], before = global.fetch;
+  global.fetch = async (url, options) => { if (url.endsWith('/publish')) sent.push(JSON.parse(options.body)); return before(url, options); };
+  p.startReachPolling = () => {}; window.dispatchEvent = () => {};
+  p.names = { state: 'not_asked', domains: ['serve.example.net', 'home.example.org'], mine: null };
+  p.chooseEnding('home.example.org');
+  let given = ['serve.example.net'];
+  p.loadNames = async function () { this.names = { state: 'ready', domains: given, mine: null }; };
+  await p.submitReach();
+  assert.deepEqual([sent, p.step, p.reachBusy, p.reachName, p.reachNameText(), p.reachNameTone()],
+    [[], 2, false, 'maya-chen', 'That ending can\u2019t be had here. Choose another.', 'bad']);
+  assert.deepEqual([p.reachEnding(), p.reachCanSubmit()], ['serve.example.net', true], 'what the list shows now is theirs to take');
+  // Only the order changed meanwhile: the one they saw stays.
+  given = ['home.example.org', 'serve.example.net'];
+  await p.submitReach();
+  assert.deepEqual(sent.map((b) => b.domain), ['serve.example.net']);
+});
+
 it('coming back while the address is ready: nobody is carried off behind the page, and after Go on it is counted down in sight', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { runInThisContext } = require('node:vm');

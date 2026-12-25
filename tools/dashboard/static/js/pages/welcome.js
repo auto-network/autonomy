@@ -729,8 +729,18 @@ function welcomeApp() {
       this.reachAskingNames = true;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       try {
+        var shown = this.reachEnding();
         await this.loadNames();
         if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
+        if (this.names && this.names.state === 'ready' && !this.names.mine) {
+          // Another ending than the one they saw is never taken in silence.
+          if (this.reachEndings().indexOf(shown) < 0) {
+            this.reachUnder = '';
+            this.reachNameCheck = { name: this.reachNameWanted(), state: 'ending' };
+            return false;
+          }
+          this.reachUnder = shown;
+        }
         var name = this.reachNameWanted(), waits = [0].concat(this.reachNameRetryMs), answer = { name: name, state: 'unknown' };
         for (var i = 0; name && answer.state === 'unknown' && i < waits.length; i++) {
           if (waits[i]) await new Promise(function (r) { setTimeout(r, waits[i]); });
@@ -750,6 +760,7 @@ function welcomeApp() {
       if (c.state === 'free') return 'Free.';
       if (c.state === 'yours') return 'This is your name.';
       if (c.state === 'taken') return 'Taken. Try another.';
+      if (c.state === 'ending') return 'That ending can\u2019t be had here. Choose another.';
       if (c.state === 'refused') return {
         short: 'At least six characters.',
         letters: 'Small letters, digits and dashes only.',
