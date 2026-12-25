@@ -31,7 +31,6 @@ label = {WORK: "Sessions", SCAN: "Checks for private information", REVIEW: "Ques
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    monkeypatch.setattr(week, "_days", {})
     monkeypatch.setattr(use_gate, "hits", lambda *, since: {SCAN: [CHICAGO[3] + 5, CHICAGO[3] + 9]})
     monkeypatch.setattr(use_gate, "starts_by_hour", lambda bounds: {SCAN: [[0] * 24] * 6 + [[2] + [0] * 23]})
     dashboard_db.init_db(tmp_path / "dashboard.db")
@@ -76,6 +75,8 @@ def test_sessions_background_and_what_nobody_named_are_three(db):
     db(6, 1), db(6, 2, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r1"), db(6, 1, use=SCAN, name="", run_id="r2"), db(6, 1, use=None, name="old")
     db(5, 1, use=use_gate.CHILD_SESSION_USE, name="s2")
     got = _whole({"a1": _account(70)})
+    hours = got["days"][6].pop("hours")
+    assert len(hours) == 24 and [i for i, h in enumerate(hours) if any(h.values())] == [12] and hours[12] == {"sessions": 10, "background": 40, "unknown": 10}
     assert got["days"][6] == {"at": CHICAGO[6], "sessions": 10, "background": 40, "unknown": 10, "calls": 5, "uncounted": 0} and got["days"][5]["sessions"] == 10
     (agent,) = got["background"]["agents"]
     assert (agent["label"], agent["runs"][6], agent["used"][6], agent["cost"], agent["where"]["m0"][6], agent["hit"], agent["hours"][6][:2]) == ("Checks for private information", 2, 40, None, 2, [3], [2, 0])
@@ -182,14 +183,12 @@ def test_the_named_ones_and_the_others_are_the_whole_day(db, monkeypatch):
     assert sum(s["used"][6] for s in got["sessions"]) + got["others"]["used"][6] == pytest.approx(got["days"][6]["sessions"], abs=0.05)
 
 
-def test_a_day_that_is_over_is_worked_out_once_in_a_while(db, monkeypatch):
+def test_every_day_is_fresh_the_ones_that_are_over_too(db):
     db(5, 1), db(6, 1)
     conn, read = dashboard_db.get_conn(), lambda now: week.local(conn, bounds=CHICAGO, readings={}, now=now)["uses"][0]["plans"]["a1"]
     first = read(NOW)
-    double = lambda day: [2 * x for x in day]             # noqa: E731
     db(5, 1), db(6, 1)
-    assert read(NOW + 60)[5:] == [first[5], [*double(first[6])]]           # today is always fresh
-    assert read(NOW + 700)[5:] == [double(first[5]), double(first[6])]
+    assert read(NOW + 60)[5:] == [[2 * x for x in day] for day in first[5:]]
 
 
 def test_what_is_left_of_a_plan_and_at_openrouter(db):
@@ -286,7 +285,7 @@ def test_a_session_whose_work_cannot_be_weighed_is_named_beside_the_heavy_ones(d
 
 
 def test_only_the_operator_sees_it():
-    for handler in (api.get_screen, api.get_week_local):
+    for handler in (api.get_screen, api.get_week_local, api.get_plan, api.get_plan_local):
         assert asyncio.run(handler(_request(b""))).status_code == 403
 
 

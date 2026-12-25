@@ -29,6 +29,9 @@
 .tk .back{min-height:46px;color:var(--sub)}.tk .gap{margin-top:22px}
 .tk .pm{display:flex;align-items:center;gap:4px}.tk .pm button{width:46px;height:46px;border-radius:14px;background:var(--raise);text-align:center;font-size:21px}.tk .pm b{min-width:48px;text-align:center;font-weight:600}
 .tk .seg{display:flex;gap:4px;background:oklch(.27 .02 250);border-radius:16px;padding:4px;margin:14px 0}.tk .seg button{flex:1;min-height:44px;border-radius:12px;text-align:center;color:var(--sub)}.tk .seg .on{background:var(--raise);color:var(--ink);font-weight:600}
+.tk .big{font-family:var(--news);font-weight:400;font-size:46px;line-height:1;letter-spacing:-.02em;font-variant-numeric:lining-nums}.tk .pic svg{display:block;width:100%;overflow:visible;touch-action:pan-y}.tk .pic{cursor:crosshair}
+.tk .pic text{fill:var(--sub);font-size:15.5px;font-variant-numeric:tabular-nums}.tk .pic .g{stroke:var(--rule)}.tk .pic .a{fill:var(--s);opacity:.18}.tk .pic .l{fill:none;stroke:var(--s);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.tk .pic rect{fill:var(--s)}.tk .pic rect.off{opacity:.4}.tk .pic line.z{stroke:oklch(.80 .13 150);stroke-width:1.5;stroke-dasharray:3 4}.tk .pic text.z{fill:oklch(.80 .13 150)}.tk .pic .p{stroke:var(--ink);opacity:.5}
 .tk .say{padding:2px 4px 14px;color:var(--warn)}
 @media(min-width:1000px){.tk{max-width:1240px;padding-top:32px}.tk .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px;align-items:start}.tk .card{padding:22px 24px 14px}.tk .plot:not(.flat){height:190px}.tk .foot{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px}}
 </style>
@@ -36,10 +39,12 @@
 <template x-if="days"><div>
  <div class="cols"><div>
  <section class="card" data-part="use">
-  <div class="f"><h2 x-text="dayName(day)"></h2><span class="sub sm" x-text="W.unit"></span></div>
-  <button class="three" @click="show('about')"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="pct(days[day][k.f])"></b><span class="sub sm n" style="display:block"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span><span class="sm n" x-show="k.f==='background'&&background.most_in_a_day!==null" x-text="W.most(pct(background.most_in_a_day))"></span></span></template></button>
-  <div class="plot" :class="!week_known&&'flat'"><template x-for="(d,i) in days" :key="d.at"><button :class="i!==day&&'off'" @click="day=i" :aria-pressed="i===day" :aria-label="dayName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,days)"></i></template></button></template></div>
-  <div class="ax"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
+  <div class="f"><h2 x-text="cardTitle()"></h2><span class="sub sm" x-text="W.unit"></span></div>
+  <div class="seg" x-show="week_known" data-part="zoom"><template x-for="z in zooms()" :key="z"><button :class="zoom===z&&'on'" :aria-pressed="zoom===z" @click="zoomTo(z)" x-text="W.zoom[z]"></button></template></div>
+  <button class="three" @click="show('about')"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="pct(chosen()[k.f])"></b><span class="sub sm n" style="display:block"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span><span class="sm n" x-show="k.f==='background'&&background.most_in_a_day!==null" x-text="W.most(pct(background.most_in_a_day))"></span></span></template></button>
+  <div class="plot" :class="[!week_known&&'flat',zoom!=='week'&&'thin']"><template x-for="(d,i) in bars()" :key="zoom+i"><button :class="!isOn(i)&&'off'" @click="tapBar(i)" :aria-pressed="zoom==='week'?i===day:i===pick" :aria-label="barName(i)+', '+kinds.map(k=>W[k.f]+' '+pct(d[k.f])).join(', ')"><template x-for="k in stack" :key="k.f"><i :style="bar(d,k,bars())"></i></template></button></template></div>
+  <div class="ax" x-show="zoom==='week'"><template x-for="(d,i) in days" :key="d.at"><span :class="i===day&&'on'" x-text="weekday(d.at)"></span></template></div>
+  <template x-if="zoom!=='week'"><div class="f sm sub n" style="margin-top:6px"><template x-for="(e,i) in ends()" :key="i"><span x-text="e"></span></template></div></template>
   <p class="sub sm" style="padding:12px 0 8px" x-show="week_known" x-text="W.estimated"></p>
   <p class="chip" style="white-space:normal;padding:12px 0 10px" x-show="days[day].uncounted" x-text="W.uncounted(days[day].uncounted,days[day].calls)"></p>
  </section>
@@ -47,12 +52,12 @@
   <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="usedWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)>70?'var(--warn)':'var(--s)')"></i></span></button></template>
  </section></div>
  <div><section class="card" data-part="background">
-  <div class="f"><h2 x-text="W.background"></h2><span class="sub sm n" x-text="pct(days[day].background)"></span></div>
+  <div class="f"><h2 x-text="W.background"></h2><span class="sub sm n" x-text="(zoom==='week'?'':dayName(day)+' ')+pct(days[day].background)"></span></div>
   <div style="margin-top:6px"><template x-for="a in agents()" :key="a.id"><button class="r" @click="show('agent',a.id)"><span class="f"><span class="el" x-text="a.label"></span><span class="n" x-text="value(a)"></span></span><span class="m" style="--c:var(--b)"><i :style="'width:'+Math.min(100,100*a.runs[day]/(perDay(a)||1))+'%'"></i></span><span class="f sm sub n" style="margin-top:5px"><span x-text="W.runsOf(a.runs[day],perDay(a))"></span><span class="chip" x-show="note(a)" x-text="note(a)"></span></span></button></template>
   <p class="sub sm" style="padding:8px 0 10px" x-show="!background.agents.length" x-text="W.none"></p></div>
  </section></div>
  <div><section class="card" data-part="sessions">
-  <div class="f"><h2 x-text="W.yours"></h2><span class="sub sm n" x-text="pct(days[day].sessions)"></span></div>
+  <div class="f"><h2 x-text="W.yours"></h2><span class="sub sm n" x-text="(zoom==='week'?'':dayName(day)+' ')+pct(days[day].sessions)"></span></div>
   <div style="margin-top:6px"><template x-for="s in some()" :key="s.id"><button class="r" :disabled="s.id==='others'" @click="s.id==='rest'?all=true:show('session',s.id)"><span class="f"><span class="el" :class="!s.org&&'sub'" x-text="s.label"></span><span class="n" x-text="amount(s)"></span></span></button></template>
   <p class="sub sm" style="padding:8px 0 10px" x-show="!some().length" x-text="W.none"></p></div>
  </section></div></div>
@@ -93,10 +98,19 @@
    <div><template x-for="u in paid()" :key="u.id"><div class="r f"><span class="el" x-text="u.label"></span><span class="n" x-text="usd(u.cost[day])+(u.unknown&&u.unknown[day]?' '+W.andMore:'')"></span></div></template>
    <div class="r f" x-show="day===days.length-1&&it().unexplained>=.005"><span class="sub" x-text="W.unexplained"></span><span class="n" x-text="usd(it().unexplained)"></span></div></div></div></template>
 
-  <template x-if="open.what==='plan'"><div>
-   <div class="sub n" x-text="[usedWords(it()),it().resets_at&&W.resets(until(it().resets_at))].filter(Boolean).join(' · ')"></div>
-   <div class="gap"><div class="r f" x-show="it().on.length"><span class="sub" x-text="W.usedOn"></span><span x-text="it().on.join(', ')"></span></div>
-   <template x-for="s in ofPlan(it())" :key="s.id"><button class="r f" @click="show('session',s.id)"><span class="el" x-text="s.label"></span><span class="n" x-text="pct(s.used&&s.used[day])"></span></button></template></div></div></template>
+  <template x-if="open.what==='plan'"><div x-data="tokensPlan(open.id)" data-part="plan">
+   <p class="say sm" style="padding:6px 0" x-show="said()" x-text="said()"></p>
+   <template x-if="p"><div>
+    <section class="card gap">
+     <div class="f"><span><b class="big n" x-text="p.used===null?W.notKnown:pct(p.used)"></b> <span class="sub" x-show="p.used!==null" x-text="W.used('')"></span></span><span class="sub sm" x-show="p.ends" x-text="W.newWeek(new Date(p.ends*1000).toLocaleDateString([],{weekday:'long'}))"></span></div>
+     <template x-if="p.line.length||p.slots.length"><div>
+      <div class="seg"><template x-for="z in zooms()" :key="z.id"><button :class="zoom===z.id&&'on'" :aria-pressed="zoom===z.id" @click="zoomTo(z.id)" x-text="z.label"></button></template></div>
+      <div class="sm" style="min-height:44px" aria-live="polite"><div x-text="says()[0]"></div><div class="sub" x-text="says()[1]"></div></div>
+      <div class="pic" x-html="picture()" @pointerdown="point($event)" @pointermove="point($event)" @pointerleave="pick=null"></div></div></template>
+    </section>
+    <section class="card" x-show="p.who.length" data-part="who"><h2 x-text="since()"></h2>
+     <div style="margin-top:6px"><template x-for="w in who()" :key="w.id"><a class="r" :href="w.session?SessionAddress.href(w.session):null"><span class="f"><span class="el" x-text="w.label||W.unknown"></span><span class="n" x-text="pct(w.used)"></span></span><span class="m" x-show="w.used!==null&&w.id!=='rest'"><i :style="'width:'+Math.min(100,100*w.used/(p.who[0].used||1))+'%'"></i></span></a></template></div></section>
+    <div class="r f" x-show="(it()?.on||[]).length"><span class="sub" x-text="W.usedOn"></span><span x-text="(it()?.on||[]).join(', ')"></span></div></div></template></div></template>
 
   <template x-if="open.what==='working'"><div>
    <div class="three"><template x-for="k in kinds" :key="k.f"><span><b class="n" x-text="working[k.f]"></b><span class="sub sm"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="W[k.f]"></span></span></span></template></div>

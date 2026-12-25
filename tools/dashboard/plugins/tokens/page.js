@@ -18,7 +18,10 @@ window.TOKENS_WORDS = {
     'summary.page': 'Summaries keep their last text while this is stopped.', other: 'Nothing new starts while this is stopped.' },
   plan: 'Plan', paid: 'Paid by the call', openSession: 'Open the session', usedOn: 'Used on', noPlan: 'No plan recorded', now: 'now', guess: 'Expected',
   stopped: 'Stopped', stoppedIn: function (names) { return 'Stopped in ' + names.join(', '); }, notKnown: 'No reading', hit: 'Limit reached', unexplained: 'Not explained by a recorded call', andMore: 'and more',
-  range: { month: '30 days', year: '12 months' }, by: { org: 'Organization', model: 'Model', plan: 'Plan' },
+  range: { month: '30 days', year: '12 months' }, zoom: { day: '1 day', week: '7 days', month: '30 days' },
+  since: { reset: 'Since reset', week: 'This week', day: '1 day', days: '7 days' }, reset: 'Reset', inEach: function (what) { return 'Used in each ' + what; }, hourWord: 'hour',
+  pace: function (v, reset) { return v + ' an hour since ' + (reset ? 'the reset' : 'the week began'); }, usedUp: function (day, hour) { return 'At this pace it\u2019s used up ' + day + ' around ' + hour; }, lasts: 'At this pace it lasts until the new week',
+  mostIn: function (from, to) { return 'Most used: ' + from + ' to ' + to; }, about: 'About ', ofWeek: ' of the week in that time', thenAt: function (v) { return 'Then at ' + v + ' of the week'; }, to: ' to ', sinceAt: function (t) { return 'Since ' + t; }, newWeek: function (d) { return 'new week ' + d; }, by: { org: 'Organization', model: 'Model', plan: 'Plan' },
   per: { daily: 'a day', weekly: 'a week', monthly: 'a month' },
   noAnswer: function (names) { return 'No answer from ' + names.join(' and ') + ', so this is not everything.'; },
   notLoaded: 'This can\u2019t be loaded right now.', notSaved: 'That wasn\u2019t saved. Try again.',
@@ -29,7 +32,7 @@ window.tokensPage = function () {
   var sum = function (rows, of) { return rows.reduce(function (s, x) { return s + (of(x) || 0); }, 0); };
   return {
     W: W, kinds: KINDS, stack: [{ f: 'unknown', c: '--u' }, KINDS[1], KINDS[0]],
-    open: null, all: false, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, waiting: {},
+    open: null, all: false, zoom: 'week', pick: null, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, waiting: {},
     at: 0, week_known: false, machines: [], left: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
 
     // ---- loading ----
@@ -72,6 +75,25 @@ window.tokensPage = function () {
     until: function (at) {
       var h = ((typeof at === 'string' ? Date.parse(at) / 1000 : at) - this.at) / 3600, n = h >= 36 ? Math.round(h / 24) : Math.max(1, Math.round(h));
       return n + (h >= 36 ? ' day' : ' hour') + (n === 1 ? '' : 's');
+    },
+    // ---- the card at the top: a day by its hours, seven days, thirty days ----
+    zooms: function () { return ['day', 'week', 'month'].filter(function (z) { return z !== 'month' || this.history; }, this); },
+    zoomTo: function (z) { this.zoom = z; this.pick = z === 'month' ? this.history.month.bars.length - 1 : null; },
+    bars: function () { return this.zoom === 'week' ? this.days : this.zoom === 'day' ? this.days[this.day].hours || [] : this.history.month.bars; },
+    chosen: function () { return this.zoom === 'week' || this.pick === null ? this.days[this.day] : this.bars()[this.pick] || this.days[this.day]; },
+    isOn: function (i) { return this.zoom === 'week' ? i === this.day : this.pick === null || i === this.pick; },
+    tapBar: function (i) { if (this.zoom === 'week') this.day = i; else this.pick = this.zoom === 'day' && this.pick === i ? null : i; },
+    barName: function (i) {
+      if (this.zoom === 'week') return this.dayName(i);
+      if (this.zoom === 'month') return i === this.bars().length - 1 ? W.yesterday : new Date(this.bars()[i].at * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+      var t = this.days[this.day].at + i * 3600;
+      return this.hour(t) + W.to + this.hour(t + 3600);
+    },
+    cardTitle: function () { return this.zoom === 'week' || this.pick === null ? this.dayName(this.day) : this.barName(this.pick); },
+    ends: function () {
+      var b = this.bars(), at = this.days[this.day].at;
+      return this.zoom === 'day' ? [this.hour(at), this.hour(at + b.length * 1800), this.hour(at + b.length * 3600)]
+        : [new Date(b[0].at * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' }), W.yesterday];
     },
     dayName: function (i) { return i === 6 ? W.today : i === 5 ? W.yesterday : new Date(this.days[i].at * 1000).toLocaleDateString([], { weekday: 'long' }); },
     bar: function (d, k, list) {
@@ -124,10 +146,6 @@ window.tokensPage = function () {
       return this.background.agents.concat(this.sessions).filter(function (x) { return x.cost && (x.cost[d] > 0 || x.unknown && x.unknown[d]); })
         .sort(function (a, b) { return b.cost[d] - a.cost[d]; });
     },
-    ofPlan: function (l) {
-      var d = this.day;
-      return this.sessions.filter(function (s) { return l.name && s.plan === l.name && s.used && s.used[d] > 0; }).sort(function (a, b) { return b.used[d] - a.used[d]; });
-    },
 
     // ---- one thing, over the page ----
     show: function (what, id) {
@@ -178,5 +196,91 @@ window.tokensPage = function () {
         self.send('PUT', w.c, 'limit', { per_hour: w.c.per_hour, per_day: w.c.per_day });
       });
     },
+  };
+};
+
+/* One plan over its last seven days: GET /api/tokens/plan (plan.py). The line is the provider's percentage, the bars are the work in each stretch of time. */
+window.tokensPlan = function (id) {
+  var W = window.TOKENS_WORDS, HOUR = 3600, DAY = 86400, L = 42, R = 386;
+  var at = function (t, how) { return new Date(t * 1000).toLocaleString([], how); };
+  var time = function (t) { return at(t, { hour: 'numeric', minute: '2-digit' }); }, weekday = function (t) { return at(t, { weekday: 'long' }); };
+  var pct = function (v) { return v === null || v === undefined ? '\u2013' : v > 0 && v < .5 ? 'under 1%' : Math.round(v) + '%'; };
+  return {
+    /* every name here, or Alpine would set it on the page around this one */
+    p: null, failed: false, zoom: 'since', pick: null, timer: null, gone: false, pct: pct,
+    init: function () { var self = this; this.timer = setInterval(function () { self.load(); }, 60000); return this.load(); },
+    destroy: function () { clearInterval(this.timer); this.gone = true; },
+    load: function () {
+      var self = this;
+      return fetch('/api/tokens/plan?account=' + encodeURIComponent(id), { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (p) { if (!self.gone) { self.p = p; self.failed = false; } })
+        .catch(function () { self.failed = true; });
+    },
+    said: function () { return this.failed ? W.notLoaded : this.p && this.p.missing.length ? W.noAnswer(this.p.missing) : ''; },
+    zooms: function () { return [{ id: 'since', label: this.p.reset ? W.since.reset : W.since.week }, { id: 'day', label: W.since.day }, { id: 'days', label: W.since.days }]; },
+    zoomTo: function (z) { this.zoom = z; this.pick = null; },
+    span: function () { var p = this.p; return this.zoom === 'day' ? [p.at - DAY, p.at] : this.zoom === 'days' ? [p.at - 7 * DAY, p.at] : [Math.max(p.begins - (p.reset ? 1800 : 0), p.at - 7 * DAY), p.at]; },
+    step: function () { var s = this.span(), h = (s[1] - s[0]) / HOUR; return (h <= 36 ? 1 : h <= 96 ? 3 : 6) * HOUR; },
+    /* the quarter hours added up; a stretch of hours begins with the day where they are */
+    bars: function () {
+      var s = this.span(), step = this.step(), sums = {}, from = this.zoom === 'since' ? this.p.begins - this.p.slot : s[0];
+      if (!this.p.slots.some(function (x) { return x[1] !== null; })) return [];
+      this.p.slots.forEach(function (x) {
+        if (x[0] < from) return;
+        var d = new Date(x[0] * 1000), k = step === HOUR ? Math.floor(x[0] / 900) * 900 - d.getMinutes() * 60 : new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(d.getHours() / (step / HOUR)) * step / HOUR).getTime() / 1000;
+        sums[k] = (sums[k] || 0) + x[1];
+      });
+      return Object.keys(sums).map(function (k) { return { at: +k, used: sums[k] }; }).sort(function (a, b) { return a.at - b.at; });
+    },
+    usedAt: function (t) { var v = null; this.p.line.forEach(function (l) { l.forEach(function (x) { if (x[0] <= t) v = x[1]; }); }); return v; },
+    /* two lines above the picture: what was chosen in it, or what it shows */
+    says: function () {
+      var p = this.p, bars = this.bars(), one = this.pick === null ? null : bars[this.pick], step = this.step(), far = step > HOUR || this.zoom === 'days';
+      var when = function (t) { return (far ? at(t, { weekday: 'short' }) + ' ' : '') + at(t, { hour: 'numeric' }); }, end = function (b) { return at(Math.min(b.at + step, p.at), b.at + step > p.at ? { hour: 'numeric', minute: '2-digit' } : { hour: 'numeric' }); };
+      if (one) return [when(one.at) + W.to + end(one) + ': ' + pct(one.used), W.thenAt(pct(this.usedAt(Math.min(one.at + step, p.at))))];
+      if (this.zoom === 'since' && p.used !== null) {
+        var hours = (p.at - p.begins) / HOUR, rate = hours > 0 ? (p.used - p.began_with) / hours : 0, full = p.at + (100 - p.used) / rate * HOUR;
+        if (!(rate > 0) || hours < 1) return ['', ''];
+        return [W.pace(rate < .1 ? '<0.1%' : rate.toFixed(1) + '%', p.reset), full >= p.ends ? W.lasts : W.usedUp(weekday(full), at(full, { hour: 'numeric' }))];
+      }
+      var most = bars.reduce(function (a, b) { return !a || b.used > a.used ? b : a; }, null);
+      return most && most.used > 0 ? [W.mostIn(when(most.at), end(most)), W.about + pct(most.used) + W.ofWeek] : ['', ''];
+    },
+    x: function (t) { var s = this.span(); return Math.max(L, Math.min(R, L + (t - s[0]) / (s[1] - s[0]) * (R - L))); },
+    point: function (e) {
+      var svg = e.currentTarget.querySelector('svg'), box = svg.getBoundingClientRect(), x = (e.clientX - box.left) / box.width * R, self = this, step = this.step(), near = null, far = Infinity;
+      this.bars().forEach(function (b, i) { var d = Math.abs(self.x(b.at + step / 2) - x); if (d < far) { far = d; near = i; } });
+      this.pick = near;
+    },
+    picture: function () {
+      var self = this, p = this.p, s = this.span(), X = function (t) { return self.x(t).toFixed(1); }, Y = function (v) { return (160 - v * 1.5).toFixed(1); }, out = '', bars = this.bars(), step = this.step();
+      [0, 50, 100].forEach(function (v) { out += '<line class="g" x1="' + L + '" x2="' + R + '" y1="' + Y(v) + '" y2="' + Y(v) + '"/><text x="36" y="' + (+Y(v) + 5) + '" text-anchor="end">' + v + '%</text>'; });
+      p.line.forEach(function (l) {
+        var old = l.filter(function (x) { return x[0] < s[0]; }), in_ = l.slice(old.length);
+        if (!in_.length) return;
+        if (old.length) in_ = [[s[0], old[old.length - 1][1]]].concat(in_);
+        var d = in_.map(function (x, i) { return (i ? 'L' : 'M') + X(x[0]) + ' ' + Y(x[1]); }).join('');
+        out += '<path class="a" d="' + d + 'L' + X(in_[in_.length - 1][0]) + ' ' + Y(0) + 'L' + X(in_[0][0]) + ' ' + Y(0) + 'Z"/><path class="l" d="' + d + '"/>';
+      });
+      if (p.reset && p.begins >= s[0]) {
+        var x = +X(p.begins), right = x < 280;
+        out += '<line class="z" x1="' + x + '" x2="' + x + '" y1="2" y2="160"/><text class="z" x="' + (x + (right ? 7 : -7)) + '" y="1" text-anchor="' + (right ? 'start' : 'end') + '">' + W.reset + ' ' + time(p.begins) + '</text>';
+      }
+      if (bars.length) {
+        var top = Math.max.apply(null, bars.map(function (b) { return b.used; })) || 1;
+        out += '<text x="' + L + '" y="196">' + W.inEach(step === HOUR ? W.hourWord : step / HOUR + ' ' + W.hourWord + 's') + '</text>';
+        bars.forEach(function (b, i) {
+          var x1 = +X(b.at), h = Math.max(1, b.used / top * 62);
+          out += '<rect class="' + (self.pick === null || self.pick === i ? '' : 'off') + '" x="' + x1 + '" y="' + (272 - h).toFixed(1) + '" width="' + Math.max(1.5, X(b.at + step) - x1 - 1.5).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2"/>';
+        });
+        if (this.pick !== null && bars[this.pick]) { var px = X(bars[this.pick].at + step / 2); out += '<line class="p" x1="' + px + '" x2="' + px + '" y1="8" y2="272"/>'; }
+      }
+      var low = bars.length ? 292 : 182, days = (s[1] - s[0]) / DAY > 1.6, n = days ? 3 : 4;
+      for (var i = 0; i <= n; i++) { var t = s[0] + (s[1] - s[0]) * i / n; out += '<text x="' + X(t) + '" y="' + low + '" text-anchor="' + (i ? i === n ? 'end' : 'middle' : 'start') + '">' + at(t, days ? { weekday: 'short' } : { hour: 'numeric' }) + '</text>'; }
+      return '<svg viewBox="0 -14 ' + R + ' ' + (low + 18) + '" role="img" aria-label="' + pct(p.used) + '">' + out + '</svg>';
+    },
+    since: function () { var p = this.p; return W.sinceAt(p.at - p.begins < DAY * .9 ? time(p.begins) : at(p.begins, { weekday: 'long', hour: 'numeric' })); },
+    who: function () { var p = this.p; return p.who.slice(0, 12).concat(function (rest) { return rest > 0 ? [{ id: 'rest', session: null, label: W.others, used: rest }] : []; }((p.others || 0) + p.who.slice(12).reduce(function (s, w) { return s + (w.used || 0); }, 0))); },
   };
 };

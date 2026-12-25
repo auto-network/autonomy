@@ -29,6 +29,14 @@ happened to this account in the last hours".
 - A `limit` row is the provider refusing a call for usage (HTTP 429, "out of
   usage credits", "hit your weekly limit"). It is the evidence that an account
   was spent, even when its weekly reading said otherwise.
+- The screens don't add up calls. `token_usage_sums` holds them by quarter
+  hour, session, account, use and model; triggers on `token_usage` keep it in
+  step in the same transaction, and it is trimmed to ten days. Never drop it
+  without its three triggers: no call could be recorded. The next sweep fills
+  it from `token_usage` when it isn't there.
+- How a plan's percentage went over seven days is in
+  `dashboard.harness.usage-history` (personal, one row for each account, only
+  changes); `dashboard.harness.usage` has the newest reading alone.
 - Each closed UTC day is settled into `dashboard.tokens.rollup` (personal,
   keyed `<day>:<machine>`), rewritten only when the day's totals change.
 - Calls are recorded only where the session ran; the summary asks every
@@ -95,5 +103,6 @@ GET /api/tokens/screen?days=                                    # the Spend scre
 GET /api/tokens/week/local?days=&readings=&openrouter_at=       # one machine's seven days; fleet remote route
 GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
 GET /api/tokens/running/local?at=                               # one machine; fleet remote route
+GET /api/tokens/plan?account=                                   # one plan over its last seven days
 GET /api/tokens/local?since=&until=&bucket=&account=&session=   # one machine; fleet remote route
 ```

@@ -62,9 +62,18 @@ def test_the_settled_days_are_read_by_their_month(monkeypatch):
         asked.append((set_id, org, key_prefix))
         return SimpleNamespace(members=[SimpleNamespace(key=f"{key_prefix}05:{'ab' * 32}", payload={"entries": [_entry()]})])
     monkeypatch.setattr(settings_ops, "read_set", read_set)
+    monkeypatch.setattr(history, "_kept", (0.0, [], []))
+    clock = [5000.0]
+    monkeypatch.setattr(history.time, "monotonic", lambda: clock[0])
     rows = history.settled(["2026-11", "2026-12"])
     assert [(d, m) for d, m, _e in rows] == [("2026-11-05", "ab" * 32), ("2026-12-05", "ab" * 32)] and asked[0] == ("dashboard.tokens.rollup", "personal", "2026-11-")
     assert _build(rows)["year"]["bars"][-1]["sessions"] == 10
+    clock[0] += history.KEPT_S - 1
+    assert history.settled(["2026-11", "2026-12"]) is rows and len(asked) == 2                  # the page asks every minute
+    assert history.settled(["2026-12", "2027-01"]) is not rows and len(asked) == 4
+    clock[0] += history.KEPT_S
+    history.settled(["2026-12", "2027-01"])
+    assert len(asked) == 6
 
 
 def test_a_plan_whose_week_nobody_knows_is_in_the_parts_and_not_in_the_bars():

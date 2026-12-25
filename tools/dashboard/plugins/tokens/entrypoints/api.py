@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -26,7 +27,7 @@ from starlette.routing import Route
 from tools.dashboard import openrouter_usage, remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import history, ledger_read, running, week
+from tools.dashboard.plugins.tokens import history, ledger_read, plan, running, week
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +268,7 @@ def _accounts() -> dict[str, dict[str, Any]]:
             windows = reading.get("windows") or {}
             weekly = windows.get("long") if isinstance(windows.get("long"), dict) else None
             out[acct_id]["reading"] = {
+                "key": f"{harness}:{reading.get('identity_id') or acct_id}",
                 "updated_at": reading.get("updated_at"),
                 "weekly_used_percent": (weekly or {}).get("used_percent"),
                 "weekly_resets_at": (weekly or {}).get("resets_at"),
@@ -448,7 +450,69 @@ async def get_screen(request: Request) -> JSONResponse:
                                                           plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})
 
 
+def _plan_here(account: str, begins: float, read_at: float, now: float) -> dict[str, Any]:
+    from tools.dashboard.dao import dashboard_db
+    return plan.local(dashboard_db.get_conn(), account, begins=begins, read_at=read_at, now=now)
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_plan_local(request: Request) -> JSONResponse:
+    """GET /api/tokens/plan/local?account=&begins=&read_at= -- this machine's part of one plan's page."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    q = request.query_params
+    try:
+        begins, read_at = float(q["begins"]), float(q["read_at"])
+    except (KeyError, ValueError):
+        begins = read_at = float("nan")
+    if not q.get("account") or not math.isfinite(begins) or not math.isfinite(read_at):
+        return JSONResponse({"error": "account, begins and read_at are needed"}, status_code=400)
+    return JSONResponse(await asyncio.to_thread(_plan_here, q["account"], begins, read_at, time.time()))
+
+
+async def get_plan(request: Request) -> JSONResponse:
+    """GET /api/tokens/plan?account= -- one plan over its last seven days
+    (plan.py): how much was used and when, and what used it."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    from agents import use_gate
+    from tools.dashboard import harness_usage_settings as hus
+    account, now = request.query_params.get("account") or "", time.time()
+    accounts, (_uses_, names), machines = await asyncio.gather(asyncio.to_thread(_accounts), asyncio.to_thread(_uses), _machines())
+    if account not in accounts:
+        return JSONResponse({"error": "no such account"}, status_code=404)
+    mine = accounts[account]
+    begins, _reset = plan.begins_of(mine.get("reading"), now)
+    readings = week.readings_of({account: mine}, now)
+    read_at = readings.get(account, (begins, begins))[1]
+
+    async def ask(machine: dict) -> dict:
+        if not machine["local"]:
+            return await _ask_peer(machine, "/api/tokens/plan/local", {"account": account, "begins": begins, "read_at": read_at})
+        try:
+            return {**machine, "data": await asyncio.to_thread(_plan_here, account, begins, read_at, now)}
+        except Exception as exc:  # noqa: BLE001 — as a machine that did not answer
+            logger.exception("tokens: a plan's work here could not be read")
+            return {**machine, "data": None, "error": type(exc).__name__}
+    asked, points = await asyncio.gather(asyncio.gather(*(ask(m) for m in machines)),
+                                         asyncio.to_thread(hus.history_of, (mine.get("reading") or {}).get("key") or f"{mine['harness']}:{account}"))
+    answers, silent = [m for m in asked if m.get("data")], {m["machine_pub"] for m in asked if not m.get("data")}
+    rows = await asyncio.to_thread(_settled, now) if silent and readings else ()
+    size = None
+    if readings and rows is not None:
+        # What a machine that doesn't answer did is in its settled days; without them a percent would hold too little.
+        absent = week.settled_work(rows, machines=await asyncio.to_thread(_machine_ids, silent), readings=readings)
+        size = week.sizes({account: mine}, {account: absent.get(account, 0.0) + sum(m["data"]["worked"] for m in answers)}).get(account)
+    return JSONResponse({"id": account, "name": mine.get("alias"), "harness": mine["harness"],
+                         "missing": [m["label"] for m in asked if not m.get("data")],
+                         **plan.build(answers, account=mine, points=points, size=size, now=now, label_of=lambda use: names.get(use) or use_gate.label_for(use))})
+
+
 routes: list = [
+    Route("/api/tokens/plan", get_plan, methods=["GET"]),
+    Route("/api/tokens/plan/local", get_plan_local, methods=["GET"]),
     Route("/api/tokens/screen", get_screen, methods=["GET"]),
     Route("/api/tokens/week/local", get_week_local, methods=["GET"]),
     Route("/api/tokens/running", get_running, methods=["GET"]),

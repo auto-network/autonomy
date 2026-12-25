@@ -12,6 +12,7 @@ for, on 22 December 2026, background work can't be told from sessions: that is
 """
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
@@ -30,11 +31,28 @@ def months_of(today: date) -> list[str]:
     return [f"{m // 12}-{m % 12 + 1:02d}" for m in range(at - YEAR_MONTHS + 1, at + 1)]
 
 
+#: A day that is over hardly changes, and the page asks every minute.
+KEPT_S = 600
+_kept: tuple[float, list[str], list] = (0.0, [], [])
+
+
+def weight_of(entry: dict[str, Any]) -> float:
+    return model_prices.weight(entry["model"], tuple(entry[c] for c in USAGE_COMPONENTS)) or 0.0
+
+
 def settled(months: Iterable[str]) -> list[tuple[str, str, list[dict[str, Any]]]]:
-    """``[(day, machine id, entries)]`` of every machine."""
+    """``[(day, machine id, entries)]`` of every machine, each entry with its
+    ``weight``. Kept for :data:`KEPT_S`."""
+    global _kept
     from tools.graph import settings_ops
-    return [(m.key.partition(":")[0], m.key.partition(":")[2], m.payload["entries"]) for month in months
+    months, now = list(months), time.monotonic()
+    at, of, rows = _kept
+    if of == months and now - at < KEPT_S:
+        return rows
+    rows = [(m.key.partition(":")[0], m.key.partition(":")[2], [{**e, "weight": weight_of(e)} for e in m.payload["entries"]]) for month in months
             for m in settings_ops.read_set(TOKENS_ROLLUP_SET_ID, org=TOKENS_ROLLUP_ORG, peers=[], key_prefix=f"{month}-").members]
+    _kept = (now, months, rows)
+    return rows
 
 
 def build(rows: list[tuple[str, str, list[dict[str, Any]]]], *, today: date, week: float | None, plan_of: Callable[[str], str | None],
@@ -51,7 +69,7 @@ def build(rows: list[tuple[str, str, list[dict[str, Any]]]], *, today: date, wee
         for e in entries:
             if e.get("paid_by", "plan") != "plan":
                 continue
-            weight = model_prices.weight(e["model"], tuple(e[c] for c in USAGE_COMPONENTS)) or 0.0
+            weight = e["weight"] if "weight" in e else weight_of(e)
             use = e.get("use")
             kind = "unknown" if not use else "sessions" if use in SESSIONS else "background"
             told = sizes is None or e["account"] in sizes or f"?{provider(None, e['model'])}" in sizes
