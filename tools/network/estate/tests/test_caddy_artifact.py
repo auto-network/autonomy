@@ -48,6 +48,22 @@ def test_the_apex_serves_three_pages_and_leaves_the_rest_to_the_registry():
     assert apex.rstrip().endswith("handle {\n\t\timport registry_edge\n\t}\n}")
 
 
+def test_the_front_page_and_its_files_need_no_restart_and_reach_nowhere():
+    text = CADDYFILE.read_text(encoding="utf-8")
+    home = text[text.index("\t@home {"):text.index("\t@asset {")]
+    assert "path /\n" in home and "try_files /home.html" in home
+    policy = re.search(r'Content-Security-Policy "([^"]*)"', home).group(1)
+    assert policy.startswith("default-src 'none'; ") and "form-action 'none'" in policy
+    assert "connect-src" not in policy and "http" not in policy
+    asset = text[text.index("\t@asset {"):text.index("\t@page {")]
+    allowed = re.compile(re.search(r"path_regexp (\S+)", asset).group(1))
+    for name in ("home.webp", "a-1_b.min.png", "serif.woff2", "mark.svg"):
+        assert allowed.match("/assets/" + name)
+    for name in ("", "page.html", "run.js", ".hidden.png", "Upper.png", "sub/a.png", "../home.png"):
+        assert not allowed.match("/assets/" + name)
+    assert "sandbox" in asset and "browse" not in text
+
+
 def test_no_host_specific_ip_only_the_bind_placeholder():
     text = CADDYFILE.read_text(encoding="utf-8")
     # The only per-host value is the placeholder, in exactly two places —

@@ -58,7 +58,45 @@ relay.auto.network {
 # Three plain pages (terms, privacy, what we keep) are files on this box, so
 # that they answer while the registry is away too. A page that isn't there is
 # the registry's to answer, so the file may come later or go again.
+#
+# The same for the front page (home.html) and its own pictures and fonts
+# (assets/, named files of these types only, no listing): they change by copying
+# a file, and the registry with everybody's connections isn't restarted for it.
 auto.network {
+	@home {
+		path /
+		file {
+			root /srv/autonomy-pages
+			try_files /home.html
+		}
+	}
+	handle @home {
+		root * /srv/autonomy-pages
+		rewrite * /home.html
+		header {
+			Cache-Control "public, max-age=300"
+			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Referrer-Policy no-referrer
+			X-Content-Type-Options nosniff
+		}
+		file_server
+	}
+	@asset {
+		path_regexp ^/assets/[a-z0-9][a-z0-9._-]*\.(webp|png|jpg|avif|svg|woff2)$
+		file {
+			root /srv/autonomy-pages
+		}
+	}
+	handle @asset {
+		root * /srv/autonomy-pages
+		header {
+			Cache-Control "public, max-age=3600"
+			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"
+			Cross-Origin-Resource-Policy same-origin
+			X-Content-Type-Options nosniff
+		}
+		file_server
+	}
 	@page {
 		path /network/terms /network/privacy /network/what-we-keep
 		file {
