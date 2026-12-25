@@ -6,11 +6,11 @@ const dir = path.resolve(__dirname, '../../page'), read = f => fs.readFileSync(p
 const ref = {kind: 'session', ref: 's@a', label: 'The lending desk'}, opt = (id, label) => ({id, label, then: {title: 'Doing it', steps: []}});
 const ask = (id, q, more) => ({id, ask: q, why: 'The desk opens on Saturday, and the sign has to be printed by Thursday.', default: 'y', ref, options: [opt('y', 'Yes, two weeks'), opt('n', 'No, one week')], detail: [{id: 'b', type: 'text', title: 'What other desks do', body: ['Most give two weeks and one reminder.']}], ...more});
 const long = 'I would rather not decide this before I know what happens to the people who already have a tool at home, and there are quite a few of them. '.repeat(3).trim();
-const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
+const html = '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify(require('./served.cjs').inOrder({version: 'x', generated_at: at, selected: {org: 'o', topic: 'a'},
   orgs: [{id: 'o', name: 'Library', updated_at: at, messages: [], topics: [{id: 'a', label: 'Desk', title: 'Desk', now: '', source: ref, asks: [
     ask('s@t:q1', 'Can people keep a tool for two weeks?', {look_first: true}), ask('s@t:q2', 'Open on Sundays too?'),
     ask('s@t:q3', 'Print the sign?', {answer: {option: 'y', label: 'Yes', text: 'Yes', at, work: {state: 'working', title: 'Printing the sign', done_title: 'The sign is up', steps: [{text: 'Choose the paper', state: 'done'}, {text: 'Print it', state: 'active'}]}},
-      talk: {lines: [{id: 'say:s@t/1', who: 'them', text: 'The printer has only yellow paper.', more: 'White comes on Wednesday.', at, n: 1}], seen_key: 'say:s@t:card/s@t:q3', seen_at: null}})]}]}]})
+      talk: {lines: [{id: 'say:s@t/1', who: 'them', text: 'The printer has only yellow paper.', more: 'White comes on Wednesday.', at, n: 1}], seen_key: 'say:s@t:card/s@t:q3', seen_at: null}})]}]}]}))
   + `;window.sent=[];window.SUMMARY_TRANSPORT={};['message','answer','seen','dismiss','revert','dismissMessage'].forEach(k=>SUMMARY_TRANSPORT[k]=m=>{sent.push([k,m]);return window.failNext?(window.failNext=0,Promise.reject(1)):Promise.resolve({ok:true,delivered:true})});</script>`
   + require('./served.cjs').page;
 const over = {where: 'The desk opens on Saturday.', aim: 'Lend tools to the street.', at, now: [{text: 'Printing the sign'}], done: [{text: 'The shelves are up', at}], waiting: [], next: []};

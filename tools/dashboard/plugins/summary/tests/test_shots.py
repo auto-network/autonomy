@@ -1,5 +1,6 @@
 """The operator's newest screenshots beside the photo button (auto-3k832): only
 their own sign-in, only the last ten minutes, only pictures."""
+import re
 import time
 from datetime import datetime, timezone
 
@@ -39,6 +40,7 @@ def test_the_last_ten_minutes_newest_first_and_nothing_else_about_them(box):
     r = box.get("/api/summary/shots")
     assert box.ids() == [now, five] and old not in r.text and r.headers["cache-control"] == "no-store"
     assert [set(s) for s in r.json()["shots"]] == [{"id", "at", "mime"}] * 2 and "private name" not in r.text and "alpha" not in r.text
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", s["at"]) for s in r.json()["shots"])      # as every browser reads it
 
 
 @pytest.mark.parametrize("mime", ["image/svg+xml", "application/octet-stream", "image/tiff"])

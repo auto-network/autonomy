@@ -1456,6 +1456,13 @@
     }
     var bound = st.boundSessionId;
     var mode = st.micMode;
+    // On the front page nobody would see that it listens, unless its own box asked for it.
+    if (bound && (mode === 'listening' || mode === 'vad_paused') && window.Autonomy && window.Autonomy.voice &&
+        typeof window.Autonomy.voice.mayListen === 'function' && !window.Autonomy.voice.mayListen()) {
+      st.setMicMode('muted');
+      if (s.talkActive) muteListening();
+      return;
+    }
     if (bound && mode === 'listening') {
       if (s.bind !== bound || !s.ws) {
         // Genuine target switch (old bind was real, target differs) with text
@@ -1466,6 +1473,8 @@
         if (s.bind && bound !== s.bind) {
           var carried = (st.bufferText || '').trim();
           if (carried) s.carryPrefix = carried;
+        } else if (!s.bind && !s.carryPrefix && window.Autonomy && window.Autonomy.voice && window.Autonomy.voice.ownMicrophone && window.Autonomy.voice.ownMicrophone()) {
+          s.carryPrefix = String(st.bufferText || '').trim();      // kept over a reload (voice-store.js)
         }
         startListening(bound);
       } else if (!s.talkActive && !s.starting) resumeListening();
@@ -1520,6 +1529,8 @@
     activateFromGesture: activateFromGesture,
     enableFromGesture: enableFromGesture,
     onServerRecovered: onServerRecovered,
+    // What stands in the box from before leads, and what is said next follows it.
+    carry: function (text) { s.carryPrefix = String(text || '').trim(); s.finals = ''; s.lastRendered = s.carryPrefix; },
     resetEpoch: resetEpoch,   // #43: explicit Send/Clear reset hook (voice-shell.js calls this)
     dumpTrace: function () { return _traceDump('manual'); },
     startTrace: _traceEnable,

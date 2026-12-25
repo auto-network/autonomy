@@ -282,6 +282,9 @@ class WhisperLiveClient:
     # ``int16_le`` is for future upstream+--raw_pcm_input installs.
     # send_audio converts browser-int16 frames to this on the wire.
     wire_format: str = WIRE_FLOAT32_LE
+    # Puts right what is always heard wrong (voice_words.py). Only on the way out:
+    # what was already sent and what is cut off go by the text as it came.
+    correct: Callable[[str], str] = lambda text: text
     state: str = field(default=DISCONNECTED, init=False)
     _ws: Any = field(default=None, init=False, repr=False)
     _recv_task: asyncio.Task | None = field(default=None, init=False, repr=False)
@@ -672,7 +675,7 @@ class WhisperLiveClient:
                 )
                 if key[1]:
                     try:
-                        await self.on_final(key[1])
+                        await self.on_final(self.correct(key[1]))
                     except Exception:
                         log.exception(
                             "WhisperLiveClient[%s] on_final raised",
@@ -681,7 +684,7 @@ class WhisperLiveClient:
             else:
                 if key[1]:
                     try:
-                        await self.on_partial(key[1])
+                        await self.on_partial(self.correct(key[1]))
                     except Exception:
                         log.exception(
                             "WhisperLiveClient[%s] on_partial raised",

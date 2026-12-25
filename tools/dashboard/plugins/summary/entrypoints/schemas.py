@@ -288,6 +288,7 @@ class AskSeenV1(SettingSchema):
     schema_revision = SCHEMA_REVISION
 
     at: str = field(required=True, description="ISO-8601 (UTC, seconds): the card's newest change the operator saw; for "
+                                               "looked:<card>, when it last lay on top before them, which the order of the cards goes by; for "
                                                "away:asked:<request>, when it was dismissed and its state then, <time>/<state>; for any away: mark that was undone, "
                                                "<time>/open/<what counts instead, mostly nothing> (seen.py)")
 
@@ -384,6 +385,28 @@ class SummaryAreasV1(SettingSchema):
     by: str = field(default="", description="name@machine of the session that wrote it")
 
 
+AUTO_SET_ID = "summary.auto"
+AUTO_KEY = "auto"
+
+
+@publication_band(min="raw", max="raw")
+@home("personal")
+@singleton(key=AUTO_KEY)
+class SummaryAutoV1(SettingSchema):
+    """Which session is Auto on the operator's front page, and the switch for
+    it (auto.py). Theirs, so personal: it holds on all their computers, and
+    only they write it."""
+
+    set_id = AUTO_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    on: bool = field(default=False, description="Whether Auto is on the front page")
+    session: str = field(default="", description="name@machine of the session")
+    org: str = field(default="", description="The organization it runs in")
+    design: str = field(default="", description="The stable id of its one design, whose newest version is its surface")
+    opens: bool = field(default=False, description="Whether the front page opens on it, instead of keeping it behind its face")
+
+
 LOOK_SET_ID = "summary.look"
 LOOK_KEY = "look"
 VOICES = ("warm", "clear", "lively")
@@ -464,6 +487,7 @@ class SessionMessageV1(SettingSchema):
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, "
                                     "{kind: check | closed, ref: request id, about, of, back} (lines.py), or "
+                                    "{kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
                                     "everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them")

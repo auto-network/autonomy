@@ -193,6 +193,8 @@
     }
     var lease = c.api.claimSurface({ caption: 'plugin', controls: 'plugin' });
     if (!lease) { if (bound) c.voice.endSession(); return say('Reload the app to use the microphone here.'); }
+    /* a session's words may wait in the recorder: they are not this box's, and that session gets them back as they were */
+    c.own = !!c.api.ownMicrophone && c.api.ownMicrophone(); c.theirs = c.kept = c.own && !bound ? c.api.keepWords() : '';
     var text = box.value;
     capture = c;
     c.box = box; c.key = box.key; c.bound = bound; c.lease = lease; c.claimId = c.voice.surfaceClaim.claimId;
@@ -231,8 +233,17 @@
     paint(box);
   }
 
+  /* what was said into this box: without the words that stood in the recorder before */
+  function own(c, snap) {
+    if (!c.own) return snap;
+    if (!c.bound && !c.seen && snap.update === 'restore' && snap.text && !c.kept) c.theirs = c.kept = snap.text;      // after a reload the recorder tells them only now
+    if (!c.theirs || !snap.text) return snap;
+    var t = snap.text, n = c.theirs.split(/\s+/).length;
+    return Object.assign({}, snap, { text: t.indexOf(c.theirs) === 0 ? t.slice(c.theirs.length).trim() : t.split(/\s+/).slice(n).join(' ') });      // a word of them may have been corrected since
+  }
   function hear(c, snap) {
     if (capture !== c || !snap) return;
+    snap = own(c, snap);
     if (c.clearing) { c.revision = snap.revision; return; }           // the row's Clear: they go on talking
     if (!owns(c)) return stop(false);
     var first = !c.seen; c.seen = true;
@@ -268,6 +279,7 @@
     if (owns(c)) {                                                   // never another surface's microphone or words
       c.voice.setMicMode('muted'); c.api.clearBuffer('clear');
       if (c.bound) c.voice.endSession();                             // this page started it, so it ends with it
+      else if (c.kept) c.api.giveWordsBack(c.kept);
     }
     if (c.deaf) c.deaf();
     c.lease.release(); paint(c.box); save(); sendOff(c);
@@ -323,7 +335,7 @@
     if (!words.trim() && !files.length || box.classList.contains('sending')) return;
     unwipe(box); box.undo = { at: Date.now(), words: words, files: files, key: box.key, to: box.whom(box.key), place: box.place ? box.place() : null, t: setTimeout(function () { unwipe(box); }, 6000) };
     box.forget(); box.files([]);
-    if (c) { c.clearing = true; c.prefix = c.last = ''; box.value = ''; c.expected = box.value; c.api.clearBuffer('clear'); c.clearing = false; } else box.value = '';
+    if (c) { c.clearing = true; c.prefix = c.last = ''; box.value = ''; c.expected = box.value; c.api.clearBuffer('clear'); if (c.kept) { c.theirs = ''; c.api.keepWords(c.kept); } c.clearing = false; } else box.value = '';
     label(box);
   }
   function unwipe(box) { if (box.undo) { clearTimeout(box.undo.t); box.undo = null; label(box); } }

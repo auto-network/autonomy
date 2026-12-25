@@ -17,6 +17,7 @@
     capsulePosition: 'autonomy.voice.capsulePosition',
     discoverabilitySeen: 'autonomy.voice.discoverabilitySeen',
     resumeIntent: 'autonomy.voice.resumeIntent',
+    keptWords: 'autonomy.voice.keptWords',
   };
 
   function _getLocalStorage() {
@@ -70,6 +71,58 @@
         micMode: micMode,
       }));
     } catch (_err) {}
+  }
+
+  /* Words that wait in the capsule for the session it is bound to, while the
+     front page's own microphone uses the same recorder. Kept like the resume
+     intent, for this tab, so that a reload in between loses none of them. */
+  function _keptWords(sessionId) {
+    try {
+      var value = JSON.parse(_getSessionStorage().getItem(STORAGE_KEYS.keptWords) || 'null');
+      return value && sessionId && value.sessionId === sessionId && typeof value.text === 'string' ? value.text : '';
+    } catch (_err) { return ''; }
+  }
+
+  function _writeKeptWords(sessionId, text) {
+    try {
+      if (sessionId && text) _getSessionStorage().setItem(STORAGE_KEYS.keptWords, JSON.stringify({ sessionId: sessionId, text: text }));
+      else _getSessionStorage().removeItem(STORAGE_KEYS.keptWords);
+    } catch (_err) {}
+  }
+
+  /* The switch for all of this. While it is off everything here is as it was. */
+  function _ownMicrophone() {
+    try { return Alpine.store('flags').get('front_page.own_microphone') === true; } catch (_err) { return false; }
+  }
+
+  /* On the front page nothing listens then but what the page's own box has
+     claimed (app.js, _quietCapsuleOnFrontPage). */
+  function _mayListen() {
+    if (!_ownMicrophone() || window.location.pathname !== '/summary') return true;
+    var store = _voiceStore();
+    return !!(store && store.surfaceClaim);
+  }
+
+  /* The page's microphone starts on a recorder that is bound to a session:
+     what stands in it is that session's. Returns it, and it is safe from here.
+     *text*: the same once more, after the recorder was emptied meanwhile. */
+  function _keepWords(text) {
+    var store = _voiceStore();
+    if (!_ownMicrophone() || !store || !store.boundSessionId) return '';
+    text = text || _normalizeText(store.bufferText);
+    _writeKeptWords(store.boundSessionId, text);
+    return text;
+  }
+
+  /* And back, exactly as it was, once the page's words are out of the recorder. */
+  function _giveWordsBack(text) {
+    var store = _voiceStore();
+    if (!store || !store.boundSessionId || !text) return false;
+    _writeKeptWords(store.boundSessionId, text);
+    store.setBufferText(text, { update: 'restore' });
+    var recorder = window.Autonomy && window.Autonomy.voiceCapture;
+    if (recorder && typeof recorder.carry === 'function') recorder.carry(text);
+    return true;
   }
 
   function _readBool(key, fallback) {
@@ -240,6 +293,7 @@
   function _publishBuffer(store, meta) {
     var detail = meta && typeof meta === 'object' ? meta : {};
     _bufferRevision += 1;
+    if (['clear', 'send', 'end', 'voiceover'].indexOf(String(detail.update || '')) >= 0) _writeKeptWords('', '');
     _lastBufferSnapshot = Object.freeze({
       revision: _bufferRevision,
       text: _normalizeText(store && store.bufferText),
@@ -372,7 +426,7 @@
       //   'reconnecting'  — dropped, auto-retrying with backoff (mic shows red+spin)
       //   'disconnected'  — backoff exhausted; tap the mic to retry (solid red)
       connState: 'ok',
-      bufferText: '',
+      bufferText: resumeIntent ? _keptWords(resumeIntent.sessionId) : '',
       surfaceClaim: null,
       capsulePosition: _readPosition(STORAGE_KEYS.capsulePosition),
       pendingRebindTarget: '',
@@ -959,4 +1013,8 @@
   window.Autonomy.voice.claimSurface = _claimSurface;
   window.Autonomy.voice.releaseSurfaceClaim = _releaseSurfaceClaim;
   window.Autonomy.voice.clearBuffer = _clearBuffer;
+  window.Autonomy.voice.ownMicrophone = _ownMicrophone;
+  window.Autonomy.voice.mayListen = _mayListen;
+  window.Autonomy.voice.keepWords = _keepWords;
+  window.Autonomy.voice.giveWordsBack = _giveWordsBack;
 })();

@@ -591,6 +591,8 @@ async def post_message(request: Request) -> JSONResponse:
         files = attached.clean(body.get("files"))
     except ValueError as exc:
         return _err(str(exc), 400)
+    if body.get("auto") is True and (text.strip() or files):
+        return await _to_auto(request, body, text, files)
     if body.get("line") and (text.strip() or files):
         return await _line_call(request, body, "say", text, files)
     if not (ref or body.get("overview") is True) or not (text.strip() or files):
@@ -661,6 +663,33 @@ async def post_message(request: Request) -> JSONResponse:
         showing=messages.showing_of(body), files=files, n=n))
     if isinstance(out, JSONResponse):
         return out
+    return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
+async def _to_auto(request: Request, body: dict, text: str, files: list[dict]) -> JSONResponse:
+    """What they write under Auto's page goes to that session. Who it is says
+    their own setting, never the page (auto.py)."""
+    from tools.dashboard.plugins.summary import auto, messages  # noqa: F401
+    rt, n = _asks(), _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+
+    def send() -> dict:
+        them = auto.who()
+        if not them:
+            return {"status": "missing"}
+        to = rt.succession().follow(them["org"], them["session"])
+        if not rt.message_service().sent(them["org"], n, text) and rt.session_state(to) == "ended":
+            return {"status": "ended"}
+        principal = api_auth.principal_from_request(request)
+        return rt.message_service().send(them["org"], to=to, text=text, place=dict(auto.PLACE), files=files, n=n,
+                                         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag())
+    out = await _act(rt, send)
+    if isinstance(out, JSONResponse):
+        return out
+    if out["status"] in ("missing", "ended"):
+        return _err({"missing": "Auto isn't on this page any more; nothing was sent", "ended": "Auto's session has ended; nothing was sent"}[out["status"]],
+                    {"missing": 404, "ended": 409}[out["status"]])
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
@@ -1528,7 +1557,7 @@ async def get_shots(request: Request) -> JSONResponse:
     denied = _operator_guard(request)
     if denied:
         return denied
-    return JSONResponse({"shots": [{"id": r["id"], "at": r["created_at"], "mime": r["content_type"]} for r in await _shots(SHOT_S)]},
+    return JSONResponse({"shots": [{"id": r["id"], "at": str(r["created_at"])[:19] + "Z", "mime": r["content_type"]} for r in await _shots(SHOT_S)]},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -1552,7 +1581,8 @@ async def get_shot(request: Request):
 
 
 async def post_seen(request: Request) -> JSONResponse:
-    """The operator has seen a card: {ask, at}, *at* being the change they saw."""
+    """The operator has seen a card: {ask, at}, *at* being the change they saw;
+    or {ask, looked: true}: it lay on top before them just now, whatever is new in it."""
     denied = _operator_guard(request)
     if denied:
         return denied
@@ -1561,11 +1591,11 @@ async def post_seen(request: Request) -> JSONResponse:
     except ValueError:
         return _err("body must be JSON", 400)
     body = body if isinstance(body, dict) else {}
-    key, at = str(body.get("ask") or ""), str(body.get("at") or "")
-    if ":" not in key or not at:
+    key, at, looked = str(body.get("ask") or ""), str(body.get("at") or ""), body.get("looked") is True
+    if ":" not in key or not (at or looked):
         return _err("ask and at required", 400)
-    rt = _asks()
-    ok = await _act(rt, lambda: rt.mark_seen(key, at, str(body.get("org") or "")))
+    rt, org = _asks(), str(body.get("org") or "")
+    ok = await _act(rt, lambda: rt.mark_looked(key, org) if looked else rt.mark_seen(key, at, org))
     if isinstance(ok, JSONResponse):
         return ok
     return JSONResponse({"ok": True}) if ok else _err("that card is not on the summary page", 404)
@@ -1965,6 +1995,8 @@ async def summary_page(request: Request):
         f"<script src=\"/static/plugins/summary/page/dictate.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/card-talk.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/document.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/auto-frame.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/auto.js?v={version}\"></script>"
         + body + "<template id=\"page-end\"></template></body></html>")
 
 
@@ -2134,8 +2166,38 @@ _KICK: asyncio.Event | None = None
 
 
 def _kick() -> None:
-    if _KICK is not None:
-        _KICK.set()
+    for event in (_KICK, _TELL):
+        if event is not None:
+            event.set()
+
+
+_TELL: asyncio.Event | None = None
+TELL_S = 5
+
+
+async def tell_auto_loop() -> None:
+    """Auto's session hears within seconds when a card changes hands (told.py).
+    On its own: a pass of the asks loop can take a minute."""
+    global _TELL
+    import logging
+
+    from tools.dashboard.plugins.summary import runtime
+    log, failed = logging.getLogger(__name__), False
+    runtime.bind_loop(asyncio.get_running_loop())
+    _TELL = asyncio.Event()
+    while True:
+        soon = False
+        try:
+            soon, failed = await asyncio.to_thread(runtime.tell_auto), False
+        except Exception:  # noqa: BLE001 — tried again; nothing is lost, it stands in the cards
+            if not failed:
+                log.exception("summary: Auto could not be told what happened to the cards")
+            failed = True
+        try:
+            await asyncio.wait_for(_TELL.wait(), timeout=1 if soon else TELL_S)
+        except asyncio.TimeoutError:
+            pass
+        _TELL.clear()
 
 
 SLOW_PASS_S = 60

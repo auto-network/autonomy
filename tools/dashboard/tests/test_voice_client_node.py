@@ -12,6 +12,7 @@ VOICE_TESTS = [
     "test_voice_reset_epoch.js",
     "test_system_auth.js",
     "test_voice_store.js",
+    "test_front_page_microphone.js",
     "test_voice_shell.js",
     "test_session_viewer_cross_session.js",
     "test_composer_signal.js",

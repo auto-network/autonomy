@@ -23,7 +23,8 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
   const bye = async id => { await mark(id, `[...document.querySelectorAll('.stack .card[data-id="${id}"] button')].find(b=>b.textContent==='Good for now')`); await t.tap('[data-hit]'); };
   const undo = async (n = 0) => { await mark('', `document.querySelectorAll('.toast.on button')[${n}]`); await t.tap('[data-hit]'); };
   const state_ = f => t.js(`(()=>{const s=JSON.parse(JSON.stringify(window.FIXTURE));s.version='y'+Math.random();s.orgs[0].updated_at=new Date().toISOString();(${f})(s.orgs[0]);SUMMARY_VIEW.replace(s)})()`);
-  const go = async (w = 390, h = 844) => { await t.go(url, w, h); await t.wait(500); }, last = (l, k) => l.filter(x => x[0] === k).map(x => x[1]).pop();
+  // the page opens on the section with a question; these are about the first one
+  const go = async (w = 390, h = 844) => { await t.go(url, w, h); await t.wait(500); await t.js(`(b=>b&&b.click())(document.querySelector('.topics button[data-id=a]:not([aria-selected=true])'))`); await t.wait(700); }, last = (l, k) => l.filter(x => x[0] === k).map(x => x[1]).pop();
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), drop = {'status:a': `o=>{o.topics[0].status=null}`, 'asked:a': `o=>{o.topics[0].asked=null}`, a1: `o=>{o.topics[0].asks.shift()}`};
   const next = async () => { await t.drag([250, 300], [-170, 0], 160); await t.wait(450); };
   try {
