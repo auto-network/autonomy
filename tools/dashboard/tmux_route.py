@@ -91,8 +91,19 @@ def socket_for(target: str) -> str:
     return stored
 
 
+def exact(target: str) -> str:
+    """*target* as tmux finds that session and no other. A bare name also
+    finds a longer one that begins with it. ``=name:`` is the one form that
+    every command takes, for a session as for its pane (tmux 3.4). *target* is
+    a name and nothing more: tmux keeps no colon in a name, so an address with
+    one finds nothing."""
+    return f"={str(target).replace(':', '@') or '@'}:"
+
+
 def argv(target: str, *args: str) -> list[str]:
-    """``tmux`` argv for a command aimed at *target*'s session."""
+    """``tmux`` argv for a command aimed at *target*'s session, which stands
+    in *args* after ``-t`` as the caller knows it: by its name."""
+    args = tuple(exact(target) if i and args[i - 1] == "-t" and arg == target else arg for i, arg in enumerate(args))
     sock = socket_for(target)
     if sock == creation_socket():
         return ["tmux", *args]
@@ -195,6 +206,8 @@ def deliverable(target: str, *, has_session=None) -> bool:
     now (its event stream is up: an unreachable host is never "delivered",
     §7), or a pane on a tmux server here (*has_session*, default
     ``tmux has-session``)."""
+    if ":" in str(target):
+        return False                    # no session's name
     host = runtime_host(target)
     if host is not None:
         return _host_connected is None or bool(_host_connected(host))

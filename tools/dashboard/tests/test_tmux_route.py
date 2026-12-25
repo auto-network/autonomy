@@ -53,14 +53,14 @@ def test_without_a_host_server_every_command_is_plain_tmux(tmp_path, monkeypatch
     monkeypatch.setattr(tmux_route, "_cache", {})
     assert tmux_route.legacy_socket() is None
     assert tmux_route.argv("auto-1", "capture-pane", "-p", "-t", "auto-1") == [
-        "tmux", "capture-pane", "-p", "-t", "auto-1",
+        "tmux", "capture-pane", "-p", "-t", "=auto-1:",
     ]
 
 
 def test_a_session_recorded_on_the_host_server_is_driven_there(servers):
     _row("auto-old", servers.host)
-    assert tmux_route.argv("auto-old:0.0", "send-keys", "-t", "auto-old:0.0", "\r") == [
-        "tmux", "-S", servers.host, "send-keys", "-t", "auto-old:0.0", "\r",
+    assert tmux_route.argv("auto-old", "send-keys", "-t", "auto-old", "\r") == [
+        "tmux", "-S", servers.host, "send-keys", "-t", "=auto-old:", "\r",
     ]
 
 
@@ -69,7 +69,7 @@ def test_a_session_created_now_is_recorded_on_the_sidecar(servers):
     tmux_route.record_created("auto-new")
     assert dashboard_db.get_tmux_socket("auto-new") == servers.sidecar
     assert tmux_route.argv("auto-new", "has-session", "-t", "auto-new") == [
-        "tmux", "has-session", "-t", "auto-new",
+        "tmux", "has-session", "-t", "=auto-new:",
     ]
 
 

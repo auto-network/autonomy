@@ -127,8 +127,8 @@ async def test_ten_minutes_of_sweeps_leave_a_microvm_session_alone(db, monitor, 
     assert _state("auto-vm-setup") == ("LAUNCHING", "setup_running")
     assert _state("auto-container")[0] == "ENDED"
     touched = {arg for argv in probed for arg in argv}
-    assert "auto-vm-active" not in touched and "auto-vm-setup" not in touched
-    assert "auto-container" in touched
+    assert not [arg for arg in touched if "auto-vm-active" in arg or "auto-vm-setup" in arg]
+    assert "=auto-container:" in touched
 
 
 def test_the_probe_answers_alive_for_a_microvm_session_without_running(db, monkeypatch):

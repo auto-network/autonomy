@@ -10866,7 +10866,7 @@ def _launch_keep_pane(tmux_name: str) -> list[str]:
     instant leaves its error on screen for the failure capture and
     ``_verify_container_started``'s pane tail. Applied before the server
     handles the child's exit; released by :func:`_release_launch_pane`."""
-    return [";", "set-option", "-t", tmux_name, "remain-on-exit", "on"]
+    return [";", "set-option", "-t", tmux_route.exact(tmux_name), "remain-on-exit", "on"]
 
 
 def _release_launch_pane(tmux_name: str) -> None:

@@ -81,12 +81,12 @@ def _assert_paste_and_enter(mock_run):
     assert "load-buffer" in calls[0].args[0]
     # Second call is paste-buffer with target
     assert "paste-buffer" in calls[1].args[0]
-    assert "test-session" in calls[1].args[0]
+    assert "=test-session:" in calls[1].args[0]
     # Third is delete-buffer
     assert "delete-buffer" in calls[2].args[0]
     # Fourth and fifth are send-keys (Enter)
-    assert calls[3].args[0] == ["tmux", "send-keys", "-t", "test-session", "\r"]
-    assert calls[4].args[0] == ["tmux", "send-keys", "-t", "test-session", "\r"]
+    assert calls[3].args[0] == ["tmux", "send-keys", "-t", "=test-session:", "\r"]
+    assert calls[4].args[0] == ["tmux", "send-keys", "-t", "=test-session:", "\r"]
 
 
 def test_async_context(_mock_subprocess):
@@ -177,8 +177,8 @@ async def test_tmux_send_awaited_success_runs_full_sequence(_mock_subprocess):
     assert "load-buffer" in calls[0].args[0]
     assert "paste-buffer" in calls[1].args[0]
     assert "delete-buffer" in calls[2].args[0]
-    assert calls[3].args[0] == ["tmux", "send-keys", "-t", "test-session", "\r"]
-    assert calls[4].args[0] == ["tmux", "send-keys", "-t", "test-session", "\r"]
+    assert calls[3].args[0] == ["tmux", "send-keys", "-t", "=test-session:", "\r"]
+    assert calls[4].args[0] == ["tmux", "send-keys", "-t", "=test-session:", "\r"]
 
 
 @pytest.mark.asyncio
