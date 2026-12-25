@@ -142,6 +142,19 @@ def test_what_was_put_back_stays_so_after_very_many(card):
     assert len(card.pages.backs.get(A, KEY)["put_back"]) == pw.KEPT
 
 
+def test_a_computer_that_is_behind_brings_nothing_back(card):
+    """The operator's row has arrived there and the session's newest change hasn't."""
+    card.hand(), card.words(title="One")
+    behind = card.pages.store.get(A, KEY)
+    card.words(title="Two")
+    now = card.pages.store.get(A, KEY)
+    card.pages.undo(A, KEY, 2)
+    card.pages.store.write(A, KEY, behind)
+    card.pages.undo(A, KEY, 1)
+    card.pages.store.write(A, KEY, now)
+    assert card.now_words()["title"] == "Borrow a drill"
+
+
 def test_only_a_card_of_its_own_and_only_while_it_is_open(card):
     card.hand()
     card.who = "s2"

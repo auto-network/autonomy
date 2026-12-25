@@ -58,7 +58,7 @@ def places(state: Any) -> dict[str, str]:
                 raise Refused(f"The place {at[:40]}… lies too deep in the page's state; keep it flatter.")
             if len(value) > WORDS_MAX:
                 raise Refused(f"{at} has {len(value)} characters; a place has at most {WORDS_MAX}. Divide it into several places.")
-            out[at] = value
+            out[at] = asks.redact(value)
     walk(state, "")
     if not out:
         raise Refused("The page's fixture has no words in it. The page has to draw its words from its fixture, each at a place with a name.")
@@ -184,8 +184,8 @@ class PageWords:
                 it = last(row, back)
                 if not it or it["n"] != n:
                     raise Refused("It has changed again meanwhile.")
-                kept = {c["n"] for c in row["changes"]}         # not the newest so many: one that was put back would stand there again
-                back = {"put_back": [*(x for x in back["put_back"] if x["n"] in kept), {"n": n, "at": asks.now_iso()}]}
+                oldest = min(c["n"] for c in row["changes"])        # what is newer than this row knows stays: the row may be behind the operator's
+                back = {"put_back": [*(x for x in back["put_back"] if x["n"] >= oldest), {"n": n, "at": asks.now_iso()}]}
                 self.backs.write(org, key, back)
         return {"status": "put back", "n": n, "words": words(row, back)}
 
