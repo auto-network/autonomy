@@ -47,6 +47,12 @@ def _reconcile(founded, *names, **extra):
                         sink=sp.OrgSink(ORG, SERVING, founded.member.public_hex))
 
 
+def _said(caplog):
+    """What this module said. A task that an earlier test left behind can end
+    now, and asyncio's line about it lands in the same records."""
+    return [r.getMessage() for r in caplog.records if r.name == sp.logger.name]
+
+
 def _a_member_sees(founded):
     """What another member's computer lists of this one, which is on."""
     return sorted(r["tmux_name"] for r in sp.read_org_presence(
@@ -100,7 +106,7 @@ def test_a_refusal_of_any_kind_stops_neither_new_rows_nor_ended_ones(machine, mo
         assert _reconcile(machine, "auto-4", "auto-5") == {"upserted": 1, "deprecated": 2}
         assert _reconcile(machine, "auto-4", "auto-5") == {"upserted": 0, "deprecated": 0}
     assert _a_member_sees(machine) == ["auto-1", "auto-5"]
-    assert sorted(r.getMessage().split("the row of ")[1] for r in caplog.records) == [
+    assert sorted(line.split("the row of ")[1] for line in _said(caplog)) == [
         "auto-1 stays as it is (some_reason)", "auto-4 stays as it is (some_reason)"]
 
 
@@ -116,4 +122,4 @@ def test_another_members_row_under_this_key_is_left_and_the_others_go(machine, c
         assert _reconcile(machine) == {"upserted": 0, "deprecated": 2}
         assert _reconcile(machine) == {"upserted": 0, "deprecated": 0}
     assert [r for r in _rows(ORG, sp.ORG_SESSION_PRESENCE_SET_ID) if not r["deprecated"]] == [theirs]
-    assert sum("auto-1" in r.getMessage() for r in caplog.records) == 1
+    assert sum("auto-1" in line for line in _said(caplog)) == 1
