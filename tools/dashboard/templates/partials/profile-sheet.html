@@ -196,7 +196,7 @@
                     </template>
                   </div>
                 </template>
-                <p x-show="profRowErr.publish" x-cloak class="px-3.5 pb-2.5 text-xs text-red-300" x-text="profRowErr.publish"></p>
+                <p x-show="profRowErr.publish" x-ref="publishError" x-cloak class="px-3.5 pb-2.5 text-xs text-red-300" x-text="profRowErr.publish"></p>
                 <template x-if="!profOrgSel.personal">
                   <div class="border-t border-gray-800 p-3" data-testid="identity-org-leave">
                     <template x-if="profConfirm !== 'leave'">
