@@ -795,6 +795,21 @@ describe('voice shell helpers', () => {
     assert.equal(h.component.effectiveSheetMode, 'partial');
   });
 
+  it('takes the window for its height when iOS reports one it cannot mean', () => {
+    // Recorded on an iPhone: -62 after it was turned and the app left.
+    const h = loadVoiceShell();
+    h.window.innerHeight = 844;
+    h.window.visualViewport.height = 844;
+    h.component.refreshViewport();
+    h.component.capsulePosition = { x: 40, y: 700 };          // where they had put it
+    assert.equal(h.component.capsuleStyle.top, '700px');
+    h.window.visualViewport.height = -62;
+    h.component.refreshViewport();
+    assert.equal(h.component.viewportHeight, 844);
+    assert.equal(h.component.capsuleStyle.top, '700px');
+    assert.equal(h.component.keyboardVisible, false);
+  });
+
   it('locks the background before focusing the keyboard editor and unlocks on blur', async () => {
     const h = loadVoiceShell({ voiceStore: { sheetOpen: true } });
     h.component.onSheetInputFocus();

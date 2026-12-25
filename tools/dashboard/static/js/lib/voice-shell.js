@@ -242,7 +242,9 @@
 
   function _viewportHeight() {
     var viewport = (typeof window !== 'undefined' && window.visualViewport) || null;
-    return (viewport && viewport.height) || (typeof window !== 'undefined' && window.innerHeight) || 0;
+    // Below 0 is nothing iOS can mean, and it has said it (keyboard-room.js).
+    return (viewport && viewport.height > 0 && viewport.height)
+      || (typeof window !== 'undefined' && window.innerHeight) || 0;
   }
 
   function _viewportOffsetTop() {
