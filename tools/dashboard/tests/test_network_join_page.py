@@ -360,7 +360,7 @@ def test_a_used_invitation_says_only_what_is_known_and_never_a_sentence_with_a_g
     a used invitation says 'This invitation has been used.' and hides them,
     and the header's name only where it is known."""
     resume = PAGE_JS[PAGE_JS.index("function offerResume"):PAGE_JS.index("function wireAccept")]
-    assert 'say("accept-hint", "This invitation has been used. If it was you, finish joining.")' in resume
+    assert 'say("accept-hint", "This invitation has been used.")' in resume
     assert 'hint.classList.add("plain")' in resume and ".njoin .hint.plain" in TEMPLATE
     assert 'show("invite-gets", false)' in resume and 'show("invite-access-box", false)' in resume
     assert 'show("org-name", !!name)' in resume and 'show("invite-kicker", false)' in resume

@@ -569,8 +569,7 @@
           offerFinishNow(orgSlug, orgName);
         } else {
           show("finish-now-row", false);
-          say("setup-line", "This machine is set up for " + (orgName || "the organization")
-            + ": it can sync with the organization now.");
+          say("setup-line", "");
         }
         return report;
       }).catch(function (error) {
@@ -630,7 +629,7 @@
   function offerResume(button) {
     // Only what is known: that the invitation was used, and the
     // organization's name where it is here already.
-    say("accept-hint", "This invitation has been used. If it was you, finish joining.");
+    say("accept-hint", "This invitation has been used.");
     var hint = $("accept-hint");
     if (hint) hint.classList.add("plain");      // nothing went wrong
     say("joins-line", "");
