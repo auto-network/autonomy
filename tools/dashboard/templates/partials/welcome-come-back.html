@@ -10,13 +10,11 @@
       <h1 class="ob-h1" x-text="comeBackTitle()"></h1>
 
       <template x-if="comeBack === 'here'"><div>
-        <p class="ob-lede">Let’s go on where you stopped.</p>
         <div class="ob-go"><button data-testid="come-back-go-on" @click="goOn()">Go on</button></div>
       </div></template>
 
       <template x-if="comeBack === 'at-computer'"><div>
         <p class="ob-lede" x-text="comeBackOnPhone() ? 'The set-up was begun there. When it’s finished, you can sign in here.' : 'Open Autonomy there. It brings you back here with a new link.'"></p>
-        <p class="ob-lede" data-testid="come-back-code-saved" x-show="comeBackCodeSaved()">Your recovery code is saved already.</p>
       </div></template>
 
       <template x-if="comeBack === 'by-code'"><div>
