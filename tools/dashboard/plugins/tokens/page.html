@@ -36,6 +36,7 @@
 .tk .big{font-family:var(--news);font-weight:400;font-size:46px;line-height:1;letter-spacing:-.02em;font-variant-numeric:lining-nums}.tk .pic svg{display:block;width:100%;overflow:visible;touch-action:pan-y}.tk .pic{cursor:crosshair}
 .tk .pic text{fill:var(--sub);font-size:15.5px;font-variant-numeric:tabular-nums}.tk .pic .g{stroke:var(--rule)}.tk .pic .a{fill:var(--s);opacity:.18}.tk .pic .l{fill:none;stroke:var(--s);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
 .tk .pic rect{fill:var(--s)}.tk .pic rect.off{opacity:.4}.tk .pic line.z{stroke:oklch(.80 .13 150);stroke-width:1.5;stroke-dasharray:3 4}.tk .pic text.z{fill:oklch(.80 .13 150)}.tk .pic .p{stroke:var(--ink);opacity:.5}
+.tk .f:has(>.who){align-items:center}.tk .f:has(>.who)>b{white-space:nowrap;flex:none}.tk .who{display:flex;align-items:center;gap:11px;min-width:0}.tk .who svg{display:block;width:20px;height:20px;flex:none}.tk .r b{font-weight:600}.tk .old{display:block;padding-top:4px;color:var(--warn)}.tk h1 .mark{display:inline-block;margin-right:13px}.tk h1 .mark svg{display:block;width:30px;height:30px}
 .tk .say{padding:2px 4px 14px;color:var(--warn)}
 @media(min-width:1000px){.tk{max-width:1240px;padding-top:32px}.tk .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px;align-items:start}.tk .card{padding:22px 24px 14px}.tk .plot:not(.flat){height:190px}.tk .foot{display:grid;grid-template-columns:repeat(3,1fr);gap:0 16px}}
 </style>
@@ -55,6 +56,13 @@
  </section>
  <section class="card" data-part="left" x-show="left.length">
   <template x-for="l in left" :key="l.id"><button class="r" @click="show(l.kind,l.id)"><span class="f"><span class="el" x-text="planName(l)"></span><span class="n"><span class="sub sm" x-show="l.resets_at" x-text="W.resets(until(l.resets_at))"></span><b style="font-weight:600;margin-left:12px" x-text="usedWords(l)"></b></span></span><span class="m" x-show="part(l)!==null"><i :style="'width:'+part(l)+'%;--c:'+(part(l)>70?'var(--warn)':'var(--s)')"></i></span></button></template>
+ </section>
+ <section class="card" data-part="accounts" x-show="accounts.length">
+  <template x-for="a in accounts" :key="a.id"><button class="r" @click="show('money',a.id)">
+   <span class="f"><span class="who"><span x-html="a.icon"></span><span class="el"><b x-text="a.name"></b><span class="sub" x-show="a.label" x-text="' '+(a.label||'')"></span></span></span><b class="n" x-text="head(a)"></b></span>
+   <span class="m" x-show="whole_(a)"><i :style="'width:'+(whole_(a)?Math.min(100,100*spent(a)/whole_(a)):0)+'%;--c:'+(whole_(a)&&spent(a)/whole_(a)>.7?'var(--warn)':'var(--s)')"></i></span>
+   <span class="f sub sm n" style="margin-top:7px" x-show="under(a)[0]"><span x-text="under(a)[0]"></span><span x-text="under(a)[1]"></span></span>
+   <span class="old sm" x-show="a.trouble" x-text="trouble(a)"></span></button></template>
  </section></div>
  <div><section class="card" data-part="background">
   <div class="f"><h2 x-text="W.background"></h2><span class="sub sm n" x-text="(zoom==='week'?'':dayName(day)+' ')+pct(days[day].background)"></span></div>
@@ -75,7 +83,7 @@
 
 <div class="sheet" x-cloak x-show="open" role="dialog" aria-modal="true"><template x-if="open"><div>
   <button class="back" @click="open=null;unsaved=''">‹ Tokens</button>
-  <h1 x-text="title()"></h1>
+  <h1><span class="mark" x-show="it()?.icon" x-html="it()?.icon||''"></span><span x-text="title()"></span></h1>
   <p class="say sm" style="padding:6px 0" x-show="said()&&open.what!=='plan'" x-text="said()"></p>
 
   <template x-if="open.what==='agent'"><div>
@@ -98,10 +106,13 @@
    <a class="btn" :href="SessionAddress.href(it().session)" x-text="W.openSession"></a></div></template>
 
   <template x-if="open.what==='money'"><div>
-   <div class="sub n" x-text="moneyWords(it())"></div>
+   <div class="sub" x-show="it().label" x-text="it().label"></div>
+   <p class="old sm" x-show="it().trouble" x-text="trouble(it())"></p>
+   <div class="gap"><template x-for="x in figures(it())" :key="x.name"><div class="r f"><span class="sub" x-text="x.name"></span><span class="n" x-text="x.words"></span></div></template></div>
+   <template x-if="accounts.length===1"><div>
    <div class="f gap"><h2 x-text="dayName(day)"></h2><span class="sub n" x-text="usd(paid().reduce((s,x)=>s+x.cost[day],0))"></span></div>
    <div><template x-for="u in paid()" :key="u.id"><div class="r f"><span class="el" x-text="u.label"></span><span class="n" x-text="usd(u.cost[day])+(u.unknown&&u.unknown[day]?' '+W.andMore:'')"></span></div></template>
-   <div class="r f" x-show="day===days.length-1&&it().unexplained>=.005"><span class="sub" x-text="W.unexplained"></span><span class="n" x-text="usd(it().unexplained)"></span></div></div></div></template>
+   <div class="r f" x-show="day===days.length-1&&it().unexplained>=.005"><span class="sub" x-text="W.unexplained"></span><span class="n" x-text="usd(it().unexplained)"></span></div></div></div></template></div></template>
 
   <template x-if="open.what==='plan'"><div x-data="tokensPlan(open.id)" data-part="plan">
    <p class="say sm" style="padding:6px 0" x-show="said()" x-text="said()"></p>

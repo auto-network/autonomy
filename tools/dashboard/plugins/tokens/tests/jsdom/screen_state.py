@@ -1,8 +1,10 @@
 """The Spend screen's state with invented figures, in the shape GET
 /api/tokens/screen has. Writes screen_state.json beside it; run it after a
-change here. *now* is Wednesday 23 December 2026, 14:00 in Chicago."""
+change here, from the repository's root. *now* is Wednesday 23 December 2026, 14:00 in Chicago."""
 import json
 from pathlib import Path
+
+from tools.dashboard import billing
 
 NOW, DAY = 1798056000, 86400
 MIDNIGHT = 1798005600
@@ -62,14 +64,23 @@ def hours():
     return [{"t": this + (i - 12) * 3600, "sessions": None if i > 20 else 3 + i % 5, "background": None if i > 20 else i % 3, "guess": i > 12} for i in range(25)]
 
 
+def paid(key, company, *, label=None, as_of=NOW - 600, credit=None, unexplained=None, every=None, resets_at=None, limit_by=None, trouble=None, **figures):
+    """A dollar account, as billing.accounts.shown gives it."""
+    about = billing.provider(company).describe()
+    return {"id": key, "name": about["name"], "icon": about["icon"], "label": label, "credit": credit, "unexplained": unexplained, "as_of": as_of,
+            **{f: v if isinstance(v, dict) else billing.figure(v) for f in billing.FIGURES for v in [figures.get(f)]}, "every": every, "resets_at": resets_at, "limit_by": limit_by, "trouble": trouble}
+
+
 PARTS = {"org": [{"label": "seedlings", "part": .62}, {"label": "tools", "part": .38}], "model": [{"label": "claude-opus-5-6", "part": .8}, {"label": "claude-haiku-5-5", "part": .2}],
          "plan": [{"label": "Work", "part": .7}, {"label": "Personal", "part": .25}, {"label": None, "part": .05}]}
 STATE = {
     "at": NOW, "machines": [{"label": "Desk", "missing": []}, {"label": "Home", "missing": []}],
     "left": [{"id": "a1", "kind": "plan", "name": "Work", "harness": "claude", "left": 67, "resets_at": NOW + 5 * DAY, "on": ["Desk", "Home"]},
              {"id": "a2", "kind": "plan", "name": "Personal", "harness": "claude", "left": 21, "resets_at": NOW + 30 * 3600, "on": ["Home"]},
-             {"id": "a3", "kind": "plan", "name": None, "harness": "codex", "left": None, "resets_at": None, "on": []},
-             {"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": 2.91, "used": 7.09, "of": 10.0, "per": "monthly", "resets_at": "2027-01-01T00:00:00Z", "read_at": NOW - 600, "today": 1.4, "unexplained": .28}],
+             {"id": "a3", "kind": "plan", "name": None, "harness": "codex", "left": None, "resets_at": None, "on": []}],
+    "accounts": [paid("openrouter", "openrouter", today=1.4, month=7.09, limit=10, left_of_limit=2.91, balance=14.2, every="monthly", resets_at="2027-01-01T00:00:00Z", limit_by="key", unexplained=.28),
+                 paid("work", "anthropic", label="Work", as_of=NOW - 5 * 3600, today=3.1, month=37.2, credit=100, balance=billing.figure(62.8, billing.ESTIMATED), every="monthly", resets_at="2027-01-01T00:00:00Z"),
+                 paid("studio", "anthropic", label="Studio", as_of=NOW - 5 * 3600, today=.85, month=12.4)],
     "estimated": True, "week_known": True,
     "days": [{"at": MIDNIGHT - (6 - d) * DAY, "sessions": round(total(SESSIONS, d) + .2, 2), "background": total(AGENTS, d), "unknown": .5 if d == 0 else 0, "calls": 900 + d, "uncounted": 12 if d == 5 else 0, "hours": day_hours(d)} for d in range(7)],
     "background": {"agents": AGENTS, "most_in_a_day": 5.4}, "sessions": SESSIONS, "others": {"n": 3, "used": [.2] * 7},

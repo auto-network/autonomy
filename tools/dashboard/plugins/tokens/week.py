@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
 from agents import use_gate
-from tools.dashboard import billing, model_prices
+from tools.dashboard import model_prices
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS, USAGE_SLOT_S
 from tools.dashboard.plugins.tokens import ledger_read
 
@@ -239,23 +239,13 @@ def controls_of(uses: list[dict[str, Any]], *, label_of: Callable[[str], str], m
     return out
 
 
-def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], paid: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What is left: of each plan's week in percent, of each account in *paid*
-    (billing.accounts.shown) in dollars.
-    A plan is ``on`` the machines that used it in these days."""
-    out = [{"id": account, "kind": "plan", "name": a.get("alias"), "harness": a["harness"],
-            "left": None if percent is None else max(0, 100 - percent), "resets_at": r.get("weekly_resets_at"),
-            "on": [m["label"] for m in answers if account in m["data"].get("plans", ())]}
-           for account, a in accounts.items() for r in [a.get("reading") or {}] for percent in [r.get("weekly_used_percent")]]
-    for a in paid:
-        limit, rest, balance = (billing.usd(a, name) for name in ("limit", "left_of_limit", "balance"))
-        # Whichever ends first refuses the next call.
-        ends = [x for x in (rest, balance) if x is not None]
-        # What was used of the limit; not said when the balance ends before it.
-        used = max(0.0, limit - rest) if None not in (limit, rest) and rest == min(ends) else None
-        out.append({"id": a["id"], "kind": "money", "name": a["name"], "left": max(0.0, min(ends)) if ends else None, "used": used, "of": limit,
-                    "per": a["every"], "resets_at": a["resets_at"], "read_at": a["as_of"], "today": billing.usd(a, "today"), "unexplained": a["unexplained"]})
-    return out
+def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """What is left of each plan's week, in percent. A plan is ``on`` the
+    machines that used it in these days."""
+    return [{"id": account, "kind": "plan", "name": a.get("alias"), "harness": a["harness"],
+             "left": None if percent is None else max(0, 100 - percent), "resets_at": r.get("weekly_resets_at"),
+             "on": [m["label"] for m in answers if account in m["data"].get("plans", ())]}
+            for account, a in accounts.items() for r in [a.get("reading") or {}] for percent in [r.get("weekly_used_percent")]]
 
 
 def settled_work(rows: Iterable[tuple[str, str, list[dict[str, Any]]]], *, machines: set[str],

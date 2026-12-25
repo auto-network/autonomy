@@ -463,7 +463,7 @@ async def get_screen(request: Request) -> JSONResponse:
     running_on = {m["label"] for m in what_runs["machines"] if m["reachable"]}
     return JSONResponse({
         "at": now, "machines": [{"label": m["label"], "missing": [part for part, there in (("days", m.get("data")), ("working", m["label"] in running_on)) if not there]} for m in asked],
-        "left": week.left(answers, accounts=accounts, paid=await asyncio.to_thread(_paid, [(m.get("data") or {}).get("recorded") for m in asked])),
+        "left": week.left(answers, accounts=accounts), "accounts": await asyncio.to_thread(_paid, [(m.get("data") or {}).get("recorded") for m in asked]),
         **days, "working": what_runs["by_kind"],
         "history": None if rows is None else history.build(rows, today=datetime.fromtimestamp(now, timezone.utc).date(), week=size, sizes=known,
                                                           plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})

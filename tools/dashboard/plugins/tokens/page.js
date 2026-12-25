@@ -22,6 +22,9 @@ window.TOKENS_WORDS = {
   since: { reset: 'Since reset', week: 'This week', day: '1 day', days: '7 days' }, reset: 'Reset', inEach: function (what) { return 'Used in each ' + what; }, hourWord: 'hour',
   pace: function (v, reset) { return v + ' an hour since ' + (reset ? 'the reset' : 'the week began'); }, usedUp: function (day, hour) { return 'At this pace it\u2019s used up ' + day + ' around ' + hour; }, lasts: 'At this pace it lasts until the new week',
   mostIn: function (from, to) { return 'Most used: ' + from + ' to ' + to; }, about: 'About ', ofWeek: ' of the week in that time', thenAt: function (v) { return 'Then at ' + v + ' of the week'; }, to: ' to ', sinceAt: function (t) { return 'Since ' + t; }, newWeek: function (d) { return 'new week ' + d; }, by: { org: 'Organization', model: 'Model', plan: 'Plan' },
+  roughly: 'about ', inMonth: function (v) { return v + ' this month'; }, inDay: function (v) { return v + ' today'; }, usedOf: function (v, of) { return v + ' used of ' + of; },
+  limit: 'Limit', credit: 'Credit', balance: 'Balance', resetsIn: 'Resets in', asOf: 'As of', figuresFrom: function (t) { return 'Figures from ' + t; },
+  trouble: { refused: 'The key isn\u2019t accepted any more.', failed: 'No answer.', 'no-key': 'The key is missing.' },
   per: { daily: 'a day', weekly: 'a week', monthly: 'a month' },
   noAnswer: function (names) { return 'No answer from ' + names.join(' and ') + ', so this is not everything.'; },
   notLoaded: 'This can\u2019t be loaded right now.', notSaved: 'That wasn\u2019t saved. Try again.',
@@ -33,7 +36,7 @@ window.tokensPage = function () {
   return {
     W: W, kinds: KINDS, stack: [{ f: 'unknown', c: '--u' }, KINDS[1], KINDS[0]],
     open: null, all: false, zoom: 'week', pick: null, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, waiting: {},
-    at: 0, week_known: false, machines: [], left: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
+    at: 0, week_known: false, machines: [], left: [], accounts: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
 
     // ---- loading ----
     init: function () {
@@ -119,10 +122,37 @@ window.tokensPage = function () {
       return m ? m[1][0].toUpperCase() + m[1].slice(1) + ' ' + m[2].replace(/-/g, '.') : x.label;
     },
     planName: function (l) { return l.name || (l.harness ? l.harness[0].toUpperCase() + l.harness.slice(1) : ''); },
-    // A balance can end before its limit: then what is left says more, and there is nothing to draw it against.
-    usedWords: function (l) { return l.left === null ? W.notKnown : l.kind !== 'money' ? W.used(this.pct(100 - l.left)) : l.used === null ? W.left(this.usd(l.left)) : W.used(this.usd(l.used)); },
-    moneyWords: function (l) { return this.usedWords(l) + (l.of && l.used !== null ? ' of ' + this.usd(l.of) + (l.per ? ' ' + (W.per[l.per] || l.per) : '') : ''); },
-    part: function (l) { return l.left === null ? null : l.kind !== 'money' ? 100 - l.left : l.of && l.used !== null ? Math.min(100, 100 * l.used / l.of) : null; },
+    usedWords: function (l) { return l.left === null ? W.notKnown : W.used(this.pct(100 - l.left)); },
+    part: function (l) { return l.left === null ? null : 100 - l.left; },
+    /* one account that is paid in dollars. It goes by its figures alone, each {usd, from}, or null when the company doesn't tell it */
+    dollars: function (v) { return v <= -.005 ? '-' + this.dollars(-v) : '$' + (v >= 100 || v === Math.round(v) ? Math.round(v) : v.toFixed(2)); },
+    say: function (x) { return (x.from === 'estimated' ? W.roughly : '') + this.dollars(x.usd); },
+    /* what refuses the next call first */
+    rest: function (a) { return [a.left_of_limit, a.balance].filter(Boolean).sort(function (x, y) { return x.usd - y.usd; })[0] || null; },
+    head: function (a) {
+      var r = this.rest(a);
+      if (r) return W.left(r.from === 'estimated' ? W.roughly + this.dollars(Math.max(0, Math.round(r.usd))) : this.dollars(Math.max(0, r.usd)));
+      return a.month ? W.inMonth(this.say(a.month)) : a.today ? W.inDay(this.say(a.today)) : W.notKnown;
+    },
+    /* what the bar is of: the limit, where that ends first, or the credit */
+    whole_: function (a) { var r = this.rest(a); return r && r === a.left_of_limit && a.limit ? a.limit.usd : r && !a.limit && a.credit ? a.credit : null; },
+    spent: function (a) { var of = this.whole_(a); return of ? Math.max(0, of - this.rest(a).usd) : null; },
+    under: function (a) {
+      var of = this.whole_(a);
+      return of ? [W.usedOf(this.dollars(this.spent(a)), this.dollars(of)), a.resets_at ? W.resets(this.until(a.resets_at)) : ''] : [a.today && a.month && !this.rest(a) ? W.inDay(this.say(a.today)) : '', ''];
+    },
+    moment: function (t) { return new Date(t * 1000).toLocaleString([], Object.assign(this.at - t > 72000 ? { weekday: 'long' } : {}, { hour: 'numeric', minute: '2-digit' })); },
+    trouble: function (a) { return a.trouble ? W.trouble[a.trouble.why] + (a.as_of ? ' ' + W.figuresFrom(this.moment(a.as_of)) : '') : ''; },
+    figures: function (a) {
+      var self = this, out = [], add = function (name, words) { out.push({ name: name, words: words }); };
+      [[W.today, a.today], [W.thisMonth, a.month]].forEach(function (x) { if (x[1]) add(x[0], self.say(x[1])); });
+      if (a.limit) add(W.limit, this.dollars(a.limit.usd) + (a.every ? ' ' + (W.per[a.every] || a.every) : ''));
+      if (a.credit) add(W.credit, this.dollars(a.credit) + ' ' + W.per.monthly);
+      if (a.balance) add(W.balance, this.say(a.balance));
+      if (a.resets_at) add(W.resetsIn, this.until(a.resets_at));
+      if (a.as_of && !a.trouble) add(W.asOf, this.moment(a.as_of));
+      return out;
+    },
     value: function (a) {
       var d = this.day;
       return [a.used && this.pct(a.used[d]), a.cost && this.usd(a.cost[d])].filter(Boolean).join(' + ') || '\u2013';
@@ -162,12 +192,12 @@ window.tokensPage = function () {
       this.$nextTick(function () { var s = root.querySelector('.sheet'); if (s) s.scrollTop = 0; });
     },
     it: function () {
-      var o = this.open, from = { agent: this.background.agents, session: this.sessions, plan: this.left, money: this.left }[o && o.what] || [];
+      var o = this.open, from = { agent: this.background.agents, session: this.sessions, plan: this.left, money: this.accounts }[o && o.what] || [];
       return from.find(function (x) { return x.id === o.id; }) || null;
     },
     title: function () {
       var o = this.open, it = this.it();
-      return { working: W.working, history: W.history, about: W.aboutTitle }[o.what] || (it ? it.label || this.planName(it) : '');
+      return { working: W.working, history: W.history, about: W.aboutTitle }[o.what] || (it ? (o.what === 'money' ? it.name : it.label) || this.planName(it) : '');
     },
 
     // ---- stop, start and limits: /api/use, as use_control.py has them ----

@@ -191,25 +191,12 @@ def test_every_day_is_fresh_the_ones_that_are_over_too(db):
     assert read(NOW + 60)[5:] == [[2 * x for x in day] for day in first[5:]]
 
 
-def _paid(**figures):
-    """An account as billing.accounts.shown gives it."""
-    text = {"every": None, "resets_at": None, **{k: figures.pop(k) for k in ("every", "resets_at") if k in figures}}
-    return {"id": "openrouter", "name": "OpenRouter", "as_of": 1, "unexplained": None, **text, **{k: billing.figure(figures.get(k)) for k in billing.FIGURES}}
-
-
-def test_what_is_left_of_a_plan_and_of_what_is_paid(db):
+def test_what_is_left_of_a_plan(db):
     db(6, 1), db(2, 1, account="a2")
     accounts = {"a1": _account(40), "a2": _account(None, alias="Personal"), "a3": _account(100, alias="Spare")}
     data = week.local(dashboard_db.get_conn(), bounds=CHICAGO, readings={}, now=NOW)
-    got = week.left([{"label": "Desk", "data": data}, {"label": "Home", "data": {"plans": ["a1"]}}], accounts=accounts,
-                    paid=[_paid(limit=10.0, left_of_limit=2.5, balance=9.0, today=0.4, every="monthly", resets_at="2027-01-01T00:00:00Z")])
-    assert [(x["name"], x["left"], x.get("on")) for x in got] == [("Work", 60, ["Desk", "Home"]), ("Personal", None, ["Desk"]), ("Spare", 0, []), ("OpenRouter", 2.5, None)]
-    assert got[3]["unexplained"] is None and got[3]["of"] == 10
-    assert got[3]["used"] == 7.5
-    # A balance that ends before the limit says nothing of what was used of it.
-    assert week.left([], accounts={}, paid=[_paid(limit=10.0, left_of_limit=9.0, balance=0.4)])[0]["used"] is None
-    broke = week.left([], accounts={}, paid=[_paid(balance=-0.02)])
-    assert broke[0]["left"] == 0 and broke[0]["of"] is None and week.left([], accounts={}, paid=[]) == []
+    got = week.left([{"label": "Desk", "data": data}, {"label": "Home", "data": {"plans": ["a1"]}}], accounts=accounts)
+    assert [(x["name"], x["left"], x["on"]) for x in got] == [("Work", 60, ["Desk", "Home"]), ("Personal", None, ["Desk"]), ("Spare", 0, [])]
 
 
 def test_the_most_background_work_could_use_in_a_day(db):
@@ -258,9 +245,9 @@ def test_the_screen_joins_the_machines_and_names_one_that_does_not_answer(db, mo
     assert got["machines"] == [{"label": "Desk", "missing": []}, {"label": "Home", "missing": []}, {"label": "Attic", "missing": ["days", "working"]}]
     assert sorted((x["id"], x["session"]) for x in got["sessions"]) == [("s1@Desk", "s1@a"), ("s1@Home", "s1@b")]                 # its address has the machine's key
     assert got["days"][6]["sessions"] == 40 and len(asked) == 2     # 40 % in all: both machines' work, on both
-    assert got["left"][0]["on"] == ["Desk", "Home"] and got["left"][1]["left"] == 3 and got["left"][1]["unexplained"] is None       # Attic didn't say what it recorded
+    assert got["left"][0]["on"] == ["Desk", "Home"] and got["accounts"][0]["balance"]["usd"] == 3 and got["accounts"][0]["unexplained"] is None       # Attic didn't say what it recorded
     got = _screen(monkeypatch, three[:2], _ask_peer=peer, **real)
-    assert got["left"][1]["unexplained"] == pytest.approx(0.1) and got["history"]["year"]["bars"][-1]["sessions"] == 0 and "week" not in got
+    assert got["accounts"][0]["unexplained"] == pytest.approx(0.1) and got["history"]["year"]["bars"][-1]["sessions"] == 0 and "week" not in got
 
 
 def test_a_part_that_cannot_be_read_is_none_and_the_rest_shows(db, monkeypatch):
@@ -353,11 +340,16 @@ def test_the_pages_invented_state_has_the_names_of_a_real_answer(db, monkeypatch
     row = {"org": "acme", "use": SCAN, "kind": "run", "stopped": False, "by": "", "at": None, "per_hour": 1, "per_day": 9, "last_hour": 0, "last_day": 1}
     entry = {"org": "acme", "account": "a1", "model": MODEL, "input_tokens": 1, "cache_creation_tokens": 0, "cache_read_tokens": 0, "output_tokens": 9, "turns": 1}
 
+    from tools.dashboard.billing import accounts as paid
+    monkeypatch.setattr(paid, "accounts", lambda: {"or": {"provider": "openrouter", "credential": "k"}})
+    monkeypatch.setattr(paid, "readings", lambda: {"or": {"as_of": int(NOW), **{f: billing.figure(3) for f in billing.FIGURES}}})
+    real = api._paid
+
     async def running_(now):
         return api.running.merge([{"label": "Desk", "machine_pub": "a", "local": True, "data": {
             "running": 1, "spans": [], "since": None, "queued": [], "delayed": [], "started": {}, "approved": []}}], now=now)
     real = _screen(monkeypatch, [{"machine_pub": "a", "local": True, "label": "Desk"}], settled=lambda months: [("2026-12-22", "id-a", [entry])], _running=running_,
-                   _uses=lambda: ([row], {}), _paid=lambda recorded: [_paid(today=0.6, limit=10.0, left_of_limit=7.0, balance=3.0)])
+                   _uses=lambda: ([row], {}), _paid=real)
     drawn = json.loads((Path(__file__).parent / "jsdom" / "screen_state.json").read_text())
     for state in (real, drawn):
         for agent in state["background"]["agents"]:
