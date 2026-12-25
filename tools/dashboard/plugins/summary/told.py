@@ -28,9 +28,9 @@ HERE = "here"                   # place.ref of what was told where the session r
 NEW_S = 600                     # after a start, what is older is no news
 SETTLE_S, MOST_S = 3, 10        # wait for more, but not for ever
 BEHIND_S = 60                   # how long the other computer leaves it to that one
-WORDS, FULL = 300, 6000
-DID = {"answered": "answered", "dismissed": "dismissed it", "reverted": "took their answer back", "good": "put it away with \u201cGood for now\u201d",
-       "not_good": "has it back on their page", "put_back": "has it back on their page"}
+WORDS, TITLE, FULL = 300, 90, 6000
+DID = {"answered": "they answered", "dismissed": "they dismissed it", "reverted": "they took their answer back", "good": "they put it away with \u201cGood for now\u201d",
+       "not_good": "it is back on their page", "put_back": "it is back on their page"}
 AGAIN = {good.CHANGED: "it asks something else now", good.HELD: "work has come to stand still on it", good.DUE: "its answer is needed soon",
          good.ASKS: "its session asks them something", good.DONE: "what they had asked for on it is done", **asks.BACK_FOR}
 BEGIN = "From the operator\u2019s front page, told by the dashboard and not written to you: "
@@ -47,8 +47,17 @@ def short(key: str) -> str:
     return re.sub(r"^([^@:]+)@[^:]+:", r"\1:", key)
 
 
-def _quoted(words: str) -> str:
-    return f": \u201c{updates.clip(' '.join(words.split()), WORDS)}\u201d"
+def _quoted(words: str, most: int = WORDS) -> str:
+    return f" \u201c{updates.clip(' '.join(words.split()), most)}\u201d"
+
+
+def _did(x: dict, did: list[dict], op: dict) -> str:
+    """What they did, in words. A card with an answer is only put away; an open question is dismissed."""
+    if x["what"] == "dismissed" and not (op.get("dismissal") and op.get("at") == x["at"]):
+        before = [y["what"] for y in did[:did.index(x)] if y["what"] in ("answered", "dismissed", "reverted")]
+        if op.get("dismissed_at") == x["at"] or before[-1:] == ["answered"]:
+            return "they put the card away, their answer stands"
+    return DID[x["what"]]
 
 
 def _mark(f: Fact) -> str:
@@ -58,12 +67,12 @@ def _mark(f: Fact) -> str:
 def facts(cards: list[tuple[str, dict]], ops: dict[str, dict], written: list[tuple[str, dict]], back: dict[str, str], but: str) -> Iterator[Fact]:
     """Everything that stands in the rows of *cards* without those of the
     session *but*. *back*: why one that was good for now is there again."""
-    keys = set()
+    named = {}
     for key, row in cards:
         if (row.get("session_ref") or "").lower() == but.lower():
             continue
-        keys.add(key)
-        op, ans, name = ops.get(key) or {}, row.get("answer") or {}, short(key)
+        op, ans = ops.get(key) or {}, row.get("answer") or {}
+        name = named[key] = f"{short(key)}, the question{_quoted(row.get('ask') or '', TITLE)}:"
         did = list(op.get("did") or [])
         if op.get("at") and not op.get("dismissal") and all(x["at"] != op["at"] for x in did):      # a page that gives no number
             did.append({"n": op["at"], "what": "answered", "at": op["at"]})
@@ -72,22 +81,22 @@ def facts(cards: list[tuple[str, dict]], ops: dict[str, dict], written: list[tup
             if x["what"] == "answered" and x["at"] == op.get("at"):
                 said = _quoted((op.get("text") if op.get("option") == answers.OWN_WORDS else op.get("label")) or "")
             if x["what"] in DID:
-                yield Fact(f"{key}|{x['n']}", x["at"], f"{name} {DID[x['what']]}{said}")
+                yield Fact(f"{key}|{x['n']}", x["at"], f"{name} {_did(x, did, op)}{said}")
         w = ans.get("work") or {}
         if row.get("state") == "answered" and not w.get("quiet"):
             stands = f"{key}|{ans.get('at')}|"
             why = "yours" if w.get("yours") else "failed" if w.get("state") == "failed" else ""
             if w.get("state") == "done":
-                yield Fact(stands + "done", w.get("at") or "", f"{name} is finished")
+                yield Fact(stands + "done", w.get("at") or "", f"{name} it is finished")
             elif why or ans.get("back"):
                 why = why or ans["back"]["why"]
-                yield Fact(stands + why, w.get("at") or ans["back"]["at"], f"{name} needs them again: {AGAIN.get(why, why)}")
+                yield Fact(stands + why, w.get("at") or ans["back"]["at"], f"{name} it needs them again, {AGAIN.get(why, why)}")
         if back.get(key):
-            yield Fact(f"{key}|{op.get('good_at')}|{back[key]}", "", f"{name} needs them again: {AGAIN.get(back[key], back[key])}")
+            yield Fact(f"{key}|{op.get('good_at')}|{back[key]}", "", f"{name} it needs them again, {AGAIN.get(back[key], back[key])}")
     for mid, r in written:
         place = r.get("place") or {}
-        if place.get("kind") == "card" and place.get("ref") in keys and not place.get("taken_back") and not (r.get("comment") or {}).get("cancelled_at"):
-            yield Fact(f"msg:{mid}", r["at"], f"{short(place['ref'])} was written on{_quoted(r['text'] or 'only what is attached')}")
+        if place.get("kind") == "card" and place.get("ref") in named and not place.get("taken_back") and not (r.get("comment") or {}).get("cancelled_at"):
+            yield Fact(f"msg:{mid}", r["at"], f"{named[place['ref']]} they wrote on it{_quoted(r['text'] or 'only what is attached')}")
 
 
 class Teller:

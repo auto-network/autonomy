@@ -13,6 +13,7 @@ from tools.dashboard.tests.test_jobs import ORG, org  # noqa: F401 - the signed 
 
 ROW = {"on": True, "session": "s7@alpha", "org": A, "design": "11111111-2222-4333-8444-555555555555"}
 KEY, B = "s1@tag:q1", "garden"
+Q1, Q2, Q3 = (f"s{s}:q{q}, the question \u201cShould overdue tools block new checkouts?\u201d:" for s, q in ((1, 1), (1, 2), (3, 1)))
 N = "number-{:06d}".format
 
 
@@ -48,22 +49,35 @@ def w(p, monkeypatch):  # noqa: F811
 
 def test_what_they_do_with_a_card_is_told_once_with_their_words(w):
     w.answer()
-    assert w.look(2) == [] and w.look() == ["s1:q1 answered: \u201cBlock them\u201d"] and w.look(30) == []
+    assert w.look(2) == [] and w.look() == [f"{Q1} they answered \u201cBlock them\u201d"] and w.look(30) == []
     w.svc.revert(A, KEY, n=w.num())
-    assert w.look() == ["s1:q1 took their answer back"]
+    assert w.look() == [f"{Q1} they took their answer back"]
     w.answer("own-words", "Only the drills,\nand  only on Saturdays.")
-    assert w.look() == ["s1:q1 answered: \u201cOnly the drills, and only on Saturdays.\u201d"]
+    assert w.look() == [f"{Q1} they answered \u201cOnly the drills, and only on Saturdays.\u201d"]
     w.svc.revert(A, KEY, n=w.num())
     w.look()
     good.put(w.svc, A, KEY, True, n=w.num())
-    assert w.look() == ["s1:q1 put it away with \u201cGood for now\u201d"]
+    assert w.look() == [f"{Q1} they put it away with \u201cGood for now\u201d"]
     w.svc.dismiss(A, KEY, n=w.num())
-    assert w.look() == ["s1:q1 dismissed it"] and w.look(30) == []
+    assert w.look() == [f"{Q1} they dismissed it"] and w.look(30) == []
+
+
+def test_an_answered_card_is_put_away_and_an_open_question_dismissed(w):
+    w.answer()
+    w.now += 1
+    assert w.svc.dismiss(A, KEY, n=w.num())["status"] != "rejected"
+    assert w.look() == [f"{Q1} they answered \u201cBlock them\u201d; {Q1} they put the card away, their answer stands"]
+    w.svc.put_back(A, KEY, n=w.num())
+    assert w.look() == [f"{Q1} it is back on their page"]
+    w.svc.revert(A, KEY, n=w.num())
+    w.look()
+    w.svc.dismiss(A, KEY, n=w.num())                                            # open again: this one is meant for good
+    assert w.look() == [f"{Q1} they dismissed it"]
 
 
 def test_an_answer_without_a_number_is_told_as_well(w):
     w.svc.answer(A, KEY, "coord", "", "op")
-    assert w.look() == ["s1:q1 answered: \u201cBlock them\u201d"] and w.look(30) == []
+    assert w.look() == [f"{Q1} they answered \u201cBlock them\u201d"] and w.look(30) == []
 
 
 def test_what_they_write_on_it_and_several_things_are_one_line(w):
@@ -73,7 +87,7 @@ def test_what_they_write_on_it_and_several_things_are_one_line(w):
     w.now += 1
     sent = w.post("message", {"ask": KEY, "about": "x", "to": {"ref": "s1@alpha"}, "text": "What do the others say?", "org": A, "n": w.num()})
     assert sent.status_code == 200, sent.text
-    assert w.look() == ["s1:q2 answered: \u201cBlock them\u201d; s1:q1 was written on: \u201cWhat do the others say?\u201d"] and w.look(30) == []
+    assert w.look() == [f"{Q2} they answered \u201cBlock them\u201d; {Q1} they wrote on it \u201cWhat do the others say?\u201d"] and w.look(30) == []
 
 
 def test_that_it_needs_them_again_and_that_it_is_finished(w):
@@ -83,11 +97,11 @@ def test_that_it_needs_them_again_and_that_it_is_finished(w):
     w.svc.progress(A, KEY, step=1)
     assert w.look() == []                                                       # how far the work is changes no hands
     w.svc.progress(A, KEY, step=2, yours=True)
-    assert w.look() == ["s1:q1 needs them again: a step waits on them"]
+    assert w.look() == [f"{Q1} it needs them again, a step waits on them"]
     w.svc.progress(A, KEY, failed="The desk is locked.")
-    assert w.look() == ["s1:q1 needs them again: the work stopped"]
+    assert w.look() == [f"{Q1} it needs them again, the work stopped"]
     w.svc.progress(A, KEY, done=True)
-    assert w.look() == ["s1:q1 is finished"] and w.look(30) == []
+    assert w.look() == [f"{Q1} it is finished"] and w.look(30) == []
 
 
 def test_a_question_good_for_now_that_needs_them_again(w):
@@ -95,7 +109,7 @@ def test_a_question_good_for_now_that_needs_them_again(w):
     w.look()
     w.submit({**GOOD, "holds_up": "Nobody can print the labels."})
     w.svc.tick(A)
-    assert w.look() == ["s1:q1 needs them again: work has come to stand still on it"] and w.look(30) == []
+    assert w.look() == [f"{Q1} it needs them again, work has come to stand still on it"] and w.look(30) == []
 
 
 def test_another_organizations_cards_never_reach_it(w, monkeypatch):
@@ -107,7 +121,7 @@ def test_another_organizations_cards_never_reach_it(w, monkeypatch):
     assert not [r for o in (A, B) for _k, r in runtime.message_service().view(o) if (r.get("place") or {}).get("kind") == messages.TOLD]
     w.answer()                                                                  # beside it, its own organization's
     said = w.look()
-    assert said == ["s1:q1 answered: \u201cBlock them\u201d"] and "pear" not in str(w.out) and "wall" not in str([t for r, t in w.out if r == "s7@alpha"])
+    assert said == [f"{Q1} they answered \u201cBlock them\u201d"] and "pear" not in str(w.out) and "wall" not in str([t for r, t in w.out if r == "s7@alpha"])
 
 
 @pytest.mark.parametrize("row", [{}, {**ROW, "on": False}, {**ROW, "session": ""}, {**ROW, "org": "elsewhere"}])
@@ -119,7 +133,7 @@ def test_off_nothing_goes_out_and_what_happened_then_is_no_news_later(w, row):
         w.row = dict(ROW)
         assert w.look(20) == []
         w.svc.revert(A, KEY, n=w.num())
-        assert w.look() == ["s1:q1 took their answer back"]
+        assert w.look() == [f"{Q1} they took their answer back"]
 
 
 def test_its_own_cards_are_left_out(w):
@@ -138,19 +152,19 @@ def test_away_it_finds_one_line_when_it_is_back(w):
     w.live, w.now = True, w.now + 120
     was = len(w.out)
     runtime.message_service().tick(A, "@tag:")
-    assert [t.partition("to you: ")[2] for r, t in w.out[was:] if r == "s7@alpha"] == ["s1:q1 answered: \u201cBlock them\u201d; s1:q1 took their answer back"]
+    assert [t.partition("to you: ")[2] for r, t in w.out[was:] if r == "s7@alpha"] == [f"{Q1} they answered \u201cBlock them\u201d; {Q1} they took their answer back"]
     assert w.look(30) == []
 
 
 def test_a_restart_and_a_second_computer_neither_lose_nor_repeat_it(w, monkeypatch):
     w.answer()
     monkeypatch.setattr(runtime, "_TELLER", None)                               # it went down before it could say so
-    assert w.look() == ["s1:q1 answered: \u201cBlock them\u201d"]
+    assert w.look() == [f"{Q1} they answered \u201cBlock them\u201d"]
     monkeypatch.setattr(runtime, "_TELLER", None)
     assert w.look(20) == []
     w.here = False                                                              # the other computer leaves it to the one the session is on
     w.svc.revert(A, KEY, n=w.num())
-    assert w.look(30) == [] and w.look(50) == ["s1:q1 took their answer back"]  # and speaks when that one doesn't
+    assert w.look(30) == [] and w.look(50) == [f"{Q1} they took their answer back"]  # and speaks when that one doesn't
 
 
 def test_no_page_shows_it_and_nobody_owes_it_an_answer(w):
@@ -218,7 +232,7 @@ def test_on_the_real_store_it_reads_the_cards_only_when_something_was_written(or
     assert runtime.tell_auto() is True and reads                        # seen; it waits a moment for more
     runtime._TELLER.clock = lambda: time.time() + 5
     assert runtime.tell_auto() is False
-    assert [(ref, text.partition("to you: ")[2]) for ref, text in out] == [("s7@alpha", "s3:q1 put it away with \u201cGood for now\u201d")]
+    assert [(ref, text.partition("to you: ")[2]) for ref, text in out] == [("s7@alpha", f"{Q3} they put it away with \u201cGood for now\u201d")]
 
 
 def test_it_goes_from_this_computer_to_the_one_the_session_is_on_whatever_version_that_has(w, monkeypatch):
@@ -245,5 +259,5 @@ def test_it_goes_from_this_computer_to_the_one_the_session_is_on_whatever_versio
     runtime.message_service().tick(A, "@tag:")
     target, method, path, body = calls[-1]
     assert (len(calls), target, method, path, body["tmux_session"]) == (2, (remote_api.FLEET, "the-other"), "POST", "/api/session/send", "s7")
-    assert body["message"].endswith("s1:q1 answered: \u201cBlock them\u201d")
+    assert body["message"].endswith(f"{Q1} they answered \u201cBlock them\u201d")
     assert dict(runtime.message_service().current(A))[key]["delivery"] == "delivered"
