@@ -207,6 +207,34 @@ test('registered later, it carries the id and the recovery key of its founding',
   assert.deepEqual(d.calls.slice(before).filter((c) => LOCAL.includes(c.route)), [], 'nothing is founded again');
 });
 
+// What stands between the browser and the dashboard answers in its own form.
+const fromTheWay = (status) => ({ status, ok: false, async json() { return JSON.parse('<html>'); } });
+const NO_ANSWER = 'This dashboard didn\u2019t answer just now. Try again in a moment.';
+const ELSEWHERE = /^Created on another of your computers/;
+
+for (const [route, answer, said] of [
+  ['GET /api/network/org-key', fromTheWay(502), NO_ANSWER],
+  ['GET /api/network/org-key', reply(500, { error: 'could not read the org key setting: x' }), NO_ANSWER],
+  ['GET /api/network/org-key', reply(401, { error: 'authentication required' }), 'You\u2019re signed out. Sign in, then try again.'],
+  ['GET /api/network/org-key', reply(404, { error: 'no key here' }), ELSEWHERE],
+  ['GET /api/network/org-key', reply(200, {}), ELSEWHERE],
+  ['GET /api/network/ledger/heads', fromTheWay(504), NO_ANSWER],
+  ['GET /api/network/ledger/heads', reply(404, { ok: false, error: 'not founded' }), 'this organization has no founding record'],
+  ['POST /api/network/register', fromTheWay(502), NO_ANSWER],
+  ['POST /api/network/register', reply(502, { ok: false, error: 'could not reach the registry' }), 'could not reach the registry'],
+]) {
+  test(`registered later, ${route} answers ${answer.status}: ${said}`, async () => {
+    let once = false;
+    const d = await dashboard({ [route]: () => (once ? answer : null) });
+    await create(d);
+    once = true;
+    const again = () => registerFoundedOrganizationLater({ org: 'acme', openRoot: d.openRoot, transport: d.transport });
+    await assert.rejects(again(), (e) => { if (said instanceof RegExp) assert.match(e.message, said); else assert.equal(e.message, said); return true; });
+    once = false;
+    assert.equal((await again()).binding.org_uuid, ORG_ID, 'and the next try works');
+  });
+}
+
 test('a caller naming another organization id is refused before anything is sent', async () => {
   const d = await dashboard();
   await create(d);

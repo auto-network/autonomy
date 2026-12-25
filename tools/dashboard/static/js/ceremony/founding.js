@@ -48,6 +48,11 @@ async function responseJson(response) {
   try { return await response.json(); } catch { return {}; }
 }
 
+/** What to say of an answer that isn't one: from the way to the dashboard, or
+ * a fault in reading. Never what the dashboard would say of the organization. */
+export const NO_ANSWER = 'This dashboard didn\u2019t answer just now. Try again in a moment.';
+const unanswered = (response) => new Error(response.status === 401 ? 'You\u2019re signed out. Sign in, then try again.' : NO_ANSWER);
+
 /**
  * Register a founded organization at the registry inside the founding's own
  * opening: the envelope is signed by the organization root the ceremony holds
@@ -69,7 +74,8 @@ async function registerFoundedOrganization({
   });
   const result = await responseJson(response);
   if (!response.ok || result.ok === false) {
-    throw new Error(result.error || `registration failed with ${response.status}`);
+    // The dashboard's own refusal has words, also when it couldn't reach the registry.
+    throw result.error && response.status !== 401 ? new Error(result.error) : unanswered(response);
   }
   const binding = result.binding || null;
   if (binding && binding.org_uuid && binding.org_uuid !== orgId) {
@@ -135,6 +141,7 @@ async function registerFoundedOrganizationLater({ org, orgId, openRoot, transpor
       headers: { 'X-Graph-Org': org, Accept: 'application/json' },
     });
     const orgKey = await responseJson(response);
+    if (!response.ok && response.status !== 404) throw unanswered(response);
     if (!response.ok || !orgKey.sealed_root_key) throw new Error('Created on another of your computers. Publish it there first; then it works here too.');
     rootSeed = await openSealedArmor(orgKey, opened.seed);
     rootSigningKey = await importEd25519RootSigningKey(rootSeed);
@@ -142,6 +149,7 @@ async function registerFoundedOrganizationLater({ org, orgId, openRoot, transpor
       headers: { 'X-Graph-Org': org, Accept: 'application/json' },
     });
     const genesis = await responseJson(heads);
+    if (!heads.ok && ![404, 409].includes(heads.status)) throw unanswered(heads);
     if (!heads.ok || !genesis.org_id) throw new Error('this organization has no founding record');
     if (orgId && orgId !== genesis.org_id) throw new Error('the founding record names another organization');
     const { binding } = await registerFoundedOrganization({

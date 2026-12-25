@@ -263,3 +263,20 @@ test('registered but not finished is not called unregistered', async () => {
   assert.match(it.w.document.body.textContent, /Not finished yet/);
   assert.doesNotMatch(it.w.document.body.textContent.replace(/Technical detail.*/, ''), /Not registered|couldn.t be reached/);
 });
+
+test('the offer says what kept an organization from being registered, by the real registration', async () => {
+  const { registerFoundedOrganizationLater } = await import('../static/js/ceremony/founding.js');
+  const said = async (answer) => {
+    const it = bootWith(async (url) => (/org-key/.test(url) ? { ok: true, status: 200 } : { ok: false, status: 404 }));
+    const load = it.w.AutonomyRegistry._internals.deps.load;
+    it.w.AutonomyRegistry._internals.deps.load = async (p) => (p.endsWith('founding.js') ? { registerFoundedOrganizationLater } : load(p));
+    it.w.fetch = async () => answer;
+    it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+    await settle(); btn(it.w, 'register').click(); await settle();
+    return it.w.document.querySelector('[data-testid="registry-offer-detail"]').textContent;
+  };
+  const html = async () => { throw new SyntaxError('html'); };
+  assert.match(await said({ ok: false, status: 502, json: html }), /This dashboard didn.t answer just now/);
+  assert.match(await said({ ok: false, status: 500, json: async () => ({ error: 'x' }) }), /This dashboard didn.t answer just now/);
+  assert.match(await said({ ok: false, status: 404, json: async () => ({ error: 'x' }) }), /Created on another of your computers/);
+});
