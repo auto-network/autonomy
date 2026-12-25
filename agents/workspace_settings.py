@@ -113,14 +113,24 @@ logger = logging.getLogger(__name__)
 # ``setting.changed`` hook in the dashboard.  An RLock deliberately stays
 # held through a rebuild: concurrent request threads then share one rebuild
 # instead of stampeding every org DB after an invalidation.
+#
+# A rebuild reads private groups' rows and so waits for their view's lock,
+# and a write into such a group clears these caches while it holds that lock.
+# So clearing never waits for _cache_lock: it only counts up, under a lock
+# held for nothing else. A snapshot is good for the count its rebuild began
+# with, so a change during a rebuild is not lost either.
 _cache_lock = threading.RLock()
+_count_lock = threading.Lock()
 _cache_context: tuple[str, str] | None = None
 _workspaces_cache_value: "dict[str, WorkspaceV1] | None" = None
+_workspaces_cache_of: int = -1
+_workspaces_generation: int = 0
 #: Until when the snapshot holds when it couldn't be told how far each
 #: organization is trusted; None: until one of its rows changes.
 _workspaces_cache_until: float | None = None
 UNSETTLED_S = 3.0
 _overrides_cache_value: "dict[str, OrgOverride] | None" = None
+_overrides_cache_of: int = -1
 #: Bumped on every invalidation of ``_overrides_cache_value``. Downstream
 #: caches derived from the overrides (org_identity's per-slug identity cache)
 #: key on this instead of registering their own invalidation callback, so a
@@ -156,36 +166,33 @@ def invalidate_caches() -> None:
     Useful for tests and lifecycle boundaries. Production mutations call
     :func:`invalidate_for_setting` from the post-commit event hook.
     """
-    global _workspaces_cache_value, _overrides_cache_value, _overrides_generation
-    with _cache_lock:
-        _workspaces_cache_value = None
-        _overrides_cache_value = None
-        _overrides_generation += 1
+    _count_up(workspaces=True, overrides=True)
+
+
+def _count_up(*, workspaces: bool, overrides: bool) -> None:
+    """The snapshots so far no longer hold. Waits for no reading of them."""
+    global _workspaces_generation, _overrides_generation
+    with _count_lock:
+        _workspaces_generation += workspaces
+        _overrides_generation += overrides
 
 
 def _ensure_cache_context() -> None:
     """Clear snapshots when the process is explicitly repointed at another DB."""
-    global _cache_context, _workspaces_cache_value, _overrides_cache_value
-    global _overrides_generation
+    global _cache_context
     from tools.graph.cross_org import _orgs_root
 
     context = (str(_orgs_root()), os.environ.get("GRAPH_DB", ""))
     if context != _cache_context:
         _cache_context = context
-        _workspaces_cache_value = None
-        _overrides_cache_value = None
-        _overrides_generation += 1
+        _count_up(workspaces=True, overrides=True)
 
 
 def invalidate_for_setting(set_id: str) -> None:
     """Invalidate only caches whose composition depends on *set_id*."""
-    global _workspaces_cache_value, _overrides_cache_value, _overrides_generation
-    with _cache_lock:
-        if set_id in _WORKSPACE_COMPOSITION_SET_IDS:
-            _workspaces_cache_value = None
-        if set_id == ORG_SET_ID:
-            _overrides_cache_value = None
-            _overrides_generation += 1
+    workspaces, overrides = set_id in _WORKSPACE_COMPOSITION_SET_IDS, set_id == ORG_SET_ID
+    if workspaces or overrides:
+        _count_up(workspaces=workspaces, overrides=overrides)
 
 
 class WorkspaceSettingsError(ValueError):
@@ -1285,13 +1292,15 @@ def load_workspaces() -> dict[str, WorkspaceV1]:
     Process-wide cached until a dependent ``setting.changed`` event. A
     single lock protects misses so concurrent callers share one rebuild.
     """
-    global _workspaces_cache_value, _workspaces_cache_until
+    global _workspaces_cache_value, _workspaces_cache_of, _workspaces_cache_until
     with _cache_lock:
         _ensure_cache_context()
-        if _workspaces_cache_until is not None and time.monotonic() >= _workspaces_cache_until:
-            _workspaces_cache_value = None
-        if _workspaces_cache_value is None:
+        began = _workspaces_generation
+        if (_workspaces_cache_value is None or _workspaces_cache_of != began
+                or (_workspaces_cache_until is not None and time.monotonic() >= _workspaces_cache_until)):
+            _workspaces_cache_value = None      # a rebuild that fails leaves none
             _workspaces_cache_value, settled = _load_workspaces_uncached()
+            _workspaces_cache_of = began
             _workspaces_cache_until = None if settled else time.monotonic() + UNSETTLED_S
         return _workspaces_cache_value
 
@@ -1356,11 +1365,14 @@ def load_org_overrides() -> dict[str, OrgOverride]:
 
     Process-wide cached until an ``autonomy.org`` changed event.
     """
-    global _overrides_cache_value
+    global _overrides_cache_value, _overrides_cache_of
     with _cache_lock:
         _ensure_cache_context()
-        if _overrides_cache_value is None:
+        began = _overrides_generation
+        if _overrides_cache_value is None or _overrides_cache_of != began:
+            _overrides_cache_value = None       # a rebuild that fails leaves none
             _overrides_cache_value = _load_org_overrides_uncached()
+            _overrides_cache_of = began
         return _overrides_cache_value
 
 

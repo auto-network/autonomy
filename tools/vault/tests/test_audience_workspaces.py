@@ -13,6 +13,7 @@ resolver and the real runner launch route, as each member's own dashboard.
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
@@ -289,3 +290,42 @@ def test_a_group_workspace_is_not_carried_to_a_non_members_runner(org, monkeypat
 
     response, carried, sent = _runner_launch(monkeypatch, workspace, runner(b))
     assert response.status_code == 202 and len(carried) == 1 and len(sent) == 1
+
+
+# -- a write into a group while the workspaces are read -----------------------------
+
+
+def test_a_write_into_a_group_never_waits_for_a_reading_of_the_workspaces(org, monkeypatch):
+    """The reading waits for the group's view, which the write holds: were the
+    write to wait for the reading as well, both would stand still for good."""
+    _a, _b, _c, gid = _pair(org)
+    _save("group-ws", _workspace(env=_GROUP_ENV), group=gid)
+    reads, tells = threading.Event(), threading.Event()
+    whole = workspace_settings._load_workspaces_uncached
+
+    def reading():
+        reads.set()
+        assert tells.wait(20)
+        return whole()
+
+    def told(*, operation, snapshot, org):
+        if operation == "delete":                        # the replaced row goes, under the view's lock
+            tells.set()
+            reads.wait(20)
+        workspace_settings.invalidate_for_setting(snapshot["set_id"])
+
+    workspace_settings.invalidate_caches()
+    monkeypatch.setattr(workspace_settings, "_load_workspaces_uncached", reading)
+    monkeypatch.setattr(settings_ops, "_emit_hook", told)
+    found = {}
+    kept = workspace_settings._cache_lock                # two that stand still keep one of their own
+    workspace_settings._cache_lock = threading.RLock()
+    reader = threading.Thread(target=lambda: found.update(workspace_settings.load_workspaces()), daemon=True)
+    reader.start()
+    assert reads.wait(20)
+    writer = threading.Thread(target=lambda: org.write_audited("zebra-token", "new-value", group=gid), daemon=True)
+    writer.start()
+    writer.join(20), reader.join(5)
+    workspace_settings._cache_lock = kept
+    assert tells.is_set() and not writer.is_alive() and not reader.is_alive()
+    assert found["group-ws"].audience == gid

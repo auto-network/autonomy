@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import time
@@ -69,6 +70,44 @@ def test_workspace_cache_ignores_unrelated_setting_changes(monkeypatch):
     invalidate_for_setting(WORKSPACE_SET_ID)
     load_workspaces()
     assert rebuilds == 2
+    invalidate_caches()
+
+
+@pytest.mark.parametrize("read, uncached, changed", [
+    (workspace_settings.load_workspaces, "_load_workspaces_uncached", workspace_settings.WORKSPACE_SET_ID),
+    (workspace_settings.load_org_overrides, "_load_org_overrides_uncached", workspace_settings.ORG_SET_ID),
+])
+@pytest.mark.parametrize("clear", ["one", "all"])
+def test_clearing_waits_for_no_reading_and_a_change_meanwhile_is_not_lost(monkeypatch, read, uncached, changed, clear):
+    """Whoever writes may hold a lock the reading needs."""
+    stored, theirs, reading, clearing = {"is": "old"}, threading.Lock(), threading.Event(), threading.Event()
+    count = []
+
+    def rebuild():
+        found = {"found": stored["is"]}
+        count.append(found)
+        if len(count) == 1:
+            reading.set()
+            assert clearing.wait(20)
+        with theirs:
+            return (found, True) if uncached == "_load_workspaces_uncached" else found
+
+    def write():
+        with theirs:
+            stored["is"] = "new"
+            clearing.set()
+            workspace_settings.invalidate_caches() if clear == "all" else workspace_settings.invalidate_for_setting(changed)
+
+    monkeypatch.setattr(workspace_settings, uncached, rebuild)
+    monkeypatch.setattr(workspace_settings, "_cache_lock", threading.RLock())    # two that stand still keep this one
+    invalidate_caches()
+    reader, writer = threading.Thread(target=read, daemon=True), threading.Thread(target=write, daemon=True)
+    reader.start()
+    assert reading.wait(20)
+    writer.start()
+    writer.join(20), reader.join(5)
+    assert not writer.is_alive() and not reader.is_alive()
+    assert read() == {"found": "new"} and read() == {"found": "new"} and len(count) == 2
     invalidate_caches()
 
 
