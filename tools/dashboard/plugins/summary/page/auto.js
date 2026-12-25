@@ -5,11 +5,10 @@
 (function () {
   'use strict';
   var CSS = '#sv .au-b{flex:none;position:relative;width:46px;height:46px;margin-left:12px;display:grid;place-items:center;border-radius:23px;touch-action:manipulation}.au-b[hidden]{display:none!important}.au-b img{width:34px;height:34px;display:block;opacity:.82;transition:opacity .15s,transform .15s}#sv .au-b[aria-pressed=true] img{opacity:1;transform:scale(1.1)}.au-b i{position:absolute;right:4px;top:5px;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152);box-shadow:0 0 0 2px var(--bg)}.au-b~.orgs{padding-left:8px}'
-    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on{padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on>:not(.top):not(.au):not(.toast):not(.look){display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}}'
+    + '.au{display:none}#sv.au-soon>.au{display:flex;flex-direction:column;position:fixed;left:0;right:0;top:64px;bottom:0;visibility:hidden;pointer-events:none;z-index:-1}@media(max-width:899px){#sv.au-on{padding-bottom:env(safe-area-inset-bottom)}}#sv.au-on>:not(.top):not(.au):not(.toast):not(.look):not(.file_){display:none!important}#sv.au-on .orgs [aria-selected=true]{color:inherit}#sv.au-on .orgs [aria-selected=true] .id{filter:saturate(.35) brightness(.75)}#sv.au-on>.au{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}@media(min-width:900px){#sv.au-on>.au{height:calc(100vh - 64px)}}'
     + '.au-place{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}.au-none{margin:auto;padding:0 32px;font-size:17px;color:var(--sub);text-align:center;text-wrap:pretty}'
-    + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{max-height:34vh;overflow-y:auto;overscroll-behavior:contain;display:grid;gap:6px;padding:0 4px}.au-said:empty{display:none}.au-said p{margin:0;max-width:88%;text-wrap:pretty;overflow-wrap:anywhere}.au-said .me_{justify-self:end;font-size:15px;line-height:1.35;color:var(--sub);text-align:right}.au-said .it_{justify-self:start;font-size:17px;line-height:1.4;color:var(--ink);padding:2px 0 8px}.au-said .st_{justify-self:end;font-size:13.5px;color:var(--sub);padding-bottom:8px}'
-    + '.au-said .it_.new_{animation:au-new .5s ease-out}@keyframes au-new{from{opacity:0;transform:translateY(8px)}}@media(prefers-reduced-motion:reduce){.au-said .it_.new_{animation:none}}';
-  var A = null, on = false, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', known = {}, begun = false, LAST = 'sv.auto.page';
+    + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{display:flex;align-items:center;min-width:0;height:44px;margin:0 0 6px;border-radius:14px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));animation:au-new .25s ease-out}.au-said[hidden],.kb .au-said{display:none}#sv .au-t{flex:1;min-width:0;height:44px;padding:0 4px 0 16px;display:flex;align-items:center;gap:9px;background:none;border-radius:14px;font-size:15px;color:var(--sub);text-align:left}#sv .au-t.it_{font-size:16px;color:var(--ink)}.au-w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.au-d{flex:none;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}.au-s{flex:none;width:15px;height:15px;opacity:.8}.au-s svg,.au-x svg{display:block;width:100%;height:100%}.au-s.work_ svg{animation:au-turn 1.4s linear infinite}#sv .au-x{flex:none;width:44px;height:44px;display:grid;place-items:center;background:none;color:var(--sub)}.au-x i{width:15px;height:15px}@keyframes au-turn{to{transform:rotate(360deg)}}@keyframes au-new{from{opacity:0}}@media(prefers-reduced-motion:reduce){.au-said,.au-s.work_ svg{animation:none}}';
+  var A = null, on = false, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', away = {}, begun = false, LAST = 'sv.auto.page';
   function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
   function V() { return window.SUMMARY_VIEW; }
   function sv() { return document.getElementById('sv'); }
@@ -22,9 +21,10 @@
     var st = el('style'); st.textContent = CSS; document.head.appendChild(st);
     btn = el('button', 'au-b'); btn.type = 'button'; btn.onclick = function (e) { e.stopPropagation(); on ? close() : show(); };
     var top = sv().querySelector('.top'); top.insertBefore(btn, top.firstChild);
-    view = el('div', 'au'); view.setAttribute('role', 'region'); view.setAttribute('aria-label', 'Auto'); place = el('div', 'au-place'); said = el('div', 'au-said'); said.setAttribute('role', 'log');
+    view = el('div', 'au'); view.setAttribute('role', 'region'); view.setAttribute('aria-label', 'Auto'); place = el('div', 'au-place'); said = el('div', 'au-said'); said.setAttribute('role', 'log'); said.hidden = true;
     box = V().editor(send); box.to = function () { return A && A.to.ref; }; box.who = 'Auto'; box.placeholder = 'Say something to Auto'; box.draft('auto:' + A.to.ref);
     var low = el('div', 'au-low'); low.appendChild(said); low.appendChild(box); view.appendChild(place); view.appendChild(low); top.after(view);
+    if (window.ResizeObserver) new ResizeObserver(function () { if (window.SUMMARY_VIEW && SUMMARY_VIEW.low) SUMMARY_VIEW.low(); }).observe(low);      // what is said for a moment stands above the line, which stays to be tapped
     /* an organization that is chosen, also the one that was chosen before, leads back to the page */
     top.querySelector('.orgs').addEventListener('click', function (e) { if (on && e.target.closest('button')) close(); }, true);
   }
@@ -87,19 +87,38 @@
     drop_(); if (!on) return; on = false; if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
     shut(); place.textContent = ''; sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
   }
-  /* the last thing they said, how far it is, and what Auto answered to it: nothing earlier */
-  function lines() {
-    if (!A || !view) return; var l = (A.lines || []).slice(), i = l.length - 1; while (i > 0 && l[i].who !== 'you') i--;
+  /* Above the box one line and never more: the newest thing. What they said, with a small sign how far it is, or the beginning of what Auto answered. A tap
+   * opens all of it over the page, as everywhere; Dismiss puts it away, on all their computers, until something new is said. */
+  var SIGNS = { wait: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.6"/>', has: '<path d="M3.2 8.6l3 3 6.6-7"/>', work: '<path d="M8 2a6 6 0 1 1-6 6"/>' };
+  function icon(d, c) { var i = el('i', c); i.setAttribute('aria-hidden', 'true'); i.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>'; return i; }
+  function moved(l) { return l[l.length - 1].at; }
+  function newestTalk() {
+    var l = (A.lines || []).slice(), i = l.length - 1; while (i > 0 && l[i].who !== 'you') i--;
     sending = sending.filter(function (m) { return !l.some(function (x) { return x.who === 'you' && x.id === m.id; }); }); l = sending.length ? sending.slice(-1) : l.slice(Math.max(0, i));
-    var now = JSON.stringify([l, A.state]); if (now === drawn) return; var first = !drawn; drawn = now; said.textContent = '';
-    l.forEach(function (x) { var p = el('p', x.who === 'you' ? 'me_' : 'it_', x.text || (x.files && x.files.length ? (x.files.length > 1 ? 'Photos' : 'A photo') : '')); if (x.who !== 'you' && !first && !known[x.id]) p.classList.add('new_'); known[x.id] = 1; said.appendChild(p); });
-    var last = l[l.length - 1];
-    if (last && last.who === 'you') said.appendChild(el('p', 'st_', last.state === 'sending' ? 'Sending' : A.state === 'ended' ? 'Auto isn\u2019t running. It reads this when it is back.' : last.state === 'waiting' || last.state === 'pending' ? 'Not with Auto yet' : A.state === 'working' ? 'Auto is on it' : 'Auto has it'));
-    said.scrollTop = said.scrollHeight; read();
+    return l.length && !(away[l[0].id] >= moved(l)) ? l : [];
   }
-  /* seen once it has stood here for a moment, in front of them */
-  function read() { clearTimeout(seenT); if (!on || !unread()) return; seenT = setTimeout(function () { if (!on || document.hidden || !unread()) return; A.seen_at = newest().at; window.SUMMARY_TRANSPORT.seen({ ask: A.seen_key, at: A.seen_at, org: A.org }); button(); }, 1200); }
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) read(); });
+  function lines() {
+    if (!A || !view) return; var l = newestTalk(), now = JSON.stringify([l, A.state, unread()]); if (now === drawn) return; drawn = now; said.textContent = ''; said.hidden = !l.length; if (!l.length) return;
+    var first = l[0], last = l[l.length - 1], it = last.who !== 'you', answers = l.filter(function (x) { return x.who !== 'you'; }), t = el('button', 'au-t' + (it ? ' it_' : '')), w = el('span', 'au-w', String(last.text || '').replace(/\s+/g, ' ').trim() || (last.files && last.files.length ? (last.files.length > 1 ? 'Photos' : 'A photo') : ''));
+    t.type = 'button'; if (it && unread()) { t.appendChild(el('i', 'au-d')); t.setAttribute('aria-label', 'New reply: ' + w.textContent); }
+    if (!it) { var far = last.state === 'sending' ? ['wait', 'Sending'] : A.state === 'ended' ? ['wait', 'Auto isn\u2019t running. It reads this when it is back.'] : last.state === 'waiting' || last.state === 'pending' ? ['wait', 'Not with Auto yet'] : A.state === 'working' ? ['work', 'Auto is on it'] : ['has', 'Auto has it'];
+      if (A.state === 'ended' && last.state !== 'sending') w.textContent = far[1]; t.setAttribute('aria-label', w.textContent === far[1] ? far[1] : w.textContent + '. ' + far[1]); t.title = far[1]; }
+    t.appendChild(w); if (!it) t.appendChild(icon(SIGNS[far[0]], 'au-s ' + far[0] + '_')); said.appendChild(t);
+    var m = { id: first.id, text: first.who === 'you' ? first.text : '', files: first.files || [], at: first.at, to: A.to, state: first.state, earlier: answers.slice(0, -1), reply: answers[answers.length - 1] };
+    t.onclick = function (e) { e.stopPropagation(); V().readAll(answers.length ? m : { id: m.id, text: m.text, files: m.files, at: m.at, to: m.to, earlier: [], reply: null }, 'Auto', t, function () { box.box.focus({ preventScroll: true }); }); read(true); };
+    if (V().readMore && answers.length) V().readMore(m);
+    if (/^msg:/.test(first.id)) { var x = el('button', 'au-x'); x.type = 'button'; x.setAttribute('aria-label', 'Dismiss'); x.appendChild(icon('<path d="M4 4l8 8M12 4l-8 8"/>')); x.onclick = function (e) { e.stopPropagation(); dismiss(l); }; said.appendChild(x); }
+    if (it && answers.length < 2) requestAnimationFrame(function () { if (w.isConnected && w.scrollWidth <= w.clientWidth + 1 && !/\n/.test(String(last.text).trim())) read(); });      /* it stands there whole: that is reading it */
+  }
+  function dismiss(l) {
+    var id = l[0].id, at = moved(l), rest = {}; (A.lines || []).forEach(function (x) { var k = x.who === 'you' ? x.id : x.id.replace(/\/\d+$/, ''); if (k !== id && /^msg:/.test(k) && !(rest[k] >= x.at)) rest[k] = x.at; });
+    away[id] = at; if (unread()) seen(); drawn = ''; lines(); box.box.blur && box.box.blur();
+    window.SUMMARY_TRANSPORT.dismissMessage({ id: id, at: at, with: rest, org: A.org }).then(null, function (e) { if (/ 404$/.test(e && e.message)) return; delete away[id]; drawn = ''; lines(); V().say(window.SUMMARY_SORRY(e, 'That didn\u2019t work. It is back.')); });
+  }
+  /* seen once it has been opened, or has stood here whole for a moment, in front of them */
+  function seen() { A.seen_at = newest().at; window.SUMMARY_TRANSPORT.seen({ ask: A.seen_key, at: A.seen_at, org: A.org }); button(); }
+  function read(now) { clearTimeout(seenT); if (!on || !unread()) return; if (now) { seen(); drawn = ''; lines(); return; } seenT = setTimeout(function () { if (!on || document.hidden || !unread()) return; seen(); drawn = ''; lines(); }, 1200); }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { drawn = ''; if (on) lines(); } });
   function send(text, files) {
     var m = { id: 'local' + Date.now(), who: 'you', text: text, files: [], at: new Date().toISOString(), state: 'sending' }; sending.push(m); lines();
     return Promise.resolve(files).then(function (got) {

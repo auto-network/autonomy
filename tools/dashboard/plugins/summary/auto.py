@@ -49,9 +49,10 @@ def who(row: dict | None = None) -> dict:
 
 
 def for_page(them: dict, rows: list[tuple[str, dict]], state: str, said: Callable[[str, dict], list[dict]],
-             talk: Callable[[list[dict]], dict]) -> dict[str, Any]:
+             talk: Callable[[list[dict]], dict], away: dict[str, str] | None = None) -> dict[str, Any]:
     """What the page gets: {org, to, state, design, machine, opens?, lines, seen_key?, seen_at?}."""
-    lines = [x for k, r in rows if is_its(r) for x in said(k, r)]
+    # What they dismissed stays away until something new is said to it, as with every message (messages.for_page).
+    lines = [x for k, r in rows if is_its(r) and (away or {}).get(f"away:msg:{k}", "") < ((r.get("replies") or [])[-1:] or [r])[0]["at"] for x in said(k, r)]
     return {"org": them["org"], "to": {"ref": them["session"], "label": "Auto"}, "state": state, "design": them["design"],
             "machine": them["session"].partition("@")[2], **({"opens": True} if them.get("opens") else {}),
             **talk(sorted(lines, key=lambda y: (y["at"], y["who"] == "them"))[-LINES:])}

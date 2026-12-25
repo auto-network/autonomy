@@ -2965,7 +2965,7 @@ def page_auto() -> dict | None:
             return None
         them["session"] = succession().follow(them["org"], them["session"])
         seen = seen_book().all() or {}
-        return auto.for_page(them, message_service().current(them["org"]), session_state(them["session"]), _said, lambda lines: _talk(lines, seen))
+        return auto.for_page(them, message_service().current(them["org"]), session_state(them["session"]), _said, lambda lines: _talk(lines, seen), seen)
     except Exception:  # noqa: BLE001 — the page stands without it
         logger.warning("summary: Auto is unreadable", exc_info=True)
         return {"unreadable": True}

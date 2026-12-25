@@ -63,6 +63,16 @@ def test_the_front_page_opens_on_it_only_with_its_own_switch(opens, says):
     assert auto.for_page(them, [], "idle", lambda k, r: [], lambda lines: {"lines": lines}).get("opens", False) is says
 
 
+def test_what_they_dismissed_stays_away_until_something_new_is_said():
+    row = {"place": dict(auto.PLACE), "text": "Hello", "at": "2026-12-22T21:00:00Z", "replies": [{"text": "Yes?", "at": "2026-12-22T21:05:00Z"}]}
+    def lines(away, r=row):
+        return auto.for_page(auto.who(ROW), [("k1", r)], "idle", lambda k, r: [{"at": r["at"], "who": "you"}], lambda l: {"lines": l}, away)["lines"]
+    assert len(lines({})) == len(lines(None)) == len(lines({"away:msg:k1": "2026-12-22T21:04:00Z"})) == 1
+    assert lines({"away:msg:k1": "2026-12-22T21:05:00Z"}) == []
+    more = {**row, "replies": [*row["replies"], {"text": "One thing more", "at": "2026-12-22T21:09:00Z"}]}
+    assert len(lines({"away:msg:k1": "2026-12-22T21:05:00Z"}, more)) == 1
+
+
 def test_an_unreadable_row_takes_nothing_else_with_it(w, monkeypatch):
     monkeypatch.setattr(auto, "read", lambda: 1 / 0)
     s = runtime.build_state()
