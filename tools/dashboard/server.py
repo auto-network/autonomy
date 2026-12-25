@@ -24665,7 +24665,9 @@ async def api_graph_settings_check(request):
             {"error": f"{type(exc).__name__}: {exc}"}, status_code=502,
         )
     return JSONResponse({
-        "findings": [asdict(finding) for finding in findings],
+        # starts_without only when set: an older client doesn't know it.
+        "findings": [{k: v for k, v in asdict(finding).items()
+                      if k != "starts_without" or v} for finding in findings],
         "satisfied": [asdict(item) for item in satisfied],
     })
 

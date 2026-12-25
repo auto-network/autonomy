@@ -1379,11 +1379,20 @@ class HttpClient:
         from .settings_ops import CheckFinding
         from .settings_ops import CheckPassed
 
+        from dataclasses import fields
+
         org = _resolve_client_org_arg(org)
         result = self._get_settings_member(set_id, key, "check", org=org)
+
+        # A dashboard newer than this checkout may send fields it doesn't
+        # know yet; they are passed over rather than stopping the check.
+        def known(cls, item):
+            names = {f.name for f in fields(cls)}
+            return cls(**{k: v for k, v in item.items() if k in names})
+
         return (
-            [CheckFinding(**item) for item in result.get("findings", [])],
-            [CheckPassed(**item) for item in result.get("satisfied", [])],
+            [known(CheckFinding, item) for item in result.get("findings", [])],
+            [known(CheckPassed, item) for item in result.get("satisfied", [])],
         )
 
     def contested_keys(self, set_id, *, org):
