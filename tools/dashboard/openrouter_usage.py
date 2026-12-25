@@ -1,9 +1,8 @@
 """What the OpenRouter key has spent, what is left and what caps it (auto-ks1kt).
 
-Sessions hold this key and can call OpenRouter without passing through the
-dashboard, so OpenRouter's own figures are the only complete ones. They are
-read with the other usage readings, on the one machine that takes those, and
-kept in the same set of rows. The key is never logged.
+The figures are read as those of every dollar account (tools.dashboard.billing).
+Here is what follows from them for this one: its row for the menu and the
+operator's cards.
 
 A cap is whatever OpenRouter enforces for the key: its own credit limit or a
 budget of its workspace. The operator gets one card when there is none, and
@@ -11,17 +10,11 @@ one when the balance is nearly gone; at most one of each in a month.
 """
 from __future__ import annotations
 
-import json
-import logging
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from tools.dashboard import harness_usage_settings as hus
-
-logger = logging.getLogger(__name__)
+from tools.dashboard import billing, harness_usage_settings as hus
 
 HARNESS = "openrouter"
 IDENTITY = "api-key"
@@ -30,57 +23,14 @@ CARD_ACTION = "openrouter-key"
 LOW_BALANCE_USD = 2.0
 #: A small limit is not low from the start: a fifth of it, at most the above.
 LOW_LIMIT_SHARE = 0.2
-TIMEOUT_S = 15
 
 
-class ReadFailed(RuntimeError):
-    """The figures could not be read; the message carries no secret."""
-
-
-def _get(path: str, key: str, *, opener: Callable[..., Any] = urllib.request.urlopen) -> dict[str, Any]:
-    from tools.inference.openrouter import BASE
-    request = urllib.request.Request(BASE + path, headers={"Authorization": f"Bearer {key}"})
-    try:
-        with opener(request, timeout=TIMEOUT_S) as response:
-            data = json.loads(response.read()).get("data")
-    except urllib.error.HTTPError as exc:
-        raise ReadFailed(f"{path} answered HTTP {exc.code}") from None
-    except (OSError, ValueError, AttributeError) as exc:
-        raise ReadFailed(f"{path}: {type(exc).__name__}") from None
-    if not isinstance(data, dict):
-        raise ReadFailed(f"{path} answered without data")
-    return data
-
-
-def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def spend_of(key: dict[str, Any], credits: dict[str, Any]) -> dict[str, Any]:
-    """The figures kept, from ``/key`` and ``/credits``. The cap is the one
-    that would refuse a call first, as OpenRouter names it."""
-    first = key.get("effective_budget")
-    if isinstance(first, dict) and _number(first.get("limit_usd")) is not None:
-        cap = {"limit": _number(first["limit_usd"]), "limit_remaining": _number(first.get("remaining_usd")),
-               "limit_reset": first.get("reset_interval"), "resets_at": first.get("resets_at"),
-               "limit_by": str(first.get("scope") or "unnamed")}
-    else:
-        cap = {"limit": _number(key.get("limit")), "limit_remaining": _number(key.get("limit_remaining")),
-               "limit_reset": key.get("limit_reset"), "resets_at": None,
-               "limit_by": None if key.get("limit") is None else "key"}
-    bought, used = _number(credits.get("total_credits")), _number(credits.get("total_usage"))
-    return {"usage_daily": _number(key.get("usage_daily")), "usage_monthly": _number(key.get("usage_monthly")), **cap,
-            "balance": None if bought is None or used is None else round(bought - used, 6)}
-
-
-def _credential() -> str | None:
-    from agents.session_launcher import _resolve_credential
-    from tools.dashboard.plugins.summary import librarian
-    try:
-        return _resolve_credential(str(librarian.SettingsStore().config().get("credential") or ""))
-    except Exception as exc:  # noqa: BLE001 — never format it: it may name the value
-        logger.warning("openrouter usage: the key could not be opened (%s)", type(exc).__name__)
-        return None
+def spend_of(reading: dict[str, Any]) -> dict[str, Any]:
+    """A reading (billing.openrouter) in the words of the row the menu draws."""
+    usd = billing.usd
+    return {"usage_daily": usd(reading, "today"), "usage_monthly": usd(reading, "month"), "limit": usd(reading, "limit"),
+            "limit_remaining": usd(reading, "left_of_limit"), "limit_reset": reading.get("every"), "resets_at": reading.get("resets_at"),
+            "limit_by": reading.get("limit_by"), "balance": usd(reading, "balance")}
 
 
 def stored() -> dict[str, Any] | None:
@@ -89,28 +39,12 @@ def stored() -> dict[str, Any] | None:
     return next((m.payload for m in members if m.key == ROW_KEY and isinstance(m.payload, dict)), None)
 
 
-def refresh(*, updated_at: str, upsert_by_key: Callable[..., Any], credential: Callable[[], str | None] = _credential,
-            get: Callable[[str, str], dict[str, Any]] = _get) -> dict[str, Any] | None:
-    """Take one reading and keep it. A failed one leaves the last in place,
-    which carries the time it was taken; with none, the row says why."""
-    existing = stored()
-    if hus.reading_is_fresh(existing, max_age_seconds=hus.HARNESS_USAGE_CACHE_TTL.total_seconds()):
-        return None
-    key = credential()
-    if not key:
-        return None
-    row = {"harness": HARNESS, "identity_id": IDENTITY, "identity_label": "API key", "source": "key_api",
-           "updated_at": updated_at, "windows": {}}
-    try:
-        spend = spend_of(get("/key", key), get("/credits", key))
-    except ReadFailed as exc:
-        logger.warning("openrouter usage: %s", exc)
-        if existing is None:
-            hus.publish_if_changed(ROW_KEY, {**row, "status": "unavailable", "note": str(exc)[:200]},
-                                   upsert_by_key=upsert_by_key)
-        return None
-    hus.publish_if_changed(ROW_KEY, {**row, "status": "ok", "spend": spend}, upsert_by_key=upsert_by_key)
-    return spend
+def follow(reading: dict[str, Any], *, updated_at: str, upsert_by_key: Callable[..., Any]) -> None:
+    """What a new reading changes: the menu's row, and the operator's cards."""
+    spend = spend_of(reading)
+    hus.publish_if_changed(ROW_KEY, {"harness": HARNESS, "identity_id": IDENTITY, "identity_label": "API key", "source": "key_api",
+                                     "updated_at": updated_at, "windows": {}, "status": "ok", "spend": spend}, upsert_by_key=upsert_by_key)
+    tell_operator(spend)
 
 
 # ── the operator's cards ────────────────────────────────────────
@@ -175,49 +109,3 @@ def tell_operator(spend: dict[str, Any], *, now: float | None = None) -> None:
         action = (row.get("submitted") or {}).get("action") or {}
         if action.get("kind") == CARD_ACTION and row.get("state") == "shown" and action.get("about") not in wanted:
             svc.withdraw(of, key)
-
-
-def tick(*, updated_at: str, upsert_by_key: Callable[..., Any]) -> None:
-    """One reading and what follows from it. Never raises: the other usage
-    readings are taken in the same pass."""
-    try:
-        spend = refresh(updated_at=updated_at, upsert_by_key=upsert_by_key)
-        if spend is not None:
-            tell_operator(spend)
-    except Exception:  # noqa: BLE001
-        logger.exception("openrouter usage: the reading was not taken")
-
-
-# ── against the ledger ──────────────────────────────────────────
-
-def report(row: dict[str, Any] | None, recorded: list[dict[str, Any] | None]) -> dict[str, Any] | None:
-    """OpenRouter's figures beside what the ledger recorded on the same UTC
-    day, up to the reading. ``unexplained`` is what no recorded call accounts
-    for; None when a machine did not say what it recorded."""
-    spend = (row or {}).get("spend")
-    if not isinstance(spend, dict) or not spend:
-        return None
-    out = {**spend, "read_at": reading_epoch(row), "recorded_daily": None, "unpriced": None, "unexplained": None}
-    if all(isinstance(r, dict) for r in recorded):
-        out["recorded_daily"] = round(sum(r["cost_usd"] for r in recorded), 6)
-        out["unpriced"] = sum(r["cost_unknown"] for r in recorded)
-        if spend.get("usage_daily") is not None:
-            out["unexplained"] = round(max(0.0, spend["usage_daily"] - out["recorded_daily"]), 6)
-    return out
-
-
-def reading_epoch(row: dict[str, Any] | None) -> float | None:
-    return hus.reading_epoch(row) if row else None
-
-
-def words(r: dict[str, Any]) -> str:
-    """One line for a terminal."""
-    money = lambda v: "unknown" if v is None else f"${v:.2f}"
-    cap = "no cap" if r.get("limit") is None else (
-        f"{money(r.get('limit_remaining'))} left of {money(r['limit'])} {r.get('limit_reset') or 'in total'} ({r.get('limit_by')})")
-    out = f"OpenRouter: {money(r.get('usage_daily'))} today, {cap}, balance {money(r.get('balance'))}"
-    if r.get("unexplained") is not None:
-        out += f"; {money(r['unexplained'])} of today is not explained by a recorded call"
-    if r.get("read_at"):
-        out += f" (read {datetime.fromtimestamp(r['read_at'], tz=timezone.utc):%m-%d %H:%M}Z)"
-    return out

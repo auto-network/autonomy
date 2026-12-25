@@ -420,8 +420,8 @@ def test_commits_are_matched_by_the_session_in_their_provenance(monkeypatch):
            + "c" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fUnsigned s1\x1f\x1e\n"
            + "d" * 40 + "\x1f2026-12-22T21:00:00+00:00\x1fAnother organization's s1\x1fautonomy://persona2/s1/4\x1e\n")
     monkeypatch.setattr(projects.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": out}))
-    assert [c["subject"] for c in projects.landed_commits("persona", {"s1"})] == ["Ours"]
-    assert projects.landed_commits(None, {"s1"}) == []          # who the operator is there isn't known
+    assert [c["subject"] for c in projects.landed_commits({"persona"}, {"s1"})] == ["Ours"]
+    assert projects.landed_commits(set(), {"s1"}) == []          # who the operator is there isn't known
 
 
 def test_the_prompt_renders_with_the_real_renderer():

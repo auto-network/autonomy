@@ -12,7 +12,7 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
     openFirstTime('alice',alicePort);
     browser('alice','set','viewport','1280','900');
   });
-  // The new onboarding (2026-12-23), up to the organization step.
+  // The first set-up, up to the organization step.
   onboardToOrganization('alice',{name:'Alice',password},(label,fn)=>withStep('alice',label,fn));
   withStep('alice','open personal notes',()=>{
     browser('alice','open','https://localhost:'+alicePort+'/voice-notes');

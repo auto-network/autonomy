@@ -75,7 +75,8 @@ async function registerFoundedOrganization({
   const result = await responseJson(response);
   if (!response.ok || result.ok === false) {
     // The dashboard's own refusal has words, also when it couldn't reach the registry.
-    throw result.error && response.status !== 401 ? new Error(result.error) : unanswered(response);
+    throw result.error && response.status !== 401
+      ? Object.assign(new Error(result.error), { refusal: result.refusal, reached: result.reached }) : unanswered(response);
   }
   const binding = result.binding || null;
   if (binding && binding.org_uuid && binding.org_uuid !== orgId) {

@@ -156,7 +156,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import crosstalk_delivery, session_harness
-from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
+from tools.dashboard import auto_choice, first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -274,6 +274,7 @@ from tools.dashboard.plugin_api.session_contributions import (  # noqa: E402
 # loop itself starts inside the lifespan hook.
 from tools.dashboard import settings_mediator as _settings_mediator  # noqa: E402, F401
 from tools.dashboard import harness_usage_settings as _harness_usage_settings  # noqa: E402, F401
+from tools.dashboard.billing import accounts as _billing_accounts  # noqa: E402, F401
 from tools.dashboard import harness_bootstrap as _harness_bootstrap  # noqa: E402, F401
 from tools.dashboard import session_upload_settings as _session_upload  # noqa: E402, F401
 from tools.dashboard import session_orientation_settings as _session_orientation_settings  # noqa: E402, F401
@@ -6509,16 +6510,12 @@ _MAX_BROADCAST_IDLE_SECS = 21600  # 6 hours
 _MAX_CROSSTALK_MESSAGE_CHARS = 8000
 
 
-#: The block's closing tag as a reader may take it: any case, blanks inside.
-_CLOSES_CROSSTALK = re.compile(r"<\s*/\s*crosstalk\b", re.IGNORECASE)
-
-
 def _validate_crosstalk_message(message: str) -> str | None:
     """Return a validation error for an outbound CrossTalk body, if any."""
     if not message or len(message) > _MAX_CROSSTALK_MESSAGE_CHARS:
         return f"message must be 1-{_MAX_CROSSTALK_MESSAGE_CHARS} characters"
-    if _CLOSES_CROSSTALK.search("".join(ch for ch in message if ch.isprintable() or ch.isspace())):
-        return "message must not contain </crosstalk>"
+    if crosstalk_delivery.closes_block(message):
+        return crosstalk_delivery.CLOSES_BLOCK
     return None
 
 
@@ -10467,6 +10464,27 @@ def _org_operator_persona(org: str | None) -> str | None:
     return None
 
 
+def _org_mark(org: str | None) -> str | None:
+    """The id of *org* as the person's own record of it has it: what a commit
+    line names. None when they have no record of it, never another
+    organization's."""
+    try:
+        from tools.graph import org_ops
+        row = org_ops.own_row_in(org) if org else None
+    except Exception:
+        logger.warning("the person's record of %s can't be read", org, exc_info=True)
+        return None
+    return row[0] if row else None
+
+
+def _org_marks(org: str | None) -> set[str]:
+    """:func:`_org_mark`, and what stood in its place in commits made before
+    it: to know those again (projects.COMMIT_DAYS). Empty when the person has
+    no record of *org*: then no commit is known to be of it."""
+    mark = _org_mark(org)
+    return {mark, _org_operator_persona(org)} - {None} if mark else set()
+
+
 def _session_current_turn(jsonl_path: str | None) -> int | None:
     """Canonical turn number the session's transcript is on right now.
 
@@ -10516,7 +10534,7 @@ async def api_session_provenance_stamp(request):
     session = dashboard_db.get_session(tmux_name)
     jsonl_path = session.get("jsonl_path") if session else None
     turn = await asyncio.to_thread(_session_current_turn, jsonl_path)
-    persona = _org_operator_persona(org) or "operator"
+    persona = _org_mark(org) or "operator"
     locator = (
         f"autonomy://{persona}/{tmux_name}/{turn if turn is not None else '-'}"
     )
@@ -16669,11 +16687,21 @@ def _welcome_gate_open() -> bool:
 
 def _new_order() -> bool:
     """Whether the set-up runs in the new order: the name and picture first,
-    the password only at the final address (onboarding.new_order). An
-    unreadable switch is off."""
+    the password only at the final address (onboarding.new_order). It does
+    unless somebody switched it off; an unreadable switch is no such thing."""
     try:
         from tools.dashboard import feature_flags
-        return feature_flags.is_enabled("onboarding.new_order", default=False)
+        return feature_flags.is_enabled("onboarding.new_order", default=True)
+    except Exception:
+        return True
+
+
+def _your_auto() -> bool:
+    """Whether the set-up's name page lets one choose how Auto looks and
+    sounds (onboarding.auto). Not unless somebody switched it on."""
+    try:
+        from tools.dashboard import feature_flags
+        return feature_flags.is_enabled("onboarding.auto", default=False)
     except Exception:
         return False
 
@@ -16796,6 +16824,7 @@ async def page_welcome_fragment(request):
             # The set-up in the new order (onboarding.new_order): one switch,
             # read here only, carried to the page.
             "new_order": await asyncio.to_thread(_new_order),
+            "your_auto": await asyncio.to_thread(_your_auto),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -17007,6 +17036,9 @@ async def page_unlock(request):
     if not unlock_routes.human_auth_enrolled():
         return RedirectResponse(
             url=unlock_routes.sanitize_next(request.query_params.get("next")))
+    if not fleet_root and await asyncio.to_thread(unfinished_setup.unfinished):
+        # No password exists yet that could be asked for.
+        return RedirectResponse(url="/welcome", status_code=303)
     if not fleet_root \
             and unlock_routes.session_from_request(request) is not None:
         # A signed-in browser still gets the card while the vault is locked:
@@ -20885,8 +20917,7 @@ def _publish_harness_usage_snapshot() -> None:
     _expire_cold_codex_usage_row(
         dashboard_db.get_live_sessions(), updated_at=updated_at,
     )
-    from tools.dashboard import openrouter_usage
-    openrouter_usage.tick(updated_at=updated_at, upsert_by_key=graph_ops.upsert_by_key)
+    _billing_accounts.tick(updated_at=updated_at, upsert_by_key=graph_ops.upsert_by_key)
 
 
 def _fleet_usage_maintenance_allowed() -> tuple[bool, str]:
@@ -25767,6 +25798,13 @@ async def api_agent_action_dispatch(request):
                 {"error": "target_session_name required for Send To"},
                 status_code=400,
             )
+        # A session's own token reaches with Send To whom it reaches with
+        # CrossTalk: the note is pasted into that session just the same.
+        # It names a session here by its plain name, whoever asks.
+        from tools.graph.schemas.personal_session_presence import is_tmux_name
+        if not is_tmux_name(target_session_name) or principal.org_bound and await asyncio.to_thread(
+                _crosstalk_hidden, request, dispatched_by_session, target_session_name):
+            return JSONResponse({"error": f"target session not found: {target_session_name}"}, status_code=404)
         primer = _build_send_to_primer(
             asset={
                 "id": asset_id,
@@ -25784,6 +25822,8 @@ async def api_agent_action_dispatch(request):
             },
             custom_message=custom_message,
         )
+        if crosstalk_delivery.closes_block(primer):         # the title goes in as well
+            return JSONResponse({"error": crosstalk_delivery.CLOSES_BLOCK}, status_code=400)
         ok, err = await _send_to_via_crosstalk(
             target_session=target_session_name,
             sender_session=dispatched_by_session or "dashboard",
@@ -27608,6 +27648,7 @@ routes = [
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,
+    *auto_choice.routes,
     Route("/api/dispatch/limits", api_dispatch_limits_get),
     Route("/api/dispatch/limits", api_dispatch_limits_post, methods=["POST"]),
     Route("/api/dispatch/resume", api_dispatch_resume, methods=["POST"]),

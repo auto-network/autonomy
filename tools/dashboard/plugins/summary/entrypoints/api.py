@@ -520,8 +520,22 @@ async def post_answer(request: Request) -> JSONResponse:
     org = await _found(rt.card_org, key, n, str(body.get("org") or ""))
     if isinstance(org, JSONResponse):
         return org
+    page = _page_seen(body) if rt.pages_shown() else None
+    if page:                                    # yes to a page: its words are the ones that are stored here, never what a page says
+        from tools.dashboard.plugins.summary import page_words
+
+        def agreed() -> dict:
+            try:
+                return rt.page_words().agreed(org, key, page["n"], page["revision"])
+            except page_words.Refused as exc:
+                return {"error": str(exc)}
+        page = await _act(rt, agreed)
+        if isinstance(page, JSONResponse):
+            return page
+        if "error" in page:
+            return JSONResponse({"status": "changed", **page})
     out = await _act(rt, lambda: rt.ask_service().answer(org, key, option, str(body.get("text") or ""), by, str(body.get("asked") or ""), files,
-                                                         n=n, waited=body.get("waited") is True, instead=instead))
+                                                         n=n, waited=body.get("waited") is True, instead=instead, page=page))
     if isinstance(out, JSONResponse):
         return out
     if out.get("status") == "working":          # its session has begun: what they wrote goes to it as a message, under the same number
@@ -658,12 +672,24 @@ async def post_message(request: Request) -> JSONResponse:
         return _err("that session is not on the summary page", 404)
     principal = api_auth.principal_from_request(request)
     out = await _act(rt, lambda: rt.message_service().send(
-        org, to=ref, text=text, place=messages.place_of(body),
+        org, to=ref, text=text, place=_with_page(rt, org, messages.place_of(body), _page_seen(body)),
         by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(),
         showing=messages.showing_of(body), files=files, n=n))
     if isinstance(out, JSONResponse):
         return out
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
+
+
+def _with_page(rt, org: str, place: dict, seen: dict | None) -> dict:
+    """*place*, with the line of the card's page they meant and what it said then."""
+    if not seen or place["kind"] != "card" or not rt.pages_shown():
+        return place
+    from tools.dashboard.plugins.summary import page_words
+    row, back = rt.page_words().store.get(org, place["ref"]), rt.page_words().backs.get(org, place["ref"])
+    if not row or row["revision"] != seen["revision"]:
+        return place
+    said = (page_words.as_seen(row, back, seen["n"]) or page_words.words(row, back)).get(seen["place"])
+    return {**place, "page": {"n": seen["n"], **({"place": seen["place"], "words": said} if said is not None else {})}}
 
 
 async def _to_auto(request: Request, body: dict, text: str, files: list[dict]) -> JSONResponse:
@@ -1018,6 +1044,90 @@ async def post_say(request: Request) -> JSONResponse:
     out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", body.get("text"), body.get("more"), on=on, how=how,
                                   read=body.get("read") if isinstance(body.get("read"), str) else "")
     return JSONResponse(out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
+
+
+async def ask_page(request: Request) -> JSONResponse:
+    """The page on a card of the calling session (page_words.py): GET how its words
+    stand, POST {design, state?} hands it over, POST {words: {place: words}} says some
+    places in other words. Words only: nothing here takes a page's code."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    session, org = who
+    rt = _asks()
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
+    key = await asyncio.to_thread(_own_key, rt, org, session, request.path_params["ask_id"])
+    if not key:
+        return _err("no card of yours with that id (graph ask list)", 404)
+    from tools.dashboard.plugins.summary import page_words
+    if not rt.pages_shown():
+        return _err("Cards can't show a page yet. Give the design with your question: graph ask … --design ID.", 409)
+    pages = rt.page_words()
+    try:
+        if request.method == "GET":
+            return JSONResponse(await asyncio.to_thread(pages.stands, org, key))
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err("body must be JSON", 400)
+        body = body if isinstance(body, dict) else {}
+        if "words" in body:
+            return JSONResponse(await asyncio.to_thread(pages.change, org, key, body["words"]))
+        return JSONResponse(await asyncio.to_thread(pages.hand_over, org, key, str(body.get("design") or ""), str(body.get("state") or "")))
+    except page_words.Refused as exc:
+        return _err(str(exc), 400)
+
+
+def _page_seen(body: dict) -> dict | None:
+    """Which page they were looking at, as theirs says it: {n, revision, place?}; None when none."""
+    page = body.get("page")
+    if not isinstance(page, dict) or not isinstance(page.get("n"), int) or isinstance(page["n"], bool):
+        return None
+    return {"n": page["n"], "revision": str(page.get("revision") or "")[:80], "place": str(page.get("place") or "")[:80]}
+
+
+async def post_page_back(request: Request) -> JSONResponse:
+    """The operator puts the last change on a card's page back: {ask, page: {n}}. The
+    words are as before at once, and the session is told."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        key, named, seen = str(body.get("ask") or ""), str(body.get("org") or ""), _page_seen(body)
+    except (ValueError, AttributeError):
+        return _err("ask and page.n required", 400)
+    if ":" not in key or not seen:
+        return _err("ask and page.n required", 400)
+    n = _number(body)
+    if isinstance(n, JSONResponse):
+        return n
+    rt = _asks()
+    if not rt.pages_shown():
+        return _err("Cards show no page here.", 409)
+    org = await _found(rt.card_org, key, n, named)
+    if isinstance(org, JSONResponse):
+        return org
+    from tools.dashboard.plugins.summary import page_words
+    principal = api_auth.principal_from_request(request)
+
+    def put_back() -> dict:
+        try:
+            out = rt.page_words().undo(org, key, seen["n"])
+        except page_words.Refused as exc:
+            return {"status": "changed", "error": str(exc)}
+        card = rt.ask_service().card(org, key)
+        # Under one name for this change, however often it is sent: the session hears of it once.
+        rt.message_service().send(org, to=card["session_ref"], text=out["said"], by=principal.persona_id or principal.subject or "operator",
+                                  machine_tag=librarian.machine_tag(), n=f"page-back.{answers.digest(key, out['revision'], str(seen['n']))}",
+                                  place={"kind": page_words.KIND, "ref": key, "about": card["ask"][:120], "n": seen["n"]})
+        return {k: v for k, v in out.items() if k != "said"}
+    from tools.dashboard.plugins.summary import answers
+    out = await _act(rt, put_back)
+    if isinstance(out, JSONResponse):
+        return out
+    return JSONResponse(out, status_code=409 if out["status"] == "changed" else 200)
 
 
 async def post_answers(request: Request) -> JSONResponse:
@@ -1996,6 +2106,8 @@ async def summary_page(request: Request):
         f"<script src=\"/static/plugins/summary/page/card-talk.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/document.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/auto-frame.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/control.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/card-page.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/auto.js?v={version}\"></script>"
         + body + "<template id=\"page-end\"></template></body></html>")
 
@@ -2334,6 +2446,7 @@ routes: list[Route] = [
     Route("/api/summary/asks", get_my_asks, methods=["GET"]),
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/keep", post_keep, methods=["POST"]),
+    Route("/api/summary/ask/{ask_id}/page", ask_page, methods=["GET", "POST"]),
     Route("/api/summary/adopt", post_adopt, methods=["POST"]),
     Route("/api/summary/handover", post_handover, methods=["POST"]),
     Route("/api/summary/succeed", post_succeed, methods=["POST"]),
@@ -2367,6 +2480,7 @@ routes: list[Route] = [
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),
     Route("/api/summary/better", post_better, methods=["POST"]),
+    Route("/api/summary/page/back", post_page_back, methods=["POST"]),
     Route("/api/summary/line", post_line, methods=["POST"]),
     Route("/api/summary/stopped/away", post_stopped_away, methods=["POST"]),
     Route("/api/summary/dismiss", post_dismiss, methods=["POST"]),

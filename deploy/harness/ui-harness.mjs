@@ -322,34 +322,35 @@ function fill(person,values){
     return true;
   })()`);
 }
-// The first-run onboarding (2026-12-23), from the first screen to its
-// organization step (Create an organization / Just me for now / I have an
-// invitation): the splash or Begin, name and password, Reach your dashboard
-// (This computer only), Secure your account (the recovery code saved, the
-// passkey skipped), Your vault. One place for workflow.mjs and
-// fleet-workflow.mjs. Returns the recorded address; with stopAtReach it stops
-// at Reach your dashboard, before a choice is made there.
+// The first set-up, from the first screen to its organization step (Create an
+// organization / Just me for now / I have an invitation): the splash, the
+// name, Reach your dashboard (This computer only), Three ways back in (the
+// recovery code saved, the password, no passkey), Your vault. One place for
+// workflow.mjs and fleet-workflow.mjs. Returns the recorded address; with
+// stopAtReach it stops at Reach your dashboard, before a choice is made there.
 function onboardToOrganization(person,{name,password,stopAtReach=false},step=(label,fn)=>fn()){
   // The first page after a cold start can still be loading when the set-up
   // code is accepted; an evaluation started in it can hang past the browser
   // tool's own 30 s. The tool's element wait first (twice at most), then the
   // tap, bounded below that limit.
-  step('wait '+person+' welcome',()=>{const first='[data-testid="welcome-get-started"], [data-testid="welcome-begin"]';try{browser(person,'wait',first);}catch(error){browser(person,'wait',first);}});
-  step('begin '+person+' onboarding',()=>tap(person,'[data-testid="welcome-get-started"], [data-testid="welcome-begin"]','#onboarding-name',undefined,20000));
-  step('submit '+person+' identity',()=>{fill(person,{'#onboarding-name':name,'#onboarding-password':password,'#onboarding-password2':password});
-    return tap(person,'#onboarding-primary','[data-testid="welcome-reach-local"]','#onboarding-error',60000);});
+  step('wait '+person+' welcome',()=>{const first='[data-testid="welcome-get-started"], [data-testid="welcome-name"]';try{browser(person,'wait',first);}catch(error){browser(person,'wait',first);}});
+  // The splash is shown once in each browser.
+  step('begin '+person+' onboarding',()=>{if(!js(person,`!!document.querySelector('[data-testid="welcome-name"]')`))tap(person,'[data-testid="welcome-get-started"]','[data-testid="welcome-name"]',undefined,20000);});
+  step('submit '+person+' name',()=>{fill(person,{'[data-testid="welcome-name"]':name});
+    return tap(person,'[data-testid="welcome-name-continue"]','[data-testid="welcome-reach-local"]','[data-testid="welcome-reach-error"]',20000);});
   if(stopAtReach)return null;
   step(person+' chooses this computer only',()=>tap(person,'[data-testid="welcome-reach-local"]',null));
-  step(person+' records the reach',()=>tap(person,'[data-testid="welcome-reach-submit"]','[data-testid="welcome-secure"]','[data-testid="welcome-reach-error"]',30000));
-  step(person+' opens secure your account',()=>tap(person,'[data-testid="welcome-secure"]','[data-testid="onboarding-step-secure"]'));
-  // The password field is absent when the root is already open, the recovery
-  // code when none is asked, and Skip the passkey where this browser can't
-  // make one (Continue then goes on without it).
-  step(person+' saves the recovery code and goes on without a passkey',()=>{
-    const has=js(person,`(()=>({pw:!!document.querySelector('#onboarding-addkey-password'),saved:!!document.querySelector('#onboarding-recovery-saved'),skip:!!document.querySelector('#onboarding-skip-passkey')}))()`);
-    if(has.pw)fill(person,{'#onboarding-addkey-password':password});
-    if(has.saved)tap(person,'#onboarding-recovery-saved',null);
-    return tap(person,has.skip?'#onboarding-skip-passkey':'#onboarding-primary','[data-testid="welcome-vault-continue"]','#onboarding-error',60000);});
+  // The key is made at this tap.
+  step(person+' records the reach',()=>tap(person,'[data-testid="welcome-reach-submit"]','[data-testid="ways-code-text"]','[data-testid="welcome-reach-error"]',60000));
+  const wrong='[data-testid="ways-error"]';
+  step(person+' saves the recovery code',()=>tap(person,'[data-testid="ways-code-saved"]','[data-testid="ways-password-field"]',wrong,30000));
+  step(person+' chooses a password',()=>{fill(person,{'[data-testid="ways-password-field"]':password});
+    return tap(person,'[data-testid="ways-password-save"]','[data-testid="ways-passkey-later-button"], [data-testid="ways-passkey-none"]',wrong,30000);});
+  // Where this browser can't make a passkey its one button goes on at once.
+  step(person+' goes on without a passkey',()=>{
+    if(js(person,`!!document.querySelector('[data-testid="ways-passkey-none"]')`))return tap(person,'[data-testid="ways-passkey-none"]','[data-testid="welcome-vault-continue"]',wrong);
+    tap(person,'[data-testid="ways-passkey-later-button"]','[data-testid="ways-continue"]',wrong);
+    return tap(person,'[data-testid="ways-continue"]','[data-testid="welcome-vault-continue"]',wrong);});
   step(person+' continues past your vault',()=>tap(person,'[data-testid="welcome-vault-continue"]','[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]'));
   // The address recorded at Reach your dashboard, as the dashboard has it:
   // the new look shows it on the later steps only while the person waits for it.

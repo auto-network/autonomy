@@ -101,6 +101,7 @@
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
      data-new-order='{{ new_order|default(false)|tojson }}'
+     data-your-auto='{{ your_auto|default(false)|tojson }}'
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
@@ -268,6 +269,7 @@
     <div class="ob-two ob-tall">
       <div class="ob-left" data-testid="welcome-step-name">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
+        <div class="ob-auto" x-show="yourAuto" x-cloak data-testid="welcome-auto" x-ref="autoHost" x-init="$nextTick(() => placeAuto($refs.autoHost))"></div>
         <h1 class="ob-h1">What’s your name?</h1>
         <form class="ob-name" @submit.prevent="nameContinue()" autocomplete="on">
           <label class="ob-label ob-sr" for="welcome-name">Your name</label>

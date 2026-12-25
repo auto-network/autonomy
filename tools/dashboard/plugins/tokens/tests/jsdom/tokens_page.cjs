@@ -44,7 +44,7 @@ async function open(answer) {
   check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
   check("today: sessions and background, and the most of it in a day", /^Today Estimated 7\.2% of your weekly limits 1 day 7 days 30 days 8% Thu .* Wed Your sessions 6\.6% Background at most 5\.4% a day 0\.6%$/.test(p.text('[data-part="use"]')));
   check("once, that it is an estimate", (p.text(".tk").match(/Estimated/g) || []).length === 1);
-  check("what is used of each", /Work resets in 5 days 33% used \| Personal resets in 30 hours 79% used \| Codex No reading \| OpenRouter resets in 8 days \$7\.09 used/.test(p.text('[data-part="left"] .r')));
+  check("what is used of each", /Work resets in 5 days 33% used \| Personal resets in 30 hours 79% used \| Codex No reading$/.test(p.text('[data-part="left"] .r')));
   check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
   check("one organization of two stopped it", p.text('[data-part="background"] .r').includes("Building tasks 0.1% 1 of 40 runs Stopped in Tools"));
   check("five sessions and the others", p.text('[data-part="sessions"] .r').endsWith("Volunteer rota 0.7% | Others 1.6%"));
@@ -91,8 +91,35 @@ async function open(answer) {
   // -- the other views
   await p.tap('[data-part="sessions"] .r', "Seed catalogue");
   check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/session/auto-7@" + "aa11".repeat(16));
-  await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "OpenRouter");
-  check("who paid by the call, and what nobody recorded", /\$7\.09 used of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
+  await p.tap(".sheet .back");
+  // -- what is paid in dollars: by its figures alone
+  const money = () => p.text('[data-part="accounts"] .r'), root = () => p.w.eval("Alpine.$data(document.querySelector('.tk'))");
+  check("a limit, a credit we work out, and cost alone", money() === "OpenRouter $2.91 left $7.09 used of $10 resets in 8 days | Anthropic Work about $63 left $37.20 used of $100 resets in 8 days | Anthropic Studio $12.40 this month $0.85 today");
+  check("a bar where there is something to draw it against", [...p.w.document.querySelectorAll('[data-part="accounts"] .m')].map((e) => e.style.display === "none" ? "" : e.firstElementChild.style.width.slice(0, 4)).join() === "70.9,37.2,");
+  check("each with its mark", p.w.document.querySelectorAll('[data-part="accounts"] .who svg').length === 3);
+  await p.tap('[data-part="accounts"] .r', "Work");
+  check("all its figures", /^\u2039 Tokens Anthropic Work Today \$3\.10 This month \$37\.20 Credit \$100 a month Balance about \$62\.80 Resets in 8 days As of 9:00 AM$/.test(p.text(".sheet")));
+  const only = (more, of = 0) => { const s = JSON.parse(JSON.stringify(STATE)); s.accounts = [{ ...s.accounts[of], ...more }]; p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { body: PLAN } : { body: s }; return root().load().then(() => wait(40)); };
+  await p.tap(".sheet .back"); await only({ trouble: { since: 1797883200, why: "refused" }, as_of: 1797883200 }, 1);
+  check("a key that is refused: the last figures, and from when they are", money() === "Anthropic Work about $63 left $37.20 used of $100 resets in 8 days The key isn\u2019t accepted any more. Figures from Monday 2:00 PM");
+  await only({ trouble: { since: 1798000000, why: "no-key" }, as_of: null, today: null, month: null, limit: null, left_of_limit: null, balance: null, resets_at: null });
+  check("one that was never read", money() === "OpenRouter No reading The key is missing.");
+  await only({ balance: { usd: .4, from: "reported" } });
+  check("a balance that ends before the limit, with nothing to draw it against", money() === "OpenRouter $0.40 left $7.09 this month");
+  await only({ limit: null, left_of_limit: null, balance: { usd: -.02, from: "reported" } });
+  check("nothing left", money() === "OpenRouter $0 left $7.09 this month");
+  await only({ limit: null, left_of_limit: null, every: null, resets_at: null, month: { usd: 12.4, from: "reported" } });
+  check("a balance without a limit: what is left, and what the month cost, without a bar", money() === "OpenRouter $14.20 left $12.40 this month" && p.w.document.querySelector('[data-part="accounts"] .m').style.display === "none");
+  await only({ limit: null, left_of_limit: null, month: null });
+  check("or the day, where the month isn't told", money() === "OpenRouter $14.20 left $1.40 today");
+  await only({ limit: null, left_of_limit: null, balance: { usd: -.02, from: "reported" } });
+  await p.tap('[data-part="accounts"] .r', "OpenRouter");
+  check("a balance below nothing", /Balance -\$0\.02 /.test(p.text(".sheet")));
+  await p.tap(".sheet .back");
+  await only({});
+  await p.tap('[data-part="accounts"] .r', "OpenRouter");
+  check("alone, with who paid by the call, and what nobody recorded", /Limit \$10 a month Balance \$14\.20 .*Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
+  p.answer = good; await root().load(); await wait(30);
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Personal");
   const plan = (sel = "") => p.text('[data-part="plan"] ' + sel), pic = () => p.w.document.querySelector('[data-part="plan"] svg');
   check("the plan is asked for by its account", p.sent[p.sent.length - 1].url === "/api/tokens/plan?account=a2");
@@ -131,7 +158,7 @@ async function open(answer) {
   const bare = JSON.parse(JSON.stringify(STATE));
   bare.days.forEach((d) => { d.sessions = d.background = d.unknown = null; });
   bare.sessions.forEach((s) => { s.used = null; }); bare.background.agents.forEach((a) => { if (a.used) a.used = null; });
-  Object.assign(bare, { week_known: false, others: { n: 0, used: null }, history: null, left: [], local: [], machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] });
+  Object.assign(bare, { week_known: false, others: { n: 0, used: null }, history: null, left: [], accounts: [], local: [], machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] });
   bare.background.most_in_a_day = null;
   p = await open(() => ({ body: bare }));
   check("no week can be told: a dash, never zero", /^– of your weekly limits$/.test(p.text('[data-part="use"] .all')) && /^Your sessions – Background –/.test(p.text('[data-part="use"] .key')) && !p.text(".tk").includes("0%") && !p.text(".tk").includes("NaN") && !p.text(".tk").includes("Estimated"));

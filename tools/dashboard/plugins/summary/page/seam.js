@@ -83,6 +83,8 @@
     cancel: function (m) { return until('/api/summary/message/cancel', m, m.id, SOON); },
     // {id} of one of org.messages
     dismissMessage: function (m) { return until('/api/summary/message/dismiss', m, m.id, SOON); },
+    // {ask, page: {n, revision}} -> {page}: the last change on the card's page is put back.
+    pageBack: function (m) { return until('/api/summary/page/back', m, m.ask, SOON); },
     revert: function (m) { return until('/api/summary/revert', m, m.ask, SOON, true); },
     dismiss: function (m) { return until('/api/summary/dismiss', m, m.ask, SOON); },
     // {ask, on, asked, said, org} -> {status: good | open, changed?}: an open question is hidden until it needs them, or is back.

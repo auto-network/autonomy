@@ -12,7 +12,8 @@
  * this plain screen without touching a caller. 'chosen' means the person
  * registered and it succeeded; 'back' means Go back, also after a cancelled
  * unlock (nothing recorded, the caller stays where it asked); 'declined'
- * means Continue without it after a failure. A failure is one plain state with
+ * means Continue without it after a failure, which is recorded only for
+ * somebody who wasn't connected before. A failure is one plain state with
  * Try again and Continue without it, never a code: the real failure sits
  * under Technical detail.
  *
@@ -149,6 +150,26 @@
     } catch (e) { return false; }
   }
 
+  // Whether the person is registered already, whatever they said since; only
+  // a readable no counts as "not yet".
+  async function notRegisteredYet() {
+    try {
+      var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
+      return response.ok && (await response.json()).bound === false;
+    } catch (e) { return false; }
+  }
+
+  // The person themselves: connected already, or asked for it now. What can't
+  // be read is asked: registering twice is registering once.
+  async function ensurePerson(opts) {
+    try {
+      var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
+      var now = response.ok ? await response.json() : {};
+      if (now.registry === true && now.bound === true) return true;
+    } catch (e) { /* asked */ }
+    return (await offer({ reason: opts.reason })) === 'chosen';
+  }
+
   // Registered is not all: this computer also needs its permit to serve the
   // organization's links. It is missing when the registration's last steps
   // failed, and on the person's other computers until their next sign-in.
@@ -247,8 +268,8 @@
       document.body.appendChild(el);
       var state = { busy: false, failures: null };
 
-      async function done(choice) {
-        if (choice === 'declined') {
+      async function done(choice, record) {
+        if (record) {
           // A no sticks: every later sign-in reads it. A choice that could
           // not be stored still closes the offer; the person is not
           // registered either way, and the next offer asks again.
@@ -261,10 +282,16 @@
 
       function render() {
         var failed = state.failures && state.failures.length;
-        var body = failed
+        // The network's own answer that it takes nobody new: trying again changes nothing.
+        var closed = failed && state.failures.some(function (f) { return f.reason === 'no-new-organizations'; });
+        // A failure thrown while an organization registers names none.
+        var own = failed && state.failures.some(function (f) { return (f.org || (opts.org || 'personal')) === 'personal'; });
+        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new ' +
+          (own ? 'people yet' : 'organizations right now') + '.</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
             ? '<h1 class="ob-title">Not registered yet</h1>' +
-              '<p class="ob-lede">auto.network couldn’t be reached from this computer.</p>'
+              '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
+                ? 'Autonomy Network refused the registration.' : 'auto.network couldn’t be reached from this computer.') + '</p>'
             : '<h1 class="ob-title">Not finished yet</h1>' +
               '<p class="ob-lede">It is registered, but auto.network didn’t finish connecting it.</p>') +
             '<details class="ob-tech"><summary>Technical detail</summary>' +
@@ -287,16 +314,19 @@
         el.innerHTML =
           '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
           '<div class="ob-body">' + body +
-          '<div class="ob-actions">' +
+          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Go on without it' : 'Close') + '</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +
           (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Connecting&hellip;' : primary) + '</button>' +
-          '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>' +
+          '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>') +
           '</div></div></div>';
-        // Go back returns to where it was asked, with nothing recorded; after
-        // a failure, Continue without it records the no as before.
+        // Go back returns to where it was asked, with nothing recorded. After
+        // a failure the no is recorded when the person's own registration
+        // failed and they had none before. Whoever is connected stays so,
+        // whatever failed, and the caller goes on without it.
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
-          if (!state.busy) done(failed ? 'declined' : 'back');
+          if (!state.busy) done(failed ? 'declined' : 'back', own && state.newcomer);
         });
+        if (closed) return;
         el.querySelector('[data-testid="registry-offer-register"]').addEventListener('click', async function () {
           if (state.busy) return;
           state.busy = true;
@@ -305,8 +335,9 @@
           try {
             failures = await register(opts.reason, opts.org);
           } catch (e) {
-            failures = [{ step: 'registration', error: (e && e.message) || String(e) }];
+            failures = [{ step: 'registration', error: (e && e.message) || String(e), reason: e && e.refusal, reached: e && e.reached }];
           }
+          if (failures && failures.length) state.newcomer = await notRegisteredYet();
           state.busy = false;
           // Unlock cancelled: back to what stood there. After a failure that is
           // the failure, since the yes is recorded by then and Go back takes
@@ -322,6 +353,6 @@
   }
 
   window.AutonomyRegistry = { offer: offer, saidYes: saidYes,
-    ensureOrganization: ensureOrganization,
+    ensureOrganization: ensureOrganization, ensurePerson: ensurePerson,
     _internals: { deps: deps, register: register, recordChoice: recordChoice } };
 })();

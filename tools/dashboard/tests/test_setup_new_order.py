@@ -439,6 +439,19 @@ def test_a_photo_goes_with_the_set_up_it_was_chosen_in(dashboard, tmp_path):
     assert not photo.exists() and before.is_file()
 
 
+def test_how_auto_looks_and_sounds_is_kept_before_the_password_and_goes_when_it_begins_again(dashboard):
+    import httpx
+    from tools.dashboard import auto_choice
+
+    _begun(dashboard)
+    pip = {"figure": "flame", "voice": "pip"}
+    answer = httpx.put(f"{dashboard.base}/api/auto/choice", json=pip, cookies=dashboard.cookies,
+                       headers={"origin": dashboard.base}, timeout=30)
+    assert answer.status_code == 200 and auto_choice.read() == pip
+    start_again.start_again()
+    assert auto_choice.read() == {"figure": "", "voice": ""}
+
+
 @pytest.mark.parametrize("what", ["the photos", "the ticket", "the connections"])
 def test_what_cannot_be_looked_for_keeps_nobody_from_beginning_again(dashboard, monkeypatch, what):
     import sqlite3
@@ -749,6 +762,44 @@ def test_begun_again_and_the_answer_lost_it_is_still_done(dashboard):
     assert dashboard.open("restartUnfinished", lose=["POST /api/identity/unfinished/start-again"])[0] == {"ok": True}
     assert identity_routes._personal_member() is None
     assert _again(dashboard).json() == {"ok": True, "name": "none"}
+
+
+# ── a password that nobody has is asked for nowhere ───────────────────
+
+
+def test_without_a_password_every_page_leads_to_where_the_set_up_goes_on(dashboard):
+    """Another browser, or this one without its sign-in: it gets the page
+    that says where the set-up was begun, whatever address it was given."""
+    import httpx
+
+    _begun(dashboard)
+    ask = lambda path, **kw: httpx.request(kw.pop("method", "GET"), dashboard.base + path, headers={"origin": dashboard.base}, timeout=30, **kw)  # noqa: E731
+    pages = ("/summary", "/sessions", "/session/one?x=1", "/unlock", "/unlock?next=%2Fsummary")
+    for cookies in ({}, dashboard.cookies):
+        for path in pages:
+            there = ask(path, cookies=cookies)
+            assert (there.status_code, there.headers["location"]) == (303, "/welcome"), path
+        assert ask("/welcome", cookies=cookies).status_code == 200              # and there it ends
+    assert ask("/summary", method="HEAD").headers["location"] == "/welcome"
+    for path, method in (("/pages/summary", "GET"), ("/sessions", "POST"), ("/api/identity/passkey/register", "POST")):
+        refused = ask(path, method=method)
+        assert refused.status_code == 409 and refused.json()["code"] == unfinished_setup.ERROR, path
+        assert "x-autonomy-unlock" not in refused.headers                       # a program led to /unlock would come back here
+    other = Browser(dashboard.base)
+    assert other.open("heldState")[0]["state"] == "elsewhere"
+
+    assert dashboard.open(("savePassword", PASSWORD)) == [{"ok": True}]
+    for path in ("/summary", "/sessions"):                                      # at once
+        assert ask(path).headers["location"].startswith("/unlock?next=")
+    assert ask("/unlock").status_code == 200 and "location" not in ask("/unlock").headers
+    assert ask("/pages/summary").headers["x-autonomy-unlock"] == "/unlock"
+
+
+def test_a_second_computer_that_finishes_its_joining_there_is_not_sent_away(dashboard):
+    import httpx
+
+    _begun(dashboard)
+    assert httpx.get(dashboard.base + "/unlock?fleet=1&next=%2Fwelcome", timeout=30).status_code == 200
 
 
 # ── "Your address is ready.": into the address, not signed in ─────────

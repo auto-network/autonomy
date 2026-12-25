@@ -21,11 +21,13 @@ def run(tmp_path, body, **guard):
 
 def test_a_loop_that_collects_without_end_is_named_with_what_grew(tmp_path):
     out, said = run(tmp_path, """
-        import time
+        import threading, time
         time.sleep = time.monotonic = lambda *a: 0      # as tests do, for the whole process
         calls = []
         while True:
             calls.append('x' * 50 + str(len(calls)))
+            if len(calls) > 8_000_000:                  # about 1 GB: enough to be seen, and the guard of whoever runs this isn't faster
+                threading.Event().wait()
     """)
     assert out.returncode == 86 and "test: a_test" in said and "this worker grew to" in said and "calls: list of" in said
     assert "[test guard]" in out.stderr and "a_test" in out.stderr

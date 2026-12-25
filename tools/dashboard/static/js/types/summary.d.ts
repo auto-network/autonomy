@@ -25,6 +25,8 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayReadV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:AskPageBackV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionAnsweringV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionRequestV1
 
@@ -390,7 +392,7 @@ export interface SessionMessageV1 {
   text: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
-  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, {kind: check | closed, ref: request id, about, of, back} (lines.py), or {kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them */
+  /** Where it was written: {kind: card | line | section, ref: ask key or section id, about}, with inside where they saw it stand when they sent it; on a card with a page: page {n: the change that stood there, place?: the line they mean, words?: what it said}; on a card with taken_back: the time of the answer these words were, and withdrawn; or {kind: better, ref: ask key, about, wrote} (better.py), or {kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, {kind: check | closed, ref: request id, about, of, back} (lines.py), or {kind: page_back, ref: ask key, about, n: the change they put back} (page_words.py), or {kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or {kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, waiting, part, decided: {state: kept | put_back, comment}} (documents.py); everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them */
   place?: Record<string, unknown>;
   /** The question on the card when they began to write: {ask: its key, revision: when it was last worded}, so that an answer that crosses a new question belongs to what they saw */
   showing?: Record<string, unknown>;
@@ -427,6 +429,8 @@ export interface AskAnswerV1 {
   text?: string;
   /** Photos and files added to it: [{name, path, rel_path, mime, session}]; session = name@machine whose run directory holds the file */
   files?: unknown[];
+  /** They said yes to the page on the card: {n, revision, words: {place: its words}} as it stood on theirs (page_words.py) */
+  page?: Record<string, unknown>;
   /** The question as it read when they answered */
   asked?: string;
   /** ISO-8601; names this answer, and always moves forward on one card */
@@ -574,6 +578,46 @@ export interface SessionSayReadV1 {
   text: string;
   /** ISO-8601 */
   at: string;
+}
+
+/**
+ * session.ask.page#1
+ * Access pattern: keyed_per_entity (key strategy: subject:ask_id)
+ */
+export interface AskPageV1 {
+  /** name@machine of the session whose card it is */
+  session_ref: string;
+  /** The design's id */
+  design: string;
+  /** Label of the machine that has it */
+  machine: string;
+  /** The version that is shown: its page never changes */
+  revision: string;
+  /** The design's title */
+  title?: string;
+  /** The named state of its fixture it began with; empty = the fixture itself */
+  state?: string;
+  /** {place: words} as it began: Before. Up to 40 places of 600 characters */
+  begin: Record<string, unknown>;
+  /** {place: words} of the changes that are too old to be kept one by one */
+  settled?: Record<string, unknown>;
+  /** [{n, at, words: {place: [before, after]}}], oldest first, the last 60 */
+  changes?: unknown[];
+  /** Number of the newest change; goes on when another page takes the place of this one */
+  n?: number;
+  /** The number before this page's first change */
+  since?: number;
+  /** ISO-8601, when it was handed over */
+  at: string;
+}
+
+/**
+ * session.ask.page.back#1
+ * Access pattern: keyed_per_entity (key strategy: subject:ask_id)
+ */
+export interface AskPageBackV1 {
+  /** [{n, at}]: numbers of changes that session.ask.page still has */
+  put_back?: unknown[];
 }
 
 /**

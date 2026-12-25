@@ -57,6 +57,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from tools.network.registry.switches import NO_NEW_ORGANIZATIONS
 from tools.dashboard import remote_api
 
 from tools.data_paths import resolve_store
@@ -2642,7 +2643,7 @@ async def post_register(request: Request) -> JSONResponse:
     except httpx.HTTPError as e:
         return JSONResponse({"ok": False, "error": (
             f"could not reach the registry at {registry_url}: {e}"
-        )}, status_code=502)
+        ), "reached": False}, status_code=502)
     if resp.status_code == 409:
         # The registry already holds a binding for this UUID. A registry taught
         # same-root idempotency returns 201 (claim_org's already_bound_self); a
@@ -2682,15 +2683,18 @@ async def post_register(request: Request) -> JSONResponse:
             return JSONResponse({"ok": False, "error": (
                 "registry refused the reclaim (409): another key now holds this "
                 "organization on the registry"
-            )}, status_code=502)
+            ), "reached": True}, status_code=502)
     if resp.status_code != 201:
         try:
             detail = resp.json().get("detail", resp.text)
         except Exception:
             detail = resp.text
+        # ``reached``: it answered, so nobody looks for the fault in their own
+        # connection. The one answer with a page of its own has a word for it.
+        closed = resp.status_code == 503 and detail == NO_NEW_ORGANIZATIONS
         return JSONResponse({"ok": False, "error": (
             f"registry refused the registration ({resp.status_code}): {detail}"
-        )}, status_code=502)
+        ), "reached": True, **({"refusal": "no-new-organizations"} if closed else {})}, status_code=502)
 
     reg = _validated_binding_response(resp.json(), registration=True)
     # Persist the registry's AUTHORITATIVE 201 claim, never the caller's
@@ -2701,12 +2705,12 @@ async def post_register(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "registry returned a malformed authoritative binding "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     if reg["outcome"] not in allowed_outcomes:
         return JSONResponse({"ok": False, "error": (
             f"registry outcome {reg['outcome']!r} is invalid for this binding context "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     reg_org_uuid = reg["org_uuid"]
     reg_root_pub = reg["root_pub"]
     expires_at = reg["expires_at"]
@@ -2717,13 +2721,13 @@ async def post_register(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "registry bound different UUID/root coordinates than the signed claim — "
             "refusing to persist authority we did not prove"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     policy = claim_policy
     if reg["recovery_policy"] != policy:
         return JSONResponse({"ok": False, "error": (
             "registry returned a different recovery policy than the frozen claim "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     binding = {
         "org_uuid": reg_org_uuid,
         "root_pub": reg_root_pub,

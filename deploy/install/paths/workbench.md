@@ -5,7 +5,11 @@ with persistent memory and a work ledger.
 
 1. Connect their most active repository as a workspace (dashboard →
    Workspaces). Sessions get an isolated worktree on a session branch;
-   merges land through the dashboard's fast-forward path.
+   merges land through the dashboard's fast-forward path. Tell them: each commit
+   a session makes ends with a line, Autonomy-Provenance, that leads back to the
+   session that made it. It holds an id of the organization, the session's name and
+   the place in the conversation, not the conversation itself. Others see it only
+   if the commits are published.
 2. Provision session credentials (primer §7) — the node runs Claude Code,
    Codex or Grok Build sessions in containers using the credential the user
    already has. Their quota pays for sessions; say so.

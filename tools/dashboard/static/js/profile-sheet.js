@@ -119,6 +119,7 @@
         this.pushHistory(1);
         this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
         this.profResult = ''; this.profError = ''; this.profRowErr = {};
+        this.profLoadAutoSwitch();
         this.menuOpen = true;
         var self = this;
         this.$nextTick(function () { if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0; });
@@ -130,6 +131,7 @@
       },
       closeNow: function () {
         this.profLeaveEditor();
+        this.profHushAuto();
         this.histDepth = 0;
         this.menuOpen = false; this.profPage = null; this.profSub = null; this.profTile = null; this.profConfirm = null;
       },
@@ -438,6 +440,7 @@
           if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0;
           if (page.kind === 'org') self.profMount(page.screen);
           if (page.kind === 'credentials') self.profMountCredentials();
+          if (page.kind === 'auto') self.profMountAuto();
         });
       },
       profBack: function () {
@@ -451,6 +454,7 @@
         var self = this;
         this.profSub = null;
         this.profLeaveEditor();
+        this.profHushAuto();
         this.profPage = null;
         this.$nextTick(function () { if (self.$refs.profBody) self.$refs.profBody.scrollTop = 0; });
       },
@@ -485,11 +489,43 @@
           if (root.console) root.console.error('credentials panel', e);
         });
       },
+      // How the person's own Auto looks and sounds (your-auto.js), behind the
+      // same switch as in the set-up. Its files are loaded when it is opened.
+      profAutoOn: false, profAutoError: '', _auto: null, _autoTurn: 0,
+      profLoadAutoSwitch: function () {
+        var self = this, flags = (root.Autonomy || {}).flags;
+        if (flags && flags.get) Promise.resolve(flags.get('onboarding.auto')).then(function (on) { self.profAutoOn = on === true; }).catch(function () {});
+      },
+      profAutoFiles: function () {
+        if (root.AutonomyYourAuto && root.AutoMoves) return Promise.resolve();
+        var d = root.document, own = d.querySelector('script[src*="/js/profile-sheet.js"]'), at = own ? own.src.indexOf('?') : -1, v = at > 0 ? own.src.slice(at) : '';
+        var css = d.createElement('link'); css.rel = 'stylesheet'; css.href = '/static/css/your-auto.css' + v; d.head.appendChild(css);
+        return ['lib/auto-moves.js', 'your-auto.js'].reduce(function (before, file) {
+          return before.then(function () { return new Promise(function (ok, no) {
+            var s = d.createElement('script'); s.src = '/static/js/' + file + v; s.onload = ok;
+            s.onerror = function () { no(new Error('Auto could not be loaded. Reload the page and try again.')); }; d.head.appendChild(s);
+          }); });
+        }, Promise.resolve());
+      },
+      profMountAuto: function () {
+        var self = this, host = this.$refs.autoMount, mine = ++this._autoTurn;
+        if (!host) return;
+        host.innerHTML = ''; self.profAutoError = '';
+        self.profAutoFiles().then(function () { return root.AutonomyYourAuto.load(); }).then(function (state) {
+          if (self._autoTurn !== mine) return;                      // it was left meanwhile
+          self._auto = root.AutonomyYourAuto.mount(host, state, function () {
+            self.profAutoError = '';
+            root.AutonomyYourAuto.save(state).catch(function () { self.profAutoError = 'Your choice couldn’t be saved. Try again.'; });
+          });
+        }).catch(function (e) { if (self._autoTurn === mine) self.profAutoError = (e && e.message) || String(e); });
+      },
+      profHushAuto: function () { this._autoTurn += 1; if (this._auto) this._auto.stop(); this._auto = null; },
       get profTitle() {
         if (this.profSub) return this.profSub.title;
         var p = this.profPage;
         if (!p) return 'Profile';
         if (p.kind === 'credentials') return 'Credentials';
+        if (p.kind === 'auto') return 'Auto';
         if (p.kind === 'profile') return 'Profile';
         if (p.kind === 'add') return 'Add an organization';
         var s = this.profScreens(this.profOrgSel).filter(function (x) { return x.id === p.screen; })[0];

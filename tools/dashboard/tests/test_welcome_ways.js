@@ -152,6 +152,7 @@ describe('the passkey', () => {
   it('Not now goes on, and is remembered for this address', async () => {
     const { p, events } = await toPasskey();
     p.waysNotNow();
+    assert.deepEqual(events, ['autonomy:passkey-skipped'], 'remembered at the tap: the page may be loaded anew before Continue');
     assert.deepEqual([p.waysRow(), p.waysMark(2)], [3, 'later']);
     p.waysContinue();
     assert.deepEqual(events, ['autonomy:passkey-skipped', 'autonomy:identity-changed']);

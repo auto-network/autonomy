@@ -74,6 +74,13 @@ test('a registry refusal surfaces the server message and a foreign uuid is refus
   }), /no longer in memory/);
 });
 
+test('what the network answered goes along with its refusal', async () => {
+  const root = await orgRoot();
+  const closed = transportRecording(async () => new Response(JSON.stringify({ ok: false, error: 'closed', refusal: 'no-new-organizations', reached: true }), { status: 502 }));
+  await assert.rejects(registerFoundedOrganization({ org: 'acme', orgId: 'org-1', rootSigningKey: root.key, rootPub: root.pubHex, transport: closed }),
+    (e) => e.refusal === 'no-new-organizations' && e.reached === true);
+});
+
 test('finishing runs the organization-scoped phases with the held seed and reports only that organization', async () => {
   const seen = [];
   const phases = {

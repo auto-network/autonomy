@@ -231,6 +231,30 @@ def test_switching_away_from_the_relay_pauses_the_publication(remote_api):
     assert _reservations()[0].payload["state"] == "active" and len(_reservations()) == 1
 
 
+def test_whoever_comes_back_to_the_network_has_the_same_address(remote_api):
+    """Also when this computer's piece of it was their own choice, which the way back doesn't say again."""
+    first = remote_api.client.post("/api/network/remote-access/publish", json={"mode": "autonomy", "app_label": "studio"}, headers=_headers()).json()["remote_access"]
+    assert first["origin"].startswith("https://studio.")
+    for away in ("local", "local"):
+        assert _publish(remote_api.client, mode=away).status_code == 200
+    again = _publish(remote_api.client, mode="autonomy").json()["remote_access"]
+    assert again["origin"] == first["origin"] and len(_reservations()) == 1
+
+
+def test_a_tailnet_name_that_is_not_this_computers_changes_nothing(remote_api, monkeypatch):
+    from tools.dashboard import tls_certificate
+
+    _publish(remote_api.client, mode="local")
+    facts = SimpleNamespace(names=("desktop.tail1234.ts.net",), tailnet_name="desktop.tail1234.ts.net")
+    monkeypatch.setattr(tls_certificate, "read_certificate", lambda *a, **k: facts)
+    ask = lambda origin: remote_api.client.post("/api/network/remote-access/publish", json={"mode": "tailscale", "origin": origin}, headers=_headers())  # noqa: E731
+    assert ask("https://other.tail1234.ts.net").json()["error"] == "origin_not_this_node"
+    assert remote_api.remote_access.current()["mode"] == "local"
+    status = remote_api.client.get("/api/network/remote-access/status", headers=_headers()).json()["status"]
+    assert status["tailnet_origin"] == "https://desktop.tail1234.ts.net" and status["address"]["default_slug"]
+    assert ask(status["tailnet_origin"]).status_code == 200
+
+
 def test_publish_is_refused_through_the_relay_route(remote_api):
     relay = _publish(remote_api.client, mode="autonomy").json()["remote_access"]
     relay_host = relay["origin"].removeprefix("https://")

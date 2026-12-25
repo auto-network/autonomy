@@ -367,7 +367,7 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
         if not check.ok:
             raise service_publication.ServicePublicationError("label_" + check.code, 400, check.reason)
         label = check.label
-    app = app_label if app_label is not None else DEFAULT_APP_LABEL
+    app = app_label if app_label is not None else _app_label_before(previous) or DEFAULT_APP_LABEL
     zone = None
     if org == DEFAULT_PUBLISHER:
         from tools.dashboard import own_name
@@ -416,6 +416,18 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
     except Exception:
         logger.warning("could not open gate enrollment after the publish", exc_info=True)
     return saved
+
+
+def _app_label_before(previous: dict | None) -> str | None:
+    """The computer's piece of the address it had, also one that is paused:
+    whoever comes back to the network comes back under the same address."""
+    from tools.dashboard import service_publication
+
+    had = previous if (previous or {}).get("mode") == "autonomy" else (previous or {}).get("paused_relay")
+    if not had or not had.get("reservation_id"):
+        return None
+    member = service_publication._member_by_key(had.get("publisher") or DEFAULT_PUBLISHER, had["reservation_id"])
+    return member.payload.get("app_label") if member is not None else None
 
 
 def _tailnet_origin_verified(origin: str) -> bool:
@@ -680,18 +692,22 @@ def _working_since(published_at: str | None) -> str | None:
     return max(published_at or "", _vault_open_since)
 
 
+def _what_the_question_needs() -> dict:
+    """What the choice of the way in proposes: names for an address on the
+    network, and this computer's address in the Tailnet."""
+    try:
+        bound = bound_slug(DEFAULT_PUBLISHER)
+    except LabelCheckUnavailable:
+        bound = None
+    return {"bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
+            "default_machine": default_machine_label(), "address": address_preview()}
+
+
 async def _status_uncached() -> dict:
     row = current()
     if row is None:
         # Not recorded yet: what onboarding needs to ask well, and nothing else.
-        try:
-            bound = bound_slug(DEFAULT_PUBLISHER)
-        except LabelCheckUnavailable:
-            bound = None
-        return {"mode": None, "origin": None, "recorded": False,
-                "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
-                "default_machine": default_machine_label(),
-                "address": address_preview()}
+        return {"mode": None, "origin": None, "recorded": False, **_what_the_question_needs()}
     result = {"mode": row["mode"], "origin": row["origin"], "recorded": True,
               "published_at": row.get("published_at")}
     if row["mode"] != "autonomy":
@@ -701,7 +717,7 @@ async def _status_uncached() -> dict:
         if paused:
             result["relay_publication"] = "paused"
             result["relay_origin"] = paused.get("origin")
-        return result
+        return {**result, **_what_the_question_needs()}     # it can be asked again (the Synchronization page)
     result["working_since"] = _working_since(row.get("published_at"))
     from tools.dashboard import service_publication, service_status, web_gateway_supervisor
     from tools.dashboard import service_certificate_manager

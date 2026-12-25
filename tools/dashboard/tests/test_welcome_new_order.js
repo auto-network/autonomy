@@ -461,3 +461,172 @@ it('the page never stops asking for an address that is still wanted: advertised 
   assert.equal(p.reachLive(), true);
   assert.deepEqual([p.reachTimer, p.reachPollingStopped, p.handoffSeconds], [null, false, 5]);
 });
+
+// Begun in the order before (name and password first), closed, and updated
+// meanwhile: the account is a finished one, so nothing is asked twice. The way
+// in is chosen as ever, and what is missing is made on the page of that order.
+it('begun in the order before and closed after the password: goes on at the way in, then to the recovery code', async () => {
+  const made = [];
+  const { p, went, posted } = page({ held: 'finished', key: { beginHeld: async () => { made.push('key'); }, handOverLink: async () => { made.push('link'); }, hasRecoveryCode: async () => false, canCreatePasskey: () => true } });
+  p.splashSeen = true;
+  p.refreshReach = async function () { this.reach = { recorded: false }; };
+  await p.refresh();
+  assert.deepEqual([p.newOrder, p.heldUnfinished, p.step, p.stepCount()], [true, false, 2, 'Step 2 of 6']);
+  p.reachChoice = 'local';
+  window.dispatchEvent = () => {};
+  const answered = global.fetch;
+  global.fetch = async (url, options) => (url === '/api/network/remote-access/publish'
+    ? { ok: true, json: async () => ({ ok: true, remote_access: { mode: 'local', recorded: true } }) } : answered(url, options));
+  await p.submitReach();
+  assert.deepEqual([p.reachError, p.step, p.stepCount(), made], ['', 3, 'Step 3 of 6', []], 'Secure your account; no second key');
+  p.reach = AT; p.reachAwayFromFinal = () => true;
+  assert.equal(p.step, 2, 'with an address it goes on there');
+  await p.goToFinal();
+  assert.ok(posted.includes('/api/network/remote-access/handoff') && !made.length, 'with the plain sign-in, nothing is held');
+  p.reachAwayFromFinal = () => false; p.hasRecovery = true;
+  assert.equal(p.step, 'ways', 'the code is saved: only the passkey is asked for');
+  p.passkeysForHost = 1;
+  assert.equal(p.step, 'vault');
+  assert.deepEqual(went, []);
+});
+
+it('loaded anew after "Not now": what this browser remembers is known before a step can stand', async () => {
+  const { p } = page({ held: 'finished', key: { hasRecoveryCode: async () => true, canCreatePasskey: () => true } });
+  const kept = { [p._skipKey()]: '1', [p._splashKey()]: '1', [p._vaultSeenKey()]: '1' };
+  global.localStorage = { getItem: (k) => kept[k] || null, setItem() {}, removeItem() {} };
+  Object.assign(global.location, { host: 'localhost' });
+  Object.assign(kept, { [p._skipKey()]: '1', [p._splashKey()]: '1', [p._vaultSeenKey()]: '1' });
+  global.document = { documentElement: { classList: { remove() {} } }, addEventListener() {}, visibilityState: 'visible', querySelector: () => null };
+  window.addEventListener = () => {};
+  p.$root = { dataset: { newOrder: 'true' } };
+  p.loadUpdatePref = p.loadNamesIfRegistered = p.resumeSignin = async () => {};
+  const steps = [];
+  const refresh = p.refresh;
+  p.refresh = async function () { await refresh.call(this); steps.push(this.step); };
+  await p.init();
+  assert.deepEqual(steps, [4], 'never the page with the three ways, which would stay once it has opened');
+  assert.deepEqual([p.step, p.splashSeen], [4, true]);
+  delete global.document;
+});
+
+/** One browser over several loads of the page: what it keeps, and init() as it runs. */
+function loads({ held = 'none', full = false } = {}) {
+  const kept = {};
+  return async (state = held) => {
+    const made = [];
+    const { p } = page({ held: state, key: { beginHeld: async (what) => { made.push(what); return { ok: true }; }, canCreatePasskey: () => true } });
+    global.localStorage = { getItem: (k) => (k in kept ? kept[k] : null), removeItem: (k) => { delete kept[k]; },
+      setItem: (k, v) => { if (full && v.length > 2000) throw new Error('QuotaExceeded'); kept[k] = v; } };
+    global.location.host = 'localhost';
+    global.document = { documentElement: { classList: { remove() {} } }, addEventListener() {}, visibilityState: 'visible', querySelector: () => null };
+    window.addEventListener = window.dispatchEvent = () => {};
+    window.AutonomyInitialsPicture = { defaults: (name) => ({ name, hue: 262, size: 0.42, type: 0, own: '', photo: false }), NOT_KEPT_LINE: '', notKept: () => false, save: async (x) => { made.push(x); }, noteNotKept() {} };
+    const answered = global.fetch;
+    global.fetch = async (url, options) => (url === '/api/identity/status'
+      ? { ok: true, json: async () => (state === 'none' ? {} : { personal_identity: { display_name: 'Maya Chen' } }) } : answered(url, options));
+    p.$root = { dataset: { newOrder: 'true' } };
+    p.loadUpdatePref = p.loadNamesIfRegistered = p.resumeSignin = async () => {};
+    p.asked = 0; p.refreshReach = async function () { this.asked++; this.reach = { recorded: false }; };
+    const watch = {}; p.$watch = (name, f) => { watch[name] = f; };
+    await p.init();
+    p.pick = (way) => { p.reachChoice = way; watch.reachChoice(); };
+    return { p, kept, made };
+  };
+}
+const PHOTO = 'data:image/jpeg;base64,' + 'A'.repeat(4000);
+
+it('loaded anew at the second step: name, picture and the ticked way in are there, and nobody is asked again', async () => {
+  const load = loads();
+  let { p } = await load();
+  assert.equal(p.step, 1);
+  p.nameDraft = ' Maya Chen '; p.picture = { name: '', hue: 120, size: 0.5, type: 1, own: PHOTO, photo: true };
+  p.nameContinue(); p.pick('tailscale');
+  let kept; ({ p, kept } = await load());
+  assert.deepEqual([p.step, p.heldName, p.userName, p.reachChoice, p.asked], [2, 'Maya Chen', 'Maya Chen', 'tailscale', 1]);
+  assert.deepEqual(p.picture, { name: 'Maya Chen', hue: 120, size: 0.5, type: 1, own: PHOTO, photo: true });
+  p.backToName();
+  ({ p } = await load());
+  assert.deepEqual([p.step, p.nameDraft, p.picture.own], [1, 'Maya Chen', PHOTO], 'Back is kept, too');
+  p.nameContinue();
+  await p.beginHeld();
+  assert.deepEqual(kept, {}, 'the account exists: nothing of it stays in the browser');
+});
+
+it('what was kept goes when the account was made elsewhere, and a photo too large is left out alone', async () => {
+  const load = loads({ full: true });
+  let { p, kept } = await load();
+  p.nameDraft = 'Maya Chen'; p.picture = { name: '', hue: 10, size: 0.5, type: 0, own: PHOTO, photo: true };
+  p.nameContinue();
+  ({ p, kept } = await load());
+  assert.deepEqual([p.step, p.picture.hue, p.picture.own, p.picture.photo], [2, 10, '', false]);
+  await load('elsewhere');
+  assert.deepEqual(kept, {});
+});
+
+it('something that is no name, no way and no picture is not taken up', async () => {
+  const load = loads();
+  const { p, kept } = await load();
+  for (const odd of ['{', '7', '{"name":7,"on":true}', '{"name":"","on":true}']) {
+    kept[p._begunKey()] = odd;
+    assert.equal((await load()).p.step, 1, odd);
+  }
+  kept[p._begunKey()] = JSON.stringify({ name: 'Maya', on: 'yes', way: 'elsewhere', picture: { own: 'x) url(//out.example', hue: 'red', photo: true } });
+  const again = (await load()).p;
+  assert.deepEqual([again.step, again.nameDraft, again.reachChoice, again.picture.own, again.picture.hue, again.picture.photo], [1, 'Maya', p.reachChoice, '', 262, false]);
+});
+
+/** Auto's part of the page (your-auto.js), as far as the page speaks to it. */
+function autoOnThePage() {
+  const heard = [];
+  const node = (name) => ({ name, has: [], appendChild(x) { this.has.push(x.name); } });
+  global.document.createElement = () => node('Auto');
+  window.AutoMoves = {};
+  window.AutonomyYourAuto = {
+    defaults: () => ({ figure: 'flame', voice: 'walt' }),
+    mount: (host, state, changed, folded) => {
+      assert.equal(folded, true, 'the choice opens at a tap');
+      heard.push(['made', state.figure, state.voice]);
+      return { greet: () => heard.push('speaks'), stop: () => heard.push('stops'), choose: (voice) => { state.voice = voice; changed(state); } };
+    },
+    save: async (state) => { heard.push(['kept', state.figure, state.voice]); },
+  };
+  return { heard, node };
+}
+
+it('Auto speaks inside the tap on Get started, before its page is drawn, and what is chosen reaches the account', async () => {
+  const load = loads();
+  let { p } = await load();
+  let { heard, node } = autoOnThePage();
+  p.yourAuto = true; p._autoLoads = Promise.resolve();
+  p.getStarted();
+  assert.deepEqual(heard, [['made', 'flame', 'walt'], 'speaks'], 'synchronously: later no browser lets it');
+  const place = node('');
+  await p.placeAuto(place);
+  assert.deepEqual([place.has, heard.length], [['Auto'], 2], 'the one that speaks is the one that is placed');
+  p._auto.choose('pip');
+  p = (await load()).p;
+  ({ heard, node } = autoOnThePage());
+  p.yourAuto = true; p._autoLoads = Promise.resolve();
+  await p.placeAuto(node(''));
+  assert.deepEqual(heard, [['made', 'flame', 'pip']], 'loaded anew before a name was given: the choice is there, and it stays quiet');
+  p.nameDraft = 'Maya Chen'; p.nameContinue();
+  assert.equal(heard.pop(), 'stops');
+  let kept; ({ p, kept } = await load());
+  ({ heard } = autoOnThePage());
+  p.yourAuto = true;
+  await p.beginHeld();
+  assert.deepEqual([heard, p._begunKey() in kept], [[['kept', 'flame', 'pip']], false]);
+});
+
+it('switched off, or without its script, the page is the page without Auto', async () => {
+  for (const [on, script] of [[false, true], [true, false]]) {
+    const { p } = await loads()();
+    const { heard, node } = autoOnThePage();
+    if (!script) delete window.AutonomyYourAuto;
+    p.yourAuto = on; p._autoLoads = Promise.resolve();
+    p.getStarted(); await p.placeAuto(node(''));
+    p.nameDraft = 'Maya Chen'; p.nameContinue();
+    await p.beginHeld();
+    assert.deepEqual([heard, p.heldUnfinished], [[], true]);
+  }
+});

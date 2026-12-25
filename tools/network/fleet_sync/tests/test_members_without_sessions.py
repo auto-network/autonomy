@@ -387,3 +387,21 @@ def test_a_deleted_note_leaves_none_of_its_words(tmp_path, seeded, before):
     with sqlite3.connect(friend.alpha) as conn:
         for index in ("sources_fts", "thoughts_fts"):
             assert conn.execute(f"SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'pelican'").fetchone()[0] == 0
+
+
+def test_who_wrote_a_row_is_stored_as_it_was_sent(tmp_path, monkeypatch):
+    """Only what is written here asks who one is here (GraphDB.persona_here)."""
+    ann = KeyPair.generate()
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=[ann.public_hex])
+    db = GraphDB(home.alpha)
+    db.insert_source(Source(id="n", type="note", title="Ladders", persona_id="cd" * 32))
+    db.insert_comment("n", "Ten", persona_id="ef" * 32)
+    db.close()
+
+    def asks(*_a, **_k):
+        raise AssertionError("what another computer sent was written anew")
+    monkeypatch.setattr(GraphDB, "persona_here", asks)
+    _from(second, home, as_member=False)
+    with sqlite3.connect(second.alpha) as conn:
+        assert conn.execute("SELECT persona_id FROM sources WHERE id = 'n'").fetchone() == ("cd" * 32,)
+        assert conn.execute("SELECT persona_id FROM note_comments").fetchall() == [("ef" * 32,)]

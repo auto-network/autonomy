@@ -46,8 +46,8 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     evidence.status='passed';
     return;
   }
-  // The new onboarding (2026-12-23): Begin, This computer only, Secure your
-  // account, Your vault, then the organization step.
+  // The name, This computer only, Three ways back in, Your vault, then the
+  // organization step.
   const reachSummary=onboardToOrganization('alice',{name:'Alice',password:alicePassword},aliceStep);
   withStep('alice','save alice-onboarded',()=>save('alice','alice-onboarded',browser('alice','snapshot','-i')));
   withStep('alice','reach summary names this machine',()=>{if(!/^https?:\/\/(localhost|127\.0\.0\.1)/.test(reachSummary))throw new Error('reach summary is not the local origin: '+reachSummary);evidence.reachSummary=reachSummary;});

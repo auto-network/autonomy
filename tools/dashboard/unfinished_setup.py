@@ -40,6 +40,7 @@ ALLOWED: dict[str, str] = {
         PATCH /api/identity/profile
         POST /api/identity/profile/avatar
         DELETE /api/identity/profile/avatar
+        PUT /api/auto/choice
     """,
     "the recovery code and the password; the key's own rule is no_longer_a_hold": """
         POST /api/identity/factor-policy/preview

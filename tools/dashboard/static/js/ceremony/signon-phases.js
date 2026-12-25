@@ -384,6 +384,7 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
           const refused = new Error(body.error || 'sign-in handoff failed');
           refused.refusal = typeof body.refusal === 'string' ? body.refusal : null;
           refused.expiredAt = typeof body.expired_at === 'string' ? body.expired_at : null;
+          refused.reached = typeof body.reached === 'boolean' ? body.reached : null;
           throw refused;
         }
         reportStepOutcome(post.step, { status: 'ran' }, { fetchImpl, org: post.org });
@@ -395,7 +396,8 @@ export async function submitSignon(prepared, fetchImpl = fetch) {
         reportStepOutcome(post.step, { status: 'failed', reason,
           ...(error.expiredAt ? { expired_at: error.expiredAt } : {}) }, { fetchImpl, org: post.org });
         report.failed.push({ org: post.org || 'personal', step: post.step, error: error.message,
-          ...(error.refusal ? { reason: error.refusal } : {}) });
+          ...(error.refusal ? { reason: error.refusal } : {}),
+          ...(typeof error.reached === 'boolean' ? { reached: error.reached } : {}) });
         if (post.step === 'fleet') {
           report.fleet_arming = { attempted: true, outcome: 'mint-failed', error: error.message };
           if (post.url === '/api/fleet/enrollment/local-completion') fleetCompletionRefused = true;

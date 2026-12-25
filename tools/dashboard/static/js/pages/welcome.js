@@ -71,6 +71,8 @@ function welcomeApp() {
     fleetSync: false,
     // The set-up in the new order (onboarding.new_order, read by the server).
     newOrder: false,
+    yourAuto: false,       // onboarding.auto: Auto speaks on the name page and is chosen there
+    auto: null,            // {figure, voice}, once there is something to keep
     // New order: the name given at step 1 before any key exists, the picture
     // chosen beside it, and whether the account is still unfinished (its key
     // held until the password is saved at the final address).
@@ -433,6 +435,8 @@ function welcomeApp() {
       try { this.fleetEnrollment = JSON.parse(data.fleetEnrollment || 'null'); } catch (e) {}
       this.fleetSync = data.fleetSync === 'true';
       this.newOrder = data.newOrder === 'true';
+      this.yourAuto = data.yourAuto === 'true';
+      if (this.yourAuto) this.loadAuto();
       try { this.localStoreSlugs = JSON.parse(data.localStoreSlugs || '[]'); } catch (e) {}
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
@@ -470,6 +474,12 @@ function welcomeApp() {
       // says 'an organization' until the name is known (the join page asks).
       this.inviteName = '';
       this.inviteInitial = '?';
+      // What this browser remembers, before anything is asked: a page that opens
+      // for a moment without it ("Three ways back in" after a "Not now") stays.
+      try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
+      try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
+      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
+      this.takeUpBegun();
       if (this.comeBackHolds) this.comeBackHolds();
       // New order: the hold a link brought is taken out of the address line
       // before anything asks how the set-up stands.
@@ -478,6 +488,9 @@ function welcomeApp() {
         try { await keyPart.takeHold(); } catch (e) { /* the come-back page says what is there */ }
       }
       await this.refresh();
+      if (this.hasIdentity) this.forgetBegun();
+      else if (this.newOrder && this.heldName) this.refreshReach();       // what the choice proposes, as after Continue
+      if (this.$watch) this.$watch('reachChoice', () => this.keepBegun());
       if (this.lookWhetherBack) await this.lookWhetherBack();
       this.returnFrom = this.step === 'reach-wait' ? 2 : this.step;
       this.loadUpdatePref();
@@ -494,9 +507,6 @@ function welcomeApp() {
       // screen) fires these — the rail re-reads and advances live.
       window.addEventListener('autonomy:identity-changed', () => this.refresh());
       window.addEventListener('autonomy:passkey-skipped', () => this.skipPasskey());
-      try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
-      try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
-      try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       var starting = null;
       try { starting = JSON.parse(localStorage.getItem(this._firstKey()) || 'null'); } catch (e) { starting = null; }
       if (starting && starting.name && this.hasIdentity) {
@@ -535,7 +545,7 @@ function welcomeApp() {
       try {
         var s = await (await fetch('/api/identity/status', { cache: 'no-store' })).json();
         this.hasIdentity = !!s.personal_identity;
-        this.userName = (s.personal_identity || {}).display_name || '';
+        this.userName = (s.personal_identity || {}).display_name || this.heldName || '';
         this.passkeysForHost = s.passkeys_for_host || 0;
         try {
           var ob = await (await fetch('/api/onboarding/state', { cache: 'no-store' })).json();
@@ -1034,6 +1044,7 @@ function welcomeApp() {
     _splashKey() { return 'autonomy.welcome.splashSeen:' + location.host; },
     getStarted() {
       try { localStorage.setItem(this._splashKey(), '1'); } catch (e) {}
+      if (this.newOrder) this.makeAuto(true);
       this.splashSeen = true;
       if (!this.newOrder) this.beginIdentity();   // new order: the name page, no overlay
     },
@@ -1354,14 +1365,48 @@ function welcomeApp() {
       if (this.hasIdentity) return;
       this.nameDraft = this.heldName;
       this.heldName = '';
+      this.keepBegun();
     },
+    // What was given before there is an account to keep it: the name, the
+    // picture and the ticked way in, in this browser only, so that a page
+    // loaded anew doesn't ask again. Gone once the account exists.
+    _begunKey() { return 'autonomy.welcome.begun:' + location.host; },
+    keepBegun() {
+      if (!this.newOrder || this.hasIdentity) return;
+      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null, auto: this.auto || null };
+      try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (e) {
+        // A photo may be too large to be kept; the rest isn't.
+        if (kept.picture) kept.picture = Object.assign({}, kept.picture, { own: '', photo: false });
+        try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (again) { /* it is asked again */ }
+      }
+    },
+    takeUpBegun() {
+      if (!this.newOrder) return;
+      var kept = null;
+      try { kept = JSON.parse(localStorage.getItem(this._begunKey()) || 'null'); } catch (e) { /* none */ }
+      var a = kept && kept.auto;
+      if (a && typeof a.figure === 'string' && typeof a.voice === 'string') this.auto = { figure: a.figure, voice: a.voice };
+      if (!kept || typeof kept.name !== 'string' || !kept.name) return;
+      this.nameDraft = kept.name;
+      if (kept.on === true) { this.heldName = kept.name; this.userName = kept.name; }
+      if (['autonomy', 'local', 'tailscale'].indexOf(kept.way) !== -1) this.reachChoice = kept.way;
+      var P = window.AutonomyInitialsPicture, was = kept.picture;
+      if (P && was && typeof was === 'object') {
+        var own = /^data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+$/.test(was.own || '') ? was.own : '';
+        this.picture = Object.assign(P.defaults(kept.name), { own: own, photo: !!own && was.photo === true });
+        ['hue', 'size', 'type'].forEach((k) => { if (typeof was[k] === 'number' && isFinite(was[k])) this.picture[k] = was[k]; });
+      }
+    },
+    forgetBegun() { try { localStorage.removeItem(this._begunKey()); } catch (e) { /* nothing is kept there */ } },
     // New order, step 1: the name (and the picture) only; nothing is made yet.
     nameContinue() {
       var name = (this.nameDraft || '').trim();
       if (!name) return;
       this.heldName = name;
       this.userName = name;
+      if (this._auto) this._auto.stop();
       if (this.picture) this.picture.name = name;
+      this.keepBegun();
       // What the choice proposes (this computer's name, the address) is asked
       // for now; before there is a key the step stays the choice either way.
       if (!this.reach) this.refreshReach();
@@ -1372,6 +1417,40 @@ function welcomeApp() {
       if (!this.picture) this.picture = P.defaults(this.nameDraft);
       var drawn = P.mount(host, this.picture);
       this.$watch('nameDraft', (v) => { this.picture.name = v; drawn.show(); });
+    },
+    // Its files are loaded only where it is shown, while the splash stands,
+    // so that it is there at the tap. One that doesn't come: no Auto.
+    loadAuto() {
+      if (!this._autoLoads) this._autoLoads = new Promise(function (done) {
+        var own = document.querySelector('script[src*="/js/initials-picture.js"]');
+        var v = own && own.src.indexOf('?') > 0 ? own.src.slice(own.src.indexOf('?')) : '';
+        var style = document.createElement('link');
+        style.rel = 'stylesheet'; style.href = '/static/css/your-auto.css' + v;
+        document.head.appendChild(style);
+        ['lib/auto-moves.js', 'your-auto.js'].forEach(function (file) {
+          var s = document.createElement('script');
+          s.async = false; s.src = '/static/js/' + file + v; s.onload = s.onerror = file === 'your-auto.js' ? done : null;
+          document.head.appendChild(s);
+        });
+      });
+      return this._autoLoads;
+    },
+    // Auto on the name page (your-auto.js). It is made inside the tap on Get
+    // started, before the page it stands on is drawn: no browser lets it
+    // speak later. Without its script the page is the page without it.
+    makeAuto(speaks) {
+      var A = window.AutonomyYourAuto;
+      if (!this.yourAuto || !A || !window.AutoMoves || this._auto) return;
+      if (!this.auto) this.auto = A.defaults();
+      var host = document.createElement('div');
+      this._auto = A.mount(host, this.auto, () => this.keepBegun(), true);
+      this._auto.host = host;
+      if (speaks) this._auto.greet();
+    },
+    // It stands above the question, its choice folded away.
+    async placeAuto(place) {
+      if (this.yourAuto && !this._auto) { await this.loadAuto(); this.makeAuto(false); }
+      if (this._auto && place) place.appendChild(this._auto.host);
     },
     // The key, held until the password is saved (the key's part,
     // network-onboarding.js); the picture is stored once it exists.
@@ -1388,11 +1467,14 @@ function welcomeApp() {
       this.refreshReach();
       this.hasIdentity = true;
       this.heldUnfinished = true;
+      this.forgetBegun();
       var P = window.AutonomyInitialsPicture;
       if (P && this.picture) {
         this.picture.name = this.heldName;
         P.save(this.picture).catch(function () { P.noteNotKept(true); });
       }
+      // Not kept, it is the one everybody begins with.
+      if (this.yourAuto && this.auto && window.AutonomyYourAuto) window.AutonomyYourAuto.save(this.auto).catch(function () {});
     },
 
     // Step 1 → the delivered identity ceremony (network-onboarding.js).

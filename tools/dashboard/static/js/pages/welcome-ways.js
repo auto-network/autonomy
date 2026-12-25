@@ -213,12 +213,12 @@
       var ob = window.AutonomyOnboarding;
       if (this.waysBusy === 'passkey' && ob.abandonPasskey) ob.abandonPasskey();
       this.waysError = ''; this.waysPassword = ''; this.waysPasskey = 'later';
+      // The welcome page remembers for this address that none was wanted.
+      window.dispatchEvent(new Event('autonomy:passkey-skipped'));
     },
 
     waysContinue() {
       typed = '';
-      // The welcome page remembers for this address that none was wanted.
-      if (this.waysPasskey !== 'made') window.dispatchEvent(new Event('autonomy:passkey-skipped'));
       this.waysDone = true;
       window.dispatchEvent(new Event('autonomy:identity-changed'));
     },

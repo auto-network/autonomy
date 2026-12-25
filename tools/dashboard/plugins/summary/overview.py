@@ -127,17 +127,17 @@ def provenance(ref: str) -> tuple[str, str]:
     return (m.group(1), m.group(2)) if m else ("", "")
 
 
-def who_did(kind: str, ref: str, askers: dict[str, str], persona: str) -> str:
+def who_did(kind: str, ref: str, askers: dict[str, str], marks: set[str]) -> str:
     """The session behind a reference, by code and never by the job's word: a
     question's asker, a commit's provenance, the session itself. A commit of
-    another organization's persona names nobody."""
+    another organization names nobody (*marks*: server._org_marks)."""
     if kind == "ask":
         return askers.get(ref, "")
     if kind == "session":
         return ref.partition("@")[0]
     if kind == "commit" and projects.SHA_RE.match(ref):
         who, session = provenance(ref)
-        return session if persona and who == persona else ""
+        return session if who in marks else ""
     return ""
 
 

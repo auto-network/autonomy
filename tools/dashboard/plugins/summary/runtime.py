@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, PAGE_BACK_SET_ID, PAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1269,7 +1269,7 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     names = projects.member_names(rec)
     seen = seen_book().all() or {}
     return projects.material(org, key, rec, rows=ask_service().view(org),
-                             commits=projects.landed_commits(server._org_operator_persona(org), names), overviews=newest_overviews(org, names),
+                             commits=projects.landed_commits(server._org_marks(org), names), overviews=newest_overviews(org, names),
                              seen_at=section_seen(seen, STATUS_SEEN + key, org) or None)
 
 
@@ -1448,7 +1448,7 @@ class MemorySetStore:
 def message_service():
     global _MESSAGES
     if _MESSAGES is None:
-        from tools.dashboard.plugins.summary import better, documents, lines, messages
+        from tools.dashboard.plugins.summary import better, documents, lines, messages, page_words as pw
         _MESSAGES = messages.MessageService(
             MemorySetStore("SessionMessageV1") if MOCK else _SetStore(MESSAGE_SET_ID),
             MemorySetStore("SessionMessageReplyV1") if MOCK else _SetStore(MESSAGE_REPLY_SET_ID),
@@ -1463,6 +1463,7 @@ def message_service():
         _MESSAGES.compose[messages.TOLD] = lambda row, mid: row["text"]
         _MESSAGES.compose[lines.CHECK] = lines.compose_check(asked_service, message_service)
         _MESSAGES.compose[lines.CLOSED] = lines.compose_closed(asked_service)
+        _MESSAGES.compose[pw.KIND] = pw.compose(page_words)
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
     return _MESSAGES
 
@@ -2110,7 +2111,7 @@ def answering_store():
 
 def page_sets(addresses, gap: bool) -> list[str]:
     """Which sets of the page the synced *addresses* touched; all after a gap."""
-    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID}
+    ours = {ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, ANSWERING_SET_ID, SUCCESSOR_SET_ID, REQUEST_SET_ID, PROJECT_SET_ID, OVERVIEW_ORG_SET_ID, WRITER_SET_ID, AREAS_SET_ID, PAGE_SET_ID, PAGE_BACK_SET_ID}
     return sorted(ours if gap else ours & {getattr(a, "set_id", None) for a in addresses})
 
 
@@ -2277,6 +2278,67 @@ def say_service():
                               seen=lambda key: (seen_book().all() or {}).get(key, ""), answers=lambda org: who_answers(org),
                               tag=lambda: librarian.machine_tag())
     return _SAY
+
+
+_PAGES = None
+
+
+def page_words():
+    global _PAGES
+    if _PAGES is None:
+        from tools.dashboard.plugins.summary import page_words as pw
+        _PAGES = pw.PageWords(MemorySetStore("AskPageV1") if MOCK else _SetStore(PAGE_SET_ID),
+                              MemorySetStore("AskPageBackV1") if MOCK else _SetStore(PAGE_BACK_SET_ID),
+                              card=lambda org, key: ask_service().card(org, key), find=page_design)
+    return _PAGES
+
+
+def pages_shown() -> bool:
+    from tools.dashboard import feature_flags
+    return feature_flags.is_enabled("front_page.page_on_card")
+
+
+def pages_on_cards(org: str, keys: list[str]) -> dict[str, dict]:
+    """``card.page`` of the open questions *keys*; none while it is switched off, and
+    none when they can't be read: the cards stand without."""
+    try:
+        return page_words().of_cards(org, keys) if keys and pages_shown() else {}
+    except Exception:  # noqa: BLE001
+        logger.warning("summary: the pages on the cards of %s are unreadable", org, exc_info=True)
+        return {}
+
+
+def page_design(org: str, named: str, state: str) -> dict:
+    """The newest version of a design of *org*, on whichever of the operator's
+    machines it is, with the words of its fixture by their places."""
+    from tools.dashboard.plugins.summary import page_words as pw, previews
+    ref = previews.parse(named)
+    if not ref:
+        raise pw.Refused("Name the design by its id or its path, /design/ID?machine=NAME.")
+    finder = _finder()
+    try:
+        found = finder.find(org, ref)
+    except RuntimeError as exc:
+        raise pw.Refused(f"The design can't be looked up right now: {exc}. Try again in a minute.") from None
+    if not found:
+        raise pw.Refused("There is no such design in this organization.")
+    if found["machine"].lower() == machine_label().lower():
+        from agents import design_db
+        fixture = (design_db.get_design(found["revision"]) or {}).get("fixture") or ""
+    else:
+        from tools.dashboard import remote_api
+        try:
+            status, data, _record = finder.run(remote_api.call_json((remote_api.FLEET, finder.peers()[found["machine"]]), "GET",
+                                                                    f"/api/design/{found['revision']}/full", timeout=previews.LOOKUP_TIMEOUT_S, acting_org=org))
+        except Exception:  # noqa: BLE001
+            logger.info("summary: the page of a card is unreadable on %s", found["machine"], exc_info=True)
+            status, data = 0, None
+        if status != 200 or not isinstance(data, dict):
+            raise pw.Refused(f"{found['machine']} has the design and doesn't answer right now. Try again in a minute.")
+        fixture = data.get("fixture") or ""
+    name, words = pw.state_of(fixture if isinstance(fixture, str) else json.dumps(fixture), state)
+    return {"design": found["id"], "machine": found["machine"], "revision": found["revision"], "title": found["title"], "state": name,
+            "places": pw.places(words)}
 
 
 def session_state(ref: str) -> str:
@@ -2604,8 +2666,8 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
     import time as _time
     from tools.dashboard import server
     from tools.dashboard.plugins.summary import overview, projects
-    persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
-    commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
+    marks = server._org_marks(org)                     # a commit's locator names its organization
+    commits = projects.landed(lambda who, _s: who in marks, overview.COMMIT_DAYS)
     active = last_activity(org)
     return overview.material(org, rec, records=projects.together(_projects_load(org)), rows=ask_service().view(org), commits=commits,
                              sessions=[{**s, "working": _time.time() - active[s["session"]] < overview.WORKING_S
@@ -2622,10 +2684,10 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     by_session = {str(r["session_ref"]).partition("@")[0]: k for k, r in rows if k in open_}
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
     askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
-    persona = server._org_operator_persona(org) or ""
+    marks = server._org_marks(org)
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in projects.together(_projects_load(org))},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
-                          who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
+                          who=lambda kind, ref: overview.who_did(kind, ref, askers, marks),
                           idle=idle_sessions(org, rows, overview.WORKING_S), tried=tried_in(org),
                           asking=lambda kind, ref: open_.get(ref, "") if kind == "ask" else
                           by_session.get(ref.partition("@")[0], "") if kind == "session" else "")
@@ -3321,6 +3383,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     except Exception:  # noqa: BLE001 — the cards stand without it
         logger.warning("summary: what was asked of the choices in %s is unreadable", org, exc_info=True)
         wanted_better = {}
+    pages = pages_on_cards(org, [k for k, r in rows if r["state"] == "shown" and on_page(r, now)])
     for key, row in rows:
         if not on_page(row, now):
             continue
@@ -3329,6 +3392,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         said = better.for_page(row, wanted_better.get(key, []), "~" if seen is None else seen.get(key), now=now)      # "~", unknown: nothing is new
         if said:
             card["better"] = said
+        if key in pages:
+            card["page"] = pages[key]
         if card["ref"]:                     # its working title, for the link that names it
             title = titles.get(row["session_ref"]) or row.get("session_label") or ""
             if title and not SESSION_ID.match(title):
