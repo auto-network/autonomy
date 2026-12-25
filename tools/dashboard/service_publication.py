@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import subprocess
 import unicodedata
@@ -44,6 +45,8 @@ from tools.graph.schemas.service_target import (
     SERVICE_TARGET_REVISION,
     SERVICE_TARGET_SET_ID,
 )
+
+logger = logging.getLogger(__name__)
 
 
 RESERVATION_UUID_NAMESPACE = "6cf440db-c8b4-566c-99db-e7be17109bdc"
@@ -583,8 +586,13 @@ async def resolve_service_target(org: str, key: str) -> ServiceTargetDescriptor:
         # re-points.
         payload = {**payload, "container_id": inspection.container_id,
                    "updated_at": _utc_now()}
-        settings_ops.upsert_by_key(
-            SERVICE_TARGET_SET_ID, SERVICE_TARGET_REVISION, key, payload, org=org)
+        try:
+            settings_ops.upsert_by_key(
+                SERVICE_TARGET_SET_ID, SERVICE_TARGET_REVISION, key, payload, org=org)
+        except settings_ops.SettingsUnsigned as exc:
+            # What is served was just looked at, not read from the row; the row
+            # is healed at the next look that can sign it.
+            logger.info("service target %s: its new container is not noted yet: %s", key, exc)
     checked_at = _utc_now()
     checked = datetime.strptime(checked_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
         tzinfo=timezone.utc

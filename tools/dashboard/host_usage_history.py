@@ -29,6 +29,9 @@ from tools.graph.schemas.host_usage import (
 
 logger = logging.getLogger(__name__)
 
+#: Settled rows kept in memory at most while they can't be saved.
+UNSAVED_KEEP = 1_000
+
 SAMPLE_S = 300.0
 GIB = 1024 ** 3
 _CPU = ("sessions", "other_orgs", "host", "idle")
@@ -156,6 +159,9 @@ class History:
         self.ask, self.hosts, self.clock = ask or _ask, hosts or _hosts, clock
         self.write, self.remove, self.keys = write or _write, remove or _remove, keys or _keys
         self.machine = machine or _machine
+        #: Settled but not saved: a closed hour is counted once, so it is kept
+        #: here and tried again each round until its row is written.
+        self.unsaved: dict[tuple[str, str], dict] = {}
 
     async def sample(self) -> list[str]:
         """One round over every host; the keys it settled."""
@@ -169,11 +175,21 @@ class History:
                 continue
             bucket = self.buckets.setdefault((org, host), Bucket())
             for kind, name, payload in bucket.add(report, self.clock()):
-                key = make_key(kind, name, host, machine)
-                await asyncio.to_thread(self.write, org, key, payload)
-                written.append(key)
-            if written:
-                await asyncio.to_thread(self.prune, org)
+                self.unsaved[(org, make_key(kind, name, host, machine))] = payload
+        saved = set()
+        for org, key in list(self.unsaved):
+            try:
+                await asyncio.to_thread(self.write, org, key, self.unsaved[(org, key)])
+            except Exception as exc:  # noqa: BLE001 - one organization's row stops no other's
+                logger.warning("host usage: %s of %r is not saved yet: %s", key, org, exc)
+                continue
+            del self.unsaved[(org, key)]
+            written.append(key)
+            saved.add(org)
+        while len(self.unsaved) > UNSAVED_KEEP:
+            del self.unsaved[next(iter(self.unsaved))]
+        for org in sorted(saved):
+            await asyncio.to_thread(self.prune, org)
         return written
 
     def prune(self, org: str) -> int:

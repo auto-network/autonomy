@@ -1049,14 +1049,25 @@
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({text: t2})
-          }).catch(function () {});
+          }).then(function (r) {
+            if (r.ok) { hint.textContent = replyHint; return; }
+            return r.json().catch(function () { return {}; }).then(function (d) {
+              throw new Error(d.error || "Not saved. Try again.");
+            });
+          }).catch(function (e) {
+            // What was typed goes back into the box, never only out of sight.
+            en2.remove();
+            ta.value = ta.value ? t2 + "\n" + ta.value : t2;
+            hint.textContent = e instanceof TypeError ? "Not saved. Try again." : e.message;
+          });
         } catch (e) {}
       });
       comp.appendChild(send);
-      comp.appendChild(el("div","qhint",
-        "A reply joins the discussion \u2014 it does not resolve the question. "
+      var replyHint = "A reply joins the discussion \u2014 it does not resolve the question. "
         + "The question resolves when a cohesive answer is written; resolved "
-        + "questions feed the decision log."));
+        + "questions feed the decision log.";
+      var hint = el("div","qhint", replyHint);
+      comp.appendChild(hint);
       body.appendChild(comp);
     }
     var nav = el("div","cnav");

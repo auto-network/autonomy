@@ -123,3 +123,13 @@ def test_another_members_row_under_this_key_is_left_and_the_others_go(machine, c
         assert _reconcile(machine) == {"upserted": 0, "deprecated": 0}
     assert [r for r in _rows(ORG, sp.ORG_SESSION_PRESENCE_SET_ID) if not r["deprecated"]] == [theirs]
     assert sum("auto-1" in line for line in _said(caplog)) == 1
+
+
+def test_a_refusal_for_now_leaves_the_rows_and_asks_for_another_pass(machine):
+    _reconcile(machine, "auto-1", "auto-2")
+    settings_ops.install_signer_provider(lambda org: None)                    # the vault is locked
+    assert _reconcile(machine, "auto-2") == {"upserted": 0, "deprecated": 0, "again": 1}
+    assert _a_member_sees(machine) == ["auto-1", "auto-2"]
+    settings_ops.install_signer_provider(_provider_for(machine))
+    assert _reconcile(machine, "auto-2") == {"upserted": 0, "deprecated": 1}
+    assert _a_member_sees(machine) == ["auto-2"]

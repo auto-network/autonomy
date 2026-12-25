@@ -29911,8 +29911,9 @@ async def _protected_setting_handler(request, exc):
     """A generic-settings mutation tried to write a protected identity
     set without the identity-route capability — refuse with 403 across
     every settings route at once (the guard lives in settings_ops)."""
-    again = getattr(exc, "reason", "") == "signer_unreadable"  # worth another try, not a no
-    return JSONResponse({"error": str(exc)}, status_code=503 if again else 403)
+    # Worth another try, or for after the vault is open; not a no.
+    status = {"signer_unreadable": 503, "signed_row_kept": 409}.get(getattr(exc, "reason", ""), 403)
+    return JSONResponse({"error": str(exc)}, status_code=status)
 
 
 async def _organization_left_handler(request, exc):

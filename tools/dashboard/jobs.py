@@ -177,6 +177,26 @@ def _write_run(org: str, run_key: str, payload: dict) -> None:
     settings_ops.upsert_by_key(JOB_RUN_SET_ID, JOB_RUN_REVISION, run_key, payload, org=org)
 
 
+#: How long a run's thread waits between tries while its row can't be signed
+#: (settings_ops.SettingsUnsigned: the vault is locked, or its key could not
+#: be read just now), so that a finished run doesn't stay "running".
+SAVE_AGAIN_S = (1, 5, 30, 120, 300)
+
+
+def _until_saved(save: Callable[[], object]) -> None:
+    import time
+    from tools.graph import settings_ops
+
+    for pause in SAVE_AGAIN_S:
+        try:
+            save()
+            return
+        except settings_ops.SettingsUnsigned as exc:
+            logger.warning("a job's run was not saved yet: %s", exc)
+            time.sleep(pause)
+    save()
+
+
 def _update_run(org: str, run_key: str, **fields) -> dict:
     """Set *fields* on run *run_key*, keeping what is stored (its notes)."""
     with _RUN_LOCK:
@@ -250,24 +270,35 @@ def start_run(key: str, org: str, *, launch: Callable[[dict, str, str], str | No
         row = {"definition": key, "holder": holder, "state": "running", "notes": []}
         _write_run(org, run_key, row)
 
+    unsaved: dict = {}      # what could not be noted while the run went on
+
     def finish(exit_code: int | None) -> None:
         left = [str(x) for x in (cleanup(holder) or [])]
-        with _RUN_LOCK:
-            ended = {**(_stored_run(org, run_key) or row),
-                     "state": "succeeded" if exit_code == 0 else "failed",
-                     "ended_at": _stamp(_now())}
-            if exit_code is not None:
-                ended["exit_code"] = int(exit_code)
-            ended["notes"] = [*(ended.get("notes") or []), *left]
-            _write_run(org, run_key, ended)
-        logger.info("job %s: run %s ended %s (exit %s)", key, holder, ended["state"], exit_code)
+        state, ended_at = "succeeded" if exit_code == 0 else "failed", _stamp(_now())
+
+        def save() -> None:
+            with _RUN_LOCK:
+                ended = {**(_stored_run(org, run_key) or row), **unsaved, "state": state, "ended_at": ended_at}
+                if exit_code is not None:
+                    ended["exit_code"] = int(exit_code)
+                ended["notes"] = [*(ended.get("notes") or []), *left]
+                _write_run(org, run_key, ended)
+        _until_saved(save)
+        logger.info("job %s: run %s ended %s (exit %s)", key, holder, state, exit_code)
 
     def run() -> None:
+        from tools.graph import settings_ops
+
         code = None
         try:
             container = launch(definition, holder, org)
             if container:
-                _update_run(org, run_key, container=container)
+                try:
+                    _update_run(org, run_key, container=container)
+                except settings_ops.SettingsUnsigned as exc:
+                    # The run goes on; its end is saved with everything it is.
+                    logger.warning("job %s: run %s: its container was not noted: %s", key, holder, exc)
+                    unsaved["container"] = container
                 code = wait(holder)
         except Exception:
             logger.exception("job %s: run %s", key, holder)
