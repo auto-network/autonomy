@@ -310,6 +310,14 @@ def _timers(had: list | None, new: list | None) -> list[str]:
     return sorted({*(had or []), *(new or [])})
 
 
+def _filed_once(meta: dict) -> None:
+    """Note on a transcript's *meta*, once and before it is brought up to date,
+    since when a message typed during work is filed once: from what the reader
+    before this one had read. "" is from the beginning. What is older stands
+    twice, and attention.py puts it together."""
+    meta.setdefault("filed_once_since", meta.get("ended_at") or "")
+
+
 def _keep(state: dict, name: str, those: list) -> None:
     if those:
         state[name] = those
@@ -1383,6 +1391,7 @@ def _build_summary_meta(existing_meta: dict, parsed_meta: dict, file_path: Path,
     overwrites the summary fields the ingester owns.
     """
     out = dict(existing_meta) if existing_meta else {}
+    _filed_once(out)
     out.update({
         "session_id": parsed_meta.get("session_id") or out.get("session_id") or _grok_session_id(file_path),
         "session_uuid": _grok_session_id(file_path),

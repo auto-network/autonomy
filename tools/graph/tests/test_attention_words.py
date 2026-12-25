@@ -165,9 +165,9 @@ def test_a_timers_text_is_left_out(db):
     assert texts(db) == ["Look at the ladder"]
 
 
-@pytest.mark.parametrize("day", ["2026-12-20", "2026-12-28"])
-def test_the_operators_own_words_stay_when_a_timer_says_the_same(db, day):
-    s = session(db, timers=[_said("Go on")])
+@pytest.mark.parametrize("once", [{}, {"filed_once_since": ""}])
+def test_the_operators_own_words_stay_when_a_timer_says_the_same(db, once):
+    s, day = session(db, timers=[_said("Go on")], **once), "2026-12-20"
     for minute, mid in ((1, "claude-queued-user:1"), (9, "uuid-1")):
         db.insert_thought(Thought(source_id=s, content="Go on", role="user", turn_number=2, message_id=mid, created_at=f"{day}T10:{minute:02}:00Z"))
     db.commit()
@@ -176,9 +176,9 @@ def test_the_operators_own_words_stay_when_a_timer_says_the_same(db, day):
 
 # ---- once ------------------------------------------------------------------
 
-def _go_on(db, day):
+def _go_on(db, **meta):
     """Queued, then twice more by an entry of its own."""
-    s = session(db)
+    s, day = session(db, **meta), "2026-12-20"
     for minute, mid in ((1, "claude-queued-user:1"), (3, "uuid-1"), (5, "uuid-2")):
         db.insert_thought(Thought(source_id=s, content="Go on", role="user", turn_number=2, message_id=mid, created_at=f"{day}T10:{minute:02}:00Z"))
     db.commit()
@@ -186,14 +186,29 @@ def _go_on(db, day):
 
 
 def test_queued_and_taken_up_is_one_line_with_the_first_time_and_said_twice_is_two(db):
-    minutes = _go_on(db, "2026-12-20")
+    minutes = _go_on(db)
     assert minutes("30d") == ["01", "05"]
     # The hour that begins between the two copies doesn't have it again.
     assert minutes("2026-12-20T10:02") == ["05"]
 
 
 def test_since_a_message_is_filed_once_the_same_words_again_are_another_message(db):
-    assert _go_on(db, "2026-12-28")("1d") == ["01", "03", "05"]
+    assert _go_on(db, filed_once_since="")("30d") == ["01", "03", "05"]
+
+
+@pytest.mark.parametrize("since, minutes", [("2026-12-20T10:00:59Z", ["01", "03", "05"]), ("2026-12-20T10:01:00Z", ["01", "05"])])
+def test_each_transcript_says_itself_since_when(db, since, minutes):
+    assert _go_on(db, filed_once_since=since)("30d") == minutes
+
+
+def test_the_reader_notes_it_once_from_where_the_one_before_it_had_read():
+    from tools.graph.ingest import _filed_once
+    old, new = {"ended_at": "2026-12-20T10:00:00Z"}, {}
+    for meta in (old, new):
+        _filed_once(meta)
+        meta["ended_at"] = "2026-12-21T10:00:00Z"
+        _filed_once(meta)
+    assert (old["filed_once_since"], new["filed_once_since"]) == ("2026-12-20T10:00:00Z", "")
 
 
 def test_a_conversation_in_two_transcripts_is_told_once(db):

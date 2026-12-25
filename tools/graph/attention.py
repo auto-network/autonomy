@@ -32,10 +32,11 @@ MESSAGES, ANSWERS = "session.message", "session.ask.answer"
 MESSAGES_SINCE, ANSWERS_SINCE = "2026-12-23", "2026-12-24"
 #: A message can reach its session long after it was written.
 ARRIVES_WITHIN = timedelta(days=1)
-#: Until then a message typed during work was filed twice, as it was queued and
-#: as it was taken up (ingest.ClaudeTurnExtractor), and the second is looked for
-#: this long. From then on the same words again are another message.
-FILED_ONCE_SINCE, TAKEN_UP_WITHIN = "2026-12-25T12", timedelta(hours=6)
+#: Before a transcript's ``filed_once_since`` (ingest._filed_once) a message
+#: typed during work was filed twice, as it was queued and as it was taken up,
+#: and the second is looked for this long. After it, the same words again are
+#: another message.
+TAKEN_UP_WITHIN = timedelta(hours=6)
 #: What was said just now may not be filed yet.
 FILED_WITHIN = timedelta(minutes=2)
 DEFAULT_LAST = 50
@@ -210,7 +211,7 @@ def _sources(db) -> dict[str, dict]:
     out = {}
     for r in db.conn.execute(
             "SELECT id, last_activity_at, json_extract(metadata, '$.session_type'), json_extract(metadata, '$.tmux_session'), "
-            "json_extract(metadata, '$.container_name'), json_extract(metadata, '$.session_id'), json_extract(metadata, '$.timers') "
+            "json_extract(metadata, '$.container_name'), json_extract(metadata, '$.session_id'), json_extract(metadata, '$.timers'), json_extract(metadata, '$.filed_once_since') "
             "FROM sources WHERE type = 'session'"):
         kind, container = r[2], str(r[4] or "")
         # A job's own transcript, from before its type was recorded (ops._query_attention).
@@ -218,7 +219,7 @@ def _sources(db) -> dict[str, dict]:
             continue
         out[r[0]] = {"id": r[0], "last": r[1] or "", "where": "session" if kind in ("terminal", "chatwith") else "terminal",
                      "name": r[3] or container or r[5] or "host", "uuid": r[5] or "",
-                     "timers": set(json.loads(r[6])) if r[6] else set()}
+                     "timers": set(json.loads(r[6])) if r[6] else set(), "once": r[7]}
     return out
 
 
@@ -300,7 +301,7 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
         if not said.text:
             continue
         if in_queue:
-            if why != "timer" and at < FILED_ONCE_SINCE:
+            if why != "timer" and (source["once"] is None or at <= source["once"]):
                 queued.setdefault((sid, said.text), []).append(at)
         elif queued.get((sid, said.text)):
             first = queued[(sid, said.text)].pop(0)

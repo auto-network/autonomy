@@ -59,6 +59,7 @@ from .ingest import (
     CodexTurnExtractor,
     GrokTurnExtractor,
     _dedup_new_turns,
+    _filed_once,
     _timers,
     _derive_session_title,
     _ingest_persona,
@@ -231,6 +232,7 @@ class GraphAppender:
                 )
 
                 existing_meta = json.loads(source["metadata"]) if source.get("metadata") else {}
+                _filed_once(existing_meta)
                 existing_meta["extractor_state"] = state
                 if state.get("timers"):
                     existing_meta["timers"] = _timers(existing_meta.get("timers"), state["timers"])
