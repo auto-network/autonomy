@@ -308,7 +308,7 @@ def test_a_reply_finds_its_message_by_the_id_however_many_there_are(page, reads)
 def test_what_went_out_and_cannot_be_noted_is_sent_again_after_an_hour_at_most(page, monkeypatch):  # noqa: F811
     import time
     from tools.dashboard.plugins.summary import asks, once
-    now, sent = {"t": time.time()}, []
+    now, sent = {"t": time.time() + 60}, []        # each try is noted by the real clock, which this one must not lag behind
     mail = runtime.message_service()
     mail.clock = page.clock = lambda: now["t"]
     mail.hand, there = None, {"yes": False}
