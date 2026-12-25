@@ -33,6 +33,7 @@ FLAGS = {
     "front_page.page_on_card": (False, "a trial: a page stands on its card and changes while they talk about it"),
     "disclosure.publish_gate": (False, "asks the operator of this project before a push"),
     "onboarding.new_order": (True, "the set-up asks for the password at the address where it will be used"),
+    "onboarding.auto": (False, "Auto speaks on the set-up's name page and its look and voice are chosen there"),
 }
 
 
