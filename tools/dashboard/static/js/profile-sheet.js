@@ -407,7 +407,7 @@
         var n = Object.keys(all).filter(function (id) { return id.indexOf('pending-') !== 0 && all[id] && all[id].isLive && all[id].org && (all[id].org.slug || all[id].org) === o.slug; }).length;
         if (!n) return '';
         return (n === 1 ? '1 of your sessions still runs there. After you leave, it' : n + ' of your sessions still run there. After you leave, they')
-          + " can't use " + o.name + "'s notes and tasks.";
+          + " can't use " + o.name + "'s notes.";
       },
       // Leave = Forget this organization on this dashboard and the operator's
       // other machines (org_ops.remove_org, auto-epr2e).
