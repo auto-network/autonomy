@@ -87,9 +87,10 @@ def test_an_unlimited_cgroup_leaves_meminfo(tmp_path):
 
 
 def test_status_is_the_far_machines_own_route_through_the_remote_api(monkeypatch):
-    from tools.dashboard import api_auth
+    from tools.dashboard import api_auth, fleet_enrollment_routes
     from tools.dashboard.tests import remote_loopback as loop
 
+    monkeypatch.setattr(fleet_enrollment_routes, "_reachability_cache", None)     # another test's dashboard leaves its own
     monkeypatch.setattr(session_presence, "local_machine", lambda: HOME)
     monkeypatch.setattr(session_presence, "_machine_names", lambda: NAMES)
     monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda: [{}, {}, {}])
