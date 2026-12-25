@@ -518,7 +518,7 @@ def test_a_run_whose_end_cannot_be_signed_yet_is_saved_when_it_can(org, monkeypa
     container is waited for, and its end is saved with its exit code."""
     monkeypatch.setattr(jobs, "SAVE_AGAIN_S", (0, 0, 0))
     _sign_definition(org)
-    write, left = settings_ops.upsert_by_key, [0]
+    write, left = settings_ops.upsert_by_key, [0]        # more often than SAVE_AGAIN_S has pauses
 
     def refused_at_first(set_id, *args, **kwargs):
         if set_id == JOB_RUN_SET_ID and left[0]:
@@ -528,7 +528,7 @@ def test_a_run_whose_end_cannot_be_signed_yet_is_saved_when_it_can(org, monkeypa
     monkeypatch.setattr(settings_ops, "upsert_by_key", refused_at_first)
 
     def launch(definition, holder, slug):
-        left[0] = 3                      # the note of the container, and the end twice
+        left[0] = 9                      # the note of the container, and the end
         return "c1"
     started, cleaned = _start(launch, lambda holder: 0)
     run = _ended(started["run"])

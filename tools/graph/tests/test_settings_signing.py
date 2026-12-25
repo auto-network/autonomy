@@ -318,3 +318,15 @@ def test_without_a_signer_another_members_signed_row_stays_too(founded_org):
         with pytest.raises(settings_ops.SettingsUnsigned):
             settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "ours"}, org=ORG)
     assert _rows(ORG) == before
+
+
+def test_an_open_vault_is_not_called_locked(founded_org, monkeypatch):
+    """This computer's key for the organization is missing or has run out."""
+    settings_ops.install_signer_provider(_provider_for(founded_org))
+    settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
+    settings_ops.install_signer_provider(lambda org: None)
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: True)
+    with pytest.raises(settings_ops.SettingsUnsigned, match=(
+            "^Not saved. This computer has no key for .* right now. Sign in again, then save again.$")) as refused:
+        settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG)
+    assert refused.value.reason == "signed_row_kept"

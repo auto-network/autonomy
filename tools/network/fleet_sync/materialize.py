@@ -820,8 +820,9 @@ UNSIGNED_REASON = "settings_unsigned"
 #: catalog and never forwarded. Final: the writer's next signed statement is
 #: newer and takes the slot. LIMIT: a row written unsigned twice before anybody
 #: pulled leaves only the deletion in the first transaction (a row overwritten
-#: later is not served), which nothing tells from a rightful one; the writer
-#: carries that case (settings_ops._keep_signed).
+#: later is not served), and a store taken page by page may bring the deletion
+#: and the row on different pages. Nothing tells such a deletion from a rightful
+#: one; the writer carries both cases (settings_ops._keep_signed).
 UNSIGNED_REPLACEMENT_REASON = "settings_unsigned_replacement"
 #: A tombstone that would delete a row its schema declares permanent
 #: (``@append_only_log(permanent=True)``: the fleet rosters). Final: the row
