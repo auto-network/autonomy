@@ -105,9 +105,14 @@ async function open(answer) {
   await only({ trouble: { since: 1798000000, why: "no-key" }, as_of: null, today: null, month: null, limit: null, left_of_limit: null, balance: null, resets_at: null });
   check("one that was never read", money() === "OpenRouter No reading The key is missing.");
   await only({ balance: { usd: .4, from: "reported" } });
-  check("a balance that ends before the limit, with nothing to draw it against", money() === "OpenRouter $0.40 left");
+  check("a balance that ends before the limit, with nothing to draw it against", money() === "OpenRouter $0.40 left $7.09 this month");
   await only({ limit: null, left_of_limit: null, balance: { usd: -.02, from: "reported" } });
-  check("nothing left", money() === "OpenRouter $0 left");
+  check("nothing left", money() === "OpenRouter $0 left $7.09 this month");
+  await only({ limit: null, left_of_limit: null, every: null, resets_at: null, month: { usd: 12.4, from: "reported" } });
+  check("a balance without a limit: what is left, and what the month cost, without a bar", money() === "OpenRouter $14.20 left $12.40 this month" && p.w.document.querySelector('[data-part="accounts"] .m').style.display === "none");
+  await only({ limit: null, left_of_limit: null, month: null });
+  check("or the day, where the month isn't told", money() === "OpenRouter $14.20 left $1.40 today");
+  await only({ limit: null, left_of_limit: null, balance: { usd: -.02, from: "reported" } });
   await p.tap('[data-part="accounts"] .r', "OpenRouter");
   check("a balance below nothing", /Balance -\$0\.02 /.test(p.text(".sheet")));
   await p.tap(".sheet .back");

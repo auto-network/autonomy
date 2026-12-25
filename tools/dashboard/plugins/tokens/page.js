@@ -138,8 +138,8 @@ window.tokensPage = function () {
     whole_: function (a) { var r = this.rest(a); return r && r === a.left_of_limit && a.limit ? a.limit.usd : r && !a.limit && a.credit ? a.credit : null; },
     spent: function (a) { var of = this.whole_(a); return of ? Math.max(0, of - this.rest(a).usd) : null; },
     under: function (a) {
-      var of = this.whole_(a);
-      return of ? [W.usedOf(this.dollars(this.spent(a)), this.dollars(of)), a.resets_at ? W.resets(this.until(a.resets_at)) : ''] : [a.today && a.month && !this.rest(a) ? W.inDay(this.say(a.today)) : '', ''];
+      var of = this.whole_(a), cost = this.rest(a) && a.month ? W.inMonth(this.say(a.month)) : a.today && (a.month || this.rest(a)) ? W.inDay(this.say(a.today)) : '';
+      return of ? [W.usedOf(this.dollars(this.spent(a)), this.dollars(of)), a.resets_at ? W.resets(this.until(a.resets_at)) : ''] : [cost, ''];
     },
     moment: function (t) { return new Date(t * 1000).toLocaleString([], Object.assign(this.at - t > 72000 ? { weekday: 'long' } : {}, { hour: 'numeric', minute: '2-digit' })); },
     trouble: function (a) { return a.trouble ? W.trouble[a.trouble.why] + (a.as_of ? ' ' + W.figuresFrom(this.moment(a.as_of)) : '') : ''; },
