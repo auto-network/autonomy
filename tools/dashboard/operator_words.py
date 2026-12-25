@@ -46,13 +46,13 @@ def _machine() -> str:
     return "" if name == "local" else name
 
 
-def known(org: str) -> attention.Known:
+def known(org: str, owner: bool = False) -> attention.Known:
     def rows(set_id: str) -> list[tuple[str, dict]]:
         return [(m.key, m.payload) for m in ops.read_set(set_id, org=org, peers=[]).members if isinstance(m.payload, dict)]
 
     briefed, others = _sessions()
     return attention.Known(messages=rows(attention.MESSAGES), answers=rows(attention.ANSWERS), me=_me(org),
-                           briefed=briefed, others=others, machine=_machine())
+                           briefed=briefed, others=others, machine=_machine(), owner=owner)
 
 
 def _each(org: str | None):
@@ -67,8 +67,10 @@ def _each(org: str | None):
         yield from ops._iter_org_dbs()
 
 
-def listing(org: str | None, **how) -> dict:
-    found = [(slug, attention.listing(db, known(slug), **how)) for slug, db in _each(org)]
+def listing(org: str | None, *, owner: bool = False, **how) -> dict:
+    """*owner*: the operator asks, not one of an organization's sessions
+    (the request's ``global_authority``)."""
+    found = [(slug, attention.listing(db, known(slug, owner), **how)) for slug, db in _each(org)]
     if org:
         return found[0][1]
     lines = sorted(({**line, "org": slug} for slug, got in found for line in got["lines"]),
@@ -79,8 +81,8 @@ def listing(org: str | None, **how) -> dict:
             "until": min((got["until"] for _slug, got in found), default="")}
 
 
-def show(org: str | None, ref: str, **how) -> list[dict]:
-    return [line if org else {**line, "org": slug} for slug, db in _each(org) for line in attention.show(db, known(slug), ref, **how)]
+def show(org: str | None, ref: str, *, owner: bool = False, **how) -> list[dict]:
+    return [line if org else {**line, "org": slug} for slug, db in _each(org) for line in attention.show(db, known(slug, owner), ref, **how)]
 
 
 # ---- all of the operator's computers ---------------------------------------

@@ -39,7 +39,14 @@ ARRIVES_WITHIN = timedelta(days=1)
 TAKEN_UP_WITHIN = timedelta(hours=6)
 #: What was said just now may not be filed yet.
 FILED_WITHIN = timedelta(minutes=2)
+#: How many older turns in a row end the way back through a transcript: one or
+#: two can stand out of order, such as a short answer filed later.
+OUT_OF_ORDER = 25
+#: More transcripts than this are not gone through one by one: the whole store
+#: is then read in one go.
+ONE_BY_ONE = 2000
 DEFAULT_LAST = 50
+OTHERS = "another member"
 _HUMAN = ("terminal", "chatwith", "host")
 _DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -53,6 +60,7 @@ class Known:
     briefed: set[str] = field(default_factory=set)  # sessions that another session started
     others: set[str] = field(default_factory=set)   # sessions that belong to another member
     machine: str = ""                               # this computer, as sessions are addressed
+    owner: bool = False                             # the operator themselves asks, not one of an organization's sessions
 
 
 # ---- one message -----------------------------------------------------------
@@ -99,6 +107,16 @@ _OURS = re.compile(
     r"|has dismissed something they asked for|opened \u201c.*\u201d to talk it over, and you answer them)"
     r"|\[dashboard\] |<<auto[a-z]+-loop-dynamic>>|# Autonomous loop tick|<recommended_plugins>"
     r"|\[Image(?: #\d+|: source: [^\]]*)\]\s*\Z")
+
+
+_SENT = re.compile(r'\s*(<pasted_content(?:\s+[\w-]+="[^"]*")*\s*>\s*)?<(?:crosstalk\s|task-notification|system-)')
+
+
+def _plainly_sent(content: str) -> bool:
+    """What most turns are, seen by their first characters: :func:`read` calls
+    each of these crosstalk or a notice, but takes longer."""
+    found = _SENT.match(content)
+    return bool(found) and (not found[1] or "</pasted_content" in content[-60:] and content.rstrip().endswith(">"))
 
 
 def read(content: str | None) -> Reading:
@@ -206,13 +224,15 @@ def page_lines(known: Known) -> list[dict]:
 
 # ---- the lines -------------------------------------------------------------
 
-def _sources(db) -> dict[str, dict]:
-    """Every transcript a person can have typed in."""
+def _sources(db, start: str = "", end: str = "") -> dict[str, dict]:
+    """Every transcript a person can have typed in; with *start* those still
+    written to since then, with *end* those begun before it."""
     out = {}
     for r in db.conn.execute(
             "SELECT id, last_activity_at, json_extract(metadata, '$.session_type'), json_extract(metadata, '$.tmux_session'), "
             "json_extract(metadata, '$.container_name'), json_extract(metadata, '$.session_id'), json_extract(metadata, '$.timers'), json_extract(metadata, '$.filed_once_since') "
-            "FROM sources WHERE type = 'session'"):
+            "FROM sources WHERE type = 'session' AND (? = '' OR last_activity_at >= ? OR last_activity_at IS NULL) AND (? = '' OR created_at < ?)",
+            (start, start, end, end)):
         kind, container = r[2], str(r[4] or "")
         # A job's own transcript, from before its type was recorded (ops._query_attention).
         if kind not in _HUMAN and (kind is not None or container.startswith(("agentic-", "librarian-"))):
@@ -232,6 +252,25 @@ def _like(word: str) -> str:
     return "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
 
 
+_COLUMNS = "SELECT id, source_id, content, turn_number, COALESCE(message_id, ''), created_at FROM thoughts"
+
+
+def _newest(db, start: str, end: str, among: Iterable[str]) -> list:
+    """The turns since *start* of the transcripts *among*, each read from its
+    end back to there. A time is no index of the store, and one would take long
+    to build; a turn's number is one, and goes with the time."""
+    out = []
+    for source in among:
+        older = 0
+        for row in db.conn.execute(f"{_COLUMNS} WHERE source_id = ? AND role = 'user' ORDER BY turn_number DESC", (source,)):
+            older = older + 1 if row[5] < start else 0
+            if older > OUT_OF_ORDER:
+                break
+            if not older and (not end or row[5] < end):
+                out.append(row)
+    return sorted(out, key=lambda row: (row[5], row[3] or 0))
+
+
 def _turns(db, start: str, end: str, words: list[str], any_word: bool, only: set[str] | None) -> Iterable[Any]:
     sql, params = ["role = 'user'"], []
     for clause, value in (("created_at >= ?", start), ("created_at < ?", end)):
@@ -244,9 +283,7 @@ def _turns(db, start: str, end: str, words: list[str], any_word: bool, only: set
     if only is not None:
         sql.append("source_id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(sorted(only)))
-    return db.conn.execute(
-        "SELECT id, source_id, content, turn_number, COALESCE(message_id, ''), created_at FROM thoughts "
-        f"WHERE {' AND '.join(sql)} ORDER BY created_at, turn_number", params)
+    return db.conn.execute(f"{_COLUMNS} WHERE {' AND '.join(sql)} ORDER BY created_at, turn_number", params)
 
 
 def _corrections(db, source_ids: Iterable[str]) -> dict[str, str]:
@@ -257,30 +294,45 @@ def _corrections(db, source_ids: Iterable[str]) -> dict[str, str]:
 
 
 def lines(db, known: Known, *, start: datetime | None = None, end: datetime | None = None, words: list[str] = (),
-          any_word: bool = False, session: str = "", where: str = "", everything: bool = False) -> list[dict]:
+          any_word: bool = False, session: str = "", where: str = "", everything: bool = False,
+          begun: bool = False) -> list[dict]:
     """What the operator said from *start* on and before *end*, oldest first.
-    With *everything* also what was left out, each with ``left_out``: why."""
+    With *everything* also what was left out, each with ``left_out``: why.
+    With *begun* only from transcripts that had begun by *end*, which is
+    quicker and misses a message only a later copy of a conversation has."""
     from .ingest import _said
     words = [w for w in words if w]
-    sources = _sources(db)
-    only = _named(sources, session) if session else None
     lo, hi = _bound(start) if start else "", _bound(end) if end else ""
+    first = _bound(start - TAKEN_UP_WITHIN) if start else ""
+    latest = _bound(end + ARRIVES_WITHIN) if end else ""
+    sources = _sources(db, first, latest if begun else "")
+    only = _named(sources, session) if session else None
     page = page_lines(known)
     by_mid = {p["mid"]: p for p in page if p["mid"]}
     by_words: dict[tuple[str, str], dict] = {}
     for p in page:
         by_words.setdefault((p["ask"], p["text"]), p)
 
-    typed: dict[tuple[int, str], dict] = {}
+    typed: dict[tuple[int | str, str], dict] = {}
     queued: dict[tuple[str, str], list[str]] = {}
-    for tid, sid, content, turn, message_id, at in _turns(
-            db, _bound(start - TAKEN_UP_WITHIN) if start else "", _bound(end + ARRIVES_WITHIN) if end else "", words, any_word, only):
+    among = sources if only is None else only
+    turns = (_newest(db, first, latest, among) if first and len(among) <= ONE_BY_ONE
+             else _turns(db, first, latest, words, any_word, only))
+    for tid, sid, content, turn, message_id, at in turns:
         source = sources.get(sid)
-        if source is None or message_id.startswith("supersedes:"):
+        if source is None or message_id.startswith("supersedes:") or not everything and _plainly_sent(content):
             continue
         # A timer's text always comes through the queue. What the operator typed
         # to a session that waited has an id of its own, also with the same words.
         said, why, in_queue = read(content), "", message_id.startswith("claude-queued-user:")
+        if source["name"] in known.others:
+            # What is said in a member's session stays with them: a session that
+            # asks learns that something was left out, and neither the words nor,
+            # by searching, whether they are there.
+            if everything and said.text and (known.owner or not words) and not ((lo and at < lo) or (hi and at >= hi)):
+                line = {"at": at, "text": "", "where": source["where"], "about": "", "files": [], "session": source["name"], "left_out": OTHERS}
+                typed[(tid, OTHERS)] = {**line, "text": said.text, "source": sid, "turn": turn, "thought": tid} if known.owner else line
+            continue
         place, about = said.where or source["where"], said.about
         if said.kind == "framed":
             row = by_mid.get(said.mid) or by_words.get((said.ask, said.text))
@@ -292,8 +344,6 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
                 why = "not on record"
         elif said.kind != "words":
             why = said.kind
-        elif source["name"] in known.others:
-            why = "another member"
         elif in_queue and source["timers"] and _said(content) in source["timers"]:
             why = "timer"
         elif source["name"] in known.briefed and (turn or 0) <= 1:
@@ -317,9 +367,9 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
         typed[(int(epoch(at)), said.text)] = {"at": at, "text": said.text, "where": place, "about": about, "files": [], "source": sid, "turn": turn,
                                   "thought": tid, "session": source["name"], **({"left_out": why} if why else {})}
 
-    better = _corrections(db, {t["source"] for t in typed.values()}) if typed else {}
+    better = _corrections(db, {t["source"] for t in typed.values() if "source" in t}) if typed else {}
     for t in typed.values():
-        if t["thought"] in better:
+        if t.get("thought") in better:
             t["original"], t["text"] = t["text"], better[t["thought"]]
     name = session.partition("@")[0]
     found = [p for p in page if not (lo and p["at"] < lo) and not (hi and p["at"] >= hi)
@@ -391,8 +441,12 @@ def _find(db, known: Known, ref: str) -> list[dict]:
     if not at:
         return []
     second = datetime.fromtimestamp(int(epoch(at)), timezone.utc)
-    return [x for x in lines(db, known, start=second, end=second + timedelta(seconds=1), everything=True)
-            if ref == x["_mid"] or x["id"].startswith(ref)]
+    for begun in (True, False):
+        found = [x for x in lines(db, known, start=second, end=second + timedelta(seconds=1), everything=True, begun=begun)
+                 if ref == x["_mid"] or x["id"].startswith(ref)]
+        if found:
+            break
+    return found
 
 
 def _around(db, line: dict, newer: bool, limit: int) -> list[dict]:
@@ -447,5 +501,6 @@ def show(db, known: Known, ref: str, *, turns: int | None = None, token_limit: i
         out.append({**_public(line), "before": before[::-1], "after": after,
                     "tokens": size + sum(tokens(t["text"]) for t in before + after),
                     **({"over": True} if token_limit is not None and size > token_limit else {}),
-                    **({} if line["source_id"] else {"context": "its transcript is not on this computer"})})
+                    **({} if line["source_id"] else {"context": "it was said in another member's session" if line.get("left_out") == OTHERS
+                                                     else "its transcript is not on this computer"})})
     return out

@@ -9,7 +9,7 @@ import pytest
 
 from tools.graph import attention
 from tools.graph.attention import Known, listing, show
-from tools.graph.db import GraphDB, install_said_index
+from tools.graph.db import GraphDB
 from tools.graph.ingest import ClaudeTurnExtractor, _said
 from tools.graph.models import Derivation, Source, Thought
 
@@ -107,6 +107,28 @@ def test_what_another_member_wrote_is_not_theirs(db):
     assert texts(db, known) == ["From me"]
 
 
+def test_a_members_words_stay_with_them_whichever_way_a_session_asks(db):
+    hers = session(db, "auto-hers")
+    said(db, hers, "My own secret plan", 5, turn=3)
+    said(db, hers, frame("0a1b2c3d", "Read by the way"), 6, turn=4)
+    replied(db, hers, "About your secret plan", 7, turn=4)
+    # Also when a message of the operator's went to that session.
+    rows = [message("0a1b2c3d", "Read by the way", 4, to="auto-hers@Shed")]
+    a_session, owner = Known(messages=rows, others={"auto-hers"}, machine="Shed"), Known(messages=rows, others={"auto-hers"}, machine="Shed", owner=True)
+    everything = dict(now=NOW, since="1d", everything=True)
+
+    got = listing(db, a_session, **everything)["lines"]
+    assert [(x["text"], x.get("left_out")) for x in got] == [("Read by the way", None), ("", "another member"), ("", "another member")]
+    assert listing(db, a_session, words=["secret"], **everything)["lines"] == []
+    for line in got:
+        shown = show(db, a_session, line["id"], turns=9)
+        assert shown and "secret" not in json.dumps(shown)
+    first = listing(db, owner, **everything)["lines"][1]
+    assert first["text"] == "My own secret plan"                          # the operator's own computer shows it to the operator
+    assert show(db, a_session, first["id"], turns=9) == []                # and that id leads a session nowhere
+    assert "About your secret plan" in json.dumps(show(db, owner, first["id"], turns=9))
+
+
 OURS = [
     "This question of yours is still open on the operator's page. Does it still need an answer?\n- keys",
     "The operator has been on their page, and a card of yours has had no new words for over an hour:\n- drills",
@@ -122,6 +144,17 @@ def test_the_dashboards_own_texts_are_left_out_and_words_that_resemble_them_are_
     for n, text in enumerate(OURS + theirs):
         said(db, s, text, n)
     assert texts(db) == theirs
+
+
+WRAP = '<pasted_content id="1a2b">\n{}\n</pasted_content id="1a2b">'
+SENT = ['<crosstalk from="auto-9">\nReady\n</crosstalk>', "<task-notification>\nDone\n</task-notification>", "<system-reminder>\nx\n</system-reminder>"]
+
+
+def test_the_quick_look_leaves_out_only_what_the_whole_reading_would():
+    sent = [*SENT, *(WRAP.format(x) for x in SENT), "\n " + SENT[0]]
+    others = [WRAP.format(SENT[0]) + "\nWhat is this?", "Look: " + SENT[0], WRAP.format("Look:\n" + SENT[0]), "<crosstalking is fun", "Ok", WRAP.format("Ok"), ""]
+    assert all(attention._plainly_sent(x) and attention.read(x).kind in ("crosstalk", "notice") for x in sent)
+    assert not any(attention._plainly_sent(x) for x in others)
 
 
 def test_the_brief_of_a_session_another_one_started_is_left_out_and_the_rest_is_not(db):
@@ -298,11 +331,54 @@ def test_a_message_is_found_by_the_id_its_session_answers_it_with_also_before_it
     assert show(db, known, got["id"])[0]["id"] == got["id"] and show(db, known, "zzz") == [] and show(db, known, "") == []
 
 
-def test_a_days_words_are_found_by_an_index(db):
-    db.conn.execute("DROP INDEX IF EXISTS idx_thoughts_role_created")
-    assert install_said_index(db) and not install_said_index(db)
-    plan = db.conn.execute("EXPLAIN QUERY PLAN SELECT id FROM thoughts WHERE role = 'user' AND created_at >= '2026' ORDER BY created_at, turn_number")
-    assert any("idx_thoughts_role_created" in r[3] for r in plan)
+def _long(db, monkeypatch, minutes, name="auto-1"):
+    """A transcript with a turn at each of *minutes*, and what is read of it."""
+    s = session(db, name)
+    for n, minute in enumerate(minutes, 1):
+        said(db, s, f"Turn {n}", minute % 60, hour=2 + minute // 60, turn=n)
+    db.conn.execute("UPDATE sources SET last_activity_at = ? WHERE id = ?", (at(max(minutes) % 60, 2 + max(minutes) // 60), s))
+    db.commit()
+    return s
+
+
+def test_a_day_is_read_from_the_end_of_each_transcript_and_no_further(db, monkeypatch):
+    monkeypatch.setattr(attention, "TAKEN_UP_WITHIN", attention.timedelta(0))
+    _long(db, monkeypatch, range(400))
+    read = []
+    real = attention._COLUMNS
+    db.conn.create_function("seen", 1, lambda x: read.append(x) or x)
+    monkeypatch.setattr(attention, "_COLUMNS", real.replace("content,", "seen(content),"))
+    got = listing(db, Known(), now=NOW, since="2026-12-28T08:30")["lines"]
+    assert [x["text"] for x in got] == [f"Turn {n}" for n in range(391, 401)] and len(read) <= 10 + attention.OUT_OF_ORDER + 2     # one is fetched ahead
+
+
+def test_the_way_back_goes_over_a_turn_out_of_order_and_both_ways_of_reading_agree(db, monkeypatch):
+    late = [5, 6, 7, 300, 8, 9, 301, 302]           # filed among older ones
+    _long(db, monkeypatch, late)
+    quiet = _long(db, monkeypatch, [3], name="auto-2")
+    ways = []
+    for limit in (attention.ONE_BY_ONE, -1):
+        monkeypatch.setattr(attention, "ONE_BY_ONE", limit)
+        ways.append([(x["id"], x["turn"]) for x in listing(db, Known(), now=NOW, since="2026-12-28T06:00")["lines"]])
+    assert ways[0] == ways[1] and [turn for _id, turn in ways[0]] == [4, 7, 8]
+    assert quiet not in attention._sources(db, "2026-12-28T06:00:00")
+
+
+def test_a_transcript_that_does_not_say_when_it_was_last_written_to_is_read(db):
+    s = session(db)
+    said(db, s, "Lock the shed", 5)
+    db.conn.execute("UPDATE sources SET last_activity_at = NULL")
+    db.commit()
+    assert texts(db) == ["Lock the shed"]
+
+
+def test_a_line_only_a_later_copy_has_is_shown_too(db):
+    s = session(db)
+    said(db, s, "Lock the shed", 5)
+    ref = listing(db, Known(), now=NOW, since="1d")["lines"][0]["id"]
+    db.conn.execute("UPDATE sources SET created_at = '2026-12-31T00:00:00Z', last_activity_at = '2026-12-31T01:00:00Z'")
+    db.commit()
+    assert show(db, Known(), ref)[0]["text"] == "Lock the shed"
 
 
 def test_the_old_reading_is_untouched(db):

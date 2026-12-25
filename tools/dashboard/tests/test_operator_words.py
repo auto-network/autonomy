@@ -110,9 +110,10 @@ def test_the_operator_gets_all_of_theirs_each_with_its_organization(ask):
     assert {(x["text"], x["org"]) for x in got} >= {("Tar the hull", "boatlore"), ("Count the hives", "beekeeping")}
 
 
-def test_what_was_left_out_can_be_seen_with_the_reason(ask):
-    got = {x["text"]: x.get("left_out") for x in ask("", since="1h", all="1").json()["lines"]}
-    assert got["You mend sails. Begin."] == "brief" and got["Another member's words"] == "another member" and got["Tar the hull"] is None
+def test_what_was_left_out_can_be_seen_with_the_reason_but_a_members_words_only_by_the_operator(ask):
+    for org, hers in (("boatlore", ""), (None, "Another member's words")):
+        got = {x["text"]: x.get("left_out") for x in ask("", org=org, since="1h", all="1").json()["lines"]}
+        assert got["You mend sails. Begin."] == "brief" and got[hers] == "another member" and got["Tar the hull"] is None
 
 
 def test_a_wrong_question_gets_a_plain_answer(ask):
