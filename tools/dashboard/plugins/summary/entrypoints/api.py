@@ -1559,7 +1559,7 @@ async def get_shots(request: Request) -> JSONResponse:
     denied = _operator_guard(request)
     if denied:
         return denied
-    return JSONResponse({"shots": [{"id": r["id"], "at": r["created_at"], "mime": r["content_type"]} for r in await _shots(SHOT_S)]},
+    return JSONResponse({"shots": [{"id": r["id"], "at": str(r["created_at"])[:19] + "Z", "mime": r["content_type"]} for r in await _shots(SHOT_S)]},
                         headers={"Cache-Control": "no-store"})
 
 
