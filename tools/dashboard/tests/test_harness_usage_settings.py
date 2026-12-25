@@ -1208,4 +1208,7 @@ def test_each_changed_percentage_is_kept_beside_the_reading(monkeypatch):
     assert [p["used_percent"] for p in hus.history_of("claude:o1")] == [40.0, 42.0, 1.0]
     hus.DashboardHarnessUsageHistoryV1.validate(rows[hus.HARNESS_USAGE_HISTORY_SET_ID, "claude:o1"])
     publish(2.0, "2026-12-24T07:00:00Z", status="unavailable")
-    assert len(hus.history_of("claude:o1")) == 3 and hus.history_of("claude:other") == []
+    publish(3.0, "2026-12-24T07:15:00.100Z"), publish(4.0, "2026-12-24T07:15:00.900Z")                  # as Codex sessions do
+    assert [p["used_percent"] for p in hus.history_of("claude:o1")] == [40.0, 42.0, 1.0, 4.0]
+    hus.DashboardHarnessUsageHistoryV1.validate(rows[hus.HARNESS_USAGE_HISTORY_SET_ID, "claude:o1"])
+    assert len(hus.history_of("claude:o1")) == 4 and hus.history_of("claude:other") == []

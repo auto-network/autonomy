@@ -113,7 +113,10 @@ async function open(answer) {
   p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { status: 503 } : good(url);
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Work");
   check("it could not be read", plan().startsWith("This can\u2019t be loaded right now."));
-  p.answer = good;
+  p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { body: { ...PLAN, missing: ["Home"] } } : { body: { ...STATE, machines: [{ label: "Desk", missing: [] }, { label: "Home", missing: ["days"] }] } };
+  await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Work");
+  check("a computer that doesn't answer is said once", p.text(".sheet .say") === "No answer from Home, so this is not everything.");
+  p.answer = good; await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
   await p.tap(".sheet .back"); await p.tap('[data-part="working"]');
   check("working now, with the hours to come", /8 Your sessions 1 Background 2 AM now 2 AM Expected$/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .guess").length === 12);
   await p.tap(".sheet .back"); await p.tap('[data-part="history"]');
