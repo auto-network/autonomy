@@ -186,6 +186,36 @@ def test_interrupted_a_hundred_times_it_goes_on_at_once_in_the_same_process(log,
     assert max(took for _, _, took in got) < 1.0
 
 
+async def _hush_in_the_middle(app_):
+    speaker, got = app_.state.speaker, []
+    async for piece in speaker.say(" ".join(["w"] * 200), "walt"):
+        got.append(piece)
+        if len(got) == 3:
+            speaker.hush()
+    return len(got)
+
+
+def test_somebody_dictates_and_it_is_silent_at_once_and_for_a_while(client, monkeypatch, log):
+    monkeypatch.setattr(serve, "QUIET_S", 0.6)
+    client.post("/wake")
+    assert client.portal.call(_hush_in_the_middle, client.app) <= 6
+    made = log.read_text().count("piece")
+    r = say(client)
+    assert (r.status_code, r.json()["error"]) == (409, "Somebody is dictating.")
+    assert log.read_text().count("piece") == made
+    time.sleep(0.7)
+    assert say(client, "a b").content == b"\x00" * 480 + b"\x01" * 480
+
+
+def test_it_does_not_load_while_somebody_dictates(client, monkeypatch, log):
+    monkeypatch.setattr(serve, "QUIET_S", 0.6)
+    client.post("/hush")
+    begun = time.monotonic()
+    assert client.post("/wake").status_code == 200              # it waited
+    assert time.monotonic() - begun > 0.5
+    assert log.read_text().count("loaded") == 1
+
+
 async def _die_then_say(app_):
     speaker = app_.state.speaker
     os.kill(speaker.process.pid, 9)

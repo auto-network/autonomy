@@ -10,6 +10,7 @@ import time
 import uuid
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
+from tools.dashboard import voice_hush
 from tools.dashboard import voice_transcription_settings as _voice_transcription_settings
 from tools.dashboard import voice_words
 
@@ -147,6 +148,7 @@ async def serve_voice(
     # latches True and subsequent 'start' attempts re-send a typed
     # error frame rather than re-attempting connect — operators
     # disconnect+reconnect to retry.
+    hush = voice_hush.Hush()              # Auto is silent while somebody speaks here
     whisperlive_client: voice_wl.WhisperLiveClient | None = None
     whisperlive_unavailable = False
     # #43: per-connection transcript-acceptance epoch. Bumped on each explicit
@@ -648,6 +650,7 @@ async def serve_voice(
                     and whisperlive_client is not None
                     and whisperlive_client.is_ready()
                 ):
+                    hush.heard(audio_bytes)
                     was_forwarded = await whisperlive_client.send_audio(audio_bytes)
                     # send_audio reports the actual upstream write. Readiness
                     # alone is insufficient: empty/invalid frames may be a

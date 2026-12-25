@@ -1,8 +1,10 @@
 """Does dictation suffer while Auto speaks? Run in the dashboard container, when nobody dictates.
 
 The same recording is played to `whisper` three times, at the speed of speech,
-as a browser would send it: alone, while the voice speaks without a pause, and
-alone again. The two runs alone show how much it differs by itself.
+as a browser would send it: alone, beginning in the middle of a sentence of the
+voice, which tries to go on all the time, and alone again. The two runs alone
+show how much it differs by itself. With --not-hushed nobody tells the voice to
+be silent, as they would without voice_hush.py.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import statistics
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -30,7 +33,7 @@ def words(text: str) -> list[str]:
     return re.sub(r"[^a-z0-9' ]", " ", text.lower()).split()
 
 
-async def dictate(url: str, pcm: bytes, rate: int) -> tuple[list[str], list[float]]:
+async def dictate(url: str, pcm: bytes, rate: int, hush=None) -> tuple[list[str], list[float]]:
     """The words in the end, and for the n-th word the second at which n words stood there."""
     from tools.dashboard.voice_whisperlive import WHISPERLIVE_MODEL, WhisperLiveClient
     finals: list[str] = []
@@ -62,6 +65,8 @@ async def dictate(url: str, pcm: bytes, rate: int) -> tuple[list[str], list[floa
         begun, step = time.monotonic(), int(rate * FRAME_S) * 2
         for i, at in enumerate(range(0, len(pcm), step)):
             await asyncio.sleep(max(0.0, begun + i * FRAME_S - time.monotonic()))
+            if hush is not None:
+                hush.heard(pcm[at:at + step])
             await client.send_audio(pcm[at:at + step])
         for _ in range(60):                                   # silence, so that the last sentence is finished
             await client.send_audio(b"\0" * step)
@@ -82,19 +87,33 @@ class Talking(threading.Thread):
 
     def __init__(self, url: str) -> None:
         super().__init__(daemon=True)
-        self.url, self.over, self.sentences, self.failed = url, threading.Event(), 0, ""
+        self.url, self.over, self.sentences, self.refused, self.failed = url, threading.Event(), 0, 0, ""
+        self.last = time.monotonic()                          # when the last piece of sound came
 
     def run(self) -> None:
         try:
             while not self.over.is_set():
                 body = json.dumps({"input": SAY, "voice": "walt"}).encode()
                 ask = urllib.request.Request(self.url + "/v1/audio/speech", body, {"Content-Type": "application/json"})
-                with urllib.request.urlopen(ask, timeout=120) as answer:
-                    while answer.read(4096) and not self.over.is_set():
-                        pass
-                self.sentences += 1
+                try:
+                    with urllib.request.urlopen(ask, timeout=120) as answer:
+                        while answer.read(4096) and not self.over.is_set():
+                            self.last = time.monotonic()
+                    self.sentences += 1
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 409:
+                        raise
+                    self.refused += 1                         # somebody dictates
+                    time.sleep(0.1)
         except Exception as exc:  # noqa: BLE001 - told at the end
             self.failed = f"{type(exc).__name__}: {exc}"
+
+
+async def _silent_after(talk: Talking, begun: float) -> float:
+    """When the voice first gave no sound for a second."""
+    while time.monotonic() - talk.last < 1.0:
+        await asyncio.sleep(0.05)
+    return talk.last - begun
 
 
 def compare(alone: tuple, other: tuple) -> dict:
@@ -122,6 +141,7 @@ async def main() -> int:
     ap.add_argument("--whisper", default="ws://whisper:9090")
     ap.add_argument("--speech", default="http://speech:8880")
     ap.add_argument("--sound", default=str(HERE / "dictation.wav"))
+    ap.add_argument("--not-hushed", action="store_true")
     a = ap.parse_args()
     with wave.open(a.sound) as w:
         assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000), "16 kHz mono, 16 bit"
@@ -132,10 +152,14 @@ async def main() -> int:
     urllib.request.urlopen(urllib.request.Request(a.speech + "/wake", b"", method="POST"), timeout=120).read()
     talk.start()
     await asyncio.sleep(1)
-    beside = await dictate(a.whisper, pcm, rate)
+    from tools.dashboard.voice_hush import Hush
+    begun = time.monotonic()
+    watch = asyncio.create_task(_silent_after(talk, begun))
+    beside = await dictate(a.whisper, pcm, rate, None if a.not_hushed else Hush(a.speech))
     still = talk.is_alive()
     talk.over.set()
-    print(f"beside the voice: {len(beside[0])} words; it said {talk.sentences} sentences meanwhile", flush=True)
+    print(f"beside the voice: {len(beside[0])} words; it began {talk.sentences} sentences and was refused {talk.refused} times", flush=True)
+    print(f"the voice was silent {await watch:.2f} s after dictation began" if not a.not_hushed else "the voice was not told to be silent", flush=True)
     if talk.failed or not still:
         print("THE VOICE STOPPED, so nothing was shown:", talk.failed)
         return 2

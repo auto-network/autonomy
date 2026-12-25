@@ -49,11 +49,27 @@ node_compose --profile speech stop speech      # the card is free at once
 
 ## Dictation comes first
 
-Before it stays on a node where somebody dictates, show that dictation doesn't
-suffer. `deploy/speech/beside_dictation.py` plays one recording to `whisper`
-as a browser would, alone and while the voice speaks without a pause, and
-compares the words and the delays. The recording is of the service's own voices,
-nobody's. Run it in the dashboard container when nobody dictates:
+Both use the same card. On an RTX 5080, beside a voice that spoke without a
+pause, dictated words came 0.5 s later and 2 of 81 were missing. So Auto is
+silent while somebody dictates: `tools/dashboard/voice_hush.py` listens where a
+microphone's sound passes on its way to `whisper`, and sends `POST /hush` as
+long as somebody is speaking. The service then ends the sentence under way,
+refuses new ones with 409, and loads nothing, until 2.5 s after the last one.
+
+This is on only where the node's `.env` has
+
+```sh
+SPEECH_URL=http://speech:8880
+```
+
+(then recreate `voice-gateway` and `dashboard`: DEPLOY.md). Set it wherever
+the service runs beside `whisper`.
+
+Before the service stays on a node, show that it holds there.
+`deploy/speech/beside_dictation.py` plays one recording to `whisper` as a
+browser would: alone, beginning in the middle of a sentence of the voice, and
+alone again. The recording is of the service's own voices, nobody's. When nobody
+dictates:
 
 ```sh
 docker exec -u autonomy -w /app autonomy-dashboard-1 python3 deploy/speech/beside_dictation.py
@@ -68,13 +84,16 @@ Measured on an RTX 5080 on 25 December 2026, model 1.7B, beside `whisper`:
 
 | | |
 |---|---|
-| First sound, model loaded | 0.18 s (median of 20) |
+| First sound, model loaded | 0.18 s (five voices) |
 | Speed | 2.5 to 2.9 seconds of sound for each second |
-| Memory on the card | 5.5 GB |
-| After `SPEECH_IDLE_SECONDS` (600) without a sentence | the card is free; the next first sentence waits for the loading, estimated at 6 to 10 s |
+| Memory on the card | 6 GB |
+| After `SPEECH_IDLE_SECONDS` (600) without a sentence | the card is free; the next first sentence waits 8.8 s for the loading |
 
-So whoever calls it sends `/wake` when a conversation begins, not when the first
-sentence is there.
+So whoever calls it sends `/wake` when somebody opens a conversation, before they
+speak: while they speak it isn't loaded.
+
+A line `SoX could not be found!` in its log is harmless: a library of the model
+looks for that program and the service doesn't use what needs it.
 
 ## Another model
 

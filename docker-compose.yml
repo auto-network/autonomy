@@ -162,6 +162,9 @@ services:
       # Unset would default to loopback, which inside this container is the
       # container itself — dictation would fail with nothing obviously wrong.
       WHISPERLIVE_URL: ${WHISPERLIVE_URL:-ws://whisper:9090}
+      # http://speech:8880 where the `speech` profile is on: Auto is silent
+      # while somebody dictates (tools/dashboard/voice_hush.py).
+      SPEECH_URL: ${SPEECH_URL:-}
       VOICE_SIDECAR_ENABLED: ${VOICE_SIDECAR_ENABLED:-false}
       VOICE_PUBLIC_PORT: ${VOICE_PUBLIC_PORT:-8443}
       VOICE_COMPOSE_MODE: "true"
@@ -531,6 +534,7 @@ services:
       AUTONOMY_DATA_ROOT: /app/data
       DASHBOARD_TLS: ${DASHBOARD_TLS:-}
       WHISPERLIVE_URL: ws://whisper:9090
+      SPEECH_URL: ${SPEECH_URL:-}
       VOICE_PUBLIC_PORT: ${VOICE_PUBLIC_PORT:-8443}
       VOICE_DASHBOARD_PUBLIC_PORT: ${VOICE_DASHBOARD_PUBLIC_PORT:-443}
       VOICE_DASHBOARD_URL: ${VOICE_DASHBOARD_URL:-https://dashboard:8080}

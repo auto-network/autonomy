@@ -5,6 +5,7 @@ One door, the same for every model behind it:
     POST /v1/audio/speech  {"input": "Hello.", "voice": "walt"}
         -> 24 kHz mono 16-bit sound (audio/pcm), sent while it is being made
     POST /wake             load the model now, so that the first sentence is quick
+    POST /hush             somebody dictates: be silent, now and for QUIET_S more
     GET  /health           {"state": "asleep" | "waking" | "ready" | "speaking", "voices": [...]}
 
 What holds here:
@@ -14,6 +15,9 @@ What holds here:
   one along, least of all a recording.
 - The model lives in a process of its own. After IDLE_S without a sentence that
   process ends, and with it every byte it held on the card.
+- Dictation comes first (tools/dashboard/voice_hush.py). While somebody speaks
+  into it nothing is made here: a sentence under way ends, a new one is refused,
+  and the model isn't loaded.
 - One sentence at a time. A caller that goes away ends its sentence within one
   piece of sound.
 """
@@ -42,12 +46,17 @@ MAX_CHARS = 800                         # about a minute of speech
 WAITING = 3                             # callers in the queue; the next one is refused
 IDLE_S = float(os.environ.get("SPEECH_IDLE_SECONDS", "600"))
 WAKE_S = float(os.environ.get("SPEECH_WAKE_SECONDS", "90"))
+QUIET_S = 2.5                           # so long after the last /hush
 PIECE_S = 30.0                          # no piece of sound takes longer; else the process is stuck
 logger = logging.getLogger("speech")
 
 
 class Unavailable(RuntimeError):
     """It can't speak now; the message is for whoever asked."""
+
+
+class Hushed(Unavailable):
+    """Somebody dictates; it can be asked again in a moment."""
 
 
 class Speaker:
@@ -57,6 +66,7 @@ class Speaker:
         self.engine = engine
         self.process = self.pipe = self.heard = self.stop = None
         self.state, self.used, self.waiting = "asleep", time.monotonic(), 0
+        self.quiet_until = 0.0
         self.lock = asyncio.Lock()
         self._ctx = mp.get_context("spawn")
 
@@ -90,6 +100,8 @@ class Speaker:
     async def _wake(self) -> None:
         if self.process is not None and self.process.is_alive():
             return
+        while self.hushed:
+            await asyncio.sleep(0.1)
         await asyncio.to_thread(self.end)
         self.state, begun = "waking", time.monotonic()
         self.pipe, theirs = self._ctx.Pipe()
@@ -100,13 +112,27 @@ class Speaker:
         theirs.close()                                       # so that its end is heard when it dies
         self.heard = asyncio.Queue()
         self._listen(self.pipe, self.heard)
-        _, kind, what = await self._next(WAKE_S)
+        try:
+            _, kind, what = await self._next(WAKE_S)
+        except Unavailable as exc:
+            raise Hushed("Somebody is dictating.") if self.hushed else exc
         if kind != "ready":
             await asyncio.to_thread(self.end)
             logger.error("the model did not load: %s", what)
             raise Unavailable("The voice could not be loaded.")
         self.state = "ready"
         logger.info("awake after %.1f s", time.monotonic() - begun)
+
+    @property
+    def hushed(self) -> bool:
+        return time.monotonic() < self.quiet_until
+
+    def hush(self) -> None:
+        self.quiet_until = time.monotonic() + QUIET_S
+        if self.state == "waking" and self.process is not None:
+            self.process.kill()                                # loading uses the card as well; it begins again afterwards
+        elif self.stop is not None:
+            self.stop.value = self.sentence
 
     async def wake(self) -> None:
         async with self.lock:
@@ -121,6 +147,8 @@ class Speaker:
             self.state = "speaking"
             self.sentence = mine = self.sentence + 1
             try:
+                if self.hushed:
+                    raise Hushed("Somebody is dictating.")
                 try:
                     self.pipe.send((mine, text, voice))
                 except OSError as exc:                         # it died a moment ago
@@ -182,6 +210,8 @@ async def speech(request: Request):
     if not isinstance(voice, str) or voice not in VOICES:
         return refuse(400, "voice is one of " + ", ".join(VOICES))
     speaker: Speaker = request.app.state.speaker
+    if speaker.hushed:
+        return refuse(409, "Somebody is dictating.")
     if speaker.waiting >= WAITING:
         return refuse(429, "others are waiting to be heard")
     speaker.waiting += 1
@@ -189,7 +219,7 @@ async def speech(request: Request):
     try:
         first = await anext(pieces, b"")
     except Unavailable as exc:
-        return refuse(503, str(exc))
+        return refuse(409 if isinstance(exc, Hushed) else 503, str(exc))
     finally:
         speaker.waiting -= 1
 
@@ -209,8 +239,13 @@ async def wake(request: Request) -> JSONResponse:
     try:
         await request.app.state.speaker.wake()
     except Unavailable as exc:
-        return refuse(503, str(exc))
+        return refuse(409 if isinstance(exc, Hushed) else 503, str(exc))
     return JSONResponse({"state": request.app.state.speaker.state})
+
+
+async def hush(request: Request) -> JSONResponse:
+    request.app.state.speaker.hush()
+    return JSONResponse({"seconds": QUIET_S})
 
 
 async def health(request: Request) -> JSONResponse:
@@ -231,6 +266,7 @@ def app(engine: str | None = None) -> Starlette:
     return Starlette(lifespan=life, routes=[
         Route("/v1/audio/speech", speech, methods=["POST"]),
         Route("/wake", wake, methods=["POST"]),
+        Route("/hush", hush, methods=["POST"]),
         Route("/health", health, methods=["GET"]),
     ])
 
