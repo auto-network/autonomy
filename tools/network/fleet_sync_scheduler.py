@@ -675,8 +675,8 @@ def _remove_kicked_stubs(kicked_slugs: set[str]) -> list[Path]:
     """Remove the stub file (no orgs row) of every kicked org slug
     (auto-iyv7w). A stub carries no org id, so forget_kicked_org_scopes'
     (slug, org id) match never reaches it, and the kick could never clear it.
-    It holds no organization, only an empty ledger, so no backup is kept;
-    the log says so. A file that IS an organization is never touched here:
+    It holds no organization, mostly only an empty ledger; what else it holds
+    is put aside first, and the log says so. A file that IS an organization is never touched here:
     it is the (slug, org id) path's."""
     from tools.graph import org_ops
     from tools.graph.db import _org_db_path
@@ -687,12 +687,9 @@ def _remove_kicked_stubs(kicked_slugs: set[str]) -> list[Path]:
         path = orgs_dir / f"{slug}.db"
         if slug in _NON_SCOPE_STEMS or not path.exists() or org_ops.is_org_file(path):
             continue
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{path}{suffix}").unlink(missing_ok=True)
-        logger.info(
-            "fleet org roster: removed %s, an empty stub (no orgs row) of the kicked "
-            "organization %s; no backup kept, it held no organization", path, slug)
-        removed.append(path)
+        if org_ops.clear_stub(path):
+            logger.info("fleet org roster: %s was a stub of the kicked organization %s", path, slug)
+            removed.append(path)
     return removed
 
 

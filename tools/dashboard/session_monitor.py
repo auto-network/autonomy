@@ -64,6 +64,7 @@ from tools.dashboard.session_harness import (
 from tools.dashboard import harness_usage_settings as _harness_usage_settings
 from tools.dashboard.token_ledger import read_launch_account
 from tools.graph import ops as graph_ops
+from tools.graph.db import GraphDBMissing
 
 from tools.dashboard import launch_failures
 from tools.dashboard.dao.dashboard_db import (
@@ -4390,6 +4391,8 @@ class SessionMonitor:
             from tools.dashboard.dao.dashboard_db import set_graph_source_validated
             set_graph_source_validated(tmux_name, src["id"])
             return True
+        except GraphDBMissing:
+            return False            # the person has left its organization
         except Exception:
             logger.exception(
                 "session_monitor: eager-source creation failed for %s", tmux_name,
@@ -4537,9 +4540,12 @@ class SessionMonitor:
         new_offset = offset + last_nl + 1
 
         try:
-            appender.feed_lines(lines, new_byte_offset=new_offset)
+            fed = appender.feed_lines(lines, new_byte_offset=new_offset)
+            appender.source_gone = fed["source_missing"]
         except WatermarkError:
             return False
+        except GraphDBMissing:
+            return True             # the person has left its organization: the filing rests
         except Exception:
             logger.exception(
                 "session_monitor: graph appender feed failed for source %s",
@@ -4595,13 +4601,28 @@ class SessionMonitor:
 
         appender = self._graph_appenders.get(tmux_name)
         if appender is None or appender.file_path != jsonl_path:
-            appender = await asyncio.to_thread(self._build_graph_appender, tmux_name, jsonl_path)
+            appender = await self._new_graph_appender(tmux_name, jsonl_path)
             if appender is None:
                 return
-            self._graph_appenders[tmux_name] = appender
 
         if not await asyncio.to_thread(self._feed_graph_appender, appender):
             self._feed_again(tmux_name, appender)
+        elif appender.source_gone:
+            # Its organization was left and joined again: a store that doesn't
+            # know the session yet. It is filed there from its beginning.
+            appender = await self._new_graph_appender(tmux_name, jsonl_path)
+            if appender is not None and not await asyncio.to_thread(self._feed_graph_appender, appender):
+                self._feed_again(tmux_name, appender)
+
+    async def _new_graph_appender(self, tmux_name: str, jsonl_path: Path):
+        self._graph_appenders.pop(tmux_name, None)
+        try:
+            appender = await asyncio.to_thread(self._build_graph_appender, tmux_name, jsonl_path)
+        except GraphDBMissing:
+            return None             # the person has left its organization
+        if appender is not None:
+            self._graph_appenders[tmux_name] = appender
+        return appender
 
     async def _final_graph_catchup(self, tmux_name: str, jsonl_path: str) -> None:
         """W3 death path: final gap check + summary refresh, in-process —
@@ -4621,7 +4642,8 @@ class SessionMonitor:
             if appender is not None:
                 if not await asyncio.to_thread(self._feed_graph_appender, appender):
                     self._feed_again(tmux_name, appender)
-                return
+                if not appender.source_gone:
+                    return
             await asyncio.to_thread(self._final_full_reparse, jsonl_path)
         except Exception:
             logger.exception(

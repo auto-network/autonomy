@@ -131,3 +131,20 @@ def test_a_kicked_slugs_stub_is_removed_without_a_backup(machine, caplog):
     assert not list(root.glob("boatlore.db.forgotten-*"))
     assert "removed" in caplog.text and "empty stub" in caplog.text and "no backup kept" in caplog.text
     assert (root / "ember.db").exists()                # not kicked: untouched
+
+
+def test_what_a_kicked_slugs_stub_holds_is_put_aside(machine):
+    import sqlite3
+
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync_scheduler import forget_kicked_org_scopes
+
+    GraphDB(machine / "boatlore.db").close()             # opened before the kick arrived here
+    with sqlite3.connect(machine / "boatlore.db") as conn:
+        conn.execute("INSERT INTO tags(name, description) VALUES ('ladder', 'counted')")
+    conn.close()
+    fleet_org_roster.kick_org("boatlore", ORG_ID)
+    forget_kicked_org_scopes()
+    [kept] = machine.glob("boatlore.db.forgotten-*")
+    assert not (machine / "boatlore.db").exists()
+    assert sqlite3.connect(kept).execute("SELECT description FROM tags").fetchall() == [("counted",)]

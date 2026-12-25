@@ -637,6 +637,25 @@ def resolve_caller_db_path(
     return org_path
 
 
+def _was_left(path: Path) -> bool:
+    """Whether *path* would be the store of an organization the person left
+    (and hasn't come back to). Asked only when a missing file is to be made."""
+    from tools.data_paths import LOCAL_STORE_KEYS
+
+    slug = path.stem
+    try:
+        if slug in LOCAL_STORE_KEYS or path.resolve() != _org_db_path(slug).resolve() \
+                or not _org_db_path("personal").exists():
+            return False
+        from tools.network import fleet_org_roster
+
+        return any(had == slug for had, _org_id in fleet_org_roster.kicked_orgs())
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "whether %s was left can't be told just now", slug, exc_info=True)
+        return False
+
+
 # ── Per-org connection pool ────────────────────────────────────
 # Module-level because the pool is process-lifetime; tests should call
 # ``GraphDB.close_all_pooled()`` in teardown.
@@ -747,10 +766,15 @@ class GraphDB:
         org: str | None = None,
         create: bool = True,
         attach_fleet_sync: bool = True,
+        organization: bool = False,
     ):
+        """*organization*: the file is made for an organization that comes
+        here (:meth:`create_org_db`). Any other open makes none under the name
+        of one the person has left."""
         if db_path is None:
             db_path = resolve_caller_db_path(org)
         self.db_path = Path(db_path)
+        self._for_organization = bool(organization)
         self._may_create = bool(create)
         self.read_only = False
         self._immutable = False
@@ -793,6 +817,12 @@ class GraphDB:
         if not self._may_create and not existed:
             raise GraphDBMissing(
                 f"database does not exist: {self.db_path}"
+            )
+        if not existed and not self._for_organization and _was_left(self.db_path):
+            # A session left running goes on writing for it: the file would
+            # hold no organization, and what it holds would be found nowhere.
+            raise GraphDBMissing(
+                f"database does not exist: {self.db_path} (the person has left this organization)"
             )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(
@@ -1828,7 +1858,7 @@ class GraphDB:
         if resolved.exists():
             raise FileExistsError(f"org DB already exists: {resolved}")
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        db = cls(resolved)  # runs full schema init on the empty file
+        db = cls(resolved, organization=True)  # runs full schema init on the empty file
         cls._seed_org_row(db, slug, type_, org_id, created_at)
         return db
 

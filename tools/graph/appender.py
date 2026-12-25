@@ -115,6 +115,8 @@ class GraphAppender:
         self.graph_ingest_offset = graph_ingest_offset
         #: Held by whoever feeds: one batch at a time.
         self.feeding = threading.Lock()
+        #: The last batch found no row of this session in the graph.
+        self.source_gone = False
         # cli_version is informational metadata now (the extractor's chat
         # parse is version-free), so a mid-file resume no longer needs a
         # mandatory backfill read of the rollout header.

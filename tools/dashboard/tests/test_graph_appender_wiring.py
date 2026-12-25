@@ -470,3 +470,99 @@ class TestBuildGraphAppenderThreadSafety:
             await mon._graph_appender_tick("auto-tothread", jsonl)  # must not raise
 
         assert "auto-tothread" in mon._graph_appenders
+
+
+# ══════════════════════════════════════════════════════════════════════
+# The person leaves the organization of a running session, and joins it again
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestLeftAndJoinedAgain:
+    ID = "11111111-0000-4000-8000-000000000001"
+
+    @pytest.fixture
+    def left(self, setup_env):
+        from tools.graph import org_ops
+        from tools.graph.db import GraphDB
+
+        tmp_path, db_path, orgs_dir = setup_env
+        for name in ("personal", "machine"):
+            GraphDB.create_org_db(name, type_="personal", path=tmp_path / f"{name}.db").close()
+        org_ops.create_org("boatlore", org_id=self.ID)
+        jsonl = tmp_path / "sess.jsonl"
+        jsonl.write_bytes(_entry_bytes("Count the ladders", "2026-05-01T10:00:00Z"))
+        _insert_row(db_path, "auto-stays", jsonl_path=str(jsonl), project="boatlore")
+        _, mon = _fresh_monitor()
+
+        def say(text, at):
+            with open(jsonl, "ab") as f:
+                f.write(_entry_bytes(text, f"2026-05-01T10:0{at}:00Z", uuid=f"later-{at}"))
+            return mon._graph_appender_tick("auto-stays", jsonl)
+
+        def leave():
+            org_ops.remove_org("boatlore", everywhere=True)
+            GraphDB.close_all_pooled()
+
+        def join_again():
+            slug = org_ops.local_slug_for_org("Boatlore", self.ID, own="boatlore")
+            org_ops.create_org(slug, org_id=self.ID)
+            return slug
+
+        def filed():
+            from tools.dashboard.dao import dashboard_db as ddb
+            return [t["content"] for t in _thoughts_for(orgs_dir, "boatlore", ddb.get_session("auto-stays")["graph_source_id"])]
+        from types import SimpleNamespace
+        with patch("tools.dashboard.feature_flags.is_enabled", return_value=True):
+            yield SimpleNamespace(mon=mon, jsonl=jsonl, store=orgs_dir / "boatlore.db", say=say, leave=leave,
+                                  join_again=join_again, filed=filed)
+
+    @pytest.mark.asyncio
+    async def test_what_it_says_meanwhile_is_filed_once_it_is_here_again(self, left, caplog):
+        await left.mon._graph_appender_tick("auto-stays", left.jsonl)
+        assert left.filed() == ["Count the ladders"]
+        left.leave()
+        caplog.clear()
+        await left.say("Oil the drills", 1)
+        await left.say("Sweep the floor", 2)
+        assert not left.store.exists() and not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+        assert left.join_again() == "boatlore"
+        await left.say("Lock the door", 3)
+        assert left.filed() == ["Count the ladders", "Oil the drills", "Sweep the floor", "Lock the door"]
+
+    @pytest.mark.asyncio
+    async def test_a_dashboard_started_meanwhile_and_a_session_that_ends(self, left, caplog):
+        await left.mon._graph_appender_tick("auto-stays", left.jsonl)
+        left.leave()
+        left.mon._graph_appenders.clear()                # started anew
+        await left.say("Oil the drills", 1)
+        assert left.mon._eager_create_missing_sources() == 0
+        await left.mon._final_graph_catchup("auto-stays", str(left.jsonl))
+        assert not left.store.exists() and not [r for r in caplog.records if r.levelname == "ERROR"]
+
+    def test_nothing_is_written_for_it_as_if_it_were_here(self, left):
+        from tools.graph.db import GraphDB, GraphDBMissing
+
+        left.leave()
+        with pytest.raises(GraphDBMissing):
+            GraphDB(org="boatlore")
+        assert not left.store.exists()
+        GraphDB(org="ember").close()                     # one they never left, as before
+
+    @pytest.mark.parametrize("holds", [False, True])
+    def test_a_file_somebody_made_meanwhile_holds_no_name(self, left, holds):
+        from tools.graph import org_ops
+        from tools.network.ledger.store import LedgerStore
+
+        left.leave()
+        before = set(left.store.parent.glob("boatlore.db.forgotten-*"))
+        LedgerStore(left.store).close()
+        if holds:
+            with sqlite3.connect(left.store) as conn:
+                conn.execute("CREATE TABLE said(words)")
+                conn.execute("INSERT INTO said VALUES ('kept')")
+            conn.close()
+        assert left.join_again() == "boatlore" and org_ops.get_org("boatlore").id == self.ID
+        aside = set(left.store.parent.glob("boatlore.db.forgotten-*")) - before
+        assert len(aside) == holds
+        for path in aside:
+            assert sqlite3.connect(path).execute("SELECT words FROM said").fetchall() == [("kept",)]

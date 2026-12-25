@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 from .models import Source, Thought, Derivation, Entity, Edge, now_iso
-from .db import GraphDB, resolve_caller_db_path
+from .db import GraphDB, GraphDBMissing, resolve_caller_db_path
 from tools.data_paths import DATA_ROOT, HOST_HOME_MOUNT, is_session_file, open_session_file, read_session_file
 
 logger = logging.getLogger(__name__)
@@ -1177,12 +1177,16 @@ def _open_db_for_session(
     Returns ``None`` when the session has no resolvable org (no meta or
     meta lacking ``org``). The caller is expected
     to skip ingest in that case so an unscoped session can never be
-    silently filed in ``personal.db``.
+    silently filed in ``personal.db``. ``None`` as well while the person has
+    left its organization: nothing counts as filed, the transcript stays.
     """
     org = session_target_org(file_path, default=default_org)
     if org is None:
         return None
-    return GraphDB(resolve_caller_db_path(org))
+    try:
+        return GraphDB(resolve_caller_db_path(org))
+    except GraphDBMissing:
+        return None
 
 
 # Patterns for low-signal first-turn content that should NOT become a title.
@@ -2224,7 +2228,10 @@ def catch_up_sweep(*, force: bool = False, home: bool = False) -> dict:
     results: list[dict] = []
     db_opens = 0
     for org, org_files in by_org.items():
-        db = GraphDB(resolve_caller_db_path(org))
+        try:
+            db = GraphDB(resolve_caller_db_path(org))
+        except GraphDBMissing:      # left: they are filed when it is here again
+            continue
         db_opens += 1
         try:
             for f in org_files:

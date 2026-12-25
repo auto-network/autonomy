@@ -18,12 +18,14 @@ silently skipped when the schema is unregistered.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import functools
 import os
 import secrets
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,8 @@ from .db import GraphDB, GraphDBMissing, GraphDBNotReady
 from . import schemas
 from .schemas.registry import SchemaValidationError
 
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ORGS_DIR = DATA_ROOT / "orgs"
@@ -278,6 +282,43 @@ def is_org_file(path: Path | str) -> bool:
     return _inventory_read(Path(path)) is not None
 
 
+def is_stub(path: Path | str) -> bool:
+    """Whether *path* can be read and is no organization's store: a file
+    somebody made by opening it. False for one that can't be read just now."""
+    return _stub_rows(Path(path)) is not None
+
+
+def _stub_rows(path: Path) -> int | None:
+    """How many rows of anybody's a stub holds, None when it is none."""
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+            tables = [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            if not tables or ("orgs" in tables and conn.execute("SELECT 1 FROM orgs LIMIT 1").fetchone()):
+                return None
+            return sum(conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in tables
+                       if "_fts" not in name and name != "ledger_meta" and not name.startswith("sqlite_"))
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def clear_stub(path: Path | str) -> bool:
+    """Remove the stub at *path*; one that holds something is put aside
+    beside it first. False, and nothing done, when it is no stub."""
+    path = Path(path)
+    rows = _stub_rows(path)
+    if rows is None:
+        return False
+    kept = _backup_org_db(path) if rows else None
+    GraphDB.close_pooled_path(path)
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    if kept is None:
+        logger.info("removed %s, an empty stub (no orgs row); no backup kept, it held nothing", path)
+    else:
+        logger.warning("removed %s, a stub (no orgs row); its %d rows are kept in %s", path, rows, kept)
+    return True
+
+
 #: What reading a store raises that is locked, broken, or not made yet.
 STORE_UNREAD = (sqlite3.Error, OSError, GraphDBMissing, GraphDBNotReady)
 
@@ -343,7 +384,8 @@ def local_slug_for_org(name: str, org_uuid: str, *, own: object = None,
             return ref.slug
     before = _slugs_before()
     for had, whose in before.items():
-        if whose == {org_uuid} and had not in LOCAL_STORE_SLUGS and not _slug_db_path(had, root).exists():
+        path = _slug_db_path(had, root)
+        if whose == {org_uuid} and had not in LOCAL_STORE_SLUGS and (not path.exists() or is_stub(path)):
             return had
     base = re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:48] or "organization"
     if isinstance(own, str) and len(own) <= 48 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", own) \
@@ -644,6 +686,8 @@ def create_org(
             f"invalid type {type_!r}; valid: {VALID_ORG_TYPES}"
         )
     path = _slug_db_path(slug, root)
+    if path.exists() and slug in _slugs_before():
+        clear_stub(path)        # left here, and opened again by somebody since
     if path.exists():
         raise OrgExistsError(
             f"org already exists: {slug} ({path})"
@@ -1570,7 +1614,10 @@ def _backup_org_db(path: Path) -> Path:
     from tools.sqlite_snapshot import snapshot
 
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    backup = path.parent / f"{path.name}.forgotten-{stamp}"
+    backup, more = path.parent / f"{path.name}.forgotten-{stamp}", 1
+    while backup.exists():      # another in the same second: never over it
+        more += 1
+        backup = path.parent / f"{path.name}.forgotten-{stamp}-{more}"
     snapshot(path, backup)
     return backup
 
