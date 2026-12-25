@@ -209,19 +209,35 @@ def test_a_file_that_cant_be_destroyed_stays_open_and_keeps_no_other_waiting(mon
     assert [rec["id"] for rec in vault_audit.outstanding()] == ["bad1", "bad2"]
 
 
-def test_an_old_answer_to_who_is_alive_closes_nothing(tmp_path, monkeypatch, destroyed):
-    """Destroying took long; meanwhile the session may have started again and
-    hold a new grant of the same name."""
+def test_grants_of_a_gone_session_go_while_the_answer_is_fresh_and_never_on_an_old_one(tmp_path, monkeypatch):
+    """An overdue file whose host never answers: destroying it takes long in
+    every pass. Meanwhile the session may start again, with a new grant of the
+    same name; and one that is gone may not keep its grant for that."""
     from tools.dashboard.plugins.browser import grants
 
+    there = tmp_path / "grants" / "back" / "login"
+
+    def no_answer(container, filename, **kw):
+        grants.deliver("back", "login", "new")          # it started again just now
+        raise OSError("no answer")
+
+    monkeypatch.setattr("agents.secret_ramfs.destroy_secret_file", no_answer)
+    monkeypatch.setattr(sweeper, "_failed", set())
     monkeypatch.setattr(grants, "ROOT", tmp_path / "grants")
-    grants.deliver("back", "login", "value")
+    grants.deliver("back", "login", "old")
     _record("grant", "back", host_path="capability:browser:back:login", container_path="capability:browser")
     _record("due", "live", host_path="container-ns:live:/run/secrets/cred", expires_at=1000)
-    monkeypatch.setattr(sweeper, "LIVENESS_HOLDS_S", -1.0)
-    assert sweeper.sweep(session_exists=lambda s: s == "live", now=2000)["more"]
-    assert (tmp_path / "grants" / "back" / "login").exists()
-    assert vault_audit.get("grant")["shredded_at"] is None
+
+    monkeypatch.setattr(sweeper, "LIVENESS_HOLDS_S", -1.0)          # listing the rows took long already
+    sweeper.sweep(session_exists=lambda s: s == "live", now=2000)
+    assert there.exists() and vault_audit.get("grant")["shredded_at"] is None
+
+    grants.deliver("back", "login", "old")
+    monkeypatch.setattr(sweeper, "LIVENESS_HOLDS_S", 5.0)
+    sweeper.sweep(session_exists=lambda s: s == "live", now=2000)
+    assert vault_audit.get("grant")["shred_reason"] == "orphaned"
+    assert there.read_text() == "new"
+    assert vault_audit.get("due")["shredded_at"] is None
 
 
 def test_the_end_of_a_session_closes_its_many_rows_and_no_other(destroyed):
