@@ -74,7 +74,7 @@ def ask(api, name=None):
     return reply.json()
 
 
-FIRST = {"domain": "serve.auto.network", "domains": ["serve.auto.network"], "suggested": "", "mine": None}
+FIRST = {"domain": "serve.auto.network", "domains": list(own_name.DOMAINS), "suggested": "", "mine": None}
 HAS_ONE = remote_access._has_address_with_digits
 
 
@@ -327,8 +327,9 @@ def test_the_persons_name_is_filled_in_before_anything_is_asked(api, network, wh
 
 def test_the_ending_is_one_that_can_be_had(api, network):
     status = api.client.get("/api/network/remote-access/status", headers=LOCAL).json()["status"]
-    assert status["domains"] == ["serve.auto.network"] == ask(api)["domains"]
-    for domain, code in (("serve.auto.network", 200), ("uni.lat", 400), ("", 400)):
+    assert status["domains"] == list(own_name.DOMAINS) == ask(api)["domains"]
+    assert status["domains"][:3] == ["serve.auto.network", "serve.uni.lat", "auto.uni.lat"]
+    for domain, code in (("serve.auto.network", 200), ("uni.lat", 400), ("cafe.uni.lat", 400), ("", 400)):
         reply = api.client.get("/api/network/remote-access/name", headers=LOCAL,
                                params={"name": "maya12", "domain": domain})
         assert reply.status_code == code
@@ -339,3 +340,64 @@ def test_the_ending_is_one_that_can_be_had(api, network):
     assert publish(api, domain="serve.auto.network").status_code == 400                 # an ending without a name
     assert publish(api, name="maya12", domain="serve.auto.network").json()["remote_access"]["origin"] \
         == "https://home.maya12.serve.auto.network"
+
+
+def test_a_name_under_a_word_of_the_second_domain(api, network, monkeypatch):
+    from tools.dashboard import service_certificate
+    from tools.network.passkey_gate import gate_rp_id
+
+    def check(name, domain):
+        return api.client.get("/api/network/remote-access/name", headers=LOCAL,
+                              params={"name": name, "domain": domain}).json()
+    network.ask(network.ben, "serve.name.claim", {"name": "corner", "under": "home.uni.lat"})
+    assert check("corner", "home.uni.lat")["state"] == "taken"
+    assert check("corner", "nest.uni.lat")["state"] == "free"           # another word, another name
+    assert check("paypal", "home.uni.lat")["reason"] == "reserved"      # reserved_names.txt
+    assert check("maya12", "home.uni.lat")["address"] == "maya12.home.uni.lat"
+    row = publish(api, name="maya12", domain="home.uni.lat").json()["remote_access"]
+    assert row["origin"] == "https://home.maya12.home.uni.lat"
+    # From here on it is theirs everywhere, also where no ending is said.
+    said = ask(api)
+    assert (said["mine"], said["domain"], said["domains"][0]) == ("maya12", "home.uni.lat", "home.uni.lat")
+    assert sorted(said["domains"]) == sorted(own_name.DOMAINS)
+    assert check("maya12", "home.uni.lat")["state"] == ask(api, "maya12")["state"] == "yours"
+    assert check("maya12", "nest.uni.lat")["reason"] == "have_one"
+    assert publish(api, name="maya12").json()["remote_access"]["origin"] == row["origin"]
+    assert publish(api).json()["remote_access"]["reservation_id"] == row["reservation_id"]
+    # A passkey and a certificate reach the person's own part, never the word.
+    assert gate_rp_id("home.maya12.home.uni.lat") == "maya12.home.uni.lat"
+    assert gate_rp_id("maya12.home.uni.lat") == "maya12.home.uni.lat"
+    assert service_certificate._zone_kwargs_for_apex("maya12.home.uni.lat") == {"zone": "maya12.home.uni.lat"}
+
+
+def test_with_one_name_under_each_domain_the_address_in_use_decides(api, network):
+    publish(api, name="maya12", domain="home.uni.lat")
+    first = publish(api, name="maya12", domain="serve.auto.network").json()["remote_access"]
+    assert first["origin"] == "https://home.maya12.serve.auto.network"
+    assert own_name.recorded() == "maya12.serve.auto.network"
+    assert publish(api).json()["remote_access"]["origin"] == first["origin"]
+
+
+def test_a_server_that_knows_only_the_first_ending(api, network, monkeypatch):
+    whole = network.ask
+
+    def older(tunnel, op, args):
+        if "under" in args:
+            return {"ok": False, "error": "bad-request"}
+        reply = whole(tunnel, op, args)
+        return {k: v for k, v in reply.items() if k not in ("endings", "mine_under")}
+    monkeypatch.setattr(network, "ask", older)
+    assert ask(api) == {**FIRST, "state": "ready", "domains": ["serve.auto.network"]}
+    assert ask(api, "maya12")["state"] == "free"
+    assert publish(api, name="maya12", domain="home.uni.lat").json()["error"] == "name_unavailable"
+    assert publish(api, name="maya12").json()["remote_access"]["origin"] == "https://home.maya12.serve.auto.network"
+
+
+def test_an_unfinished_set_ups_name_under_a_word_comes_back(api, network):
+    publish(api, name="maya12", domain="home.uni.lat")
+    assert own_name.give_back(only_ask=True) == "free"
+    assert own_name.give_back() == "free"
+    assert list(own_name._tickets()) == ["maya12.home.uni.lat"]
+    given = network.ask(network.ben, "serve.name.check", {"name": "maya12", "under": "home.uni.lat"})
+    assert given["free"] is False
+    assert own_name._try_with_ticket("serve.name.check", "maya12", "home.uni.lat", 4)["free"] is True

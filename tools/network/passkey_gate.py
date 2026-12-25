@@ -75,13 +75,15 @@ def gate_rp_id(hostname: str) -> str:
         suffix = ".".join(labels[1:])
         # Never the relay's shared base: that is every operator's suffix,
         # not this one's.
-        if suffix != RELAY_BASE:
+        if suffix != RELAY_BASE and not _UNI_WORD.fullmatch(suffix):
             return suffix
     return host
 
 
 #: The relay's shared base under which every persona label lives.
 RELAY_BASE = "serve.auto.network"
+#: ``home.uni.lat``: one of the words names stand under, shared as well.
+_UNI_WORD = re.compile(r"[a-z0-9-]+\.uni\.lat")
 
 
 def _rp_covers(rp_id: str, host: str) -> bool:

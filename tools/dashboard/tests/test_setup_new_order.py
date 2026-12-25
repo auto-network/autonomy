@@ -584,7 +584,7 @@ def test_the_name_given_back_can_be_taken_again_after_every_start_again(dashboar
     from tools.dashboard import own_name
 
     asked = []
-    monkeypatch.setattr(own_name, "_own_label", lambda: "maya12")
+    monkeypatch.setattr(own_name, "recorded", lambda: "maya12.serve.auto.network")
     monkeypatch.setattr(own_name, "_try", lambda op, name, wait_s, **args: (
         asked.append((op, args.get("ticket"))), {"can": True, "given_back": "ticket" in args})[1])
     for _ in range(2):

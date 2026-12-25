@@ -503,9 +503,11 @@ def test_status_before_recording_carries_what_the_question_needs(remote_api, mon
     monkeypatch.setenv("DASHBOARD_PORT", "8080")   # the container listener: never the Tailnet origin's port
     monkeypatch.setattr(remote_api.remote_access, "default_machine_label", lambda: "macbook-air")
     status = remote_api.client.get("/api/network/remote-access/status", headers=_headers()).json()["status"]
+    from tools.dashboard import own_name
+
     address = status.pop("address")   # the fill-in-the-blank parts (auto-ft7nt)
     assert set(address) == {"app", "default_slug", "suffix", "zone"}
-    assert status == {"mode": None, "origin": None, "recorded": False, "domains": ["serve.auto.network"],
+    assert status == {"mode": None, "origin": None, "recorded": False, "domains": list(own_name.DOMAINS),
                       "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net",
                       "default_machine": "macbook-air"}
 
