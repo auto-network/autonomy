@@ -279,6 +279,24 @@ def _number_turn(state: dict, text: str) -> dict:
     return {"turn_number": state["turn_number"]}
 
 
+def _clean(text: str) -> str:
+    """*text* without what the program put around the words."""
+    text = REQUEST_INTERRUPTED.sub("", SYSTEM_NOISE.sub("", text))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _said(text: str) -> str:
+    """What the queue remembers of a message: enough to know it again."""
+    return hashlib.sha1(_clean(text).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _keep(state: dict, name: str, those: list) -> None:
+    if those:
+        state[name] = those
+    else:
+        state.pop(name, None)
+
+
 class ClaudeTurnExtractor:
     """Stateful incremental extractor for Claude Code JSONL turns (W1).
 
@@ -296,6 +314,15 @@ class ClaudeTurnExtractor:
     particular ``pending_compact_meta``, which bridges a ``system`` entry
     to the ``isCompactSummary`` entry that may arrive in a later batch) to
     make that produce byte-identical turns to a full reparse.
+
+    What is typed while the assistant works stands in the transcript more than
+    once: as it is queued (``enqueue``), and again when it is taken up, either
+    into the running turn (``remove``, with its text) or as an entry of its own
+    (``dequeue``, without it, then the entry). It is one message and one turn,
+    the first. The queue is taken from its front, so a repetition is known by
+    its place in it and not only by its words: the same words said again are
+    another message. A repetition uses up its number as it always did, so the
+    numbers of the turns after it stay what they are.
     """
 
     def __init__(self, state: dict | None = None):
@@ -318,6 +345,29 @@ class ClaudeTurnExtractor:
     @classmethod
     def from_state(cls, state: dict) -> "ClaudeTurnExtractor":
         return cls(state=state)
+
+    def _queued(self, op: str | None, text: str, filed: bool) -> bool:
+        """Follow the queue; whether this row repeats a message that is filed."""
+        s, waiting = self._s, self._s.get("waiting") or []
+        said = _said(text)
+        again = False
+        if op == "enqueue":
+            waiting = [*waiting, [said, filed]]
+        elif op == "dequeue" and waiting:
+            s["taken_up"] = [*(s.get("taken_up") or []), waiting[0]]
+            waiting = waiting[1:]
+        elif waiting and waiting[0][0] == said:
+            again, waiting = waiting[0][1], waiting[1:]
+        _keep(s, "waiting", waiting)
+        return again
+
+    def _was_queued(self, text: str) -> bool:
+        """Whether this entry is one just taken from the queue, and filed there."""
+        taken = self._s.get("taken_up") or []
+        found = next((one for one in taken if one[0] == _said(text)), None)
+        if found is not None:
+            _keep(self._s, "taken_up", [one for one in taken if one is not found])
+        return found is not None and found[1]
 
     def feed(self, entry: dict) -> dict | None:
         s = self._s
@@ -380,14 +430,17 @@ class ClaudeTurnExtractor:
         # Queue operations are human messages sent while agent was working
         if etype == "queue-operation":
             qcontent = entry.get("content", entry.get("message", {}).get("content", ""))
-            if isinstance(qcontent, str) and qcontent.strip():
-                # Skip task notifications and command outputs
-                if qcontent.startswith(("<task-notification", "<local-command", "<command-name")):
-                    return None
+            text = qcontent if isinstance(qcontent, str) else ""
+            # Task notifications and command outputs are skipped
+            filed = bool(text.strip()) and not text.startswith(("<task-notification", "<local-command", "<command-name"))
+            again = self._queued(entry.get("operation"), text, filed)
+            if filed:
                 from tools.dashboard.session_harness import claude_queue_message_id
 
                 # Queue rows of exactly 5 characters were dropped too.
                 number = _number_turn(s, qcontent if len(qcontent) > SHORT_TURN_CHARS else "")
+                if again:
+                    return None
                 return {
                     **number,
                     "role": "user",
@@ -427,9 +480,7 @@ class ClaudeTurnExtractor:
             text = "\n".join(text_parts)
 
         # Clean system noise from content
-        text = SYSTEM_NOISE.sub("", text)
-        text = REQUEST_INTERRUPTED.sub("", text)
-        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+        text = _clean(text)
 
         if not text:
             return None
@@ -446,8 +497,13 @@ class ClaudeTurnExtractor:
         s["total_input_tokens"] += usage.get("input_tokens", 0)
         s["total_output_tokens"] += usage.get("output_tokens", 0)
 
+        number = _number_turn(s, text)
+        if etype == "assistant":
+            s.pop("taken_up", None)     # what was taken up stands before the answer to it
+        elif self._was_queued(text):
+            return None
         return {
-            **_number_turn(s, text),
+            **number,
             "role": etype if etype == "user" else "assistant",
             "content": text,
             "message_id": entry.get("uuid"),

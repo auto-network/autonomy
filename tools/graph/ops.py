@@ -25,6 +25,7 @@ Design reference: graph://bcce359d-a1d (Cross-Org Search Architecture).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -4284,6 +4285,19 @@ def create_edge(
     }
 
 
+def _queued_original(db: GraphDB, source_id: str, sha256: str) -> dict | None:
+    """The newest message of *source_id* that was queued and has these words."""
+    rows = db.conn.execute(
+        "SELECT id, content FROM thoughts WHERE source_id = ? AND message_id LIKE 'claude-queued-user:%'"
+        " ORDER BY turn_number DESC LIMIT 500", (source_id,))
+    for row in rows:
+        words = row["content"] or ""
+        if sha256 in {hashlib.sha256(w.encode("utf-8", "replace")).hexdigest()
+                      for w in (words, words.strip(), _unwrap_message(words))}:
+            return row
+    return None
+
+
 def persist_corrected_thought(
     *,
     org: str | None,
@@ -4311,7 +4325,9 @@ def persist_corrected_thought(
     * The session source is found inside the ``org`` DB by
       ``type='session'`` AND ``metadata.session_uuid == session_uuid``.
     * The original thought is found inside that source by
-      ``message_id == target_message_id``.
+      ``message_id == target_message_id``, or, for one typed while the session
+      worked, by its words: it is stored once, as it was queued, and the page
+      may know it by the id it got when it was taken up.
 
     Fails closed: returns ``None`` (and writes nothing) when either lookup
     misses. Callers should not surface that as an error to the operator —
@@ -4346,7 +4362,7 @@ def persist_corrected_thought(
             "SELECT id FROM thoughts WHERE source_id = ? AND message_id = ?"
             " LIMIT 1",
             (source_id, target_message_id),
-        ).fetchone()
+        ).fetchone() or _queued_original(db, source_id, original_sha256)
         if not original:
             return None
         original_thought_id = original["id"]
