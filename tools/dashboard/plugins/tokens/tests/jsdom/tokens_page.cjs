@@ -7,7 +7,7 @@ process.env.TZ = "America/Chicago";
 const fs = require("fs"), path = require("path"), { JSDOM } = require("jsdom");
 const ROOT = path.resolve(__dirname, "..", ".."), REPO = path.resolve(ROOT, "..", "..", "..", "..");
 const read = (...p) => fs.readFileSync(path.join(...p), "utf8");
-const STATE = JSON.parse(read(__dirname, "screen_state.json"));
+const STATE = JSON.parse(read(__dirname, "screen_state.json")), PLAN = JSON.parse(read(__dirname, "plan_state.json"));
 let failures = 0, n = 0;
 const check = (name, ok) => { n += 1; if (!ok) { failures += 1; console.error("FAIL: " + name); } };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +34,7 @@ async function open(answer) {
 }
 
 (async () => {
-  const good = () => ({ body: STATE });
+  const good = (url) => ({ body: String(url).startsWith("/api/tokens/plan?") ? PLAN : STATE });
   let p = await open(good);
   // -- the page
   const q = new URL(p.sent[0].url, "https://dash");
@@ -42,7 +42,7 @@ async function open(answer) {
   check("it asks for its own eight midnights", q.pathname === "/api/tokens/screen" && days.length === 8 && days.every((d) => new Date(d * 1000).getHours() === 0));
   const march = p.w.eval("tokensPage()").midnights(new Date(2027, 2, 16, 12));
   check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
-  check("today: sessions and background, and the most of it in a day", /Today of your weekly limits 6\.6% Your sessions 0\.6% Background at most 5\.4% a day/.test(p.text('[data-part="use"]')));
+  check("today: sessions and background, and the most of it in a day", /Today of your weekly limits 1 day 7 days 30 days 6\.6% Your sessions 0\.6% Background at most 5\.4% a day/.test(p.text('[data-part="use"]')));
   check("once, that it is an estimate", (p.text(".tk").match(/Estimated from what each plan reports/g) || []).length === 1);
   check("what is used of each", /Work resets in 5 days 33% used \| Personal resets in 30 hours 79% used \| Codex No reading \| OpenRouter resets in 8 days \$7\.09 used/.test(p.text('[data-part="left"] .r')));
   check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
@@ -56,6 +56,20 @@ async function open(answer) {
   await p.tap('[data-part="use"] .plot button:nth-of-type(4)');
   check("another day", p.text('[data-part="use"] h2') === "Sunday" && p.text('[data-part="background"] .r').startsWith("Project status 2.1% 150 of 150 runs Limit reached"));
   await p.tap('[data-part="use"] .plot button:nth-of-type(7)');
+  // -- closer and further
+  const use = (sel) => p.text('[data-part="use"] ' + sel), bars = () => p.w.document.querySelectorAll('[data-part="use"] .plot button');
+  await p.tap('[data-part="zoom"] button', "1 day");
+  check("a day has its hours, and the day's sums above them", bars().length === 24 && use("h2") === "Today" && use(".three").startsWith("6.6%") && /12 AM 12 PM 12 AM/.test(use("")));
+  bars()[9].click(); await wait(40);
+  check("one hour", use("h2") === "9 AM to 10 AM" && use(".three").startsWith("1.1% Your sessions 0.1%") && p.text('[data-part="sessions"] .f').startsWith("Sessions Today 6.6%"));
+  bars()[9].click(); await wait(40);
+  check("a second tap is the whole day again", use("h2") === "Today");
+  await p.tap('[data-part="zoom"] button', "30 days");
+  check("thirty days, the last one chosen", bars().length === 30 && use("h2") === "Yesterday" && /Nov 23 Yesterday/.test(use("")));
+  bars()[0].click(); await wait(40);
+  check("an earlier one", use("h2") === "Mon, Nov 23" && bars()[0].getAttribute("aria-pressed") === "true");
+  await p.tap('[data-part="zoom"] button', "7 days");
+  check("and back to the day that was chosen", use("h2") === "Today" && bars().length === 7);
   // -- one kind of work
   await p.tap('[data-part="background"] .r', "Building tasks");
   check("it says what stopping means, for each organization", p.text(".sheet .btn") === "Start again | Stop" && p.text(".sheet h2") === "Tools | Seedlings" && p.text(".sheet").includes("Tasks wait in line while this is stopped."));
@@ -67,7 +81,7 @@ async function open(answer) {
   check("a tap is seen at once and not sent yet", p.text(".sheet .pm b").startsWith("20 | 20") && p.sent.length === 0);
   await wait(700);
   check("three taps are one save", p.sent.filter((s) => s.method === "PUT").length === 1 && p.sent[0].url === "/api/use/bead.build/limit?org=tools" && p.sent[0].body.per_hour === 20 && p.sent[0].body.per_day === 20);
-  p.answer = (url, o) => o.method ? { status: 500 } : good();
+  p.answer = (url, o) => o.method ? { status: 500 } : good(url);
   await p.tap(".sheet .btn", "Stop");
   check("what wasn't saved is said, and the old state stands there", p.text(".sheet .say") === "That wasn\u2019t saved. Try again." && p.text(".sheet .btn") === "Start again | Stop");
   p.answer = good; await p.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
@@ -80,7 +94,26 @@ async function open(answer) {
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "OpenRouter");
   check("who paid by the call, and what nobody recorded", /\$7\.09 used of \$10\.00 a month Today \$1\.12 Seed catalogue.* \$1\.12 Question reviews <\$0\.01 and more Not explained by a recorded call \$0\.28$/.test(p.text(".sheet")));
   await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Personal");
-  check("a plan: where, and by which sessions", /79% used · resets in 30 hours Used on Home Phone app 1\.2% Volunteer rota 0\.7%$/.test(p.text(".sheet")));
+  const plan = (sel = "") => p.text('[data-part="plan"] ' + sel), pic = () => p.w.document.querySelector('[data-part="plan"] svg');
+  check("the plan is asked for by its account", p.sent[p.sent.length - 1].url === "/api/tokens/plan?account=a2");
+  check("a plan: how much, how fast, and how long that lasts", /^20% used new week Monday Since reset 1 day 7 days/.test(plan(".card")) && /2\.0% an hour since the reset At this pace it\u2019s used up Friday around \d+ [AP]M/.test(plan(".card")));
+  check("what used it since then, each with the way to it", /Since 4:01 AM Lending desk 6% Garden website 4% .*Checks for private information 2% Others 1%/.test(plan('[data-part="who"]')) && p.w.document.querySelector('[data-part="who"] a').getAttribute("href") === "/session/session/auto-1@" + "aa11".repeat(16) && !p.w.document.querySelectorAll('[data-part="who"] a')[4].hasAttribute("href"));
+  check("the line breaks at the reset, the reset has its time", pic().querySelectorAll("path.l").length === 2 && /Reset 4:01 AM/.test(pic().textContent) && /Used in each hour/.test(pic().textContent));
+  await p.tap('[data-part="plan"] .seg button', "7 days");
+  check("seven days: the new week as well", pic().querySelectorAll("path.l").length === 3 && /Used in each 6 hours/.test(pic().textContent) && /Most used: \w+ \d+ [AP]M to \d+ [AP]M About \d+% of the week in that time/.test(plan(".card")));
+  await p.tap('[data-part="plan"] .seg button', "1 day");
+  const box = p.w.document.querySelector('[data-part="plan"] .pic');
+  pic().getBoundingClientRect = () => ({ left: 0, width: 386 });
+  box.dispatchEvent(new p.w.MouseEvent("pointermove", { clientX: 380, bubbles: true })); await wait(40);
+  check("one hour of it", /1 PM to 2 PM: \d% Then at 20% of the week/.test(plan(".card")) && pic().querySelectorAll("rect.off").length === pic().querySelectorAll("rect").length - 1);
+  check("nothing is drawn that isn't a number", !/NaN|undefined|null/.test(pic().outerHTML));
+  p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { body: { ...PLAN, missing: ["Home"], used: null, line: [], slots: PLAN.slots.map((x) => [x[0], null]), who: PLAN.who.map((w) => ({ ...w, used: null })), others: null, reset: false } } : good(url);
+  await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Codex");
+  check("no reading: nothing made up", /^No answer from Home, so this is not everything\. No reading/.test(plan().replace(/^(.*?) \| .*/, "$1")) && !/NaN|an hour since/.test(plan()) && /Lending desk \u2013/.test(plan('[data-part="who"]')));
+  p.answer = (url) => String(url).startsWith("/api/tokens/plan?") ? { status: 503 } : good(url);
+  await p.tap(".sheet .back"); await p.tap('[data-part="left"] .r', "Work");
+  check("it could not be read", plan().startsWith("This can\u2019t be loaded right now."));
+  p.answer = good;
   await p.tap(".sheet .back"); await p.tap('[data-part="working"]');
   check("working now, with the hours to come", /8 Your sessions 1 Background 2 AM now 2 AM Expected$/.test(p.text(".sheet")) && p.w.document.querySelectorAll(".sheet .guess").length === 12);
   await p.tap(".sheet .back"); await p.tap('[data-part="history"]');
