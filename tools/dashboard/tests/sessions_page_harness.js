@@ -68,6 +68,7 @@ function makeSessionsPage(overrides) {
   const page = components.sessionsPage();
   // The sandbox window, for tests that stub page globals (actionSheet, ...).
   Object.defineProperty(page, '__window', { value: window });
+  Object.defineProperty(page, '__document', { value: sandbox.document });
   // The sandbox's Alpine stores, for tests that seed one ('sessions', ...).
   Object.defineProperty(page, '__stores', { value: stores });
   return page;

@@ -147,6 +147,7 @@
     loading: false,
     error: '',
     promise: null,
+    again: null,
     pendingRegistry: [],
     pendingEnded: [],
   };
@@ -286,16 +287,35 @@
     _emitRecentHistoryChanged();
   }
 
+  // The dashboard didn't answer (it restarts, say): the list keeps loading and
+  // is asked for again, as long as this page is shown.
+  var _RECENT_AGAIN_MS = 3000;
+  function _loadRecentHistoryAgain() {
+    _recentHistory.again = setTimeout(function() {
+      _recentHistory.again = null;
+      if (document.querySelector('[data-testid="recent-sessions-section"]')) { _loadRecentHistory(); return; }
+      _recentHistory.loading = false;    // whoever comes back asks anew
+    }, _RECENT_AGAIN_MS);
+  }
+
   function _loadRecentHistory() {
     if (_recentHistory.loaded) return Promise.resolve(_recentHistory.rows);
     if (_recentHistory.promise) return _recentHistory.promise;
+    clearTimeout(_recentHistory.again);
+    _recentHistory.again = null;
     _recentHistory.loading = true;
     _recentHistory.error = '';
     _emitRecentHistoryChanged();
+    var away = false;
     _recentHistory.promise = fetch('/api/dao/recent_sessions?snapshot=1')
+      .catch(function(error) { away = true; throw error; })
       .then(function(response) {
+        away = [502, 503, 504].indexOf(response.status) !== -1;    // a proxy says so for it
         if (!response.ok) throw new Error('history request failed (' + response.status + ')');
-        return response.json();
+        return response.json().catch(function(error) {
+          if (error.name !== 'SyntaxError') away = true;      // it went away half way
+          throw new Error('Could not load history');
+        });
       })
       .then(function(data) {
         if (!Array.isArray(data)) throw new Error('history response was not a list');
@@ -310,6 +330,7 @@
         return _recentHistory.rows;
       })
       .catch(function(error) {
+        if (away) return _recentHistory.rows;
         _recentHistory.error = error.message || 'Could not load history';
         console.warn('[sessionsPage] recent history fetch error', error);
         var pendingEnded = _recentHistory.pendingEnded;
@@ -318,8 +339,9 @@
         return _recentHistory.rows;
       })
       .finally(function() {
-        _recentHistory.loading = false;
+        _recentHistory.loading = away;
         _recentHistory.promise = null;
+        if (away) _loadRecentHistoryAgain();
         _emitRecentHistoryChanged();
       });
     return _recentHistory.promise;
