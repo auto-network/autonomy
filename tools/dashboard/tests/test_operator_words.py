@@ -20,6 +20,7 @@ from tools.graph.models import Source, Thought
 
 KIND = api_auth.ApiPrincipalKind
 MID = "0a1b2c3d"
+LOOKUP = operator_words._machines
 
 
 def _ago(minutes):
@@ -223,6 +224,37 @@ def test_a_computer_that_gives_no_answer_is_named_and_the_next_look_begins_where
         assert got["missing"] == [{"machine": "Barn", "error": error}] and got["until"] == "2026-12-01T00:00:00Z"
         assert len(got["lines"]) == 3
         assert f"Barn {error}" in ask("/tk0000-bbbbbb").json()["error"]
+
+
+@pytest.fixture
+def fleet(ask, monkeypatch):
+    """The real lookup of the other computers, on what is given for it."""
+    from tools.dashboard import remote_api, session_presence
+    monkeypatch.setattr(operator_words, "_machines", LOOKUP)
+
+    async def nobody(*_a, **_k):
+        return None, None, {"refusal": "unreachable"}
+    monkeypatch.setattr(remote_api, "call_json", nobody)
+    monkeypatch.setattr(session_presence, "_machine_names", lambda: {"m2": "Barn"})
+    monkeypatch.setattr(session_presence, "_peer_last_success_s", dict)
+
+    def given(local, roster):
+        monkeypatch.setattr(session_presence, "local_machine", lambda: local and session_presence.LocalMachine(*local))
+        monkeypatch.setattr(session_presence, "_active_roster", lambda: roster)
+        listed, shown = ask("", since="1h"), ask("/tk0000-bbbbbb")
+        assert _texts(listed) == ["Mend the sail", "Tar the hull", "Use the blue thread"] and shown.status_code == 404
+        return listed.json()["missing"]
+    return given
+
+
+def test_a_computer_in_no_fleet_as_after_a_fresh_install_answers_for_itself(fleet):
+    assert fleet(None, None) == [] == fleet(None, {}) and fleet(("aa", "m1"), {"aa": "m1"}) == []
+
+
+def test_the_other_computers_are_named_and_not_knowing_them_is_said(fleet):
+    assert fleet(("aa", "m1"), {"aa": "m1", "bb": "m2"}) == [{"machine": "Barn", "error": "didn't answer"}]
+    unknown = [{"machine": "your other computers", "error": "couldn't be looked up"}]
+    assert fleet(None, {"aa": "m1"}) == unknown == fleet(("aa", "m1"), None)
 
 
 def test_the_command(ask, monkeypatch, capsys):

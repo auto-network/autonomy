@@ -115,8 +115,14 @@ def _label(pub: str, roster: dict, names: dict) -> str:
 
 
 def other_machines() -> list[dict]:
-    """The person's other active computers: ``{machine_pub, label}`` each."""
+    """The person's other active computers: ``{machine_pub, label}`` each.
+    None when this one is in no fleet, as after a fresh install. LookupError
+    when there is a fleet and this computer can't say which it is in it."""
     local, roster, names, _last = _context()
+    if local is None:
+        if roster:
+            raise LookupError("this computer's place in the fleet can't be read")
+        return []
     return [{"machine_pub": pub, "label": _label(pub, roster, names)}
             for pub in sorted(roster) if pub != local.machine_pub]
 

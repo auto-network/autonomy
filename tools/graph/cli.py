@@ -3569,7 +3569,7 @@ def cmd_attention(args):
     print(f"  {len(got['lines'])} messages" + (" · there are older ones: use --since or --last" if got["more"] else "")
           + ("" if not got["lines"] else " · around one: graph attention show ID"))
     for away in got.get("missing") or []:
-        print(f"  Without {away['machine']}: it {away['error']}.")
+        print(f"  Without {away['machine']} ({away['error']}).")
 
 
 def _age_str(created_at: str) -> str:

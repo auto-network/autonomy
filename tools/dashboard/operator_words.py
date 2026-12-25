@@ -106,8 +106,12 @@ def not_ours(request) -> bool:
 
 
 def _machines() -> list[dict]:
-    from tools.dashboard import fleet_machines
-    return fleet_machines.other_machines()
+    """The operator's other computers. LookupError when nobody can say."""
+    from tools.dashboard import fleet_machines, session_presence
+    machines = fleet_machines.other_machines()
+    if not machines and session_presence.local_machine() is not None and session_presence._active_roster() is None:
+        raise LookupError("the fleet's list of computers can't be read")
+    return machines
 
 
 async def _ask(machine: dict, org: str | None, query: list[tuple[str, str]], seconds: float) -> dict:
@@ -135,7 +139,11 @@ async def _everybody(org: str | None, query: list[tuple[str, str]], seconds: flo
         return await asyncio.to_thread(here)
 
     async def theirs():
-        machines = await asyncio.to_thread(_machines)
+        try:
+            machines = await asyncio.to_thread(_machines)
+        except Exception:  # noqa: BLE001 - this computer's own words are given all the same
+            logger.warning("graph attention: the other computers could not be looked up", exc_info=True)
+            return [{"machine": "your other computers", "error": "couldn't be looked up"}]
         return await asyncio.gather(*(_ask(m, org, query, seconds) for m in machines))
 
     local, others = await asyncio.gather(mine(), theirs())

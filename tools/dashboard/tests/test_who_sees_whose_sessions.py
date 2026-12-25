@@ -11,6 +11,7 @@ stays with its person.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -102,13 +103,16 @@ def world(tmp_path, monkeypatch):
     connection = srv.dashboard_db.get_conn
 
     class Rows:
+        """The table as SQLite has it, without the row of the session that asks."""
         def execute(self, sql, args=()):
             assert "FROM tmux_sessions" in sql
-            self.columns = sql.partition(" FROM ")[0].removeprefix("SELECT ").split(", ")
-            return self
-
-        def fetchall(self):
-            return [{k: r.get(k) for k in self.columns} for r in rows.values() if r["tmux_name"] != client.last]
+            table = sqlite3.connect(":memory:")
+            table.row_factory = sqlite3.Row
+            columns = ["launched_by", *dict.fromkeys(k for r in rows.values() for k in r)]
+            table.execute(f"CREATE TABLE tmux_sessions ({', '.join(columns)})")
+            table.executemany(f"INSERT INTO tmux_sessions VALUES ({', '.join('?' * len(columns))})",
+                              [[r.get(k) for k in columns] for r in rows.values() if r["tmux_name"] != client.last])
+            return table.execute(sql, args)
     monkeypatch.setattr(srv.dashboard_db, "get_conn", lambda: Rows())
 
     def client(who):
@@ -431,8 +435,31 @@ def test_no_route_lists_a_session_that_is_not_seen(world, monkeypatch):
     assert set(failed) <= UNTESTED, sorted(set(failed) - UNTESTED)
 
 
+@pytest.mark.parametrize("asks", ["", "all=1", "word=SAID", "word=SAID&all=1"])
+@pytest.mark.parametrize("route", ["lines", "local"])
+def test_what_was_typed_to_a_session_that_is_not_seen_is_not_given(world, monkeypatch, route, asks):
+    """graph attention, with something there to be given: the operator's words
+    in a session of each organization, and a member's in theirs."""
+    from tools.graph.models import Source, Thought
+    monkeypatch.setattr(session_presence, "_active_roster", lambda: None)      # in no fleet: nobody else is asked
+    made = set()
+    for name, org in (("auto-a", "alpha"), ("auto-m", "alpha"), ("auto-own", "alpha"), ("auto-b", "beta")):
+        db = graph_db.GraphDB.create_org_db(org, type_="shared") if org not in made else graph_db.GraphDB.open_org_db(org, mode="rw")
+        made.add(org)
+        src = Source(type="session", platform="claude", title=name, metadata={"session_type": "terminal", "container_name": name})
+        db.insert_source(src)
+        db.insert_thought(Thought(source_id=src.id, content=f"SAID in {name}", role="user", turn_number=2))
+        db.commit()
+        db.close()
+    seen = {who: world(who).get(f"/api/graph/attention/{route}?since=1h&{asks}") for who in ("auto-a", "auto-b", "operator")}
+    assert {r.status_code for r in seen.values()} == {200}
+    texts = {who: {x["text"] for x in r.json()["lines"]} - {""} for who, r in seen.items()}
+    assert texts["auto-a"] == {"SAID in auto-a", "SAID in auto-own"} and texts["auto-b"] == {"SAID in auto-b"}
+    assert "SAID in auto-m" not in seen["auto-a"].text and "auto-b" not in seen["auto-a"].text
+    assert ("SAID in auto-m" in seen["operator"].text) == ("all=1" in asks)       # so it was there to be found
+
+
 def test_the_members_sessions_are_read_from_the_table_by_name(monkeypatch):
-    import sqlite3
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE tmux_sessions (tmux_name TEXT, owner_persona TEXT)")
     db.executemany("INSERT INTO tmux_sessions VALUES (?, ?)", [("a", None), ("b", ""), ("c", THEIRS), ("d'; --", THEIRS), ("e", THEIRS)])

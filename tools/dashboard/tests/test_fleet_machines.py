@@ -286,3 +286,16 @@ def test_a_vm_sessions_host_is_found_by_its_recorded_persona_not_its_workspace(m
     hosts.pop(0)                                              # revoked in acme
     assert fleet_machines.session_host_target("auto-gone", "m" * 64) == ("unknown", "m" * 64)
     assert fleet_machines.session_host_target("auto-none", "m" * 64) == ("unknown", "m" * 64)
+
+
+def test_a_computer_in_no_fleet_has_no_other_computers(monkeypatch):
+    """As after a fresh install, before anything is enrolled."""
+    from tools.dashboard import fleet_machines
+    from tools.dashboard.session_presence import LocalMachine
+    for local, roster, others in ((None, {}, []), (LocalMachine("aa", "m1"), {"aa": "m1"}, []),
+                                  (LocalMachine("aa", "m1"), {"aa": "m1", "bb": "m2"}, [{"machine_pub": "bb", "label": "Barn"}])):
+        monkeypatch.setattr(fleet_machines, "_context", lambda: (local, roster, {"m2": "Barn"}, {}))
+        assert fleet_machines.other_machines() == others
+    monkeypatch.setattr(fleet_machines, "_context", lambda: (None, {"aa": "m1"}, {}, {}))
+    with pytest.raises(LookupError):
+        fleet_machines.other_machines()
