@@ -68,6 +68,28 @@ describe('room above the keyboard', () => {
   });
 });
 
+describe('a height iOS cannot mean', () => {
+  it('is no keyboard: the page keeps its full height', () => {
+    // Recorded: turned, left, opened again; then -62 on every page, for good.
+    const p = phone();
+    p.reports(402, 0, { width: 874 });
+    p.window.innerWidth = 402;
+    p.reports(812, 62);
+    assert.equal(p.reports(-62, 0), '0px');
+    assert.deepEqual(p.room(), { up: false, above: 0, cover: 0 });
+    p.reports(0, 0);
+    assert.equal(p.room().up, false);
+  });
+
+  it('while a keyboard on a small phone still counts', () => {
+    const p = phone();
+    p.window.screen.height = 568;
+    p.window.document.documentElement.clientHeight = 548;
+    p.reports(210, 338);
+    assert.deepEqual(p.room(), { up: true, above: 338, cover: 0 });
+  });
+});
+
 describe('the session page follows it', () => {
   it('a keyboard that grows: one move to what stays covered, and back at once', () => {
     const p = phone();
