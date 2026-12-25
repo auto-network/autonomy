@@ -91,6 +91,7 @@
    * opens all of it over the page, as everywhere; Dismiss puts it away, on all their computers, until something new is said. */
   var SIGNS = { wait: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.6"/>', has: '<path d="M3.2 8.6l3 3 6.6-7"/>', work: '<path d="M8 2a6 6 0 1 1-6 6"/>' };
   function icon(d, c) { var i = el('i', c); i.setAttribute('aria-hidden', 'true'); i.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>'; return i; }
+  var LINE = { isConnected: true, focus: function (o) { var t = said.querySelector('.au-t'); if (t) t.focus(o); } };      /* where Back leads: the line is drawn anew meanwhile */
   function moved(l) { return l[l.length - 1].at; }
   function newestTalk() {
     var l = (A.lines || []).slice(), i = l.length - 1; while (i > 0 && l[i].who !== 'you') i--;
@@ -105,7 +106,7 @@
       if (A.state === 'ended' && last.state !== 'sending') w.textContent = far[1]; t.setAttribute('aria-label', w.textContent === far[1] ? far[1] : w.textContent + '. ' + far[1]); t.title = far[1]; }
     t.appendChild(w); if (!it) t.appendChild(icon(SIGNS[far[0]], 'au-s ' + far[0] + '_')); said.appendChild(t);
     var m = { id: first.id, text: first.who === 'you' ? first.text : '', files: first.files || [], at: first.at, to: A.to, state: first.state, earlier: answers.slice(0, -1), reply: answers[answers.length - 1] };
-    t.onclick = function (e) { e.stopPropagation(); V().readAll(answers.length ? m : { id: m.id, text: m.text, files: m.files, at: m.at, to: m.to, earlier: [], reply: null }, 'Auto', t, function () { box.box.focus({ preventScroll: true }); }); read(true); };
+    t.onclick = function (e) { e.stopPropagation(); V().readAll(answers.length ? m : { id: m.id, text: m.text, files: m.files, at: m.at, to: m.to, earlier: [], reply: null }, 'Auto', LINE, function () { box.box.focus({ preventScroll: true }); }); read(true); };
     if (V().readMore && answers.length) V().readMore(m);
     if (/^msg:/.test(first.id)) { var x = el('button', 'au-x'); x.type = 'button'; x.setAttribute('aria-label', 'Dismiss'); x.appendChild(icon('<path d="M4 4l8 8M12 4l-8 8"/>')); x.onclick = function (e) { e.stopPropagation(); dismiss(l); }; said.appendChild(x); }
     if (it && answers.length < 2) requestAnimationFrame(function () { if (w.isConnected && w.scrollWidth <= w.clientWidth + 1 && !/\n/.test(String(last.text).trim())) read(); });      /* it stands there whole: that is reading it */
