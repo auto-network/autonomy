@@ -226,7 +226,7 @@ def test_publish_codex_harness_usage_setting_rewrites_changed_payload(monkeypatc
         session_monitor.graph_ops,
         "upsert_by_key",
         lambda set_id, schema_revision, key, payload, *, org, state="raw":
-            writes.append(payload) or "sid",
+            (set_id == hus.HARNESS_USAGE_SET_ID and writes.append(payload)) or "sid",
     )
     state = {
         "kind": "rate_limits",
@@ -448,7 +448,7 @@ def test_codex_updated_at_is_event_timestamp(monkeypatch):
     monkeypatch.setattr(
         session_monitor.graph_ops, "upsert_by_key",
         lambda set_id, schema_revision, key, payload, *, org, state="raw":
-            writes.append(payload) or "sid",
+            (set_id == hus.HARNESS_USAGE_SET_ID and writes.append(payload)) or "sid",
     )
 
     session_monitor._publish_codex_harness_usage_setting(
@@ -466,7 +466,7 @@ def test_codex_publishes_each_changed_reading_without_user_message(monkeypatch):
     monkeypatch.setattr(
         session_monitor.graph_ops, "upsert_by_key",
         lambda set_id, schema_revision, key, payload, *, org, state="raw":
-            writes.append(payload) or "sid",
+            (set_id == hus.HARNESS_USAGE_SET_ID and writes.append(payload)) or "sid",
     )
 
     for pct, at in ((4.0, "2026-09-07T20:00:00Z"),
@@ -488,7 +488,7 @@ def test_codex_older_reading_never_overwrites_a_newer_one(monkeypatch):
     monkeypatch.setattr(
         session_monitor.graph_ops, "upsert_by_key",
         lambda set_id, schema_revision, key, payload, *, org, state="raw":
-            writes.append(payload) or "sid",
+            (set_id == hus.HARNESS_USAGE_SET_ID and writes.append(payload)) or "sid",
     )
     hus.clear_published_payload_cache()
 
@@ -508,7 +508,7 @@ def test_codex_newer_reading_still_publishes(monkeypatch):
     monkeypatch.setattr(
         session_monitor.graph_ops, "upsert_by_key",
         lambda set_id, schema_revision, key, payload, *, org, state="raw":
-            writes.append(payload) or "sid",
+            (set_id == hus.HARNESS_USAGE_SET_ID and writes.append(payload)) or "sid",
     )
     hus.clear_published_payload_cache()
 
@@ -1186,11 +1186,26 @@ def test_a_published_reading_is_held_against_the_stored_one(monkeypatch):
     monkeypatch.setattr(settings_ops, "read_set_key", lambda *a, **k: {"payload": _of_a_week(80.0, "2026-12-24T06:00:00Z")})
     written = []
     hus.clear_published_payload_cache()
-    hus.publish_if_newer("claude:o1", _of_a_week(10.0, "2026-12-24T12:00:00Z"), upsert_by_key=lambda *a, **k: written.append(a[3]))
+    hus.publish_if_newer("claude:o1", _of_a_week(10.0, "2026-12-24T12:00:00Z"), upsert_by_key=lambda *a, **k: a[0] == hus.HARNESS_USAGE_SET_ID and written.append(a[3]))
     assert written[0]["windows"]["long"]["fell_to"] == 10.0
 
     def broken(*a, **k):
         raise OSError("locked")
     monkeypatch.setattr(settings_ops, "read_set_key", broken)
-    hus.publish_if_newer("claude:o1", _of_a_week(11.0, "2026-12-24T12:05:00Z"), upsert_by_key=lambda *a, **k: written.append(a[3]))
+    hus.publish_if_newer("claude:o1", _of_a_week(11.0, "2026-12-24T12:05:00Z"), upsert_by_key=lambda *a, **k: a[0] == hus.HARNESS_USAGE_SET_ID and written.append(a[3]))
     assert len(written) == 2
+
+
+def test_each_changed_percentage_is_kept_beside_the_reading(monkeypatch):
+    from tools.graph import settings_ops
+    rows = {}
+    monkeypatch.setattr(settings_ops, "read_set_key", lambda set_id, key, **k: {"payload": rows[set_id, key]} if (set_id, key) in rows else None)
+    hus.clear_published_payload_cache()
+
+    def publish(used, at, **more):
+        return hus.publish_if_newer("claude:o1", {**_of_a_week(used, at), **more}, upsert_by_key=lambda set_id, rev, key, payload, **k: rows.__setitem__((set_id, key), payload))
+    publish(40.0, "2026-12-24T06:00:00Z"), publish(40.0, "2026-12-24T06:15:00Z", plan_type="max"), publish(42.0, "2026-12-24T06:30:00Z"), publish(1.0, "2026-12-24T06:45:00Z")
+    assert [p["used_percent"] for p in hus.history_of("claude:o1")] == [40.0, 42.0, 1.0]
+    hus.DashboardHarnessUsageHistoryV1.validate(rows[hus.HARNESS_USAGE_HISTORY_SET_ID, "claude:o1"])
+    publish(2.0, "2026-12-24T07:00:00Z", status="unavailable")
+    assert len(hus.history_of("claude:o1")) == 3 and hus.history_of("claude:other") == []

@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 HARNESS_USAGE_SET_ID = "dashboard.harness.usage"
 HARNESS_USAGE_SCHEMA_REVISION = 1
+HARNESS_USAGE_HISTORY_SET_ID = "dashboard.harness.usage-history"
 # Harness credentials and usage are host-local operator data.  Keep the
 # owning org next to the schema constants so every publisher uses the same
 # scope instead of independently deriving it from GRAPH_ORG.
@@ -183,7 +184,53 @@ def publish_if_changed(
             state="raw",
         )
         _published_payload_fingerprints[key] = fingerprint
+        _keep_reading(key, payload, upsert_by_key=upsert_by_key)
         return True
+
+
+#: A provider's end of the same week moves by a second or two between readings.
+SAME_WEEK_S = 600
+#: What a plan's page looks back on, and the most readings a row can come to.
+HISTORY_KEPT_S = 7 * 86400
+HISTORY_MOST = 500
+
+
+def same_week(a: Any, b: Any) -> bool:
+    return a is None or b is None or abs(a - b) <= SAME_WEEK_S
+
+
+def with_reading(points: list[dict[str, Any]], at: float, used: float, ends: int | None) -> list[dict[str, Any]] | None:
+    """*points* with one more reading of the week, or None when it says nothing
+    new. Only a changed percentage is kept, for :data:`HISTORY_KEPT_S`, and the
+    last one before that, which is what the first day began with."""
+    if points:
+        last = points[-1]
+        if at <= last["at"] or (last["used_percent"] == used and same_week(last.get("resets_at"), ends)):
+            return None
+    old = [p for p in points if p["at"] < at - HISTORY_KEPT_S]
+    kept = old[-1:] + points[len(old):] + [{"at": int(at), "used_percent": used, **({"resets_at": int(ends)} if ends is not None else {})}]
+    return kept[-HISTORY_MOST:]
+
+
+def history_of(key: str) -> list[dict[str, Any]]:
+    from tools.graph.settings_ops import read_set_key
+    row = read_set_key(HARNESS_USAGE_HISTORY_SET_ID, key, org=HARNESS_USAGE_ORG, peers=[]) or {}
+    return list((row.get("payload") or {}).get("points") or [])
+
+
+def _keep_reading(key: str, payload: dict[str, Any], *, upsert_by_key: Callable[..., Any]) -> None:
+    """The row above holds only the newest reading; how it came there is kept
+    beside it. A failure costs one point of a curve, never the reading."""
+    week = (payload.get("windows") or {}).get("long") or {}
+    used, taken = week.get("used_percent"), reading_epoch(payload)
+    if payload.get("status") != "ok" or used is None or taken is None:
+        return
+    try:
+        points = with_reading(history_of(key), taken, used, week.get("resets_at"))
+        if points is not None:
+            upsert_by_key(HARNESS_USAGE_HISTORY_SET_ID, HARNESS_USAGE_SCHEMA_REVISION, key, {"points": points}, org=HARNESS_USAGE_ORG, state="raw")
+    except Exception:  # noqa: BLE001
+        logger.warning("harness usage: a reading was not added to its history", exc_info=True)
 
 
 def _stored_reading(key: str) -> dict[str, Any] | None:
@@ -447,6 +494,42 @@ class DashboardHarnessUsageV1(SettingSchema):
             raise SchemaValidationError(
                 f"{cls.__name__}: unknown field(s): {sorted(extra)}"
             )
+
+
+@publication_band(max="raw")
+@home("personal")
+@keyed_per_entity(key_strategy="harness:identity_id")
+class DashboardHarnessUsageHistoryV1(SettingSchema):
+    """How much of a plan's week was used, over the last seven days.
+
+    Key: as ``dashboard.harness.usage``, whose row is the newest reading. One
+    row for each account, written only when its percentage changes and trimmed
+    each time, so it doesn't grow. Two machines that write at the same moment:
+    the later one wins, and the other's point is missing from the curve until
+    the next change.
+    """
+
+    set_id = HARNESS_USAGE_HISTORY_SET_ID
+    schema_revision = HARNESS_USAGE_SCHEMA_REVISION
+
+    points: list = field(
+        required=True,
+        element={
+            "at": {"type": "integer", "required": True, "description": "When it was taken, in epoch seconds"},
+            "used_percent": {"type": "number", "required": True, "description": "Percent of the week used"},
+            "resets_at": {"type": "integer", "description": "When that week ends"},
+        },
+        description="The readings that changed something, oldest first.",
+    )
+
+    @classmethod
+    def validate(cls, payload: Any) -> None:
+        super().validate(payload)
+        points = payload.get("points") if isinstance(payload, dict) else None
+        if not isinstance(points, list) or not all(isinstance(p, dict) and isinstance(p.get("at"), int) and isinstance(p.get("used_percent"), (int, float)) for p in points):
+            raise SchemaValidationError(f"{cls.__name__}: every point needs 'at' and 'used_percent'")
+        if any(a["at"] >= b["at"] for a, b in zip(points, points[1:])):
+            raise SchemaValidationError(f"{cls.__name__}: points must be in the order they were taken")
 
 
 def _validate_spend(schema_name: str, spend: Any) -> None:
