@@ -22,12 +22,17 @@ lists the ``<org>/<workspace>`` pairs allowed to use it.
 
 from __future__ import annotations
 
+import re
 import secrets
 
 from tools.dashboard.plugins.browser import grants
 from tools.vault.storage_object import DASHBOARD_ONLY
 
 STORE_NAME = "browser.logins"
+
+#: The names of what a sign-in types, in the audited vault (password_name,
+#: secret_name, passkey_vault_name): opaque, and all of this form.
+KEPT_NAME = re.compile(r"k(?:[0-9a-f]{40}|[A-Za-z0-9_-]{43}(?:-username)?)")
 
 
 class GrantNeeded(Exception):

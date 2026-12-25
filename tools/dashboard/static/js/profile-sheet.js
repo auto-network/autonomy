@@ -146,7 +146,7 @@
         var self = this;
         var ready = catalog() ? catalog().load().catch(function () {}) : Promise.resolve();
         ready.then(function () {
-          self.loadStatus(); self.loadFlags(); self.loadFailures(); self.loadOrgs(); self.loadUpdate();
+          self.loadStatus(); self.loadFlags(); self.loadFailures(); self.loadOrgs(); self.loadUpdate(); self.loadSignIns();
         });
       },
       loadStatus: function () {
@@ -388,6 +388,43 @@
         return p.name;
       },
       profFavicon: function (o) { return !!o.favicon && !this.profIconFailed[o.slug]; },
+      // The shared browser's stored sign-ins with the older protection: there
+      // only while there are some, or while what became of them is said.
+      profSignIns: { older: 0, said: '', failed: false },
+      loadSignIns: function () {
+        var self = this;
+        return json('/api/vault/browser-sign-ins', { cache: 'no-store' }).then(function (r) {
+          if (r.ok) self.profSignIns = { older: r.body.older || 0, said: '', failed: false };
+        }).catch(function () { /* the row stays away; the next opening asks again */ });
+      },
+      profSignInsLine: function () {
+        var n = this.profSignIns.older;
+        return this.profSignIns.said || (n === 1 ? '1 still has the older protection.' : n + ' still have the older protection.');
+      },
+      profSignInsAre: function (done, left) {
+        this.profSignIns = !left ? { older: 0, said: done === 1 ? 'It is updated.' : 'All ' + done + ' are updated.', failed: false }
+          : { older: left, said: done > 0 ? done + ' updated, ' + left + ' left. Try again.' : 'That didn\u2019t work. Nothing was changed. Try again.', failed: true };
+      },
+      profUpdateSignIns: function () {
+        var self = this, n = self.profSignIns.older;
+        if (self.profBusy) return Promise.resolve();
+        self.profBusy = 'sign-ins';
+        self.profSignIns = { older: n, said: '', failed: false };
+        return Promise.all([self._signInsLoad('/static/js/ceremony/browser-sign-ins.js'), self._signInsLoad('/static/js/ceremony/open-root.js')]).then(function (m) {
+          return m[0].updateSignIns({ openRoot: m[1].openRoot, agreed: n,
+            title: 'Update the protection of ' + n + (n === 1 ? ' browser sign-in' : ' browser sign-ins'), detail: '' });
+        }).then(function (r) {
+          if (r) self.profSignInsAre(r.done, r.left);
+        }).catch(function (e) {
+          console.warn('[profile]', e);
+          // The answer may be lost and the change made: what is there counts.
+          return json('/api/vault/browser-sign-ins', { cache: 'no-store' }).then(function (now) {
+            if (!now.ok) throw new Error('not known');
+            self.profSignInsAre(n - now.body.older, now.body.older);
+          }).catch(function () { self.profSignIns = { older: n, said: 'That didn\u2019t work. Try again.', failed: true }; });
+        }).finally(function () { self.profBusy = null; });
+      },
+      _signInsLoad: function (path) { return import(path); },
       profSelectOrg: function (slug) { this.profOrg = slug; this.profConfirm = null; this.profRowErr = {}; this.loadSelected(); },
       profRegLine: function (o) { return (o.registration || {}).state === 'private' ? 'Private — not on auto.network' : ''; },
       _load: function (path) { return import(path); },

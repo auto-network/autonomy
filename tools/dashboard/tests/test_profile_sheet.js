@@ -230,6 +230,48 @@ describe('profile sheet model', () => {
   });
 });
 
+describe('Browser sign-ins', () => {
+  const at = (older) => ({ 'GET /api/vault/browser-sign-ins': () => [200, { older: older.n }] });
+  async function tapped(n, update) {
+    const older = { n };
+    const s = sheet(freshWindow(at(older)));
+    await s.loadSignIns();
+    const asked = [];
+    s._signInsLoad = async () => ({ openRoot: 'the unlock', updateSignIns: async (o) => { asked.push(o); return update(older); } });
+    const line = s.profSignInsLine();
+    const done = s.profUpdateSignIns();
+    assert.equal(s.profBusy, 'sign-ins');
+    await done;
+    assert.equal(s.profBusy, null);
+    return { s, line, asked: asked[0] };
+  }
+  it('is there only while there are some', async () => {
+    const s = sheet(freshWindow(at({ n: 0 })));
+    await s.loadSignIns();
+    assert.ok(!s.profSignIns.older && !s.profSignIns.said);
+    const gone = sheet(freshWindow({ 'GET /api/vault/browser-sign-ins': [503, {}] }));
+    await gone.loadSignIns();
+    assert.ok(!gone.profSignIns.older && !gone.profSignIns.said);
+  });
+  for (const [n, update, line, said, left] of [
+    [10, () => ({ done: 10, left: 0 }), '10 still have the older protection.', 'All 10 are updated.', 0],
+    [1, () => ({ done: 1, left: 0 }), '1 still has the older protection.', 'It is updated.', 0],
+    [10, () => ({ done: 7, left: 3 }), '10 still have the older protection.', '7 updated, 3 left. Try again.', 3],
+    [10, () => ({ done: 0, left: 10 }), '10 still have the older protection.', 'That didn\u2019t work. Nothing was changed. Try again.', 10],
+    [10, () => null, '10 still have the older protection.', '10 still have the older protection.', 10],                // unlock closed
+    [10, () => { throw new Error('x'); }, '10 still have the older protection.', 'That didn\u2019t work. Nothing was changed. Try again.', 10],
+    [10, (older) => { older.n = 0; throw new Error('the answer was lost'); }, '10 still have the older protection.', 'All 10 are updated.', 0],
+  ]) {
+    it(`${n}: ${said}`, async () => {
+      const got = await tapped(n, update);
+      assert.equal(got.line, line);
+      assert.equal(got.s.profSignInsLine(), said);
+      assert.equal(got.s.profSignIns.older, left);
+      assert.deepEqual([got.asked.agreed, got.asked.title, got.asked.detail], [n, `Update the protection of ${n} browser sign-in${n === 1 ? '' : 's'}`, '']);
+    });
+  }
+});
+
 describe('the update in the sheet, from the tap to its end', () => {
   const due = { behind: 1, can_update: true, release: 'r26', at_tip: false, doing: null, went_wrong: null,
     checked_at: '2026-12-24T11:00:00Z', fetched: false };

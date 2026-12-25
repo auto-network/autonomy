@@ -231,6 +231,16 @@
                   <span class="text-xs text-gray-500" x-text="profCredsDetail"></span>
                   <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
                 </button>
+                <div x-show="profSignIns.older || profSignIns.said" x-cloak data-testid="identity-browser-sign-ins"
+                     class="min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800">
+                  <span class="flex-1 min-w-0">
+                    <span class="block text-[15px] text-gray-200">Browser sign-ins</span>
+                    <span class="block text-xs" :class="profSignIns.failed ? 'text-red-300' : 'text-gray-400'" role="status" x-text="profSignInsLine()"></span>
+                  </span>
+                  <button type="button" x-show="profSignIns.older" @click="profUpdateSignIns()" :disabled="!!profBusy" data-testid="identity-browser-sign-ins-update"
+                          class="shrink-0 h-8 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-60"
+                          x-text="profBusy === 'sign-ins' ? 'Updating…' : 'Update'"></button>
+                </div>
                 <button type="button" @click="profLock()" :disabled="profBusy === 'lock'" data-testid="identity-action-lock"
                         class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800 text-left hover:bg-gray-800/70 active:bg-gray-800/70 disabled:opacity-70">
                   <span class="flex-1 text-[15px] text-gray-200" x-text="profBusy === 'lock' ? 'Locking…' : 'Lock dashboard'"></span>

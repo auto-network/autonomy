@@ -13,6 +13,7 @@ import json
 
 from datetime import datetime, timezone
 import logging
+import time
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -30,6 +31,7 @@ from tools.graph import settings_ops
 from tools.graph.schemas import registry as schema_registry
 from tools.graph.schemas.registry import SchemaValidationError
 from tools.graph.schemas.vault_credential import (
+    VAULT_AUDITED_SET_ID,
     VAULT_CREDENTIAL_REVISION,
     VAULT_SECURED_SET_ID,
 )
@@ -936,6 +938,110 @@ def _persona_deposit(approval_id: str, destination, signature) -> JSONResponse:
     return _deposit_receipt(approval_id, destination, setting_id)
 
 
+# ── what the shared browser keeps, brought up to today's access ──────────
+
+
+#: The one change being signed: (its id, until when, [(prepared write, the row
+#: it was prepared from)]). Sealed values only.
+_SIGN_INS_CHANGE: "tuple[str, float, list] | None" = None
+_SIGN_INS_WAIT_S = 600
+
+
+def _older_sign_ins() -> list[str]:
+    """The names of the browser's sign-in secrets not kept for the dashboard
+    alone yet. The access stands beside the sealed value: nothing is opened."""
+    from tools.dashboard.plugins.browser.logins import KEPT_NAME
+    from tools.vault.personal_object import row_access
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    db = settings_ops._open_read(None, VAULT_AUDITED_SET_ID)
+    try:
+        rows = db.conn.execute(
+            "SELECT key, payload FROM settings WHERE set_id = ? AND supersedes IS NULL "
+            "AND excludes IS NULL AND deprecated = 0 ORDER BY key", (VAULT_AUDITED_SET_ID,)).fetchall()
+    finally:
+        db.close()
+    return [key for key, payload in rows
+            if KEPT_NAME.fullmatch(key) and row_access(json.loads(payload)) != DASHBOARD_ONLY]
+
+
+def _prepare_sign_ins() -> dict:
+    """Seal each again for the dashboard alone; the person signs the records."""
+    global _SIGN_INS_CHANGE
+    import secrets
+
+    from tools.dashboard.vault_seal_central import existing_row_id
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    prepared = []
+    for key in _older_sign_ins():
+        base = existing_row_id(VAULT_AUDITED_SET_ID, key)
+        source = settings_ops.read_set_member(VAULT_AUDITED_SET_ID, key, org=None)
+        if source is None:
+            continue
+        if source.vault_error is not None:
+            raise settings_ops.VaultSealerMissing("the vault is cold; unlock the dashboard, then try again")
+        prepared.append((settings_ops.prepare_persona_write(
+            VAULT_AUDITED_SET_ID, source.stored_revision, key, dict(source.payload),
+            org=None, state="raw", vault_access=DASHBOARD_ONLY), base))
+    change_id = secrets.token_urlsafe(16)
+    _SIGN_INS_CHANGE = (change_id, time.monotonic() + _SIGN_INS_WAIT_S, prepared)
+    return {"id": change_id, "sign": [pending.record for pending, _base in prepared]}
+
+
+def _store_sign_ins(change_id: str, signatures: list) -> dict | None:
+    """Each by itself: one that was stored anew meanwhile stays as it is now."""
+    global _SIGN_INS_CHANGE
+    from tools.dashboard.vault_seal_central import existing_row_id
+
+    change = _SIGN_INS_CHANGE
+    if change is None or change[0] != change_id or time.monotonic() > change[1] \
+            or len(signatures) != len(change[2]):
+        return None
+    _SIGN_INS_CHANGE = None
+    done = 0
+    for (pending, base), signature in zip(change[2], signatures):
+        try:
+            if existing_row_id(VAULT_AUDITED_SET_ID, pending.record["key"]) == base:
+                settings_ops.commit_persona_write(pending, signature)
+                done += 1
+        except Exception as exc:  # noqa: BLE001 - the others don't wait for this one
+            logger.warning("browser sign-ins: one kept its access: %s", type(exc).__name__)
+    return {"done": done, "left": len(_older_sign_ins())}
+
+
+async def browser_sign_ins(request: Request):
+    """GET /api/vault/browser-sign-ins: how many still have the older access.
+    POST {} prepares them all, POST {id, signatures} stores them with the
+    person's signatures, made in their browser in one unlock."""
+    from tools.dashboard import attention_routes
+
+    if request.method == "GET":
+        if (denied := attention_routes._operator_guard(request)) is not None:
+            return denied
+        return JSONResponse({"older": len(await asyncio.to_thread(_older_sign_ins))})
+    if (denied := attention_routes.operator_mutation_guard(request)) is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if body == {}:
+        try:
+            return JSONResponse(await asyncio.to_thread(_prepare_sign_ins))
+        except settings_ops.SettingsSignerRefused as refused:
+            return _signer_refused_response(refused)
+        except settings_ops.VaultSealerMissing as exc:
+            return JSONResponse({"error": str(exc)}, status_code=423)
+    if not isinstance(body, dict) or set(body) != {"id", "signatures"} or not isinstance(body["id"], str) \
+            or not isinstance(body["signatures"], list) or not all(isinstance(s, str) for s in body["signatures"]):
+        return JSONResponse({"error": "body must be {} or {id, signatures}"}, status_code=400)
+    stored = await asyncio.to_thread(_store_sign_ins, body["id"], body["signatures"])
+    if stored is None:
+        return JSONResponse({"error": "nothing waits for these signatures"}, status_code=409)
+    return JSONResponse(stored)
+
+
 def _not_vaulted(set_id: str) -> JSONResponse:
     return JSONResponse({"error": f"{set_id!r} is not a vaulted set"}, status_code=400)
 
@@ -1769,6 +1875,7 @@ ROUTES = [
         methods=["POST"],
     ),
     Route("/api/vault/access/{name}", change_vault_access, methods=["POST"]),
+    Route("/api/vault/browser-sign-ins", browser_sign_ins, methods=["GET", "POST"]),
     Route(
         "/api/vault/credential/{set_id}/{name}/deliver",
         deliver_vault_credential,
