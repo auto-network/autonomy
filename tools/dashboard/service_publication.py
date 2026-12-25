@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import hashlib
 import ipaddress
 import json
@@ -847,6 +846,20 @@ def _zone_control(org: str, op: str, args: dict, control=None) -> dict:
     raise ServicePublicationError(code, status, detail)
 
 
+def _control_once_connected(org: str, op: str, args: dict) -> dict:
+    """One control op for somebody who serves nothing yet, or registered a
+    moment ago. A person alone has no connector before there is something to
+    serve, so it is started for this, as for a name of one's own (own_name.py);
+    the watchdog ends it if nothing comes of it. Then waited for as before a
+    link: a claim that never left is asked again."""
+    from tools.dashboard import link_serving_supervisor as supervisor
+    from tools.dashboard.link_approvals import _control_over_tunnel
+
+    if not supervisor.get_supervisor().start(org).get("running"):
+        return supervisor.control(org, op, args)        # says why not, at once
+    return _control_over_tunnel(org, op, args, timeout=20.0)
+
+
 def claim_zone(org: str, zone: object, binding_kind: object, *, control=None) -> tuple[dict, bool]:
     """Ask the registry to verify and claim ``zone`` for this organization,
     then record the verified claim. The registry's verdict is the authority;
@@ -854,15 +867,9 @@ def claim_zone(org: str, zone: object, binding_kind: object, *, control=None) ->
     zone = validate_zone(zone)
     if binding_kind not in ZONE_BINDING_KINDS:
         raise ValueError("unknown binding kind")
-    if control is None:
-        # An organization registered a moment ago: its connector is starting.
-        # Waited for as before a link; a claim that never left is asked again.
-        from tools.dashboard.link_approvals import _control_over_tunnel
-
-        control = functools.partial(_control_over_tunnel, timeout=20.0)
     reply = _zone_control(
         org, "serve.zone.claim", {"zone": zone, "binding_kind": binding_kind},
-        control,
+        control or _control_once_connected,
     )
     if reply.get("zone") != zone:
         raise ServicePublicationError("zone_refused", 409, "registry answered for another zone")
@@ -895,7 +902,7 @@ def release_zone(org: str, zone: object, *, control=None) -> dict:
         if member.payload.get("zone") == zone and member.payload.get("state") in {"active", "paused"}:
             raise ServicePublicationError("zone_in_use", 409)
     try:
-        _zone_control(org, "serve.zone.release", {"zone": zone}, control)
+        _zone_control(org, "serve.zone.release", {"zone": zone}, control or _control_once_connected)
     except ServicePublicationError as exc:
         # Already gone at the registry: the local row is still ours to close.
         if exc.code != "zone_not_claimed":

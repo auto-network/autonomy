@@ -194,28 +194,52 @@ def test_claim_zone_maps_registry_refusals_and_writes_nothing(monkeypatch, reply
         assert refused.value.detail == reply["error"].split(":", 1)[1].strip()
 
 
-@pytest.mark.parametrize("kind,asked", [("no-tunnel", 3), ("no-delegate", 1)])
-def test_claim_zone_waits_for_a_connector_that_is_starting(monkeypatch, kind, asked):
+@pytest.mark.parametrize("org", ["autonomy", "personal"])
+@pytest.mark.parametrize("starts,kind,asked", [(True, "no-tunnel", 3), (False, "no-delegate", 1)])
+def test_claim_zone_starts_the_connector_and_waits_for_it(monkeypatch, org, starts, kind, asked):
+    """A person alone has none before there is something to serve."""
     from tools.dashboard import link_approvals, link_serving_supervisor as supervisor
 
-    calls = []
+    calls, started = [], []
 
-    def control(org, op, args):
+    class Supervisor:
+        def start(self, scope):
+            started.append(scope)
+            return {"running": starts, "reason": "launched" if starts else "missing"}
+
+    def control(scope, op, args):
+        assert started == [scope], "started first, once"
         calls.append(op)
         if len(calls) < 3:
             raise supervisor.TunnelUnavailable("not yet", kind=kind)
         return {"ok": True, "zone": ZONE, "verified_at": 1}
 
+    monkeypatch.setattr(supervisor, "get_supervisor", lambda: Supervisor())
     monkeypatch.setattr(supervisor, "control", control)
     monkeypatch.setattr(link_approvals.time, "sleep", lambda s: None)
     monkeypatch.setattr(sp, "_zone_members", lambda org: [])
     monkeypatch.setattr(sp.settings_ops, "upsert_by_key", lambda *a, **k: "row")
-    if kind == "no-tunnel":
-        assert sp.claim_zone("autonomy", ZONE, "ns-token")[1] is True
+    if starts:
+        assert sp.claim_zone(org, ZONE, "ns-token")[1] is True
     else:                                   # not registered: nothing to wait for
         with pytest.raises(sp.ServicePublicationError, match="serving_unavailable"):
-            sp.claim_zone("autonomy", ZONE, "ns-token")
+            sp.claim_zone(org, ZONE, "ns-token")
     assert calls == ["serve.zone.claim"] * asked
+
+
+def test_giving_a_domain_back_starts_the_connector_too(monkeypatch):
+    from types import SimpleNamespace
+
+    asked = []
+    monkeypatch.setattr(sp, "_control_once_connected",
+                        lambda org, op, args: asked.append((org, op)) or {"ok": True})
+    monkeypatch.setattr(sp, "_zone_members", lambda org: [SimpleNamespace(key=ZONE, payload={
+        "state": "active", "binding_kind": "ns-token", "verified_at": 1,
+        "claimed_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"})])
+    monkeypatch.setattr(sp, "_reservation_members", lambda org: [])
+    monkeypatch.setattr(sp.settings_ops, "upsert_by_key", lambda *a, **k: "row")
+    assert sp.release_zone("personal", ZONE)["state"] == "revoked"
+    assert asked == [("personal", "serve.zone.release")]
 
 
 def test_claim_zone_without_a_tunnel_is_a_503_not_a_crash(monkeypatch):
