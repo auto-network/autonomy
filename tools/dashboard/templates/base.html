@@ -1866,6 +1866,14 @@
       z-index: 10;
       padding: 0 22px max(0px, calc(var(--sab) - 8px)) 0;
     }
+    /* On a phone's session page the box has the same air all around: 16 to the
+       line above it, 16 to the right edge, as iOS leaves below it and the plus
+       has on its left. Padding above the first thing in it, so a picture's row
+       keeps its place beside the box. Spacing only: where the box stands is
+       decided from its lower edge, which this does not touch. */
+    @media (max-width: 767px) {
+      .session-viewer[data-mode="page"] .sv-input { padding-top: 9px; padding-right: 8px; }
+    }
     .sv-input-row {
       display: flex;
       align-items: center;
