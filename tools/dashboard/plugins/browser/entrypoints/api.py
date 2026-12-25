@@ -136,8 +136,10 @@ def create_lease(caller, body) -> tuple[int, dict]:
     except store.AdmissionRefused as exc:
         # The count is the only thing it refuses for.
         most = limits["max_leases"]
-        raise _no_room(exc.reason, f"This computer runs at most {most} browser{'' if most == 1 else 's'} at a time, "
-                                   f"and {'it is' if most == 1 else 'all are'} in use.") from exc
+        raise _no_room(exc.reason, {
+            0: "This computer is set to run no browsers.",
+            1: "This computer runs at most 1 browser at a time, and it is in use.",
+        }.get(most, f"This computer runs at most {most} browsers at a time, and all are in use.")) from exc
     except store.StaleEpoch as exc:
         raise _Reply(503, {"error": "unavailable", "reason": "broker-starting"}) from exc
 

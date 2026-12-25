@@ -250,6 +250,9 @@ def test_why_no_browser_starts_is_a_word_and_a_sentence_with_the_numbers(broker,
         return _call(routes.create_lease, "owner", request) == (
             503, {"error": "admission", "reason": reason, "detail": sentence})
     monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 1})
+    monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 0})
+    assert refused("lease-count", "This computer is set to run no browsers.")
+    monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 1})
     assert _call(routes.create_lease, "owner", request)[0] == 201
     assert refused("lease-count", "This computer runs at most 1 browser at a time, and it is in use.")
     monkeypatch.setattr(reconciler, "defaults", lambda: {**LIMITS, "max_leases": 2})
