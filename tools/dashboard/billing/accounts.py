@@ -3,6 +3,7 @@ reading is taken (tools.dashboard.billing)."""
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Callable
 
@@ -12,6 +13,8 @@ from tools.graph.schemas.registry import SchemaValidationError, SettingSchema, f
 logger = logging.getLogger(__name__)
 
 ACCOUNT_SET_ID, READING_SET_ID, REVISION, ORG = "dashboard.billing.account", "dashboard.billing.reading", 1, "personal"
+#: An account's name is part of its key's name in the vault, where a ":" would mean an organization.
+NAME = re.compile("[a-z0-9][a-z0-9-]{0,39}")
 #: A company is asked this often at most.
 FRESH_S = 15 * 60
 #: Unchanged figures get a new time this often: each write goes to all machines.
@@ -25,7 +28,7 @@ SAME_S = 3600
 class DashboardBillingAccountV1(SettingSchema):
     """One account at a company that is paid in dollars.
 
-    Key: a short name for it, chosen once. Without a row for a company nothing
+    Key: a short name for it (:data:`NAME`), chosen once. Without a row for a company nothing
     is asked of it, except where its key is in use already (``implied``).
     """
 
@@ -46,6 +49,11 @@ class DashboardBillingAccountV1(SettingSchema):
         credit, day = payload.get("credit_usd"), payload.get("credit_day")
         if (credit is None) != (day is None) or credit is not None and (credit <= 0 or not 1 <= day <= 28):
             raise SchemaValidationError(f"{cls.__name__}: a credit needs dollars above 0 and a day from 1 to 28")
+
+    @classmethod
+    def validate_member_key(cls, key: str) -> None:
+        if not NAME.fullmatch(key or ""):
+            raise SchemaValidationError(f"{cls.__name__}: an account's name has only a-z, 0-9 and '-', up to 40 of them, got {key!r}")
 
 
 @written_by("dashboard")
@@ -92,7 +100,7 @@ def _rows(set_id: str) -> dict[str, dict[str, Any]]:
 def accounts() -> dict[str, dict[str, Any]]:
     """Every account by its key: the rows, and the key of a company that is in
     use already, unless a row is about that one."""
-    out = {key: row for key, row in _rows(ACCOUNT_SET_ID).items() if row.get("provider") in billing.PROVIDERS}
+    out = {key: row for key, row in _rows(ACCOUNT_SET_ID).items() if row.get("provider") in billing.PROVIDERS and NAME.fullmatch(key)}
     for name in billing.PROVIDERS:
         credential = in_use(name)
         if credential and not any((a["provider"], a["credential"]) == (name, credential) for a in out.values()):
@@ -110,12 +118,20 @@ def readings() -> dict[str, dict[str, Any]]:
     return _rows(READING_SET_ID)
 
 
-def _open(credential: str) -> str | None:
-    """Also a key that no session may have: nothing is handed on here, it goes
-    to its own company and to nobody else."""
+def _open(credential: str, *, own: bool) -> str | None:
+    """An account's *own* key, also one that no session may have: it goes to its
+    company and to nobody else. The key in use is named by a setting that isn't
+    about accounts, so it is opened as for a session: one that is for the
+    dashboard alone doesn't open by it."""
+    from agents.session_launcher import _resolve_credential
     from tools.dashboard import own_key
+    from tools.graph import settings_ops
     try:
-        return own_key.read(credential)
+        if own:
+            return own_key.read(credential)
+        if getattr(settings_ops, "_vault_key_holder", None) is None:
+            raise own_key.Locked("the vault is locked")
+        return _resolve_credential(credential)
     except own_key.Locked:
         raise
     except Exception as exc:  # noqa: BLE001 — never format it: it may name the value
@@ -124,7 +140,7 @@ def _open(credential: str) -> str | None:
 
 
 def take(key: str, account: dict[str, Any], last: dict[str, Any] | None, *, now: float, upsert_by_key: Callable[..., Any],
-         opened: Callable[[str], str | None] = _open) -> dict[str, Any] | None:
+         opened: Callable[..., str | None] = _open) -> dict[str, Any] | None:
     """Read one account and keep what it says. None when nothing new was read:
     it is too soon, the vault is locked, or it failed, which its row then says."""
     from tools.dashboard import own_key
@@ -134,8 +150,8 @@ def take(key: str, account: dict[str, Any], last: dict[str, Any] | None, *, now:
         return None
     try:
         # Whatever a row names, and however it came here: only its own key, or the one in use.
-        own = account["credential"] in (billing.credential_name(account["provider"], key), in_use(account["provider"]))
-        secret = opened(account["credential"]) if own else None
+        own = account["credential"] == billing.credential_name(account["provider"], key)
+        secret = opened(account["credential"], own=own) if own or account["credential"] == in_use(account["provider"]) else None
     except own_key.Locked:
         return None
 
@@ -158,7 +174,7 @@ def take(key: str, account: dict[str, Any], last: dict[str, Any] | None, *, now:
     return got
 
 
-def tick(*, updated_at: str, upsert_by_key: Callable[..., Any], now: float | None = None, opened: Callable[[str], str | None] = _open) -> None:
+def tick(*, updated_at: str, upsert_by_key: Callable[..., Any], now: float | None = None, opened: Callable[..., str | None] = _open) -> None:
     """One pass over all accounts. Never raises, and one that fails leaves the
     others alone."""
     now = time.time() if now is None else now

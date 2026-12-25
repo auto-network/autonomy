@@ -113,7 +113,7 @@ def test_an_account_from_its_row_to_the_page(company, graph_db_env, monkeypatch)
     monkeypatch.setattr(openrouter, "implied", lambda: None)
     company.days, company.complete = {"2026-12-24": 3720}, "2026-12-25T13:10:00Z"
     ops.upsert_by_key(accounts.ACCOUNT_SET_ID, 1, "work", {"provider": "anthropic", "credential": "billing.anthropic.work", "label": "Work", "credit_usd": 100.0, "credit_day": 1}, org="personal", state="raw")
-    accounts.tick(updated_at="", upsert_by_key=ops.upsert_by_key, now=at("2026-12-25T18:00:00").timestamp(), opened=lambda name: ADMIN)
+    accounts.tick(updated_at="", upsert_by_key=ops.upsert_by_key, now=at("2026-12-25T18:00:00").timestamp(), opened=lambda name, own: ADMIN)
     [a] = accounts.shown()
     assert (a["name"], a["label"], a["balance"], a["month"]["usd"], a["today"]["usd"], a["limit"], a["credit"]) == ("Anthropic", "Work", {"usd": 62.8, "from": "estimated"}, 37.2, 0, None, 100)
     assert accounts.words(a).startswith("Anthropic Work: $0.00 today, $37.20 this month, no limit, balance about $62.80 (read 12-25 13:10Z)")

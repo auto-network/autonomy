@@ -36,7 +36,7 @@ def two(graph_db_env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(accounts, "_rows", lambda set_id: rows[set_id])
     rows = {accounts.ACCOUNT_SET_ID: {}, accounts.READING_SET_ID: {}}
 
-    def tick(now=NOW, opened=lambda name: "secret-" + name):
+    def tick(now=NOW, opened=lambda name, own: "secret-" + name):
         writes = []
 
         def upsert(set_id, revision, key, payload, *, org, state):
@@ -97,12 +97,12 @@ def test_a_company_is_asked_every_quarter_hour_and_written_when_something_change
 def test_a_locked_vault_is_no_trouble_and_a_missing_key_is(two):
     from tools.dashboard import own_key
 
-    def locked(name):
+    def locked(name, own):
         raise own_key.Locked("the vault is locked")
     two.add("a")
     two.tick()
     assert two.tick(NOW + 9999, opened=locked) == [] and accounts.shown()[0]["trouble"] is None
-    two.tick(NOW + 9999, opened=lambda name: None)
+    two.tick(NOW + 9999, opened=lambda name, own: None)
     assert accounts.shown()[0]["trouble"] == {"since": NOW + 9999, "why": "no-key"} and accounts.shown()[0]["today"]["usd"] == 1 and len(two.acme.asked) == 1
 
 
@@ -111,7 +111,7 @@ def test_a_row_that_names_another_key_opens_nothing_and_asks_nobody(two, name):
     """However it came here: another company's key goes to none but that one."""
     two.accounts["a"] = {"provider": "acme", "credential": name}
     opened = []
-    two.tick(opened=lambda key: opened.append(key) or "secret")
+    two.tick(opened=lambda key, own: opened.append(key) or "secret")
     assert opened == [] and two.acme.asked == [] and accounts.shown()[0]["trouble"]["why"] == "no-key"
 
 
@@ -131,9 +131,9 @@ def test_a_second_key_leaves_the_one_in_use_as_it_is(two):
 def test_a_preset_name_without_a_key_is_no_account(two):
     """As on every new computer."""
     two.acme.implied = lambda: "org:acme.key"
-    assert two.tick(opened=lambda name: None) == [] and accounts.shown() == []
+    assert two.tick(opened=lambda name, own: None) == [] and accounts.shown() == []
     two.tick()
-    two.tick(NOW + 5000, opened=lambda name: None)
+    two.tick(NOW + 5000, opened=lambda name, own: None)
     assert accounts.shown()[0]["trouble"]["why"] == "no-key"                              # it was there, and is gone
 
 
@@ -172,7 +172,7 @@ def test_rows_go_through_the_store_and_only_the_dashboard_writes_them(graph_db_e
     assert sorted(accounts.accounts()) == ["mine", "openrouter"]
     monkeypatch.setattr(openrouter, "read", lambda key, **k: {"today": USD(1), "limit": None, "every": "monthly"})
     monkeypatch.setattr(openrouter, "after", lambda *a, **k: None)
-    accounts.tick(updated_at=AT, upsert_by_key=ops.upsert_by_key, now=NOW, opened=lambda name: "s")
+    accounts.tick(updated_at=AT, upsert_by_key=ops.upsert_by_key, now=NOW, opened=lambda name, own: "s")
     assert accounts.readings() == {name: {"as_of": NOW, "read_at": NOW, "today": USD(1), "every": "monthly"} for name in ("mine", "openrouter")}
 
 
@@ -183,17 +183,35 @@ def test_a_company_that_is_hours_behind_is_not_asked_all_the_time(two):
     assert len(two.acme.asked) == 1 and accounts.shown()[0]["as_of"] == NOW - 5 * 3600 and accounts.read_at() == {"acme": NOW - 5 * 3600}
 
 
-def test_a_key_that_no_session_may_have_is_opened_here(monkeypatch):
+def test_only_an_accounts_own_key_may_be_one_that_no_session_gets(monkeypatch):
+    from agents import session_launcher
     from tools.dashboard import own_key
     from tools.graph import settings_ops
-    monkeypatch.setattr(settings_ops, "read_set_key", lambda set_id, key, **k: {"vault_access": "dashboard", "payload": {"value": "sk-admin"}} if key == "anthropic.admin-key" else None)
-    assert accounts._open("anthropic.admin-key") == "sk-admin" and accounts._open("nothing") is None
-
-    def locked(key):
-        raise own_key.Locked("the vault is locked")
-    monkeypatch.setattr(own_key, "read", locked)
+    monkeypatch.setattr(own_key, "read", {"billing.acme.work": "sk-admin", "site.password": "hunter2"}.get)
+    monkeypatch.setattr(session_launcher, "_resolve_credential", {"org:acme.key": "sk-used"}.get)          # which gives none that is for the dashboard alone
+    monkeypatch.setattr(settings_ops, "_vault_key_holder", object())
+    assert accounts._open("billing.acme.work", own=True) == "sk-admin" and accounts._open("org:acme.key", own=False) == "sk-used"
+    assert accounts._open("site.password", own=False) is None
+    monkeypatch.setattr(settings_ops, "_vault_key_holder", None)
     with pytest.raises(own_key.Locked):
-        accounts._open("anthropic.admin-key")
+        accounts._open("org:acme.key", own=False)
+
+
+def test_a_setting_that_names_another_key_as_the_one_in_use_opens_it_no_further_than_a_session_could(two):
+    two.acme.implied, asked = lambda: "site.password", []
+    two.tick(opened=lambda name, own: asked.append((name, own)))
+    assert asked == [("site.password", False)] and two.acme.asked == []
+
+
+@pytest.mark.parametrize("name", ["Work", "a:b", "a b", "", "-a", "a" * 41, "../x"])
+def test_an_accounts_name_is_plain(two, name):
+    from tools.graph.schemas.registry import validate_key
+    with pytest.raises(SchemaValidationError):
+        validate_key(accounts.ACCOUNT_SET_ID, 1, name)
+    validate_key(accounts.ACCOUNT_SET_ID, 1, "work-2")
+    two.add(name)                                       # and one that came here all the same
+    two.tick()
+    assert accounts.accounts() == {} and two.acme.asked == []
 
 
 def test_openrouter_is_there_before_its_first_reading(graph_db_env, monkeypatch):  # noqa: F811
