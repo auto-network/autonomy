@@ -380,6 +380,7 @@
   .welcome.ob-theme .ob-brand { font-size: 17px; }
   .welcome.ob-theme .ob-brand svg { width: 22px; height: 22px; }
   .welcome.ob-theme .ob-two { display: grid; grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto auto auto; column-gap: 104px; align-content: center; padding-bottom: 40px; }
+  .welcome.ob-theme .ob-two.ob-grows { align-content: start; }   /* it grows under a tap: what stands above stays where it is */
   .welcome.ob-theme .ob-two > * { grid-column: 1; }
   .welcome.ob-theme .ob-two > .sp-rows, .welcome.ob-theme .ob-two > .ob-rail { grid-column: 2; grid-row: 1 / span 4; align-self: center; margin: 0; padding-top: 28px; }
   .welcome.ob-theme .ob-count { margin: 0; }
