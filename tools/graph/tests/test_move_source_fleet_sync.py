@@ -148,6 +148,8 @@ def test_interrupted_move_completes_on_rerun(orgs_root, tmp_path):
 
 
 def test_note_version_authorship_moves_with_the_version(orgs_root, tmp_path):
+    """The session does; a persona only as who the person is over there, and
+    nobody here knows p1 (test_who_wrote_it_in_each_organization.py)."""
     origin, target = _orgs(orgs_root, origin_synced=False, target_synced=False)
     sid = _note(tmp_path)
     c = sqlite3.connect(origin)
@@ -161,4 +163,4 @@ def test_note_version_authorship_moves_with_the_version(orgs_root, tmp_path):
     rows = t.execute("SELECT persona_id, session_id FROM note_versions "
                      "WHERE source_id = ?", (sid,)).fetchall()
     t.close()
-    assert rows and all(r == ("p1", "s1") for r in rows)
+    assert rows and all(r == (None, "s1") for r in rows)

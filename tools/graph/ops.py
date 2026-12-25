@@ -3048,6 +3048,8 @@ def move_source(
         origin_meta["moved"] = moved_meta
 
         def _insert(table: str, record: dict, verb: str) -> None:
+            if record.get("persona_id"):
+                record = {**record, "persona_id": target_db.persona_here(record["persona_id"], moved=True)}
             cols = list(record)
             t.execute(
                 f"{verb} INTO {table}({', '.join(cols)}) "

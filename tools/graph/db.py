@@ -773,6 +773,9 @@ def _search_tokens(value: str) -> set[str]:
 
 
 class GraphDB:
+    #: Said once in a process, not at each row (:meth:`persona_here`).
+    _persona_untold = False
+
     def __init__(
         self,
         db_path: Path | str | None = None,
@@ -790,6 +793,7 @@ class GraphDB:
             db_path = resolve_caller_db_path(org)
         self.db_path = Path(db_path)
         self._for_organization = bool(organization)
+        self._personas: dict[tuple[str, bool], str] = {}
         self._may_create = bool(create)
         self.read_only = False
         self._immutable = False
@@ -1293,7 +1297,7 @@ class GraphDB:
         if not org_row or org_row["type"] != "shared":
             return
         from .org_ops import local_persona_pub
-        persona_id = local_persona_pub()
+        persona_id = self.persona_here(local_persona_pub())
         if not persona_id:
             return
         pending = [
@@ -2043,6 +2047,33 @@ class GraphDB:
         """True if opened with immutable=1 (no WAL visibility)."""
         return self.read_only and self._immutable
 
+    # ── Who wrote it ─────────────────────────────────────────
+
+    def persona_here(self, persona: str | None, *, moved: bool = False) -> str | None:
+        """Who *persona* is in this store (org_ops.persona_in_store). Every row
+        that is written here and says who wrote it asks, whichever way it comes;
+        what another computer sends is stored as it comes. Many are written at
+        once, so an answer holds for the connection; that there is none doesn't,
+        for the person may just be founding or joining. It never stops a write:
+        what can't be told is written without."""
+        if not persona:
+            return None
+        known = self._personas.get((persona, moved))
+        if known is None:
+            from .org_ops import persona_in_store
+
+            try:
+                known = persona_in_store(self.conn, persona, moved=moved)
+            except Exception:
+                if not GraphDB._persona_untold:
+                    GraphDB._persona_untold = True
+                    logging.getLogger(__name__).warning(
+                        "who wrote a row of %s can't be told; it is written without", self.db_path.name, exc_info=True)
+                return None
+            if known is not None:
+                self._personas[persona, moved] = known
+        return known
+
     # ── Sources ──────────────────────────────────────────────
 
     def insert_source(self, src: Source, *, commit: bool = True) -> Source:
@@ -2057,7 +2088,7 @@ class GraphDB:
              src.last_activity_at,
              src.publication_state, int(bool(src.deprecated)), src.successor_id,
              src.moved_to_org, src.short_description, src.keywords,
-             src.persona_id, src.session_id),
+             self.persona_here(src.persona_id), src.session_id),
         )
         if commit:
             self.conn.commit()
@@ -2160,7 +2191,7 @@ class GraphDB:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (t.id, t.source_id, t.content, t.role, t.turn_number, t.message_id,
              json.dumps(t.tags), json.dumps(t.metadata), t.created_at,
-             t.persona_id, t.session_id),
+             self.persona_here(t.persona_id), t.session_id),
         )
         return t
 
@@ -3367,7 +3398,7 @@ class GraphDB:
                (id, source_id, content, actor, persona_id, session_id, anchor_json)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
-                cid, source_id, content, actor, persona_id, session_id,
+                cid, source_id, content, actor, self.persona_here(persona_id), session_id,
                 anchor_json,
             ),
         )
@@ -3403,7 +3434,7 @@ class GraphDB:
         self.conn.execute(
             """INSERT INTO note_versions (source_id, version, content, persona_id, session_id, created_at)
                VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))""",
-            (source_id, version, content, persona_id, session_id, created_at),
+            (source_id, version, content, self.persona_here(persona_id), session_id, created_at),
         )
 
     def next_note_version_time(self, source_id: str) -> str:
@@ -3452,7 +3483,7 @@ class GraphDB:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (att.id, att.hash, att.filename, att.mime_type, att.size_bytes, att.file_path,
              att.source_id, att.turn_number, json.dumps(att.metadata), att.alt_text, att.created_at,
-             att.persona_id, att.session_id),
+             self.persona_here(att.persona_id), att.session_id),
         )
         if commit:
             self.conn.commit()

@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import functools
 import os
 import secrets
 import sqlite3
@@ -1028,7 +1027,9 @@ _first_persona: dict[str, str] = {}
 
 
 def local_persona_pub() -> str | None:
-    """Read the operator's one configured persona from personal Settings."""
+    """One of the person's personas, which says no more than that it was they:
+    not who they are in an organization. What is stored gets that one from the
+    store it goes into (:func:`persona_in_store`)."""
     from .db import _org_db_path
 
     own_store = str(_org_db_path("personal"))
@@ -1038,6 +1039,59 @@ def local_persona_pub() -> str | None:
             return None
         _first_persona[own_store] = first
     return _first_persona[own_store]
+
+
+def _own_here(conn, own: dict[str, str]) -> tuple[str, str] | None:
+    """``(genesis id, persona)`` of the person in the organization whose store
+    *conn* is: a ledger's first event lies there under its id."""
+    from .schemas.org_ledger_event import ORG_LEDGER_EVENT_SET_ID
+
+    ids = list(own)
+    for at in range(0, len(ids), 500):
+        some = ids[at:at + 500]
+        row = conn.execute(
+            f"SELECT key FROM settings WHERE set_id = ? AND key IN ({','.join('?' * len(some))}) LIMIT 1",
+            (ORG_LEDGER_EVENT_SET_ID, *some)).fetchone()
+        if row is not None:
+            return row[0], own[row[0]]
+    return None
+
+
+def own_row_in(org: str) -> tuple[str, str] | None:
+    """``(genesis id, persona)`` of the person in *org*, or None when they are
+    not known there. Never another organization's."""
+    from . import settings_ops
+    from .schemas.org_ledger_event import ORG_LEDGER_EVENT_SET_ID
+
+    own = own_personas()
+    if not own:
+        return None
+    db = settings_ops._open_read(org, ORG_LEDGER_EVENT_SET_ID)
+    try:
+        return _own_here(db.conn, own)
+    finally:
+        db.close()
+
+
+def persona_in_store(conn, persona: str | None, *, moved: bool = False) -> str | None:
+    """Who *persona* is in the store *conn* a row is about to be written to.
+
+    A person has another persona in each organization, and nobody is to see by
+    them that two are one person. So any of the writer's own becomes the one
+    they have in that organization, none when they have none there. Another
+    member's stays; with a row *moved* here from another organization it goes,
+    for it is theirs over there. The person's own space keeps what it is given."""
+    if not persona:
+        return None
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orgs'").fetchone()
+    kind = conn.execute("SELECT type FROM orgs LIMIT 1").fetchone() if row else None
+    if kind is None or kind[0] == "personal":
+        return persona
+    own = own_personas()
+    if persona not in own.values():
+        return None if moved else persona
+    here = _own_here(conn, own)
+    return here[1] if here else None
 
 
 def _seal_org_root_setting(slug: str, org_root, personal_seed: bytes) -> None:
