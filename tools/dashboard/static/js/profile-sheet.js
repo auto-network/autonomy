@@ -16,6 +16,7 @@
 (function (root) {
   'use strict';
 
+  var NO_ANSWER = 'This dashboard didn\u2019t answer just now. Try again in a moment.';
   var STEP_FAILURES_STORAGE_KEY = 'autonomy.unlock.step-failures';
   var STEP_TILE = { 'vault-wake': 'key', 'organization-preparation': 'key', 'organization-delegate': 'key',
     'organization-recovery': 'key', 'secured-layer': 'key', 'serve-cert': 'cert', 'binding': 'identity',
@@ -389,17 +390,25 @@
       profFavicon: function (o) { return !!o.favicon && !this.profIconFailed[o.slug]; },
       profSelectOrg: function (slug) { this.profOrg = slug; this.profConfirm = null; this.profRowErr = {}; this.loadSelected(); },
       profRegLine: function (o) { return (o.registration || {}).state === 'private' ? 'Private — not on auto.network' : ''; },
+      _load: function (path) { return import(path); },
       profPublishOrg: function (o) {
         var self = this;
         self.profRowErr = {};
-        Promise.all([import('/static/js/ceremony/founding.js'), import('/static/js/ceremony/open-root.js')]).then(function (m) {
-          self.profBusy = 'publish-org';
-          return m[0].registerFoundedOrganizationLater({
-            org: o.slug, orgId: o.id, openRoot: m[1].openRoot,
-            transport: { fetch: function (route, options) { return root.fetch(route, options); } },
-          });
-        }).then(function () { self.loadRegistration(o); })
-          .catch(function (e) { self.profRowErr = { publish: (e && e.message) || String(e) }; })
+        self.profBusy = 'publish-org';
+        return Promise.all([self._load('/static/js/ceremony/founding.js'), self._load('/static/js/ceremony/open-root.js')])
+          .catch(function (e) { throw Object.assign(new Error(NO_ANSWER), { cause: e }); })
+          .then(function (m) {
+            return m[0].registerFoundedOrganizationLater({
+              org: o.slug, orgId: o.id, openRoot: m[1].openRoot,
+              transport: { fetch: function (route, options) { return root.fetch(route, options).catch(function (e) { throw Object.assign(new Error(NO_ANSWER), { cause: e }); }); } },
+            });
+          }).then(function () { self.loadRegistration(o); })
+          .catch(function (e) {
+            if (e && e.cause) console.warn('[profile]', e.cause);
+            self.profRowErr = { publish: (e && e.message) || String(e) };
+            // It stands under the button, which may be the last thing in sight.
+            self.$nextTick(function () { var said = self.$refs.publishError; if (said && said.scrollIntoView) said.scrollIntoView({ block: 'nearest' }); });
+          })
           .finally(function () { self.profBusy = null; });
       },
       // What leaving ends for their own sessions of it, on all of their

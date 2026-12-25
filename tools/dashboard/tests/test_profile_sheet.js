@@ -310,3 +310,42 @@ describe('the update in the sheet, from the tap to its end', () => {
     assert.equal(change, null, 'left before it was there: nothing is drawn or speaks');
   });
 });
+
+describe('Publish on auto.network', () => {
+  // The person's own address answers 502 for a moment, at a file or at a call.
+  for (const broken of ['open-root.js', 'the call']) {
+    it(`says so in plain words and the next tap works: ${broken}`, async () => {
+      const win = freshWindow({ 'GET /api/network/binding': [200, {}], 'GET /key': [200, {}] });
+      const s = sheet(win);
+      const org = { slug: 'boatlore', id: 'o3', registration: { state: 'private' } };
+      let away = true, seen = 0, registered = 0;
+      s.$refs = { publishError: { scrollIntoView() { seen += 1; } } };
+      s._load = async (file) => {
+        if (away && file.endsWith(broken)) throw new TypeError('Failed to fetch dynamically imported module: https://x/open-root.js');
+        return { openRoot() {}, registerFoundedOrganizationLater: async ({ org: slug, transport }) => {
+          assert.equal(slug, 'boatlore');
+          await transport.fetch('/key');
+          registered += 1;
+        } };
+      };
+      const fetch = win.fetch;
+      win.fetch = async (...a) => { if (away && a[0] === '/key') throw new TypeError('Failed to fetch'); return fetch(...a); };
+      const first = s.profPublishOrg(org);
+      assert.equal(s.profBusy, 'publish-org');        // from the tap on, not only once the files are there
+      await first;
+      assert.deepEqual([s.profRowErr.publish, s.profBusy, registered, seen],
+        ['This dashboard didn\u2019t answer just now. Try again in a moment.', null, 0, 1]);
+      away = false;
+      await s.profPublishOrg(org);
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual([s.profRowErr, registered, org.registration.state], [{}, 1, 'live']);
+    });
+  }
+
+  it('keeps the words of a refusal', async () => {
+    const s = sheet(freshWindow({}));
+    s._load = async () => ({ registerFoundedOrganizationLater: async () => { throw new Error('Registration was cancelled.'); } });
+    await s.profPublishOrg({ slug: 'boatlore' });
+    assert.equal(s.profRowErr.publish, 'Registration was cancelled.');
+  });
+});
