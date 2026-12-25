@@ -63,6 +63,15 @@ def test_the_page_never_waits_it_shows_the_last_answer_and_asks_behind_it(monkey
     assert s.of(ORG)["can"] is False and s.now(ORG)["can"] is False
 
 
+def test_what_they_have_just_put_right_is_not_said_again(patient):  # noqa: F811
+    """The last answer may be from long before they connected an assistant."""
+    t, there = [0.0], [False]
+    s, _ = make(assistant=lambda: there[0], workspaces=lambda org: ["desk"], clock=lambda: t[0])
+    assert s.of(ORG)["needs"] == "assistant"
+    t[0], there[0] = 900.0, True
+    assert s.of(ORG) == {"can": True, "workspace": "desk"}
+
+
 @pytest.mark.parametrize("images, why", [
     ({"state": "ready"}, ""), (None, ""), ({"state": "building", "started_at": None}, "This computer gets ready for sessions, which takes about 10 minutes."),
     ({"state": "building", "started_at": "2026-12-23T20:00:00+00:00"}, "This computer gets ready for sessions, about 8 minutes left."),

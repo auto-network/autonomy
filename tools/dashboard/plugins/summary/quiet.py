@@ -21,7 +21,7 @@ from tools.data_paths import open_session_file
 logger = logging.getLogger(__name__)
 KEPT_S = 20.0
 LATELY = 4
-WAIT_S = 0.3                           # the page waits no longer for the first answer
+WAIT_S = 0.3                           # the page waits no longer for the first answer, or after a "no"
 IMAGES_MIN = 10                        # what preparing the sessions takes on a new computer, as the set-up says it
 #: Statuses written longer ago say nothing about now where nobody writes them any more.
 OLD_S = 14 * 86400
@@ -152,15 +152,15 @@ class Starts:
         starts in is made with the first sentence (:func:`plain_workspace`). What can't be told is
         no reason to refuse: the start itself says then what is wrong.
 
-        For the page, which never waits: the last answer, while it is asked
-        anew behind it."""
+        For the page, which hardly waits: the last answer, while it is asked
+        anew behind it; a moment (WAIT_S) for the first one, and after a "no"."""
         with self._lock:
             at, out = self._kept.get(org, (float("-inf"), None))
             done = self._asking.get(org)
             if done is None and self.clock() - at >= KEPT_S:
                 done = self._asking[org] = threading.Event()
                 threading.Thread(target=self._ask, args=(org, done), name="summary-can-start", daemon=True).start()
-        if out is None and done is not None:
+        if done is not None and (out is None or not out.get("can")):       # an old "no" may be what they have just put right
             done.wait(WAIT_S)
             with self._lock:
                 out = self._kept.get(org, (0.0, None))[1]
