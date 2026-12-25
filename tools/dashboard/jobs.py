@@ -179,22 +179,26 @@ def _write_run(org: str, run_key: str, payload: dict) -> None:
 
 #: How long a run's thread waits between tries while its row can't be signed
 #: (settings_ops.SettingsUnsigned: the vault is locked, or its key could not
-#: be read just now), so that a finished run doesn't stay "running".
+#: be read just now), so that a finished run doesn't stay "running". The last
+#: one repeats: a vault may stay locked for a night.
 SAVE_AGAIN_S = (1, 5, 30, 120, 300)
 
 
 def _until_saved(save: Callable[[], object]) -> None:
+    import itertools
     import time
     from tools.graph import settings_ops
 
-    for pause in SAVE_AGAIN_S:
+    said = False
+    for pause in itertools.chain(SAVE_AGAIN_S, itertools.repeat(SAVE_AGAIN_S[-1])):
         try:
             save()
             return
         except settings_ops.SettingsUnsigned as exc:
-            logger.warning("a job's run was not saved yet: %s", exc)
+            if not said:
+                logger.warning("a job's run is not saved yet, it is tried until it is: %s", exc)
+            said = True
             time.sleep(pause)
-    save()
 
 
 def _update_run(org: str, run_key: str, **fields) -> dict:

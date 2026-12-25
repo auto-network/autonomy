@@ -453,6 +453,11 @@ class SettingsUnsigned(SettingsSignerRefused):
         if reason == "signer_unreadable":
             self.args = (f"Not saved. This computer couldn't read its key for "
                          f"{_organization_name(org)} just now. Try again.",)
+        elif reason == "signed_row_kept" and personal_delegate_audited_is_warm():
+            # Open, but the key for this organization is missing or has run
+            # out; a sign-in brings a new one (org_storage_delegate.accept).
+            self.args = (f"Not saved. This computer has no key for {_organization_name(org)} "
+                         "right now. Sign in again, then save again.",)
         elif reason == "signed_row_kept":
             self.args = ("Not saved. Your vault is locked on this computer. "
                          "Unlock it, then save again.",)
