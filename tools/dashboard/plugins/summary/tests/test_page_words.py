@@ -278,7 +278,7 @@ def test_put_back_from_the_front_page_and_the_session_hears_of_it_once(card):
     card.out.clear()
     changed = _card()["page"]["heard"]
     r = card.post("page/back", {"ask": KEY, "page": {"n": 2}})
-    assert r.json()["page"]["heard"] > changed                                      # what they said before that is dealt with
+    assert r.json()["page"]["heard"] == changed                                     # what they wrote between the two is still to be answered
     assert r.status_code == 200 and r.json()["page"]["words"]["title"] == "One" and _card()["page"]["n"] == 1
     assert card.post("page/back", {"ask": KEY, "page": {"n": 2}}).status_code == 200
     assert len(card.out) == 1 and card.out[0][0] == "s1@alpha" and "title says again \u201cOne\u201d" in card.out[0][1] and "graph ask words q1" in card.out[0][1]

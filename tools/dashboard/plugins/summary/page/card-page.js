@@ -4,7 +4,7 @@
  *   CardPage.seen(id)            {n, revision, place?}: what stands there now and the line they mean. It goes along with what they say, and with their yes.
  *   CardPage.hint(id)            what the box under the card says; CardPage.sent(id): what they said has gone out.
  *   CardPage.heard(id, page)     its words as the server has them now.
- *   CardPage.changed(id)         when a change was last made or put back: what they said before that is dealt with.
+ *   CardPage.changed(id)         when a change was last made, also one they put back: what they said before that is dealt with.
  *
  * - The page stands in a closed frame (auto-frame.js) that no finger reaches: a tap on it is judged here, by where its places stand.
  * - A frame that is moved in the document loads anew. So its card stays where it is while it is on the page (keep, used by the page's drawStack).
@@ -14,8 +14,8 @@
 (function () {
   'use strict';
   var W = 390, TYPED = 2000, P = {}, typed = 0, fingers = 0, css = false;
-  var CSS = '#sv .card.page_ .in{overflow:hidden;-webkit-mask:none;mask:none;padding-bottom:0}#sv .card.page_ h2{flex:none;font-size:calc(23px*var(--ns));line-height:1.15;margin-bottom:12px}#sv .card.page_ .why{flex:none;margin:-6px 0 12px}#sv .card.page_ .holds{flex:none;margin-bottom:10px}'
-    + '.cp-win{flex:1 1 0;min-height:120px;margin:0 -20px;overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent);mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent)}.cp-win::-webkit-scrollbar{display:none}'
+  var CSS = '#sv .card.page_ .in{overflow:hidden;-webkit-mask:none;mask:none;padding-bottom:0}#sv .card.page_ h2{flex:none;font-size:calc(23px*var(--ns));line-height:1.15;margin-bottom:12px}#sv .card.page_ .why{flex:none;margin:-6px 0 12px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}#sv .card.page_.snug h2{font-size:calc(20px*var(--ns));margin-bottom:10px}#sv .card.page_.snug .why{-webkit-line-clamp:2;font-size:15px;margin-bottom:9px}#sv .card.page_.snugger h2{font-size:calc(18px*var(--ns))}#sv .card.page_.snugger .why{-webkit-line-clamp:1}#sv .card.page_ .holds{flex:none;margin-bottom:10px}'
+    + '.cp-win{flex:1 1 0;min-height:104px;margin:0 -20px;overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent);mask:linear-gradient(transparent,#000 var(--t,0px),#000 calc(100% - var(--b,0px)),transparent)}.cp-win::-webkit-scrollbar{display:none}'
     + '.cp-sheet{position:relative;overflow:hidden}.cp-page{position:absolute;left:0;top:0;width:390px;transform-origin:0 0;pointer-events:none}'
     + '.cp-under{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;height:52px;padding-top:4px}#sv .cp-back{min-height:44px;padding:0;font-size:15px;color:var(--ink);text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1px}.cp-back[hidden],.cp-under[hidden]{display:none}'
     + '.cp-two{flex:none;display:flex;margin-left:auto;padding:3px;border-radius:14px;background:rgb(0 0 0/.22)}.cp-two[hidden]{display:none}#sv .cp-two button{position:relative;min-height:38px;padding:0 13px;border-radius:11px;font-size:14.5px;font-weight:550;color:var(--sub)}#sv .cp-two button:after{content:"";position:absolute;inset:-6px 0}#sv .cp-two button[aria-pressed=true]{background:rgb(255 255 255/.16);color:var(--ink)}'
@@ -56,7 +56,7 @@
     place.style.height = '300px'; sheet.appendChild(place); win.appendChild(sheet); under.appendChild(p.back); under.appendChild(two);
     c.textContent = ''; c.className = 'card ask page_'; c.setAttribute('aria-label', a.ask); c._page = a.id;
     var acts = el('div', 'acts'); acts.appendChild(p.yes); if (k.never) acts.appendChild(k.never);
-    var top = el('div', 'in'); top.tabIndex = -1; [k.title, k.why, k.holds, win, under].forEach(function (x) { if (x) top.appendChild(x); }); c.appendChild(top); c.appendChild(acts);
+    var top = el('div', 'in'); top.tabIndex = -1; [k.title, k.why, k.holds, win].forEach(function (x) { if (x) top.appendChild(x); }); acts.insertBefore(under, acts.firstChild); c.appendChild(top); c.appendChild(acts);
     win.addEventListener('scroll', function () { p.y = win.scrollTop; edges(p); }, { passive: true });
     win.addEventListener('click', function (e) { e.stopPropagation(); tap(p, e); });
     if (window.ResizeObserver) { p.sized = new ResizeObserver(function () { lay(p); }); p.sized.observe(win); }
@@ -120,9 +120,15 @@
   }
   function seen(id) { var p = P[id]; if (!p || !p.page) return undefined; var o = { n: p.page.n, revision: p.page.revision }; if (p.pick) o.place = p.pick; return o; }
 
+  /* what stands above the page, as it is now: a card that stays has it renewed */
+  function lines(c, k) {
+    var top = c.querySelector('.in'), win = c.querySelector('.cp-win'); [].slice.call(top.children).forEach(function (x) { if (x !== win) x.remove(); });
+    [k.title, k.why, k.holds].forEach(function (x) { if (x) top.insertBefore(x, win); });
+  }
+
   function face(c, a, k) {
     var p = P[a.id];
-    if (p && p.c === c && c._page === a.id && p.frame && p.given.revision === a.page.revision) { p.k = k; given(p, a.page); c.querySelector('h2').textContent = k.title.textContent; return; }
+    if (p && p.c === c && c._page === a.id && p.frame && p.given.revision === a.page.revision) { p.k = k; given(p, a.page); lines(c, k); return; }
     make(c, a, k);
   }
   window.CardPage = {
