@@ -6509,16 +6509,12 @@ _MAX_BROADCAST_IDLE_SECS = 21600  # 6 hours
 _MAX_CROSSTALK_MESSAGE_CHARS = 8000
 
 
-#: The block's closing tag as a reader may take it: any case, blanks inside.
-_CLOSES_CROSSTALK = re.compile(r"<\s*/\s*crosstalk\b", re.IGNORECASE)
-
-
 def _validate_crosstalk_message(message: str) -> str | None:
     """Return a validation error for an outbound CrossTalk body, if any."""
     if not message or len(message) > _MAX_CROSSTALK_MESSAGE_CHARS:
         return f"message must be 1-{_MAX_CROSSTALK_MESSAGE_CHARS} characters"
-    if _CLOSES_CROSSTALK.search("".join(ch for ch in message if ch.isprintable() or ch.isspace())):
-        return "message must not contain </crosstalk>"
+    if crosstalk_delivery.closes_block(message):
+        return crosstalk_delivery.CLOSES_BLOCK
     return None
 
 
@@ -25815,6 +25811,8 @@ async def api_agent_action_dispatch(request):
             },
             custom_message=custom_message,
         )
+        if crosstalk_delivery.closes_block(primer):         # the title goes in as well
+            return JSONResponse({"error": crosstalk_delivery.CLOSES_BLOCK}, status_code=400)
         ok, err = await _send_to_via_crosstalk(
             target_session=target_session_name,
             sender_session=dispatched_by_session or "dashboard",

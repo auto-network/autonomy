@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 
@@ -25,6 +26,18 @@ from tools.dashboard.tmux_send import tmux_send
 from tools.dashboard import tmux_route
 
 logger = logging.getLogger(__name__)
+
+
+#: The block's closing tag as a reader may take it: any case, blanks inside.
+_CLOSES_CROSSTALK = re.compile(r"<\s*/\s*crosstalk\b", re.IGNORECASE)
+CLOSES_BLOCK = "message must not contain </crosstalk>"
+
+
+def closes_block(text: str) -> bool:
+    """Whether *text* holds the closing tag of the block it is delivered in,
+    unseen characters inside the tag included. Every way that puts somebody's
+    text into a CrossTalk block asks this first."""
+    return bool(_CLOSES_CROSSTALK.search("".join(ch for ch in text if ch.isprintable() or ch.isspace())))
 
 
 def _tmux_session_exists(name: str) -> bool:
@@ -86,7 +99,8 @@ async def deliver_from_chat(handle: str, to: str, message: str) -> dict:
     delivered=1. Non-live target → store delivered=0 (queued) for collection. The
     source is always `handle`, never the relay's launching identity.
     """
-    gone = live = _tmux_session_exists(to)
+    # A session here is named without a machine; an address with one is never looked for here.
+    gone = live = "@" not in to and _tmux_session_exists(to)
     if live:
         await tmux_send(to, render_envelope(from_id=handle, label=handle, message=message))
     elif "@" in to:
