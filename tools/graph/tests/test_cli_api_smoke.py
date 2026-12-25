@@ -1162,15 +1162,27 @@ def test_cmd_docs_ingest_http_error_exits_1(monkeypatch, capsys, tmp_path):
 
 
 def test_cmd_attention_routes_through_api(
-    api_client, forbid_cli_sqlite, seeded_source_id, capsys, monkeypatch,
+    api_client, orgs_root, forbid_cli_sqlite, capsys, monkeypatch,
 ):
-    """``graph attention`` hits the server, never opens a local DB."""
+    """``graph attention``, typed as somebody types it, hits the server and
+    never opens a local DB: the list, and one message with its context."""
     monkeypatch.setenv("GRAPH_ORG", "autonomy")
-    args = _cli_args(
-        since=None, search=None, last=5, session=None, context=0,
-    )
-    graph_cli.cmd_attention(args)
-    capsys.readouterr()  # just make sure no sqlite3.connect fired
+    monkeypatch.setattr("tools.dashboard.operator_words._machines", list)
+    db = GraphDB.open_org_db("autonomy", mode="rw")
+    src = Source(type="session", platform="claude", title="s", metadata={"session_type": "terminal", "container_name": "auto-1"})
+    db.insert_source(src)
+    db.insert_thought(Thought(source_id=src.id, content="Oil the drills", role="user", turn_number=2))
+    db.commit()
+    db.close()
+
+    def typed(*argv) -> str:
+        monkeypatch.setattr(sys, "argv", ["graph", "attention", *argv])
+        graph_cli.main()
+        return capsys.readouterr().out
+
+    [line] = json.loads(typed("--last", "5", "--json"))["lines"]
+    assert "    Oil the drills\n" in typed("--last", "5")
+    assert f">>> {line['id']}" in typed("show", line["id"], "--turns", "1")
 
 
 def test_cmd_sessions_status_routes_through_api(
