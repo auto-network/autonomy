@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 ADAPTERS = ("chrome-headed",)
 _LEASE_RE = re.compile(r"^brl_[0-9a-f]{32}$")
+#: What the assistant reads, and passes on, where the image was never made.
+NOT_SET_UP_HERE = "The shared browser isn't set up on this computer yet."
 
 
 class _Reply(Exception):
@@ -172,6 +174,11 @@ def create_lease(caller, body) -> tuple[int, dict]:
                          result="profile-damaged", diagnostic=str(exc))
         return 201, {"lease": lease_id, "state": "failed", "adapter": adapter,
                      "expires_at": expires_at, "diagnostic": str(exc)}
+    except containers.NotSetUpHere:
+        store.transition(lease_hash, epoch=epoch, to="failed", audit_op="start",
+                         result="not-set-up", diagnostic=NOT_SET_UP_HERE)
+        raise _Reply(503, {"error": "unavailable", "reason": "not-set-up-on-this-computer",
+                           "detail": NOT_SET_UP_HERE}) from None
     except containers.DockerUnavailable as exc:
         store.transition(lease_hash, epoch=epoch, to="failed", audit_op="start",
                          result="docker-unavailable", diagnostic="docker unavailable")

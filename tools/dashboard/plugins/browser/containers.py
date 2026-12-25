@@ -44,6 +44,11 @@ class DockerUnavailable(RuntimeError):
     pass
 
 
+class NotSetUpHere(RuntimeError):
+    """This computer has no browser image: each makes its own, while the
+    workspaces' choice holds on all of them."""
+
+
 class NameConflict(RuntimeError):
     """A container with this name exists: the persistent profile is in use."""
 
@@ -74,6 +79,8 @@ def _docker(*args: str, env: Optional[dict] = None, timeout: float = DOCKER_TIME
     if check and proc.returncode != 0:
         if _says(proc, "is already in use", "conflict", all_of=True):
             raise NameConflict(proc.stderr.strip())
+        if args[0] == "create" and _says(proc, "no such image"):
+            raise NotSetUpHere(proc.stderr.strip()[:500])
         raise RuntimeError(f"docker {args[0]} failed: {proc.stderr.strip()[:500]}")
     return proc
 
@@ -103,7 +110,8 @@ def create_args(*, name: str, lease_labels: dict[str, str], caps: Caps,
                 mount_argv: list[str], timezone: Optional[str], gpu: str = "none",
                 quotas: Optional[dict] = None) -> list[str]:
     """``docker create`` arguments for one lease container (no secrets)."""
-    argv = ["create", "--name", name, "--network", NETWORK, "--restart", "no", "--rm",
+    # Never fetched: it is made here, and nobody outside has one of this name.
+    argv = ["create", "--pull", "never", "--name", name, "--network", NETWORK, "--restart", "no", "--rm",
             "--memory", f"{caps.memory_mb}m", "--memory-swap", f"{caps.memory_mb}m",
             "--cpus", str(caps.cpus), "--pids-limit", str(caps.pids), "--shm-size", SHM_SIZE,
             "--security-opt", f"seccomp={SECCOMP_PROFILE}",

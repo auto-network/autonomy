@@ -264,6 +264,22 @@ def test_why_no_browser_starts_is_a_word_and_a_sentence_with_the_numbers(broker,
     assert refused("disk", "The browser isn't started: this computer's free disk space can't be read.")
 
 
+def test_a_computer_without_the_image_says_so_and_fetches_nothing(broker, monkeypatch):
+    """The workspaces' choice holds on every computer, the image is only where
+    it was made. No assistant is left with a bare error, and nobody outside is
+    asked for an image of this name."""
+    argv = containers.create_args(name="x", lease_labels={}, caps=containers.Caps(1, 1, 1),
+                                  mount_argv=[], timezone=None)
+    assert argv[argv.index("--pull") + 1] == "never"
+
+    def absent(*_a, **_kw):
+        raise containers.NotSetUpHere("no such image")
+    monkeypatch.setattr(containers, "create_and_start", absent)
+    status, body = _call(routes.create_lease, "owner", {"adapter": "chrome-headed", "profile": {"kind": "ephemeral"}})
+    assert (status, body["reason"]) == (503, "not-set-up-on-this-computer")
+    assert body["detail"] == "The shared browser isn't set up on this computer yet."
+
+
 def test_damaged_profile_fails_with_a_diagnostic(broker, tmp_path):
     from tools.browser_broker.profiles import profile_path
 
@@ -671,6 +687,13 @@ def test_a_name_conflict_is_recognised_in_docker_29_wording(monkeypatch):
     monkeypatch.setattr(containers.subprocess, "run", lambda *a, **k: _completed(CONFLICT_29))
     with pytest.raises(containers.NameConflict):
         containers._docker("create", "--name", "y8probe", "img")
+
+
+def test_a_missing_image_is_recognised_as_docker_says_it(monkeypatch):
+    monkeypatch.setattr(containers.subprocess, "run", lambda *a, **k: _completed(
+        "Error response from daemon: No such image: autonomy-browser:local"))
+    with pytest.raises(containers.NotSetUpHere):
+        containers._docker("create", "--pull", "never", "--name", "x", containers.IMAGE)
 
 
 def test_stderr_matching_ignores_case():
