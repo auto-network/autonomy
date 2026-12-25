@@ -327,6 +327,6 @@ def test_an_open_vault_is_not_called_locked(founded_org, monkeypatch):
     settings_ops.install_signer_provider(lambda org: None)
     monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: True)
     with pytest.raises(settings_ops.SettingsUnsigned, match=(
-            "^Not saved. This computer has no key for .* right now. Sign in again, then save again.$")) as refused:
+            "^Not saved. This computer needs a new key for .*. Sign in again, then save again.$")) as refused:
         settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "two"}, org=ORG)
     assert refused.value.reason == "signed_row_kept"

@@ -456,8 +456,8 @@ class SettingsUnsigned(SettingsSignerRefused):
         elif reason == "signed_row_kept" and personal_delegate_audited_is_warm():
             # Open, but the key for this organization is missing or has run
             # out; a sign-in brings a new one (org_storage_delegate.accept).
-            self.args = (f"Not saved. This computer has no key for {_organization_name(org)} "
-                         "right now. Sign in again, then save again.",)
+            self.args = (f"Not saved. This computer needs a new key for {_organization_name(org)}. "
+                         "Sign in again, then save again.",)
         elif reason == "signed_row_kept":
             self.args = ("Not saved. Your vault is locked on this computer. "
                          "Unlock it, then save again.",)
