@@ -73,7 +73,7 @@
   }
   function show() {
     if (!A) return; drop_(); front(); shut(); place.textContent = '';
-    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', room: up && room(), lands: up && over ? Date.now() + LANDS : 0, went: went, failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now. It comes by itself; you can write meanwhile.')); } });
+    if (window.AutoFrame) open_ = AutoFrame.open(place, { design: A.design, machine: A.machine, title: 'Auto\u2019s page', room: up && room(), lands: up && over ? Date.now() + LANDS : 0, went: went, failed: function () { if (!on) return; place.textContent = ''; place.appendChild(el('p', 'au-none', 'Auto\u2019s page can\u2019t be read right now.')); } });
     stands();
   }
   function front() { if (window.CardTalk) CardTalk.close(true); on = true; sv().classList.add('au-on'); }
