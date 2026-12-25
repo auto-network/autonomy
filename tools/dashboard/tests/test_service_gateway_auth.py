@@ -96,3 +96,12 @@ async def test_dashboard_hot_reload_recovers_managed_helpers_for_removal(tmp_pat
     await after.reconcile_helpers((), "gateway-1")
     assert calls[-1][-4:] == ["rm", "-f", "-s", "org-oidc-anchore"]
     assert json.loads(override.read_text()) == {"x-gateway": "gateway-1", "services": {}}
+
+
+def test_a_gate_being_made_anew_is_waited_for_and_never_passed_by():
+    route = replace(_route(), gate=gateway.GatedRoute("dashboard-passkey", "127.0.0.1:4180"))
+    config = gateway.render_caddyfile([route])
+    assert config.count("lb_try_duration 5s") == 2          # its own pages, and the question before each request
+    application = config[config.index("reverse_proxy 172.16.0.42:8000"):]
+    assert "lb_try_duration" not in application
+    assert "lb_try_duration" not in gateway.render_caddyfile([_route()])
