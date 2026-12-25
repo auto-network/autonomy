@@ -96,7 +96,7 @@ def _destroy_delivered(rec: dict) -> None:
 #: is left (``more``).
 PASS_CLOSES = 5000
 PASS_DESTROYS = 50
-#: Who is alive is believed so long. A session may start again under its name.
+#: Who is alive is believed so long where a grant is taken away.
 LIVENESS_HOLDS_S = 5.0
 
 #: Places where destroying failed in this process: tried again after all others,
@@ -152,8 +152,8 @@ def sweep(
 ) -> dict:
     """One pass over the outstanding audit rows.
 
-    * past its TTL deadline, FIRST: destroy the exact delivered file, then
-      close the row *overdue_reason*. A session that is gone took its mount
+    * past its TTL deadline, before all bookkeeping: destroy the exact
+      delivered file, then close the row *overdue_reason*. A session that is gone took its mount
       with it; there is nothing left to destroy;
     * SESSION gone before the deadline: close it ``orphaned`` — pure
       bookkeeping, except for what outlives its session.
@@ -181,23 +181,29 @@ def sweep(
     past = {rec["id"] for rec in overdue}
     orphans = [rec for rec in rows if rec["id"] not in past and gone(rec)]
 
-    ids = [rec["id"] for rec in overdue if gone(rec) and not _outlives_its_session(rec)]
-    nothing_left = set(ids)
-    done, destroyed, more = _destroy_all([rec for rec in overdue if rec["id"] not in nothing_left], PASS_DESTROYS)
-    ids = done + ids
-    more = more or len(ids) > PASS_CLOSES
-    closed = _close(ids[:PASS_CLOSES], overdue_reason, stamp)
-
-    room = PASS_CLOSES - min(len(ids), PASS_CLOSES)
-    if orphans and (more or room == 0 or time.monotonic() - began > LIVENESS_HOLDS_S) and closed:
-        return {"destroyed": destroyed, "closed": closed, "more": True}
+    # The grants of gone sessions, before anything that can take long: a row is
+    # known by its id, whoever is alive by now, but a grant only by its session's
+    # name, which may soon be in use again. They are unlinked in no time.
     held = [rec for rec in orphans if (rec.get("host_path") or "").startswith(CAPABILITY_HOST_PREFIX)]
     kept = {rec["id"] for rec in held}
-    done, count, left = _destroy_all(held, PASS_DESTROYS)
-    ids = done + [rec["id"] for rec in orphans if rec["id"] not in kept]
+    if time.monotonic() - began <= LIVENESS_HOLDS_S:
+        done, destroyed, more = _destroy_all(held, PASS_DESTROYS)
+    else:
+        done, destroyed, more = [], 0, bool(held)
+    closed = _close(done, "orphaned", stamp)
+
+    ids = [rec["id"] for rec in overdue if gone(rec) and not _outlives_its_session(rec)]
+    nothing_left = set(ids)
+    done, count, left = _destroy_all([rec for rec in overdue if rec["id"] not in nothing_left], PASS_DESTROYS)
+    ids = done + ids
+    closed += _close(ids[:PASS_CLOSES], overdue_reason, stamp)
+    more = more or left or len(ids) > PASS_CLOSES
+
+    room = max(0, PASS_CLOSES - len(ids))
+    ids = [rec["id"] for rec in orphans if rec["id"] not in kept]
     closed += _close(ids[:room], "orphaned", stamp)
     # Without anything done a pass right after this one would do no more.
-    more = closed > 0 and (more or left or len(ids) > room)
+    more = closed > 0 and (more or len(ids) > room)
     return {"destroyed": destroyed + count, "closed": closed, **({"more": True} if more else {})}
 
 
