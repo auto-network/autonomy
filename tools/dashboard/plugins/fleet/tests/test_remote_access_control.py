@@ -66,7 +66,7 @@ global.fetch = async (url, init) => {
       if (step.tailnet !== undefined) c.tailnetOrigin = step.tailnet;
       out.shown = c.addressShown(); out.names = c.firstAddress();
       await c.applyMode();
-      await c.refresh({ quiet: true });
+      if (scenario.machine.isLocalMachine) await c.refresh({ quiet: true });      // the next look, as every five seconds
     }
   }
   out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing, revokeError: c.revokeError, asked: c.confirmRevoke, choiceError: c.choiceError, busy: c.busy };
