@@ -1,0 +1,19 @@
+id: agent_actions
+api_version: 1
+org: every
+default_enabled: true
+
+# The actions every organization starts with. "Send To…" in a note's or a
+# design's Actions menu hands it to a running session; it runs no model of its
+# own. There is no page. A row somebody has changed is left as it is.
+settings:
+  - set_id: dashboard.agent-actions
+    schema_revision: 2
+    key: session.send-to
+    state: raw
+    payload:
+      asset_type: "*"
+      label: "Send To…"
+      icon: "↗"
+      universal: true
+      writes: []

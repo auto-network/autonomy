@@ -878,6 +878,28 @@ def test_getting_started_plugin_installs_two_personal_workspaces(org_graph):
     assert {r["action"] for r in again} == {"unchanged"}
 
 
+def test_every_organization_starts_with_send_to(org_graph):
+    """A new installation offers "Send To…" in every organization; one whose
+    organization has it already keeps its own row, changed or not."""
+    org_ops.ensure_bootstrap_orgs(root=org_graph)
+    org_ops.create_org("shed")
+    org_ops.create_org("library")
+    own = {"asset_type": "*", "label": "Hand over", "universal": True, "writes": []}
+    graph_ops.upsert_by_key("dashboard.agent-actions", 2, "session.send-to", own, state="raw", org="library")
+
+    loaded = [p for p in loader.load_all() if p.id == "agent_actions"]
+    assert len(loaded) == 1 and loaded[0].manifest.has_page is False
+    done = {r["org"]: r["action"] for r in loader.reconcile_declared_settings(loaded)}
+    assert (done["shed"], done["personal"], done["library"]) == ("installed", "installed", "conflict")
+
+    def offered(org):
+        return graph_ops.read_set("dashboard.agent-actions", org=org, peers=[]).to_dict()["session.send-to"].payload
+    assert (offered("shed")["label"], offered("shed")["universal"]) == ("Send To…", True)
+    assert offered("library")["label"] == "Hand over"
+    again = {r["org"]: r["action"] for r in loader.reconcile_declared_settings(loaded)}
+    assert (again["shed"], offered("library")["label"]) == ("unchanged", "Hand over")
+
+
 def test_plugin_declared_setting_skips_a_followed_mirror(tmp_path, monkeypatch):
     """A manifest naming an organization this node only follows has nothing
     to install: the mirror is read-only (graph://5f2f5a49-00d §10.4), so the
