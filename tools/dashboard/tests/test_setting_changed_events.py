@@ -351,3 +351,50 @@ def test_promote_404_does_not_emit(graph_db_env, example_schema, client, fresh_b
     )
     assert r.status_code == 404
     assert _setting_changed_events(fresh_bus) == []
+
+
+#: Module locks a step of the hook may take: nothing is read or waited for under them.
+HELD_FOR_NOTHING_ELSE = {"agents.workspace_settings._count_lock"}
+
+
+def test_the_hook_waits_for_no_lock_after_a_write_into_a_private_group(fresh_bus):
+    """The write still holds the group's view then, and whoever reads Settings
+    under a lock of their own may be waiting for that view. Every lock of a
+    module is held here by somebody else: a new step that takes one doesn't
+    get through, unless it is said above why it may."""
+    import sys
+    import threading
+
+    from tools.graph.schemas.org_private_envelope import PRIVATE_ENVELOPE_SET_ID as POOL
+    kinds = (type(threading.Lock()), type(threading.RLock()))
+    locks = {f"{name}.{attr}": lock for name, module in list(sys.modules.items())
+             if module is not None and name.startswith(("tools.", "agents.")) and ".tests" not in name
+             for attr, lock in list(vars(module).items()) if isinstance(lock, kinds)}
+    assert {"agents.workspace_settings._cache_lock", "tools.dashboard.feature_flags._cache_lock"} <= set(locks)
+    held = {id(lock): lock for name, lock in locks.items() if name not in HELD_FOR_NOTHING_ELSE}
+    holding, let_go, through = threading.Event(), threading.Event(), threading.Event()
+
+    def somebody_else():
+        got = [lock for lock in held.values() if lock.acquire(timeout=1)]
+        holding.set()
+        let_go.wait(30)
+        for lock in got:
+            lock.release()
+
+    def write():
+        for set_id in (POOL, schemas.declared_deletion_lock(POOL, 1)):
+            for operation in ("write", "delete"):
+                server_mod._settings_emit_hook(operation=operation, org="autonomy", snapshot={
+                    "set_id": set_id, "schema_revision": 1, "key": "k", "publication_state": "raw", "deprecated": False})
+        through.set()
+
+    holder = threading.Thread(target=somebody_else, daemon=True)
+    holder.start()
+    assert holding.wait(20)
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    in_time = through.wait(10)
+    let_go.set()
+    holder.join(10), writer.join(10)
+    assert in_time
+    assert len(_setting_changed_events(fresh_bus)) == 4
