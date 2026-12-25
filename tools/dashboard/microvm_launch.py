@@ -442,6 +442,11 @@ async def _record(name: str, proj, harness: str, choice: dict, where: dict,
     # delivers sealed at guest.ready without deciding the set again.
     selection = {**(choice.get("selection") or {}), "credential_env": list(credential_env)}
     await asyncio.to_thread(dashboard_db.set_account_selection, name, selection)
+    account = choice.get("account_id")
+    if account:
+        # Each start chooses anew: from here on its calls are this account's.
+        from tools.dashboard.token_ledger import launch_time
+        await asyncio.to_thread(dashboard_db.note_session_account, name, account, since=launch_time(selection))
     await asyncio.to_thread(
         dashboard_db.set_session_placement, name, backend=dashboard_db.BACKEND_MICROVM,
         # The host's own name: the placement, never the machine context
