@@ -393,6 +393,9 @@
   function installAdmitted(orgName, role) {
     var inputs = session && session.inputs;
     return session.bootstrap().then(function (material) {
+      // The organization says its own name here, also when the page didn't
+      // know it (a used invitation): every later line uses it.
+      if (material && material.org_name) orgName = String(material.org_name).trim() || orgName;
       return fetch("/api/network/join/outcome", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -401,7 +404,9 @@
           genesis_id: session.context.genesisId,
           invite_ref: inputs.inviteRef,
           persona_pub: session.personaPub,
-          org_name: material.org_name || orgName,
+          // The install needs a name: without the organization's own (it
+          // comes only with a valid colour), its short name stands in here.
+          org_name: material.org_name || orgName || material.org_slug || "",
           org_slug: material.org_slug || "",
           org_byline: material.org_description || "",
           org_color: material.org_color || "",
@@ -645,7 +650,7 @@
       button.disabled = true;
       say("accept-hint", "");
       if (hint) hint.classList.remove("plain");   // what goes wrong now is red
-      var brandName = ($("org-name") && $("org-name").textContent) || "";
+      var brandName = knownOrgName();     // never the heading's stand-in
       session.resume()
         .then(function (result) {
           if (result === null) { button.disabled = false; return null; }
@@ -669,7 +674,7 @@
     button.addEventListener("click", function () {
       button.disabled = true;
       say("accept-hint", "");
-      var brandName = ($("org-name") && $("org-name").textContent) || "";
+      var brandName = knownOrgName();     // never the heading's stand-in
       var role = (session && session.brand && session.grantedRole) || null;
       // The choice is kept first; without it no request goes out.
       keepWorkspaceAccess().then(function () { return session.accept(); })

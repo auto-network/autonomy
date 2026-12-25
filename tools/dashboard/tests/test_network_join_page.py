@@ -371,3 +371,24 @@ def test_a_used_invitation_says_only_what_is_known_and_never_a_sentence_with_a_g
     org_step = TEMPLATE[TEMPLATE.index('id="step-org"'):TEMPLATE.index('id="step-broken"')]
     gets = org_step[org_step.index('id="invite-gets"'):org_step.index('</fieldset>')]
     assert org_step.count('class="org-name-here"') == gets.count('class="org-name-here"')
+
+
+def test_after_joining_the_organization_is_named_by_its_own_answer_never_the_stand_in():
+    """Seen in a play: Finish joining on a used invitation said 'You joined
+    Organization': the heading's stand-in text was read as the name. The name
+    comes from the organization's own answer; without one the lines say 'the
+    organization'."""
+    assert '$("org-name") && $("org-name").textContent' not in PAGE_JS   # read as a name
+    install = PAGE_JS[PAGE_JS.index("function installAdmitted"):]
+    install = install[:install.index("\n  }\n")]
+    taken = install.index("orgName = String(material.org_name).trim() || orgName")
+    assert taken < install.index("showAdmitted(orgName, role)")
+    assert '"You joined " + (orgName || "the organization")' in PAGE_JS
+
+
+def test_the_install_always_has_a_name_to_send():
+    """The organization's answer carries its name only with a valid colour,
+    and the install refuses an empty name: the short name, which always comes
+    along, stands in then, so somebody admitted always gets in."""
+    install = PAGE_JS[PAGE_JS.index("function installAdmitted"):]
+    assert 'org_name: material.org_name || orgName || material.org_slug || ""' in install
