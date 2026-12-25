@@ -1113,6 +1113,9 @@ function remoteAccessControl(machine) {
       this.tailnetOrigin = (this.mode() === 'tailscale' && st.origin) || st.tailnet_origin || '';
       this.choosing = true;
     },
+    // An address on the network that hasn't come can be asked for again: it may
+    // have been written down without anybody being registered.
+    unchanged() { return this.draft === this.mode() && !(this.draft === 'autonomy' && !this.live()); },
     // An address they had comes back as it was; only a first one has names to choose.
     firstAddress() { return !!this.status && !this.status.relay_origin && this.mode() !== 'autonomy'; },
     domainFixed() { return !!(this.status && this.status.bound_label); },
@@ -1128,7 +1131,8 @@ function remoteAccessControl(machine) {
         origin_invalid: this.draft === 'tailscale' ? 'A Tailnet address ends in .ts.net.' : 'Open Autonomy on this computer to choose this.',
         origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
         through_gateway: 'Open Autonomy on this computer to change this.',
-      }[error && error.code] || (error && error.detail) || (error && error.message) || String(error);
+      }[error && error.code] || (error && error.detail) || (error && error.code
+        ? 'That didn\u2019t work. Nothing was changed; try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
     },
     async _namesFit() {
       const asked = [['app_label', this.machineName.trim().toLowerCase()]];
@@ -1145,7 +1149,7 @@ function remoteAccessControl(machine) {
       return true;
     },
     async applyMode() {
-      if (!this.canChooseMode() || this.draft === this.mode()) { this.choosing = false; return; }
+      if (!this.canChooseMode() || this.unchanged()) { this.choosing = false; return; }
       const mode = this.draft;
       this.busy = 'publish';
       this.choiceError = '';
@@ -1173,7 +1177,7 @@ function remoteAccessControl(machine) {
         this.choiceError = this.choiceErrorText(error);
       } finally { this.busy = null; }
     },
-    cancelChoice() { this.choosing = false; this.choiceError = ''; this.draft = this.mode() || 'local'; },
+    cancelChoice() { if (this.busy) return; this.choosing = false; this.choiceError = ''; this.draft = this.mode() || 'local'; },
     copy(text) {
       const clip = (typeof navigator !== 'undefined' && navigator.clipboard) ? navigator.clipboard.writeText(text) : Promise.resolve();
       clip.then(() => { this.copied = true; setTimeout(() => { this.copied = false; }, 1500); }).catch(() => {});

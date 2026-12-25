@@ -39,6 +39,7 @@ const calls = [];
 global.fetch = async (url, init) => {
   calls.push({ url, method: (init && init.method) || 'GET', body: init && init.body ? JSON.parse(init.body) : null });
   const reply = scenario.replies[url.split('?')[0]] || { ok: true, status: scenario.status };
+  if (reply.throws) throw new TypeError(reply.throws);
   return { ok: reply.http !== false, status: reply.http === false ? 502 : 200, json: async () => reply };
 };
 (async () => {
@@ -185,6 +186,10 @@ def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_agai
         assert said in after["choiceError"] and after["choosing"] is True and after["busy"] is None, step
     out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "label_taken", "detail": "Somebody has it."}})
     assert out["after_steps"]["choiceError"] == "Somebody has it." and out["after_steps"]["choosing"] is True
+    # No code of ours and no words of the browser's are shown.
+    for reply, says in (({"http": False, "ok": False, "error": "reservation_conflict"}, "Nothing was changed"), ({"throws": "Failed to fetch"}, "didn’t answer just now")):
+        out, _calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: reply})
+        assert says in out["after_steps"]["choiceError"] and out["after_steps"]["busy"] is None
 
 
 def test_an_address_they_had_comes_back_without_names_to_choose():
@@ -192,6 +197,15 @@ def test_an_address_they_had_comes_back_without_names_to_choose():
     assert out["names"] is False and calls == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy"}}]
     out, calls = _change({"bound_label": "maya"}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
     assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio"}, "a domain is never chosen twice"
+
+
+def test_an_address_that_never_came_can_be_asked_for_again_and_a_live_one_is_left_alone():
+    """Written down before anybody was registered: the question comes now, and the same address."""
+    never = {"mode": "autonomy", "origin": ORIGIN, "advertised": False, "gate": "pending", "certificate": "pending"}
+    out, calls = _change(never, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}})
+    assert out["names"] is False and calls == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy"}}]
+    out, calls = _change(LIVE, {"mode": "autonomy"})
+    assert calls == [] and out["after_steps"]["choosing"] is False
 
 
 def test_the_tailnet_gets_its_address_and_what_is_wrong_with_it_stays_said():

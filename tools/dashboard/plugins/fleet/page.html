@@ -128,8 +128,8 @@
        </template>
        <p class="ra-choice-wrong" role="alert" data-testid="remote-access-choice-error" x-show="choiceError" x-text="choiceError"></p>
        <div class="ra-actions">
-        <button type="button" class="action-btn" :disabled="draft===mode() || busy" @click="applyMode()" x-text="draft==='autonomy' ? 'Publish' : 'Apply'"></button>
-        <button type="button" class="action-btn" @click="cancelChoice()">Cancel</button>
+        <button type="button" class="action-btn" :disabled="unchanged() || busy" @click="applyMode()" x-text="draft==='autonomy' ? 'Publish' : 'Apply'"></button>
+        <button type="button" class="action-btn" :disabled="busy" @click="cancelChoice()">Cancel</button>
        </div>
       </div>
      </template>
