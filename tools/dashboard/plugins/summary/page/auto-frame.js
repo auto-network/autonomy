@@ -13,6 +13,7 @@
  * - *room*, {left, width, feet}: where the flame of the app stands on the page, for the title beside it. The page has it as --auto-left, --auto-width and
  *   --auto-feet (from its top). One that doesn't name --auto-feet knows nothing of it: it begins below the flame.
  *   *lands*: when the flame comes to rest there. Until then <html> has the class auto-lands, for a title that is only said then.
+ * - *tell*(message): handed to the page that stands there, and again to each one put in its place.
  * - *pull*(what, d), only where it is given: a finger of theirs that comes up from the lowest 78 points, while the control there is away (control.js):
  *   'begin', 'move' with how far it is up, 'end' or 'cancel'. A tap there, and a finger that goes another way, stay with the page. *control* tells the
  *   frame whether it is there and how high it stands; the page has that as --auto-control, for its last lines.
@@ -149,7 +150,7 @@
   }
 
   function open(place, o) {
-    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false, name = '', asked = 0, room = o.room || null, lands = o.lands || 0, finger = 0, there = { up: true, height: 0 }, fixture = null, waits = 0, marks = null, how = '', seq = 0;
+    var frame = null, coming = null, html = null, state = null, told = '', tapped = 0, closed = false, name = '', asked = 0, room = o.room || null, lands = o.lands || 0, finger = 0, there = { up: true, height: 0 }, fixture = null, waits = 0, marks = null, extra = null, how = '', seq = 0;
     function knows(f) { return f._html.indexOf('--auto-feet') > 0; }
     function below(f) { var y = room && !knows(f) ? room.feet : 0; f.style.top = y + 'px'; f.style.height = 'calc(100% - ' + y + 'px)'; }
     function stands(f) { below(f); f._room = room; if (knows(f)) f.contentWindow.postMessage({ type: 'auto:room', room: room }, '*'); }
@@ -173,11 +174,12 @@
       if (name) f.name = name; f.setAttribute('sandbox', SANDBOX); f.setAttribute('referrerpolicy', 'no-referrer'); f.setAttribute('allow', NOTHING); f.setAttribute('title', o.title || 'Auto');
       f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;visibility:hidden'; f._html = html; below(f); f._room = room; f.srcdoc = whole(html, state, f._key, knows(f) ? room : null, lands, !!o.pull, !!o.places); lands = 0;
       f.onload = function () {
-        f.onload = null; if (closed || coming !== f) return; drop(frame); frame = f; coming = null; seq = 0; f.style.visibility = ''; letter(f, html); if (f._room !== room) stands(f); stand(f); if (marks) mark(marks);
+        f.onload = null; if (closed || coming !== f) return; drop(frame); frame = f; coming = null; seq = 0; f.style.visibility = ''; letter(f, html); if (f._room !== room) stands(f); stand(f); if (marks) mark(marks); if (extra) say(extra);
         if (state !== was) tell(); else shows();                         // it changed while this was loading
       };
       place.appendChild(f);
     }
+    function say(m) { if (frame) frame.contentWindow.postMessage(m, '*'); }
     function mark(m) { marks = m; if (o.places && frame) frame.contentWindow.postMessage({ type: 'auto:mark', mark: m }, '*'); }
     function anew(now, as) {
       clearTimeout(waits); waits = 0; if (closed || !fixture) return;
@@ -199,7 +201,7 @@
       to = page(d.href); if (!to) return; if (o.went) o.went(to); else window.top.location.href = to;
     }
     addEventListener('message', heard);
-    return { anew: anew, mark: mark, control: function (up, height) { there = { up: !!up, height: Math.max(0, +height || 0) }; if (there.up && finger) { clearTimeout(finger); finger = 0; } stand(frame); }, room: function (r) { if (JSON.stringify(r) === JSON.stringify(room)) return; room = r; if (frame) stands(frame); }, close: function () { closed = true; clearTimeout(asked); clearTimeout(waits); clearTimeout(finger); finger = 0; feed.close(); removeEventListener('message', heard); drop(frame); drop(coming); frame = coming = null; } };
+    return { anew: anew, mark: mark, tell: function (m) { extra = m; say(m); }, control: function (up, height) { there = { up: !!up, height: Math.max(0, +height || 0) }; if (there.up && finger) { clearTimeout(finger); finger = 0; } stand(frame); }, room: function (r) { if (JSON.stringify(r) === JSON.stringify(room)) return; room = r; if (frame) stands(frame); }, close: function () { closed = true; clearTimeout(asked); clearTimeout(waits); clearTimeout(finger); finger = 0; feed.close(); removeEventListener('message', heard); drop(frame); drop(coming); frame = coming = null; } };
   }
   window.AutoFrame = { open: open, watch: watch, page: page };
 })();

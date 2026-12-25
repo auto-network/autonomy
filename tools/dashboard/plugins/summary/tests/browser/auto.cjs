@@ -7,9 +7,11 @@ const q = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detai
 const org = (id, name) => ({id, name, updated_at: at(5), messages: [], topics: [{id: 'p-' + id, label: 'Desk', title: 'Desk', now: '', source: src('Desk'), asks: [q('a' + id), q('b' + id)]}]});
 const A = {org: 'lib', to: {ref: 's7@alpha', label: 'Auto'}, state: 'idle', design: '11111111-2222-4333-8444-555555555555', machine: 'alpha', lines: []};
 const state = auto => ({version: 'x', generated_at: at(0), selected: {org: 'lib', topic: 'p-lib'}, orgs: [org('lib', 'Library'), org('shed', 'Shed')], ...(auto ? {auto} : {})});
-const server = http.createServer((r_, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener("error",e=>bad.push(e.message));window.gone=[];window.sent=[];window.did=[];window.seen=[];window.FIXTURE=' + JSON.stringify(state(r_.url === '/off' ? null : A)).replace(/</g, '\\u003c') + `;
+/* the numbers of the columns above an item's history, as /api/tokens/hours answers */
+const asked = []; let answer = null;
+const server = http.createServer((r_, r) => { if (r_.url === '/api/tokens/hours') { let b = ''; r_.on('data', c => b += c); r_.on('end', () => { asked.push(JSON.parse(b)); r.statusCode = answer ? 200 : 500; r.end(JSON.stringify(answer || {})); }); return; } r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener("error",e=>bad.push(e.message));window.gone=[];window.sent=[];window.did=[];window.seen=[];window.FIXTURE=' + JSON.stringify(state(r_.url === '/off' ? null : A)).replace(/</g, '\\u003c') + `;
   window.SUMMARY_TRANSPORT={message:m=>{sent.push(m);return window.fail?Promise.reject(Object.assign(new Error('HTTP 409'),{status:409,data:{error:'Auto\\u2019s session has ended; nothing was sent'}})):new Promise(ok=>setTimeout(()=>ok({key:'s7@tag:1',delivered:true}),150))},seen:m=>{seen.push(m);return Promise.resolve()},dismissMessage:m=>{gone.push(m);return window.fail?Promise.reject(new Error('HTTP 500')):Promise.resolve({ok:true})},answer:()=>Promise.resolve({ok:true}),upload:(ref,f)=>Promise.resolve({name:f.name,path:'/x/'+f.name,rel_path:'.uploads/'+f.name,mime:f.type,size:f.size,session:ref})};
-  window.AutoFrame={watch:(o,f)=>{did.push('watch '+o.machine);window.tell=f;setTimeout(()=>f({mood:'calm',face:${JSON.stringify(FACE('orange'))}},'r1'),50);return {close:()=>did.push('unwatch')}},open:(p,o)=>{did.push('open '+o.design.slice(0,4)+' '+o.machine);window.failed=o.failed;window.went=o.went;p.textContent='AUTOS PAGE';return {close:()=>did.push('close')}}}</script>` + page); });
+  window.AutoFrame={watch:(o,f)=>{did.push('watch '+o.machine);window.tell=f;setTimeout(()=>f({mood:'calm',face:${JSON.stringify(FACE('orange'))}},'r1'),50);return {close:()=>did.push('unwatch')}},open:(p,o)=>{did.push('open '+o.design.slice(0,4)+' '+o.machine);window.failed=o.failed;window.went=o.went;p.textContent='AUTOS PAGE';window.told=window.told||[];return {close:()=>did.push('close'),tell:m=>told.push(m)}}}</script>` + page); });
 (async () => {
   await new Promise(k => server.listen(0, '127.0.0.1', k)); const url = 'http://127.0.0.1:' + server.address().port + '/', out = {}, t = await require('./touch.cjs').open('front-page-auto-' + process.pid);
   const eq = (n, a, b) => { out[n] = JSON.stringify(a) === JSON.stringify(b); if (!out[n]) console.log(n, JSON.stringify(a)); }, js = x => t.js(x);
@@ -60,6 +62,19 @@ const server = http.createServer((r_, r) => { r.setHeader('Content-Type', 'text/
     await js('window.fail=true;0'); await t.tap('.au .send'); await t.wait(500); eq('it has ended: said, and the words are back', [await js(`document.querySelector('.au .tx').innerText`), /has ended/.test(await js(`[...document.querySelectorAll('.toast.on')].map(e=>e.innerText).join()`))], ['Not yet sent', true]);
     await hear({unreadable: true}); await t.wait(200); eq('it can\'t be read for a moment: nothing moves, the words stay', [await shows('.au'), await shows('.au-b'), await js(`document.querySelector('.au .tx').innerText`)], [true, true, 'Not yet sent']);
     await hear(null); await t.wait(200); eq('switched off while it is open: the page is back', [await shows('.au-b'), await shows('.au'), await shows('.stack .card')], [false, false, true]);
+    // the columns above an item's history: the names of sessions come from the page's state, the numbers go into the frame
+    const P = (more) => JSON.stringify({mood: 'calm', pieces: [{name: 'Shelves', sessions: ['s1@alpha', 's2@Home', 7, '']}, {name: 'Till', sessions: ['s3@alpha']}, {name: 'Letters'}, {name: 'Heating', sessions: []}], ...more});
+    const HOURS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0.4, 1.4, 0.2], told = () => js('told');
+    answer = {from: 1000, items: {Shelves: HOURS, Till: null}, missing: []}; asked.length = 0; await go(); await js(`window.every=[];const later=setTimeout;window.setTimeout=(f,ms)=>ms===3e5?every.push(f):later(f,ms);0`);
+    await js(`tell(${P()},'r2')`); await t.wait(300); eq('nothing is asked while their page is closed', asked, []);
+    await t.tap('.au-b'); await t.wait(500);
+    eq('opened: asked once, for all items that have sessions', asked, [{items: {Shelves: ['s1@alpha', 's2@Home'], Till: ['s3@alpha']}}]);
+    eq('the frame is told, and an item nobody can count is left out', (await told()).slice(-1), [{type: 'auto:hours', from: 1000, hours: {Shelves: HOURS}}]);
+    await js(`tell(${P({headline: 'Other words'})},'r3')`); await t.wait(300); eq('other words on their page: nothing is asked again', asked.length, 1);
+    answer = {from: 4600, items: {Shelves: HOURS, Till: HOURS}, missing: ['Home']}; await js('every.pop()()'); await t.wait(400);
+    eq('five minutes on it is asked again, and while a computer is silent no item has any', [asked.length, (await told()).slice(-1)], [2, [{type: 'auto:hours', from: 4600, hours: {}}]]);
+    answer = null; await js('every.pop()()'); await t.wait(400); const n = (await told()).length; eq('an answer that fails says nothing, and the next is still due', [asked.length, await js('every.length')], [3, 1]);
+    await t.tap('.au-b'); await t.wait(700); await js('every.pop()()'); await t.wait(400); eq('closed: nothing more is asked', [asked.length, await js('every.length'), (await told()).length], [3, 0, n]);
     eq('no errors', await js('bad'), []);
     const failed = Object.entries(out).filter(([, ok]) => ok !== true).map(f => f[0]); assert.deepEqual(failed, []); console.log('PASS front page auto (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); server.close(); }

@@ -67,9 +67,31 @@
     over.moves = [place, low].map(function (e) { return shows ? moves(e, BELOW, HERE, { ms: 360, wait: 60, up: 1 }) : moves(e, HERE, BELOW, { ms: 260 }); })
       .concat(shows ? moves(top, { opacity: 1 }, { opacity: 0 }, { ms: 160 }) : moves(top, { opacity: 0 }, { opacity: 1 }, { ms: 200, wait: 90, up: 1 }));
   }
+  /* The columns by the hour above an item's history: what the sessions of each item used. Their names stand in the page's state; the numbers are fetched
+   * here and handed into the frame, which asks for nothing. Only while their page is looked at, or is about to be: at once, and every five minutes.
+   * An item nobody can count has none, and so has every one while a computer of theirs doesn't answer: too little is never shown. */
+  var EVERY = 5 * 60e3, items = null, asItems = '', hours = null, hoursAt = 0, hoursT = 0, counts = 0;
+  function sessions(s) {
+    var out = Object.create(null), n = 0; (s && Array.isArray(s.pieces) ? s.pieces : []).forEach(function (p) {
+      if (n >= 30 || !p || typeof p.name !== 'string' || !p.name || p.name.length > 200 || out[p.name] || !Array.isArray(p.sessions)) return;
+      var l = p.sessions.filter(function (x) { return typeof x === 'string' && x && x.length <= 300; }).slice(0, 40); if (l.length) { out[p.name] = l; n++; }
+    }); return n ? out : null;
+  }
+  function hand(f) { if (f && hours && Date.now() - hoursAt < EVERY) f.tell(hours); }
+  function count() {
+    clearTimeout(hoursT); var n = ++counts; if (!items || !(on || soon) || document.hidden) return; hoursT = setTimeout(count, EVERY);
+    fetch('/api/tokens/hours', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: items }) })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (r) {
+        if (n !== counts) return; var told = {}; if (!(r.missing || []).length) Object.keys(r.items || {}).forEach(function (k) { if (r.items[k]) told[k] = r.items[k]; });
+        hours = { type: 'auto:hours', from: r.from, hours: told }; hoursAt = Date.now(); hand(open_); if (soon) hand(soon.f);
+      }).catch(function () { if (n === counts) hours = null; });      /* no columns: the page says all the rest */
+  }
   /* its state and which version it is, also while the page behind the button is closed */
-  function state(s, revision) { face = safe(s && s.face); page = String(revision || '') || page; if (on && page) kept(LAST, page); button(); }
-  function look() { if (watch) watch.close(); watch = A && window.AutoFrame ? AutoFrame.watch({ design: A.design, machine: A.machine }, state) : null; }
+  function state(s, revision) {
+    face = safe(s && s.face); page = String(revision || '') || page; if (on && page) kept(LAST, page); button();
+    items = sessions(s); var now = JSON.stringify(items); if (now !== asItems) { asItems = now; hours = null; count(); }
+  }
+  function look() { if (watch) watch.close(); items = hours = null; asItems = ''; counts++; watch = A && window.AutoFrame ? AutoFrame.watch({ design: A.design, machine: A.machine }, state) : null; }
   function leave(to) { window.top.location.href = to; }
   /* A note opens over Auto's page, as from every card: something to talk about. Done leads back to where they were. */
   function note(to) { return !!window.DocumentView && !!DocumentView.link && DocumentView.link(to, { onopen: button, onclose: button }, function () { leave(to); }); }
@@ -84,7 +106,7 @@
     stands();
   }
   function front() { if (window.CardTalk) CardTalk.close(true); on = true; sv().classList.add('au-on'); }
-  function stands() { if (page) kept(LAST, page); button(); drawn = ''; lines(); if (voice) voice.opened(); }
+  function stands() { if (page) kept(LAST, page); button(); drawn = ''; lines(); if (voice) voice.opened(); hand(open_); count(); }
 
   /* The front page opens on it: when they come home (the app says so), when they had it open, and when they were away for half an hour. It is drawn
    * out of sight, and comes to the front once it stands. Until then the page is as ever; it stays so when Auto's page can't be read or takes too long,
@@ -107,7 +129,7 @@
       state: function () { if (soon === s) setTimeout(function () { if (soon !== s) return; if (!free()) { drop_(); return; }
         clearTimeout(lateT); asked = 0; soon = null; open_ = s.f; front(); sv().classList.remove('au-soon'); stands(); }, 150); },       /* its fonts are in by then */
       failed: function () { if (soon === s) drop_(); } });
-    lateT = setTimeout(function () { if (soon === s) drop_(); }, LATE - (Date.now() - asked));
+    count(); lateT = setTimeout(function () { if (soon === s) drop_(); }, LATE - (Date.now() - asked));
   }
   function home() { settle(); asked = Date.now(); touched = false; ahead(); }
   ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (n) { addEventListener(n, function () { touched = true; }, { capture: true, passive: true }); });
@@ -115,7 +137,7 @@
   addEventListener('pagehide', leaves);
   document.addEventListener('visibilitychange', function () { 
     if (document.hidden) { unseen = unseen || !!soon; leaves(); drop_(); return; }
-    var was = unseen; unseen = false; if (left && Date.now() - left >= AWAY) home(); else if (was) { asked = Date.now(); ahead(); } });
+    var was = unseen; unseen = false; if (on) count(); if (left && Date.now() - left >= AWAY) home(); else if (was) { asked = Date.now(); ahead(); } });
   /* once the page has gone to where they were: that stands behind it. Only in the page's first seconds, and what they touched since then counts:
    * who Auto is may be known late */
   function begins() {
