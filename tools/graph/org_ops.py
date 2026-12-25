@@ -1009,17 +1009,35 @@ def persona_pub_for_org(genesis_id: str) -> str | None:
     return None
 
 
-@functools.lru_cache(maxsize=1)
-def local_persona_pub() -> str | None:
-    """Read the operator's one configured persona from personal Settings."""
+def own_personas() -> dict[str, str]:
+    """``{genesis id: persona}`` of every organization this person is known in,
+    as their own store has it, in its order."""
     from . import settings_ops
     from .schemas.network_identity import NETWORK_PERSONA_SET_ID
-    members = settings_ops.read_owned_set(NETWORK_PERSONA_SET_ID, org=None).members
-    for member in members:
+    found = {}
+    for member in settings_ops.read_owned_set(NETWORK_PERSONA_SET_ID, org=None).members:
         value = member.payload.get("persona_pub") if isinstance(member.payload, dict) else None
         if isinstance(value, str) and value:
-            return value
-    return None
+            found[member.key] = value
+    return found
+
+
+#: By the own store's path. Only a persona is remembered: on a new computer this
+#: is asked long before there is one.
+_first_persona: dict[str, str] = {}
+
+
+def local_persona_pub() -> str | None:
+    """Read the operator's one configured persona from personal Settings."""
+    from .db import _org_db_path
+
+    own_store = str(_org_db_path("personal"))
+    if own_store not in _first_persona:
+        first = next(iter(own_personas().values()), None)
+        if first is None:
+            return None
+        _first_persona[own_store] = first
+    return _first_persona[own_store]
 
 
 def _seal_org_root_setting(slug: str, org_root, personal_seed: bytes) -> None:
