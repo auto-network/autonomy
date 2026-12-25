@@ -16669,13 +16669,13 @@ def _welcome_gate_open() -> bool:
 
 def _new_order() -> bool:
     """Whether the set-up runs in the new order: the name and picture first,
-    the password only at the final address (onboarding.new_order). An
-    unreadable switch is off."""
+    the password only at the final address (onboarding.new_order). It does
+    unless somebody switched it off; an unreadable switch is no such thing."""
     try:
         from tools.dashboard import feature_flags
-        return feature_flags.is_enabled("onboarding.new_order", default=False)
+        return feature_flags.is_enabled("onboarding.new_order", default=True)
     except Exception:
-        return False
+        return True
 
 
 def _fleet_waiting() -> bool:

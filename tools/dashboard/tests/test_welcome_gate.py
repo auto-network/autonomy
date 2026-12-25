@@ -528,7 +528,14 @@ def test_the_new_order_is_one_switch_and_the_page_gets_it_both_ways(test_client,
     assert "onboarding.new_order" in asked
 
 
-def test_an_unreadable_new_order_switch_is_off(test_client, monkeypatch):
+def test_a_new_computer_gets_the_new_order_and_a_row_can_switch_it_off(test_client, monkeypatch):
+    from tools.dashboard import feature_flags
+    for rows, on in (({}, True), ({"onboarding.new_order": {"enabled": False}}, False), ({"onboarding.new_order": {"enabled": True}}, True)):
+        monkeypatch.setattr(feature_flags, "_flags_snapshot", lambda org, _rows=rows: _rows)
+        assert f"data-new-order='{str(on).lower()}'" in test_client.get("/pages/welcome").text
+
+
+def test_an_unreadable_new_order_switch_changes_nothing(test_client, monkeypatch):
     from tools.dashboard import feature_flags
 
     def boom(name, default=False):
@@ -536,4 +543,4 @@ def test_an_unreadable_new_order_switch_is_off(test_client, monkeypatch):
             raise RuntimeError("no settings")
         return default
     monkeypatch.setattr(feature_flags, "is_enabled", boom)
-    assert "data-new-order='false'" in test_client.get("/pages/welcome").text
+    assert "data-new-order='true'" in test_client.get("/pages/welcome").text
