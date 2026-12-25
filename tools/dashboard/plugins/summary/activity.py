@@ -347,10 +347,11 @@ def local_entries(cutoff: str | None, limit: int = 200) -> list[dict]:
     from agents import dispatch_db
     conn = dispatch_db._get_conn()
     try:
-        sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir, librarian_type "
-               "FROM dispatch_runs WHERE librarian_type IN (?, ?)" + (" AND completed_at >= ?" if cutoff else "")
-               + " ORDER BY completed_at DESC LIMIT ?")
         types = (LIBRARIAN_TYPE, WAITING_TYPE, ATTENTION_TYPE)
+        sql = ("SELECT id, status, reason, started_at, completed_at, duration_secs, output_dir, librarian_type "
+               f"FROM dispatch_runs WHERE librarian_type IN ({', '.join('?' * len(types))})"
+               + (" AND completed_at >= ?" if cutoff else "")
+               + " ORDER BY completed_at DESC LIMIT ?")
         params = (*types, cutoff, limit) if cutoff else (*types, limit)
         rows = conn.execute(sql, params).fetchall()
     finally:
