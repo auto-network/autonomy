@@ -23,7 +23,7 @@ from tools.network.ledger.fold import (
     R_PERSONA_EXISTS,
 )
 
-from .conftest import Sim, key
+from .conftest import Sim, check_ancestors_only, key
 
 
 def _org(threshold=1):
@@ -95,6 +95,21 @@ def test_the_carried_claim_must_verify_under_the_invitee_key_at_its_position():
     misplaced = sim.emit(steward, payload)
     assert sim.fold().reasons[misplaced] == R_ADMISSION_POSITION
     assert forged.event_id == claim.event_id
+
+
+def test_a_claim_made_beside_the_admission_is_refused_and_not_looked_into():
+    """The claim's place is in this ledger, but not among the admission's
+    ancestors. The admission's state must not depend on it: a ledger that
+    doesn't have that branch says the same."""
+    sim, steward = _org()
+    ik = KeyPair.generate()
+    invite = sim.invite(steward, "member", invite_key=ik)
+    before = sim.ledger.heads()
+    sim.role_define(sim.root, "extra", ["link:publish"], requires="self", parents=before)
+    claim = _staged_claim(sim, invite, ik)          # made after "extra"
+    beside = _admission(sim, steward, claim, [steward], parents=before)
+    check_ancestors_only(sim.ledger, [beside])
+    assert sim.fold(heads=[beside]).reasons[beside] == R_ADMISSION_POSITION
 
 
 def test_threshold_author_and_double_admission_rules():

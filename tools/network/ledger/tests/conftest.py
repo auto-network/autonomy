@@ -9,6 +9,7 @@ explicit ``parents`` instead of the current heads.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import random
 
 import pytest
@@ -446,3 +447,62 @@ def NO_RECIPIENT(genesis_id):
     recipient). Production foundings pass the personal-store anchor's
     recipient (auto-j7zm6)."""
     return None
+
+
+# -- a state depends on nothing but its heads' ancestors ---------------------------
+
+
+def _answers(state, ids, personas):
+    """What a state says when asked, beside its tables."""
+    def may(author, claim_id):
+        try:
+            return state.may_revoke_member(author, claim_id)
+        except Exception as exc:  # noqa: BLE001 - a refusal is an answer too
+            return type(exc).__name__
+    return (
+        [state.precedes(a, b) for a, b in itertools.product(ids, ids)],
+        [state.claim_revoked(p) for p in personas],
+        [may(a, m) for a in personas for m in sorted(x.claim_id for x in state.members.values())],
+    )
+
+
+def check_ancestors_only(ledger, heads) -> None:
+    """The state at *heads* in the whole ledger is the one in a ledger that
+    holds only their ancestors, also after ``let_go``. Kept states of a private
+    group's chain are carried over to the next chain because of this."""
+    whole = fold(ledger, heads=list(heads))
+    keep = ledger.ancestry(heads)
+    small = Ledger()
+    small.ingest([e for e in ledger.events() if e.event_id in keep])
+    alone = fold(small, heads=list(heads))
+
+    def tables(state):
+        return {k: v for k, v in vars(state).items() if k != "_folder"}
+
+    ids = sorted(keep)[:5] + sorted(ledger.all_ids() - keep)[:1]
+    personas = sorted(alone.claimed_personas) + [alone.root, "00" * 32]
+    expected = (alone.fingerprint(), tables(alone), _answers(alone, ids, personas))
+    assert (whole.fingerprint(), tables(whole), _answers(whole, ids, personas)) == expected
+    whole.let_go(ledger)
+    assert (whole.fingerprint(), tables(whole), _answers(whole, ids, personas)) == expected
+
+
+@pytest.fixture(autouse=True)
+def every_ledger_is_checked_for_ancestors_only(monkeypatch):
+    """Runs behind every test here, on the largest ledgers it built."""
+    made, init = [], Ledger.__init__
+
+    def remember(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(Ledger, "__init__", remember)
+    yield
+    monkeypatch.setattr(Ledger, "__init__", init)
+    rng = random.Random(7)
+    largest = sorted((x for x in made if type(x) is Ledger and len(x.all_ids()) > 3),
+                     key=lambda x: -len(x.all_ids()))[:2]
+    for ledger in largest:
+        ids = sorted(ledger.all_ids())
+        for heads in [(i,) for i in rng.sample(ids, min(6, len(ids)))] + [tuple(rng.sample(ids, 2))]:
+            check_ancestors_only(ledger, heads)

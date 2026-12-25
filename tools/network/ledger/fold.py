@@ -980,6 +980,9 @@ class _Folder:
             return R_ADMISSION_BAD_CLAIM
         if claim.type != "member.claim":
             return R_ADMISSION_BAD_CLAIM
+        # Needed for kept states too: the carried claim is no entry of the chain,
+        # so only this keeps its ancestry, read below, within ctx. Without it a
+        # state would depend on more than its heads' ancestors.
         if any(parent not in ctx for parent in claim.parents):
             return R_ADMISSION_POSITION
         if claim.hlc.ts > event.hlc.ts:
