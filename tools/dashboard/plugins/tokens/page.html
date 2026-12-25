@@ -71,7 +71,7 @@
 <div class="sheet" x-cloak x-show="open" role="dialog" aria-modal="true"><template x-if="open"><div>
   <button class="back" @click="open=null;unsaved=''">‹ Tokens</button>
   <h1 x-text="title()"></h1>
-  <p class="say sm" style="padding:6px 0" x-show="said()" x-text="said()"></p>
+  <p class="say sm" style="padding:6px 0" x-show="said()&&open.what!=='plan'" x-text="said()"></p>
 
   <template x-if="open.what==='agent'"><div>
    <div class="sub" x-text="[dayName(day),W.runs(it().runs[day]),value(it())].join(' · ')"></div>

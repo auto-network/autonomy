@@ -203,12 +203,15 @@ def with_reading(points: list[dict[str, Any]], at: float, used: float, ends: int
     """*points* with one more reading of the week, or None when it says nothing
     new. Only a changed percentage is kept, for :data:`HISTORY_KEPT_S`, and the
     last one before that, which is what the first day began with."""
+    at = int(at)
     if points:
         last = points[-1]
-        if at <= last["at"] or (last["used_percent"] == used and same_week(last.get("resets_at"), ends)):
+        if at < last["at"] or (last["used_percent"] == used and same_week(last.get("resets_at"), ends)):
             return None
+        if at == last["at"]:            # two in one second: the later one holds
+            points = points[:-1]
     old = [p for p in points if p["at"] < at - HISTORY_KEPT_S]
-    kept = old[-1:] + points[len(old):] + [{"at": int(at), "used_percent": used, **({"resets_at": int(ends)} if ends is not None else {})}]
+    kept = old[-1:] + points[len(old):] + [{"at": at, "used_percent": used, **({"resets_at": int(ends)} if ends is not None else {})}]
     return kept[-HISTORY_MOST:]
 
 
