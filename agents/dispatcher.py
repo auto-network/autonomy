@@ -499,6 +499,7 @@ def run_bd(
     global _no_tracker_said
     if beads_dir is _INFER_BEADS_DIR:
         beads_dir = _beads_dir_for_args(args)
+    looks = beads_dir is None and (args[0] == "query" or args[:2] == ["config", "get"])
     try:
         from tools.data_paths import beads_client_env
         env = {**os.environ, **beads_client_env(beads_dir)}
@@ -514,7 +515,7 @@ def run_bd(
         )
         if result.returncode != 0:
             stderr = result.stderr.strip()
-            if args[0] == "query" and beads_dir is None and "no beads database found" in stderr:
+            if looks and "no beads database found" in stderr:
                 if not _no_tracker_said:
                     print("  No task tracker on this computer. It is looked for again each time; this is said once.",
                           file=sys.stderr)
@@ -525,7 +526,7 @@ def run_bd(
             if check:
                 raise BdCommandError(args, result.returncode, stderr)
             return ""
-        if args[0] == "query" and beads_dir is None and _no_tracker_said:
+        if looks and _no_tracker_said:
             print("  The task tracker is there now.", file=sys.stderr)
             _no_tracker_said = False
         return result.stdout.strip()

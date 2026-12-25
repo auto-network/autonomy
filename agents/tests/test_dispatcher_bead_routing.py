@@ -174,6 +174,7 @@ def test_a_computer_without_a_tracker_says_so_once(org_tree, monkeypatch, capsys
 
     assert "No task tracker on this computer" in said()
     assert said() == said() == ""
+    assert said(("config", "get", "issue_prefix")) == ""        # asked too where an organization has its own
     # Another trouble, a write, or an organization's own tracker is said each time.
     assert "failed" in said(("update", "auto-1", "-s", "open"))
     assert "failed" in said(where=org_tree.anchore) and "failed" in said(where=org_tree.anchore)
