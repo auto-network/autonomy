@@ -19,15 +19,20 @@ import logging
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
-from tools.graph import attention, ops, org_ops
+from tools.graph import attention, ops
 
 logger = logging.getLogger(__name__)
 
 
 def _me(org: str) -> set[str]:
-    """Every name under which this computer's operator writes in *org*."""
-    from tools.dashboard import server
-    personas = {server._org_operator_persona(org), org_ops.local_persona_pub()} - {None, ""}
+    """Every name under which the operator writes in *org*, or has written: all
+    the personas they keep for themselves. What was filed carries the one that
+    was theirs then, and not always the one of its organization."""
+    from tools.dashboard import server, session_visibility
+    from tools.graph import settings_ops
+    from tools.graph.schemas.network_identity import NETWORK_PERSONA_SET_ID
+    kept = {m.payload.get("persona_pub") for m in settings_ops.read_owned_set(NETWORK_PERSONA_SET_ID, org=None).members if isinstance(m.payload, dict)}
+    personas = {*kept, server._org_operator_persona(org), *session_visibility.own_personas(org)} - {None, ""}
     return personas | {"operator"} if personas else set()
 
 
@@ -150,13 +155,19 @@ async def _everybody(org: str | None, query: list[tuple[str, str]], seconds: flo
     return [local, *(o["data"] for o in others if "data" in o)], [o for o in others if "error" in o]
 
 
+def _told(line: dict) -> tuple[bool, bool]:
+    """How well a line says where it was said: a transcript that came from
+    another computer doesn't name it, the one it ran on does."""
+    return bool(line.get("source_id")), "@" in (line.get("session") or "")
+
+
 def _once(lines: list[dict]) -> list[dict]:
     """What they wrote on the front page is known to every computer; the one
     that has the transcript says the turn."""
     best: dict[tuple, dict] = {}
     for line in lines:
         key = (line.get("org"), line["id"])
-        if key not in best or (line.get("source_id") and not best[key].get("source_id")):
+        if key not in best or _told(line) > _told(best[key]):
             best[key] = line
     return sorted(best.values(), key=lambda line: (attention.epoch(line["at"]), line["session"], line["id"]))
 

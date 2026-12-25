@@ -58,7 +58,7 @@ class Known:
     answers: list[tuple[str, dict]] = field(default_factory=list)
     me: set[str] = field(default_factory=set)       # the operator's personas; none known: nobody else writes here
     briefed: set[str] = field(default_factory=set)  # sessions that another session started
-    others: set[str] = field(default_factory=set)   # sessions that belong to another member
+    others: set[str] = field(default_factory=set)   # sessions here that belong to another member
     machine: str = ""                               # this computer, as sessions are addressed
     owner: bool = False                             # the operator themselves asks, not one of an organization's sessions
 
@@ -230,7 +230,7 @@ def _sources(db, start: str = "", end: str = "") -> dict[str, dict]:
     out = {}
     for r in db.conn.execute(
             "SELECT id, last_activity_at, json_extract(metadata, '$.session_type'), json_extract(metadata, '$.tmux_session'), "
-            "json_extract(metadata, '$.container_name'), json_extract(metadata, '$.session_id'), json_extract(metadata, '$.timers'), json_extract(metadata, '$.filed_once_since') "
+            "json_extract(metadata, '$.container_name'), json_extract(metadata, '$.session_id'), json_extract(metadata, '$.timers'), json_extract(metadata, '$.filed_once_since'), file_path IS NOT NULL "
             "FROM sources WHERE type = 'session' AND (? = '' OR last_activity_at >= ? OR last_activity_at IS NULL) AND (? = '' OR created_at < ?)",
             (start, start, end, end)):
         kind, container = r[2], str(r[4] or "")
@@ -239,7 +239,7 @@ def _sources(db, start: str = "", end: str = "") -> dict[str, dict]:
             continue
         out[r[0]] = {"id": r[0], "last": r[1] or "", "where": "session" if kind in ("terminal", "chatwith") else "terminal",
                      "name": r[3] or container or r[5] or "host", "uuid": r[5] or "",
-                     "timers": set(json.loads(r[6])) if r[6] else set(), "once": r[7]}
+                     "timers": set(json.loads(r[6])) if r[6] else set(), "once": r[7], "here": bool(r[8])}
     return out
 
 
@@ -248,11 +248,29 @@ def _named(sources: dict[str, dict], session: str) -> set[str]:
     return {i for i, s in sources.items() if name and (i.startswith(name) or name in (s["name"], s["uuid"]))}
 
 
+def _of_another(known: Known, source: dict, persona: str) -> bool:
+    """Whether a turn of *source* was said in another member's session. A
+    transcript has its path only on the computer it ran on, and there the list
+    of sessions says whose it is. One that came from elsewhere may be from
+    another computer of the operator's or from a member's: that says the
+    persona its message was filed under. One that carries none, and whose whole
+    transcript carries none, is theirs."""
+    if source["here"]:
+        return source["name"] in known.others
+    return bool(persona and known.me) and persona not in known.me
+
+
+def _persona_of(db, source: str) -> str:
+    """The persona of a transcript, for a message of it that was filed without."""
+    row = db.conn.execute("SELECT persona_id FROM thoughts WHERE source_id = ? AND persona_id <> '' LIMIT 1", (source,)).fetchone()
+    return row[0] if row else ""
+
+
 def _like(word: str) -> str:
     return "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
 
 
-_COLUMNS = "SELECT id, source_id, content, turn_number, COALESCE(message_id, ''), created_at FROM thoughts"
+_COLUMNS = "SELECT id, source_id, content, turn_number, COALESCE(message_id, ''), created_at, COALESCE(persona_id, '') FROM thoughts"
 
 
 def _newest(db, start: str, end: str, among: Iterable[str]) -> list:
@@ -318,14 +336,18 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
     among = sources if only is None else only
     turns = (_newest(db, first, latest, among) if first and len(among) <= ONE_BY_ONE
              else _turns(db, first, latest, words, any_word, only))
-    for tid, sid, content, turn, message_id, at in turns:
+    for tid, sid, content, turn, message_id, at, persona in turns:
         source = sources.get(sid)
         if source is None or message_id.startswith("supersedes:") or not everything and _plainly_sent(content):
             continue
         # A timer's text always comes through the queue. What the operator typed
         # to a session that waited has an id of its own, also with the same words.
         said, why, in_queue = read(content), "", message_id.startswith("claude-queued-user:")
-        if source["name"] in known.others:
+        if not persona and not source["here"]:
+            if "persona" not in source:
+                source["persona"] = _persona_of(db, sid)
+            persona = source["persona"]
+        if _of_another(known, source, persona):
             # What is said in a member's session stays with them: a session that
             # asks learns that something was left out, and neither the words nor,
             # by searching, whether they are there.
@@ -380,8 +402,8 @@ def lines(db, known: Known, *, start: datetime | None = None, end: datetime | No
         if where and line["where"] != where or words and not (any if any_word else all)(w.lower() in low for w in words):
             continue
         to = line.pop("to", "") or line.get("session") or ""
-        if "@" not in to and line.get("source") and known.machine:
-            to = f"{to}@{known.machine}"            # its transcript is here, so it ran here
+        if "@" not in to and known.machine and (sources.get(line.get("source") or "") or {}).get("here"):
+            to = f"{to}@{known.machine}"
         out.append({"id": line_id(line["at"], line.get("original") or line["text"] or " ".join(line["files"])), "at": line["at"],
                     "where": line["where"], "about": line["about"], "session": to, "source_id": line.get("source") or "",
                     "turn": line.get("turn"), "text": line["text"], "files": line["files"],

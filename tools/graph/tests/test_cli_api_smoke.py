@@ -1169,7 +1169,7 @@ def test_cmd_attention_routes_through_api(
     monkeypatch.setenv("GRAPH_ORG", "autonomy")
     monkeypatch.setattr("tools.dashboard.operator_words._machines", list)
     db = GraphDB.open_org_db("autonomy", mode="rw")
-    src = Source(type="session", platform="claude", title="s", metadata={"session_type": "terminal", "container_name": "auto-1"})
+    src = Source(type="session", platform="claude", title="s", file_path="/sessions/s.jsonl", metadata={"session_type": "terminal", "container_name": "auto-1"})
     db.insert_source(src)
     db.insert_thought(Thought(source_id=src.id, content="Oil the drills", role="user", turn_number=2))
     db.commit()

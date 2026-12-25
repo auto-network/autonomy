@@ -29,7 +29,7 @@ def _ago(minutes):
 
 def _said(org, name, *texts):
     db = GraphDB.open_org_db(org, mode="rw")
-    src = Source(type="session", platform="claude", title=name,
+    src = Source(type="session", platform="claude", title=name, file_path=f"/sessions/{name}.jsonl",
                  metadata={"session_id": f"uuid-{name}", "container_name": name, "session_type": "terminal"})
     db.insert_source(src)
     for n, text in enumerate(texts, 1):
@@ -128,6 +128,21 @@ def test_a_session_under_a_persona_of_the_operators_own_is_theirs(monkeypatch):
     monkeypatch.setattr(session_visibility, "own_personas", lambda org: {"mine"} if org == "boatlore" else set())
     assert operator_words._sessions("boatlore") == ({"auto-2"}, {"auto-3"})
     assert operator_words._sessions("beekeeping") == ({"auto-2"}, {"auto-3", "auto-4"})
+
+
+def test_all_personas_the_operator_keeps_are_theirs(monkeypatch):
+    from types import SimpleNamespace
+    from tools.dashboard import session_visibility
+    from tools.graph import settings_ops
+    rows = [SimpleNamespace(payload={"persona_pub": p}) for p in ("one", "two")]
+    monkeypatch.setattr(settings_ops, "read_owned_set", lambda set_id, org: SimpleNamespace(members=rows))
+    monkeypatch.setattr(srv, "_org_operator_persona", lambda org: "two")
+    monkeypatch.setattr(session_visibility, "own_personas", lambda org: frozenset({"three"}))
+    assert operator_words._me("boatlore") == {"one", "two", "three", "operator"}
+    rows.clear()
+    monkeypatch.setattr(srv, "_org_operator_persona", lambda org: None)
+    monkeypatch.setattr(session_visibility, "own_personas", lambda org: frozenset())
+    assert operator_words._me("boatlore") == set()
 
 
 def test_a_wrong_question_gets_a_plain_answer(ask):

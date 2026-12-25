@@ -28,16 +28,16 @@ def at(minute: int, hour: int = 10) -> str:
     return f"2026-12-28T{hour:02}:{minute:02}:00.250Z"
 
 
-def session(db, name="auto-1", kind="terminal", **meta) -> str:
-    src = Source(type="session", platform="claude", title=name,
+def session(db, name="auto-1", kind="terminal", here=True, **meta) -> str:
+    src = Source(type="session", platform="claude", title=name, file_path=f"/sessions/{name}-{len(meta)}.jsonl" if here else None,
                  metadata={"session_id": f"uuid-{name}", "container_name": name, "session_type": kind, **meta})
     db.insert_source(src)
     db.commit()
     return src.id
 
 
-def said(db, source, text, minute, turn=2, mid=None, hour=10, **meta):
-    t = Thought(source_id=source, content=text, role="user", turn_number=turn, message_id=mid, metadata=meta, created_at=at(minute, hour))
+def said(db, source, text, minute, turn=2, mid=None, hour=10, persona=None, **meta):
+    t = Thought(source_id=source, content=text, role="user", turn_number=turn, message_id=mid, metadata=meta, created_at=at(minute, hour), persona_id=persona)
     db.insert_thought(t)
     db.commit()
     return t.id
@@ -127,6 +127,24 @@ def test_a_members_words_stay_with_them_whichever_way_a_session_asks(db):
     assert first["text"] == "My own secret plan"                          # the operator's own computer shows it to the operator
     assert show(db, a_session, first["id"], turns=9) == []                # and that id leads a session nowhere
     assert "About your secret plan" in json.dumps(show(db, owner, first["id"], turns=9))
+
+
+def test_a_transcript_that_came_from_elsewhere_is_whose_its_messages_say(db):
+    """It has no path and no row in this computer's list of sessions."""
+    came = {who: session(db, f"auto-{who}", "host", here=False) for who in ("mine", "hers", "old")}
+    said(db, came["mine"], "Tar the hull", 1, persona=ME)
+    said(db, came["hers"], "Her own secret", 2, persona=HER)
+    said(db, came["hers"], "A secret filed without a persona", 2, hour=9)
+    said(db, came["old"], "Mend the sail", 3)                        # filed before messages carried a persona
+    said(db, session(db, "auto-here"), "Count the oars", 4, persona=ME)
+    asks, owner = Known(me={ME}, machine="Shed"), Known(me={ME}, machine="Shed", owner=True)
+    assert [(x["text"], x["session"]) for x in listing(db, asks, now=NOW, since="1d")["lines"]] == [
+        ("Tar the hull", "auto-mine"), ("Mend the sail", "auto-old"), ("Count the oars", "auto-here@Shed")]      # only what ran on Shed says so
+    assert texts(db, asks, words=["secret"], everything=True) == []
+    for known, hers in ((asks, ["", ""]), (owner, ["A secret filed without a persona", "Her own secret"])):
+        got = listing(db, known, now=NOW, since="1d", everything=True)["lines"]
+        assert [x["text"] for x in got if x.get("left_out") == "another member"] == hers and len(got) == 5
+        assert ("secret" in json.dumps([show(db, known, x["id"], turns=5) for x in got])) == known.owner
 
 
 OURS = [

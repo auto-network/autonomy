@@ -446,7 +446,7 @@ def test_what_was_typed_to_a_session_that_is_not_seen_is_not_given(world, monkey
     for name, org in (("auto-a", "alpha"), ("auto-m", "alpha"), ("auto-own", "alpha"), ("auto-b", "beta")):
         db = graph_db.GraphDB.create_org_db(org, type_="shared") if org not in made else graph_db.GraphDB.open_org_db(org, mode="rw")
         made.add(org)
-        src = Source(type="session", platform="claude", title=name, metadata={"session_type": "terminal", "container_name": name})
+        src = Source(type="session", platform="claude", title=name, file_path=f"/sessions/{name}.jsonl", metadata={"session_type": "terminal", "container_name": name})
         db.insert_source(src)
         db.insert_thought(Thought(source_id=src.id, content=f"SAID in {name}", role="user", turn_number=2))
         db.commit()
