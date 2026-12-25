@@ -475,6 +475,7 @@ function welcomeApp() {
       try { this.passkeySkipped = localStorage.getItem(this._skipKey()) === '1'; } catch (e) {}
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
+      this.takeUpBegun();
       if (this.comeBackHolds) this.comeBackHolds();
       // New order: the hold a link brought is taken out of the address line
       // before anything asks how the set-up stands.
@@ -483,6 +484,9 @@ function welcomeApp() {
         try { await keyPart.takeHold(); } catch (e) { /* the come-back page says what is there */ }
       }
       await this.refresh();
+      if (this.hasIdentity) this.forgetBegun();
+      else if (this.newOrder && this.heldName) this.refreshReach();       // what the choice proposes, as after Continue
+      if (this.$watch) this.$watch('reachChoice', () => this.keepBegun());
       if (this.lookWhetherBack) await this.lookWhetherBack();
       this.returnFrom = this.step === 'reach-wait' ? 2 : this.step;
       this.loadUpdatePref();
@@ -537,7 +541,7 @@ function welcomeApp() {
       try {
         var s = await (await fetch('/api/identity/status', { cache: 'no-store' })).json();
         this.hasIdentity = !!s.personal_identity;
-        this.userName = (s.personal_identity || {}).display_name || '';
+        this.userName = (s.personal_identity || {}).display_name || this.heldName || '';
         this.passkeysForHost = s.passkeys_for_host || 0;
         try {
           var ob = await (await fetch('/api/onboarding/state', { cache: 'no-store' })).json();
@@ -1356,7 +1360,37 @@ function welcomeApp() {
       if (this.hasIdentity) return;
       this.nameDraft = this.heldName;
       this.heldName = '';
+      this.keepBegun();
     },
+    // What was given before there is an account to keep it: the name, the
+    // picture and the ticked way in, in this browser only, so that a page
+    // loaded anew doesn't ask again. Gone once the account exists.
+    _begunKey() { return 'autonomy.welcome.begun:' + location.host; },
+    keepBegun() {
+      if (!this.newOrder || this.hasIdentity) return;
+      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null };
+      try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (e) {
+        // A photo may be too large to be kept; the rest isn't.
+        if (kept.picture) kept.picture = Object.assign({}, kept.picture, { own: '', photo: false });
+        try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (again) { /* it is asked again */ }
+      }
+    },
+    takeUpBegun() {
+      if (!this.newOrder) return;
+      var kept = null;
+      try { kept = JSON.parse(localStorage.getItem(this._begunKey()) || 'null'); } catch (e) { /* none */ }
+      if (!kept || typeof kept.name !== 'string' || !kept.name) return;
+      this.nameDraft = kept.name;
+      if (kept.on === true) { this.heldName = kept.name; this.userName = kept.name; }
+      if (['autonomy', 'local', 'tailscale'].indexOf(kept.way) !== -1) this.reachChoice = kept.way;
+      var P = window.AutonomyInitialsPicture, was = kept.picture;
+      if (P && was && typeof was === 'object') {
+        var own = /^data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+$/.test(was.own || '') ? was.own : '';
+        this.picture = Object.assign(P.defaults(kept.name), { own: own, photo: !!own && was.photo === true });
+        ['hue', 'size', 'type'].forEach((k) => { if (typeof was[k] === 'number' && isFinite(was[k])) this.picture[k] = was[k]; });
+      }
+    },
+    forgetBegun() { try { localStorage.removeItem(this._begunKey()); } catch (e) { /* nothing is kept there */ } },
     // New order, step 1: the name (and the picture) only; nothing is made yet.
     nameContinue() {
       var name = (this.nameDraft || '').trim();
@@ -1364,6 +1398,7 @@ function welcomeApp() {
       this.heldName = name;
       this.userName = name;
       if (this.picture) this.picture.name = name;
+      this.keepBegun();
       // What the choice proposes (this computer's name, the address) is asked
       // for now; before there is a key the step stays the choice either way.
       if (!this.reach) this.refreshReach();
@@ -1390,6 +1425,7 @@ function welcomeApp() {
       this.refreshReach();
       this.hasIdentity = true;
       this.heldUnfinished = true;
+      this.forgetBegun();
       var P = window.AutonomyInitialsPicture;
       if (P && this.picture) {
         this.picture.name = this.heldName;

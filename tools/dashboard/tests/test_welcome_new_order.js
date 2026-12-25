@@ -508,3 +508,69 @@ it('loaded anew after "Not now": what this browser remembers is known before a s
   assert.deepEqual([p.step, p.splashSeen], [4, true]);
   delete global.document;
 });
+
+/** One browser over several loads of the page: what it keeps, and init() as it runs. */
+function loads({ held = 'none', full = false } = {}) {
+  const kept = {};
+  return async (state = held) => {
+    const made = [];
+    const { p } = page({ held: state, key: { beginHeld: async (what) => { made.push(what); return { ok: true }; }, canCreatePasskey: () => true } });
+    global.localStorage = { getItem: (k) => (k in kept ? kept[k] : null), removeItem: (k) => { delete kept[k]; },
+      setItem: (k, v) => { if (full && v.length > 2000) throw new Error('QuotaExceeded'); kept[k] = v; } };
+    global.location.host = 'localhost';
+    global.document = { documentElement: { classList: { remove() {} } }, addEventListener() {}, visibilityState: 'visible', querySelector: () => null };
+    window.addEventListener = window.dispatchEvent = () => {};
+    window.AutonomyInitialsPicture = { defaults: (name) => ({ name, hue: 262, size: 0.42, type: 0, own: '', photo: false }), NOT_KEPT_LINE: '', notKept: () => false, save: async (x) => { made.push(x); }, noteNotKept() {} };
+    const answered = global.fetch;
+    global.fetch = async (url, options) => (url === '/api/identity/status'
+      ? { ok: true, json: async () => (state === 'none' ? {} : { personal_identity: { display_name: 'Maya Chen' } }) } : answered(url, options));
+    p.$root = { dataset: { newOrder: 'true' } };
+    p.loadUpdatePref = p.loadNamesIfRegistered = p.resumeSignin = async () => {};
+    p.asked = 0; p.refreshReach = async function () { this.asked++; this.reach = { recorded: false }; };
+    const watch = {}; p.$watch = (name, f) => { watch[name] = f; };
+    await p.init();
+    p.pick = (way) => { p.reachChoice = way; watch.reachChoice(); };
+    return { p, kept, made };
+  };
+}
+const PHOTO = 'data:image/jpeg;base64,' + 'A'.repeat(4000);
+
+it('loaded anew at the second step: name, picture and the ticked way in are there, and nobody is asked again', async () => {
+  const load = loads();
+  let { p } = await load();
+  assert.equal(p.step, 1);
+  p.nameDraft = ' Maya Chen '; p.picture = { name: '', hue: 120, size: 0.5, type: 1, own: PHOTO, photo: true };
+  p.nameContinue(); p.pick('tailscale');
+  let kept; ({ p, kept } = await load());
+  assert.deepEqual([p.step, p.heldName, p.userName, p.reachChoice, p.asked], [2, 'Maya Chen', 'Maya Chen', 'tailscale', 1]);
+  assert.deepEqual(p.picture, { name: 'Maya Chen', hue: 120, size: 0.5, type: 1, own: PHOTO, photo: true });
+  p.backToName();
+  ({ p } = await load());
+  assert.deepEqual([p.step, p.nameDraft, p.picture.own], [1, 'Maya Chen', PHOTO], 'Back is kept, too');
+  p.nameContinue();
+  await p.beginHeld();
+  assert.deepEqual(kept, {}, 'the account exists: nothing of it stays in the browser');
+});
+
+it('what was kept goes when the account was made elsewhere, and a photo too large is left out alone', async () => {
+  const load = loads({ full: true });
+  let { p, kept } = await load();
+  p.nameDraft = 'Maya Chen'; p.picture = { name: '', hue: 10, size: 0.5, type: 0, own: PHOTO, photo: true };
+  p.nameContinue();
+  ({ p, kept } = await load());
+  assert.deepEqual([p.step, p.picture.hue, p.picture.own, p.picture.photo], [2, 10, '', false]);
+  await load('elsewhere');
+  assert.deepEqual(kept, {});
+});
+
+it('something that is no name, no way and no picture is not taken up', async () => {
+  const load = loads();
+  const { p, kept } = await load();
+  for (const odd of ['{', '7', '{"name":7,"on":true}', '{"name":"","on":true}']) {
+    kept[p._begunKey()] = odd;
+    assert.equal((await load()).p.step, 1, odd);
+  }
+  kept[p._begunKey()] = JSON.stringify({ name: 'Maya', on: 'yes', way: 'elsewhere', picture: { own: 'x) url(//out.example', hue: 'red', photo: true } });
+  const again = (await load()).p;
+  assert.deepEqual([again.step, again.nameDraft, again.reachChoice, again.picture.own, again.picture.hue, again.picture.photo], [1, 'Maya', p.reachChoice, '', 262, false]);
+});
