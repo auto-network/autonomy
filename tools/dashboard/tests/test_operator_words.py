@@ -58,7 +58,7 @@ def ask(tmp_path, monkeypatch):
     _said("boatlore", "auto-2", "You mend sails. Begin.", "Use the blue thread")
     _said("boatlore", "auto-3", "Another member's words")
     _said("beekeeping", "auto-9", "Count the hives")
-    rows = {"boatlore": [(f"auto-1@tag:{MID}", {"to": "auto-1@Shed", "text": "Mend the sail", "at": _ago(29), "place": {"kind": "section", "about": "Sails"}})]}
+    rows = {"boatlore": [(f"auto-1@tag:{MID}", {"to": "auto-1@Shed", "text": "Mend the sail", "at": _ago(29.5), "place": {"kind": "section", "about": "Sails"}})]}
     real = graph_ops.read_set
 
     def read_set(set_id, *a, org=None, **k):

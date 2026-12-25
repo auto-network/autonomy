@@ -26,7 +26,7 @@ window.TOKENS_WORDS = {
   limit: 'Limit', credit: 'Credit', balance: 'Balance', resetsIn: 'Resets in', asOf: 'As of', figuresFrom: function (t) { return 'Figures from ' + t; },
   trouble: { refused: 'The key isn\u2019t accepted any more.', failed: 'No answer.', 'no-key': 'The key is missing.' },
   per: { daily: 'a day', weekly: 'a week', monthly: 'a month' },
-  noAnswer: function (names) { return 'No answer from ' + names.join(' and ') + ', so this is not everything.'; },
+  noAnswer: function (names) { return 'No answer from ' + names.join(' and '); },
   notLoaded: 'This can\u2019t be loaded right now.', notSaved: 'That wasn\u2019t saved. Try again.',
 };
 

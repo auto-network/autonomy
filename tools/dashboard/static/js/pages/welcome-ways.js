@@ -170,8 +170,8 @@
       var then = ' This address lets this browser in for 12 hours at most. After that, open it from your computer, with your password.';
       if (when === 'later') return 'Not now.' + (this.waysAtTheDoor() ? then : ' You can add one in your profile.');
       if (when === 'cannot') return this.waysAtTheDoor() ? 'This browser can’t make a passkey.' + then : 'This browser can’t make one here. You sign in with your password.';
-      return this.waysAtTheDoor() ? 'This address opens with a passkey: your face, your fingerprint or this device’s lock. Nothing to type or remember. Without one, it lets this browser in for 12 hours at most.'
-        : 'Your face, your fingerprint or this device’s lock. Nothing to type or remember.';
+      return this.waysAtTheDoor() ? 'This address opens with a passkey: your face, your fingerprint or this device’s lock. Without one, it lets this browser in for 12 hours at most.'
+        : 'Your face, your fingerprint or this device’s lock.';
     },
     waysPasskeyPossible() {
       var ob = window.AutonomyOnboarding;
