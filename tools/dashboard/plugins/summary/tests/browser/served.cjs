@@ -8,7 +8,11 @@ if (!names.includes('seam.js') || !names.includes('card-talk.js')) throw new Err
 const SERVER = ['again.js', 'orgs.js', 'seam.js'], code = n => '<script>' + fs.readFileSync(path.join(root, 'page', n), 'utf8') + '</script>';
 exports.scripts = names.filter(n => !SERVER.includes(n));
 exports.server = names.filter(n => SERVER.includes(n)).map(code).join('');
-const join = list => list.map(code).join('') + fs.readFileSync(path.join(root, 'page/summary-view.html'), 'utf8');
+/* the policy the dashboard sends with the page, first thing in the document: what it forbids there fails here as well */
+const py = fs.readFileSync(path.resolve(root, '../../server.py'), 'utf8'), rule = name => { const m = py.match(new RegExp(name + ' = \\(([\\s\\S]*?)\\n {4}\\)')); return [...m[1].matchAll(/"([^"]*)"/g)].map(x => x[1]).join(''); };
+exports.csp = rule('_CSP_FRONT_PAGE');
+const policy = `<meta http-equiv="Content-Security-Policy" content="${exports.csp.replace(/; frame-ancestors [^;]*/, '')}">`;
+const join = list => policy + list.map(code).join('') + fs.readFileSync(path.join(root, 'page/summary-view.html'), 'utf8');
 exports.page = join(exports.scripts);
 /* Every card was looked at since it last changed, in the order the state lists them: so that is the order they stand in. The section that opens
  * is still the first with a question. For a test that is about something else than the order (that is least_seen.cjs). */

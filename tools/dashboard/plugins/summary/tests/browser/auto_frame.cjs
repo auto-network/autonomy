@@ -2,7 +2,7 @@
 'use strict';
 const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert/strict'), root = path.resolve(__dirname, '../../../../../..');
 const code = fs.readFileSync(path.join(__dirname, '../../page/auto-frame.js'), 'utf8'), server_py = fs.readFileSync(path.join(root, 'tools/dashboard/server.py'), 'utf8');
-const CSP = [...server_py.match(/_CSP_FRAMEABLE = \(([\s\S]*?)\n {4}\)/)[1].matchAll(/"([^"]*)"/g)].map(m => m[1]).join('');
+const CSP = [...server_py.match(/_CSP_FRONT_PAGE = \(([\s\S]*?)\n {4}\)/)[1].matchAll(/"([^"]*)"/g)].map(m => m[1]).join('');
 const FONT = '/static/plugins/summary/page/fonts/hanken-grotesk-latin.woff2', PAGE = (extra = '') => `<!doctype html><html lang="en"><head><style>@font-face{font-family:H;src:url(${FONT}) format("woff2")}h1{font-family:H,monospace}body{height:3000px}h1{margin:0;height:60px;overflow:hidden}.go{display:block;height:120px}</style></head><body><h1 id="h"></h1><a class="go" id="a" href="/session/s1@alpha">Go</a>
 <script>window.N=Math.random();function draw(){document.getElementById('h').textContent=FIXTURE.headline}draw();
 addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!=='auto:state')return;FIXTURE=e.data.state;draw();tell()});

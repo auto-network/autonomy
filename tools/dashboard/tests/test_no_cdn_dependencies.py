@@ -75,7 +75,7 @@ def test_vendored_libs_present_and_nonempty():
 def test_csp_has_no_third_party_origins():
     from tools.dashboard import server
 
-    for csp in (server._CSPMiddleware._CSP, server._CSPMiddleware._CSP_FRAMEABLE):
+    for csp in (server._CSPMiddleware._CSP, server._CSPMiddleware._CSP_FRAMEABLE, server._CSPMiddleware._CSP_FRONT_PAGE):
         for directive in csp.split(";"):
             directive = directive.strip()
             if not directive.startswith(("script-src", "style-src", "default-src")):
