@@ -545,7 +545,7 @@ class FakeTmux:
                 return real.run(argv, *args, **kwargs)
             words = [w for w in argv[1:] if w != "-S"]
             if "send-keys" in words:
-                target = words[words.index("-t") + 1]
+                target = re.sub(r"^=(.*):$", r"\1", words[words.index("-t") + 1])       # tmux_route.exact: the session's whole name
                 self.log.append(("keys", target, tuple(words[words.index("-t") + 2:])))
                 return real.CompletedProcess(argv, 0, b"", b"")
             if "has-session" in words:
