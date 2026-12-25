@@ -47,7 +47,9 @@ desk 4
   after nine
 ```
 """
-PLAN = {"warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
+PLAN = {"at length": ("Start with the kiln: it is the one thing that can hurt somebody, and new people forget it most often of all.",
+                      "The doors come after that, since the desk can see them from outside. The note stays last, because it is about the evening as a whole, and somebody reads it before nine.", None),
+        "warmer": ("It sounds like help now, not a warning.", "I kept the part about the latch.",
                    "Its door sticks in winter, so give it a good push and listen for the **latch**."),
         "three": ("Three short ones.", "", "Say what broke. Say what ran out. Say it plainly."),
         "whole rule": ("The rule in one breath.", "", "**Leave a note.** What broke, what ran out: somebody reads it before nine."),
