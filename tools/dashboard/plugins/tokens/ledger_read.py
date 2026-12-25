@@ -93,7 +93,7 @@ def _by_use(conn: Any, paid_by: str) -> list[dict[str, Any]]:
 
 def summarize(conn: Any, *, since: float, until: float, bucket: int,
               account: str | None = None, session: str | None = None,
-              now: float | None = None, openrouter_at: float | None = None) -> dict[str, Any]:
+              now: float | None = None, paid_at: dict[str, float] | None = None) -> dict[str, Any]:
     """This machine's spend between *since* and *until*: totals, buckets of
     *bucket* seconds per account, breakdowns, the heaviest sessions, the
     refusals, and the ledger's own health."""
@@ -103,20 +103,23 @@ def summarize(conn: Any, *, since: float, until: float, bucket: int,
         conn.execute(_WINDOW + where + " GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9", [bucket, bucket, *args])
         out = _answer(conn, since=since, until=until, bucket=bucket, account=account, session=session,
                       now=now or time.time())
-        if openrouter_at is not None:
-            out["openrouter"] = recorded_at_openrouter(conn, openrouter_at)
+        if paid_at is not None:
+            out["recorded"] = recorded(conn, paid_at)
         return out
     finally:
         conn.execute("DROP TABLE IF EXISTS temp.ledger_window")
 
 
-def recorded_at_openrouter(conn: Any, at: float) -> dict[str, Any]:
-    """What this machine's calls to OpenRouter cost on the UTC day of *at*, up
-    to then, to set beside OpenRouter's own figure of that moment."""
-    cost, unknown = conn.execute(
-        "SELECT SUM(cost_usd), SUM(cost_usd IS NULL) FROM token_usage WHERE kind = 'usage' AND paid_by = 'api' "
-        "AND provider = 'openrouter' AND at >= ? AND at <= ?", (at // 86400 * 86400, at)).fetchone()
-    return {"cost_usd": float(cost or 0.0), "cost_unknown": int(unknown or 0)}
+def recorded(conn: Any, paid_at: dict[str, float]) -> dict[str, dict[str, Any]]:
+    """For each company, what this machine's calls to it cost on the UTC day of
+    the moment given for it, up to then: to set beside its own figure."""
+    out = {}
+    for company, at in paid_at.items():
+        cost, unknown = conn.execute(
+            "SELECT SUM(cost_usd), SUM(cost_usd IS NULL) FROM token_usage WHERE kind = 'usage' AND paid_by = 'api' "
+            "AND provider = ? AND at >= ? AND at <= ?", (company, at // 86400 * 86400, at)).fetchone()
+        out[company] = {"cost_usd": float(cost or 0.0), "cost_unknown": int(unknown or 0)}
+    return out
 
 
 def _answer(conn: Any, *, since: float, until: float, bucket: int, account: str | None, session: str | None,

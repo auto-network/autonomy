@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
 from agents import use_gate
-from tools.dashboard import model_prices
+from tools.dashboard import billing, model_prices
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS, USAGE_SLOT_S
 from tools.dashboard.plugins.tokens import ledger_read
 
@@ -130,10 +130,10 @@ def worked(conn: Any, account: str, since: float, until: float) -> float:
 
 
 def local(conn: Any, *, bounds: list[float], readings: dict[str, tuple[float, float]], now: float,
-          openrouter_at: float | None = None) -> dict[str, Any]:
+          paid_at: dict[str, float] | None = None) -> dict[str, Any]:
     """This machine's part. *readings*: for each plan the time its provider's
     percentage is about, from the start of its week to when it was read;
-    *openrouter_at*: when OpenRouter's own figures were read."""
+    *paid_at*: when each company that is paid in dollars was read."""
     plans: dict[str, str] = {}
     days = len(bounds) - 1
     uses: dict[tuple, dict[str, Any]] = {}
@@ -178,7 +178,7 @@ def local(conn: Any, *, bounds: list[float], readings: dict[str, tuple[float, fl
         "uses": list(uses.values()), "sessions": named, "by_hour": by_hour(conn, bounds),
         "others": {"n": len(rest), "plans": others},
         "hits": use_gate.hits(since=bounds[0]), "plans": plans, "starts": use_gate.starts_by_hour(bounds),
-        "openrouter": None if openrouter_at is None else ledger_read.recorded_at_openrouter(conn, openrouter_at),
+        "recorded": None if paid_at is None else ledger_read.recorded(conn, paid_at),
         "read": {account: worked(conn, account, since, until) for account, (since, until) in readings.items()},
     }
 
@@ -239,22 +239,22 @@ def controls_of(uses: list[dict[str, Any]], *, label_of: Callable[[str], str], m
     return out
 
 
-def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], openrouter: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """What is left: of each plan's week in percent, at OpenRouter in dollars.
+def left(answers: list[dict[str, Any]], *, accounts: dict[str, dict[str, Any]], paid: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What is left: of each plan's week in percent, of each account in *paid*
+    (billing.accounts.shown) in dollars.
     A plan is ``on`` the machines that used it in these days."""
     out = [{"id": account, "kind": "plan", "name": a.get("alias"), "harness": a["harness"],
             "left": None if percent is None else max(0, 100 - percent), "resets_at": r.get("weekly_resets_at"),
             "on": [m["label"] for m in answers if account in m["data"].get("plans", ())]}
            for account, a in accounts.items() for r in [a.get("reading") or {}] for percent in [r.get("weekly_used_percent")]]
-    if openrouter:
+    for a in paid:
+        limit, rest, balance = (billing.usd(a, name) for name in ("limit", "left_of_limit", "balance"))
         # Whichever ends first refuses the next call.
-        ends = [x for x in (openrouter.get("limit_remaining"), openrouter.get("balance")) if x is not None]
-        limit, rest = openrouter.get("limit"), openrouter.get("limit_remaining")
+        ends = [x for x in (rest, balance) if x is not None]
         # What was used of the limit; not said when the balance ends before it.
         used = max(0.0, limit - rest) if None not in (limit, rest) and rest == min(ends) else None
-        out.append({"id": "openrouter", "kind": "money", "name": "OpenRouter", "left": max(0.0, min(ends)) if ends else None, "used": used, "of": limit,
-                    "per": openrouter.get("limit_reset"), "resets_at": openrouter.get("resets_at"), "read_at": openrouter.get("read_at"),
-                    "today": openrouter.get("usage_daily"), "unexplained": openrouter.get("unexplained")})
+        out.append({"id": a["id"], "kind": "money", "name": a["name"], "left": max(0.0, min(ends)) if ends else None, "used": used, "of": limit,
+                    "per": a["every"], "resets_at": a["resets_at"], "read_at": a["as_of"], "today": billing.usd(a, "today"), "unexplained": a["unexplained"]})
     return out
 
 

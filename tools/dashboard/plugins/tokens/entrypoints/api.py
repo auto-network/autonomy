@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import openrouter_usage, remote_api
+from tools.dashboard import remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
 from tools.dashboard.plugins.tokens import history, ledger_read, plan, running, week
@@ -91,9 +91,8 @@ async def get_local(request: Request) -> JSONResponse:
         since = float(request.query_params["since"])
         until = float(request.query_params["until"])
         bucket = int(request.query_params["bucket"])
-        read_at = request.query_params.get("openrouter_at")
-        read_at = float(read_at) if read_at else None
-    except (KeyError, ValueError):
+        paid_at = _paid_at_of(request.query_params.get("paid_at"))
+    except (KeyError, ValueError, TypeError, AttributeError):
         return JSONResponse({"error": "since, until and bucket are required numbers"},
                             status_code=400)
     if bucket < 60 or until <= since:
@@ -104,7 +103,7 @@ async def get_local(request: Request) -> JSONResponse:
 
     def read():
         return ledger_read.summarize(dashboard_db.get_conn(), since=since, until=until,
-                                     bucket=bucket, account=account, session=session, openrouter_at=read_at)
+                                     bucket=bucket, account=account, session=session, paid_at=paid_at)
     return JSONResponse(await asyncio.to_thread(read))
 
 
@@ -228,7 +227,7 @@ async def _ask(machine: dict, params: dict[str, Any]) -> dict:
         def read():
             return ledger_read.summarize(dashboard_db.get_conn(), **params)
         return {**machine, "data": await asyncio.to_thread(read)}
-    return await _ask_peer(machine, "/api/tokens/local", params)
+    return await _ask_peer(machine, "/api/tokens/local", {**params, "paid_at": json.dumps(params["paid_at"])})
 
 
 async def _ask_peer(machine: dict, path: str, params: dict[str, Any]) -> dict:
@@ -278,12 +277,26 @@ def _accounts() -> dict[str, dict[str, Any]]:
     return out
 
 
-def _openrouter_reading() -> dict[str, Any] | None:
+def _paid_at() -> dict[str, float]:
+    from tools.dashboard.billing import accounts as paid
     try:
-        return openrouter_usage.stored()
-    except Exception:  # noqa: BLE001 — the rest of the page does not need it
-        logger.warning("tokens: OpenRouter's figures could not be read", exc_info=True)
-        return None
+        return paid.read_at()
+    except Exception:  # noqa: BLE001 — the rest of the page still shows
+        logger.warning("tokens: the dollar accounts could not be read", exc_info=True)
+        return {}
+
+
+def _paid(recorded: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    from tools.dashboard.billing import accounts as paid
+    try:
+        return paid.shown(recorded)
+    except Exception:  # noqa: BLE001
+        logger.warning("tokens: the dollar accounts could not be read", exc_info=True)
+        return []
+
+
+def _paid_at_of(text: str | None) -> dict[str, float] | None:
+    return {str(k): float(v) for k, v in json.loads(text).items()} if text else None
 
 
 async def get_summary(request: Request) -> JSONResponse:
@@ -304,12 +317,11 @@ async def get_summary(request: Request) -> JSONResponse:
 
 async def _summary(since: float, until: float, bucket: int, account: str | None = None,
                    session: str | None = None) -> dict[str, Any]:
-    reading = await asyncio.to_thread(_openrouter_reading)
-    params = {"openrouter_at": openrouter_usage.reading_epoch(reading), "since": since, "until": until, "bucket": bucket,
+    params = {"paid_at": await asyncio.to_thread(_paid_at), "since": since, "until": until, "bucket": bucket,
               "account": account, "session": session}
     machines = await asyncio.gather(*(_ask(m, params) for m in await _machines()))
     body = merge(list(machines))
-    body["openrouter"] = openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in machines])
+    body["paid"] = await asyncio.to_thread(_paid, [(m.get("data") or {}).get("recorded") for m in machines])
     body["accounts"] = await asyncio.to_thread(_accounts)
     return body
 
@@ -378,14 +390,14 @@ def _plain(use: str, names: dict[str, str]) -> str:
     return said if said != use else use.rpartition(".")[2].replace("_", " ").replace("-", " ").strip().capitalize() or use
 
 
-def _week_here(bounds: list[float], readings: dict[str, tuple[float, float]], openrouter_at: float | None) -> dict[str, Any]:
+def _week_here(bounds: list[float], readings: dict[str, tuple[float, float]], paid_at: dict[str, float] | None) -> dict[str, Any]:
     from tools.dashboard.dao import dashboard_db
-    return week.local(dashboard_db.get_conn(), bounds=bounds, readings=readings, now=time.time(), openrouter_at=openrouter_at)
+    return week.local(dashboard_db.get_conn(), bounds=bounds, readings=readings, now=time.time(), paid_at=paid_at)
 
 
 @remote_api.remote(remote_api.FLEET)
 async def get_week_local(request: Request) -> JSONResponse:
-    """GET /api/tokens/week/local?days=&readings=&openrouter_at= -- this machine's part of the seven days."""
+    """GET /api/tokens/week/local?days=&readings=&paid_at= -- this machine's part of the seven days."""
     refused = _refuse_unless_operator(request)
     if refused is not None:
         return refused
@@ -393,10 +405,10 @@ async def get_week_local(request: Request) -> JSONResponse:
     try:
         bounds = week.bounds_of(q.get("days") or "")
         readings = {str(k): (float(a), float(b)) for k, (a, b) in json.loads(q.get("readings") or "{}").items()}
-        read_at = float(q["openrouter_at"]) if q.get("openrouter_at") else None
+        paid_at = _paid_at_of(q.get("paid_at"))
     except (ValueError, TypeError, AttributeError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse(await asyncio.to_thread(_week_here, bounds, readings, read_at))
+    return JSONResponse(await asyncio.to_thread(_week_here, bounds, readings, paid_at))
 
 
 def _settled(now: float) -> list[tuple[str, str, list[dict[str, Any]]]] | None:
@@ -425,16 +437,16 @@ async def get_screen(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     now = time.time()
-    accounts, reading, (uses, names), machines, what_runs, rows = await asyncio.gather(
-        asyncio.to_thread(_accounts), asyncio.to_thread(_openrouter_reading), asyncio.to_thread(_uses), _machines(), _running(now), asyncio.to_thread(_settled, now))
-    readings, read_at = week.readings_of(accounts, now), openrouter_usage.reading_epoch(reading)
+    accounts, paid_at, (uses, names), machines, what_runs, rows = await asyncio.gather(
+        asyncio.to_thread(_accounts), asyncio.to_thread(_paid_at), asyncio.to_thread(_uses), _machines(), _running(now), asyncio.to_thread(_settled, now))
+    readings = week.readings_of(accounts, now)
 
     async def ask(machine: dict) -> dict:
         if not machine["local"]:
             return await _ask_peer(machine, "/api/tokens/week/local", {
-                "days": ",".join(f"{b:.0f}" for b in bounds), "readings": json.dumps(readings), "openrouter_at": read_at})
+                "days": ",".join(f"{b:.0f}" for b in bounds), "readings": json.dumps(readings), "paid_at": json.dumps(paid_at)})
         try:
-            return {**machine, "data": await asyncio.to_thread(_week_here, bounds, readings, read_at)}
+            return {**machine, "data": await asyncio.to_thread(_week_here, bounds, readings, paid_at)}
         except Exception as exc:  # noqa: BLE001 — as a machine that did not answer: the others still show
             logger.exception("tokens: the seven days here could not be read")
             return {**machine, "data": None, "error": type(exc).__name__}
@@ -451,7 +463,7 @@ async def get_screen(request: Request) -> JSONResponse:
     running_on = {m["label"] for m in what_runs["machines"] if m["reachable"]}
     return JSONResponse({
         "at": now, "machines": [{"label": m["label"], "missing": [part for part, there in (("days", m.get("data")), ("working", m["label"] in running_on)) if not there]} for m in asked],
-        "left": week.left(answers, accounts=accounts, openrouter=openrouter_usage.report(reading, [(m.get("data") or {}).get("openrouter") for m in asked])),
+        "left": week.left(answers, accounts=accounts, paid=await asyncio.to_thread(_paid, [(m.get("data") or {}).get("recorded") for m in asked])),
         **days, "working": what_runs["by_kind"],
         "history": None if rows is None else history.build(rows, today=datetime.fromtimestamp(now, timezone.utc).date(), week=size, sizes=known,
                                                           plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})

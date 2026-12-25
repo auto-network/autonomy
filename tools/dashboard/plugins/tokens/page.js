@@ -119,7 +119,7 @@ window.tokensPage = function () {
       return m ? m[1][0].toUpperCase() + m[1].slice(1) + ' ' + m[2].replace(/-/g, '.') : x.label;
     },
     planName: function (l) { return l.name || (l.harness ? l.harness[0].toUpperCase() + l.harness.slice(1) : ''); },
-    // OpenRouter's balance can end before its limit: then what is left says more, and there is nothing to draw it against.
+    // A balance can end before its limit: then what is left says more, and there is nothing to draw it against.
     usedWords: function (l) { return l.left === null ? W.notKnown : l.kind !== 'money' ? W.used(this.pct(100 - l.left)) : l.used === null ? W.left(this.usd(l.left)) : W.used(this.usd(l.used)); },
     moneyWords: function (l) { return this.usedWords(l) + (l.of && l.used !== null ? ' of ' + this.usd(l.of) + (l.per ? ' ' + (W.per[l.per] || l.per) : '') : ''); },
     part: function (l) { return l.left === null ? null : l.kind !== 'money' ? 100 - l.left : l.of && l.used !== null ? Math.min(100, 100 * l.used / l.of) : null; },

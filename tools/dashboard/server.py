@@ -274,6 +274,7 @@ from tools.dashboard.plugin_api.session_contributions import (  # noqa: E402
 # loop itself starts inside the lifespan hook.
 from tools.dashboard import settings_mediator as _settings_mediator  # noqa: E402, F401
 from tools.dashboard import harness_usage_settings as _harness_usage_settings  # noqa: E402, F401
+from tools.dashboard.billing import accounts as _billing_accounts  # noqa: E402, F401
 from tools.dashboard import harness_bootstrap as _harness_bootstrap  # noqa: E402, F401
 from tools.dashboard import session_upload_settings as _session_upload  # noqa: E402, F401
 from tools.dashboard import session_orientation_settings as _session_orientation_settings  # noqa: E402, F401
@@ -20920,8 +20921,7 @@ def _publish_harness_usage_snapshot() -> None:
     _expire_cold_codex_usage_row(
         dashboard_db.get_live_sessions(), updated_at=updated_at,
     )
-    from tools.dashboard import openrouter_usage
-    openrouter_usage.tick(updated_at=updated_at, upsert_by_key=graph_ops.upsert_by_key)
+    _billing_accounts.tick(updated_at=updated_at, upsert_by_key=graph_ops.upsert_by_key)
 
 
 def _fleet_usage_maintenance_allowed() -> tuple[bool, str]:
