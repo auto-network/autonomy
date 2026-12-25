@@ -1,4 +1,4 @@
-/* Somebody new, before their first session: what the page is for and the way to begin, and nothing else; summaries of projects are offered once there is a
+/* Somebody new, before their first session: the way to begin, and nothing else; summaries of projects are offered once there is a
  * project. Only when the server knows it: a field that is missing changes nothing. */
 'use strict';
 const http = require('http'), assert = require('assert/strict'), page = require('./served.cjs').page;
@@ -12,13 +12,13 @@ const state = k => ({version: k, ...(kinds[k].setup ? {setup: kinds[k].setup} : 
 const server = http.createServer((q, r) => { const addressed = q.url === '/new-with-address'; if (addressed) q.url = '/new'; if (!kinds[q.url.slice(1)]) { r.statusCode = 404; return r.end(); } r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));window.SUMMARY_TRANSPORT={seen:()=>Promise.resolve()};window.FIXTURE=${JSON.stringify(state(q.url.slice(1)))}</script>` + (addressed ? page.replace(/START_='[^']*'/, "START_='/begin'") : page)); });
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const out = {}, t = await require('./touch.cjs').open('front-page-first-session-' + process.pid), url = 'http://127.0.0.1:' + server.address().port + '/', LINE = 'What you ask them to do, and what they ask you, will stand here.';
+  const out = {}, t = await require('./touch.cjs').open('front-page-first-session-' + process.pid), url = 'http://127.0.0.1:' + server.address().port + '/';
   const sheet = () => t.js(`(document.querySelector('.aa').click(),document.querySelector('.look').innerText)`), all = () => t.js(`document.querySelector('#sv').innerText.replace(/\\s+/g,' ').replace(/\\u2011/g,'-').trim()`);
   try {
     for (const [w, h] of [[402, 874], [320, 568], [1280, 860]]) {
       const go = async k => { await t.go(url + k, w, h); await t.wait(400); return all(); }, at_ = ', ' + w;
       const first = await go('new'), b = await t.js(`(b=>b?[b.textContent,b.getAttribute('href'),b.target,b.offsetHeight>=48]:null)(document.querySelector('a.opt'))`);
-      out['one sentence and nothing else' + at_] = first.replace(' Start a session', '') === 'A Acorn Aa No sessions yet ' + LINE;
+      out['the title, the way to begin, and nothing else' + at_] = first.replace(' Start a session', '') === 'A Acorn Aa No sessions yet';
       out['the button, if there is one, leads somewhere' + at_] = b === null || b[0] === 'Start a session' && /^\/\w/.test(b[1]) && b[2] === '_top' && b[3];
       out['no box that writes to nobody' + at_] = await t.js(`!document.querySelector('.say').offsetHeight`);
       out['not known: as before' + at_] = /Nothing (needs you|is running here)/.test(await go('unknown')) && !/No sessions yet/.test(await all());
@@ -52,7 +52,7 @@ const server = http.createServer((q, r) => { const addressed = q.url === '/new-w
     await t.go(url + 'left', 402, 874); await t.js(`SUMMARY_VIEW.replace(${JSON.stringify(state('new'))})`); await t.wait(1400); out['finished meanwhile: it is gone by itself'] = /No sessions yet/.test(await all()) && !/set-up/.test(await all()) && await t.js('SUMMARY_COUNTS().setup') === false;
     // the button as it will stand once its address is known
     for (const [w, h] of [[402, 874], [1280, 860]]) { await t.go(url + 'new-with-address', w, h); await t.wait(400);
-      out['the button stands right under the sentence, as wide as its words, ' + w] = await t.js(`(()=>{const b=document.querySelector('a.opt'),q=b.getBoundingClientRect(),p=[...document.querySelectorAll('.why')].find(e=>e.offsetHeight).getBoundingClientRect();return b.textContent==='Start a session'&&b.getAttribute('href')==='/begin'&&b.target==='_top'&&q.top-p.bottom>8&&q.top-p.bottom<60&&q.width<260&&q.height>=48})()`); }
+      out['the button stands right under the title, as wide as its words, ' + w] = await t.js(`(()=>{const b=document.querySelector('a.opt'),q=b.getBoundingClientRect(),p=[...document.querySelectorAll('h1,h2')].filter(e=>e.offsetHeight&&/No sessions yet/.test(e.textContent)).pop().getBoundingClientRect();return b.textContent==='Start a session'&&b.getAttribute('href')==='/begin'&&b.target==='_top'&&q.top-p.bottom>8&&q.top-p.bottom<60&&q.width<260&&q.height>=48})()`); }
     await t.go(url + 'new', 402, 874); await t.js(`SUMMARY_VIEW.replace(${JSON.stringify(state('asks'))})`); await t.wait(1400); out['the first question comes by itself'] = /Open the gate\?/.test(await all()) && !/No sessions yet/.test(await all());
     out['the sheet still has the switch'] = await sheet().then(x => /Project summaries for Acorn/.test(x));
     await t.go(url + 'own', 402, 874); out['a space that can’t have projects: no offer, and no line in the sheet'] = !/summar/i.test(await all()) && !/summar/i.test(await sheet());

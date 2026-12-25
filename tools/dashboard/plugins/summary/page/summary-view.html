@@ -373,7 +373,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function signInAgain_(b){var S=null,n;if(b.disabled)return;try{S=window.parent.AutonomyProfileSheet}catch(x){}if(!S||!S.signInAgain){window.top.location.href='/';return}
    n=++signing_;b.disabled=true;b.textContent='Signing in';function over(){if(n!==signing_)return;b.disabled=false;b.textContent='Sign in'}
    S.signInAgain().then(function(ok){if(!ok)return over();var k=0,t=setInterval(function(){if(!state.sign_in||++k>7){clearInterval(t);over()}else dispatchEvent(new Event('summary:ask'))},2000);dispatchEvent(new Event('summary:ask'))},function(e){over();say('That didn\u2019t work. '+(e&&e.message&&!/^\[/.test(e.message)?e.message:'Please try it again.'))})}
- /* nobody has ever worked here, and the server knows it: one sentence on what this page is for, and the way to begin. Nothing else on it. */
+ /* nobody has ever worked here, and the server knows it: the way to begin, and nothing else on it. */
  var START_='/welcome?start=1';
  function new_(o){return (o.sessions==='none'||o.joining)&&!o.trouble&&!o.topics.some(function(t){return cards(t).length})&&!(o.messages||[]).length}
  /* no assistant is connected, so no session can start (the server says it only then): the way on, in place of a start that can't work yet. *open*: they
@@ -394,7 +394,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    if(o.joining)return [el('p','why','Your password or passkey once, then everything of '+o.name+' arrives here.'),join_('opt go')];
    if(x){b=el('button','rest_','Your session is in '+x.name+'.');b.onclick=function(e){e.stopPropagation();selectOrg(x.id)};return [b]}
    if(state.setup)return left_open_()?[el('p','why','No assistant is connected yet, so no session can start.'),way_('Go on',GO_ON_)]:[el('p','why','A session can\u2019t start without one.'),way_('Connect an assistant',ASSISTANT_)];
-   l=[el('p','why','What you ask them to do, and what they ask you, will stand here.')];
+   l=[];
    if(START_){b=el('a','opt go','Start a session');b.href=START_;b.target='_top';l.push(b)}return l}
  /* summaries are written only where somebody switched that on, since they use their plan. The offer stands where the first one would, and only while
     it is off; the switch itself is in the sheet behind Aa, for every organization, and nowhere else. */
