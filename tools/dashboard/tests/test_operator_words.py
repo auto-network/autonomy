@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
 from tools.dashboard import api_auth, operator_words
@@ -49,6 +50,7 @@ def ask(tmp_path, monkeypatch):
     org_ops.create_org("beekeeping", org_id="11111111-0000-4000-8000-000000000002")
     monkeypatch.setattr(dashboard_db, "DB_PATH", tmp_path / "dashboard.db", raising=False)
     monkeypatch.setattr(operator_words, "_machine", lambda: "Shed")
+    monkeypatch.setattr(operator_words, "_machines", list)
     monkeypatch.setattr(operator_words, "_sessions", lambda: ({"auto-2"}, {"auto-3"}))
     _said("boatlore", "auto-1", "Tar the hull", f"Message from the operator, written on their front page: Mend the sail\n"
           f"Your reply shows there, under what they wrote. graph ask reply {MID} \"...\"")
@@ -117,6 +119,96 @@ def test_a_wrong_question_gets_a_plain_answer(ask):
     for wrong in ({"since": "soon"}, {"last": "0"}, {"last": "x"}, {"where": "moon"}):
         assert ask("", **wrong).status_code == 400
     assert ask("/zz-000000", tokens="0").status_code == 400
+
+
+# ---- the operator's other computers ------------------------------------------
+
+BARN = {"machine_pub": "ba" * 32, "label": "Barn"}
+
+
+@pytest.fixture
+def barn(ask, monkeypatch):
+    """Another computer. It has a transcript this one lacks, and it runs the
+    real receiving side: the caller its handshake proved, the identity check,
+    the route."""
+    from tools.dashboard import remote_api
+    asked = []
+
+    async def no_bearer(_token):
+        return None
+
+    app = Starlette(routes=srv.routes, exception_handlers=srv.app.exception_handlers, middleware=[Middleware(
+        api_auth.ApiIdentityMiddleware, authenticate_bearer=no_bearer, verify_cookie=lambda _c: None, cookie_name="c")])
+    here = operator_words.listing, operator_words.show
+    theirs = {"at": _ago(10), "id": "tk0000-aaaaaa", "where": "session", "about": "", "session": "auto-7@Barn", "source_id": "s7", "turn": 3, "text": "Feed the bees", "files": []}
+
+    async def call_json(target, method, path, *, query="", timeout=0, acting_org=None):
+        asked.append((target, path, query, acting_org))
+        caller = remote_api.RemoteCaller(asked_as["kind"], machine_pub="ca" * 32, persona=asked_as["persona"], org=acting_org)
+
+        def listing(org, **how):
+            return {"lines": [{**theirs, "org": org}] if org else [theirs], "more": False, "until": "2026-01-01T00:00:00Z"}
+
+        with monkeypatch.context() as there:
+            there.setattr(operator_words, "listing", listing)
+            there.setattr(operator_words, "show", lambda org, ref, **how: [{**theirs, "before": [], "after": []}] if ref == theirs["id"] else [])
+            reply = await remote_api.dispatch(app, {"method": method, "path": path, "query": query}, caller)
+            if isinstance(reply, dict):
+                return None, None, reply
+            messages = aiter(reply)
+            record = json.loads(await anext(messages))
+            body = b"".join([m async for m in messages])
+        return record["result"]["status"], json.loads(body), record
+
+    asked_as = {"kind": remote_api.FLEET, "persona": None}
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(operator_words, "_machines", lambda: [BARN])
+    # The two computers share this process: ask here first, then there.
+    real = operator_words._everybody
+
+    async def one_after_the_other(org, query, seconds, here):
+        local = here()
+        return await real(org, query, seconds, lambda: local)
+
+    monkeypatch.setattr(operator_words, "_everybody", one_after_the_other)
+    assert here == (operator_words.listing, operator_words.show)
+    return type("Barn", (), {"asked": asked, "asked_as": asked_as})
+
+
+def test_what_was_said_on_the_other_computer_is_listed_and_shown(ask, barn):
+    got = ask("", since="1h").json()
+    assert "Feed the bees" in [x["text"] for x in got["lines"]] and "Tar the hull" in [x["text"] for x in got["lines"]]
+    assert got["missing"] == [] and got["until"] == "2026-01-01T00:00:00Z"        # the earliest of them
+    assert ask("/tk0000-aaaaaa").json()["lines"][0]["text"] == "Feed the bees"
+
+
+def test_the_asking_sessions_organization_goes_along_and_is_kept_to_there(ask, barn):
+    ask("", since="1h")
+    ask("", org=None, since="1h")
+    assert [a[3] for a in barn.asked] == ["boatlore", None]
+    assert all(a[0] == ("fleet", BARN["machine_pub"]) and "since=" in a[2] and "1h" not in a[2] for a in barn.asked)
+    assert [x["org"] for x in ask("", since="1h").json()["lines"] if x["text"] == "Feed the bees"] == ["boatlore"]
+
+
+def test_another_members_computer_gets_nothing(ask, barn):
+    barn.asked_as.update(kind="org", persona="b" * 64)
+    got = ask("", since="1h").json()
+    assert "Feed the bees" not in [x["text"] for x in got["lines"]]
+    assert got["missing"] == [{"machine": "Barn", "error": "couldn't read its words"}]
+
+
+def test_a_computer_that_gives_no_answer_is_named_and_the_next_look_begins_where_this_one_did(ask, monkeypatch):
+    from tools.dashboard import remote_api
+    monkeypatch.setattr(operator_words, "_machines", lambda: [BARN])
+    answers = {"didn't answer": (None, None, {"refusal": "unreachable"}), "runs an older version": (None, None, {"refusal": remote_api.ROUTE_NOT_REMOTE})}
+    for error, answer in answers.items():
+        async def call_json(*_a, **_k):
+            return answer
+        monkeypatch.setattr(remote_api, "call_json", call_json)
+        got = ask("", since="2026-12-01T00:00").json()
+        assert got["missing"] == [{"machine": "Barn", "error": error}] and got["until"] == "2026-12-01T00:00:00Z"
+        assert len(got["lines"]) == 3
+        assert f"Barn {error}" in ask("/tk0000-bbbbbb").json()["error"]
 
 
 def test_the_command(ask, monkeypatch, capsys):

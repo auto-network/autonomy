@@ -3558,7 +3558,7 @@ def cmd_attention(args):
             if line.get("over"):
                 notes.append("the message alone is longer than you asked for")
             if line.get("context"):
-                notes.append(line["context"])
+                notes.append(line["context"] + "".join(f"; {m['machine']} {m['error']}" for m in got.get("missing") or []))
             print(f"  {' · '.join(notes)}")
         return
     for line in got["lines"]:
@@ -3568,6 +3568,8 @@ def cmd_attention(args):
             print(f"{_said_head(line)}\n{textwrap.indent(_said_text(line), '    ')}\n")
     print(f"  {len(got['lines'])} messages" + (" · there are older ones: use --since or --last" if got["more"] else "")
           + ("" if not got["lines"] else " · around one: graph attention show ID"))
+    for away in got.get("missing") or []:
+        print(f"  Without {away['machine']}: it {away['error']}.")
 
 
 def _age_str(created_at: str) -> str:

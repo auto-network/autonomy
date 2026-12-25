@@ -23364,24 +23364,41 @@ async def api_graph_attention(request):
     return JSONResponse({"rows": rows})
 
 
+def _attention_asked(q) -> tuple[dict, dict]:
+    """How to list, and how to show one line; ValueError says what is wrong."""
+    from tools.graph import attention
+
+    def number(name: str, least: int, most: int) -> int | None:
+        if not q.get(name):
+            return None
+        value = int(q[name]) if q[name].isdigit() else -1
+        if not least <= value <= most:
+            raise ValueError(f"{name} is a number from {least} to {most}")
+        return value
+
+    now = datetime.now(timezone.utc)
+    since, to = (attention.moment(q[name], now).isoformat() if q.get(name) else "" for name in ("since", "to"))
+    if q.get("where") and q["where"] not in attention.WHERE:
+        raise ValueError("where is one of " + ", ".join(attention.WHERE))
+    return ({"since": since, "to": to, "last": number("last", 1, 10**6), "words": q.getlist("word"), "any_word": q.get("any") == "1",
+             "session": q.get("session") or "", "where": q.get("where") or "", "everything": q.get("all") == "1"},
+            {"turns": number("turns", 0, 200), "token_limit": number("tokens", 1, 10**6)})
+
+
 async def api_graph_attention_lines(request):
-    """GET /api/graph/attention/lines — what the operator said: their words
-    alone, whole, each once (tools/graph/attention.py). The route above stays
-    as it is for older checkouts and for the hourly review."""
+    """GET /api/graph/attention/lines — what the operator said, to sessions on
+    any of their computers: their words alone, whole, each once
+    (tools/graph/attention.py). The route above stays as it is for older
+    checkouts and for the hourly review."""
     from tools.dashboard import operator_words
 
-    q = request.query_params
     org = api_auth.organization_scope_from_request(request)
     try:
-        last = int(q["last"]) if q.get("last") else None
-        if last is not None and last < 1:
-            raise ValueError("last must be at least 1")
-        if q.get("where") and q["where"] not in operator_words.attention.WHERE:
-            raise ValueError("where is one of " + ", ".join(operator_words.attention.WHERE))
-        return JSONResponse(await asyncio.to_thread(
-            operator_words.listing, org, since=q.get("since") or "", to=q.get("to") or "", last=last,
-            words=q.getlist("word"), any_word=q.get("any") == "1", session=q.get("session") or "",
-            where=q.get("where") or "", everything=q.get("all") == "1"))
+        listing, _show = _attention_asked(request.query_params)
+        # Every computer reads the same span: "6h" is counted from here.
+        asked = [(k, v) for k, v in request.query_params.multi_items() if k not in ("since", "to", "ref")]
+        asked += [(k, listing[k]) for k in ("since", "to") if listing[k]]
+        return JSONResponse(await operator_words.everywhere(org, asked, **listing))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -23391,19 +23408,38 @@ async def api_graph_attention_line(request):
     stands around it: ``turns`` on each side, or as much as fits ``tokens``."""
     from tools.dashboard import operator_words
 
-    q = request.query_params
+    ref = request.path_params["ref"]
     org = api_auth.organization_scope_from_request(request)
     try:
-        turns = int(q["turns"]) if q.get("turns") else None
-        tokens = int(q["tokens"]) if q.get("tokens") else None
-        if (turns is not None and not 0 <= turns <= 200) or (tokens is not None and tokens < 1):
-            raise ValueError("turns is 0 to 200, tokens at least 1")
+        _listing, how = _attention_asked(request.query_params)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    found = await asyncio.to_thread(operator_words.show, org, request.path_params["ref"], turns=turns, token_limit=tokens)
-    if not found:
-        return JSONResponse({"error": "no line with that id here"}, status_code=404)
-    return JSONResponse({"lines": found})
+    asked = [("ref", ref), *((k, request.query_params[k]) for k in ("turns", "tokens") if request.query_params.get(k))]
+    found = await operator_words.show_everywhere(org, asked, ref, **how)
+    if not found["lines"]:
+        away = ", ".join(f"{m['machine']} {m['error']}" for m in found["missing"])
+        return JSONResponse({"error": "no line with that id" + (f"; {away}" if away else "")}, status_code=404)
+    return JSONResponse(found)
+
+
+@remote_api.remote("fleet", "org", org_scoped=True)
+async def api_graph_attention_local(request):
+    """GET /api/graph/attention/local — this computer's part of the two above,
+    for the operator's other computers. A session's question arrives limited
+    to its organization, and this computer reads no other one for it."""
+    from tools.dashboard import operator_words
+
+    if operator_words.not_ours(request):
+        return JSONResponse({"error": "only the operator's own computers may ask this"}, status_code=403)
+    org = api_auth.organization_scope_from_request(request)
+    try:
+        listing, show = _attention_asked(request.query_params)
+        ref = request.query_params.get("ref")
+        if ref:
+            return JSONResponse({"lines": await asyncio.to_thread(operator_words.show, org, ref, **show)})
+        return JSONResponse(await asyncio.to_thread(operator_words.listing, org, **listing))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_graph_stats(request):
@@ -27604,6 +27640,7 @@ routes = [
     Route("/api/graph/attachment/{attachment_id}", api_graph_attachment_get, methods=["GET"]),
     Route("/api/graph/collab-topics", api_graph_collab_topics, methods=["GET"]),
     Route("/api/graph/attention", api_graph_attention, methods=["GET"]),
+    Route("/api/graph/attention/local", api_graph_attention_local, methods=["GET"]),
     Route("/api/graph/attention/lines", api_graph_attention_lines, methods=["GET"]),
     Route("/api/graph/attention/lines/{ref}", api_graph_attention_line, methods=["GET"]),
     Route("/api/graph/stats", api_graph_stats, methods=["GET"]),
