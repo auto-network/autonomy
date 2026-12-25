@@ -2154,8 +2154,10 @@ def _adds_a_row(tunnel: "Tunnel", op: object, args: object, store: RegistryStore
         row = store.get_serve_zone(args["zone"]) if isinstance(args.get("zone"), str) else None
         return row is None or row["org_uuid"] != tunnel.org
     if op == "serve.name.claim":
-        return all((name, owner) != (args.get("name"), tunnel.org)
-                   for name, owner, _state in store.names_given())
+        from .names import BASE_DOMAIN, domain_of
+        asked = domain_of(args.get("name"), args.get("under", BASE_DOMAIN))
+        return all((domain, owner) != (asked, tunnel.org)
+                   for domain, owner, _state in store.names_given())
     return False
 
 

@@ -123,9 +123,10 @@ def test_the_name_servers_answer_for_the_whole_domain(app):
     assert "p=reject" in str(ask(state, "_dmarc.uni.lat", "TXT")["answers"])
     assert ask(state, "uni.lat", "AAAA")["answers"] == []
     from tools.network.registry.tests import test_dns_differential as strict
-    [none] = strict.ask(state, "uni.lat", "MX").answer
-    assert [(mx.preference, str(mx.exchange)) for mx in none] == [(0, ".")]
-    assert strict.ask(state, "home.uni.lat", "MX").answer == []
+    for host in ("uni.lat", "home.uni.lat", "maya12.home.uni.lat"):
+        [none] = strict.ask(state, host, "MX").answer
+        assert [(mx.preference, str(mx.exchange)) for mx in none] == [(0, ".")]
+    assert strict.ask(state, "maya12.serve.auto.network", "MX").answer == []
 
 
 def test_both_domains_are_answered_before_the_registry_was_ever_reached():

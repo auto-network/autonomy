@@ -243,6 +243,10 @@ def test_before_the_persons_yes_nothing_goes_out(api, network, choice, monkeypat
             for a in [ask(api, name)]}
     assert said == {"Maya12": ("not_asked", None), "maya": ("refused", "short"),
                     "maya_12": ("refused", "letters"), "network": ("refused", "reserved")}
+    billing = [api.client.get("/api/network/remote-access/name", headers=LOCAL,
+                              params={"name": "billing", "domain": domain}).json()["state"]
+               for domain in ("serve.auto.network", "home.uni.lat")]
+    assert billing == ["not_asked", "refused"]
     assert publish(api, name="maya12").json()["error"] == "name_unavailable"
     assert (network.asked, network.started) == (0, 0)
 

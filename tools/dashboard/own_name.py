@@ -144,7 +144,7 @@ def check(name: str, domain: str | None = None) -> dict:
               "state": "unknown", "reason": None, "mine": None}
     if not _registered():
         # The registry's own rule about the name itself (registry/names.py).
-        wrong = names.own_rule(name)
+        wrong = names.own_rule(name, domain)
         answer["state"], answer["reason"] = ("not_asked", None) if wrong is None \
             else _SAID.get(wrong, ("refused", None))
         return answer

@@ -296,7 +296,7 @@ def handle_query(raw: bytes, state: ZoneState, *, tcp: bool = False,
         return finish(0, aa=True, answers=[
             _rr(_QPTR, _TYPE_SOA, _CLASS_IN, NS_TTL, _soa_rdata(now, mname=ns_names[0]))])
 
-    if qtype == _TYPE_MX and qname == UNI_DOMAIN:
+    if qtype == _TYPE_MX and match_zone(qname, (UNI_DOMAIN,)):
         # "No mail here" (RFC 7505), else a sender would try the relay's address.
         return finish(0, aa=True, answers=[
             _rr(_QPTR, _TYPE_MX, _CLASS_IN, NS_TTL, b"\x00\x00\x00")])
