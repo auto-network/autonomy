@@ -468,6 +468,10 @@ def _beads_dir_for_args(args: list) -> "Path | None":
     return None
 
 
+#: The shared tracker was asked for and isn't on this computer; said once, until it is there.
+_no_tracker_said = False
+
+
 def run_bd(
     args: list[str],
     timeout: int = 15,
@@ -488,7 +492,11 @@ def run_bd(
     first bead-id-shaped argument's prefix (auto- -> shared,
     lib- -> library, ...); pass ``beads_dir=None`` explicitly for
     shared-tracker queries or an org dir for that org's database.
+
+    A computer without a shared tracker is asked every cycle all the same,
+    since one can be switched on: that it isn't there is said once.
     """
+    global _no_tracker_said
     if beads_dir is _INFER_BEADS_DIR:
         beads_dir = _beads_dir_for_args(args)
     try:
@@ -506,11 +514,20 @@ def run_bd(
         )
         if result.returncode != 0:
             stderr = result.stderr.strip()
-            print(f"  bd {args[0]} failed (exit {result.returncode}): {stderr}",
-                  file=sys.stderr)
+            if args[0] == "query" and beads_dir is None and "no beads database found" in stderr:
+                if not _no_tracker_said:
+                    print("  No task tracker on this computer. It is looked for again each time; this is said once.",
+                          file=sys.stderr)
+                _no_tracker_said = True
+            else:
+                print(f"  bd {args[0]} failed (exit {result.returncode}): {stderr}",
+                      file=sys.stderr)
             if check:
                 raise BdCommandError(args, result.returncode, stderr)
             return ""
+        if args[0] == "query" and beads_dir is None and _no_tracker_said:
+            print("  The task tracker is there now.", file=sys.stderr)
+            _no_tracker_said = False
         return result.stdout.strip()
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         print(f"  bd error: {e}", file=sys.stderr)

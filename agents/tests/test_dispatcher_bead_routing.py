@@ -160,3 +160,27 @@ def test_run_bd_defaults_beads_dir_to_the_data_root_tracker(monkeypatch):
     monkeypatch.setenv("BEADS_DIR", "/elsewhere/.beads")
     disp.run_bd(["query", "status=open", "--json"], beads_dir=None)
     assert captured["env"]["BEADS_DIR"] == "/elsewhere/.beads"
+
+
+def test_a_computer_without_a_tracker_says_so_once(org_tree, monkeypatch, capsys):
+    """A new installation has none, and is asked every few seconds."""
+    monkeypatch.setattr(disp, "_no_tracker_said", False)
+    answer = {"returncode": 1, "stdout": "", "stderr": "Error: no beads database found\nHint: run bd init"}
+    monkeypatch.setattr(disp.subprocess, "run", lambda *a, **k: SimpleNamespace(**answer))
+
+    def said(args=("query", "status=open", "--json"), where=None):
+        disp.run_bd(list(args), beads_dir=where)
+        return capsys.readouterr().err
+
+    assert "No task tracker on this computer" in said()
+    assert said() == said() == ""
+    # Another trouble, a write, or an organization's own tracker is said each time.
+    assert "failed" in said(("update", "auto-1", "-s", "open"))
+    assert "failed" in said(where=org_tree.anchore) and "failed" in said(where=org_tree.anchore)
+    answer["stderr"] = "Access denied for user"
+    assert "Access denied" in said() and "Access denied" in said()
+    # Once it is there that is said too, and its loss afterwards again.
+    answer.update(returncode=0, stdout="[]")
+    assert "is there now" in said() and said() == ""
+    answer.update(returncode=1, stderr="Error: no beads database found")
+    assert "No task tracker" in said() and said() == ""
