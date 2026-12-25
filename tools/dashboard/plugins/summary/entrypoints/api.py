@@ -2154,8 +2154,38 @@ _KICK: asyncio.Event | None = None
 
 
 def _kick() -> None:
-    if _KICK is not None:
-        _KICK.set()
+    for event in (_KICK, _TELL):
+        if event is not None:
+            event.set()
+
+
+_TELL: asyncio.Event | None = None
+TELL_S = 5
+
+
+async def tell_auto_loop() -> None:
+    """Auto's session hears within seconds when a card changes hands (told.py).
+    On its own: a pass of the asks loop can take a minute."""
+    global _TELL
+    import logging
+
+    from tools.dashboard.plugins.summary import runtime
+    log, failed = logging.getLogger(__name__), False
+    runtime.bind_loop(asyncio.get_running_loop())
+    _TELL = asyncio.Event()
+    while True:
+        soon = False
+        try:
+            soon, failed = await asyncio.to_thread(runtime.tell_auto), False
+        except Exception:  # noqa: BLE001 — tried again; nothing is lost, it stands in the cards
+            if not failed:
+                log.exception("summary: Auto could not be told what happened to the cards")
+            failed = True
+        try:
+            await asyncio.wait_for(_TELL.wait(), timeout=1 if soon else TELL_S)
+        except asyncio.TimeoutError:
+            pass
+        _TELL.clear()
 
 
 SLOW_PASS_S = 60

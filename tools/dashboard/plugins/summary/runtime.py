@@ -1373,6 +1373,7 @@ def message_service():
         _MESSAGES.section_name = section_name
         _MESSAGES.compose["passage"] = documents.compose
         _MESSAGES.compose[better.KIND] = better.compose(ask_service())
+        _MESSAGES.compose[messages.TOLD] = lambda row, mid: row["text"]
         _MESSAGES.compose[lines.CHECK] = lines.compose_check(asked_service, message_service)
         _MESSAGES.compose[lines.CLOSED] = lines.compose_closed(asked_service)
         _MESSAGES.remind[better.KIND] = (better.REMIND_S, better.remind(ask_service()))
@@ -2955,6 +2956,71 @@ def backup_warning() -> dict | None:
         return None
 
 
+_TELLER = None
+
+
+def back_again(org: str, cards: list[tuple[str, dict]]) -> dict[str, str]:
+    """{key: why} for the questions of *cards* that were good for now and need the operator again (good.py)."""
+    from tools.dashboard.plugins.summary import good
+    out = {k: r["good_back"] for k, r in cards if r.get("good_back")}
+    hid = {k: r for k, r in cards if r.get("good_for_now")}
+    if hid:
+        talks, wanted = card_talks(org, {k: r["session_ref"] for k, r in hid.items()}, None), asked_for(org)
+        for k, r in hid.items():
+            card = {"good": r["good_for_now"], "talk": talks.get(k)}
+            good.heard(card, r.get("good_said") or "", done_on(card, wanted))
+            if card.get("back"):
+                out[k] = card["back"]
+    return out
+
+
+def done_on(card: dict, wanted: list[dict]) -> list[str]:
+    """When what they had asked for on *card* was reported done, for each."""
+    theirs = {x["id"].rpartition(":")[2] for x in (card.get("talk") or {}).get("lines") or [] if x["who"] == "you"}
+    return [v["since"] for v in wanted if v["state"] == "done" and v["message"] in theirs]
+
+
+#: What the last look for Auto went by, and when it was. What depends on the time alone is found within TOLD_ANYWAY_S.
+_TOLD_BY: tuple[object, float] = (None, float("-inf"))
+TOLD_ANYWAY_S = 60
+
+
+def stirred(org: str) -> tuple:
+    """Another value once any row behind the cards of *org* was written, here or by a
+    sync. Reading them costs a signature each, about 1 ms; this is one question."""
+    from tools.graph import settings_ops
+    sets = (ASK_SET_ID, ANSWER_SET_ID, MESSAGE_SET_ID, MESSAGE_REPLY_SET_ID, SAY_SET_ID, REQUEST_SET_ID)
+    db = settings_ops._open_read(org, ASK_SET_ID)
+    try:
+        return tuple(db.conn.execute(
+            "SELECT count(*), max(rowid), sum(CAST(strftime('%s', updated_at) AS INTEGER)), sum(length(payload)) FROM settings "
+            f"WHERE set_id IN ({','.join('?' * len(sets))}) AND updated_at >= ?", (*sets, _changed_since())).fetchone())
+    finally:
+        db.close()
+
+
+def tell_auto() -> bool:
+    """One look at the cards for Auto's session (told.py). Whether to look again at once."""
+    global _TELLER, _TOLD_BY
+    import time as _time
+    from tools.dashboard.plugins.summary import addresses, auto, told
+    if _TELLER is None:
+        def cards(org: str) -> tuple[list, dict]:
+            rows = ask_service().current(org)
+            return rows, ask_service()._ops(org, [k for k, _r in rows])
+        _TELLER = told.Teller(cards=cards, messages=message_service(), back=back_again, tag=lambda: librarian.machine_tag(),
+                              is_here=lambda ref: addresses.is_here(ref), clock=lambda: ask_service().clock())
+    them = auto.who()
+    if them and (them["org"] not in shown_orgs() or not_writable(them["org"])):
+        return False
+    by = (them, stirred(them["org"])) if them and not MOCK else None
+    if by and not _TELLER.waits and by == _TOLD_BY[0] and _time.monotonic() - _TOLD_BY[1] < TOLD_ANYWAY_S:
+        return False
+    soon = _TELLER.tick(them)
+    _TOLD_BY = (by, _time.monotonic())
+    return soon
+
+
 def page_auto() -> dict | None:
     """Auto, before all organizations (auto.py); None while it isn't on.
     ``unreadable``: it can't be told right now, and the page keeps what it has."""
@@ -3162,7 +3228,7 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
         if a["id"] in talks:
             a["talk"] = talks[a["id"]]
         if a.get("good"):
-            good.heard(a, hid[a["id"]], [v["since"] for v in wanted if v["state"] == "done" and v["message"] in {x["id"].rpartition(":")[2] for x in (a.get("talk") or {}).get("lines") or [] if x["who"] == "you"}])
+            good.heard(a, hid[a["id"]], done_on(a, wanted))
         if "answer" not in a:
             a["rank"] = rank.of(a)
     for t in sorted(topics.values(), key=lambda x: (*rank.section(x), x["_t"])):
@@ -3526,7 +3592,7 @@ def _recheck_look(org: str, refs: list[str]) -> tuple[dict[str, dict], float]:
     did something here: answered, took back, dismissed or wrote. Not what they
     saw: a page nobody touches marks its top card as seen by itself."""
     import time as _time
-    from tools.dashboard.plugins.summary import projects
+    from tools.dashboard.plugins.summary import messages, projects
     found = _attention_look(org, refs, _time.time() - 2 * 86400)
     here = machine_label().lower()
     up = {here} | {ref.partition("@")[2].lower() for ref in _sessions_everywhere()}
@@ -3540,7 +3606,7 @@ def _recheck_look(org: str, refs: list[str]) -> tuple[dict[str, dict], float]:
         changed[r["session_ref"]] = max(at, changed.get(r["session_ref"], 0.0))
     overviews = newest_overviews(org, {r.partition("@")[0] for r in refs})
     acts = [asks._ts(op.get(k) or "") for op in ask_service().answers.all(org).values() for k in ("at", "taken_back_at", "dismissed_at")]
-    acts += [asks._ts(r.get("at") or "") for _k, r in message_service().current(org)]
+    acts += [asks._ts(r.get("at") or "") for _k, r in message_service().current(org) if (r.get("place") or {}).get("kind") != messages.TOLD]
     acts += [t for f in found.values() for t in f["times"]]
     return {ref: {"times": sorted(said.get(projects.project_of(projs, ref) or ref, [])), "ended": found[ref]["ended"],
                   "up": ref.partition("@")[2].lower() in up,

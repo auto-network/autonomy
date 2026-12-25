@@ -478,6 +478,7 @@ class SessionMessageV1(SettingSchema):
                                     "{kind: better, ref: ask key, about, wrote} (better.py), or "
                                     "{kind: line, ref, about, line: request id, of: the session it was with, if that has ended}, "
                                     "{kind: check | closed, ref: request id, about, of, back} (lines.py), or "
+                                    "{kind: told, ref: here where its session runs, about: marks of what it tells} (told.py), or "
                                     "{kind: passage, ref: note id, title, about, start, end, version, source, prefix, suffix, paragraph, whole, follows, "
                                     "waiting, part, decided: {state: kept | put_back, comment}} (documents.py); "
                                     "everything: true, with an empty passage, when it is about the whole document; aloud: true when the answer is read to them")

@@ -32,8 +32,9 @@ SHOWN = 3                       # per place
 BEHIND = 200                    # how many older ones it names
 REPLIES = 9                     # how many answers to one message are kept, all of them on the page
 QUIET_S = 10 * 60
-KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed")
-UNSAID = ("better", "check", "closed")     # no line of a conversation, and nobody replies to them (better.py, lines.py)
+TOLD = "told"                   # what the dashboard tells the session that is Auto (told.py)
+KINDS = ("passage", "card", "line", "section", "overview", "better", "check", "closed", TOLD)
+UNSAID = ("better", "check", "closed", TOLD)       # no line of a conversation, and nobody replies to them (better.py, lines.py)
 
 
 MISSING = {"status": "missing", "error": "No message with that id for you has reached this machine. If it was only just "
@@ -173,6 +174,15 @@ class MessageService:
             if said and said.get("to"):
                 self.answers.write(org, key, {**said, "to": to})
 
+    def add(self, org: str, key: str, text: str, about: str) -> bool:
+        """More for a message that is still on its way (told.py); False when it has arrived meanwhile."""
+        with self._sending:
+            row = self.store.get(org, key)
+            if not row or row.get("delivery") == "delivered":
+                return False
+            self.store.write(org, key, {**row, "text": row["text"] + text, "place": {**row["place"], "about": f"{row['place'].get('about') or ''} {about}".strip()}})
+            return True
+
     def again(self, org: str, key: str) -> bool:
         """Send the message *key* now if it hasn't arrived, without waiting for the loop."""
         with self._sending:
@@ -200,7 +210,7 @@ class MessageService:
                  "graph worktree sync first.")
         to = self._join(org, row, self.answers.get(org, key))["to"]
         try:
-            if self.hand and to:
+            if self.hand and to and (row.get("place") or {}).get("kind") != TOLD:     # nobody replies to it, so it needn't be there first
                 self.hand(to, org, key, row)
         except Exception:  # noqa: BLE001 — the row syncs either way
             logger.info("summary: %s not handed over; it syncs", key, exc_info=True)
