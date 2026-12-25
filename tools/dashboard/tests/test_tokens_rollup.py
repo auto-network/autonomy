@@ -208,6 +208,31 @@ def test_a_day_that_gains_calls_late_is_rewritten_complete(db):
     assert (entry["output_tokens"], entry["sessions"]) == (101, 2)
 
 
+def test_only_a_day_that_changed_is_read_again(db, monkeypatch):
+    read, real = [], tr.day_entries
+    monkeypatch.setattr(tr, "day_entries", lambda day, *, conn: read.append(day) or real(day, conn=conn))
+    _call(db, "m1", day="2026-09-05"), _call(db, "m2", day="2026-09-06"), _call(db, "m3", day="2026-09-08")
+    _settle(db)
+    assert read == ["2026-09-06", "2026-09-05"]
+    _settle(db)
+    assert len(read) == 2
+    db.execute("UPDATE token_usage SET use = 'x' WHERE event_key LIKE '%m1%'"), db.commit()
+    assert _settle(db)[0] == ["2026-09-05"] and len(read) == 3
+
+
+def test_a_call_that_comes_while_its_day_is_written_is_not_forgotten(db):
+    _call(db, "m1", out=100)
+
+    def write(*a, **k):
+        if not late:
+            late.append(1)
+            _call(db, "m2", out=1)
+    late = []
+    assert tr.promote_closed_days(now=NOW, conn=db, upsert_by_key=write, machine_id=MACHINE) == ["2026-09-07"]
+    _, writes = _settle(db)
+    assert writes[0]["payload"]["entries"][0]["output_tokens"] == 101 and _settle(db) == ([], [])
+
+
 def test_a_failed_write_is_sent_again_next_time(db):
     _call(db, "m1")
     with pytest.raises(RuntimeError):
@@ -222,7 +247,7 @@ def test_two_machines_write_disjoint_rows(db):
     _call(db, "m1")
 
     _, home = _settle(db, machine=MACHINE)
-    db.execute("DELETE FROM token_usage_settled")
+    db.execute("UPDATE token_usage_settled SET digest = '', touched = 1")
     _, other = _settle(db, machine=OTHER_MACHINE)
 
     assert home[0]["key"] != other[0]["key"]
