@@ -408,4 +408,5 @@ def sweep(*, now: float | None = None, conn: Any = None) -> dict[str, int]:
         conn.commit()
         logger.info("token ledger: backfill read %d calls from %d sessions", calls, sessions)
     _name_earlier_calls(conn)
+    dashboard_db.prune_usage_sums(conn, now=now)
     return {"sessions": sessions, "calls": calls}

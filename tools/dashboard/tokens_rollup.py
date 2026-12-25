@@ -200,12 +200,11 @@ def day_of(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
-def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any]]]:
-    """Every closed UTC day's entries from ``token_usage``: one record per
+def day_entries(day: str, *, conn: Any) -> list[dict[str, Any]]:
+    """One UTC day's entries from ``token_usage``: one record per
     (organization, account, model, use, payer), in a stable order."""
     rows = conn.execute(
-        "SELECT date(at, 'unixepoch') AS day,"
-        "       COALESCE(org, 'unknown') AS org,"
+        "SELECT COALESCE(org, 'unknown') AS org,"
         "       COALESCE(NULLIF(account, ''), ?) AS account,"
         "       COALESCE(NULLIF(model, ''), 'unknown') AS model,"
         "       SUM(input_tokens), SUM(cache_creation_tokens),"
@@ -213,14 +212,14 @@ def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any
         "       COUNT(*), COUNT(DISTINCT NULLIF(tmux_name, '')),"
         "       COALESCE(use, '') AS use, paid_by, SUM(cost_usd), SUM(cost_usd IS NULL)"
         "  FROM token_usage"
-        " WHERE kind = 'usage' AND at < strftime('%s', ?)"
-        " GROUP BY 1, 2, 3, 4, use, paid_by ORDER BY 1, 2, 3, 4, 11, 12",
-        (UNATTRIBUTED_ACCOUNT, today),
+        " WHERE kind = 'usage' AND at >= CAST(strftime('%s', ?) AS INTEGER) AND at < CAST(strftime('%s', ?, '+1 day') AS INTEGER)"
+        " GROUP BY 1, 2, 3, use, paid_by ORDER BY 1, 2, 3, 10, 11",
+        (UNATTRIBUTED_ACCOUNT, day, day),
     ).fetchall()
-    days: dict[str, list[dict[str, Any]]] = {}
-    for (day, org, account, model, inp, cw, cr, out, turns, sessions, use, paid_by, cost,
+    entries: list[dict[str, Any]] = []
+    for (org, account, model, inp, cw, cr, out, turns, sessions, use, paid_by, cost,
          unknown) in rows:
-        days.setdefault(day, []).append({
+        entries.append({
             "org": org, "account": account, "model": model,
             "input_tokens": int(inp), "cache_creation_tokens": int(cw),
             "cache_read_tokens": int(cr), "output_tokens": int(out),
@@ -228,7 +227,7 @@ def closed_day_entries(today: str, *, conn: Any) -> dict[str, list[dict[str, Any
             **({"use": use} if use else {}), "paid_by": paid_by,
             **({"cost_usd": round(float(cost or 0.0), 6), "cost_unknown": int(unknown)} if paid_by == "api" else {}),
         })
-    return days
+    return entries
 
 
 def _digest(entries: list[dict[str, Any]]) -> str:
@@ -260,8 +259,10 @@ def promote_closed_days(
 ) -> list[str]:
     """Write each closed day whose totals differ from what was last written.
 
-    The digest of what was written is kept locally (``token_usage_settled``),
-    so an unchanged day costs a comparison, not a replicated write. A digest
+    Only days a call was added to or corrected in since are read again
+    (``token_usage_settled.touched``, counted by the database itself), so a pass
+    doesn't get slower with the ledger. The digest of what was written is kept
+    beside it, so a day that comes out the same is not a replicated write. A digest
     is stored only after its row is accepted: a failed write is re-sent next
     tick. Returns the days written.
 
@@ -279,13 +280,18 @@ def promote_closed_days(
         from tools.dashboard.dao import dashboard_db
         conn = dashboard_db.get_conn()
     upsert_by_key = upsert_by_key or _default_upsert
-    settled = dict(conn.execute("SELECT day, digest FROM token_usage_settled"))
+    touched = conn.execute("SELECT day, digest, touched FROM token_usage_settled WHERE touched > 0 AND day < ? ORDER BY day DESC", (day_of(now),)).fetchall()
     flushed_at = now.astimezone(timezone.utc).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     written: list[str] = []
-    for day, entries in sorted(closed_day_entries(day_of(now), conn=conn).items(), reverse=True):
+    # Done only if nothing came meanwhile: else the day is read once more next time.
+    done = "UPDATE token_usage_settled SET digest = ?, touched = CASE WHEN touched = ? THEN 0 ELSE touched END WHERE day = ?"
+    for day, before, seen in touched:
+        entries = day_entries(day, conn=conn)
         digest = _digest(entries)
-        if settled.get(day) == digest:
+        if before == digest or not (entries or before):
+            conn.execute(done, (before, seen, day))
+            conn.commit()
             continue
         if len(written) == MAX_DAYS_PER_PASS:
             break
@@ -297,11 +303,7 @@ def promote_closed_days(
             org=TOKENS_ROLLUP_ORG,
             state="raw",
         )
-        conn.execute(
-            "INSERT INTO token_usage_settled (day, digest) VALUES (?, ?) "
-            "ON CONFLICT(day) DO UPDATE SET digest = excluded.digest",
-            (day, digest),
-        )
+        conn.execute(done, (digest, seen, day))
         conn.commit()
         written.append(day)
         logger.info(

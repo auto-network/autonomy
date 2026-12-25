@@ -437,6 +437,9 @@ def test_an_existing_ledger_gains_the_columns_and_reads_as_plan(tmp_path):
     dashboard_db.init_db(path)
     dashboard_db.reset_conn()
     conn = sqlite3.connect(path)
+    for name in ("add", "take", "change"):
+        conn.execute(f"DROP TRIGGER token_usage_sums_{name}")
+    conn.execute("DROP TABLE token_usage_sums")
     for column in ("use", "paid_by", "provider", "run_id", "duration_ms", "cost_usd"):
         conn.execute(f"ALTER TABLE token_usage DROP COLUMN {column}")
     conn.execute("INSERT INTO token_usage (event_key, tmux_name, at, output_tokens) VALUES ('k', 's', 1.0, 7)")
