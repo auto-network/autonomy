@@ -252,10 +252,10 @@
 /* Create an organization: what one can do, before creating it (Mac run 5). */
 #create-org .co-feats { border-top: 1px solid var(--ob-rule); margin: 4px 0 8px; }
 #create-org .co-feat { display: flex; gap: 14px; align-items: flex-start; padding: 13px 0; border-bottom: 1px solid var(--ob-rule); }
-#create-org .co-icon { width: 40px; height: 40px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--ob-bg2); color: var(--ob-brand); box-shadow: inset 0 0 0 1px var(--ob-rule); }
+#create-org .co-icon { width: 40px; height: 40px; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--ob-bg2); color: var(--ob-ink2); box-shadow: inset 0 0 0 1px var(--ob-rule); }
 #create-org .co-icon svg { width: 22px; height: 22px; }
 #create-org .co-feat b { display: block; font: 500 18px/1.25 var(--ob-serif); color: var(--ob-ink); }
-#create-org .co-feat span { display: block; font-size: 14.5px; line-height: 1.45; color: var(--ob-ink2); margin-top: 2px; }
+#create-org .co-feat div span { display: block; font-size: 14.5px; line-height: 1.45; color: var(--ob-ink2); margin-top: 2px; }
 .welcome.ob-theme a.just-me { align-self: flex-start; margin-top: 4px; font-size: 15px; }
 .welcome.ob-theme .assistant-keep { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ob-ink2); }
 .welcome.ob-theme .assistant-keep svg { flex: none; color: var(--ob-ok); margin-top: 1px; }
