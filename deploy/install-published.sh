@@ -796,7 +796,11 @@ LOCAL_DOOR="$(local_door)"
 set_env AUTONOMY_LOCAL_DOOR "$LOCAL_DOOR"
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 7; }
-if ! grep -q '^AUTONOMY_SUBNET=' .env; then
+if grep -q '^AUTONOMY_SUBNET=' .env; then
+    :
+elif [[ -n "${AUTONOMY_SUBNET:-}" ]]; then
+    echo "AUTONOMY_SUBNET=$AUTONOMY_SUBNET" >>.env    # named by whoever runs this, as the message below says
+else
     step "network preflight (choosing a free subnet)"
     # Host network namespace for the host's routes; the Docker socket so the
     # networks Docker already holds are avoided too.

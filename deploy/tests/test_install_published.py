@@ -277,6 +277,15 @@ def test_a_founding_role_in_the_environment_reaches_the_first_start(tmp_path):
     assert "-e AUTONOMY_FIRST_ORG " in start and "-e AUTONOMY_FLEET_INVITE " in start
 
 
+def test_a_subnet_named_in_the_environment_is_taken_and_none_is_looked_for(tmp_path):
+    """The way on that the installer names where it finds no free subnet, for
+    instance because a company's VPN takes the whole range it looks in."""
+    result, calls = _run(tmp_path, _lock(tmp_path), env_extra={"AUTONOMY_SUBNET": "10.213.7.0/24"})
+    assert result.returncode == 5, result.stderr
+    assert _env_file(tmp_path)["AUTONOMY_SUBNET"] == "10.213.7.0/24"
+    assert "network_preflight" not in calls
+
+
 def test_docker_desktop_gets_a_key_cache_path_on_a_shared_mount(tmp_path):
     """Docker Desktop's VM has a private /run, which the key cache's rslave
     bind refuses (macOS run, 2026-12-03); the installer names a path under the
