@@ -21346,21 +21346,26 @@ async def _vault_release_sweeper() -> None:
     retries."""
     from tools.dashboard import vault_release_sweeper as _vault_sweeper
 
+    one_pass = _vault_sweeper.reconcile_on_startup      # until what the last process left is through
     while True:
+        more = False
         try:
             live = await asyncio.to_thread(_live_session_names_or_none)
-            await asyncio.to_thread(
-                _vault_sweeper.sweep,
+            result = await asyncio.to_thread(
+                one_pass,
                 session_exists=(
                     (lambda s, _live=live: s in _live)
                     if live is not None else None
                 ),
             )
+            more = bool(result.get("more"))
+            if not more:
+                one_pass = _vault_sweeper.sweep
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("vault release sweeper tick failed")
-        await asyncio.sleep(_vault_sweeper.SWEEP_INTERVAL_S)
+        await asyncio.sleep(1 if more else _vault_sweeper.SWEEP_INTERVAL_S)
 
 
 # Run-ids already reconciled this process — repeat work is harmless but
@@ -28794,33 +28799,13 @@ async def _on_startup():
         except Exception:
             _stall_logger.warning("perf telemetry did not start", exc_info=True)
     _mark("watcher_tasks_created (dispatch/stall/recent_sessions)")
-    # Vault release reconciliation + sweeper (auto-pw9bs.5). Reconcile FIRST,
-    # before the sweeper loop and before traffic: a delivered secret whose
-    # cleanup was owed when the prior process died is still present in ramfs
-    # (which survives a dashboard restart, only a reboot wipes it), and the
-    # durable record is the only state that points at it. Reconciliation
-    # destroys the ones now overdue or whose session is gone and reclaims
-    # orphaned session directories; the loop then keeps the rest to their
-    # deadlines. Best-effort: a reconciliation failure must not stop startup,
-    # but it is logged loudly because an unswept secret is the thing this
-    # subsystem exists to prevent.
-    try:
-        from tools.dashboard import vault_release_sweeper as _vault_sweeper
-        _live_at_start = await asyncio.to_thread(_live_session_names_or_none)
-        await asyncio.to_thread(
-            _vault_sweeper.reconcile_on_startup,
-            session_exists=(
-                (lambda s, _live=_live_at_start: s in _live)
-                if _live_at_start is not None else None
-            ),
-        )
-    except Exception:
-        logger.exception(
-            "vault release reconciliation failed on startup; the periodic "
-            "sweeper will still run and catch outstanding releases",
-        )
+    # Vault release sweeper (auto-pw9bs.5). A delivered secret whose cleanup was
+    # owed when the prior process died is still there, and the durable record is
+    # the only state that points at it: so its first passes begin right here,
+    # what is overdue first. The start doesn't wait for them, however many rows
+    # there are.
     _vault_release_sweeper_task = asyncio.create_task(_vault_release_sweeper())
-    _mark("vault_release_sweeper.reconcile_on_startup")
+    _mark("vault_release_sweeper.begun")
     # Autonomy's guides, as they come with this version of the software.
     from tools.graph import platform_guides as _platform_guides
     await asyncio.to_thread(_platform_guides.install_quietly)

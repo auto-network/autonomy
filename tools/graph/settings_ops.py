@@ -4363,6 +4363,82 @@ def upsert_by_key(
     return sid
 
 
+def _own_plain_rows(set_id: str, schema_revision: int, lacking: str, org: str) -> tuple[str, list]:
+    """The condition both functions below share: base rows of a machine-homed
+    set at this revision whose payload has no *lacking* yet."""
+    if org != "machine" or schemas.declared_home(set_id) != "machine":
+        # Anywhere else a row may be signed, or travels: each write has to say so.
+        raise ValueError(f"{set_id} doesn't live on this machine alone; write its rows one by one")
+    if not lacking.isidentifier():
+        raise ValueError(f"not the name of a field: {lacking!r}")
+    return (f"set_id = ? AND schema_revision = ? AND supersedes IS NULL AND excludes IS NULL "
+            f"AND deprecated = 0 AND json_extract(payload, '$.{lacking}') IS NULL",
+            [set_id, int(schema_revision)])
+
+
+def rows_lacking(
+    set_id: str, schema_revision: int, lacking: str, *, org: str, where: dict[str, str] | None = None,
+) -> list[tuple[str, dict]]:
+    """``(key, payload)`` of the rows of a machine-homed set that have no
+    *lacking* yet, and *where* these fields have these values. For a set that
+    grows for years while few of its rows are open: the database picks them,
+    where read_set would resolve every row there is."""
+    sql, args = _own_plain_rows(set_id, schema_revision, lacking, org)
+    for name, value in (where or {}).items():
+        if not name.isidentifier():
+            raise ValueError(f"not the name of a field: {name!r}")
+        sql += f" AND json_extract(payload, '$.{name}') = ?"
+        args.append(value)
+    db = _open_read(org, set_id)
+    try:
+        return [(row[0], json.loads(row[1])) for row in
+                db.conn.execute(f"SELECT key, payload FROM settings WHERE {sql}", args)]
+    finally:
+        db.close()
+
+
+def fill_where_lacking(
+    set_id: str, schema_revision: int, keys: "Sequence[str]", fields: dict, *, lacking: str, org: str,
+) -> list[str]:
+    """Add *fields* to those rows of *keys* that have no *lacking* yet, in ONE
+    transaction: all of them or none. Returns the keys it changed.
+
+    The first one wins, also between two processes: what is looked at and what
+    is written are under the same write lock. So keep *keys* to some hundreds,
+    others write to this store too.
+
+    It tells nobody: no ``set_emit_hook``, for thousands of rows closed in a row
+    would be as many events for every open page. Only for a set whose readers
+    ask when they need it. ``updated_at`` says when a row was filled."""
+    if lacking not in fields:
+        raise ValueError(f"{lacking!r} has to be among the fields, or the same rows are filled again")
+    _guard_protected_set(set_id, None, org=org)
+    sql, args = _own_plain_rows(set_id, schema_revision, lacking, org)
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return []
+    now = _now_iso()
+    db = _open(org, set_id)
+    try:
+        db.conn.execute("BEGIN IMMEDIATE")
+        try:
+            rows = db.conn.execute(
+                f"SELECT id, key, payload FROM settings WHERE {sql} AND key IN ({','.join('?' * len(keys))})",
+                (*args, *keys)).fetchall()
+            for row in rows:
+                payload = {**json.loads(row["payload"]), **fields}
+                schemas.validate_payload(set_id, schema_revision, payload)
+                db.conn.execute("UPDATE settings SET payload = ?, updated_at = ? WHERE id = ?",
+                                (json.dumps(payload), now, row["id"]))
+            db.conn.commit()
+        except BaseException:
+            db.conn.rollback()
+            raise
+    finally:
+        db.close()
+    return list(dict.fromkeys(row["key"] for row in rows))
+
+
 _REPLACED_PATTERNS = ("singleton", "keyed_per_entity")
 
 
