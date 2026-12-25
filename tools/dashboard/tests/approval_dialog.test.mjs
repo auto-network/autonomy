@@ -46,6 +46,18 @@ test('review, close, Escape and session navigation never authorize or decline', 
   }
 });
 
+test('a request that no longer stands asks for nothing to be typed', () => {
+  const review = { title: 'Store a sign-in', requester: { name: 'Session' }, secretEntry: { label: 'Username' }, secretEntry2: { label: 'Password' } };
+  for (const unavailable of ['', 'This request is no longer available.']) {
+    open({ review: { ...review, unavailable } });
+    assert.equal(q('#secret-entry').hidden, !!unavailable);
+    assert.equal(q('#secret-2').hidden, !!unavailable);
+    assert.equal(q('#review-unavailable').textContent, unavailable);
+    assert.equal(q('#primary').disabled, true);
+    handle.dispose();
+  }
+});
+
 test('mobile Back aborts factors, keeps review and permits another attempt', async () => {
   let writes = 0, firstSignal;
   open({ authorize: ({ view, signal }) => {
