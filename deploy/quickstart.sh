@@ -554,11 +554,24 @@ fi
 # ── 4. Preflight + .env, written into the volume ─────────────────────────────
 cd "$WORK"
 in_volume 'cat /app/.env 2>/dev/null || true' >.env
-grep -q '^AUTONOMY_SUBNET=' .env || {
+named_subnet_works() {  # one that Docker refuses is not written down: it would be kept, also when the next run names a better one
+    docker network create --subnet "$AUTONOMY_SUBNET" "autonomy-subnet-$$" >/dev/null || {
+        echo "Docker doesn't take AUTONOMY_SUBNET=$AUTONOMY_SUBNET. Name another one, for instance 10.213.7.0/24." >&2; exit 6; }
+    docker network rm "autonomy-subnet-$$" >/dev/null
+}
+if grep -q '^AUTONOMY_SUBNET=' .env; then
+    :
+elif [[ -n "${AUTONOMY_SUBNET:-}" ]]; then
+    named_subnet_works
+    echo "AUTONOMY_SUBNET=$AUTONOMY_SUBNET" >>.env    # named by whoever runs this, as the message below says
+else
     echo "==> network preflight (chooses a free subnet)"
     (cd "$SRC" && python3 -m tools.network.network_preflight) || true
-    (cd "$SRC" && python3 -m tools.network.network_preflight --env) >> .env
-}
+    (cd "$SRC" && python3 -m tools.network.network_preflight --env) >> .env || {
+        echo "network preflight could not choose a safe subnet; pass AUTONOMY_SUBNET=<cidr> in the environment" >&2
+        exit 6
+    }
+fi
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 record_bind "$OPEN"
 BIND="$(sed -n 's/^DASHBOARD_BIND=//p' .env | tail -1)"

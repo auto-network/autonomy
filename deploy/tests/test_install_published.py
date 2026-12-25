@@ -286,6 +286,30 @@ def test_a_subnet_named_in_the_environment_is_taken_and_none_is_looked_for(tmp_p
     assert "network_preflight" not in calls
 
 
+@pytest.mark.parametrize("script", ["install-published.sh", "quickstart.sh"])
+@pytest.mark.parametrize("named, code, kept", [("10.213.7.0/24", 0, "10.213.7.0/24"), ("10.213.7.5/24", 6, None), (None, 6, None)])
+def test_both_installers_take_a_named_subnet_only_when_docker_does(tmp_path, script, named, code, kept):
+    """No free one was found: the way on is said. One that Docker refuses is
+    not written down, or the next run would keep it over a better one."""
+    text = (INSTALL.parent / script).read_text(encoding="utf-8")
+    start = text.index("named_subnet_works() {")
+    block = text[start:text.index("\nfi\n", start) + 4]
+    fakes = tmp_path / "bin"
+    fakes.mkdir()
+    (fakes / "docker").write_text(
+        '#!/bin/sh\n[ "$1" = network ] || exit 1\n[ "$2" != create ] || [ "$4" = 10.213.7.0/24 ]\n', encoding="utf-8")
+    (fakes / "python3").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    (tmp_path / ".env").write_text("A=1\n", encoding="utf-8")
+    env = {"PATH": f"{fakes}:/usr/bin:/bin", "SRC": str(tmp_path), **({"AUTONOMY_SUBNET": named} if named else {})}
+    result = subprocess.run(["bash", "-c", "set -euo pipefail\nstep() { :; }\nimg() { :; }\n" + block],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == code, result.stderr
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "A=1\n" + (f"AUTONOMY_SUBNET={kept}\n" if kept else "")
+    assert code == 0 or ("Name another one" if named else "pass AUTONOMY_SUBNET=<cidr>") in result.stderr
+
+
 def test_docker_desktop_gets_a_key_cache_path_on_a_shared_mount(tmp_path):
     """Docker Desktop's VM has a private /run, which the key cache's rslave
     bind refuses (macOS run, 2026-12-03); the installer names a path under the

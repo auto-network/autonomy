@@ -796,9 +796,15 @@ LOCAL_DOOR="$(local_door)"
 set_env AUTONOMY_LOCAL_DOOR "$LOCAL_DOOR"
 HTTP_PORT="$(choose_http_port "$HTTP_PORT" 80 8088 8089)" || {
     echo "ports 80, 8088 and 8089 are all in use on localhost; pass --http-port N" >&2; exit 7; }
+named_subnet_works() {  # one that Docker refuses is not written down: it would be kept, also when the next run names a better one
+    docker network create --subnet "$AUTONOMY_SUBNET" "autonomy-subnet-$$" >/dev/null || {
+        echo "Docker doesn't take AUTONOMY_SUBNET=$AUTONOMY_SUBNET. Name another one, for instance 10.213.7.0/24." >&2; exit 6; }
+    docker network rm "autonomy-subnet-$$" >/dev/null
+}
 if grep -q '^AUTONOMY_SUBNET=' .env; then
     :
 elif [[ -n "${AUTONOMY_SUBNET:-}" ]]; then
+    named_subnet_works
     echo "AUTONOMY_SUBNET=$AUTONOMY_SUBNET" >>.env    # named by whoever runs this, as the message below says
 else
     step "network preflight (choosing a free subnet)"
