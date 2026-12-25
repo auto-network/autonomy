@@ -313,6 +313,14 @@ def render_caddyfile(
     return "\n".join(lines)
 
 
+#: The gate's container is made anew within a second or so, and every request
+#: asks it first: one that can't reach it is tried again for this long. Caddy
+#: also repeats a GET whose connection broke after it arrived. That covers the
+#: question before each request and the gate's own pages, which only read; what
+#: changes something there is a POST, repeated only if it never arrived.
+_WAIT_FOR_GATE = ("lb_try_duration 5s", "lb_try_interval 250ms")
+
+
 def render_gate(route: ServiceGatewayRoute) -> list[str]:
     """Production form of the proven service_auth Caddy route block."""
     gate = route.gate
@@ -327,6 +335,7 @@ def render_gate(route: ServiceGatewayRoute) -> list[str]:
     lines.extend([
         "\t\thandle /oauth2/* {",
         f"\t\t\treverse_proxy {gate.auth_upstream} {{",
+        *(f"\t\t\t\t{line}" for line in _WAIT_FOR_GATE),
         '\t\t\t\theader_up X-Forwarded-Proto "https"',
         f'\t\t\t\theader_up X-Forwarded-Host "{route.hostname}"',
         "\t\t\t\theader_up X-Forwarded-Uri {uri}",
@@ -334,6 +343,7 @@ def render_gate(route: ServiceGatewayRoute) -> list[str]:
         "\t\t\t}", "\t\t}", "\t\thandle {",
         f"\t\t\tforward_auth {gate.auth_upstream} {{",
         "\t\t\t\turi /oauth2/auth",
+        *(f"\t\t\t\t{line}" for line in _WAIT_FOR_GATE),
         '\t\t\t\theader_up X-Forwarded-Proto "https"',
         f'\t\t\t\theader_up X-Forwarded-Host "{route.hostname}"',
         "\t\t\t\theader_up X-Real-IP {remote_host}",
