@@ -206,6 +206,7 @@
                     <template x-if="profConfirm === 'leave'">
                       <div class="space-y-2.5">
                         <div class="text-[15px] font-semibold text-gray-100" x-text="'Leave ' + profOrgSel.name + '?'"></div>
+                        <p x-show="profLeaveSessions" class="text-[13px] text-gray-300" x-text="profLeaveSessions" data-testid="identity-org-leave-sessions"></p>
                         <div class="flex gap-2">
                           <button type="button" @click="profConfirm = null" :disabled="profBusy === 'leave'"
                                   class="flex-1 h-11 rounded-xl border border-gray-600 text-gray-200 text-[15px] disabled:opacity-60">Cancel</button>

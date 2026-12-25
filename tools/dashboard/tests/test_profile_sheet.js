@@ -160,6 +160,19 @@ describe('profile sheet model', () => {
     assert.ok(s.profOrgs.some(o => o.slug === 'boatlore'), 'a refused Leave keeps the organization');
   });
 
+  it('says before Leave which of their sessions still run there, and nothing when none does', async () => {
+    const s = sheet(win);
+    await s.loadOrgs();
+    s.profSelectOrg('boatlore');
+    assert.equal(s.profLeaveSessions, '');
+    const of = (slug, isLive = true) => ({ isLive, org: { slug } });
+    const all = { a: of('boatlore'), b: of('boatlore', false), c: of('personal'), 'pending-1': of('boatlore'), d: { isLive: true } };
+    win.Alpine = { store: () => all };
+    assert.equal(s.profLeaveSessions, "1 of your sessions still runs there. After you leave, it can't use Boatlore's notes and tasks.");
+    all['e@Shed'] = { isLive: true, org: 'boatlore' };   // another computer's, as its row says it
+    assert.equal(s.profLeaveSessions, "2 of your sessions still run there. After you leave, they can't use Boatlore's notes and tasks.");
+  });
+
   it('the editor saves an organization profile to its member-profile route', async () => {
     const s = sheet(win);
     await s.loadTarget('boatlore');
