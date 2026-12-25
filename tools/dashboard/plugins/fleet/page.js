@@ -943,6 +943,7 @@ function remoteAccessControl(machine) {
       if (!response.ok || payload.ok === false) {
         const err = new Error(payload.error || payload.detail || ('HTTP ' + response.status));
         err.code = payload.error || null;
+        err.detail = payload.detail || null;
         throw err;
       }
       return payload;
@@ -1095,11 +1096,73 @@ function remoteAccessControl(machine) {
         this.revokeError = 'That didn\u2019t work. The passkey is still on the list; try again.';
       } finally { this.busy = null; }
     },
+    // Changing the way in: the same question first, then the registration,
+    // then the address. Until the last one nothing is changed, and what is
+    // wrong stays said until the next try (the page's own error line is
+    // cleared by the next look).
+    choiceError: '',
+    machineName: '',
+    domainName: '',
+    tailnetOrigin: '',
+    startChoice() {
+      const st = this.status || {}, address = st.address || {};
+      this.draft = this.mode() || 'local';
+      this.choiceError = '';
+      this.machineName = st.default_machine || address.app || '';
+      this.domainName = st.bound_label || address.default_slug || '';
+      this.tailnetOrigin = (this.mode() === 'tailscale' && st.origin) || st.tailnet_origin || '';
+      this.choosing = true;
+    },
+    // An address they had comes back as it was; only a first one has names to choose.
+    firstAddress() { return !!this.status && !this.status.relay_origin && this.mode() !== 'autonomy'; },
+    domainFixed() { return !!(this.status && this.status.bound_label); },
+    addressShown() {
+      const a = (this.status && this.status.address) || null;
+      if (!a) return '';
+      return (this.machineName.trim().toLowerCase() || a.app) + '.' + (this.domainName.trim().toLowerCase() || a.default_slug) + '-' + a.suffix + '.' + a.zone;
+    },
+    choiceErrorText(error) {
+      return {
+        invalid_app_label: 'Use letters, digits and hyphens for this computer\u2019s name.',
+        origin_required: 'Type this computer\u2019s Tailnet address.',
+        origin_invalid: this.draft === 'tailscale' ? 'A Tailnet address ends in .ts.net.' : 'Open Autonomy on this computer to choose this.',
+        origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
+        through_gateway: 'Open Autonomy on this computer to change this.',
+      }[error && error.code] || (error && error.detail) || (error && error.message) || String(error);
+    },
+    async _namesFit() {
+      const asked = [['app_label', this.machineName.trim().toLowerCase()]];
+      if (!this.domainFixed()) asked.push(['label', this.domainName.trim().toLowerCase()]);
+      for (const [what, name] of asked) {
+        if (!name) continue;
+        const reply = await fetch('/api/network/remote-access/label/check?' + what + '=' + encodeURIComponent(name), { cache: 'no-store' });
+        const said = ((await reply.json().catch(() => ({}))) || {})[what];
+        if (said && said.ok === false) {
+          this.choiceError = what === 'app_label' ? this.choiceErrorText({ code: 'invalid_app_label' }) : (said.reason || 'That name can\u2019t be used.');
+          return false;
+        }
+      }
+      return true;
+    },
     async applyMode() {
       if (!this.canChooseMode() || this.draft === this.mode()) { this.choosing = false; return; }
+      const mode = this.draft;
       this.busy = 'publish';
+      this.choiceError = '';
       try {
-        await this._call('POST', '/api/network/remote-access/publish', { mode: this.draft });
+        const body = { mode };
+        if (mode === 'tailscale') body.origin = this.tailnetOrigin.trim();
+        if (mode === 'autonomy') {
+          if (this.firstAddress()) {
+            if (!(await this._namesFit())) return;
+            if (this.machineName.trim()) body.app_label = this.machineName.trim().toLowerCase();
+            if (this.domainName.trim() && !this.domainFixed()) body.label = this.domainName.trim().toLowerCase();
+          }
+          const registry = window.AutonomyRegistry;
+          if (!registry || !registry.ensurePerson) { this.choiceError = 'This page didn\u2019t load completely. Reload it and try again.'; return; }
+          if (!(await registry.ensurePerson({ reason: 'reach' }))) return;
+        }
+        await this._call('POST', '/api/network/remote-access/publish', body);
         this.choosing = false;
         this.error = null;
         if (typeof window !== 'undefined' && window.dispatchEvent) {
@@ -1107,10 +1170,10 @@ function remoteAccessControl(machine) {
         }
         await this.refresh({ quiet: true });
       } catch (error) {
-        this.error = (error && error.message) || String(error);
+        this.choiceError = this.choiceErrorText(error);
       } finally { this.busy = null; }
     },
-    cancelChoice() { this.choosing = false; this.draft = this.mode() || 'local'; },
+    cancelChoice() { this.choosing = false; this.choiceError = ''; this.draft = this.mode() || 'local'; },
     copy(text) {
       const clip = (typeof navigator !== 'undefined' && navigator.clipboard) ? navigator.clipboard.writeText(text) : Promise.resolve();
       clip.then(() => { this.copied = true; setTimeout(() => { this.copied = false; }, 1500); }).catch(() => {});

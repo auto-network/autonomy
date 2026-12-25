@@ -57,9 +57,18 @@ global.fetch = async (url, init) => {
     if (step === 'revoke') { c.confirmRevoke = c.passkeys[0].credential_id; await c.revoke(c.passkeys[0]); }
     if (step === 'look') await c.refresh({ quiet: true });
     if (step === 'credentials') { window.AutonomyProfileSheet = { openCredentials() { out.credentials = (out.credentials || 0) + 1; } }; c.openCredentials(); }
-    if (step.mode) { c.choosing = true; c.draft = step.mode; await c.applyMode(); }
+    if (step.mode) {
+      window.AutonomyRegistry = step.noRegistry ? undefined : { ensurePerson: async (o) => { calls.push({ asked: o.reason }); return step.yes !== false; } };
+      c.startChoice(); c.draft = step.mode;
+      if (step.machine !== undefined) c.machineName = step.machine;
+      if (step.domain !== undefined) c.domainName = step.domain;
+      if (step.tailnet !== undefined) c.tailnetOrigin = step.tailnet;
+      out.shown = c.addressShown(); out.names = c.firstAddress();
+      await c.applyMode();
+      await c.refresh({ quiet: true });
+    }
   }
-  out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing, revokeError: c.revokeError, asked: c.confirmRevoke };
+  out.after_steps = { enrolment: c.enrolment, passkeys: c.passkeys.length, error: c.error, choosing: c.choosing, revokeError: c.revokeError, asked: c.confirmRevoke, choiceError: c.choiceError, busy: c.busy };
   out.calls = calls;
   console.log(JSON.stringify(out));
 })();
@@ -146,13 +155,51 @@ def test_another_fleet_machine_is_named_on_every_call_and_cannot_switch_mode():
     assert not any(c["url"].endswith("/publish") for c in out["calls"])
 
 
-def test_the_mode_switch_publishes_from_this_machine():
-    out = _run({"machine": LOCAL, "status": LIVE, "replies": {
-        "/api/network/remote-access/publish": {"ok": True, "remote_access": {"mode": "tailscale"}},
-    }, "steps": [{"mode": "tailscale"}]})
-    publish = [c for c in out["calls"] if c["url"].endswith("/publish")]
-    assert publish == [{"url": "/api/network/remote-access/publish", "method": "POST", "body": {"mode": "tailscale"}}]
-    assert out["after_steps"]["choosing"] is False
+PUBLISH, CHECK = "/api/network/remote-access/publish", "/api/network/remote-access/label/check"
+AT_HOME = {"mode": "local", "origin": "http://localhost", "recorded": True, "bound_label": None, "default_machine": "studio",
+           "tailnet_origin": "https://studio.tail1234.ts.net",
+           "address": {"app": "dashboard", "default_slug": "maya", "suffix": "4f1c", "zone": "serve.example.net"}}
+
+
+def _change(status, *steps, **replies):
+    out = _run({"machine": LOCAL, "status": {**AT_HOME, **status}, "replies": replies, "steps": list(steps)})
+    return out, [c for c in out["calls"] if "asked" in c or "label/check" in c["url"] or c["url"].endswith("/publish")]
+
+
+def test_from_this_computer_only_to_the_network_the_question_comes_before_the_address():
+    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
+    assert out["names"] is True and out["shown"] == "studio.maya-4f1c.serve.example.net"
+    assert [c["url"].split("?")[1] for c in calls[:2]] == ["app_label=studio", "label=maya"]
+    assert calls[2:] == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy", "app_label": "studio", "label": "maya"}}]
+    assert out["after_steps"]["choosing"] is False and out["after_steps"]["choiceError"] == ""
+
+
+def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_again():
+    for step, replies, said, asked in (
+            ({"mode": "autonomy", "yes": False}, {}, "", 1), ({"mode": "autonomy", "noRegistry": True}, {}, "Reload it", 0),
+            ({"mode": "autonomy", "domain": "autonomy"}, {CHECK: {"ok": True, "label": {"ok": False, "reason": "That is reserved."}}}, "That is reserved.", 0),
+            ({"mode": "autonomy", "machine": "my mac"}, {CHECK: {"ok": True, "app_label": {"ok": False}}}, "Use letters, digits", 0)):
+        out, calls = _change({}, step, **replies)
+        assert not any(c.get("url") == PUBLISH for c in calls) and sum("asked" in c for c in calls) == asked, step
+        after = out["after_steps"]
+        assert said in after["choiceError"] and after["choosing"] is True and after["busy"] is None, step
+    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "label_taken", "detail": "Somebody has it."}})
+    assert out["after_steps"]["choiceError"] == "Somebody has it." and out["after_steps"]["choosing"] is True
+
+
+def test_an_address_they_had_comes_back_without_names_to_choose():
+    out, calls = _change({"relay_publication": "paused", "relay_origin": ORIGIN}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}})
+    assert out["names"] is False and calls == [{"asked": "reach"}, {"url": PUBLISH, "method": "POST", "body": {"mode": "autonomy"}}]
+    out, calls = _change({"bound_label": "maya"}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
+    assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio"}, "a domain is never chosen twice"
+
+
+def test_the_tailnet_gets_its_address_and_what_is_wrong_with_it_stays_said():
+    out, calls = _change({}, {"mode": "tailscale"}, **{PUBLISH: {"ok": True}})
+    assert calls == [{"url": PUBLISH, "method": "POST", "body": {"mode": "tailscale", "origin": "https://studio.tail1234.ts.net"}}]
+    for code, says in (("origin_invalid", "ends in .ts.net"), ("origin_not_this_node", "isn’t this computer’s"), ("origin_required", "Type this computer’s")):
+        out, _calls = _change({}, {"mode": "tailscale", "tailnet": "http://x"}, **{PUBLISH: {"http": False, "ok": False, "error": code}})
+        assert says in out["after_steps"]["choiceError"] and out["after_steps"]["error"] is None
 
 
 def test_viewed_at_the_relay_address_itself_the_control_is_read_only():

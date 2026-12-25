@@ -103,7 +103,7 @@
        </template>
        <div class="ra-actions" x-show="canEnrol() || canChooseMode()">
         <button type="button" class="action-btn" x-show="canEnrol()" :disabled="!live()" :title="live() ? '' : 'Available once the address is live'" @click="openEnrolment()">Enrol a passkey</button>
-        <button type="button" class="action-btn" x-show="canChooseMode()" @click="choosing=true; draft=mode()||'local'">Change how it is reached</button>
+        <button type="button" class="action-btn" x-show="canChooseMode()" @click="startChoice()">Change how it is reached</button>
        </div>
       </div>
      </template>
@@ -114,6 +114,19 @@
         <label :class="{on: draft==='tailscale'}"><input type="radio" name="ra-mode" value="tailscale" x-model="draft"><span>Tailscale<span class="ra-why">Your own Tailnet; the relay address is paused.</span></span></label>
         <label :class="{on: draft==='local'}"><input type="radio" name="ra-mode" value="local" x-model="draft"><span>Local only<span class="ra-why">This machine only; the relay address is paused.</span></span></label>
        </div>
+       <template x-if="draft==='autonomy' && firstAddress()">
+        <div class="ra-names" data-testid="remote-access-names">
+         <label><span>This computer’s name</span><input class="rename-input" x-model="machineName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <label x-show="!domainFixed()"><span>Your domain</span><input class="rename-input" x-model="domainName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <p class="ra-link" x-show="addressShown()" x-text="addressShown()"></p>
+        </div>
+       </template>
+       <template x-if="draft==='tailscale' && mode()!=='tailscale'">
+        <div class="ra-names" data-testid="remote-access-tailnet">
+         <label><span>This computer’s Tailnet address</span><input class="rename-input" x-model="tailnetOrigin" placeholder="https://this-machine.tailNNNN.ts.net" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        </div>
+       </template>
+       <p class="ra-choice-wrong" role="alert" data-testid="remote-access-choice-error" x-show="choiceError" x-text="choiceError"></p>
        <div class="ra-actions">
         <button type="button" class="action-btn" :disabled="draft===mode() || busy" @click="applyMode()" x-text="draft==='autonomy' ? 'Publish' : 'Apply'"></button>
         <button type="button" class="action-btn" @click="cancelChoice()">Cancel</button>

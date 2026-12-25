@@ -159,6 +159,17 @@
     } catch (e) { return false; }
   }
 
+  // The person themselves: connected already, or asked for it now. What can't
+  // be read is asked: registering twice is registering once.
+  async function ensurePerson(opts) {
+    try {
+      var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
+      var now = response.ok ? await response.json() : {};
+      if (now.registry === true && now.bound === true) return true;
+    } catch (e) { /* asked */ }
+    return (await offer({ reason: opts.reason })) === 'chosen';
+  }
+
   // Registered is not all: this computer also needs its permit to serve the
   // organization's links. It is missing when the registration's last steps
   // failed, and on the person's other computers until their next sign-in.
@@ -342,6 +353,6 @@
   }
 
   window.AutonomyRegistry = { offer: offer, saidYes: saidYes,
-    ensureOrganization: ensureOrganization,
+    ensureOrganization: ensureOrganization, ensurePerson: ensurePerson,
     _internals: { deps: deps, register: register, recordChoice: recordChoice } };
 })();

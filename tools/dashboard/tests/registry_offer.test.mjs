@@ -301,6 +301,20 @@ test('whoever is connected stays so, also when their own step fails', async () =
   }
 });
 
+test('a person who is connected is not asked, and anybody else is', async () => {
+  const connected = boot({ bound: true });
+  assert.equal(await connected.w.AutonomyRegistry.ensurePerson({ reason: 'reach' }), true);
+  assert.equal(connected.w.document.querySelector('#registry-offer'), null);
+  for (const bound of [false, 'unreadable']) {
+    for (const [button, answer] of [['decline', false], ['register', true]]) {
+      const { w } = boot({ bound });
+      const asked = w.AutonomyRegistry.ensurePerson({ reason: 'reach' });
+      await settle(); btn(w, button).click();
+      assert.equal(await asked, answer);
+    }
+  }
+});
+
 test('on a computer the organization was not created on, it says where, and asks for nothing', async () => {
   const it = bootWith(async (url) => ({ ok: false, status: 404, url }));
   const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
