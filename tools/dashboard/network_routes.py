@@ -2683,7 +2683,7 @@ async def post_register(request: Request) -> JSONResponse:
             return JSONResponse({"ok": False, "error": (
                 "registry refused the reclaim (409): another key now holds this "
                 "organization on the registry"
-            )}, status_code=502)
+            ), "reached": True}, status_code=502)
     if resp.status_code != 201:
         try:
             detail = resp.json().get("detail", resp.text)
@@ -2705,12 +2705,12 @@ async def post_register(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "registry returned a malformed authoritative binding "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     if reg["outcome"] not in allowed_outcomes:
         return JSONResponse({"ok": False, "error": (
             f"registry outcome {reg['outcome']!r} is invalid for this binding context "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     reg_org_uuid = reg["org_uuid"]
     reg_root_pub = reg["root_pub"]
     expires_at = reg["expires_at"]
@@ -2721,13 +2721,13 @@ async def post_register(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": (
             "registry bound different UUID/root coordinates than the signed claim — "
             "refusing to persist authority we did not prove"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     policy = claim_policy
     if reg["recovery_policy"] != policy:
         return JSONResponse({"ok": False, "error": (
             "registry returned a different recovery policy than the frozen claim "
             "— binding not persisted"
-        )}, status_code=502)
+        ), "reached": True}, status_code=502)
     binding = {
         "org_uuid": reg_org_uuid,
         "root_pub": reg_root_pub,

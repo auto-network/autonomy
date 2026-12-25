@@ -11,8 +11,9 @@
  * so the designed explainer (the onboarding redesign owns its look) replaces
  * this plain screen without touching a caller. 'chosen' means the person
  * registered and it succeeded; 'back' means Go back, also after a cancelled
- * unlock (nothing recorded, the caller stays where it asked); 'declined'
- * means Continue without it after a failure. A failure is one plain state with
+ * unlock, or after a failure that was an organization's and not the person's
+ * own (nothing recorded, the caller stays where it asked); 'declined' means
+ * Continue without it after the person's own failed. A failure is one plain state with
  * Try again and Continue without it, never a code: the real failure sits
  * under Technical detail.
  *
@@ -263,7 +264,10 @@
         var failed = state.failures && state.failures.length;
         // The network's own answer that it takes nobody new: trying again changes nothing.
         var closed = failed && state.failures.some(function (f) { return f.reason === 'no-new-organizations'; });
-        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new people yet.</h1>' : failed
+        // A failure thrown while an organization registers names none.
+        var own = failed && state.failures.some(function (f) { return (f.org || (opts.org || 'personal')) === 'personal'; });
+        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new ' +
+          (own ? 'people yet' : 'organizations right now') + '.</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
             ? '<h1 class="ob-title">Not registered yet</h1>' +
               '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
@@ -290,15 +294,17 @@
         el.innerHTML =
           '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
           '<div class="ob-body">' + body +
-          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">Go on without it</button>' :
+          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Go on without it' : 'Close') + '</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +
           (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Connecting&hellip;' : primary) + '</button>' +
           '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>') +
           '</div></div></div>';
-        // Go back returns to where it was asked, with nothing recorded; after
-        // a failure, Continue without it records the no as before.
+        // Go back returns to where it was asked, with nothing recorded. After
+        // a failure the no is recorded when it was the person's own
+        // registration that failed; where only an organization's did, they
+        // stay connected, and the caller goes on without it.
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
-          if (!state.busy) done(failed ? 'declined' : 'back');
+          if (!state.busy) done(own ? 'declined' : 'back');
         });
         if (closed) return;
         el.querySelector('[data-testid="registry-offer-register"]').addEventListener('click', async function () {

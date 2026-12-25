@@ -199,6 +199,7 @@ function bootWith(answers, options) {
     registerFoundedOrganizationLater: async (args) => {
       const { seed } = await args.openRoot();
       it.registered.push([args.org, seed.length]); it.seed = seed;
+      if (options && options.orgThrows) throw Object.assign(new Error('closed'), options.orgThrows);
       return { setup: options && options.orgFails ? { ready: false, failed: [{ org: args.org, step: 'registration', error: 'no' }] } : { ready: true, failed: [] } };
     } };
   return it;
@@ -260,6 +261,30 @@ test('an organization that could not be registered is a failure with Try again',
   assert.match(it.w.document.body.textContent, /Not registered yet/);
   btn(it.w, 'decline').click();
   assert.equal(await asked, false);
+});
+
+test('an organization that was refused leaves the person connected: no is never recorded for them', async () => {
+  const missing = async (url) => (/org-key/.test(url) ? { ok: true, status: 200 } : { ok: false, status: 404 });
+  for (const [options, says, button] of [
+    [{ orgThrows: { refusal: 'no-new-organizations', reached: true } }, /^Autonomy Network isn’t taking new organizations right now\.Close$/, 'Close'],
+    [{ orgThrows: { reached: true } }, /refused the registration/, 'Continue without it'], [{ orgFails: true }, /couldn’t be reached/, 'Continue without it']]) {
+    const it = bootWith(missing, options);
+    const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+    await settle(); btn(it.w, 'register').click(); await settle();
+    assert.match(it.w.document.querySelector('#registry-offer .ob-body').textContent, says);
+    assert.equal(btn(it.w, 'decline').textContent, button);
+    btn(it.w, 'decline').click();
+    assert.equal(await asked, false);
+    assert.deepEqual(it.calls.choices.map((c) => c.choice), ['opted_in']);
+  }
+  // Their own registration failed on the way to the organization's: that no is theirs.
+  const own = bootWith(missing, { results: [[{ step: 'binding', org: 'personal', error: 'closed', reason: 'no-new-organizations', reached: true }]] });
+  const asked = own.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
+  await settle(); btn(own.w, 'register').click(); await settle();
+  assert.match(own.w.document.querySelector('#registry-offer .ob-body').textContent, /new people yet\.Go on without it$/);
+  btn(own.w, 'decline').click();
+  assert.equal(await asked, false);
+  assert.deepEqual(own.calls.choices.map((c) => c.choice), ['opted_in', 'declined']);
 });
 
 test('on a computer the organization was not created on, it says where, and asks for nothing', async () => {
