@@ -190,6 +190,24 @@ test('inviting asks when the organization is not registered, and registers it in
     .ensureOrganization({ org: 'harbor', reason: 'invite' }), /could not read/);
 });
 
+test('for one\'s own area the same is asked about the person, and a fault in reading asks nothing', async () => {
+  const own = { org: 'personal', reason: 'link' };
+  const there = bootWith(async (url) => { assert.match(url, /binding\?org=personal$/); return { ok: true, status: 200 }; });
+  assert.equal(await there.w.AutonomyRegistry.ensureOrganization(own), true);
+  assert.deepEqual([there.calls.opened, there.calls.choices], [0, []]);
+
+  const missing = bootWith(async () => ({ ok: false, status: 404 }));
+  const answer = missing.w.AutonomyRegistry.ensureOrganization(own);
+  await settle(); btn(missing.w, 'register').click();
+  assert.equal(await answer, true);
+  assert.deepEqual(missing.registered, [], 'no organization is registered');
+
+  const fault = bootWith(async () => ({ ok: false, status: 500 }));
+  await assert.rejects(fault.w.AutonomyRegistry.ensureOrganization(own), /could not read whether you are registered/);
+  assert.equal(fault.w.document.getElementById('registry-offer'), null, 'no Not now to press');
+  assert.deepEqual(fault.calls.choices, [], 'and no answer stored');
+});
+
 test('an organization that could not be registered is a failure with Try again', async () => {
   const it = bootWith(async (url) => (/org-key/.test(url) ? { ok: true, status: 200 } : { ok: false, status: 404 }), { orgFails: true });
   const asked = it.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });

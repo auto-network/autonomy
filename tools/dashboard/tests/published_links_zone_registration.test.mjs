@@ -98,3 +98,16 @@ test('the records can still be copied after the domain was typed', async () => {
   assert.deepEqual(copied, entries());
   assert.ok(copied.includes('uuid-1.ns1.auto.network'));
 });
+
+test('in one\'s own area it asks the same about the person', async () => {
+  const offers = [];
+  window.AutonomyRegistry = {ensureOrganization: async (o) => { offers.push(o); listing = {zones: [], org_uuid: 'uuid-1'}; return true; }};
+  document.body.replaceChildren(await page.render('personal', {}));
+  claims.push(() => reply(422, {error: 'zone_unverified', detail: 'x does not delegate'}));
+  form().querySelector('[data-action="zone-add"]').click();
+  type('shed.example.com');
+  form().querySelector('[data-action="zone-claim"]').click();
+  await until(() => /not pointing/.test(form().textContent));
+  assert.deepEqual(offers, [{org: 'personal', reason: 'link'}]);
+  assert.ok(entries().includes('uuid-1.ns1.auto.network'));
+});

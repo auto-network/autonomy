@@ -356,7 +356,7 @@
       // A domain belongs to a registered organization: asked first, as before a
       // link. Not now leaves the form as it was.
       var registry=window.AutonomyRegistry, slug=this.slug;
-      return Promise.resolve(registry&&slug!=='personal'?registry.ensureOrganization({org:slug,reason:'link'}):true).then(function(yes){
+      return Promise.resolve(registry?registry.ensureOrganization({org:slug,reason:'link'}):true).then(function(yes){
         if(!yes){self.zoneStatus=null;self.render();return false;}
         self.registered=true;
         if(self.orgUuid)return true;

@@ -184,12 +184,17 @@
 
   // Before something other people need the organization for (an invitation):
   // true when it is registered, else what the person answers now. Nothing is
-  // signed or stored before the answer.
+  // signed or stored before the answer. For somebody's own area ('personal')
+  // the same about themselves. What can't be read is never taken for "not
+  // registered": a Not now is stored and counts for every later sign-in.
   async function ensureOrganization(opts) {
     var response = await deps.fetch('/api/network/binding?org=' + encodeURIComponent(opts.org),
       { cache: 'no-store', credentials: 'same-origin' });
-    if (response.ok) return (await permitted(opts.org)) || finish(opts.org);
-    if (response.status !== 404) throw new Error('This dashboard could not read whether the organization is registered. Try again.');
+    var own = opts.org === 'personal';
+    if (response.ok) return own || (await permitted(opts.org)) || finish(opts.org);
+    if (response.status !== 404) {
+      throw new Error('This dashboard could not read whether ' + (own ? 'you are' : 'the organization is') + ' registered. Try again.');
+    }
     return (await offer(opts)) === 'chosen';
   }
 
