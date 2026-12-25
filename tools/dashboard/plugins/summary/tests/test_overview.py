@@ -156,7 +156,7 @@ def test_only_this_organizations_commits_and_sessions_are_read(org, monkeypatch)
     settings_ops.write_by_key("autonomy.org.session-presence", 1, f"{'e' * 64}:s1", {
         "persona_pub": "f" * 64, "label": "Desk check", "state": "ACTIVE", "since": 1}, org=ORG)
     assert runtime.own_rows(ORG, "autonomy.org.session-presence")
-    monkeypatch.setattr(server, "_org_operator_persona", lambda o: "persona-here")
+    monkeypatch.setattr(server, "_org_marks", lambda o: {"persona-here"})
     monkeypatch.setattr(runtime, "aim_of", lambda o: "")
     monkeypatch.setattr(runtime, "_LIVE_SESSIONS", {})
     monkeypatch.setattr(runtime, "_ASKS", asks_mod.AskService(runtime.SettingsAskStore(), notify=lambda *a: True,
@@ -168,7 +168,7 @@ def test_only_this_organizations_commits_and_sessions_are_read(org, monkeypatch)
     assert [c["subject"] for c in given["landed_commits"]] == ["Ours"] and fp
     assert given["live_sessions"] == [{"session": "s1", "title": "Desk check", "working": None, "done_in": None}]
     assert given["goal"] is None
-    monkeypatch.setattr(server, "_org_operator_persona", lambda o: None)          # unknown: nobody's commits, not everybody's
+    monkeypatch.setattr(server, "_org_marks", lambda o: set())          # unknown: nobody's commits, not everybody's
     assert runtime._overview_inputs(ORG, "overview", {})[0]["landed_commits"] == []
     runtime._overview_save(ORG, "overview", {"name": ORG})
     assert runtime._overview_load(ORG)["overview"]["name"] == ORG
@@ -192,10 +192,10 @@ def test_a_line_stands_without_its_paragraph_and_the_job_is_told(detail, why):
 
 def test_the_session_behind_a_line_is_found_by_code_never_by_the_job(monkeypatch):
     monkeypatch.setattr(overview, "provenance", lambda ref: ("persona-here", "s7") if ref[0] == "a" else ("persona-else", "s8"))
-    who = lambda k, r: overview.who_did(k, r, {KEY: "s1"}, "persona-here")  # noqa: E731
+    who = lambda k, r: overview.who_did(k, r, {KEY: "s1"}, {"persona-here"})  # noqa: E731
     assert [who("ask", KEY), who("commit", "a" * 40), who("commit", "b" * 40), who("session", "s9@SJC"), who("note", "x")] == [
         "s1", "s7", "", "s9", ""]
-    assert overview.who_did("commit", "b" * 40, {}, "") == ""                    # no persona known: nobody
+    assert overview.who_did("commit", "b" * 40, {}, set()) == ""                    # no persona known: nobody
     out, _ = chk({**RAW, "session": "evil", "now": [{"text": "Telling them", "detail": STORY, "session": {"ref": "evil@x"},
                                                     "by": ["evil"], "refs": REF}]}, who=who)
     assert out["now"][0]["by"] == ["s1"] and "session" not in out["now"][0]
@@ -340,7 +340,7 @@ def test_the_real_check_knows_who_is_idle_and_what_is_open(world, monkeypatch):
     monkeypatch.setattr(runtime, "live_session_rows", lambda org: [{"session": S % i, "title": "x", "ref": S % i + "@SJC"} for i in (1, 2, 3)])
     monkeypatch.setattr(runtime, "_present_sessions", lambda org: set())
     monkeypatch.setattr(runtime, "_projects_load", lambda org: {})
-    monkeypatch.setattr(server, "_org_operator_persona", lambda org: "p")
+    monkeypatch.setattr(server, "_org_marks", lambda org: {"p"})
     old, new = time.time() - 3 * 3600, time.time() - 60
     monkeypatch.setattr(runtime, "last_activity", lambda org: {S % 1: old, S % 2: old, S % 3: new})
     out, _ = runtime._check_overview({**RAW, "done": [], "now": [ln("Prices"), ln("Photos", ref=S % 2), ln("Scales", ref=S % 3)]},

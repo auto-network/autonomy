@@ -10467,6 +10467,27 @@ def _org_operator_persona(org: str | None) -> str | None:
     return None
 
 
+def _org_mark(org: str | None) -> str | None:
+    """The id of *org* as the person's own record of it has it: what a commit
+    line names. None when they have no record of it, never another
+    organization's."""
+    try:
+        from tools.graph import org_ops
+        row = org_ops.own_row_in(org) if org else None
+    except Exception:
+        logger.warning("the person's record of %s can't be read", org, exc_info=True)
+        return None
+    return row[0] if row else None
+
+
+def _org_marks(org: str | None) -> set[str]:
+    """:func:`_org_mark`, and what stood in its place in commits made before
+    it: to know those again (projects.COMMIT_DAYS). Empty when the person has
+    no record of *org*: then no commit is known to be of it."""
+    mark = _org_mark(org)
+    return {mark, _org_operator_persona(org)} - {None} if mark else set()
+
+
 def _session_current_turn(jsonl_path: str | None) -> int | None:
     """Canonical turn number the session's transcript is on right now.
 
@@ -10516,7 +10537,7 @@ async def api_session_provenance_stamp(request):
     session = dashboard_db.get_session(tmux_name)
     jsonl_path = session.get("jsonl_path") if session else None
     turn = await asyncio.to_thread(_session_current_turn, jsonl_path)
-    persona = _org_operator_persona(org) or "operator"
+    persona = _org_mark(org) or "operator"
     locator = (
         f"autonomy://{persona}/{tmux_name}/{turn if turn is not None else '-'}"
     )

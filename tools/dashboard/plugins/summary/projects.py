@@ -328,12 +328,12 @@ COMMIT_DAYS = 7
 OVERVIEW_CHARS, OVERVIEWS, COMMITS, ASKS = 3000, 8, 40, 25
 
 
-def landed_commits(persona: str | None, names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
-    """Commits on this checkout whose provenance names one of *names* under
-    *persona*, the last to land first (whatever their dates say). A person has
-    one persona in each organization, so it says whose the session was: a name
-    alone can be another organization's, on another machine. None: no commit."""
-    return landed(lambda who, session: bool(persona) and who == persona and session in names, days)
+def landed_commits(marks: set[str], names: set[str], days: int = COMMIT_DAYS) -> list[dict]:
+    """Commits on this checkout whose provenance names one of *names* under one
+    of *marks* (server._org_marks), the last to land first (whatever their
+    dates say). The mark says of which organization the session was: a name
+    alone can be another one's, on another machine. No marks: no commit."""
+    return landed(lambda who, session: who in marks and session in names, days)
 
 
 def landed(match: Callable[[str, str], bool], days: int = COMMIT_DAYS) -> list[dict]:

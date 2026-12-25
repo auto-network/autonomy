@@ -6293,7 +6293,7 @@ class TestCommitProvenance:
             lambda name: {"jsonl_path": "/tmp/whatever.jsonl"})
         monkeypatch.setattr(server, "_session_current_turn", lambda path: 42)
         monkeypatch.setattr(
-            server, "_org_operator_persona", lambda org: "PERSONAKEY")
+            server, "_org_mark", lambda org: "PERSONAKEY")
 
         class _Req:
             query_params = {}

@@ -1244,7 +1244,7 @@ def _status_inputs(org: str, key: str, rec: dict) -> tuple[dict, str]:
     names = projects.member_names(rec)
     seen = seen_book().all() or {}
     return projects.material(org, key, rec, rows=ask_service().view(org),
-                             commits=projects.landed_commits(server._org_operator_persona(org), names), overviews=newest_overviews(org, names),
+                             commits=projects.landed_commits(server._org_marks(org), names), overviews=newest_overviews(org, names),
                              seen_at=section_seen(seen, STATUS_SEEN + key, org) or None)
 
 
@@ -2578,8 +2578,8 @@ def _overview_inputs(org: str, _key: str, rec: dict) -> tuple[dict, str]:
     import time as _time
     from tools.dashboard import server
     from tools.dashboard.plugins.summary import overview, projects
-    persona = server._org_operator_persona(org)        # one per organization, so a commit's locator names its org
-    commits = projects.landed(lambda who, _s: bool(persona) and who == persona, overview.COMMIT_DAYS)
+    marks = server._org_marks(org)                     # a commit's locator names its organization
+    commits = projects.landed(lambda who, _s: who in marks, overview.COMMIT_DAYS)
     active = last_activity(org)
     return overview.material(org, rec, records=projects.together(_projects_load(org)), rows=ask_service().view(org), commits=commits,
                              sessions=[{**s, "working": _time.time() - active[s["session"]] < overview.WORKING_S
@@ -2596,10 +2596,10 @@ def _check_overview(raw, *, org: str, asks: set[str], sessions: set[str]):
     by_session = {str(r["session_ref"]).partition("@")[0]: k for k, r in rows if k in open_}
     names = {s["session"] for s in _live_sessions(org)} | {r["session"] for _k, r in rows}
     askers = {k: str(r.get("session_ref") or "").partition("@")[0] for k, r in rows}
-    persona = server._org_operator_persona(org) or ""
+    marks = server._org_marks(org)
     return overview.check(raw, org=org, asks=asks, sessions=names, topics=lambda: {f"p-{k}" for k in projects.together(_projects_load(org))},
                           changed=lambda: {k: asks_mod.updated_at(r) for k, r in rows},
-                          who=lambda kind, ref: overview.who_did(kind, ref, askers, persona),
+                          who=lambda kind, ref: overview.who_did(kind, ref, askers, marks),
                           idle=idle_sessions(org, rows, overview.WORKING_S), tried=tried_in(org),
                           asking=lambda kind, ref: open_.get(ref, "") if kind == "ask" else
                           by_session.get(ref.partition("@")[0], "") if kind == "session" else "")
