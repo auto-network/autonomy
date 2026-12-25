@@ -55,7 +55,7 @@
     </div>
     <div class="local-info"><span>Connector: <span :class="machine.connectorArmed==null ? 'muted' : machine.connectorArmed ? 'good' : 'warn'" x-text="machine.connectorArmed==null ? 'Unknown' : machine.connectorArmed ? 'Online' : 'Needs Unlock'"></span></span><span>Tunnel: <span :class="tunnelTone(machine)" :title="tunnelTitle(machine)" x-text="tunnelWord(machine)"></span></span></div>
     <div class="ra" data-testid="remote-access" x-data="remoteAccessControl(machine)" x-effect="expandedId===machine.entryId ? start() : stop()">
-     <div class="ra-head"><h3>Remote access</h3><span class="ra-mode" x-text="modeWord()"></span><span class="state" :class="tone()" x-text="statusWord()"></span></div>
+     <div class="ra-head"><h3>Remote access</h3><span class="ra-mode" x-show="statusWord()!==modeWord()" x-text="modeWord()"></span><span class="state" :class="tone()" x-text="statusWord()"></span></div>
      <p class="ra-note bad" x-show="error" x-text="error"></p>
      <template x-if="status && !choosing">
       <div>
