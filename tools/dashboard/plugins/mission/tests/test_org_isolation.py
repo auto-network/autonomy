@@ -22,6 +22,7 @@ class _Req:
         class _State:
             pass
         self.state = _State()
+        self.scope = {"type": "http", "path": "/api/mission/missions"}
         self.state.api_principal = ApiPrincipal(kind, subject=subject, org=org)
         self.state.api_organization = org
 
