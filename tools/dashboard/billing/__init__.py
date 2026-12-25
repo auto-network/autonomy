@@ -26,7 +26,7 @@ import urllib.request
 from types import ModuleType
 from typing import Any
 
-PROVIDERS = {name: f"tools.dashboard.billing.{name}" for name in ("openrouter",)}
+PROVIDERS = {name: f"tools.dashboard.billing.{name}" for name in ("anthropic", "openrouter")}
 FIGURES = ("today", "month", "limit", "left_of_limit", "balance")
 REPORTED, ESTIMATED = "reported", "estimated"
 TIMEOUT_S = 20
