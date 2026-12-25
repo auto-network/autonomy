@@ -39,7 +39,13 @@ REAL_BD="$(_real_bd)"
 # through the dashboard (POST /api/beads/bd), which runs it where the caller
 # organization's tracker is, as this session, limited to its organization.
 # Output and exit code are bd's own.
-_local_tracker() { [ -f "${BEADS_DIR:-/data/.beads}/metadata.json" ]; }
+# The folder is one for all sessions of an organization, and a later one's start
+# can put the tracker into it. A session gets the tracker's user only at its own
+# start: one that has none goes on asking the dashboard, or it would be refused.
+_local_tracker() {
+    local dir="${BEADS_DIR:-/data/.beads}"
+    [ -f "$dir/metadata.json" ] && { [ ! -e "$dir/credentials.env" ] || [ -n "${BEADS_DOLT_SERVER_USER:-}" ]; }
+}
 
 _BD_REMOTE_PY='
 import json, os, ssl, sys, urllib.request, urllib.error

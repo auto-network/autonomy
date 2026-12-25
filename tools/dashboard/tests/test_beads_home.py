@@ -270,12 +270,23 @@ def test_the_bd_shim_uses_the_dashboard_when_there_is_no_tracker(tmp_path):
            "GRAPH_API": f"http://127.0.0.1:{server.server_address[1]}",
            "CROSSTALK_TOKEN": "tok-123", "PATH": f"{real.parent}:{os.environ['PATH']}",
            "HOME": str(tmp_path)}
-    try:
-        done = subprocess.run(["bash", str(shim), "update", "auto-1", "--body-file", "-"],
-                              input="new body\n", capture_output=True, text=True, env=env,
+    env.pop("BEADS_DOLT_SERVER_USER", None)
+
+    def bd(**more):
+        return subprocess.run(["bash", str(shim), "update", "auto-1", "--body-file", "-"],
+                              input="new body\n", capture_output=True, text=True, env={**env, **more},
                               timeout=30)
+    try:
+        done = bd()
+        # A later session's start puts the tracker into the folder they share.
+        (tmp_path / "beads" / "metadata.json").write_text("{}")
+        open_to_all = bd()
+        (tmp_path / "beads" / "credentials.env").write_text("BEADS_DOLT_SERVER_USER=beads_boatlore\n")
+        started_before, started_after = bd(), bd(BEADS_DOLT_SERVER_USER="beads_boatlore")
     finally:
         server.shutdown()
+    assert started_before.stdout == "auto-1 closed\n", "it was given no user: as before, through the dashboard"
+    assert "REAL BD RAN" in started_after.stdout and "REAL BD RAN" in open_to_all.stdout
     assert "REAL BD RAN" not in done.stdout, "no tracker here: the real bd is not used"
     assert done.stdout == "auto-1 closed\n" and done.returncode == 3
     assert seen["path"] == "/api/beads/bd" and seen["auth"] == "Bearer tok-123"
