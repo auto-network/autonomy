@@ -1170,7 +1170,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function restart_(list,label){var b=el('button','opt go',label);b.type='button';b.onclick=function(e){e.stopPropagation();b.disabled=true;b.textContent='Restarting\u2026';
    Promise.all(list.map(function(y){return wire('restart',{ref:y.ref}).then(function(){return 0},function(){return 1})})).then(function(f){if(f.some(Boolean)){b.disabled=false;b.textContent='Try again';say('Not every session restarted')}})};return b}
  function refusedList_(l,told){var s=el('section','stops_ refused_'+(told?' told_':'')),none=l.every(function(x){return x.renewed}),all=restarts_(l),r,b;if(told)s.appendChild(el('h3',null,refusedSay_(l)));
-   if(none){r=el('div','stop_ one_');r.appendChild(el('p','why',(all.length===1?all[0].title+' will':'They\u2019ll')+' use your new '+l[0].name+' sign-in.'));r.appendChild(restart_(all,'Restart'));s.appendChild(r);return s}
+   if(none){r=el('div','stop_ one_');r.appendChild(restart_(all,'Restart'));s.appendChild(r);return s}
    l.forEach(function(x){var n=x.sessions.length;r=el('div','stop_ one_');if(l.length>1)r.appendChild(el('h3',null,whose_(x)));
      if(x.renewed)r.appendChild(restart_(x.sessions,'Restart '+(n===1?x.sessions[0].title:many_(n))));
      else if(x.shared)r.appendChild(el('p','why','Ask the person who shared it to sign in again.'));
