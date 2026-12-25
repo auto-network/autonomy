@@ -63,7 +63,8 @@ LEFT_OUT = {
     SUMMARY + "test_opening_card.py": "the front page in a browser: run one at a time, beside the pass",
 }
 #: path -> tests in it that are left out; the file's others are in.
-PARTLY = {SUMMARY + "test_page.py": {"test_in_chromium": "the front page in a browser: run one at a time, beside the pass"}}
+PARTLY = {SUMMARY + name: {"test_in_chromium": "the front page in a browser: run one at a time, beside the pass"}
+          for name in ("test_page.py", "test_undo.py")}
 
 #: path -> why it may give no test. It is asked for all the same, so it runs
 #: where it can; where it can't, the report says this.
