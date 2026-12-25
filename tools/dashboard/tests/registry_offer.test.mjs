@@ -19,7 +19,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const SOURCE = fs.readFileSync(path.join(here, '../static/js/registry-offer.js'), 'utf8');
 
-function boot({ results = [[]], cancel = false, cancelFrom = Infinity } = {}) {
+function boot({ results = [[]], cancel = false, cancelFrom = Infinity, bound = false } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', url: 'http://localhost/welcome' });
   const w = dom.window;
   w.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
@@ -27,7 +27,10 @@ function boot({ results = [[]], cancel = false, cancelFrom = Infinity } = {}) {
   const calls = { opened: 0, prepared: [], choices: [], order: [] };
   w.AutonomyRegistry._internals.deps.fetch = async (url, opts) => {
     assert.equal(url, '/api/network/registration-choice');
-    assert.equal(opts.method, 'POST');
+    if (opts.method !== 'POST') {
+      if (bound === 'unreadable') throw new Error('offline');
+      return { ok: true, status: 200, json: async () => ({ registry: true, bound }) };
+    }
     const body = JSON.parse(opts.body);
     calls.choices.push(body);
     calls.order.push('choice:' + body.choice);
@@ -192,7 +195,7 @@ function bootWith(answers, options) {
   const it = boot(options);
   const post = it.w.AutonomyRegistry._internals.deps.fetch;
   it.w.AutonomyRegistry._internals.deps.fetch = async (url, opts) =>
-    (opts && opts.method === 'POST') ? post(url, opts) : answers(url);
+    (opts && opts.method === 'POST') || options && 'bound' in options && /registration-choice/.test(url) ? post(url, opts) : answers(url);
   const load = it.w.AutonomyRegistry._internals.deps.load;
   it.registered = [];
   it.w.AutonomyRegistry._internals.deps.load = async (p) => p !== '/static/js/ceremony/founding.js' ? load(p) : {
@@ -278,13 +281,24 @@ test('an organization that was refused leaves the person connected: no is never 
     assert.deepEqual(it.calls.choices.map((c) => c.choice), ['opted_in']);
   }
   // Their own registration failed on the way to the organization's: that no is theirs.
-  const own = bootWith(missing, { results: [[{ step: 'binding', org: 'personal', error: 'closed', reason: 'no-new-organizations', reached: true }]] });
+  const own = bootWith(missing, { bound: false, results: [[{ step: 'binding', org: 'personal', error: 'closed', reason: 'no-new-organizations', reached: true }]] });
   const asked = own.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
   await settle(); btn(own.w, 'register').click(); await settle();
   assert.match(own.w.document.querySelector('#registry-offer .ob-body').textContent, /new people yet\.Go on without it$/);
   btn(own.w, 'decline').click();
   assert.equal(await asked, false);
   assert.deepEqual(own.calls.choices.map((c) => c.choice), ['opted_in', 'declined']);
+});
+
+test('whoever is connected stays so, also when their own step fails', async () => {
+  for (const [bound, recorded] of [[true, ['opted_in']], ['unreadable', ['opted_in']], [false, ['opted_in', 'declined']]]) {
+    const { w, calls } = boot({ bound, results: [[{ step: 'binding', org: 'personal', error: 'away', reached: false }]] });
+    const choice = w.AutonomyRegistry.offer({ reason: 'invite' });
+    btn(w, 'register').click(); await settle();
+    btn(w, 'decline').click();
+    assert.equal(await choice, 'declined', 'the caller goes on without it either way');
+    assert.deepEqual(calls.choices.map((c) => c.choice), recorded);
+  }
 });
 
 test('on a computer the organization was not created on, it says where, and asks for nothing', async () => {

@@ -11,9 +11,9 @@
  * so the designed explainer (the onboarding redesign owns its look) replaces
  * this plain screen without touching a caller. 'chosen' means the person
  * registered and it succeeded; 'back' means Go back, also after a cancelled
- * unlock, or after a failure that was an organization's and not the person's
- * own (nothing recorded, the caller stays where it asked); 'declined' means
- * Continue without it after the person's own failed. A failure is one plain state with
+ * unlock (nothing recorded, the caller stays where it asked); 'declined'
+ * means Continue without it after a failure, which is recorded only for
+ * somebody who wasn't connected before. A failure is one plain state with
  * Try again and Continue without it, never a code: the real failure sits
  * under Technical detail.
  *
@@ -150,6 +150,15 @@
     } catch (e) { return false; }
   }
 
+  // Whether the person is registered already, whatever they said since; only
+  // a readable no counts as "not yet".
+  async function notRegisteredYet() {
+    try {
+      var response = await deps.fetch('/api/network/registration-choice', { cache: 'no-store', credentials: 'same-origin' });
+      return response.ok && (await response.json()).bound === false;
+    } catch (e) { return false; }
+  }
+
   // Registered is not all: this computer also needs its permit to serve the
   // organization's links. It is missing when the registration's last steps
   // failed, and on the person's other computers until their next sign-in.
@@ -248,8 +257,8 @@
       document.body.appendChild(el);
       var state = { busy: false, failures: null };
 
-      async function done(choice) {
-        if (choice === 'declined') {
+      async function done(choice, record) {
+        if (record) {
           // A no sticks: every later sign-in reads it. A choice that could
           // not be stored still closes the offer; the person is not
           // registered either way, and the next offer asks again.
@@ -300,11 +309,11 @@
           '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>') +
           '</div></div></div>';
         // Go back returns to where it was asked, with nothing recorded. After
-        // a failure the no is recorded when it was the person's own
-        // registration that failed; where only an organization's did, they
-        // stay connected, and the caller goes on without it.
+        // a failure the no is recorded when the person's own registration
+        // failed and they had none before. Whoever is connected stays so,
+        // whatever failed, and the caller goes on without it.
         el.querySelector('[data-testid="registry-offer-decline"]').addEventListener('click', function () {
-          if (!state.busy) done(own ? 'declined' : 'back');
+          if (!state.busy) done(failed ? 'declined' : 'back', own && state.newcomer);
         });
         if (closed) return;
         el.querySelector('[data-testid="registry-offer-register"]').addEventListener('click', async function () {
@@ -317,6 +326,7 @@
           } catch (e) {
             failures = [{ step: 'registration', error: (e && e.message) || String(e), reason: e && e.refusal, reached: e && e.reached }];
           }
+          if (failures && failures.length) state.newcomer = await notRegisteredYet();
           state.busy = false;
           // Unlock cancelled: back to what stood there. After a failure that is
           // the failure, since the yes is recorded by then and Go back takes
