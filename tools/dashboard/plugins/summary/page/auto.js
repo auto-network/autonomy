@@ -49,15 +49,16 @@
    * out of sight, and comes to the front once it stands. Until then the page is as ever; it stays so when Auto's page can't be read or takes too long,
    * when they have touched or typed anything meanwhile, and when words are begun in the box or a dictation runs. An address that names something
    * leads there, and not here. */
-  var AWAY = 30 * 60e3, LATE = 6000, LEFT = 'sv.left', left = +kept(LEFT) || 0, asked = 0, touched = false, lateT = 0;
+  var AWAY = 30 * 60e3, LATE = 6000, LEFT = 'sv.left', left = +kept(LEFT) || 0, asked = 0, touched = false, unseen = false, lateT = 0, loaded = Date.now();
   function outside(name) { try { return window.parent !== window && window.parent[name]; } catch (e) { return null; } }
   function free() {
-    return !touched && !on && !document.hidden && !(window.SUMMARY_VOICE && SUMMARY_VOICE.listening && SUMMARY_VOICE.listening())
+    return !touched && !on && !(window.SUMMARY_VOICE && SUMMARY_VOICE.listening && SUMMARY_VOICE.listening())
       && ![].some.call(sv().querySelectorAll('.ed'), function (e) { return !e.closest('.au') && (e.classList.contains('has') || e.classList.contains('talking')); });
   }
   function drop_() { clearTimeout(lateT); asked = 0; if (soon) { soon.f.close(); soon = null; if (!on) { place.textContent = ''; sv().classList.remove('au-soon'); } } }
   function ahead() {
-    if (!asked || soon) return; if (Date.now() - asked > LATE) { asked = 0; return; }
+    if (!asked || soon) return; if (document.hidden) { asked = 0; unseen = true; return; }      /* nobody looks yet: when they do */
+    if (Date.now() - asked > LATE) { asked = 0; return; }
     if (!A || !window.AutoFrame) return;                /* not known yet: asked again with the next state */
     if (!A.opens || !free()) { asked = 0; return; }
     var s = soon = { f: null }; sv().classList.add('au-soon'); place.textContent = '';
@@ -65,17 +66,21 @@
       state: function () { if (soon === s) setTimeout(function () { if (soon !== s) return; if (!free()) { drop_(); return; }
         clearTimeout(lateT); asked = 0; soon = null; open_ = s.f; front(); sv().classList.remove('au-soon'); stands(); }, 150); },       /* its fonts are in by then */
       failed: function () { if (soon === s) drop_(); } });
-    lateT = setTimeout(function () { if (soon === s) drop_(); }, LATE);
+    lateT = setTimeout(function () { if (soon === s) drop_(); }, LATE - (Date.now() - asked));
   }
   function home() { asked = Date.now(); touched = false; ahead(); }
   ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(function (n) { addEventListener(n, function () { touched = true; }, { capture: true, passive: true }); });
   function leaves() { left = Date.now(); kept(LEFT, String(left)); }
   addEventListener('pagehide', leaves);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { leaves(); drop_(); } else if (left && Date.now() - left >= AWAY) home(); });
-  /* once the page has gone to where they were: that stands behind it */
+  document.addEventListener('visibilitychange', function () { 
+    if (document.hidden) { unseen = unseen || !!soon; leaves(); drop_(); return; }
+    var was = unseen; unseen = false; if (left && Date.now() - left >= AWAY) home(); else if (was) { asked = Date.now(); ahead(); } });
+  /* once the page has gone to where they were: that stands behind it. Only in the page's first seconds, and what they touched since then counts:
+   * who Auto is may be known late */
   function begins() {
+    if (Date.now() - loaded > LATE) return;
     var named = new URLSearchParams(location.search), was = outside('FRONT_PAGE_PLACE'); named.delete('frame'); if (String(named) || location.hash) return;
-    if (outside('FRONT_PAGE_OPENS') || was && was.auto || Date.now() - left >= AWAY) home();
+    if (outside('FRONT_PAGE_OPENS') || was && was.auto || Date.now() - left >= AWAY) { asked = loaded; ahead(); }
   }
   function shut() { if (open_) open_.close(); open_ = null; }
   function close() {
