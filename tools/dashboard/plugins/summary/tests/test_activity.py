@@ -35,6 +35,24 @@ def test_a_review_becomes_a_librarian_row_with_results(tmp_path, monkeypatch):
     assert out == str(tmp_path / "runs" / run_id)
 
 
+def test_this_machines_reviews_of_every_kind_are_listed(tmp_path, monkeypatch):
+    """The person's other computers ask for these: a refusal here shows there
+    as "isn't answering"."""
+    from agents import dispatch_db
+    db = tmp_path / "dispatch.db"
+    monkeypatch.setattr(dispatch_db, "DB_PATH", db)
+    dispatch_db.init_db(db)
+    monkeypatch.setenv("DASHBOARD_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    kinds = (activity.LIBRARIAN_TYPE, activity.WAITING_TYPE, activity.ATTENTION_TYPE)
+    assert activity.local_entries(None) == []
+    for n, kind in enumerate(kinds):
+        activity._write_run(run={"run_id": f"r{n}", "use": "ask_review", "started_at": 1_800_000_000 + n,
+                                 "duration_ms": 1000}, title=f"review {n}", librarian_type=kind)
+    assert [e["librarian_type"] for e in activity.local_entries(None)] == list(reversed(kinds))
+    assert len(activity.local_entries("2020-01-01T00:00:00")) == 3
+    assert activity.local_entries("2099-01-01T00:00:00") == []
+
+
 def test_every_review_decision_is_recorded():
     seen = []
     e = Env()
