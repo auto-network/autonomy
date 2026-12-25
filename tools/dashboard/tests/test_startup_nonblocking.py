@@ -124,3 +124,41 @@ def test_who_may_sign_in_is_asked_at_a_start_and_when_the_rules_arrive(monkeypat
         hook(addresses=(), gap=True)  # something was missed: ask
         until(4)
         assert len(gate) == 3
+
+
+def test_lifespan_startup_does_not_wait_for_old_vault_releases(test_app, monkeypatch):
+    """With 30,000 rows left open a new worker could not finish starting for
+    hours, so that no update and no restart went through (2026-12-25)."""
+    from tools.dashboard import server, vault_release_sweeper
+
+    begun, release, passes = threading.Event(), threading.Event(), []
+
+    def first(**_kw):
+        passes.append("first")
+        begun.set()
+        release.wait(timeout=30)
+        return {"destroyed": 0, "closed": 5, **({"more": True} if len(passes) < 2 else {})}
+
+    monkeypatch.setattr(vault_release_sweeper, "reconcile_on_startup", first)
+    monkeypatch.setattr(vault_release_sweeper, "sweep", lambda **_kw: passes.append("later") or {"destroyed": 0, "closed": 0})
+    monkeypatch.setattr(vault_release_sweeper, "SWEEP_INTERVAL_S", 0.01)
+    monkeypatch.setattr(server, "_live_session_names_or_none", lambda: set())
+
+    async def nothing(*_a, **_kw):
+        return None
+
+    for worker in (web_gateway_supervisor, service_certificate_manager):
+        monkeypatch.setattr(worker, "start_worker", nothing)
+        monkeypatch.setattr(worker, "stop_worker", nothing)
+    monkeypatch.setattr(link_serving_supervisor, "bootstrap", lambda orgs=None: None)
+    monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
+    try:
+        with TestClient(test_app):
+            assert begun.wait(timeout=10) and passes == ["first"]      # it is through, the pass isn't
+            release.set()
+            until = time.monotonic() + 20
+            while "later" not in passes and time.monotonic() < until:
+                time.sleep(0.02)
+            assert passes[:3] == ["first", "first", "later"]
+    finally:
+        release.set()
