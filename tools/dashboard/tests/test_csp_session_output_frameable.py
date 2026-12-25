@@ -66,6 +66,17 @@ def test_front_page_may_be_framed_by_the_dashboard_only():
         assert "frame-ancestors 'none'" in client.get(path).headers["content-security-policy"], path
 
 
+def test_the_front_page_alone_draws_pictures_made_in_the_browser():
+    """A photo's preview before it is sent is a blob: address; the policy forbade
+    it, and the preview was an empty frame."""
+    client = _client()
+    def images(path):
+        return next(d for d in client.get(path).headers["content-security-policy"].split("; ") if d.startswith("img-src"))
+    assert images("/summary") == "img-src 'self' data: blob:"
+    for path in ("/", "/sessions", "/api/attachment/x", "/missions/x", "/api/session/auto-x/output/a.html"):
+        assert images(path) == "img-src 'self' data:", path
+
+
 def test_only_the_apps_own_frame_gets_the_page_by_itself():
     """Opened by its address, by a reload or by '/' it is the whole app: by itself
     it has no header, no menu and no way anywhere."""

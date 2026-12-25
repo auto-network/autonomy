@@ -29841,6 +29841,17 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         "frame-ancestors 'self'"
     )
 
+    # The front page also draws a photo before it is sent, from the phone's own
+    # memory: blob:, which only this page itself can have made.
+    _CSP_FRONT_PAGE = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self' ws: wss:; "
+        "frame-ancestors 'self'"
+    )
+
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         # Allow same-origin framing for attachment URLs (rich-content iframes)
@@ -29857,10 +29868,11 @@ class _CSPMiddleware(BaseHTTPMiddleware):
             # cannot host the browser's PDF viewer.
             response.headers["Content-Security-Policy"] = (
                 self._CSP_FRAMEABLE + "; " + SESSION_FILE_SANDBOX)
+        elif request.url.path == "/summary":
+            response.headers["Content-Security-Policy"] = self._CSP_FRONT_PAGE
         elif (request.url.path.startswith("/api/attachment/")
                 or _SESSION_OUTPUT_PATH.match(request.url.path)
                 or request.url.path.startswith("/missions/")
-                or request.url.path == "/summary"
                 or request.url.path.startswith("/api/mission/screen/")):
             response.headers["Content-Security-Policy"] = self._CSP_FRAMEABLE
         else:
