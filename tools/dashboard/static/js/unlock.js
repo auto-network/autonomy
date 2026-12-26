@@ -325,6 +325,18 @@
     });
   }
 
+  // What this device calls its passkey, as in the set-up (network-onboarding.js,
+  // _passkeyWord): a Windows computer has no Face ID.
+  function _word() {
+    var ua = navigator.userAgent || '', touch = (navigator.maxTouchPoints || 0) > 1;
+    if (/iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && touch)) return 'Face ID';
+    if (/Macintosh|Mac OS X/.test(ua)) return 'Touch ID';
+    if (/Windows/.test(ua)) return 'Windows Hello';
+    if (/Android/.test(ua)) return 'your fingerprint';
+    return 'your passkey';
+  }
+  function _Word() { var w = _word(); return w.charAt(0).toUpperCase() + w.slice(1); }
+
   // A WebAuthn PRF assertion on an enrolled passkey, for the passkey half of a
   // combined (MFA) unlock. Asks for each passkey's own PRF input (legacy
   // passkeys keep the fixed one) so the derived key matches what promotion
@@ -332,7 +344,7 @@
   // output, never sent anywhere — it only re-derives the armor-opening key.
   async function _prfAssert() {
     if (!window.PublicKeyCredential || !navigator.credentials) {
-      throw new Error('this browser cannot use Face ID — open your dashboard where you enrolled it');
+      throw new Error('this browser cannot use a passkey — open your dashboard where you enrolled it');
     }
     var enroll = await import('./ceremony/enrollment.js');
     var records = (U.passkeys || [])
@@ -350,11 +362,11 @@
       } }); });
     } catch (e) {
       if (e && e.name === 'NotAllowedError') {
-        throw new Error('Face ID was cancelled or timed out — try again');
+        throw new Error(_Word() + ' was cancelled or timed out — try again');
       }
       throw e;
     }
-    if (!asrt) throw new Error('Face ID was cancelled — try again');
+    if (!asrt) throw new Error(_Word() + ' was cancelled — try again');
     var prf = enroll.prfOutputFromResults(asrt.getClientExtensionResults());
     if (!prf) {
       throw new Error('this passkey cannot unlock your key (no PRF) — use a device enrolled for it');
@@ -668,7 +680,7 @@
       '<p class="mt-2">It shows what it would delete, and asks. Then run the installer again.</p></details>';
     return '<div id="unlock-trouble" data-testid="unlock-trouble" class="mt-4 ' + _BOX_CLS + ' p-4 text-left">' +
       '<div class="text-sm font-semibold mb-2">' +
-      (U.mode === 'passkey' ? 'Face&nbsp;ID not working?' : 'Trouble signing in?') +
+      (U.mode === 'passkey' ? _Word() + ' not working?' : 'Trouble signing in?') +
       '</div>' + rows + '</div>';
   }
 
@@ -677,7 +689,7 @@
       ? 'Your password decrypts your identity key right here in the browser — it is never typed ' +
         'into anything that leaves this device. The dashboard only sees a signature proving the ' +
         'key opened. Unlocking opens the dashboard; approving actions asks for your password again.'
-      : 'Face&nbsp;ID unlocks a passkey kept on this device — it proves it’s you to your dashboard, ' +
+      : 'Your passkey is kept on this device — it proves it’s you to your dashboard, ' +
         'and nothing is typed or sent anywhere. This only opens the dashboard; approving actions ' +
         'still asks for your password.';
     return '<div id="unlock-tech" data-testid="unlock-tech" class="mt-4 ' + _BOX_CLS + ' p-4 text-left text-sm text-gray-400 leading-relaxed">' +
@@ -695,7 +707,7 @@
       'class="w-full bg-gray-800 md:bg-gray-900 border border-gray-700 rounded-lg px-3 py-3 md:py-2.5 text-base ' +
       'focus:outline-none focus:ring-2 focus:ring-indigo-500">' +
       (standalone || !U.webauthnOk ? '' :
-        '<button id="unlock-back-passkey" class="block mt-3 text-sm text-indigo-400 hover:underline">Back to Face&nbsp;ID</button>') +
+        '<button id="unlock-back-passkey" class="block mt-3 text-sm text-indigo-400 hover:underline">Back to ' + _word() + '</button>') +
       '</div>';
   }
 
@@ -765,7 +777,7 @@
         ? 'A passkey is enrolled for this address, but this browser can’t use ' +
           'passkeys (they need a secure context — https or localhost — and a ' +
           'supported browser). Open your dashboard in a browser that supports ' +
-          'Face ID / Touch ID on this device.'
+          'passkeys on this device.'
         : 'This dashboard is locked, and this browser has no way to unlock it — ' +
           'no passkey is enrolled for this address and no password-protected ' +
           'identity is stored. Open the dashboard from the device you set it up on.';
@@ -783,12 +795,12 @@
     if (priorInput) priorPw = priorInput.value;
 
     var passkey = U.mode === 'passkey';
-    var sub = passkey ? 'Use Face ID to open your dashboard.'
+    var sub = passkey ? 'Use ' + _word() + ' to open your dashboard.'
       : (U.mfa
-          ? 'Enter your password, then confirm with Face ID — both together open your dashboard.'
+          ? 'Enter your password, then confirm with ' + _word() + ' — both together open your dashboard.'
           : 'Enter your password to open your dashboard.');
-    var primary = passkey ? 'Unlock with Face ID'
-      : (U.mfa ? 'Unlock with password + Face ID' : 'Unlock');
+    var primary = passkey ? 'Unlock with ' + _word()
+      : (U.mfa ? 'Unlock with password + ' + _word() : 'Unlock');
 
     // Reach pill: amber when this method releases the root, sky when it only
     // opens the dashboard. Two colours, one meaning — from the design.
@@ -1006,10 +1018,13 @@
         if (U.factorPolicy && U.factorPolicy.armor_version === 3) {
           var passwordRows = U.factorPolicy.factors.filter(function (f) { return f.type === 'password'; });
           U.pwOpensRoot = passwordRows.some(function (f) { return f.root_role === 'individual'; });
-          U.passkeyOpensRoot = U.factorPolicy.factors.some(function (f) {
+          // A passkey belongs to the address it was made at: one made elsewhere
+          // opens nothing here, whatever the policy gives it.
+          var here = U.passkeys.some(function (p) { return !!U.rpId && p.rp_id === U.rpId; });
+          U.passkeyOpensRoot = here && U.factorPolicy.factors.some(function (f) {
             return f.type === 'passkey' && f.root_role === 'individual';
           });
-          U.passkeyCanStart = U.factorPolicy.factors.some(function (f) {
+          U.passkeyCanStart = here && U.factorPolicy.factors.some(function (f) {
             return f.type === 'passkey'
               && (f.access === 'enabled' || f.root_role === 'individual');
           });
