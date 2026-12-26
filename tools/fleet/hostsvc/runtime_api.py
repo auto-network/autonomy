@@ -340,7 +340,10 @@ def _sse(event: str | None, data: str) -> bytes:
 async def _relay_stream(stream, render):
     """Server-sent events from a guest stream: ``render(rec)`` for each
     record (None skips it), a keepalive comment while it is quiet, and the
-    stream closed when the caller goes away."""
+    stream closed when the caller goes away. Closed directly, here and in the
+    routes below: a caller who leaves cancels every await, and a close handed
+    to a thread that way may never run. The reader would then wait for ever
+    and hold the line to the guest."""
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)
     loop = asyncio.get_running_loop()
 
@@ -369,7 +372,7 @@ async def _relay_stream(stream, render):
             if rec is None or rec.get("end"):
                 return
     finally:
-        await asyncio.to_thread(stream.close)
+        stream.close()
 
 
 def routes(service, runtime: Runtime) -> list[Route]:
@@ -579,7 +582,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
             return _guest_refusal(exc)
         size = int(stream.result.get("size") or 0)
         if size > OUTPUT_MAX_BYTES:
-            await asyncio.to_thread(stream.close)
+            stream.close()
             return JSONResponse({"error": f"{rel} is {size} bytes, over the "
                                           f"{OUTPUT_MAX_BYTES}-byte output limit",
                                  "refusal": TOO_LARGE, "size": size}, status_code=413)
@@ -593,7 +596,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                     if isinstance(rec.get("data_b64"), str):
                         yield base64.b64decode(rec["data_b64"])
             finally:
-                await asyncio.to_thread(stream.close)
+                stream.close()
 
         mime, _ = mimetypes.guess_type(PurePosixPath(rel).name)
         return StreamingResponse(body(), media_type=mime or "application/octet-stream",
@@ -648,7 +651,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                         digest.update(data)
                         yield data
             finally:
-                await asyncio.to_thread(stream.close)
+                stream.close()
 
         return StreamingResponse(body(), media_type="application/x-tar")
 
@@ -758,7 +761,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                     if len(data) > limit:
                         raise _TooLarge(f"{op} answered more than {limit} bytes")
         finally:
-            await asyncio.to_thread(stream.close)
+            stream.close()
 
     async def stream_json(name: str, op: str, body: dict):
         """``(the guest's JSON object, None)`` from :func:`stream_all`, or
@@ -802,7 +805,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
         except (TypeError, ValueError):
             size = -1
         if not 0 <= size <= OUTPUT_MAX_BYTES:
-            await asyncio.to_thread(stream.close)
+            stream.close()
             return JSONResponse({"error": f"the bundle is {size} bytes, outside the "
                                           f"{OUTPUT_MAX_BYTES}-byte limit",
                                  "refusal": TOO_LARGE, "size": size}, status_code=413)
@@ -828,7 +831,7 @@ def routes(service, runtime: Runtime) -> list[Route]:
                         if sent >= size:
                             return
             finally:
-                await asyncio.to_thread(stream.close)
+                stream.close()
 
         return StreamingResponse(body(), media_type="application/octet-stream",
                                  headers={"content-length": str(size)})
