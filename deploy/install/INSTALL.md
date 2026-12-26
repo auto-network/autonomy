@@ -281,7 +281,8 @@ Hand the link to the user only; do not enter the code for them.
 
 1. gives their name, and a picture if they like;
 2. chooses how they reach the dashboard: **Autonomy Network** (an address at
-   auto.network), **This computer only**, or **My Tailnet**. Autonomy Network asks
+   auto.network), **This computer only**, or **My Tailnet**. For the address they
+   choose a name that anybody may see; their own is proposed. Autonomy Network asks
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever
