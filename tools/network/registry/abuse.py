@@ -352,6 +352,8 @@ class RelayAbuseLimiter:
             for scope in self._SCOPES
         }
         self._active_process = 0
+        #: The most open at once since take_peak() was last asked.
+        self.peak = 0
         self._active: dict[str, dict[bytes, int]] = {
             scope: {} for scope in self._SCOPES
         }
@@ -368,10 +370,7 @@ class RelayAbuseLimiter:
         #: already-deleted bucket is recognised and skipped when popped.
         self._expiry: list[tuple[float, int, str, bytes]] = []
         self._expiry_seq = 0
-        self._bucket_capacity = (
-            self._active_limits["process"]
-            + self._admission_limits["process"].burst
-        )
+        self.set_most_visits(self._active_limits["process"])
         now = self._clock()
         self._process_bucket = _TokenBucket(self._byte_limits["process"], now)
         self._process_bucket.refs = 1
@@ -477,6 +476,7 @@ class RelayAbuseLimiter:
                 return None
 
         self._active_process += 1
+        self.peak = max(self.peak, self._active_process)
         for scope, key in keys.items():
             self._active[scope][key] = self._active[scope].get(key, 0) + 1
             bucket = self._buckets[scope].get(key)
@@ -490,6 +490,19 @@ class RelayAbuseLimiter:
         channel_bucket.refs = 1
         self._allow("channel")
         return ChannelLease(self, ticket, channel_bucket)
+
+    @property
+    def most_visits(self) -> int:
+        return self._active_limits["process"]
+
+    def set_most_visits(self, visits: int) -> None:
+        """How many may be open at once from now on; ends none that is open."""
+        self._active_limits["process"] = visits
+        self._bucket_capacity = visits + self._admission_limits["process"].burst
+
+    def take_peak(self) -> int:
+        peak, self.peak = self.peak, self._active_process
+        return peak
 
     def snapshot(self) -> dict:
         """Bounded-cardinality aggregate state for tests and private metrics."""

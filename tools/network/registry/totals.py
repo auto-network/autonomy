@@ -20,6 +20,8 @@ What a number means, and does not:
   grant (grants.py), and whoever ``admin totals leave-out`` names, such as the
   people of a test.
 * Bytes count once, as handed to the receiving side.
+* ``visits_peak`` is the most visits open at once in the hour, everybody's and
+  ours, beside ``visits_limit``, how many may be (room.py).
 
 With one organization connected the row IS that organization, so the hourly
 rows answer only the network's operator: the organization the administrator
@@ -55,13 +57,15 @@ SHARED_BUNDLES_LOW = 3 * 1024 * 1024 * 1024
 DISK_USED_LOW_PCT = 85
 
 
-def running_low(store, path: str) -> list[str]:
-    """What is nearly used up: "disk", "mailbox", or nothing."""
+def running_low(store, path: str, room=None) -> list[str]:
+    """What is nearly used up: "disk", "mailbox", "visits", or nothing."""
     low = []
     if disk.used_pct(path) >= DISK_USED_LOW_PCT:
         low.append("disk")
     if store.shared_bundle_bytes() >= SHARED_BUNDLES_LOW:
         low.append("mailbox")
+    if room is not None and room.low():
+        low.append("visits")
     return low
 
 
@@ -84,10 +88,10 @@ def joined(store, ours, *, since: int) -> list[dict]:
 
 class NetworkTotals:
     def __init__(self, hub, store, metrics, now_fn, *, relay: str = "relay",
-                 path: str = ":memory:", ours=lambda org: False):
+                 path: str = ":memory:", ours=lambda org: False, room=None):
         self._hub, self._store, self._metrics = hub, store, metrics
         self._now, self._relay, self._path = now_fn, relay, path
-        self._ours = ours
+        self._ours, self._room = ours, room
         self._secret = secrets.token_bytes(32)
         self._day: int | None = None
         self._orgs: set[bytes] = set()
@@ -124,7 +128,8 @@ class NetworkTotals:
                      "orgs_peak": len({org for org, _ in live}),
                      "machines_peak": len(set(live)),
                      "mailbox_shared": self._store.shared_bundle_bytes(),
-                     "disk_used_pct": disk.used_pct(self._path)},
+                     "disk_used_pct": disk.used_pct(self._path),
+                     **(self._room.take() if self._room is not None else {})},
             added={**added, "minutes_up": 1})
         self._before = sums     # only once they are stored
 

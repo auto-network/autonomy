@@ -401,6 +401,8 @@ async def handle_stream_connection(
             abuse_lease = abuse_limiter.acquire(resolved)
             if abuse_lease is None:
                 _refuse("admission_denied")
+                if metrics is not None:
+                    metrics.refused_full()
                 return
         if len(tunnel.raw_streams) >= STREAM_MAX_PER_TUNNEL:
             _refuse("stream_cap")

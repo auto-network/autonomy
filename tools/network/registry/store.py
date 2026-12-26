@@ -490,6 +490,8 @@ CREATE TABLE IF NOT EXISTS network_totals (
     mailbox_shared   INTEGER NOT NULL DEFAULT 0,
     disk_used_pct    INTEGER NOT NULL DEFAULT 0,
     minutes_up       INTEGER NOT NULL DEFAULT 0,
+    visits_peak      INTEGER NOT NULL DEFAULT 0,
+    visits_limit     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, relay)
 );
 
@@ -728,6 +730,11 @@ class RegistryStore:
         }:
             self._conn.execute(
                 "ALTER TABLE relay_grants ADD COLUMN rate_bytes INTEGER NOT NULL DEFAULT 67108864")
+        counted = {r["name"] for r in self._conn.execute("PRAGMA table_info(network_totals)")}
+        for column in ("visits_peak", "visits_limit"):
+            if column not in counted:
+                self._conn.execute(
+                    f"ALTER TABLE network_totals ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orgs)")}
         if "policy_epoch" not in cols:
             self._conn.execute(
