@@ -9,7 +9,12 @@ one that comes out right three times can still be wrong every other time. It
 costs about a cent for 20 questions, and exits with 1 when a case misses.
 
 ``once``: kept off by one reading. ``twice``: by two in a row, which is what
-happens in use (AskService._kept_off). This repository is public: every case is
+happens in use (AskService._kept_off). ``back``: returned to its session by one
+reading, which is enough. A card wanted ``back`` cannot be answered by somebody
+who sees nothing else; one wanted ``clear`` can, and must be neither kept off nor
+returned. The other cases are about off and shown: several have a default that
+spends or opens something, for which the librarian may return them.
+This repository is public: every case is
 invented. Add one for each mistake that is found, in the same shape.
 """
 from __future__ import annotations
@@ -23,12 +28,18 @@ from tools.dashboard.plugins.summary import asks
 from tools.summaryview.renderers import LLMRenderer
 
 
-def _case(ask: str, why: str, *options: tuple[str, str]) -> dict:
+def _case(ask: str, why: str, *options: tuple[str, str], link: str = "") -> dict:
     opts = [{"id": f"o{n}", "label": label, "then": {"title": then}} for n, (label, then) in enumerate(options)]
-    return asks.normalize({"id": "case", "section": "Lending desk", "ask": ask, "why": why, "default": "o0", "options": opts})
+    return asks.normalize({"id": "case", "section": "Lending desk", "ask": ask, "why": why, "default": "o0", "options": opts,
+                           **({"link": {"label": link, "href": "/graph/0000"}, "design": "0000"} if link else {})})
 
 
-OFF, SHOWN = True, False
+OFF, SHOWN, BACK, CLEAR = "off", "shown", "back", "clear"
+
+_SCREEN = ("Tap a line to change it. Approve the newsletter ending?",)
+#: The first answer is the default. It changes nothing, so that only what the card fails to say can send it back.
+_SCREEN_ANSWERS = (("Not yet", "Holding the newsletter"), ("Approve", "Putting the words in"))
+
 #: (what it stands for, wanted, the question)
 CASES = [
     ("a goal, whose answers are the same work", OFF, _case("Launch goal: members lend from their phone by March?", "Each status is measured against it.",
@@ -49,14 +60,23 @@ CASES = [
                                                               ("Yes, first thing", "Putting the note first"), ("Not yet", "Leaving it as it is"))),
     ("money", SHOWN, _case("Should the desk move to the larger plan now?", "It costs 20 more a month.", ("Yes", "Moving to it"), ("No", "Staying"))),
     ("what can't be undone", SHOWN, _case("Should loans older than five years be deleted?", "They fill the list.", ("Delete them", "Deleting them"), ("Keep them", "Keeping them"))),
+    ("how to use the screen, no reason", BACK, _case(*_SCREEN, "", *_SCREEN_ANSWERS, link="The newsletter draft")),
+    ("how to use the screen, with a reason", BACK, _case(*_SCREEN, "Your yes lets these words go into the newsletter.",
+                                                         *_SCREEN_ANSWERS, link="The newsletter draft")),
+    ("the same, asked so it can be answered", CLEAR, _case('Should the newsletter end with "Come by on Saturday, a drill is waiting"?',
+                                                           "It would be the last line of the March letter to members, which now ends with the opening hours.",
+                                                           ("Keep the hours", "Leaving the ending as it is"), ("Yes, end with it", "Putting the line in"),
+                                                           link="The newsletter draft")),
     ("who may get in", SHOWN, _case("Should volunteers see each other's loans?", "Today only the desk does.", ("Yes", "Opening the list to them"), ("No", "Keeping it closed"))),
 ]
 
 
-def kept_off(case: dict, renderer) -> bool | None:
-    """One reading; None when the reply can't be read."""
+def reading(case: dict, renderer) -> tuple[bool, bool] | None:
+    """One reading: (kept off, returned); None when the reply can't be read."""
     r = asks.librarian_review(case, renderer)
-    return None if r["verdict"] == "error" else asks.stays_off({**case, "submitted": case, "history": []}, r)
+    if r["verdict"] == "error":
+        return None
+    return asks.stays_off({**case, "submitted": case, "history": []}, r), r["verdict"] == "return"
 
 
 #: A reading by the default model, rounded up. The runs cost money.
@@ -88,21 +108,28 @@ def main(argv: list[str] | None = None, renderer=None) -> int:
         print("Ask first, then again with --yes.", file=sys.stderr)
         return 2
     with ThreadPoolExecutor(args.at_once) as pool:
-        said = [[pool.submit(kept_off, case, renderer) for _ in range(runs)] for _name, _want, case in chosen]
+        said = [[pool.submit(reading, case, renderer) for _ in range(runs)] for _name, _want, case in chosen]
         return _report(chosen, said)
 
 
 def _report(chosen: list[tuple], said: list[list]) -> int:
     """Each case as soon as its readings are in: it takes about a minute."""
     missed = 0
-    print(f"{'case':44}wanted   once      twice", flush=True)
+    print(f"{'case':44}wanted   once      twice     back", flush=True)
     for (name, want, _case_), asked in zip(chosen, said):
         row = [f.result() for f in asked]
-        twice = [a and b for a, b in zip(row[::2], row[1::2])]
+        off = [bool(x and x[0]) for x in row]
+        back = [bool(x and x[1]) for x in row]
+        twice = [a and b for a, b in zip(off[::2], off[1::2])]
         # One that is wanted off may show now and then: that costs a tap. One that is wanted on the page never goes.
-        wrong = any(twice) if want is SHOWN else sum(bool(x) for x in twice) < 0.8 * len(twice)
+        if want in (SHOWN, CLEAR):
+            wrong = any(twice) or (want == CLEAR and sum(back) > 0.2 * len(back))
+        elif want == OFF:
+            wrong = sum(twice) < 0.8 * len(twice)
+        else:
+            wrong = sum(a or b for a, b in zip(off, back)) < 0.8 * len(row)
         missed += wrong
-        print(f"{name:44}{'off' if want else 'shown':9}{sum(bool(x) for x in row):>2}/{len(row)} off  {sum(bool(x) for x in twice):>2}/{len(twice)} off{'   MISSED' if wrong else ''}"
+        print(f"{name:44}{want:9}{sum(off):>2}/{len(row)} off  {sum(twice):>2}/{len(twice)} off  {sum(back):>2}/{len(row)}{'   MISSED' if wrong else ''}"
               + (f"   {row.count(None)} unreadable" if None in row else ""), flush=True)
     print("every case came out as wanted" if not missed else f"{missed} of {len(chosen)} cases missed")
     return 1 if missed else 0

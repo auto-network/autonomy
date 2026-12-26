@@ -359,7 +359,7 @@ def test_the_check_of_the_librarians_text_says_when_a_case_misses(capsys):
     from tools.dashboard.plugins.summary.checks import librarian_text
     assert librarian_text.main(["--runs", "2"], renderer=_reviewer(needs_operator=True, risk="none")) == 1
     out = capsys.readouterr().out
-    assert out.count("MISSED") == sum(want for _n, want, _c in librarian_text.CASES) == 4
+    assert out.count("MISSED") == sum(want in (librarian_text.OFF, librarian_text.BACK) for _n, want, _c in librarian_text.CASES) == 6
     librarian_text.main(["--runs", "2"], renderer=_reviewer(needs_operator=False, risk="none", answers_differ=False))
     assert "a goal, whose answers are different work" in capsys.readouterr().out
 

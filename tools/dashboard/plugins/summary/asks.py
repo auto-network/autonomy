@@ -620,7 +620,9 @@ Then ask what the answer would change. Each option has a "then": what the sessio
 
 The question is the card's title: at most 60 characters where it can be, never more than 80. Context belongs in the why. Return a longer one, and keep your own version within it.
 
-Then judge clarity. A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
+Then judge whether it can be answered. Ask yourself this: would somebody who has seen nothing but this card know what is being asked, what they would be saying yes to, and what follows from each answer? They have not followed the session's work. They see the section, the question, the why, the button labels and whatever the link opens, never "then". If they would not know, "return", and "notes" is one sentence saying what is missing. An instruction for using the screen ("tap a line", "swipe to compare") is no question. Test it: could that reader say in one sentence what a yes changes, naming the thing and the new words or behaviour, from the card's own words? "These words" or "like this" with the words nowhere on the card fails it, also when a picture is linked. A title that says how to work the screen ("tap a line to change it") is returned.
+
+A good ask: a section name of two or three plain words; one plain question a busy person can answer without context, naming what it is about (never "this" or "it" without saying what); a short "why" saying what the answer unblocks; 1–4 options that are real alternatives, each label short, each a complete answer; a default the session will act on; no internal identifiers (session ids, bead ids, hashes, file paths, codenames) in the question, why or labels. The product's name, Autonomy, and the names of organizations are fine.
 
 Some questions come with a "link": something the operator opens first, such as a design. Its label is on the card. The question and the why may name things inside it ("pick Starting from nothing", "the second screen"). You cannot see it, so never call such a name missing, unknown or an option the card lacks.
 
@@ -694,7 +696,7 @@ def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-8", card, renderer, account=account, on_call=on_call)
+    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-10", card, renderer, account=account, on_call=on_call)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
