@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import uuid
 from pathlib import Path
 
@@ -93,11 +94,26 @@ class DuplicateDesignTitleError(ValueError):
         self.existing = existing
 
 
+#: Held while the tables are made. The thread that makes them comes through here
+#: again, with the connection it makes them on.
+_init_lock = threading.RLock()
+_initializing = False
+
+
 def _ensure_init() -> None:
-    global _initialized
-    if not _initialized:
-        _initialized = True
-        init_db()
+    """Whoever comes second waits until the tables are there."""
+    global _initialized, _initializing
+    if _initialized:
+        return
+    with _init_lock:
+        if _initialized or _initializing:
+            return
+        _initializing = True
+        try:
+            init_db()
+            _initialized = True
+        finally:
+            _initializing = False
 
 
 def _get_conn() -> sqlite3.Connection:
