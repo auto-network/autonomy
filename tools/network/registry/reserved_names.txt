@@ -1,4 +1,5 @@
-# Names nobody can choose under uni.lat, because a visitor would take the page
+# Names nobody can choose, except under serve.auto.network, which came before
+# this list, because a visitor would take the page
 # for something it isn't. Also refused when only spelt alike (paypa1). Ordinary
 # words stay free. Names of other people's brands belong to their owners; they
 # stand here only so that nobody can pretend to be them.

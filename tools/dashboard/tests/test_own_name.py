@@ -332,7 +332,7 @@ def test_the_persons_name_is_filled_in_before_anything_is_asked(api, network, wh
 def test_the_ending_is_one_that_can_be_had(api, network):
     status = api.client.get("/api/network/remote-access/status", headers=LOCAL).json()["status"]
     assert status["domains"] == list(own_name.DOMAINS) == ask(api)["domains"]
-    assert status["domains"][:3] == ["serve.auto.network", "serve.uni.lat", "auto.uni.lat"]
+    assert status["domains"][:3] == ["serve.auto.network", "home.auto.network", "host.auto.network"]
     for domain, code in (("serve.auto.network", 200), ("uni.lat", 400), ("cafe.uni.lat", 400), ("", 400)):
         reply = api.client.get("/api/network/remote-access/name", headers=LOCAL,
                                params={"name": "maya12", "domain": domain})
@@ -355,7 +355,7 @@ def test_a_name_under_a_word_of_the_second_domain(api, network, monkeypatch):
                               params={"name": name, "domain": domain}).json()
     network.ask(network.ben, "serve.name.claim", {"name": "corner", "under": "home.uni.lat"})
     assert check("corner", "home.uni.lat")["state"] == "taken"
-    assert check("corner", "nest.uni.lat")["state"] == "free"           # another word, another name
+    assert check("corner", "host.uni.lat")["state"] == "free"           # another word, another name
     assert check("paypal", "home.uni.lat")["reason"] == "reserved"      # reserved_names.txt
     assert check("maya12", "home.uni.lat")["address"] == "maya12.home.uni.lat"
     row = publish(api, name="maya12", domain="home.uni.lat").json()["remote_access"]
@@ -365,7 +365,7 @@ def test_a_name_under_a_word_of_the_second_domain(api, network, monkeypatch):
     assert (said["mine"], said["domain"], said["domains"][0]) == ("maya12", "home.uni.lat", "home.uni.lat")
     assert sorted(said["domains"]) == sorted(own_name.DOMAINS)
     assert check("maya12", "home.uni.lat")["state"] == ask(api, "maya12")["state"] == "yours"
-    assert check("maya12", "nest.uni.lat")["reason"] == "have_one"
+    assert check("maya12", "host.uni.lat")["reason"] == "have_one"
     assert publish(api, name="maya12").json()["remote_access"]["origin"] == row["origin"]
     assert publish(api).json()["remote_access"]["reservation_id"] == row["reservation_id"]
     # A passkey and a certificate reach the person's own part, never the word.

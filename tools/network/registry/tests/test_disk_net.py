@@ -132,7 +132,7 @@ def test_a_known_zone_is_claimed_again_and_a_new_one_is_not(app):
         store.reserve_managed_zone(zone, org=ORG, now=NOW)
     name = lambda org=ORG, **args: _adds_a_row(SimpleNamespace(org=org), "serve.name.claim", args, store)
     assert not name(name="maya12") and not name(name="maya12", under="home.uni.lat")
-    assert name(name="maya12", under="nest.uni.lat") and name(name="robin12") and name(org="another", name="maya12")
+    assert name(name="maya12", under="host.uni.lat") and name(name="robin12") and name(org="another", name="maya12")
     assert name(name=7, under=[])                                    # refused as malformed further down
     assert _adds_a_row(tunnel, "create-link", {}, store)
     for op in ("revoke-link", "host-renew", "host-renew-all", "host-release",

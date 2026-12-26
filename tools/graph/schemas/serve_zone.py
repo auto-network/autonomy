@@ -50,7 +50,7 @@ def validate_zone_value(value: Any) -> str:
     if any(_ZONE_LABEL_RE.fullmatch(label) is None for label in labels):
         raise SchemaValidationError("zone carries a malformed label")
     if is_platform_name(zone) and not is_managed_domain(zone):
-        raise SchemaValidationError("zone must be outside auto.network and uni.lat")
+        raise SchemaValidationError("zone must be outside the network's own domains")
     return zone
 
 

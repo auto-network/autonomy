@@ -1,5 +1,5 @@
 """A name of one's own, chosen by the person: ``maya12.serve.auto.network``, or
-under one of the words of the second domain, ``maya12.home.uni.lat``.
+under any of our words and domains, ``maya12.home.uni.lat`` (domains.py).
 
 A signed-in person claims one free name for themselves over their own
 connection; the first one has it. A claimed name is an allocated domain like
@@ -9,9 +9,10 @@ and stay as they are.
 
 The rules (operator, 4 December 2026): at least six characters, nothing that
 reads like a name already given out under the same ending, one name for each
-person under each of the two domains. No list of forbidden words, except the
-ones people would take for the platform itself; under the second domain also the
-ones of reserved_names.txt, which claim to be an office, a bank or a sign-in.
+person under each of the domains. No list of forbidden words, except the
+ones people would take for the platform itself; under every ending but the first
+also the ones of reserved_names.txt, which claim to be an office, a bank or a
+sign-in.
 
 A name is never given to somebody else, with one exception: a set-up begun and
 never finished, whose key is lost. In the name's first week its owner's own
@@ -33,7 +34,7 @@ import uuid
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .domains import BASE_DOMAIN, NAME_DOMAINS, UNI_DOMAIN
+from .domains import BASE_DOMAIN, NAME_DOMAINS, root_of
 
 MIN_LENGTH, MAX_LENGTH = 6, 40
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\Z")
@@ -98,11 +99,6 @@ def domain_of(name: str, under: str = BASE_DOMAIN) -> str:
     return f"{name}.{under}"
 
 
-def _family(under: str) -> str:
-    """One name for each person counts for the domain, not for each word."""
-    return UNI_DOMAIN if under.endswith("." + UNI_DOMAIN) else under
-
-
 def own_rule(name: object, under: str = BASE_DOMAIN) -> Optional[str]:
     """What is wrong with the name itself, whoever asks for it."""
     if not isinstance(name, str) or len(name) > MAX_LENGTH or _NAME.fullmatch(name) is None \
@@ -114,7 +110,7 @@ def own_rule(name: object, under: str = BASE_DOMAIN) -> Optional[str]:
     if shape in {skeleton(word) for word in PLATFORM_NAMES} \
             or any(skeleton(brand) in shape for brand in BRANDS):
         return RESERVED
-    if _family(under) == UNI_DOMAIN and shape in _reserved_shapes():
+    if under != BASE_DOMAIN and shape in _reserved_shapes():
         return RESERVED
     return None
 
@@ -143,7 +139,7 @@ def refusal(name: str, org: str, given: Iterable[tuple[str, str, str]],
             return None if state in ("active", "revoked") else TAKEN
     if wrong is not None:
         return wrong
-    if any(owner == org and _family(ending) == _family(under)
+    if any(owner == org and root_of(ending) == root_of(under)
            for _name, ending, owner, _state in given):
         return HAVE_ONE
     shape = skeleton(name)
@@ -161,4 +157,4 @@ def held(org: str, given: Iterable[tuple[str, str, str]], under: str) -> Optiona
     """The domain *org* has already where only one is given, or None."""
     return next((domain for domain, owner, state in given
                  if owner == org and state != GIVEN_BACK
-                 and _family(domain.partition(".")[2]) == _family(under)), None)
+                 and root_of(domain.partition(".")[2]) == root_of(under)), None)

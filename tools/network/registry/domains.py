@@ -8,16 +8,27 @@ from __future__ import annotations
 import re
 import uuid
 
-BASE_DOMAIN = "serve.auto.network"
-#: The second domain: a free name stands under one of our words,
-#: ``maya12.home.uni.lat``. A name directly under it is given to nobody here.
-UNI_DOMAIN = "uni.lat"
-#: Each is public for good once a name stands under it: add, never remove.
-UNI_WORDS = ("serve", "auto", "home", "nest", "base", "cabin", "garden", "harbor", "orbit", "meadow")
-#: Everything a name can be given under.
-NAME_DOMAINS = (BASE_DOMAIN, *(f"{word}.{UNI_DOMAIN}" for word in UNI_WORDS))
-#: What our name servers answer for, whether a name is given or not.
-PLATFORM_ZONES = (BASE_DOMAIN, UNI_DOMAIN)
+#: The words names stand under: ``maya12.home.uni.lat``. A name directly under
+#: a domain is given to nobody here. Each word is public for good once a name
+#: stands under it: add, never remove.
+WORDS = ("home", "serve", "host", "hub", "base", "run", "build", "make", "live", "share")
+AUTO_DOMAIN, UNI_DOMAIN, TAPLINK_DOMAIN = "auto.network", "uni.lat", "taplink.net"
+ROOT_DOMAINS = (AUTO_DOMAIN, UNI_DOMAIN, TAPLINK_DOMAIN)
+#: The first ending there was: what is meant where none is named, and the only
+#: one with addresses that carry the digits of a key.
+BASE_DOMAIN = "serve." + AUTO_DOMAIN
+
+
+def words_of(root: str) -> tuple[str, ...]:
+    return tuple(f"{word}.{root}" for word in WORDS)
+
+
+#: Everything a name can be given under, the first ending first.
+NAME_DOMAINS = (BASE_DOMAIN, *(ending for root in ROOT_DOMAINS for ending in words_of(root)
+                               if ending != BASE_DOMAIN))
+#: What our name servers answer for, whether a name is given or not. uni.lat is
+#: theirs as a whole; of the two others, which hold more, only the words are.
+PLATFORM_ZONES = (*words_of(AUTO_DOMAIN), UNI_DOMAIN, *words_of(TAPLINK_DOMAIN))
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
@@ -29,14 +40,21 @@ def validate_managed_domain(domain: str) -> str:
     label, _, under = domain.partition(".")
     if under not in NAME_DOMAINS or not _LABEL.fullmatch(label):
         raise ValueError(
-            "expected an allocatable <name>.serve.auto.network or <name>.<word>.uni.lat domain")
+            "expected an allocatable <name>.<word>.<domain>, with one of the network's words and domains")
     return domain
 
 
 def is_platform_name(domain: str) -> bool:
     """Whether *domain* lies in the network's own domains, given out or not:
-    nobody brings such a one along as a domain of their own."""
-    return any(domain == own or domain.endswith("." + own) for own in ("auto.network", UNI_DOMAIN))
+    nobody brings such a one along as a domain of their own. taplink.net beside
+    the words is not: an organization has its own domain there."""
+    return any(domain == own or domain.endswith("." + own)
+               for own in (AUTO_DOMAIN, *PLATFORM_ZONES))
+
+
+def root_of(ending: str) -> str:
+    """``uni.lat`` for ``home.uni.lat``."""
+    return ending.partition(".")[2]
 
 
 def is_managed_domain(domain: str) -> bool:

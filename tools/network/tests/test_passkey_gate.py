@@ -627,7 +627,20 @@ def test_the_link_hands_the_hold_to_the_tab_and_sends_it_nowhere(runtime, dashbo
     assert page.count("redeem',{token:token}") == 1 and "Go on at your computer." in page
 
 
-@pytest.mark.parametrize("host", ["serve.auto.network", "uni.lat", "home.uni.lat", "HOME.uni.lat."])
+@pytest.mark.parametrize("host", ["serve.auto.network", "uni.lat", "home.uni.lat", "HOME.uni.lat.",
+                                  "share.auto.network", "live.taplink.net"])
 def test_a_name_everybody_stands_under_is_no_relying_party(host):
     with pytest.raises(ValueError):
         gate.gate_rp_id(host)
+
+
+def test_the_gate_knows_every_ending_and_leaves_an_organizations_own_domain_alone():
+    from tools.network.registry import domains
+
+    for ending in domains.NAME_DOMAINS:
+        with pytest.raises(ValueError):
+            gate.gate_rp_id(ending)
+        for host in (f"maya12.{ending}", f"home.maya12.{ending}"):
+            assert gate.gate_rp_id(host) == f"maya12.{ending}"
+    assert gate.gate_rp_id("autonomy.taplink.net") == "autonomy.taplink.net"
+    assert gate.gate_rp_id("docs.autonomy.taplink.net") == "autonomy.taplink.net"

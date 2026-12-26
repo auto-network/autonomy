@@ -1173,7 +1173,7 @@ def validate_org_zone(zone: str, *, allow_managed: bool = False) -> str:
         raise ZoneValidationError("zone carries a malformed label")
     from .domains import is_platform_name
     if is_platform_name(zone):
-        raise ZoneValidationError("zone must be outside auto.network and uni.lat")
+        raise ZoneValidationError("zone must be outside the network's own domains")
     return zone
 
 

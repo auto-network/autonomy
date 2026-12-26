@@ -28,15 +28,16 @@ from __future__ import annotations
 import struct
 import time
 
-from .domains import PLATFORM_ZONES, UNI_DOMAIN
+from .domains import BASE_DOMAIN, PLATFORM_ZONES
 
 ZONE = "serve.auto.network"
 #: Answered for whatever the registry says, or while it is down.
 ZONES = PLATFORM_ZONES
 #: A domain that sends no mail says so, else anybody could write in its name.
+_NO_MAIL = tuple(zone for zone in PLATFORM_ZONES if zone != BASE_DOMAIN)
 _FIXED_TXT = {
-    UNI_DOMAIN: "v=spf1 -all",
-    "_dmarc." + UNI_DOMAIN: "v=DMARC1; p=reject; sp=reject",
+    **{zone: "v=spf1 -all" for zone in _NO_MAIL},
+    **{"_dmarc." + zone: "v=DMARC1; p=reject; sp=reject" for zone in _NO_MAIL},
 }
 NS_NAMES = ("ns1.auto.network.", "ns2.auto.network.")
 SOA_MNAME = "ns1.auto.network."
@@ -296,7 +297,7 @@ def handle_query(raw: bytes, state: ZoneState, *, tcp: bool = False,
         return finish(0, aa=True, answers=[
             _rr(_QPTR, _TYPE_SOA, _CLASS_IN, NS_TTL, _soa_rdata(now, mname=ns_names[0]))])
 
-    if qtype == _TYPE_MX and match_zone(qname, (UNI_DOMAIN,)):
+    if qtype == _TYPE_MX and match_zone(qname, _NO_MAIL):
         # "No mail here" (RFC 7505), else a sender would try the relay's address.
         return finish(0, aa=True, answers=[
             _rr(_QPTR, _TYPE_MX, _CLASS_IN, NS_TTL, b"\x00\x00\x00")])
