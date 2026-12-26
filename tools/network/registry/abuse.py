@@ -57,12 +57,14 @@ ADMISSION_LIMITS: Mapping[str, AdmissionLimit] = {
     "process": AdmissionLimit(2_400, 12_000),
 }
 
+#: Visits open at the same time. A browser holds two for as long as a page is
+#: open, however many pages. One visit costs the relay about 100 KiB.
 ACTIVE_LIMITS: Mapping[str, int] = {
     "source": 64,
-    "network": 192,
+    "network": 256,
     "link": 128,
     "organization": 128,
-    "process": 256,
+    "process": 1024,
 }
 
 BYTE_LIMITS: Mapping[str, ByteLimit] = {

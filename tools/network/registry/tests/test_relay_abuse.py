@@ -304,12 +304,12 @@ def test_ten_thousand_depleted_distinct_buckets_fail_closed_at_hard_bound():
         assert lease.charge_bytes(1)
         lease.release()
 
-    assert admitted == 2_656
+    assert admitted == 3_424
     assert limiter.snapshot()["byte_bucket_keys"] == {
-        "source": 2_656,
-        "network": 2_656,
-        "link": 2_656,
-        "organization": 2_656,
+        "source": 3_424,
+        "network": 3_424,
+        "link": 3_424,
+        "organization": 3_424,
     }
     assert limiter.snapshot()["active_process"] == 0
     clock.advance(2.0)
@@ -598,3 +598,22 @@ def test_an_exempt_organization_skips_link_and_organization_shaping():
         lease.release()
     assert lim.resolve(lim.begin("198.51.100.9"), "token", "org-other") is not None
     assert lim.resolve(lim.begin("198.51.100.9"), "token", "org-other") is None
+
+
+def test_five_hundred_browsers_of_many_organizations_fit_at_once():
+    """Two visits each, from an address of their own: nobody is refused, and
+    the next ones over the network's own limit are."""
+    clock = _Clock()
+    limiter = _limiter(clock)
+
+    def visit(n):
+        ticket = limiter.begin(f"198.{18 + n // 250}.{n % 250}.7")
+        found = limiter.resolve(ticket, f"name{n % 20}.example", f"org-{n % 20}")
+        clock.advance(0.01)
+        return limiter.acquire(found)
+
+    held = [visit(n // 2) for n in range(ACTIVE_LIMITS["process"])]
+    assert len(held) >= 1_000 and None not in held
+    assert visit(9_999) is None
+    held[0].release()
+    assert visit(9_999) is not None
