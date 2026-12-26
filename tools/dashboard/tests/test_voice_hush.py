@@ -65,3 +65,15 @@ def test_whatever_fails_in_there_the_piece_goes_on_and_it_is_said_once(told, mon
 def test_outside_of_a_running_loop_it_fails_quietly_too(told):
     h = Hush("http://speech:8880")
     assert [h.heard(tone(6000)) for _ in range(3)] == [False] * 3
+
+
+def test_it_is_silent_when_the_microphone_opens_before_anybody_spoke(told):
+    async def go(url):
+        h = Hush(url)
+        h.opened()
+        await asyncio.gather(*h.tasks)
+    asyncio.run(go("http://speech:8880"))
+    assert len(told) == 1
+    asyncio.run(go(""))
+    assert len(told) == 1
+    Hush("http://speech:8880").opened()                       # no loop: said, not raised

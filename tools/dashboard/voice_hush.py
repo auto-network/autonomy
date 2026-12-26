@@ -52,11 +52,22 @@ class Hush:
         if self.spoken < SPOKEN_MS:
             return False
         if time.monotonic() - self.told >= AGAIN_S:
-            task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._tell))
-            self.told = time.monotonic()
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._send()
         return True
+
+    def opened(self) -> None:
+        """The microphone was switched on: silent before the first word, not after it."""
+        try:
+            if self.url:
+                self._send()
+        except Exception:  # noqa: BLE001 - as in heard
+            logger.warning("Auto may not be silent while somebody dictates", exc_info=True)
+
+    def _send(self) -> None:
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(self._tell))
+        self.told = time.monotonic()
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     def _tell(self) -> None:
         try:

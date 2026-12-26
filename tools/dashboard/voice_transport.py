@@ -365,6 +365,7 @@ async def serve_voice(
         # the row is absent — never raises). Lets the operator tune the
         # silence-gating thresholds / language / VAD without a code change.
         _tx_cfg = _voice_transcription_settings.resolve_transcription_config()
+        hush.opened()
         whisperlive_client = voice_wl.WhisperLiveClient(
             url=voice_wl.WHISPERLIVE_URL,
             uid=f"{bind}-{uuid.uuid4().hex[:8]}",

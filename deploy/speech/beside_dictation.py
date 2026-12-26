@@ -58,6 +58,8 @@ async def dictate(url: str, pcm: bytes, rate: int, hush=None) -> tuple[list[str]
 
     client = WhisperLiveClient(url=url, uid=f"beside-{time.time_ns()}", model=WHISPERLIVE_MODEL,
                                on_partial=partial, on_final=final, on_error=error)
+    if hush is not None:
+        hush.opened()                                         # as voice_transport does when a microphone is switched on
     await client.connect_and_wait_ready(ready_timeout=60)
     last = [""]
     client.on_partial = lambda text: (last.__setitem__(0, text), partial(text))[1]
