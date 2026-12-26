@@ -2108,6 +2108,7 @@ async def summary_page(request: Request):
         f"<script src=\"/static/plugins/summary/page/auto-frame.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/control.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/card-page.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/auto-voice.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/auto.js?v={version}\"></script>"
         + body + "<template id=\"page-end\"></template></body></html>")
 

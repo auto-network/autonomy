@@ -3,7 +3,8 @@
 The optional `speech` service speaks on the node's own GPU. It follows
 `whisper` and `comfyui`: its own image (`deploy/Dockerfile.speech`), off unless
 the `speech` Compose profile is enabled, its model read-only from the data
-volume, nothing published to the host. Nothing calls it yet.
+volume, nothing published to the host. Auto's page says its answers with it
+(`tools/dashboard/auto_voice.py`), once the person switches the loudspeaker on.
 
 - **One door:** `POST http://speech:8880/v1/audio/speech` with
   `{"input": "Hello.", "voice": "walt"}` streams 24 kHz mono 16-bit sound.

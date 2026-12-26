@@ -32,3 +32,4 @@ class DashboardAutoChoiceV1(SettingSchema):
 
     figure: str = field(default="", description="Id of the figure, such as flame; empty = the first")
     voice: str = field(default="", description="Id of the voice, such as walt; empty = none chosen")
+    aloud: bool = field(default=False, description="Whether Auto's page says its answers, where the computer has a voice")

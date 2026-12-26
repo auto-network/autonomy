@@ -156,7 +156,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import crosstalk_delivery, session_harness
-from tools.dashboard import auto_choice, first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
+from tools.dashboard import auto_choice, auto_voice, first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -27663,6 +27663,7 @@ routes = [
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,
     *auto_choice.routes,
+    *auto_voice.routes,
     Route("/api/dispatch/limits", api_dispatch_limits_get),
     Route("/api/dispatch/limits", api_dispatch_limits_post, methods=["POST"]),
     Route("/api/dispatch/resume", api_dispatch_resume, methods=["POST"]),

@@ -27,16 +27,16 @@ def client(rows, monkeypatch):
 
 
 def test_nothing_chosen_yet(client):
-    assert client.get("/api/auto/choice").json() == {"figure": "", "voice": ""}
+    assert client.get("/api/auto/choice").json() == {"figure": "", "voice": "", "aloud": False}
 
 
 def test_one_can_be_changed_without_the_other(client):
     client.put("/api/auto/choice", json={"figure": "flame", "voice": "pip"})
-    assert client.put("/api/auto/choice", json={"voice": "gus"}).json() == {"figure": "flame", "voice": "gus"}
-    assert client.get("/api/auto/choice").json() == {"figure": "flame", "voice": "gus"}
+    assert client.put("/api/auto/choice", json={"voice": "gus"}).json() == {"figure": "flame", "voice": "gus", "aloud": False}
+    assert client.get("/api/auto/choice").json() == {"figure": "flame", "voice": "gus", "aloud": False}
 
 
-@pytest.mark.parametrize("body", [{}, [], {"voice": 3}, {"voice": "../x"}, {"voice": "A"}, {"voice": "pip", "on": True}, {"voice": "a" * 33}])
+@pytest.mark.parametrize("body", [{}, [], {"voice": 3}, {"voice": "../x"}, {"voice": "A"}, {"voice": "pip", "on": True}, {"aloud": 1}, {"aloud": "yes"}, {"voice": "a" * 33}])
 def test_anything_else_is_refused_and_nothing_is_kept(client, rows, body):
     assert client.put("/api/auto/choice", json=body).status_code == 400
     assert not rows
@@ -54,3 +54,9 @@ def test_only_the_person_at_the_dashboard(rows, monkeypatch):
 def test_the_row_is_personal_and_fits_its_schema():
     from tools.graph.schemas.dashboard_auto import DashboardAutoChoiceV1
     DashboardAutoChoiceV1.validate({"figure": "flame", "voice": "pip"})
+
+
+def test_speaking_is_off_until_it_is_switched_on_and_leaves_the_rest(client):
+    client.put("/api/auto/choice", json={"voice": "pip"})
+    assert client.put("/api/auto/choice", json={"aloud": True}).json() == {"figure": "", "voice": "pip", "aloud": True}
+    assert client.put("/api/auto/choice", json={"voice": "gus"}).json()["aloud"] is True

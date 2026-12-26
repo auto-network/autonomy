@@ -13,7 +13,7 @@
     /* on its way: it lies over the page, which stands there until it is covered */
     + '#sv.au-over>.au{display:flex;flex-direction:column;position:fixed;inset:0 var(--au-r,0) 0 var(--au-l,0);z-index:40;height:auto;padding-bottom:env(safe-area-inset-bottom)}#sv.au-over .au-place{background:var(--bg)}#sv.au-over .au-low{max-width:none;background:var(--bg)}#sv.au-over .au-low>*{max-width:608px;margin-left:auto;margin-right:auto}#sv.au-over:not(.au-on)>.au{pointer-events:none}'
     + '.au-place{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}.au-none{margin:auto;padding:0 32px;font-size:17px;color:var(--sub);text-align:center;text-wrap:pretty}'
-    + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{display:flex;align-items:center;min-width:0;height:44px;margin:0 0 6px;border-radius:14px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));animation:au-new .25s ease-out}.au-said[hidden],.kb .au-said{display:none}#sv .au-t{flex:1;min-width:0;height:44px;padding:0 4px 0 16px;display:flex;align-items:center;gap:9px;background:none;border-radius:14px;font-size:15px;color:var(--sub);text-align:left}#sv .au-t.it_{font-size:16px;color:var(--ink)}.au-w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.au-d{flex:none;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}.au-s{flex:none;width:15px;height:15px;opacity:.8}.au-s svg,.au-x svg{display:block;width:100%;height:100%}.au-s.work_ svg{animation:au-turn 1.4s linear infinite}#sv .au-x{flex:none;width:44px;height:44px;display:grid;place-items:center;background:none;color:var(--sub)}.au-x i{width:15px;height:15px}@keyframes au-turn{to{transform:rotate(360deg)}}@keyframes au-new{from{opacity:0}}@media(prefers-reduced-motion:reduce){.au-said,.au-s.work_ svg{animation:none}}';
+    + '.au-low{flex:none;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 12px;box-sizing:border-box}.au-said{display:flex;align-items:center;min-width:0;height:44px;margin:0 0 6px;border-radius:14px;background:oklch(calc(var(--p) + var(--q)*.27) var(--nc) var(--nh));animation:au-new .25s ease-out}.au-said[hidden],.kb .au-said{display:none}#sv .au-t{flex:1;min-width:0;height:44px;padding:0 4px 0 16px;display:flex;align-items:center;gap:9px;background:none;border-radius:14px;font-size:15px;color:var(--sub);text-align:left}#sv .au-t.it_{font-size:16px;color:var(--ink)}.au-w{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.au-d{flex:none;width:9px;height:9px;border-radius:9px;background:oklch(calc(var(--p) + var(--q)*.76) .145 152)}.au-s{flex:none;width:15px;height:15px;opacity:.8}.au-s svg,.au-x svg{display:block;width:100%;height:100%}.au-s.work_ svg{animation:au-turn 1.4s linear infinite}#sv .au-x{flex:none;width:44px;height:44px;display:grid;place-items:center;background:none;color:var(--sub)}.au-x i{width:15px;height:15px}.au-v i{width:21px;height:21px}.au-v+.au-x{margin-left:-8px}.au-v.now_{color:var(--ink)}@keyframes au-turn{to{transform:rotate(360deg)}}@keyframes au-new{from{opacity:0}}@media(prefers-reduced-motion:reduce){.au-said,.au-s.work_ svg{animation:none}}';
   var A = null, on = false, up = null, edge, face = '', page = '', sending = [], btn, view, place, said, box, open_ = null, soon = null, watch = null, seenT = 0, drawn = '', away = {}, begun = false, LAST = 'sv.auto.page';
   function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
   function V() { return window.SUMMARY_VIEW; }
@@ -41,6 +41,8 @@
     if (face) { var i = el('img'); i.alt = ''; i.src = face; btn.appendChild(i); } else btn.appendChild(el('b', null, 'A'));
     if (news) btn.appendChild(el('i')); btn.setAttribute('aria-label', 'Auto' + (news ? ', something new' : ''));
   }
+  /* its voice, where this computer has one (auto-voice.js) */
+  var voice = window.AutoVoice ? AutoVoice.make({ shows: function () { return on; }, listening: function () { return !!(window.SUMMARY_VOICE && SUMMARY_VOICE.listening && SUMMARY_VOICE.listening()); }, changed: function () { drawn = ''; lines(); } }) : null;
   function news_() { return !!A && !on && (unread() || !!page && kept(LAST) !== page); }
   /* An answer read large, or a note, lies over the page, and the flame of the app over both, just where "Back" is: meanwhile it is away. */
   function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden || !!window.DocumentView && !!DocumentView.current(); }
@@ -80,7 +82,7 @@
     stands();
   }
   function front() { if (window.CardTalk) CardTalk.close(true); on = true; sv().classList.add('au-on'); }
-  function stands() { if (page) kept(LAST, page); button(); drawn = ''; lines(); }
+  function stands() { if (page) kept(LAST, page); button(); drawn = ''; lines(); if (voice) voice.opened(); }
 
   /* The front page opens on it: when they come home (the app says so), when they had it open, and when they were away for half an hour. It is drawn
    * out of sight, and comes to the front once it stands. Until then the page is as ever; it stays so when Auto's page can't be read or takes too long,
@@ -121,7 +123,7 @@
   }
   function shut() { if (open_) open_.close(); open_ = null; }
   function close() {
-    drop_(); if (!on) return; on = false; if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
+    drop_(); if (!on) return; on = false; if (voice) voice.hush(); if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
     if (!over) { shut(); place.textContent = ''; }      /* sinking away it is still seen: settle() */
     sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
   }
@@ -137,7 +139,7 @@
     return l.length && !(away[l[0].id] >= moved(l)) ? l : [];
   }
   function lines() {
-    if (!A || !view) return; var l = newestTalk(), now = JSON.stringify([l, A.state, unread()]); if (now === drawn) return; drawn = now; said.textContent = ''; said.hidden = !l.length; if (!l.length) return;
+    if (!A || !view) return; var l = newestTalk(), now = JSON.stringify([l, A.state, unread(), voice && voice.state()]); if (now === drawn) return; drawn = now; said.textContent = ''; said.hidden = !l.length; if (!l.length) return;
     var first = l[0], last = l[l.length - 1], it = last.who !== 'you', answers = l.filter(function (x) { return x.who !== 'you'; }), t = el('button', 'au-t' + (it ? ' it_' : '')), w = el('span', 'au-w', String(last.text || '').replace(/\s+/g, ' ').trim() || (last.files && last.files.length ? (last.files.length > 1 ? 'Photos' : 'A photo') : ''));
     t.type = 'button'; if (it && unread()) { t.appendChild(el('i', 'au-d')); t.setAttribute('aria-label', 'New reply: ' + w.textContent); }
     if (!it) { var far = last.state === 'sending' ? ['wait', 'Sending'] : A.state === 'ended' ? ['wait', 'Auto isn\u2019t running. It reads this when it is back.'] : last.state === 'waiting' || last.state === 'pending' ? ['wait', 'Not with Auto yet'] : A.state === 'working' ? ['work', 'Auto is on it'] : ['has', 'Auto has it'];
@@ -146,6 +148,7 @@
     var m = { id: first.id, text: first.who === 'you' ? first.text : '', files: first.files || [], at: first.at, to: A.to, state: first.state, earlier: answers.slice(0, -1), reply: answers[answers.length - 1] };
     t.onclick = function (e) { e.stopPropagation(); V().readAll(answers.length ? m : { id: m.id, text: m.text, files: m.files, at: m.at, to: m.to, earlier: [], reply: null }, 'Auto', LINE, function () { box.box.focus({ preventScroll: true }); }); read(true); };
     if (V().readMore && answers.length) V().readMore(m);
+    var sign = it && voice && voice.sign(last); if (sign) said.appendChild(sign);
     if (/^msg:/.test(first.id)) { var x = el('button', 'au-x'); x.type = 'button'; x.setAttribute('aria-label', 'Dismiss'); x.appendChild(icon('<path d="M4 4l8 8M12 4l-8 8"/>')); x.onclick = function (e) { e.stopPropagation(); dismiss(l); }; said.appendChild(x); }
     if (it && answers.length < 2) requestAnimationFrame(function () { if (w.isConnected && w.scrollWidth <= w.clientWidth + 1 && !/\n/.test(String(last.text).trim())) read(); });      /* it stands there whole: that is reading it */
   }
@@ -175,6 +178,6 @@
     if (!was || was.design !== A.design || was.machine !== A.machine) { drop_(); look(); if (on) show(); }
     if (!begun) { begun = true; setTimeout(begins, 0); } else ahead();
     if (was && was.to.ref !== A.to.ref) box.draft('auto:' + A.to.ref);
-    button(); lines(); }
+    button(); lines(); if (voice) voice.heard(newest()); }
   window.AutoPage = { heard: heard, show: show, close: close, tap: tap, home: home, on: function () { return on; } };
 })();

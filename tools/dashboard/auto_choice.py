@@ -23,7 +23,7 @@ def read() -> dict:
     from tools.graph import settings_ops
     row = settings_ops.read_set_key(AUTO_CHOICE_SET_ID, AUTO_CHOICE_KEY, org="personal", peers=[])
     kept = (row or {}).get("payload") or {}
-    return {k: str(kept.get(k) or "") for k in FIELDS}
+    return {**{k: str(kept.get(k) or "") for k in FIELDS}, "aloud": kept.get("aloud") is True}
 
 
 def write(change: dict) -> dict:
@@ -46,9 +46,11 @@ async def put_choice(request: Request) -> JSONResponse:
         body = await request.json()
     except ValueError:
         body = None
-    if not isinstance(body, dict) or not body or set(body) - set(FIELDS):
-        return JSONResponse({"error": "figure or voice, nothing else"}, status_code=400)
-    if any(not isinstance(v, str) or (v and not ID_RE.fullmatch(v)) for v in body.values()):
+    if not isinstance(body, dict) or not body or set(body) - {*FIELDS, "aloud"}:
+        return JSONResponse({"error": "figure, voice or aloud, nothing else"}, status_code=400)
+    if not isinstance(body.get("aloud", False), bool):
+        return JSONResponse({"error": "aloud is true or false"}, status_code=400)
+    if any(not isinstance(v, str) or (v and not ID_RE.fullmatch(v)) for k, v in body.items() if k != "aloud"):
         return JSONResponse({"error": "an id is small letters, digits and hyphens"}, status_code=400)
     return JSONResponse(await asyncio.to_thread(write, body))
 
