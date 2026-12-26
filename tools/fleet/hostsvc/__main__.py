@@ -45,8 +45,24 @@ def configure_logging() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+def raise_file_limit() -> None:
+    """Take every open file the system allows this process. A container is
+    often given 1,024 to begin with, and each viewer, session and store
+    holds some."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (OSError, ValueError) as e:
+        print(f"hostsvc: open files: {soft}, not raised to {hard}: {e}", flush=True)
+        return
+    print(f"hostsvc: open files: {soft} -> {hard}", flush=True)
+
+
 def serve(life: Lifecycle) -> int:
     configure_logging()
+    raise_file_limit()
     # The host's own identity, made at first start (auto-yhsbs, A4).
     from tools.fleet.hostsvc import identity
 
