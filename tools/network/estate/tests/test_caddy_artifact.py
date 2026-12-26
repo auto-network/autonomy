@@ -38,6 +38,15 @@ def test_complete_caddyfile_has_exact_current_routes():
     assert "base-url" not in text
 
 
+def test_a_reload_keeps_connections_and_a_restart_lets_requests_wait_briefly():
+    text = CADDYFILE.read_text(encoding="utf-8")
+    proxy = text[text.index("reverse_proxy 127.0.0.1:8477 {"):]
+    options = dict(line.split() for line in map(str.strip, proxy[:proxy.index("}")].splitlines()[1:])
+                   if line and not line.startswith("#"))
+    assert options == {"stream_close_delay": "720h", "lb_try_duration": "5s",
+                       "lb_try_interval": "500ms"}
+
+
 def test_the_apex_serves_three_pages_and_leaves_the_rest_to_the_registry():
     """A page whose file isn't there falls through to the registry."""
     text = CADDYFILE.read_text(encoding="utf-8")
