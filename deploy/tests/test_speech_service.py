@@ -231,3 +231,10 @@ def test_a_model_that_dies_just_before_a_sentence(client):
     client.post("/wake")
     assert client.portal.call(_die_then_say, client.app) == "asleep"
     assert say(client, "a").status_code == 200
+
+
+def test_the_dictation_check_says_which_words_differ():
+    import beside_dictation as b
+    assert b.changed("the train leaves at nine".split(), "the train leaves at nine".split()) == []
+    assert b.changed("good morning the train".split(), "the train now".split()) == [
+        "at word 1: good morning -> (nothing)", "at word 5: (nothing) -> now"]

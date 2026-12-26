@@ -124,6 +124,13 @@ def compare(alone: tuple, other: tuple) -> dict:
             "later, 95 of 100 s": round(later[int(len(later) * 0.95) - 1], 2)}
 
 
+def changed(alone: list[str], other: list[str]) -> list[str]:
+    """Where the words differ: 'at word 12: quarter past -> (nothing)'. The recording is the service's own, so they may be shown."""
+    parts = difflib.SequenceMatcher(None, alone, other, autojunk=False).get_opcodes()
+    return [f"at word {a + 1}: {' '.join(alone[a:b]) or '(nothing)'} -> {' '.join(other[c:d]) or '(nothing)'}"
+            for kind, a, b, c, d in parts if kind != "equal"]
+
+
 def verdict(by_itself: dict, beside: dict) -> list[str]:
     """What got worse beyond what dictation differs by itself; empty is good."""
     out = []
@@ -168,6 +175,8 @@ async def main() -> int:
     by_itself, with_it = compare(first, again), compare(first, beside)
     print("alone again     ", by_itself)
     print("beside the voice", with_it)
+    for where in changed(first[0], beside[0]):
+        print("different beside the voice", where)
     worse = verdict(by_itself, with_it)
     print("DICTATION SUFFERS: " + "; ".join(worse) if worse else "DICTATION DOES NOT SUFFER")
     return 1 if worse else 0
