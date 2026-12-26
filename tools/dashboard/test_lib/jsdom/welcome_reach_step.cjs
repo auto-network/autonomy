@@ -87,7 +87,7 @@ async function main(){
   assert.equal(app.reachName,'alice-moss');                    // from their name, at the first look
   assert.equal(app.reachCanSubmit(),true);
   assert.equal(app.reachSubmitText(),'Continue');
-  assert.equal(app.reachNameText(),'Checked for availability after you connect.');
+  assert.equal(app.reachNameText(),'Anyone can see this name. Checked for availability after you connect.');
   assert.equal(app.reachNameAddress(),'macbook-air.alice-moss.serve.auto.network');
   // 2. the name: what is wrong with it is said before anything is asked outside
   state.nameAnswers={aut0n0my:{name:'aut0n0my',state:'refused',reason:'reserved',mine:null}};

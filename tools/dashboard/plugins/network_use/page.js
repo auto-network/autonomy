@@ -139,7 +139,7 @@
       if (use.new_since_then || use.connected_now) root.appendChild(el('p', 'nu-say', count(use.new_since_then) + ' joined since ' + name(use.new_since) + '.' + now));
       if (use.new_week || use.new_week_before) root.appendChild(el('p', '', week(use)));
       if (use.orgs_today) root.appendChild(el('p', '', 'Organizations connected today: ' + count(use.orgs_today) + '.'));
-      root.appendChild(el('p', '', 'Not counted: people who chose “This computer only”, people who only joined somebody’s organization, and us.'));
+      root.appendChild(el('p', '', 'Not counted: people who chose “Local machine only”, people who only joined somebody’s organization, and us.'));
     } else {
       root.appendChild(el('h1', '', 'No numbers just now'));
       root.appendChild(el('p', 'nu-say', WHY[answer.state] || WHY.unreachable));

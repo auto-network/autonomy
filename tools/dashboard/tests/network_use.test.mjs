@@ -38,7 +38,7 @@ test('whether anybody uses it comes first, then that it works', async t => {
     '27 joined since Jan 1. 8 connected in this hour.',
     '27 joined in the last seven days.',
     'Organizations connected today: 7.',
-    'Not counted: people who chose “This computer only”, people who only joined somebody’s organization, and us.',
+    'Not counted: people who chose “Local machine only”, people who only joined somebody’s organization, and us.',
     'The network is up.']);
 });
 
@@ -96,7 +96,7 @@ test('the first day, and days without anybody, are words and no empty chart', as
   for (const days of [[day('2027-01-01', 0, 0)], [day('2027-01-01', 0, 0), day('2027-01-02', 0, 0)], [day('2027-01-01', 3, 3)]]) {
     const { root, lines } = await open(t, { state: 'ok', use: use({ ...none, days }), parts: parts(), certificates: null });
     assert.equal(root.querySelector('.net-bars'), null);
-    assert.deepEqual(lines.slice(1, 3), ['Not counted: people who chose “This computer only”, people who only joined somebody’s organization, and us.',
+    assert.deepEqual(lines.slice(1, 3), ['Not counted: people who chose “Local machine only”, people who only joined somebody’s organization, and us.',
       'The network is up.']);
   }
 });

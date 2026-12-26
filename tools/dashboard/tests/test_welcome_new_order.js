@@ -293,7 +293,7 @@ function withNames(offers, published = []) {
   p.with = async (go) => { global.setTimeout = (f, ms) => (ms === 250 ? (clocks.push(f), 0) : real(f, ms)); try { await p.look(); return await go(); } finally { global.setTimeout = real; } };
   return p;
 }
-const LATER = 'Checked for availability after you connect.';
+const LATER = 'Anyone can see this name. Checked for availability after you connect.';
 const bright = (p) => [p.step, p.reachBusy, p.reachCanSubmit(), p.reachMachineText(), p.reachNameText(), p.reachError];
 
 it('Continue, Go back, Continue, Confirm: nothing red, and it goes on to publish', async () => {
@@ -396,7 +396,7 @@ it('the first look at the choice of the network, before any key: name, ending an
   await new Promise((done) => setTimeout(done, 300));
   p.reachChoice = 'autonomy';
   assert.deepEqual([p.hasIdentity, p.reachName, p.reachEndings(), p.reachEnding(), p.reachMachine], [false, 'maya-chen', ['serve.example.net', 'home.example.org'], 'serve.example.net', 'studio']);
-  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
+  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Anyone can see this name. Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
   assert.match(asked.at(-1), /name=maya-chen&domain=serve\.example\.net$/);
   p.chooseEnding('home.example.org');
   await new Promise((done) => setTimeout(done, 300));
@@ -446,7 +446,7 @@ it('the ending they saw isn\u2019t given after connecting: the page stops and sa
   p.loadNames = async function () { this.names = { state: 'ready', domains: given, mine: null }; };
   await p.submitReach();
   assert.deepEqual([sent, p.step, p.reachBusy, p.reachName, p.reachNameText(), p.reachNameTone()],
-    [[], 2, false, 'maya-chen', 'That ending can\u2019t be had here. Choose another.', 'bad']);
+    [[], 2, false, 'maya-chen', 'This network only offers serve.example.net. Continue with it?', 'bad']);
   assert.deepEqual([p.reachEnding(), p.reachCanSubmit()], ['serve.example.net', true], 'what the list shows now is theirs to take');
   // Only the order changed meanwhile: the one they saw stays.
   given = ['home.example.org', 'serve.example.net'];

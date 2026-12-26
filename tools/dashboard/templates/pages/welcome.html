@@ -254,7 +254,7 @@
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-reach-wait">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Reach your dashboard</h1>
+        <h1 class="ob-h1">Let’s find your dashboard a home</h1>
         <p class="ob-lede" x-text="reachUnread < 10 ? 'One moment\u2026' : 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.'"></p>
         <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
       </div>
@@ -310,55 +310,76 @@
     <div class="ob-two ob-tall ob-grows">
       <div class="ob-left" data-testid="welcome-step-reach">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Reach your dashboard</h1>
-        <p x-show="newOrder && !hasIdentity" x-cloak><a href="#" class="link" role="button" data-testid="welcome-back-to-name" @click.prevent="backToName()">Back</a></p>
+        <!-- One choice on each screen (welcome-home.js); what is chosen stands
+             in the trail, and a tap on it leads back there. -->
+        <nav class="home-trail" x-show="homeTrail().length" x-cloak data-testid="welcome-home-trail" aria-label="Your choices">
+          <template x-for="(step, i) in homeTrail()" :key="step.id"><span><span class="sep" x-show="i" aria-hidden="true">›</span><button type="button" :data-step="step.id" :disabled="reachBusy" :aria-label="'Change ' + step.label" @click="homeBack(step.id)" x-text="step.label"></button></span></template>
+        </nav>
+        <h1 class="ob-h1" x-text="reachChosen() ? 'Let’s find your dashboard a home' : homeTitle()">Let’s find your dashboard a home</h1>
+        <p x-show="newOrder && !hasIdentity && homeScreen() === 'way'" x-cloak><a href="#" class="link" role="button" data-testid="welcome-back-to-name" @click.prevent="backToName()">Back</a></p>
         <p class="reach-note" x-show="pictureNotKept" x-cloak data-testid="welcome-picture-not-kept" x-text="pictureNotKeptLine"></p>
-        <template x-if="!reachChosen()"><div>
-        <p class="ob-lede">Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p>
-        <div class="reach-options">
-          <!-- Each choice: a name and one line (design review, 2026-12-23).
-               What it gives, what it costs; Tailscale's last, for those who use it. -->
-          <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
-            <input type="radio" name="reach" value="autonomy" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-autonomy"><span class="tick" aria-hidden="true"></span>
-            <div><b>Autonomy Network</b><span>Our relay network lets you reach your dashboard over the internet, end-to-end encrypted and secured by your passkey.</span></div>
-          </label>
-          <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
-            <input type="radio" name="reach" value="local" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-local"><span class="tick" aria-hidden="true"></span>
-            <div><b x-text="hereOnlyLabel()">This computer only</b><span x-text="hereOnlyLine()">Only this machine can open Autonomy. You can change this later.</span></div>
-          </label>
-          <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
-            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-tailscale"><span class="tick" aria-hidden="true"></span>
-            <div><b>My Tailnet</b><span>If you use Tailscale: open Autonomy by its Tailnet name on your own devices.</span></div>
-          </label>
-        </div>
-        <!-- Autonomy Network: a name of one's own, the ending, this
-             computer's name, where it opens. It stands there at once, filled
-             in; the network is asked about the name only after their yes. -->
-        <template x-if="reachChoice === 'autonomy'">
-          <div class="reach-names" data-testid="welcome-reach-names">
-            <div class="reach-field">
-              <label for="welcome-reach-name">Choose your domain</label>
-              <div class="reach-domain">
+        <template x-if="!reachChosen()"><div data-testid="welcome-home-screen">
+        <!-- The heading, the line and the three choices: these words are
+             settled. Don't change them without asking. -->
+        <template x-if="homeScreen() === 'way'"><div>
+          <p class="ob-lede">Choose how you will securely access your agents and your data from anywhere.</p>
+          <div class="home-cards">
+            <button type="button" data-testid="welcome-reach-autonomy" @click="homeWay('autonomy', $event)"><b>Autonomy Network</b><span>Use a public address to reach your dashboard, which also lets you connect, share, and publish content online directly from your own devices.</span></button>
+            <button type="button" data-testid="welcome-reach-tailscale" @click="homeWay('tailscale', $event)"><b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span></button>
+            <button type="button" data-testid="welcome-reach-local" @click="homeWay('local', $event)"><b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span></button>
+          </div>
+        </div></template>
+        <template x-if="homeScreen() === 'kind'">
+          <div data-testid="welcome-home-kind">
+            <div class="home-kind" role="radiogroup" aria-label="Kind of address">
+              <template x-for="k in [['free', 'Free'], ['premium', 'Premium'], ['custom', 'Custom']]" :key="k[0]"><label :class="homeKind === k[0] ? 'on' : ''"><input type="radio" name="home-kind" :value="k[0]" x-model="homeKind" autocomplete="off" :data-testid="'welcome-home-' + k[0]"><span x-text="k[1]"></span></label></template>
+            </div>
+            <div class="home-offer" aria-live="polite">
+              <p class="ex mono" x-text="homeExample()"></p>
+              <div x-show="homeKind === 'free'"><p>Your name, under a subdomain and a domain you pick from our lists.</p></div>
+              <div x-show="homeKind === 'premium'" x-cloak><p class="pr">$1 a year</p><p>A shorter address: your name directly under the domain. You add $10 of credit first. Premium isn’t open yet; until it is, you use a free address.</p></div>
+              <div x-show="homeKind === 'custom'" x-cloak><p class="pr">Free</p><p>A domain of your own. Add it with a couple of DNS records once Autonomy is installed; until then you use a free address.</p></div>
+            </div>
+            <div class="ob-go"><button type="button" data-testid="welcome-home-kind-continue" @click="homeKindChosen($event)" x-text="homeKind === 'free' ? 'Continue' : 'Continue with a free address'"></button></div>
+          </div>
+        </template>
+        <template x-if="homeScreen() === 'domain'">
+          <div class="home-cards domains" data-testid="welcome-home-domains">
+            <template x-for="of in homeBases()" :key="of"><button type="button" :data-domain="of" @click="homeDomain(of, $event)"><b x-text="of"></b><span class="mono" x-text="(reachNameWanted() || 'your-name') + '.' + homeEnding(of)"></span></button></template>
+          </div>
+        </template>
+        <!-- The name stands there at once, filled in; the network is asked
+             about it only after their yes. -->
+        <template x-if="homeScreen() === 'name'">
+          <div class="home-name" data-testid="welcome-reach-names">
+            <div class="home-two">
+              <div class="reach-field">
+                <label for="welcome-reach-name">Name</label>
                 <input id="welcome-reach-name" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" :readonly="!!(names && names.mine)" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check">
-                <select class="reach-domain-end" data-testid="welcome-reach-ending" aria-label="Ending" :disabled="!!(names && names.mine)" @change="chooseEnding($event.target.value)">
-                  <template x-for="end in reachEndings()" :key="end"><option :value="end" :selected="end === reachEnding()" x-text="'.' + end"></option></template>
+              </div>
+              <div class="reach-field">
+                <label for="welcome-reach-word">Subdomain</label>
+                <select id="welcome-reach-word" data-testid="welcome-reach-word" :disabled="!!(names && names.mine)" @change="chooseEnding($event.target.value + '.' + homeBase())">
+                  <template x-for="w in homeWords()" :key="w"><option :value="w" :selected="w === homeWord()" x-text="w"></option></template>
                 </select>
               </div>
-              <div id="welcome-reach-name-check" class="reach-check" :class="reachNameTone()" data-testid="welcome-reach-name-check" role="status" x-text="reachNameText()"></div>
-              <p class="reach-note" data-testid="welcome-reach-name-public">Your address is public. Choose a name you’re happy for anyone to see.</p>
             </div>
+            <div id="welcome-reach-name-check" class="reach-check" :class="reachNameTone()" data-testid="welcome-reach-name-check" role="status" x-text="reachNameText()"></div>
             <div class="reach-field">
               <label for="welcome-reach-machine">This computer’s name</label>
               <input id="welcome-reach-machine" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" autocomplete="off" autocapitalize="none" spellcheck="false">
               <div class="reach-check bad" x-show="reachMachineText()" data-testid="welcome-reach-machine-check" x-text="reachMachineText()"></div>
             </div>
-            <p class="reach-full" x-show="reachNameAddress()" data-testid="welcome-reach-opens" x-text="'It opens at ' + reachNameAddress()"></p>
-            <p class="reach-note">Your passkey belongs to this address. If the address ever changes, you set up a passkey again.</p>
+            <p class="home-opens" x-show="reachNameAddress()">Opens at<b class="mono" data-testid="welcome-reach-opens"><template x-for="(part, i) in homeAddressParts()" :key="i + part"><span><span class="part" x-text="part"></span><wbr></span></template></b></p>
           </div>
         </template>
-        <template x-if="reachChoice === 'tailscale'">
+        <template x-if="homeScreen() === 'wait'"><p class="ob-lede" data-testid="welcome-home-wait">One moment…</p></template>
+        <template x-if="homeScreen() === 'local'">
+          <p class="ob-lede" x-text="(onItsComputer() ? '' : 'Only the computer Autonomy runs on can open it. ') + 'You can change this later.'"></p>
+        </template>
+        <template x-if="homeScreen() === 'vpn'">
           <div class="reach-field">
-            <label for="welcome-reach-origin">This dashboard's Tailnet address</label>
+            <label for="welcome-reach-origin">This dashboard’s address</label>
             <input id="welcome-reach-origin" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" spellcheck="false">
           </div>
         </template>
@@ -372,7 +393,7 @@
           </div>
         </template>
         <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
-        <div class="ob-go">
+        <div class="ob-go" x-show="['name', 'vpn', 'local'].indexOf(homeScreen()) >= 0">
           <button data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button>
         </div>
         </div></template>

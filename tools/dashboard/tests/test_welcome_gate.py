@@ -119,7 +119,7 @@ def test_empty_state_serves_welcome(test_client, monkeypatch):
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in test_client.get("/pages/welcome").text
+    assert ">Let’s find your dashboard a home</h1>" in test_client.get("/pages/welcome").text
 
 
 def test_identity_without_org_serves_welcome(test_client, monkeypatch):
@@ -261,7 +261,7 @@ def test_welcome_route_always_served(test_client):
     assert "welcome.js" in r.text
     rail = test_client.get("/pages/welcome")
     assert rail.status_code == 200
-    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in rail.text
+    assert ">Let’s find your dashboard a home</h1>" in rail.text
 
 
 # ── Copy: interface, not engineering ──────────────────────────────────

@@ -15,7 +15,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "pages" / "welcom
 
 def _ready_block() -> str:
     text = TEMPLATE.read_text()
-    # You, Reach your dashboard, Secure your account and Create an
+    # You, A home for your dashboard, Secure your account and Create an
     # organization done; Software updates current.
     start = text.index("step === 5")
     end = text.index("\n  </template>", start)

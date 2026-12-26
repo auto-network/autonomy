@@ -756,11 +756,12 @@ function welcomeApp() {
       if (!this.reachNameWanted()) return this.names ? 'At least six characters: small letters, digits and dashes.' : '';
       var c = this.reachNameCheck;
       if (!c) return 'Checking…';
-      if (c.state === 'not_asked') return 'Checked for availability after you connect.';
+      if (c.state === 'not_asked') return 'Anyone can see this name. Checked for availability after you connect.';
       if (c.state === 'free') return 'Free.';
       if (c.state === 'yours') return 'This is your name.';
       if (c.state === 'taken') return 'Taken. Try another.';
-      if (c.state === 'ending') return 'That ending can\u2019t be had here. Choose another.';
+      if (c.state === 'ending' && this.reachEndings().length === 1) return 'This network only offers ' + this.reachEnding() + '. Continue with it?';
+      if (c.state === 'ending') return 'That domain can\u2019t be had here. Choose another.';
       if (c.state === 'refused') return {
         short: 'At least six characters.',
         letters: 'Small letters, digits and dashes only.',
@@ -1053,7 +1054,7 @@ function welcomeApp() {
     // the current one ticked, in the order they come.
     railRows() {
       var order = this.newOrder && this.step !== 3 ? [1, 2, 'ways', 'vault', 4, 5] : [1, 2, 3, 'vault', 4, 5];
-      var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
+      var labels = { 1: 'You', 2: 'A home for your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
                      vault: 'Your vault', 4: 'Create an organization', 5: 'Software updates' };
       var self = this, now = order.indexOf(this.step);
       return order.filter(function (id) { return id !== 'vault' || self.showVault(); }).map(function (id) {
@@ -1739,13 +1740,6 @@ function welcomeApp() {
       var host = (location.hostname || '').toLowerCase();
       return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
     },
-    hereOnlyLabel() {
-      return this.onItsComputer() ? 'This computer only' : 'Only the computer it runs on';
-    },
-    // The line follows the label: opened from a phone, 'this' would be the phone.
-    hereOnlyLine() {
-      return (this.onItsComputer() ? 'Only this machine can open Autonomy.' : 'Only the computer Autonomy runs on can open it.') + ' You can change this later.';
-    },
     assistantConnected(harness) {
       this.stopSigninWatch();
       this.signin = null;
@@ -1969,6 +1963,7 @@ function welcomeApp() {
       }
     },
   }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {},
+     (typeof window !== 'undefined' && window.AutonomyWelcomeHome) || {},
      (typeof window !== 'undefined' && window.AutonomyWelcomeWays) || {});
 }
 

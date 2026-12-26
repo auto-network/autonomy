@@ -251,12 +251,9 @@ async function main(){
   // A device setting up from elsewhere isn't "this computer".
   sandbox.location.hostname='localhost';
   const appH=factory();appH.userName='Maya Chen';
-  assert.equal(appH.hereOnlyLabel(),'This computer only');
-  assert.equal(appH.hereOnlyLine(),'Only this machine can open Autonomy. You can change this later.');
+  assert.equal(appH.onItsComputer(),true);
   sandbox.location.hostname='192.168.1.20';
-  assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
-  // The line follows the label: from a phone, 'this machine' would be the phone.
-  assert.equal(appH.hereOnlyLine(),'Only the computer Autonomy runs on can open it. You can change this later.');
+  assert.equal(appH.onItsComputer(),false);
   // Copy says what happened.
   appH.signin={code:'ABCD-1234'};
   sandbox.navigator.clipboard={writeText:async()=>{}};
