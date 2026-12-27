@@ -125,7 +125,7 @@
   }
   function shut() { if (open_) open_.close(); open_ = null; }
   function close() {
-    drop_(); if (!on) return; on = false; if (voice) voice.hush(); if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
+    drop_(); if (!on) return; on = false; if (voice) voice.left(); if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
     if (!over) { shut(); place.textContent = ''; }      /* sinking away it is still seen: settle() */
     sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
   }

@@ -126,6 +126,25 @@ it('and if not, that answer is lost: nothing is asked for, and nothing later', a
   assert.deepEqual(said(), []); server.mute = false; touch(); v.heard(a); await tick(20); assert.deepEqual(said(), []);
 });
 
+for (const [why, leaves, back] of [
+  ['Auto\'s page is left', () => { page.shows = false; v.left(); }, () => { page.shows = true; }],
+  ['the page is hidden', () => { Object.defineProperty(w.document, 'hidden', { value: true, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); }, () => { Object.defineProperty(w.document, 'hidden', { value: false, configurable: true }); }],
+  ['the page goes', () => w.dispatchEvent(new w.Event('pagehide')), () => {}],
+]) {
+  it('when ' + why + ' no output of ours runs on; back there a tap brings it back', async () => {
+    v.heard(answer()); await tick(20); did = []; leaves(); assert.deepEqual(did, ['suspend']); assert.equal(v.speaking(), false);
+    if (!page.shows) { tapped(); assert.deepEqual(did, ['suspend'], 'taps elsewhere on the page don\'t'); }
+    back(); touch(); assert.equal(did.at(-1), 'resume');
+  });
+}
+
+it('a tap in the app around the page suspends it: it may be on the app\'s microphone', async () => {
+  const outer = new JSDOM('', { url: 'https://dash.test/', pretendToBeVisual: true }).window;
+  Object.defineProperty(w, 'parent', { value: outer, configurable: true }); w.eval(CODE);
+  const u = w.AutoVoice.make({ shows: () => true, listening: () => false, changed() {} }); u.opened(); await tick(); touch(); did = [];
+  outer.document.body.dispatchEvent(new outer.Event('pointerdown', { bubbles: true })); assert.deepEqual(did, ['suspend']); outer.close();
+});
+
 it('a microphone opened while it is being resumed wins', async () => {
   w.dispatchEvent(new w.Event('summary:microphone')); did = []; v.heard(answer()); page.listening = true; await tick(20);
   assert.deepEqual(said(), []); assert.equal(did.at(-1), 'suspend');

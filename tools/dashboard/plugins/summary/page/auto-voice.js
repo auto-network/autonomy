@@ -3,6 +3,7 @@
  *   var v = AutoVoice.make({shows, listening, changed});     shows() Auto's page stands in front; listening() a microphone is open; changed() draw the line anew
  *   v.heard(answer)     its newest answer {id, text, at}, each time the page learns of its state      v.sign(answer) the loudspeaker for the line, or null
  *   v.opened()          Auto's page came to the front                                                  v.hush() silent, now
+ *   v.left()            and went: silent, and no output of ours runs on
  *
  * - Only a NEW answer, once, and only on the page they last touched: the first page that asks the dashboard has it.
  * - Dictation first: a second sound output beside an open microphone may cost an iPhone the microphone. So while one is open no tap makes or
@@ -22,7 +23,7 @@
     function sound() {          /* made and let loose inside a tap: no browser plays anything before one */
       var C = window.AudioContext || window.webkitAudioContext; if (!ctx && C) ctx = new C(); if (ctx && ctx.state !== 'running') ctx.resume().catch(function () {}); return ctx;
     }
-    /* a microphone is about to be asked for */
+    /* a microphone is about to be asked for, or this page isn't in front any more */
     function yields() { hush(); if (ctx && ctx.state !== 'closed') ctx.suspend().catch(function () {}); }
     /* once it is over: whether there is an output that plays */
     function plays() {
@@ -57,16 +58,16 @@
     function wake() { if (here && aloud && Date.now() - woke > WAKE) { woke = Date.now(); call('POST', 'wake').catch(function () {}); } }
     function may() { return here && aloud && o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED && !!ctx; }
 
-    /* never beside an open microphone: an iPhone then changes how it hears */
-    function loose(e) { if (aloud && !o.listening() && !(e.target.closest && e.target.closest('.mic'))) sound(); }
+    /* only while Auto's page stands in front, and never beside an open microphone: an iPhone then changes how it hears */
+    function loose(e) { if (aloud && o.shows() && !o.listening() && !(e.target.closest && e.target.closest('.mic'))) sound(); }
     ['pointerdown', 'keydown'].forEach(function (k) { addEventListener(k, function (e) { touched = Date.now(); loose(e); if (!(e.target.closest && e.target.closest('.au-v'))) hush(); }, { capture: true, passive: true }); });
     ['touchend', 'click'].forEach(function (k) { addEventListener(k, loose, { capture: true, passive: true }); });      /* what an iPhone takes for a tap */
-    /* elsewhere in the app, around this page, a finger counts as well */
-    try { if (window.parent !== window) window.parent.addEventListener('pointerdown', hush, { capture: true, passive: true }); } catch (e) { /* not ours */ }
-    document.addEventListener('visibilitychange', function () { if (document.hidden) hush(); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', hush); addEventListener('summary:microphone', yields);
+    /* a finger elsewhere in the app, around this page: perhaps on the app's own microphone, which says nothing before */
+    try { if (window.parent !== window) window.parent.addEventListener('pointerdown', yields, { capture: true, passive: true }); } catch (e) { /* not ours */ }
+    document.addEventListener('visibilitychange', function () { if (document.hidden) yields(); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', yields); addEventListener('summary:microphone', yields);
 
     return {
-      hush: hush, speaking: function () { return !!now; },
+      hush: hush, left: yields, speaking: function () { return !!now; },
       opened: function () { look().then(wake); },
       heard: function (a) {
         var at = a ? a.at : ''; if (known === null) { known = at; return; }        /* what stood here when the page came isn't new */
