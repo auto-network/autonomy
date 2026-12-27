@@ -447,9 +447,9 @@ def test_how_auto_looks_and_sounds_is_kept_before_the_password_and_goes_when_it_
     pip = {"figure": "flame", "voice": "pip"}
     answer = httpx.put(f"{dashboard.base}/api/auto/choice", json=pip, cookies=dashboard.cookies,
                        headers={"origin": dashboard.base}, timeout=30)
-    assert answer.status_code == 200 and auto_choice.read() == pip
+    assert answer.status_code == 200 and auto_choice.read() == {**pip, "aloud": False}
     start_again.start_again()
-    assert auto_choice.read() == {"figure": "", "voice": ""}
+    assert auto_choice.read() == {"figure": "", "voice": "", "aloud": False}
 
 
 @pytest.mark.parametrize("what", ["the photos", "the ticket", "the connections"])

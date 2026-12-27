@@ -123,7 +123,7 @@ def test_what_became_of_an_answer_stands_in_the_log(monkeypatch, caplog):
 @pytest.mark.parametrize("more", [{"text": "x"}, {"end": "x"}, {"why": "It ran."}, {"state": "a\nb"}, {"waited": -1}, {"bytes": True}, {"played": "3"}, {"why": []}])
 def test_and_nothing_but_fixed_words_and_numbers(monkeypatch, caplog, more):
     assert client(monkeypatch).post("/api/auto/told", json={**TOLD, **more}).status_code == 400
-    assert not caplog.text
+    assert not [r for r in caplog.records if r.name != "httpx"]       # that one is the test's own client, when an earlier test left its level low
 
 
 def test_what_the_page_may_show(monkeypatch, service, mine):
