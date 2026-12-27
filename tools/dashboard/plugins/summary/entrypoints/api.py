@@ -1422,6 +1422,29 @@ async def post_document_take(request: Request) -> JSONResponse:
         return _err(str(exc), 400)
 
 
+async def get_document_review(request: Request) -> JSONResponse:
+    """What the review of a document found (`graph document review`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    return _document_reply(await asyncio.to_thread(_asks().document_reviews().listed, who[1], request.path_params["note"]))
+
+
+async def post_document_stays(request: Request) -> JSONResponse:
+    """``{number, why}``: a sentence the review named stays (`graph document stays`)."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    try:
+        body = await request.json()
+        number, why = body.get("number"), body.get("why")
+    except (ValueError, AttributeError):
+        number, why = None, ""
+    rt = _asks()
+    return _document_reply(await asyncio.to_thread(
+        rt.document_reviews().stays, who[1], request.path_params["note"], number, why, f"{who[0]}@{rt.machine_label()}"))
+
+
 async def post_document_propose(request: Request) -> JSONResponse:
     """A session proposes other words for a passage (`graph document propose`)."""
     who = _caller_session(request)
@@ -2435,6 +2458,25 @@ async def ask_librarian_loop() -> None:
         _KICK.clear()
 
 
+DOCUMENTS_TICK_S = 20
+
+
+async def document_review_loop() -> None:
+    """Reviews what this machine's sessions wrote (document_review.py), beside
+    the asks loop: a reading takes up to a minute and a half."""
+    import logging
+
+    from tools.dashboard.plugins.summary import runtime
+    while True:
+        await asyncio.sleep(DOCUMENTS_TICK_S)
+        try:
+            for org in (await asyncio.to_thread(runtime.orgs_now)).unattended:
+                if not await asyncio.to_thread(runtime.not_writable, org):
+                    await asyncio.to_thread(runtime.review_new_documents, org)
+        except Exception:  # noqa: BLE001 -- the next pass tries again
+            logging.getLogger(__name__).exception("summary: documents were not reviewed")
+
+
 #: What they did stays with their page, which tries again (again.js); what a
 #: session sent is not kept anywhere, and it is told so.
 NOT_SAVED = {"locked": "Your vault is locked. It goes out when you open it.",
@@ -2504,6 +2546,8 @@ routes: list[Route] = [
     Route("/api/summary/document/{note}/decide", post_document_decide, methods=["POST"]),
     Route("/api/summary/document/{note}/undo", post_document_undo, methods=["POST"]),
     Route("/api/summary/document/{note}/take", post_document_take, methods=["POST"]),
+    Route("/api/summary/document/{note}/review", get_document_review, methods=["GET"]),
+    Route("/api/summary/document/{note}/stays", post_document_stays, methods=["POST"]),
     Route("/api/summary/document/{note}/propose", post_document_propose, methods=["POST"]),
     Route("/api/summary/document/answer/{message_id}", post_document_answer, methods=["POST"]),
     Route("/api/summary/revert", post_revert, methods=["POST"]),

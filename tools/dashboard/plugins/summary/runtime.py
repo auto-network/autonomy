@@ -3,6 +3,7 @@ sessions, the librarian reviewer, and the page state (summary-view/4)."""
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import functools
@@ -17,7 +18,7 @@ from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
 from tools.dashboard.plugins.summary.entrypoints.schemas import (
-    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, PAGE_BACK_SET_ID, PAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
+    ANSWER_SET_ID, ASK_SET_ID, GENERATION_SET_ID, MESSAGE_REPLY_SET_ID, MESSAGE_SET_ID, PAGE_BACK_SET_ID, PAGE_SET_ID, SAY_SET_ID, SAY_READ_SET_ID, ANSWERING_SET_ID, REQUEST_SET_ID, OVERVIEW_ORG_SET_ID, OVERVIEW_SET_ID, PROJECT_SET_ID, SCHEMA_REVISION, SUCCESSOR_SET_ID, WAITING_SET_ID, WRITER_SET_ID, REVIEW_SET_ID, ATTENTION_SET_ID, AREAS_SET_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -1616,8 +1617,140 @@ def document_service():
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=patient(graph_ops.suggest_wording),
             keep=patient(graph_ops.keep_suggestion), undo=patient(graph_ops.undo_suggestion), me=my_persona, ended=_ended_here,
             starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)),
-            aloud=lambda: document_speech().aloud())
+            aloud=lambda: document_speech().aloud(), reviewed=_reviewed)
     return _DOCUMENTS
+
+
+# ---- the review of what sessions write (document_review.py)
+
+_DOCUMENT_REVIEWS = None
+_REVIEWING = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="document-review")
+_LEFT_TO_THEIRS_S = 300                 # a text just written on another machine is read there
+_AT_WORK_S = 30 * 60                    # a session quiet for longer isn't woken for a list
+
+
+def document_review_on(org: str) -> bool:
+    return not MOCK and librarian.service().store.config().get("document_review") is not False and org in orgs_now().unattended
+
+
+def _document_to_review(org: str, note: str) -> dict | None:
+    from tools.graph import ops as graph_ops
+    try:
+        document = graph_ops.note_document(note, org=org)
+    except ValueError:                          # a page of its own, not sentences
+        return None
+    if document is None or document["org"] != org:
+        return None
+    return {**document, **graph_ops.note_by_sessions(document["note"], org=org)}
+
+
+def _document_writer(org: str, document: dict) -> str:
+    """Who mends the document: who answers for it, else who wrote it last."""
+    ref = document_service().writer(org, document["note"])
+    if ref or not document["by"]:
+        return ref
+    return next((r for r in _sessions_everywhere() if r.partition("@")[0] == document["by"]), "")
+
+
+def _session_at_work(ref: str) -> bool:
+    row = _sessions_everywhere().get(ref) or {}
+    return time.time() - float(row.get("last_activity") or 0) < _AT_WORK_S and not _ended_here(ref)
+
+
+def _ask_document_reader(org: str, text: str) -> str:
+    from tools.dashboard import token_ledger
+    from tools.dashboard.plugins.summary import document_review as dr, plan_review
+    from tools.summaryview.contract import RenderRequest
+    started = time.time()
+    res = plan_review.PlanRenderer(model=dr.MODEL, timeout=dr.TIMEOUT_S).render(RenderRequest(
+        mode="keyframe", new_markdown=text, kit_version=dr.USE, primer_version=dr.sha(dr.RULES), primer=dr.RULES + "\n\n" + dr.REPLY))
+    token_ledger.record_call(asks.call_record(res, started=started), use=dr.USE, org=org)
+    return res.output
+
+
+def document_reviews():
+    global _DOCUMENT_REVIEWS
+    if _DOCUMENT_REVIEWS is None:
+        from tools.dashboard.plugins.summary import document_review as dr
+
+        def admit(org: str) -> tuple[bool, str]:
+            from agents import use_gate
+            got = use_gate.admit(dr.USE, org=org, kind="call")
+            return got.allowed, got.reason
+        _DOCUMENT_REVIEWS = dr.DocumentReviews(
+            MemorySetStore("DocumentReviewV1") if MOCK else _SetStore(REVIEW_SET_ID), read=_document_to_review, ask=_ask_document_reader,
+            writer=_document_writer, awake=_session_at_work, tell=notify, on=document_review_on, admit=admit)
+    return _DOCUMENT_REVIEWS
+
+
+def review_soon(org: str, note: str) -> None:
+    """Read the document beside whatever is going on."""
+    def go() -> None:
+        try:
+            document_reviews().review(org, note)
+        except Exception:  # noqa: BLE001 -- a review never holds up what was opened
+            logger.warning("summary: the document %s was not reviewed", note, exc_info=True)
+    _REVIEWING.submit(go)
+
+
+def _reviewed(org: str, document: dict) -> str:
+    """What the view says of the document's review; one without gets it now."""
+    try:
+        svc = document_reviews()
+        mark = svc.mark(org, document["note"], document["source"])
+        if mark or not document_review_on(org) or not svc.due(org, document["note"], document["source"]):
+            return mark
+        from tools.graph import ops as graph_ops
+        wrote = graph_ops.note_by_sessions(document["note"], org=org)
+        if not wrote["own"].strip():
+            return ""
+        from tools.dashboard.dao import dashboard_db
+        if dashboard_db.get_session(wrote["by"]) or time.time() - wrote["at"] > _LEFT_TO_THEIRS_S:
+            review_soon(org, document["note"])
+        return "checking"
+    except Exception:  # noqa: BLE001 -- the document opens without it
+        logger.warning("summary: whether a document was reviewed can't be told", exc_info=True)
+        return ""
+
+
+_REVIEWED_TO: dict[str, dict[str, float]] = {}      # {org: {note: when the version looked at last was written}}
+
+
+_PASSED_ON_FROM: dict[tuple[str, str], float] = {}  # {(org, note): since when its writer on another machine could be told}
+
+
+def review_new_documents(org: str) -> None:
+    """Read what sessions wrote lately and what their open cards link, and pass
+    on the lists that waited for their writer. This machine's sessions come at
+    once. What belongs to another machine is left to it for some minutes, and
+    done here when it did nothing: it may not run this review."""
+    if not document_review_on(org):
+        return
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import document_review as dr
+    from tools.graph import ops as graph_ops
+    svc, looked, now = document_reviews(), _REVIEWED_TO.setdefault(org, {}), time.time()
+    links: dict[bool, set[str]] = {True: set(), False: set()}       # by a session of this machine, by one of another
+    for _key, row in ask_service().view(org):
+        if row.get("state") == "shown" and not row.get("dismissed"):
+            links[bool(_here(row["session_ref"]))].update(re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row)))
+    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False]), org=org):
+        note, by = found["note"], found["by"]
+        if looked.get(note) == found["at"]:
+            continue
+        ours = any(note.startswith(i) for i in links[True]) or by and dashboard_db.get_session(by)
+        if not ours and (now - found["at"] < _LEFT_TO_THEIRS_S or not by and not any(note.startswith(i) for i in links[False])):
+            continue
+        if svc.review(org, note) != "failed":
+            looked[note] = found["at"]
+    for note in svc.waiting(org):
+        document = svc.read(org, note)
+        ref = svc.writer(org, document) if document else ""
+        if not ref or not svc.awake(ref):
+            _PASSED_ON_FROM.pop((org, note), None)
+        elif _here(ref) or now - _PASSED_ON_FROM.setdefault((org, note), now) >= _LEFT_TO_THEIRS_S:
+            _PASSED_ON_FROM.pop((org, note), None)
+            svc.pass_on(org, note, document)
 
 
 def document_workspace(org: str) -> str:

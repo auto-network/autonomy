@@ -82,7 +82,7 @@ def start():
     S["docs"] = documents.DocumentService(
         service, runtime.MemorySetStore("DocumentWriterV1"), read=lambda org, note: ops.note_document(note, org=org),
         suggest=ops.suggest_wording, keep=ops.keep_suggestion, undo=ops.undo_suggestion, me=lambda _org: "op", aloud=lambda: S.get("aloud", False), ended=lambda _ref: not S["live"] and S.get("gone", False),
-        starting=lambda _ref: S.get("starting", False))
+        starting=lambda _ref: S.get("starting", False), reviewed=lambda _org, _document: S.get("review", ""))
     second = ops.create_note("## The drawer\n\nIt sticks a little.\n", org="autonomy")["id"]
     S["note"], S["second"] = ops.create_note(TEXT.replace("NOTE2", second), org="autonomy")["id"], second
     S["docs"].take("autonomy", S["note"], "w@a")
@@ -188,6 +188,8 @@ async def control(request):
         S["card"] = q["card"]
     if "dies" in q:                         # every session ends as soon as it is started
         S["dies"] = q["dies"] == "1"
+    if "review" in q:
+        S["review"] = q["review"]
     if "cannot" in q:
         S["cannot"] = q["cannot"] == "1"
     if "runs" in q:                         # the session that was starting is there now

@@ -2363,6 +2363,47 @@ def _comment_home(comment_id: str, *, org: str | None) -> str | None:
     return _write_org_for_source(comment["source_id"], org=org)
 
 
+def note_by_sessions(source_id: str, *, org: str | None = None) -> dict:
+    """What sessions wrote of a note: ``own`` the text of every version one
+    saved, ``by`` the session that saved the last of them, ``at`` when (epoch
+    seconds). Empty for a note that only a person wrote."""
+    db = _open(_write_org_for_source(source_id, org=org))
+    try:
+        source = db.get_source(source_id)
+        rows = [v for v in db.list_note_versions(source["id"]) if v.get("session_id")]
+        if not rows and source.get("session_id") and not db.list_note_versions(source["id"]):
+            rows = [{"content": _note_body(db, source["id"])[0], "session_id": source["session_id"], "created_at": source["created_at"]}]
+    finally:
+        db.close()
+    return {"own": "\n".join(v["content"] for v in rows), "by": rows[-1]["session_id"] if rows else "", "at": _epoch(rows[-1]["created_at"]) if rows else 0.0}
+
+
+def _epoch(stamp: str) -> float:
+    from datetime import datetime, timezone
+    at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def notes_written(*, since: float, ids: Iterable[str] = (), org: str | None = None) -> list[dict]:
+    """The organization's own notes with a version saved after *since* (epoch
+    seconds), and those whose id begins with one of *ids*: ``{note, by, at}``
+    of the newest version, ``by`` its session or '', ``at`` in epoch seconds."""
+    import time
+    db = _open(org)
+    try:
+        rows = db.conn.execute(
+            """SELECT s.id AS note, COALESCE(v.session_id, CASE WHEN v.id IS NULL THEN s.session_id END, '') AS by,
+                      COALESCE(v.created_at, s.created_at) AS at
+               FROM sources s LEFT JOIN note_versions v ON v.id = (
+                   SELECT id FROM note_versions WHERE source_id = s.id ORDER BY version DESC LIMIT 1)
+               WHERE s.type = 'note' AND (COALESCE(v.created_at, s.created_at) >= ?
+                   OR EXISTS (SELECT 1 FROM json_each(?) i WHERE s.id LIKE i.value || '%'))""",
+            (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since)), json.dumps(list(ids)))).fetchall()
+        return [{**dict(r), "at": _epoch(r["at"])} for r in rows]
+    finally:
+        db.close()
+
+
 def keep_suggestion(comment_id: str, *, integrate: Iterable[str] = (), persona_id: str | None = None,
                     session_id: str | None = None, org: str | None = None) -> dict:
     """Put a waiting suggestion into the note as a new version. *integrate*

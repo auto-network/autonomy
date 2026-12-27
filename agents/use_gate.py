@@ -64,6 +64,7 @@ LABELS = {
     SUMMARY_PAGE_USE: "Session summaries",
     SESSION_USE: "Sessions",
     "summary.project-status": "Project status",
+    "document.review": "Document reviews",
     "voice.answers": "Spoken answers",
     "voice.dictation": "Dictation",
     "librarian.review_report": "Experience reviews",

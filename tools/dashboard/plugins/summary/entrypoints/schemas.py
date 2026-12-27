@@ -175,10 +175,12 @@ class SummaryConfigV1(SettingSchema):
                                             "recorded, nobody is messaged")
     rechecks: bool = field(default=True, description="Ask sessions whether their open questions still need an answer, and remind "
                                                      "those whose cards went quiet (recheck.py); false = no session is messaged")
+    document_review: bool = field(default=True, description="Read each document a session writes against the rules for writing and send its "
+                                                            "writer the sentences that break one (document_review.py), in unattended_orgs")
     page_orgs: list = field(default_factory=list, description="The only organizations the front page shows and takes questions from, by slug; "
                                                               "empty = every one the operator belongs to, and personal")
     unattended_orgs: list = field(default_factory=list, description="The organizations, by slug, for which the dashboard writes project summaries and the overview and "
-                                                                    "reviews sessions by itself, which uses the operator's plan, as far as status_mode, waiting_mode "
+                                                                    "reviews sessions and documents by itself, which uses the operator's plan, as far as document_review, status_mode, waiting_mode "
                                                                     "and attention_mode say; empty = none. Reminders to sessions (rechecks) are not among them")
 
     @classmethod
@@ -824,6 +826,29 @@ class DocumentWriterV1(SettingSchema):
 
     session: str = field(required=True, description="name@machine; a handover is followed from session.successor")
     at: str = field(required=True, description="ISO-8601, when it took the document")
+
+
+REVIEW_SET_ID = "document.review"
+
+
+@publication_band(min="raw", max="raw")
+@home("organization")
+@keyed_per_entity(key_strategy="note")
+@own_computers_only
+@written_by("dashboard")
+class DocumentReviewV1(SettingSchema):
+    """What the review of a document found (document_review.py). Key: the note id."""
+
+    set_id = REVIEW_SET_ID
+    schema_revision = SCHEMA_REVISION
+
+    text: str = field(required=True, description="sha256 prefix of the text that was read last")
+    state: str = field(required=True, enum=["read", "failed"], description="failed = no reply that can be read; it is tried again")
+    at: float = field(required=True, description="Epoch seconds of that reading")
+    failures: int = field(default=0, description="Readings of this text that failed")
+    lists: list = field(default_factory=list, description="Epoch seconds of the lists sent to the writer in the last day")
+    findings: list = field(default_factory=list, description="[{n, quote, rule, instead, told, stays, by}]: instead empty = delete the sentence; "
+                                                             "told = the writer has it; stays = why the session *by* leaves the sentence")
 
 
 ANSWERING_SET_ID = "session.answering"

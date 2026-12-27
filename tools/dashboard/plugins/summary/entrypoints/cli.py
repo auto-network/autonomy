@@ -484,6 +484,18 @@ def cmd_document(args) -> None:
         if out.get("screen"):
             print("\n" + out["screen"])
         return
+    if args.document_verb == "review":
+        from tools.dashboard.plugins.summary.document_review import line
+        out = call("GET", f"/api/summary/document/{urllib.parse.quote(args.note)}/review")
+        print({"checked": "wording checked", "checking": "checking wording"}.get(out["state"], "wording not checked, or sentences open") + f": \u201c{out['title']}\u201d, "
+              + (f"open: {len(out['findings'])}" if out["findings"] else "nothing open"))
+        for f in out["findings"]:
+            print(line(f))
+        return
+    if args.document_verb == "stays":
+        out = call("POST", f"/api/summary/document/{urllib.parse.quote(args.note)}/stays", {"number": args.number, "why": args.why})
+        print(f"the sentence stays; still open: {out['left']}")
+        return
     if args.document_verb == "propose":
         out = call("POST", f"/api/summary/document/{urllib.parse.quote(args.note)}/propose",
                    {"before": args.before, "after": args.after, "why": args.why})
@@ -519,7 +531,13 @@ def register(sub) -> None:
     y.add_argument("--sub", default="", help="a quieter second line")
     y.add_argument("--wording", metavar="FILE", help="the whole passage reworded, in markdown; - reads stdin")
     y.add_argument("--paragraph", action="store_true", help="the wording takes the place of the whole paragraph, not only of what they chose")
-    for v in (t, p, y):
+    w = dv.add_parser("review", help="What the review of a note found against the rules for writing")
+    w.add_argument("note")
+    s = dv.add_parser("stays", help="Leave a sentence the review named, and say why")
+    s.add_argument("note")
+    s.add_argument("number", type=int)
+    s.add_argument("why")
+    for v in (t, p, y, w, s):
         v.set_defaults(func=cmd_document)
 
     y = sub.add_parser("say", help="Say one sentence to the operator on their front page")

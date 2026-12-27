@@ -56,8 +56,10 @@ class PlanRenderer:
 
     id = f"plan:{MODEL}"
 
-    def __init__(self, *, sign_in: Callable[[], tuple[str, str]] = sign_in, run=subprocess.run, which=shutil.which) -> None:
-        self.sign_in, self.run, self.which = sign_in, run, which
+    def __init__(self, *, sign_in: Callable[[], tuple[str, str]] = sign_in, run=subprocess.run, which=shutil.which,
+                 model: str = MODEL, timeout: float = TIMEOUT_S) -> None:
+        self.sign_in, self.run, self.which, self.model, self.timeout = sign_in, run, which, model, timeout
+        self.id = f"plan:{model}"
 
     def render(self, req) -> RenderResult:
         exe = self.which("claude")
@@ -67,13 +69,13 @@ class PlanRenderer:
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="plan-review-") as home:
             try:
-                p = self.run([exe, "-p", "--model", MODEL, "--system-prompt", req.primer, "--tools", "",
+                p = self.run([exe, "-p", "--model", self.model, "--system-prompt", req.primer, "--tools", "",
                               "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                               "--no-session-persistence", "--output-format", "json"],
-                             input=req.new_markdown, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=home,
+                             input=req.new_markdown, capture_output=True, text=True, timeout=self.timeout, cwd=home,
                              env={"PATH": os.environ.get("PATH", ""), "HOME": home, "CLAUDE_CODE_OAUTH_TOKEN": token})
             except subprocess.TimeoutExpired:
-                raise PlanUnavailable(f"no verdict within {TIMEOUT_S} seconds") from None
+                raise PlanUnavailable(f"no verdict within {self.timeout} seconds") from None
         try:
             d = json.loads(p.stdout)
         except ValueError:
@@ -83,7 +85,7 @@ class PlanRenderer:
             raise PlanUnavailable(said.replace(token, "…"))
         u = d.get("usage") or {}
         read, made = int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
-        out = RenderResult(output=str(d["result"]), renderer=self.id, model=MODEL, provider="anthropic",
+        out = RenderResult(output=str(d["result"]), renderer=self.id, model=self.model, provider="anthropic",
                            latency_ms=int((time.monotonic() - started) * 1000), cost_usd=None,
                            usage=Usage(int(u.get("input_tokens") or 0) + read, int(u.get("output_tokens") or 0), read),
                            call_id=str(d.get("session_id") or ""))

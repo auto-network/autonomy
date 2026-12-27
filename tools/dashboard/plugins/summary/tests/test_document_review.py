@@ -1,0 +1,356 @@
+"""The review of the documents sessions write (document_review.py)."""
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from tools.dashboard.plugins.summary import document_review as dr, librarian, plan_review, runtime
+from tools.dashboard.plugins.summary.entrypoints import api
+from tools.dashboard.plugins.summary.tests.test_authz import OPERATOR, SESSION, client
+from tools.dashboard.plugins.summary.tests.test_documents import service
+from tools.graph import ops
+from tools.graph.db import GraphDB
+from tools.graph.tests.test_ops_writes import orgs_root  # noqa: F401 -- the fixture
+
+EMPTY, SLOGAN = "You own the whole of it.", "A help, not a guard."
+TEXT = f"# Data retention\n\nBackups are deleted after 30 days. {EMPTY}\n\n{SLOGAN}\n"
+
+
+def reply(*quotes, instead="delete"):
+    return json.dumps({"verdict": "return" if quotes else "clear", "findings": [{"quote": q, "rule": 2, "instead": instead} for q in quotes]})
+
+
+class Room:
+    """One organization's notes, a reader that names what stands in ``bad``."""
+
+    def __init__(self):
+        self.bad, self.told, self.asked, self.now = [EMPTY, SLOGAN], [], [], 1_000_000.0
+        self.awake = self.on = self.allowed = True
+        self.svc = dr.DocumentReviews(
+            runtime.MemorySetStore("DocumentReviewV1"), read=runtime._document_to_review, ask=self.ask,
+            writer=lambda org, d: d["by"] + "@alpha", awake=lambda ref: self.awake, tell=lambda ref, text: self.told.append((ref, text)) or True,
+            on=lambda org: self.on, admit=lambda org: (self.allowed, "its limit"), clock=lambda: self.now)
+        self.note = ops.create_note(TEXT, org="autonomy", session_id="writer")["id"]
+
+    def ask(self, org, text):
+        self.asked.append(text)
+        if isinstance(self.bad, Exception):
+            raise self.bad
+        return reply(*[b for b in self.bad if b in text])
+
+    def review(self):
+        return self.svc.review("autonomy", self.note)
+
+    def mark(self):
+        return self.svc.mark("autonomy", self.note, ops.note_document(self.note, org="autonomy")["source"])
+
+    def write(self, text, session="writer"):
+        ops.update_note(self.note, text, org="autonomy", session_id=session)
+
+
+@pytest.fixture
+def room(orgs_root):  # noqa: F811
+    GraphDB.create_org_db("autonomy").close()
+    GraphDB.create_org_db("anchore").close()
+    return Room()
+
+
+def test_the_writer_gets_the_sentences_with_their_rule_and_what_to_do(room):
+    assert room.mark() == ""
+    assert room.review() == "told"
+    ref, text = room.told[0]
+    assert ref == "writer@alpha"
+    for part in ("Data retention", EMPTY, SLOGAN, "(rule 2)", "Delete it.", f'graph document stays {room.note[:12]} NUMBER "why"'):
+        assert part in text
+    assert room.mark() == "checking"
+    assert room.review() == "nothing new" and len(room.asked) == 1
+
+
+def test_a_mended_document_is_reviewed(room):
+    room.review()
+    room.write("# Data retention\n\nBackups are deleted after 30 days.\n")
+    assert room.mark() == ""
+    assert room.review() == "clear"
+    assert room.mark() == "checked" and len(room.told) == 1
+
+
+def test_a_sentence_is_named_once_and_may_stay(room):
+    room.review()
+    assert room.svc.stays("autonomy", room.note, 1, " ", "writer@alpha")["status"] == "rejected"
+    assert room.svc.stays("autonomy", room.note, 9, "why", "writer@alpha")["status"] == "missing"
+    assert room.svc.stays("autonomy", room.note, 1, "It quotes the contract.", "writer@alpha") == {"status": "ok", "left": 1}
+    room.write(TEXT.replace(SLOGAN, "The deletion runs at 02:00 UTC."))
+    assert room.review() == "clear"
+    assert room.mark() == "checked" and len(room.told) == 1
+
+
+def test_a_note_gets_three_lists_a_day(room):
+    for n in range(5):
+        room.bad = [f"This is slogan number {n}."]
+        room.write(f"# Data retention\n\n{room.bad[0]}\n")
+        room.review()
+    assert len(room.told) == len(room.asked) == dr.LISTS_MAX
+    assert room.mark() == ""                            # this text was not read
+    room.now += dr.LISTS_S + 1
+    assert room.review() == "told"
+
+
+def test_the_list_waits_for_a_writer_who_is_not_at_work(room):
+    room.awake = False
+    assert room.review() == "waits" and not room.told
+    assert room.mark() == ""                            # sentences are open, and nobody is mending them
+    assert room.svc.waiting("autonomy") == [room.note]
+    room.awake = True
+    assert room.svc.pass_on("autonomy", room.note) == "told"
+    assert room.svc.waiting("autonomy") == [] and room.svc.pass_on("autonomy", room.note) == "nothing new"
+
+
+def test_what_the_operator_wrote_is_never_named(room):
+    room.write(TEXT.replace(SLOGAN, "This is what matters."), session=None)
+    room.bad = [EMPTY, "This is what matters."]
+    assert room.review() == "told"
+    assert EMPTY in room.told[0][1] and "This is what matters." not in room.told[0][1]
+
+
+def test_a_note_only_the_operator_wrote_is_not_read(room):
+    room.note = ops.create_note(TEXT, org="autonomy")["id"]
+    assert room.review() == "not theirs to read" and not room.asked
+
+
+def test_another_organizations_note_and_a_page_are_not_read(room):
+    there = ops.create_note(TEXT, org="anchore", session_id="writer")["id"]
+    assert room.svc.review("autonomy", there) == "not theirs to read" and not room.asked
+
+
+@pytest.mark.parametrize("bad", [RuntimeError("no account"), ["unreadable"]])
+def test_a_failed_reading_says_nothing_and_is_tried_again(room, bad, monkeypatch):
+    room.bad = bad
+    if isinstance(bad, list):
+        monkeypatch.setattr(room.svc, "ask", lambda org, text: room.asked.append(text) or "Certainly!")
+    for n in range(1, dr.FAILURES_MAX + 1):
+        assert room.review() == "failed"
+        assert room.review() == "nothing new"           # not before a while
+        room.now += dr.RETRY_S
+    assert room.review() == "nothing new" and len(room.asked) == dr.FAILURES_MAX
+    assert room.mark() == "" and not room.told
+
+
+def test_off_or_at_its_limit_nothing_is_asked(room):
+    room.on = False
+    assert room.review() == "off"
+    room.on, room.allowed = True, False
+    assert room.review() == "its limit"
+    assert not room.asked and room.mark() == ""
+
+
+def test_one_reading_at_a_time_and_the_view_says_so(room):
+    began, go = threading.Event(), threading.Event()
+    room.svc.ask = lambda org, text: (began.set(), go.wait(10), reply())[2]
+    t = threading.Thread(target=room.review)
+    t.start()
+    assert began.wait(10)
+    assert room.mark() == "checking" and room.review() == "nothing new"
+    go.set()
+    t.join(10)
+    assert room.mark() == "checked"
+
+
+def test_a_long_document_is_read_in_parts_that_name_their_title():
+    lines = ["# The title", ""] + [f"Sentence number {n} stands here." for n in range(150)]
+    pieces = dr.parts("\n".join(lines))
+    assert len(pieces) == 3 and pieces[0].startswith("# The title")
+    assert all("# The title" in p for p in pieces)
+    for line in lines[2:]:
+        assert any(line in p for p in pieces)
+    assert dr.parts("# A\n\nShort.") == ["# A\n\nShort."]
+
+
+def test_only_what_stands_in_the_text_is_a_finding():
+    text = "**You own** the whole of it. Then more."
+    found = dr.findings(reply("You own the whole of it.", "Never said here.", ""), text)
+    assert [(f["quote"], f["instead"]) for f in found] == [("You own the whole of it.", "")]
+    assert dr.findings(reply("You own the whole of it.", instead="You own the backups."), text)[0]["instead"] == "You own the backups."
+    for broken in ("", "[]", '{"verdict": "maybe"}'):
+        with pytest.raises(ValueError):
+            dr.findings(broken, text)
+
+
+def test_the_rules_are_nine_and_the_plan_reads_them(monkeypatch):
+    assert [line[0] for line in dr.RULES.splitlines() if line[:1].isdigit()] == list("123456789")
+    seen, calls = {}, []
+
+    def run(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"result": reply(), "session_id": "c1", "usage": {"input_tokens": 5, "output_tokens": 2}}))
+    plan = plan_review.PlanRenderer
+    monkeypatch.setattr(plan_review, "PlanRenderer", lambda **kw: plan(sign_in=lambda: ("acct", "tok"), run=run, which=lambda n: "claude", **kw))
+    from tools.dashboard import token_ledger
+    monkeypatch.setattr(token_ledger, "record_call", lambda call, **kw: calls.append((call, kw)))
+    assert dr.findings(runtime._ask_document_reader("autonomy", TEXT), TEXT) == []
+    assert dr.MODEL in seen["cmd"] and seen["input"] == TEXT and seen["timeout"] == dr.TIMEOUT_S
+    assert dr.RULES in seen["cmd"][seen["cmd"].index("--system-prompt") + 1]
+    assert calls[0][0]["paid_by"] == "plan" and calls[0][0]["model"] == dr.MODEL and calls[0][1] == {"use": dr.USE, "org": "autonomy"}
+
+
+# ---- where it starts
+
+@pytest.fixture
+def wired(room, monkeypatch):
+    """The service as the dashboard has it: this machine runs "writer"."""
+    from tools.dashboard.dao import dashboard_db
+    monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", room.svc)
+    monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
+    monkeypatch.setattr(runtime, "_PASSED_ON_FROM", {})
+    monkeypatch.setattr(runtime, "document_review_on", lambda org: room.on)
+    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"tmux_name": name} if name == "writer" else None)
+    room.cards = []
+    monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(view=lambda org: room.cards))
+    monkeypatch.setattr(runtime, "review_soon", lambda org, note: room.review())
+    return room
+
+
+def test_what_this_machines_sessions_wrote_lately_is_read_once(wired):
+    elsewhere = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    ops.create_note(TEXT, org="autonomy")               # the operator's
+    runtime.review_new_documents("autonomy")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == len(wired.told) == 1
+    wired.write("# Data retention\n\nBackups are deleted after 30 days.\n")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 2
+    # Linked on a card of a session here, it is read here.
+    wired.cards = [("k", {"state": "shown", "session_ref": f"writer@{runtime.machine_label()}", "links": [{"href": f"/graph/{elsewhere[:12]}"}]})]
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 3
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """Moves the dashboard's clock."""
+    ahead, real = [0], time.time
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(time=lambda: real() + ahead[0]))
+    return lambda seconds: ahead.__setitem__(0, seconds)
+
+
+def test_what_another_machine_left_unread_is_read_here_and_told_there(wired, later):
+    runtime.review_new_documents("autonomy")
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    later(240)
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1                        # not yet: that machine may be at it
+    later(360)
+    runtime.review_new_documents("autonomy")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 2
+    assert wired.told[-1][0] == "far@alpha" and note[:12] in wired.told[-1][1]
+
+
+def test_what_the_other_machine_has_read_is_not_read_again(wired, later):
+    runtime.review_new_documents("autonomy")
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    assert wired.svc.review("autonomy", note) == "told"         # there; its row came with the sync
+    later(360)
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == len(wired.told) == 2
+
+
+def test_an_old_note_linked_on_a_card_of_another_machine_is_read_here(wired, later, monkeypatch):
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    monkeypatch.setattr(dr, "LATELY_S", 60)
+    later(7200)
+    runtime.review_new_documents("autonomy")
+    assert not wired.asked
+    monkeypatch.setattr(runtime, "_here", lambda ref: "")
+    wired.cards = [("k", {"state": "shown", "session_ref": "far@alpha", "links": [{"href": f"/graph/{note[:12]}"}]})]
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1 and wired.told[0][0] == "far@alpha"
+
+
+@pytest.mark.parametrize("here", [True, False])
+def test_a_list_that_waited_goes_out_once_its_writer_is_at_work(wired, later, monkeypatch, here):
+    monkeypatch.setattr(runtime, "_here", lambda ref: "writer" if here else "")
+    wired.awake = False
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1 and not wired.told
+    wired.awake = True
+    runtime.review_new_documents("autonomy")
+    assert len(wired.told) == here                      # on another machine it is that one's turn first
+    later(360)
+    runtime.review_new_documents("autonomy")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.told) == 1
+
+
+def test_an_old_note_is_left_alone_until_it_is_opened(wired, monkeypatch):
+    monkeypatch.setattr(dr, "LATELY_S", -60)
+    runtime.review_new_documents("autonomy")
+    assert not wired.asked
+    docs = service(lambda *a: True)
+    docs.reviewed = runtime._reviewed
+    assert docs.view("autonomy", wired.note, lambda ref: "")["review"] == "checking"
+    assert len(wired.asked) == 1
+    wired.now += dr.MENDING_S                           # the writer's hour is over, and sentences are open
+    assert docs.view("autonomy", wired.note, lambda ref: "")["review"] == ""
+    assert len(wired.asked) == 1
+
+
+def test_a_text_just_written_elsewhere_is_left_to_that_machine(wired, monkeypatch):
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    document = ops.note_document(note, org="autonomy")
+    began = []
+    monkeypatch.setattr(runtime, "review_soon", lambda org, n: began.append(n))
+    assert runtime._reviewed("autonomy", document) == "checking" and not began
+    monkeypatch.setattr(runtime, "_LEFT_TO_THEIRS_S", -5)
+    assert runtime._reviewed("autonomy", document) == "checking" and began == [note]
+
+
+def test_switched_off_or_broken_the_document_opens_without_a_mark(wired, monkeypatch):
+    document = ops.note_document(wired.note, org="autonomy")
+    wired.on = False
+    assert runtime._reviewed("autonomy", document) == ""
+    monkeypatch.setattr(wired.svc, "mark", lambda *a: 1 / 0)
+    assert runtime._reviewed("autonomy", document) == ""
+
+
+def test_it_runs_where_unattended_work_may_and_unless_switched_off(monkeypatch):
+    config = {}
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda: config)))
+    monkeypatch.setattr(runtime, "orgs_now", lambda: SimpleNamespace(unattended=("autonomy",)))
+    assert runtime.document_review_on("autonomy") and not runtime.document_review_on("anchore")
+    config["document_review"] = False
+    assert not runtime.document_review_on("autonomy")
+
+
+def test_a_session_quiet_for_long_is_not_at_work(monkeypatch):
+    rows = {"a@x": {"last_activity": time.time() - 60}, "b@x": {"last_activity": time.time() - 7200}}
+    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: rows)
+    monkeypatch.setattr(runtime, "_ended_here", lambda ref: False)
+    assert [runtime._session_at_work(r) for r in ("a@x", "b@x", "c@x")] == [True, False, False]
+
+
+def test_a_session_reads_the_list_and_leaves_a_sentence(room, monkeypatch, capsys):
+    from tools.dashboard.plugins.summary.entrypoints import cli
+    c, _e = client(SESSION, monkeypatch)
+    monkeypatch.setattr(api, "_caller_session", lambda request: ("writer", "autonomy"))
+    monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", room.svc)
+    room.review()
+
+    def call(method, path, body=None):
+        r = c.request(method, path, json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+    monkeypatch.setattr(cli, "_api", lambda: call)
+    cli.cmd_document(SimpleNamespace(document_verb="review", note=room.note[:12]))
+    assert EMPTY in (out := capsys.readouterr().out) and "open: 2" in out
+    cli.cmd_document(SimpleNamespace(document_verb="stays", note=room.note, number=1, why="It is a quotation."))
+    assert "still open: 1" in capsys.readouterr().out
+    assert c.get("/api/summary/document/nosuchnote/review").status_code == 404
+    assert c.post(f"/api/summary/document/{room.note}/stays", json=[]).status_code == 404
+
+
+def test_the_operators_cookie_does_not_answer_for_a_session(room, monkeypatch):
+    c, _e = client(OPERATOR, monkeypatch)
+    assert c.post(f"/api/summary/document/{room.note}/stays", json={"number": 1, "why": "x"}).status_code in (401, 403)

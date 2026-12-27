@@ -44,10 +44,13 @@ class DocumentService:
     def __init__(self, messages: MessageService, writers, *, read: Callable[[str, str], dict | None],
                  suggest: Callable[..., dict], keep: Callable[..., dict], undo: Callable[..., dict], me: Callable[[str], str],
                  ended: Callable[[str], bool] = lambda ref: False, starting: Callable[[str], bool] = lambda ref: False,
-                 fresh: Callable[[str], bool] = lambda ref: False, aloud: Callable[[], bool] = lambda: False) -> None:
+                 fresh: Callable[[str], bool] = lambda ref: False, aloud: Callable[[], bool] = lambda: False,
+                 reviewed: Callable[[str, dict], str] = lambda org, document: "") -> None:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
         self.me, self.ended, self.starting, self.fresh, self.undo_wording = me, ended, starting, fresh, undo
         self.aloud = aloud
+        #: Whether the document was reviewed; an unread one is read from now on (document_review.py).
+        self.reviewed = reviewed
         #: Sessions that answer because of their card and haven't been told yet what their operator sees.
         self._untold: set[tuple[str, str, str]] = set()
         self._deciding, self._attending = threading.Lock(), threading.Lock()
@@ -62,6 +65,7 @@ class DocumentService:
         if document is None or not me:
             return {"status": "missing", "error": "no such note in your organization"}
         self.writers.write(org, f"{me}:{document['note']}", {"session": session_ref, "at": asks.now_iso()})
+        self.reviewed(org, document)
         return {"status": "ok", "note": document["note"], "title": document["title"], "version": document["version"], "screen": SCREEN}
 
     def attend(self, org: str, note: str, start: Callable[[str, dict], str], *, gone: Callable[[str], bool] | None = None,
@@ -184,6 +188,7 @@ class DocumentService:
                            "before_spans": note_passages.shown(place["source"]), "after_spans": note_passages.shown(after)})
         ref = self.writer(org, document["note"])
         return {**{k: v for k, v in document.items() if k != "source"},
+                "review": self.reviewed(org, document),
                 "suggestions": [s for s in document["suggestions"] if not self._covered(s, talked)] + talked,
                 "writer": {"ref": ref, "label": label_of(ref), "ended": self.ended(ref),
                            **({"starting": True} if self.starting(ref) else {}), **({"fresh": True} if self.fresh(ref) else {})} if ref else None, "said": said[-SHOWN:]}

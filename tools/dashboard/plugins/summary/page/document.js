@@ -48,7 +48,8 @@
     '.dv-any{flex:1;min-width:0}#sv .dv-any .ed,#sv .dv-any .dv-ed{background:var(--raise)}#sv .dv-any .ed:not(.row_) .tx,#sv .dv-any .dv-tx{padding-left:18px}#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .pic,#sv .dv-any .ed:not(.has):not(.with):not(.talking):not(:focus-within) .send,#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .keys{display:none}#sv .dv-any .row_:not(.has):not(.with):not(.talking):not(:focus-within) .name_{padding-left:18px}.dv-bar:has(.dv-any .has,.dv-any .with,.dv-any .talking) .dv-all.hint{display:none!important}',
     '.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus){flex-wrap:wrap}.dv-row:has(.dv-any .has,.dv-any .with,.dv-any .talking,.dv-any :focus) .dv-any{flex-basis:100%}.dv-row:has(.dv-any .has,.dv-any .with) .dv-done{order:-1;margin-left:auto}.dv-row:has(.dv-any :focus) .dv-done,.dv-row:has(.talking) .dv-done{display:none}',
     '.dv-bar>.dv-row{max-width:628px;margin:0 auto;display:flex;align-items:flex-end;gap:12px;color:var(--sub);line-height:1.3}.dv-bar.away{opacity:0;transform:translateY(16px);pointer-events:none}',
-    '#sv .dv-page{display:inline-flex;align-items:center;min-height:44px;margin-top:18px;font-size:15px;color:var(--sub);text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:4px;transition:opacity .25s}.picked .dv-page{opacity:.36}',
+    '#sv .dv-page{display:inline-flex;align-items:center;min-height:44px;margin-top:18px;font-size:15px;color:var(--sub);text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:4px;transition:opacity .25s}.picked .dv-page,.picked .dv-state{opacity:.36}',
+    '.dv-state{margin-left:18px;font-size:15px;color:var(--sub);transition:opacity .25s}',
     '#sv .dv-done{flex:none;min-height:48px;padding:0 24px;border-radius:50px;font-weight:600;background:var(--ink);color:var(--sheet)}',
     '.dv-tray{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:0 8px calc(8px + env(safe-area-inset-bottom));transform:translateY(110%);touch-action:none;will-change:transform}',
     '.dv-tray>div{max-width:560px;margin:0 auto;background:var(--raise);border-radius:28px;padding:8px 12px 12px;box-shadow:0 -10px 40px rgb(0 0 0/.35),inset 0 1px 0 var(--rule)}',
@@ -153,9 +154,10 @@
     }
     /* A reply is announced by the dashboard's event stream; asking now and then covers a missed one. */
     var es = null, tick = 0, beat = setInterval(function () { tick++; if (!document.hidden && (sents.some(function (m) { return !m.reply; }) ? tick % 2 === 0 : tick % (doc && doc.writer && doc.writer.starting ? 3 : 15) === 0)) refresh(); if (speaks() && (listens() || document.hidden)) hush(); if (doc && sel && about(sel) && !about(sel).reply) talk(); }, 1000);
-    try { es = new EventSource('/api/events'); es.addEventListener('setting.changed', function (ev) { try { if (/^session\.message/.test(JSON.parse(ev.data).set_id)) refresh(); } catch (e) { /* not ours */ } }); } catch (e) { /* the clock covers it */ }
+    try { es = new EventSource('/api/events'); es.addEventListener('setting.changed', function (ev) { try { if (/^session\.message|^document\.review$/.test(JSON.parse(ev.data).set_id)) refresh(); } catch (e) { /* not ours */ } }); } catch (e) { /* the clock covers it */ }
 
     /* ---- drawing ---- */
+    var state = null;
     function waitingAt(s) { return doc.suggestions.filter(function (g) { return g.state === 'waiting' && g.at != null && g.at <= s.start && s.end <= g.end; })[0] || null; }
     function render() {
       var y = scroll.scrollTop, keepSel = sel, moved = sel && sel.version !== doc.version; text.classList.add('still'); text.textContent = ''; units = [];
@@ -178,6 +180,7 @@
         text.appendChild(p);
       });
       var page = el('a', 'dv-page', 'Comments and versions'); page.href = '/graph/' + encodeURIComponent(doc.note); page.target = '_top'; text.appendChild(page);
+      state = null; reviewed();
       page.addEventListener('click', function (e) { try { var w = window.parent; if (w !== window && typeof w.navigateTo === 'function' && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); w.navigateTo(page.getAttribute('href')); } } catch (x) { /* the link itself goes there */ } });
       scroll.scrollTop = y; sel = null;
       if (keepSel) { var a = moved ? units.filter(function (u) { return u.nth[0] === keepSel.nth[0] && u.nth[1] >= keepSel.nth[1] && u.nth[1] <= keepSel.nth[2]; }) : units.filter(function (u) { return u.start < keepSel.end && keepSel.start < u.end; }); if (a.length) paint(a); else paint([]); }
@@ -418,8 +421,15 @@
     function waitingFrom(d) {
       d.said.forEach(function (x) { if ((x.start != null || x.everything) && !x.reply) sents.push({ id: x.id, all: x.everything, start: x.start, end: x.end, text: x.text, at: Date.parse(x.at) || 0, state: x.state === 'waiting' ? 'waiting' : 'delivered' }); });
     }
+    /* Beside that link, whether its wording was read against the rules for writing. It never speaks for the content. */
+    function reviewed() {
+      var said = { checked: 'Wording checked', checking: 'Checking wording' }[doc.review];
+      if (state && !said) { state.remove(); state = null; }
+      if (said && !state) { state = el('span', 'dv-state'); text.appendChild(state); }
+      if (state) state.textContent = said;
+    }
     function arrived(d) {
-      if (closed) return; var was = doc, m = null; doc = d; if (was && was.aloud !== d.aloud && Date.now() - switched < 5000) d.aloud = was.aloud; signs();
+      if (closed) return; var was = doc, m = null; doc = d; if (was) reviewed(); if (was && was.aloud !== d.aloud && Date.now() - switched < 5000) d.aloud = was.aloud; signs();
       if (was && !attending && !alone && d.writer && d.writer.ended && sents.some(function (x) { return !x.reply; })) { alone = true; attend(); }      // it ended while they talked: once by itself for each remark, then it is theirs to ask
       if (!was) { waitingFrom(d); render(); return; }
       m = hear(d);

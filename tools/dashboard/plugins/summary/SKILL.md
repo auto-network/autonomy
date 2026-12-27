@@ -121,6 +121,11 @@ command says so.
 If the operator takes the answer back you get a message: stop, and undo
 what you can. `graph ask list` shows your asks; `graph ask withdraw ID`;
 
+**Every document you write is reviewed** against the rules for writing in your
+primer, by itself, soon after `graph note`. You get the sentences that break
+one: replace or delete each, or say why it stays with `graph document stays
+NOTE NUMBER "why"`. `graph document review NOTE` prints what is still open.
+
 **You may be asked whether an open question still needs an answer**, in one
 message for all of yours. Reply within the hour for each: `graph ask keep ID
 "what still waits for the answer"`, `graph ask withdraw ID`, or ask it again

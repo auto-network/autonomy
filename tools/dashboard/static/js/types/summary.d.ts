@@ -21,6 +21,7 @@
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionMessageReplyV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSuccessorV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentWriterV1
+//   - tools.dashboard.plugins.summary.entrypoints.schemas:DocumentReviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:WaitingReviewV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:AttentionRecordV1
 //   - tools.dashboard.plugins.summary.entrypoints.schemas:SessionSayV1
@@ -143,9 +144,11 @@ export interface SummaryConfigV1 {
   attention_mode?: 'off' | 'shadow';
   /** Ask sessions whether their open questions still need an answer, and remind those whose cards went quiet (recheck.py); false = no session is messaged */
   rechecks?: boolean;
+  /** Read each document a session writes against the rules for writing and send its writer the sentences that break one (document_review.py), in unattended_orgs */
+  document_review?: boolean;
   /** The only organizations the front page shows and takes questions from, by slug; empty = every one the operator belongs to, and personal */
   page_orgs?: unknown[];
-  /** The organizations, by slug, for which the dashboard writes project summaries and the overview and reviews sessions by itself, which uses the operator's plan, as far as status_mode, waiting_mode and attention_mode say; empty = none. Reminders to sessions (rechecks) are not among them */
+  /** The organizations, by slug, for which the dashboard writes project summaries and the overview and reviews sessions and documents by itself, which uses the operator's plan, as far as document_review, status_mode, waiting_mode and attention_mode say; empty = none. Reminders to sessions (rechecks) are not among them */
   unattended_orgs?: unknown[];
 }
 
@@ -502,6 +505,25 @@ export interface DocumentWriterV1 {
   session: string;
   /** ISO-8601, when it took the document */
   at: string;
+}
+
+/**
+ * document.review#1
+ * Access pattern: keyed_per_entity (key strategy: note)
+ */
+export interface DocumentReviewV1 {
+  /** sha256 prefix of the text that was read last */
+  text: string;
+  /** failed = no reply that can be read; it is tried again */
+  state: 'read' | 'failed';
+  /** Epoch seconds of that reading */
+  at: number;
+  /** Readings of this text that failed */
+  failures?: number;
+  /** Epoch seconds of the lists sent to the writer in the last day */
+  lists?: unknown[];
+  /** [{n, quote, rule, instead, told, stays, by}]: instead empty = delete the sentence; told = the writer has it; stays = why the session *by* leaves the sentence */
+  findings?: unknown[];
 }
 
 /**
