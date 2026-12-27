@@ -180,6 +180,6 @@
     if (!was || was.design !== A.design || was.machine !== A.machine) { drop_(); look(); if (on) show(); }
     if (!begun) { begun = true; setTimeout(begins, 0); } else ahead();
     if (was && was.to.ref !== A.to.ref) box.draft('auto:' + A.to.ref);
-    button(); lines(); if (voice) voice.heard(newest()); }
+    button(); lines(); if (voice) voice.heard((A.lines || []).filter(function (l) { return l.who === 'them'; })); }
   window.AutoPage = { heard: heard, show: show, close: close, tap: tap, home: home, on: function () { return on; } };
 })();

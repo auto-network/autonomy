@@ -102,26 +102,59 @@ it('the loudspeaker: not there without a voice; a tap switches on and says what 
 const TAPS = ['pointerdown', 'touchend', 'click', 'keydown'];
 const tapped = (el = w.document.body) => TAPS.forEach((k) => el.dispatchEvent(new w.Event(k, { bubbles: true })));
 
-it('a conversation: they dictate, send, and it answers aloud, each time, from the one output it has', async () => {
-  for (const id of ['a1', 'a2', 'a3']) {
-    mic(); page.listening = true; await tick(20); tapped(); page.listening = false;
-    v.heard(answer(id, 0)); await tick(); played.splice(0).forEach((s) => s.onended());
+const open = () => ctxs.filter((c) => c.state !== 'closed').length;
+const send = () => { let b = w.document.querySelector('.send'); if (!b) { b = w.document.createElement('button'); b.className = 'send'; w.document.body.append(b); } tapped(b); };
+it('a conversation: they dictate, send, and it answers aloud, each time; no output of ours while they dictate, a new one from the tap on Send', async () => {
+  for (const [i, id] of ['a1', 'a2', 'a3'].entries()) {
+    mic(); page.listening = true; await tick(20); assert.equal(open(), 0); tapped(); assert.equal(open(), 0, 'other taps make none');
+    send(); assert.equal(open(), 1); assert.equal(made, i + 2); await tick(250); assert.equal(open(), 1, 'the microphone needs a moment to close'); page.listening = false;
+    v.heard(answer(id, 0)); await tick(); assert.equal(played.length, 2); played.splice(0).forEach((s) => s.onended());
   }
-  assert.deepEqual(said().map((s) => s.answer), ['a1', 'a2', 'a3']); assert.equal(made, 1); assert.ok(!did.includes('suspend') && !did.includes('close'));
-  assert.deepEqual(told().map((t) => [t.end, t.bytes]), [['spoken', 960], ['spoken', 960], ['spoken', 960]]);
+  assert.deepEqual(said().map((s) => s.answer), ['a1', 'a2', 'a3']); assert.ok(!did.includes('suspend')); assert.deepEqual(told().map((t) => [t.end, t.bytes]), [['spoken', 960], ['spoken', 960], ['spoken', 960]]);
 });
 
-it('the tap on Send makes the output if there is none yet; the tap on the microphone doesn\'t', async () => {
-  const u = w.AutoVoice.make({ shows: () => true, listening: () => page.listening, changed() {} }); u.opened(); await tick(); const before = made;
-  const m = w.document.createElement('button'); m.className = 'mic'; w.document.body.append(m); tapped(m); assert.equal(made, before);
-  page.listening = true; tapped(); assert.equal(made, before + 1);
+it('answers that come close together: each is said to its last word, in order', async () => {
+  const a = answer('a1', 3), b = answer('a2', 2), c = answer('a3', 1), end = () => played.splice(0).forEach((s) => { assert.ok(!s.stopped); s.onended(); });
+  v.heard([old, a]); await tick(); v.heard([old, a, b, c]); await tick(); assert.deepEqual(said().map((s) => s.answer), ['a1']);
+  end(); await tick(); assert.deepEqual(said().map((s) => s.answer), ['a1', 'a2']); end(); await tick(); assert.deepEqual(said().map((s) => s.answer), ['a1', 'a2', 'a3']); end();
+  assert.deepEqual(told().map((t) => t.end), ['spoken', 'spoken', 'spoken']);
+});
+
+it('silence is silence for those that wait as well', async () => {
+  const a = answer('a1', 3), b = answer('a2', 2); server.hold = true; v.heard(a); await tick(); v.heard([a, b]); touch(); await tick(); assert.deepEqual(said().map((s) => s.answer), ['a1']); assert.equal(v.speaking(), false);
+});
+
+it('the app\'s own microphone, which says nothing before: ours is closed as soon as it is open', async () => {
+  page.listening = true; await tick(300); assert.equal(open(), 0);
+});
+
+const dictates = async () => { mic(); page.listening = true; await tick(20); page.listening = false; };
+for (const [why, goes, back] of [
+  ['the loudspeaker is off', async () => { const b = v.sign(answer('x')); w.document.getElementById('line').replaceChildren(b); touch(b); b.click(); await tick(); }, async () => { server.aloud = true; v.opened(); await tick(); }],
+  ['they switched it off elsewhere', async () => { server.aloud = false; v.opened(); await tick(); }, async () => { server.aloud = true; v.opened(); await tick(); }],
+  ['Auto\'s page is left', async () => { page.shows = false; v.left(); }, async () => { page.shows = true; }],
+  ['the page goes', async () => w.dispatchEvent(new w.Event('pagehide')), async () => {}],
+]) {
+  it('when ' + why + ' no output of ours stands beside a dictation; back there, after a tap, it speaks', async () => {
+    assert.equal(open(), 1); await goes(); await dictates(); assert.equal(open(), 0);
+    if (!page.shows) { tapped(); assert.equal(open(), 0, 'nor by taps elsewhere on the page'); }
+    await back(); tapped(); assert.equal(open(), 1); v.heard(answer('a9', 0)); await tick(); assert.equal(said().length, 1); assert.equal(played.length, 2);
+  });
+}
+
+it('left while it is asked whether it plays: no output comes back by itself', async () => {
+  ctxs[0].still = true; v.heard(answer()); await tick(50); page.shows = false; v.left(); await tick(900); assert.equal(open(), 0); assert.deepEqual(said(), []);
+});
+
+it('the tap on the microphone makes none', () => {
+  mic(); const m = w.document.createElement('button'); m.className = 'mic'; w.document.body.append(m); tapped(m); assert.equal(open(), 0);
 });
 
 it('a microphone silences it at once, also while it wakes up', async () => {
   server.hold = true; v.heard(answer()); await tick(); assert.equal(v.speaking(), true); mic();
   assert.equal(v.speaking(), false); assert.ok(played.length && played.every((s) => s.stopped)); assert.deepEqual(told().map((t) => [t.end, t.why]), [['cut', 'microphone']]);
   w.fetch = ((f) => (u, o) => (/say$/.test(u) ? new Promise(() => {}) : f(u, o)))(w.fetch);
-  v.heard(answer('a2', 0)); await tick(); assert.equal(v.speaking(), true); mic(); assert.equal(v.speaking(), false);
+  touch(); v.heard(answer('a2', 0)); await tick(); assert.equal(v.speaking(), true); mic(); assert.equal(v.speaking(), false);
 });
 
 it('an output that says it runs and stands still (Safari\'s engine after a resume) is replaced, and the answer heard', async () => {

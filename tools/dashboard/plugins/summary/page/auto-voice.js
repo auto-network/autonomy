@@ -2,15 +2,17 @@
  *
  *   var v = AutoVoice.make({shows, listening, changed});     shows() Auto's page stands in front; listening() a microphone is open; changed() draw the line anew;
  *                                                          sorry(tap) it can't be heard; tap: a tap on the loudspeaker would do it
- *   v.heard(answer)     its newest answer {id, text, at}, each time the page learns of its state      v.sign(answer) the loudspeaker for the line, or null
+ *   v.heard(answers)    its answers [{id, text, at}], the newest last, each time the page learns of its state      v.sign(answer) the loudspeaker for the line, or null
  *   v.opened()          Auto's page came to the front                                                  v.hush() silent, now
- *   v.left()            and went: silent
+ *   v.left()            and went: silent, and no output of ours is left
  *
  * - Only a NEW answer, once, and only on the page they last touched: the first page that asks the dashboard has it.
- * - A conversation: they dictate, tap Send, and it answers aloud, each time. So the output is made once, inside a tap, and stays: beside the microphone
- *   and after it. It is never suspended: Safari's engine says "running" after a resume while the clock of the output stands still and nothing sounds.
- *   So whether it plays is read from that clock alone, and one that stands is replaced by a new one.
- * - When a microphone opens it stops speaking, and it doesn't speak into an open one.
+ * - A conversation: they dictate, tap Send, and it answers aloud, each time. Dictation first: a second sound output beside an open microphone may cost
+ *   an iPhone the microphone. So ours is closed before one opens (dictate.js says so: 'summary:microphone'), and the tap on Send makes a new one. Never
+ *   is one suspended and resumed: Safari's engine then says "running" while the clock of the output stands still and nothing sounds. So whether it plays
+ *   is read from that clock alone, and one that stands is replaced once.
+ * - No output of ours either while the loudspeaker is off or Auto's page isn't in front; the next tap there makes one.
+ * - One answer after the other, each to its last word: a new one waits until the one before is over.
  * - Silence beats everything: a tap, a key, a microphone, the page left or hidden. Nothing is said later instead; a tap on the loudspeaker says what was missed.
  * - What became of each answer goes to the dashboard's log, never a word of it. */
 (function () {
@@ -20,9 +22,11 @@
     return fetch('/api/auto/' + path, { method: way, credentials: 'same-origin', cache: 'no-store', signal: signal, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
   }
   function make(o) {
-    var here = false, aloud = false, known = null, touched = 0, woke = 0, now = null, ctx = null, clock = [], dead = false, busy = false, missed = null;
+    var here = false, aloud = false, known = null, touched = 0, woke = 0, now = null, ctx = null, clock = [], dead = false, busy = false, missed = null, sent = 0, waits = [], asks = false;
 
     function make_() { var C = window.AudioContext || window.webkitAudioContext, was = ctx; if (!C) return; ctx = new C(); clock = [ctx, -1, 0]; dead = false; if (was && was.state !== 'closed') was.close().catch(function () {}); }
+    /* a microphone opens, the loudspeaker is off, or Auto's page isn't in front: no output of ours */
+    function drop(why) { hush(why); var was = ctx; ctx = null; if (was && was.state !== 'closed') was.close().catch(function () {}); }
     function resumes() { if (ctx && ctx.state !== 'running') ctx.resume().catch(function () {}); }
     /* its clock stood still for a while though it says it runs */
     function stands() { if (!ctx || ctx.state !== 'running') return false; if (clock[1] !== ctx.currentTime) { clock = [ctx, ctx.currentTime, Date.now()]; return false; } return Date.now() - clock[2] > 700; }
@@ -34,8 +38,8 @@
     }
     /* whether it can be heard now; an output that stands is replaced, which some browsers allow without a tap */
     function plays() {
-      if (!ctx) return Promise.resolve(false); resumes();
-      return runs(400).then(function (ok) { if (ok) return true; make_(); resumes(); return runs(400).then(function (ok) { dead = !ok; return ok; }); });
+      var c = ctx; if (!c) return Promise.resolve(false); resumes();
+      return runs(400).then(function (ok) { if (ctx !== c) return false; if (ok) return true; make_(); resumes(); return runs(400).then(function (ok) { dead = !ok; return ok && !!ctx; }); });
     }
     /* A tap silences what is heard. While they still wait for the first sound, a tap calls nothing off: a voice that slept needs ten seconds. */
     function taps() { if (now && now.at) hush('tap'); }
@@ -44,14 +48,14 @@
     }
     function ends(n, end, why) {
       if (now !== n) return; now = null; clearInterval(n.watch); tell(end, why, n); n.gone.abort(); n.parts.forEach(function (p) { try { p.onended = null; p.stop(); } catch (e) { /* it was over */ } });
-      if (end === 'failed' || why === 'microphone') missed = n.id; o.changed();
-      if (end === 'failed' && why !== 'said' && (n.again || why !== 'busy') && o.sorry) o.sorry(why === 'silent');
+      if (end === 'failed' || why === 'microphone') missed = n.id; if (end === 'cut') waits = []; o.changed();
+      if (end === 'failed' && why !== 'said' && (n.again || why !== 'busy') && o.sorry) o.sorry(why === 'silent'); turn();
     }
-    function hush(why) { if (now) ends(now, 'cut', why || 'left'); }
+    function hush(why) { waits = []; if (now) ends(now, 'cut', why || 'left'); }
     function say(a, again) {
-      hush('newer'); if (!ctx || !window.AbortController) return; missed = null;
+      if (!ctx || !window.AbortController) return; missed = null;
       var odd = null, held = [], n = now = { id: a.id, again: !!again, gone: new AbortController(), parts: [], at: 0, from: 0, left: 0, read: false, asked: Date.now(), first: 0, ready: 0, bytes: 0, watch: setInterval(function () {
-        if (o.listening()) hush('microphone'); else if (!o.shows()) hush('left'); else if (document.hidden) hush('hidden'); else if (n.at && stands()) { dead = true; ends(n, 'failed', 'silent'); } }, 80) };
+        if (o.listening()) drop('microphone'); else if (!o.shows()) hush('left'); else if (document.hidden) hush('hidden'); else if (n.at && stands()) { dead = true; ends(n, 'failed', 'silent'); } }, 80) };
       function play(bytes) {
         if (odd) { var j = new Uint8Array(odd.length + bytes.length); j.set(odd); j.set(bytes, odd.length); bytes = j; odd = null; }
         if (bytes.length % 2) { odd = bytes.slice(-1); bytes = bytes.slice(0, -1); } if (!bytes.length) return;
@@ -71,33 +75,43 @@
         return (function next() { return from.read().then(function (p) { if (now !== n) return; if (p.done) { n.read = true; if (!n.first) held = null; done(); return; } comes(p.value); return next(); }); })();
       }).catch(function () { if (now !== n) return; if (n.first) { n.read = true; done(); } else ends(n, 'failed', 'service'); });
     }
+    /* the next one that waits, once nothing is said */
+    function turn() {
+      if (now || asks || !waits.length) return; var a = waits.shift(), why = no();
+      function not(w) { missed = a.id; tell('skipped', w); o.changed(); }
+      if (why) { if (why !== 'off') not(why); turn(); return; } asks = true;
+      plays().then(function (ok) { asks = false; if (now) return; why = no(); if (ok && !why) { say(a); return; } if (why !== 'off') not(why || 'silent'); if (!why && o.sorry) o.sorry(true); turn(); });
+    }
     function look() {
-      return call('GET', 'voice').then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (s) { var was = here + '' + aloud; here = s.here === true; aloud = s.aloud === true; if (was !== here + '' + aloud) o.changed(); }, function () {});
+      return call('GET', 'voice').then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (s) { var was = here + '' + aloud; here = s.here === true; aloud = s.aloud === true; if (!aloud) drop('left'); if (was !== here + '' + aloud) o.changed(); }, function () {});
     }
     function wake() { if (here && aloud && Date.now() - woke > WAKE) { woke = Date.now(); call('POST', 'wake').catch(function () {}); } }
     /* why it isn't said now; '' when it is */
     function no() { return !here || !aloud ? 'off' : !o.shows() ? 'left' : document.hidden ? 'hidden' : o.listening() ? 'microphone' : Date.now() - touched >= TOUCHED ? 'elsewhere' : ''; }
 
-    /* any tap while Auto's page stands in front, Send as well; only the tap that opens the microphone makes none */
-    function loose(e) { if (aloud && o.shows() && !(e.target.closest && e.target.closest('.mic'))) sound(); }
+    /* any tap while Auto's page stands in front; while a microphone is open only the one that sends, and never the one that opens it */
+    function loose(e) {
+      var at = function (q) { return !!(e.target.closest && e.target.closest(q)); }; if (!aloud || !o.shows() || at('.mic')) return;
+      if (o.listening()) { if (!at('.send') && !(e.key === 'Enter' && at('.ed'))) return; sent = Date.now(); } sound();
+    }
+    /* the app's own microphone says nothing before it opens. After Send ours stands beside one for the moment it takes to close */
+    setInterval(function () { if (ctx && o.listening() && Date.now() - sent > 3000) drop('microphone'); }, 200);
     ['pointerdown', 'keydown'].forEach(function (k) { addEventListener(k, function (e) { touched = Date.now(); loose(e); if (!(e.target.closest && e.target.closest('.au-v'))) taps(); }, { capture: true, passive: true }); });
     ['touchend', 'click'].forEach(function (k) { addEventListener(k, loose, { capture: true, passive: true }); });      /* what an iPhone takes for a tap */
     /* a finger elsewhere in the app, around this page */
     try { if (window.parent !== window) window.parent.addEventListener('pointerdown', taps, { capture: true, passive: true }); } catch (e) { /* not ours */ }
-    document.addEventListener('visibilitychange', function () { if (document.hidden) hush('hidden'); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', function () { hush('left'); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) hush('hidden'); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', function () { drop('left'); });
     /* it sleeps after ten minutes and needs as many seconds to wake: not while they sit in front of it */
-    setInterval(function () { if (o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED) wake(); }, 30e3); addEventListener('summary:microphone', function () { hush('microphone'); });
+    setInterval(function () { if (o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED) wake(); }, 30e3); addEventListener('summary:microphone', function () { sent = 0; drop('microphone'); });
 
     return {
-      hush: hush, left: function () { hush('left'); }, speaking: function () { return !!now; },
+      hush: hush, left: function () { drop('left'); }, speaking: function () { return !!now; },
       opened: function () { look().then(wake); },
-      heard: function (a) {
-        var at = a ? a.at : ''; if (known === null) { known = at; return; }        /* what stood here when the page came isn't new */
-        if (!a || !(at > known)) return; known = at;
-        var why = Math.abs(Date.now() - Date.parse(at)) < FRESH ? no() : 'old'; if (why === 'off') return;
-        function not(w) { missed = a.id; tell('skipped', w); o.changed(); }
-        if (why) { not(why); return; }
-        plays().then(function (ok) { if (known !== at) return; why = no(); if (ok && !why) { say(a); return; } not(why || 'silent'); if (!why && o.sorry) o.sorry(true); });
+      heard: function (all) {
+        all = [].concat(all || []); var last = all.length ? all[all.length - 1].at : ''; if (known === null) { known = last; return; }        /* what stood here when the page came isn't new */
+        all.filter(function (a) { return a.at > known; }).forEach(function (a) {
+          if (Math.abs(Date.now() - Date.parse(a.at)) < FRESH) waits.push(a); else if (!no()) tell('skipped', 'old'); });
+        if (last > known) known = last; turn();
       },
       sign: function (a) {
         if (!here || !a) return null; var b = document.createElement('button'), on = aloud; b.type = 'button'; b.className = 'au-x au-v' + (!now ? '' : now.at ? ' now_' : ' soon_');
@@ -105,9 +119,9 @@
         b.innerHTML = '<i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/>' + (on ? '<path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>' : '<path d="M16 9.500l5 5M21 9.500l-5 5"/>') + '</svg></i>';
         b.onclick = function (e) {
           e.stopPropagation(); if (busy) return; if (now) { taps(); return; }        /* it speaks: this is silence, not off for good */
-          sound(); if (aloud && missed === a.id) { if (!o.listening()) say(a, true); return; }        /* what they missed, not off */
+          if (!o.listening()) sound(); if (aloud && missed === a.id) { if (!o.listening()) { hush('newer'); say(a, true); } return; }        /* what they missed, not off */
           busy = true; var to = !aloud;
-          call('PUT', 'choice', { aloud: to }).then(function (r) { if (!r.ok) throw 0; busy = false; aloud = to; o.changed(); if (to) { woke = 0; wake(); if (!o.listening()) say(a, true); } }).catch(function () { busy = false; });
+          call('PUT', 'choice', { aloud: to }).then(function (r) { if (!r.ok) throw 0; busy = false; aloud = to; if (!to) drop('tap'); o.changed(); if (to) { woke = 0; wake(); if (!o.listening()) { hush('newer'); say(a, true); } } }).catch(function () { busy = false; });
         };
         return b;
       },
