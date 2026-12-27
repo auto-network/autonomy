@@ -20,6 +20,7 @@ from typing import Mapping, Sequence
 
 from tools.dashboard import service_publication
 from tools.graph.schemas.namespace_reservation import validate_reservation_key
+from tools.network.registry.domains import is_managed_domain, is_platform_name
 
 
 ADMIN_SOCKET = "/run/autonomy-service-gateway/admin.sock"
@@ -32,8 +33,8 @@ _HOST_RE = re.compile(
     rf"^(?P<app>{_LABEL})\.(?P<persona>{_LABEL})\.serve\.auto\.network$"
 )
 # A Service directly under an organization-owned delegated zone: the app
-# label plus a zone of at least three labels (the registry's floor), never
-# anything under auto.network (those are persona hosts, matched above).
+# label plus a zone of at least three labels (the registry's floor). In the
+# network's own domains that zone is a name it gives out (registry/domains.py).
 _ZONE_HOST_RE = re.compile(rf"^(?P<app>{_LABEL})(?:\.{_LABEL}){{3,}}$")
 
 
@@ -42,7 +43,7 @@ def _valid_service_hostname(hostname: object) -> bool:
         return False
     if _HOST_RE.fullmatch(hostname) is not None:
         return True
-    if hostname.endswith(".auto.network"):
+    if is_platform_name(hostname) and not is_managed_domain(hostname.partition(".")[2]):
         return False
     return _ZONE_HOST_RE.fullmatch(hostname) is not None
 _SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

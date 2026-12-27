@@ -26,6 +26,7 @@ from tools.graph.schemas import serve_zone as sz
 from tools.graph.schemas.registry import SchemaValidationError
 from tools.graph.schemas.service_certificate import ServiceCertificateV1
 from tools.network.registry import relay
+from tools.network.registry.domains import NAME_DOMAINS
 
 ZONE = "autonomy.toolroom.example"
 PERSONA = "persona-66687aadf862bd776c8f"
@@ -303,6 +304,15 @@ def test_gateway_accepts_zone_hosts_and_still_rejects_the_old_bad_shapes():
                 f"themes.{ZONE}\nreverse_proxy attacker:80", "", None):
         assert not service_gateway._valid_service_hostname(bad)
     assert service_gateway._validate_unavailable_hostname(f"themes.{ZONE}") == f"themes.{ZONE}"
+
+
+@pytest.mark.parametrize("ending", NAME_DOMAINS)
+def test_the_gateway_serves_a_name_under_every_ending(ending):
+    host = f"dashboard.maya-vale.{ending}"
+    assert service_gateway._valid_service_hostname(host)
+    assert host in service_gateway.render_caddyfile([], paused_hosts=[host])
+    for bad in (f"maya-vale.{ending}", ending, f"x.dashboard.maya-vale.{ending}"):
+        assert not service_gateway._valid_service_hostname(bad) or bad.endswith(".serve.auto.network")
 
 
 def test_gateway_hostname_for_a_zone_reservation_comes_from_the_row(monkeypatch):

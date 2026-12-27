@@ -56,14 +56,15 @@ def test_the_same_ten_words_under_all_three_domains():
         for word in "home serve host hub base run build make live share".split()}
 
 
-@pytest.mark.parametrize("ending", ["home.auto.network", "share.taplink.net"])
+@pytest.mark.parametrize("ending", [e for e in domains.NAME_DOMAINS if e.partition(".")[2] != "uni.lat"
+                                    and e != domains.BASE_DOMAIN])
 def test_a_name_under_the_other_two_domains_too(app, maya, ben, ending):
     with maya.connected() as mine, ben.connected() as his:
         zone = name(mine, "claim", "maya12", ending)["zone"]
         assert zone == f"maya12.{ending}" and publish(mine, zone)["ok"]
         assert name(his, "claim", "maya12", ending)["why"] == "taken"
         # One for each domain: under auto.network serve counts as well.
-        other = "serve." + domains.root_of(ending)
+        other = ("serve." if not ending.startswith("serve.") else "home.") + domains.root_of(ending)
         assert name(mine, "claim", "robin12", other)["why"] == "have_one"
         assert name(mine, "claim", "maya12", HOME)["free"] is True
 

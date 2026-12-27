@@ -405,3 +405,22 @@ def test_an_unfinished_set_ups_name_under_a_word_comes_back(api, network):
     given = network.ask(network.ben, "serve.name.check", {"name": "maya12", "under": "home.uni.lat"})
     assert given["free"] is False
     assert own_name._try_with_ticket("serve.name.check", "maya12", "home.uni.lat", 4)["free"] is True
+
+
+@pytest.mark.parametrize("ending", own_name.DOMAINS)
+def test_from_the_choice_to_the_gateway_under_every_ending(api, network, ending):
+    """What the choice stores is taken by every place that reads it later."""
+    from tools.dashboard import service_certificate, service_gateway
+    from tools.graph.schemas.serve_zone import validate_zone_value
+    from tools.network.passkey_gate import gate_rp_id
+    from tools.network.registry.domains import is_managed_domain
+
+    row = publish(api, name="maya12", domain=ending).json()["remote_access"]
+    zone, host = f"maya12.{ending}", f"home.maya12.{ending}"
+    assert row["origin"] == f"https://{host}"
+    assert service_gateway.reservation_hostname("personal", row["reservation_id"]) == host
+    assert host in service_gateway.render_caddyfile([], paused_hosts=[host])
+    assert validate_zone_value(zone) == zone and is_managed_domain(zone)
+    assert gate_rp_id(host) == zone
+    if ending != "serve.auto.network":
+        assert service_certificate._zone_kwargs_for_apex(zone) == {"zone": zone}
