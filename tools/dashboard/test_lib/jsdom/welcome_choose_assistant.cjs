@@ -222,9 +222,10 @@ async function main(){
   assert.equal(appV.displayNo(3),3);
   assert.equal(appV.displayNo('vault'),4);
   assert.equal(appV.displayNo(5),6);
-  // The question is asked only once a restart obeys it (review,
-  // 2026-12-23): until then the Autonomy Network path explains and stores
-  // nothing, like the others.
+  // The question has its own screen on the network. Switched off, the vault
+  // is only explained and nothing is stored, like on the other ways.
+  assert.equal(appV.vaultAsks(),true);
+  appV.vaultQuestionLive=false;
   assert.equal(appV.vaultAsks(),false);
   const postsV=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
   appV.vaultContinue();

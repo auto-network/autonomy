@@ -1,108 +1,90 @@
-/** "Let's find your dashboard a home": one choice on each screen, and the trail
- * back, through the real welcomeApp(). */
-const { it } = require('node:test');
+// Step 1 of the set-up: how one connects to the dashboard, one screen at a
+// time, and the address on the network.
+const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { runInThisContext } = require('node:vm');
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
-const WORDS = ['serve', 'home', 'build'], DOMAINS = ['auto.example', 'uni.example', 'tap.example'];
-const ALL = DOMAINS.flatMap((d) => WORDS.map((w) => w + '.' + d));
+const page = read('templates/partials/welcome-walk.html');
+const ALL = ['home.auto.network', 'share.auto.network', 'home.uni.lat', 'share.uni.lat', 'home.taplink.net', 'share.taplink.net'];
 
-function page({ domains = ALL, mine = null } = {}) {
-  global.window = {};
-  global.location = { hostname: 'localhost', search: '', hash: '' };
-  runInThisContext(read('static/js/pages/welcome-home.js'));
+function app(over) {
+  global.window = global.window || { scrollTo() {}, location: {} };
+  delete require.cache[require.resolve('../static/js/pages/welcome-home.js')];
+  delete require.cache[require.resolve('../static/js/pages/welcome-walk.js')];
   delete require.cache[require.resolve('../static/js/pages/welcome.js')];
-  const p = require('../static/js/pages/welcome.js').welcomeApp();
-  p.checkReachName = () => {};
-  p.names = { state: 'not_asked', domains, mine };
-  p.reachName = 'maya-chen'; p.reachMachine = 'studio';
-  return p;
+  require('../static/js/pages/welcome-home.js');
+  require('../static/js/pages/welcome-walk.js');
+  const a = require('../static/js/pages/welcome.js').welcomeApp();
+  a.walkTop = () => {};
+  a.checkReachName = function () { this.reachNameCheck = { state: 'free' }; };
+  return Object.assign(a, { newOrder: true, heldName: 'Maya Chen' }, over);
 }
-const at = (p) => [p.homeScreen(), p.homeTrail().map((t) => t.label).join(' > ')];
 
-it('the network, a domain, the name: each choice joins the trail, and a tap on it leads back there', () => {
-  const p = page();
-  assert.deepEqual([...at(p), p.homeTitle()], ['way', '', 'Let\u2019s find your dashboard a home']);
-  p.homeWay('autonomy');
-  assert.deepEqual([...at(p), p.homeTitle(), p.homeExample()], ['kind', 'Autonomy Network', 'What kind of address?', 'maya-chen.home.auto.example']);
-  p.homeKind = 'premium'; assert.equal(p.homeExample(), 'maya-chen.uni.example');
-  p.homeKind = 'custom'; assert.equal(p.homeExample(), 'home.your-domain.com');
-  p.homeKindChosen();                       // looked at Custom: it goes on with a free address
-  assert.deepEqual(at(p), ['domain', 'Autonomy Network > Free']);
-  assert.deepEqual(p.homeBases(), DOMAINS);
-  assert.equal(p.homeEnding('uni.example'), 'home.uni.example', 'home stands there first');
-  p.homeDomain('uni.example');
-  assert.deepEqual([...at(p), p.homeWords(), p.reachNameAddress()], ['name', 'Autonomy Network > Free > uni.example', WORDS, 'studio.maya-chen.home.uni.example']);
-  assert.deepEqual(p.homeAddressParts(), ['studio.', 'maya-chen.', 'home.', 'uni.example'], 'no line breaks inside a domain');
-  p.chooseEnding('build.uni.example');
-  p.homeBack('domain');
-  assert.deepEqual(at(p), ['domain', 'Autonomy Network > Free']);
-  p.homeDomain('tap.example');
-  assert.equal(p.reachNameAddress(), 'studio.maya-chen.build.tap.example', 'the word chosen before goes along');
-  p.homeBack('kind');
-  assert.deepEqual(at(p), ['kind', 'Autonomy Network']);
-  p.homeBack('way');
-  assert.deepEqual([...at(p), p.reachChoice], ['way', '', '']);
+test('until the domains are known the page waits, and no screen changes under a finger', async () => {
+  const a = app(); let go;
+  a.loadNames = () => new Promise((r) => { go = r; });
+  const tapped = a.homeWay('autonomy');
+  assert.equal(a.homeScreen(), 'wait');
+  a.names = { state: 'ready', domains: ALL, mine: null }; go(); await tapped;
+  assert.equal(a.homeScreen(), 'address');
 });
 
-it('the other two ways are one screen each', () => {
-  const p = page();
-  p.homeWay('tailscale');
-  assert.deepEqual(at(p), ['vpn', 'Tailscale / Private VPN']);
-  p.homeBack('way'); p.homeWay('local');
-  assert.deepEqual([...at(p), p.reachCanSubmit()], ['local', 'Local machine only', true]);
+test('it begins with home where the network has it, and with what there is otherwise', async () => {
+  const a = app({ names: { domains: ['serve.auto.network'].concat(ALL) } });
+  await a.homeWay('autonomy'); assert.equal(a.reachEnding(), 'home.auto.network');
+  a.chooseEnding('share.uni.lat'); await a.homeWay('autonomy'); assert.equal(a.reachEnding(), 'share.uni.lat', 'a choice stays');
+  const b = app({ names: { domains: ['serve.auto.network'] } });
+  await b.homeWay('autonomy'); assert.equal(b.reachEnding(), 'serve.auto.network');
 });
 
-it('nothing is asked where there is nothing to choose: one domain, or a name they have already', () => {
-  for (const [names, end] of [[{ domains: ['serve.auto.example'] }, 'serve.auto.example'], [{ mine: 'maya-chen' }, 'serve.auto.example']]) {
-    const p = page(names);
-    p.homeWay('autonomy'); if (!names.mine) p.homeKindChosen();
-    assert.deepEqual([p.homeScreen(), p.reachEnding()], ['name', end]);
-    p.homeBack('domain');
-    assert.equal(p.homeScreen(), 'name');
-  }
+test('the address is the computer, the name, the subdomain and the domain, and the edited part is lit', () => {
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'Maya-Chen', reachMachine: 'studio', homeFocus: 'word' });
+  const text = () => a.homeParts().map((p) => p.text).join('.');
+  assert.equal(text(), 'studio.maya-chen.home.auto.network');
+  assert.deepEqual(a.homeParts().filter((p) => p.on).map((p) => p.id), ['word']);
+  a.chooseEnding('share.' + a.homeBase()); assert.equal(text(), 'studio.maya-chen.share.auto.network');
+  a.chooseEnding(a.homeEnding('uni.lat')); assert.equal(text(), 'studio.maya-chen.share.uni.lat', 'the word stays with another domain');
+  a.reachName = ''; assert.equal(a.homeParts()[1].none, true);
 });
 
-it('until the domains are known the page waits, and no screen changes under a finger', async () => {
-  const p = page();
-  p.names = null;
-  let answered; p.loadNames = () => new Promise((done) => { answered = (names) => { p.names = names; done(); }; });
-  p.homeWay('autonomy'); const chosen = p.homeKindChosen();
-  assert.deepEqual([...at(p), p.homeTitle()], ['wait', 'Autonomy Network > Free', 'Which domain?']);
-  answered({ state: 'not_asked', domains: ALL, mine: null }); await chosen;
-  assert.equal(p.homeScreen(), 'domain');
-  // No answer at all: on with what is known, never waiting for good.
-  const q = page(); q.names = null; q.loadNames = async () => {};
-  q.homeWay('autonomy'); await q.homeKindChosen();
-  assert.equal(q.homeScreen(), 'name');
+test('what is known of the name stands with the address, and nothing where nothing is known', () => {
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya-chen' });
+  a.reachNameCheck = { state: 'not_asked' }; assert.equal(a.homeSays(), '');
+  a.reachNameCheck = { state: 'free' }; assert.equal(a.homeSays(), 'Available');
+  a.reachNameCheck = { state: 'taken' }; assert.equal(a.homeSays(), 'Taken. Try another.'); assert.equal(a.homeTone(), 'bad');
 });
 
-it('a network with fewer domains: said, with the one it has, and Continue takes it', () => {
-  const p = page({ domains: ['serve.auto.example'] });
-  p.homeWay('autonomy');
-  p.reachMachineCheck = { ok: true, label: 'studio' };
-  p.reachNameCheck = { name: 'maya-chen', state: 'ending' };
-  assert.deepEqual([p.reachNameText(), p.reachCanSubmit()], ['This network only offers serve.auto.example. Continue with it?', true]);
-  p.names.domains = ALL;
-  assert.equal(p.reachNameText(), 'That domain can\u2019t be had here. Choose another.');
+test('Premium shows what it gives and sells nothing; both ways lead back to a free address', () => {
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya-chen' });
+  a.homeTab('premium'); assert.equal(a.homeScreen(), 'premium');
+  a.homePanel = 'later'; assert.equal(a.homeScreen(), 'later');
+  a.homeFree(); assert.equal(a.homeScreen(), 'address'); assert.equal(a.homeKind, 'free');
+  a.homeTab('own'); assert.equal(a.homeScreen(), 'address'); assert.equal(a.homeKind, 'own');
+  assert.equal(a.reachEnding(), 'home.auto.network', 'the free address is untouched');
 });
 
-it('no way back while the address is being made', () => {
-  const p = page();
-  p.homeWay('autonomy'); p.homeKindChosen(); p.homeDomain('uni.example');
-  p.reachBusy = true; p.homeBack('way');
-  assert.deepEqual(at(p), ['name', 'Autonomy Network > Free > uni.example']);
+test('the other two ways are one screen each, and the trail leads back unless something is being made', () => {
+  const a = app();
+  a.homeWay('tailscale'); assert.equal(a.homeScreen(), 'vpn');
+  a.reachBusy = true; a.homeBack(); assert.equal(a.homeScreen(), 'vpn');
+  a.reachBusy = false; a.homeBack(); assert.equal(a.homeScreen(), 'way');
+  a.homeWay('local'); assert.equal(a.homeScreen(), 'local');
 });
 
-it('the first screen says the settled words', () => {
-  const text = read('templates/pages/welcome.html');
+test('the settled words stand as they are', () => {
   for (const words of [
+    'Your agentic operating system is now ready.',
+    'Direct a team of superintelligent agents, powered by your existing Claude, ChatGPT and Grok subscriptions.',
+    'A knowledge graph learns your styles and preferences, so agents work the way you want, every time.',
+    'Autonomy runs on your own devices, not in the cloud. You host the service, and you hold all the keys.',
+    'Autonomy is an open platform that your agents can customize and grow to meet your every need.',
+    'Just a few quick steps to get online.',
     'Choose how you will securely access your agents and your data from anywhere.',
-    '<b>Autonomy Network</b><span>Use a public address to reach your dashboard, which also lets you connect, share, and publish content online directly from your own devices.</span>',
-    '<b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span>',
-    '<b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span>',
-  ]) assert.ok(text.includes(words), words);
+    'Use a public address to reach your dashboard, which also lets you connect, share, and publish content online directly from your own devices.',
+    'Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.',
+    'Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.',
+    'Custom domains are freely supported and can be set up once Autonomy is fully installed.',
+  ]) assert.ok(page.includes(words), words);
 });

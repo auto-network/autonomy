@@ -32,7 +32,7 @@ it('the invited step never shows the link\'s organization id as its name', () =>
   const fs = require('node:fs');
   const src = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'pages', 'welcome.js'), 'utf8');
   assert.doesNotMatch(src, /inviteName\s*=\s*(org|q\.get\('org'\))/);
-  const html = fs.readFileSync(path.join(__dirname, '..', 'templates', 'pages', 'welcome.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'templates', 'partials', 'welcome-walk.html'), 'utf8');
   assert.match(html, /'You’re invited to an organization\.'/);
   assert.equal(page.inviteName, '');
 });

@@ -32,7 +32,7 @@ function welcomeApp() {
     passkeysForHost: 0,
     hasRecovery: true,         // read from the identity ceremony; unknown blocks nothing
     // Flip once a restart obeys vault_remote_unlock (its own piece, after landing B).
-    vaultQuestionLive: false,
+    vaultQuestionLive: true,
     recoveryRead: false,       // the recovery code was really read (never assumed)
     signinCopied: '',          // what Copy said: Copied, or couldn't
     // "Just me for now": step 4 resolves without an
@@ -257,7 +257,8 @@ function welcomeApp() {
       // Never behind a page that stands before the steps (coming back): the
       // countdown is seen only at its step, and whoever is typing a recovery
       // code would be carried off. It begins when that page has gone.
-      if (this.comeBack || this.handoffTimer || !this.handoffReady()) return;
+      // The walk's page says the address is ready and waits for the tap.
+      if (this.walkScreen || this.comeBack || this.handoffTimer || !this.handoffReady()) return;
       this.handoffSeconds = 5;
       this.handoffTimer = setInterval(function () {
 
@@ -477,6 +478,7 @@ function welcomeApp() {
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       this.takeUpBegun();
+      if (this.walkBegin) this.walkBegin();
       if (this.comeBackHolds) this.comeBackHolds();
       // New order: the hold a link brought is taken out of the address line
       // before anything asks how the set-up stands.
@@ -1950,6 +1952,7 @@ function welcomeApp() {
         // The first session puts its first question on the front page, so
         // that is where the person goes, not the session's own view.
         this.forgetFirstSession();
+        if (this.walkSendWish) await this.walkSendWish();
         await this.recordFinished();
         location.assign('/summary');
         return;
@@ -2008,6 +2011,7 @@ function welcomeApp() {
     },
   }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {},
      (typeof window !== 'undefined' && window.AutonomyWelcomeHome) || {},
+     (typeof window !== 'undefined' && window.AutonomyWelcomeWalk) || {},
      (typeof window !== 'undefined' && window.AutonomyWelcomeWays) || {});
 }
 

@@ -55,6 +55,13 @@
     ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 'Share notes, slides, designs and entire folders'],
     ['M3 3.5h18v6H3zM3 14.5h18v6H3zM6.5 6.5h.01M6.5 17.5h.01M10 6.5h5M10 17.5h5', 'Run sessions on shared computers'],
   ];
+  // These words are settled. Don't change them without asking.
+  var PRIVACY = [
+    ['End-to-end encrypted', 'None of your traffic can be seen by the relay.'],
+    ['Direct connectivity preferred', 'Connections are established directly between your machines whenever possible, bypassing the relay.'],
+    ['Privacy protected', 'Only your IP address and domain name can be seen by the relay server.'],
+    ['No PII or tracking', 'Only your total network bandwidth is recorded, for billing.'],
+  ];
   var MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
     'stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>';
   var LOCK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">' +
@@ -303,11 +310,8 @@
             '<h1 class="ob-title">Connect with the Autonomy Network relay</h1>' +
             (WHY[opts.reason] ? '<p class="ob-lede">' + esc(WHY[opts.reason]) + '</p>' : '') +
             '<div class="ro-feats">' + FEATURES.map(featureHtml).join('') + '</div>' +
-            '<p class="ro-e2e">' + LOCK + '<span><b>End-to-end encrypted.</b> Only you and the people you share with can read it.</span></p>' +
-            '<details class="ob-tech"><summary>What auto.network can see</summary><ul>' +
-            '<li>That this dashboard exists, and its address.</li>' +
-            '<li>When your computers are online, and their internet address.</li>' +
-            '<li>How much data passes through.</li></ul></details>';
+            '<h2 class="ro-head">Privacy</h2><dl class="ro-priv" data-testid="registry-offer-privacy">' + PRIVACY.map(function (p) {
+              return '<dt>' + p[0] + '</dt><dd>' + p[1] + '</dd>'; }).join('') + '</dl>';
         var primary = failed ? 'Try again' : 'Confirm';
         var secondary = failed ? 'Continue without it' : 'Go back';
         el.className = 'ob-theme';
