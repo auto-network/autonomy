@@ -102,6 +102,7 @@ it('the loudspeaker: not there without a voice; a tap switches on and says what 
 const TAPS = ['pointerdown', 'touchend', 'click', 'keydown'];
 const tapped = (el = w.document.body) => TAPS.forEach((k) => el.dispatchEvent(new w.Event(k, { bubbles: true })));
 
+const hides = (x) => { Object.defineProperty(w.document, 'hidden', { value: x, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
 const open = () => ctxs.filter((c) => c.state !== 'closed').length;
 const send = () => { let b = w.document.querySelector('.send'); if (!b) { b = w.document.createElement('button'); b.className = 'send'; w.document.body.append(b); } tapped(b); };
 it('a conversation: they dictate, send, and it answers aloud, each time; no output of ours while they dictate, a new one from the tap on Send', async () => {
@@ -133,6 +134,7 @@ for (const [why, goes, back] of [
   ['the loudspeaker is off', async () => { const b = v.sign(answer('x')); w.document.getElementById('line').replaceChildren(b); touch(b); b.click(); await tick(); }, async () => { server.aloud = true; v.opened(); await tick(); }],
   ['they switched it off elsewhere', async () => { server.aloud = false; v.opened(); await tick(); }, async () => { server.aloud = true; v.opened(); await tick(); }],
   ['Auto\'s page is left', async () => { page.shows = false; v.left(); }, async () => { page.shows = true; }],
+  ['they look at another page', async () => { hides(true); }, async () => { hides(false); await tick(); }],
   ['the page goes', async () => w.dispatchEvent(new w.Event('pagehide')), async () => {}],
 ]) {
   it('when ' + why + ' no output of ours stands beside a dictation; back there, after a tap, it speaks', async () => {
@@ -141,6 +143,10 @@ for (const [why, goes, back] of [
     await back(); tapped(); assert.equal(open(), 1); v.heard(answer('a9', 0)); await tick(); assert.equal(said().length, 1); assert.equal(played.length, 2);
   });
 }
+
+it('back from another page without a tap: the next answer is heard where the browser allows it', async () => {
+  hides(true); await tick(); hides(false); await tick(); assert.equal(open(), 0); v.heard(answer()); await tick(); assert.equal(open(), 1); assert.equal(played.length, 2);
+});
 
 it('left while it is asked whether it plays: no output comes back by itself', async () => {
   ctxs[0].still = true; v.heard(answer()); await tick(50); page.shows = false; v.left(); await tick(900); assert.equal(open(), 0); assert.deepEqual(said(), []);

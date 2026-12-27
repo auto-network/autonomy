@@ -11,7 +11,8 @@
  *   an iPhone the microphone. So ours is closed before one opens (dictate.js says so: 'summary:microphone'), and the tap on Send makes a new one. Never
  *   is one suspended and resumed: Safari's engine then says "running" while the clock of the output stands still and nothing sounds. So whether it plays
  *   is read from that clock alone, and one that stands is replaced once.
- * - No output of ours either while the loudspeaker is off or Auto's page isn't in front; the next tap there makes one.
+ * - No output of ours either while the loudspeaker is off or Auto's page isn't in front; the next tap there makes one, or
+ *   the next answer where the browser allows it.
  * - One answer after the other, each to its last word: a new one waits until the one before is over.
  * - Silence beats everything: a tap, a key, a microphone, the page left or hidden. Nothing is said later instead; a tap on the loudspeaker says what was missed.
  * - What became of each answer goes to the dashboard's log, never a word of it. */
@@ -38,7 +39,7 @@
     }
     /* whether it can be heard now; an output that stands is replaced, which some browsers allow without a tap */
     function plays() {
-      var c = ctx; if (!c) return Promise.resolve(false); resumes();
+      if (!ctx) make_(); var c = ctx; if (!c) return Promise.resolve(false); resumes();
       return runs(400).then(function (ok) { if (ctx !== c) return false; if (ok) return true; make_(); resumes(); return runs(400).then(function (ok) { dead = !ok; return ok && !!ctx; }); });
     }
     /* A tap silences what is heard. While they still wait for the first sound, a tap calls nothing off: a voice that slept needs ten seconds. */
@@ -100,7 +101,7 @@
     ['touchend', 'click'].forEach(function (k) { addEventListener(k, loose, { capture: true, passive: true }); });      /* what an iPhone takes for a tap */
     /* a finger elsewhere in the app, around this page */
     try { if (window.parent !== window) window.parent.addEventListener('pointerdown', taps, { capture: true, passive: true }); } catch (e) { /* not ours */ }
-    document.addEventListener('visibilitychange', function () { if (document.hidden) hush('hidden'); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', function () { drop('left'); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) drop('hidden'); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', function () { drop('left'); });
     /* it sleeps after ten minutes and needs as many seconds to wake: not while they sit in front of it */
     setInterval(function () { if (o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED) wake(); }, 30e3); addEventListener('summary:microphone', function () { sent = 0; drop('microphone'); });
 
