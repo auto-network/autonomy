@@ -1,4 +1,5 @@
 """The review of the documents sessions write (document_review.py)."""
+import asyncio
 import json
 import threading
 import time
@@ -212,6 +213,9 @@ def wired(room, monkeypatch):
     monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", room.svc)
     monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
     monkeypatch.setattr(runtime, "_PASSED_ON_FROM", {})
+    monkeypatch.setattr(runtime, "_LEFT_FROM", {})
+    monkeypatch.setattr(runtime, "_reviews_there", lambda org, ref, ask=True: room.theirs)
+    room.theirs = True
     monkeypatch.setattr(runtime, "document_review_on", lambda org: room.on)
     monkeypatch.setattr(dashboard_db, "get_tmux_name", lambda by: "writer" if by == "writer" else "")
     room.cards = []
@@ -246,6 +250,7 @@ def later(monkeypatch):
 def test_what_another_machine_left_unread_is_read_here_and_told_there(wired, later):
     runtime.review_new_documents("autonomy")
     note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    runtime.review_new_documents("autonomy")
     later(240)
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == 1                        # not yet: that machine may be at it
@@ -254,6 +259,63 @@ def test_what_another_machine_left_unread_is_read_here_and_told_there(wired, lat
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == 2
     assert wired.told[-1][0] == "far@alpha" and note[:12] in wired.told[-1][1]
+
+
+def test_a_machine_that_does_not_review_is_not_waited_for(wired, monkeypatch):
+    monkeypatch.setattr(runtime, "_session_by_uuid", lambda org, by: f"{by}@alpha" if by else "")
+    monkeypatch.setattr(runtime, "_here", lambda ref: "")
+    wired.theirs = False
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 2 and [n for _r, n in wired.told if note[:12] in n]
+    wired.theirs, wired.awake = None, False                     # it can't be told: as if it did
+    ops.create_note(TEXT, org="autonomy", session_id="far")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 2
+    wired.theirs = False                                        # and a list that waited goes out as soon as its writer works
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 3 and len(wired.told) == 2
+    wired.awake = True
+    runtime.review_new_documents("autonomy")
+    assert len(wired.told) == 3
+
+
+def test_a_machine_is_asked_once_a_day_whether_it_reviews(monkeypatch, later):
+    from tools.dashboard import remote_api
+    from tools.dashboard.plugins.summary import addresses
+    asked, answer = [], [None]
+
+    async def call_json(target, method, path, **kw):
+        asked.append((target, path))
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    monkeypatch.setattr(remote_api, "call_json", call_json)
+    monkeypatch.setattr(runtime, "_run", lambda coro, timeout=0: asyncio.run(coro))
+    monkeypatch.setattr(addresses, "at", lambda ref: (remote_api.FLEET, "pub"))
+    monkeypatch.setattr(runtime, "_REVIEWS_THERE", {})
+    there = lambda **kw: runtime._reviews_there("autonomy", "far@alpha", **kw)     # noqa: E731
+    assert there(ask=False) is None and not asked
+    day, minutes = runtime._ASKED_AGAIN_S + 1, runtime._SILENT_AGAIN_S + 1
+    steps = [((None, None, {"refusal": "unreachable"}), None, minutes), (OSError("gone"), None, minutes), ((500, None, {}), None, minutes),
+             ((None, None, {"refusal": remote_api.ROUTE_NOT_REMOTE}), False, day), ((404, None, {}), False, day),
+             ((200, {"reviews": []}, {}), False, day), ((200, {"reviews": ["autonomy"]}, {}), True, day)]
+    now = 0
+    for n, (got, known, again) in enumerate(steps, 1):
+        answer[0] = got
+        assert there() is known and there() is known and there(ask=False) is known and len(asked) == n
+        now += again
+        later(now)
+    assert asked[0] == ((remote_api.FLEET, "pub"), "/api/summary/documents/local")
+
+
+@pytest.mark.parametrize("who,status", [(OPERATOR, 200), (SESSION, 403)])
+def test_what_a_machine_says_of_its_reviews(monkeypatch, who, status):
+    c, _e = client(who, monkeypatch)
+    monkeypatch.setattr(runtime, "orgs_now", lambda: SimpleNamespace(unattended=("autonomy", "anchore")))
+    monkeypatch.setattr(runtime, "document_review_on", lambda org: org == "autonomy")
+    r = c.get("/api/summary/documents/local")
+    assert r.status_code == status and (status != 200 or r.json() == {"reviews": ["autonomy"]})
 
 
 def test_what_the_other_machine_has_read_is_not_read_again(wired, later):
@@ -289,7 +351,41 @@ def test_an_old_note_linked_on_a_card_of_another_machine_is_read_here(wired, lat
     monkeypatch.setattr(runtime, "_here", lambda ref: "")
     wired.cards = [("k", {"state": "shown", "session_ref": "far@alpha", "links": [{"href": f"/graph/{note[:12]}"}]})]
     runtime.review_new_documents("autonomy")
+    assert not wired.asked                              # that machine sees the card in the same second
+    later(7200 + 360)
+    runtime.review_new_documents("autonomy")
     assert len(wired.asked) == 1 and wired.told[0][0] == "far@alpha"
+
+
+def test_a_failed_reading_of_another_machines_note_is_first_its_own_to_repeat(wired, later):
+    runtime.review_new_documents("autonomy")
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    wired.now, wired.bad = time.time(), RuntimeError("no claude")
+    assert wired.svc.review("autonomy", note) == "failed"       # there
+    wired.bad = [EMPTY]
+    for ahead, read in ((0, 2), (dr.RETRY_S + 60, 2), (dr.RETRY_S + 360, 3)):
+        later(ahead)
+        wired.now = time.time() + ahead
+        runtime.review_new_documents("autonomy")
+        assert len(wired.asked) == read
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_it_is_noted_once_when_a_card_shows_a_text_nobody_corrects(wired, monkeypatch, ended):
+    monkeypatch.setattr(runtime, "_here", lambda ref: "writer")
+    monkeypatch.setattr(runtime, "_ended_here", lambda ref: ended)
+    wired.awake = False
+    runtime.review_new_documents("autonomy")
+    row = lambda: wired.svc.store.get("autonomy", wired.note)      # noqa: E731
+    assert not row()["on_card"]
+    wired.cards = [("k", {"state": "shown", "session_ref": "asker@alpha", "links": [{"href": f"/graph/{wired.note}"}]})]
+    runtime.review_new_documents("autonomy")
+    runtime.review_new_documents("autonomy")
+    assert [c["why"] for c in row()["on_card"]] == ["ended" if ended else "rests"]
+    wired.write(TEXT + "\nThis is what matters.\n")
+    wired.bad = ["This is what matters."]
+    runtime.review_new_documents("autonomy")
+    assert len(row()["on_card"]) == 2                   # another text, and the first is still counted
 
 
 @pytest.mark.parametrize("here", [True, False])

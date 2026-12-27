@@ -847,6 +847,8 @@ class DocumentReviewV1(SettingSchema):
     at: float = field(required=True, description="Epoch seconds of that reading")
     failures: int = field(default=0, description="Readings of this text that failed")
     lists: list = field(default_factory=list, description="Epoch seconds of the lists sent to the writer in the last day")
+    on_card: list = field(default_factory=list, description="[{text, at, why}]: texts that stood on an open card while their writer was not "
+                                                            "told of the findings; why = rests | ended")
     findings: list = field(default_factory=list, description="[{n, quote, rule, instead, told, stays, by}]: instead empty = delete the sentence; "
                                                              "told = the writer has it; stays = why the session *by* leaves the sentence")
 

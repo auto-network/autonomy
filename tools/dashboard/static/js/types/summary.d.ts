@@ -522,6 +522,8 @@ export interface DocumentReviewV1 {
   failures?: number;
   /** Epoch seconds of the lists sent to the writer in the last day */
   lists?: unknown[];
+  /** [{text, at, why}]: texts that stood on an open card while their writer was not told of the findings; why = rests | ended */
+  on_card?: unknown[];
   /** [{n, quote, rule, instead, told, stays, by}]: instead empty = delete the sentence; told = the writer has it; stays = why the session *by* leaves the sentence */
   findings?: unknown[];
 }

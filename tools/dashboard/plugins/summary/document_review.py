@@ -188,6 +188,7 @@ class DocumentReviews:
                 number += 1
                 fresh.append({**f, "n": number})
         self.store.write(org, note, {"text": sha(text), "state": "read", "at": self.clock(), "failures": 0, "lists": self._lists(before),
+                                     "on_card": before.get("on_card") or [],
                                      "findings": [*before["findings"], *fresh][-KEEP:]})
         return self.pass_on(org, note, document)
 
@@ -214,9 +215,17 @@ class DocumentReviews:
         return [note for note, row in self.store.rows(org) if row["state"] == "read" and self.clock() - row["at"] < WAITS_S
                 and any(not f.get("told") and not f.get("stays") for f in row["findings"])]
 
-    def failed(self, org: str) -> list[str]:
-        """The documents whose last reading failed, so that they are tried again."""
-        return [note for note, row in self.store.rows(org) if row["state"] == "failed" and self.clock() - row["at"] < WAITS_S]
+    def failed(self, org: str) -> dict[str, float]:
+        """The documents whose last reading failed, and when, so that they are tried again."""
+        return {note: row["at"] for note, row in self.store.rows(org) if row["state"] == "failed" and self.clock() - row["at"] < WAITS_S}
+
+    def waited_on_a_card(self, org: str, note: str, why: str) -> None:
+        """Noted once for each text: it stood on an open card with sentences
+        that its writer, who rests or has ended, was not told of. Whether that
+        is often decides if anybody else should correct them."""
+        row = self.store.get(org, note)
+        if row and not any(c["text"] == row["text"] for c in row.get("on_card") or []):
+            self.store.write(org, note, {**row, "on_card": [*(row.get("on_card") or []), {"text": row["text"], "at": self.clock(), "why": why}][-20:]})
 
     def listed(self, org: str, note: str) -> dict | None:
         """The findings that still stand in the text, for who asks for them."""
@@ -248,6 +257,6 @@ def list_text(document: dict, found: list[dict], *, command: bool = True) -> str
     """*command*: whether the writer's machine is known to have ``graph document stays``."""
     note, one = document["note"][:12], len(found) == 1
     return (f"Your document \u201c{document['title']}\u201d ({note}) has {len(found)} sentence{' that breaks' if one else 's that break'} the rules "
-            "for writing (they are in your primer). Replace or delete each with `graph note update`. A model wrote the proposals: check that they "
-            "keep every fact. " + (f"For a sentence that has to stay: graph document stays {note} NUMBER \"why\"." if command else "Leave a sentence that has to stay.") + " Don't ask the operator about this list.\n"
+            "for writing (they are in your primer). A model wrote the proposals, and about one in seven changes a fact: check each. "
+            "Replace or delete the sentences with `graph note update`. " + (f"For a sentence that has to stay: graph document stays {note} NUMBER \"why\"." if command else "Leave a sentence that has to stay.") + " Don't ask the operator about this list.\n"
             + "\n".join(line(f) for f in found))

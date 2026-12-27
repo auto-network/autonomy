@@ -2189,6 +2189,17 @@ async def get_reviews_local(request: Request) -> JSONResponse:
     return JSONResponse({"entries": await asyncio.to_thread(activity.local_entries, cutoff)})
 
 
+@remote_api.remote(remote_api.FLEET)
+async def get_documents_local(request: Request) -> JSONResponse:
+    """``{reviews: [org, …]}``: whose documents this machine reviews by itself,
+    for another of the operator's machines that would otherwise do it."""
+    principal = api_auth.principal_from_request(request)
+    if principal.kind not in (api_auth.ApiPrincipalKind.OPERATOR_COOKIE, api_auth.ApiPrincipalKind.REMOTE_MACHINE):
+        return _err("operator authority required", 403)
+    rt = _asks()
+    return JSONResponse({"reviews": await asyncio.to_thread(lambda: [o for o in rt.orgs_now().unattended if rt.document_review_on(o)])})
+
+
 async def get_reviews_fleet(request: Request) -> JSONResponse:
     """Question reviews recorded on the operator's OTHER machines, each tagged
     with where it ran; Activity adds them to its own (local) feed."""
@@ -2582,6 +2593,7 @@ routes: list[Route] = [
     Route("/api/summary/look/session", session_look, methods=["GET", "POST"]),
     Route("/api/summary/seen", post_seen, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/progress", post_progress, methods=["POST"]),
+    Route("/api/summary/documents/local", get_documents_local, methods=["GET"]),
     Route("/api/summary/reviews/local", get_reviews_local, methods=["GET"]),
     Route("/api/summary/reviews", get_reviews_fleet, methods=["GET"]),
     Route("/summary", summary_page, methods=["GET"]),

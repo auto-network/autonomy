@@ -1726,7 +1726,8 @@ def _reviewed(org: str, document: dict) -> str:
         if not wrote["own"].strip():
             return ""
         from tools.dashboard.dao import dashboard_db
-        if dashboard_db.get_tmux_name(wrote["by"]) or time.time() - wrote["at"] > _LEFT_TO_THEIRS_S:
+        if dashboard_db.get_tmux_name(wrote["by"]) \
+                or time.time() - wrote["at"] > _left_to(org, [_session_by_uuid(org, wrote["by"])], ask=False):       # opening waits for no other machine
             review_soon(org, document["note"])
         return "checking"
     except Exception:  # noqa: BLE001 -- the document opens without it
@@ -1734,9 +1735,46 @@ def _reviewed(org: str, document: dict) -> str:
         return ""
 
 
+_REVIEWS_THERE: dict[str, tuple[float, bool | None]] = {}    # {machine: (when it was asked, its answer)}
+_ASKED_AGAIN_S, _SILENT_AGAIN_S = 24 * 3600, 10 * 60
+
+
+def _reviews_there(org: str, ref: str, *, ask: bool = True) -> bool | None:
+    """Whether the other machine of the session *ref* reviews *org*'s documents
+    itself: asked once a day; one that has no such question doesn't. None when
+    it can't be told, and then it is asked again after some minutes."""
+    from tools.dashboard import remote_api
+    from tools.dashboard.plugins.summary import addresses
+    machine, now = ref.partition("@")[2], time.time()
+    at, known = _REVIEWS_THERE.get(f"{org}@{machine}", (0.0, None))
+    if not ask or now - at < (_SILENT_AGAIN_S if known is None else _ASKED_AGAIN_S):
+        return known
+    known = None
+    try:
+        target = addresses.at(ref)
+        if target is not None and target[0] != "unknown":
+            status, data, record = _run(remote_api.call_json(target, "GET", "/api/summary/documents/local", timeout=ASK_THERE_S), ASK_THERE_S + 2)
+            if status == 200 and isinstance(data, dict):
+                known = org in (data.get("reviews") or [])
+            elif status is None and (record or {}).get("refusal") == remote_api.ROUTE_NOT_REMOTE or status == 404:
+                known = False
+    except Exception:  # noqa: BLE001 -- not reached: its notes are left to it as if it reviewed them
+        logger.info("summary: whether %s reviews documents can't be told", machine, exc_info=True)
+    _REVIEWS_THERE[f"{org}@{machine}"] = (now, known)
+    return known
+
+
+def _left_to(org: str, refs, **how) -> int:
+    """How long what belongs to the sessions *refs* of other machines is left
+    to them: not at all when none of those machines does it."""
+    refs = [r for r in refs if r]
+    return 0 if refs and all(_reviews_there(org, r, **how) is False for r in refs) else _LEFT_TO_THEIRS_S
+
+
 _REVIEWED_TO: dict[str, dict[str, float]] = {}      # {org: {note: when the version looked at last was written}}
 
 
+_LEFT_FROM: dict[tuple[str, str, float], float] = {}     # {(org, note, version's time): since when it is left to its own machine}
 _PASSED_ON_FROM: dict[tuple[str, str], float] = {}  # {(org, note): since when its writer on another machine could be told}
 
 
@@ -1744,7 +1782,7 @@ def review_new_documents(org: str) -> None:
     """Read what sessions wrote lately and what their open cards link, and pass
     on the lists that waited for their writer. This machine's sessions come at
     once. What belongs to another machine is left to it for some minutes, and
-    done here when it did nothing: it may not run this review."""
+    done here when it did nothing; at once when that machine doesn't review."""
     if not document_review_on(org):
         return
     from tools.dashboard.dao import dashboard_db
@@ -1752,16 +1790,27 @@ def review_new_documents(org: str) -> None:
     from tools.graph import ops as graph_ops
     svc, looked, now = document_reviews(), _REVIEWED_TO.setdefault(org, {}), time.time()
     links: dict[bool, set[str]] = {True: set(), False: set()}       # by a session of this machine, by one of another
+    linked_by: dict[str, set[str]] = {}
     for _key, row in ask_service().view(org):
         if row.get("state") == "shown" and not row.get("dismissed"):
-            links[bool(_here(row["session_ref"]))].update(re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row)))
-    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False] | set(svc.failed(org))), org=org):
+            for i in re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row)):
+                links[bool(_here(row["session_ref"]))].add(i)
+                linked_by.setdefault(i, set()).add(row["session_ref"])
+    failed = svc.failed(org)
+    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False] | set(failed)), org=org):
         note, by = found["note"], found["by"]
         if looked.get(note) == found["at"]:
             continue
         ours = any(note.startswith(i) for i in links[True]) or by and dashboard_db.get_tmux_name(by)
-        if not ours and (now - found["at"] < _LEFT_TO_THEIRS_S or not by and not any(note.startswith(i) for i in links[False])):
-            continue
+        if not ours:
+            if not by and not any(note.startswith(i) for i in links[False]):
+                continue
+            # From when it is seen here, not from when it was written: an old note may be on a card only now, and both see it at once.
+            since = max(_LEFT_FROM.setdefault((org, note, found["at"]), now), failed.get(note, 0) + dr.RETRY_S)
+            theirs = [_session_by_uuid(org, by), *(r for i, refs in linked_by.items() if note.startswith(i) for r in refs)]
+            if now - since < _left_to(org, theirs):
+                continue
+            _LEFT_FROM.pop((org, note, found["at"]), None)
         svc.review(org, note)
         if note not in svc.failed(org):             # that one is looked at until it could be read
             looked[note] = found["at"]
@@ -1770,7 +1819,9 @@ def review_new_documents(org: str) -> None:
         ref = svc.writer(org, document) if document else ""
         if not ref or not svc.awake(ref):
             _PASSED_ON_FROM.pop((org, note), None)
-        elif _here(ref) or now - _PASSED_ON_FROM.setdefault((org, note), now) >= _LEFT_TO_THEIRS_S:
+            if any(note.startswith(i) for i in links[True] | links[False]):
+                svc.waited_on_a_card(org, note, "rests" if ref and not _ended_here(ref) else "ended")
+        elif _here(ref) or now - _PASSED_ON_FROM.setdefault((org, note), now) >= _left_to(org, [ref]):
             _PASSED_ON_FROM.pop((org, note), None)
             svc.pass_on(org, note, document)
 
