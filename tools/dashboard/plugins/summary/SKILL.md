@@ -56,12 +56,12 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
 - **An open question** has no answers to choose from, only their own words,
   such as what they think of something you made. Use `--open` with `--design`,
   and leave out `--option` and `--default`. If a few options would do, give
-  options.
+  options. `--if-nothing` says what you do when they have nothing to say.
 
   ```bash
   graph ask "How does the new checkout screen feel on your phone?" --section "Lending desk" --open \
     --why "I'm holding the other two screens until you've tried this one." \
-    --design ID
+    --if-nothing "I build the other two screens the same way" --design ID
   ```
 - **A card either asks something or tells something.** One that says there is
   nothing to say is not shown, and none asks the operator to start our own
@@ -74,6 +74,9 @@ graph ask "Should overdue tools block new checkouts?" --section "Lending rules" 
   the reasons; resend with `--id ID`. After two returns it shows its own
   cleaned-up version; an open question it shows in your own words. Nothing is
   ever dropped.
+
+**To have a question read without a card**, use `graph ask check` with the same
+flags. The librarian's notes are printed, and nothing is shown to the operator.
 
 **The answer** arrives in your session as an operator message. Then report
 on the card as you work; it only moves when you do. **Every report carries an

@@ -796,7 +796,7 @@ def test_a_page_on_a_card_leaves_the_front_page_as_it_is(page, monkeypatch):
         "design": "d1", "machine": "alpha", "revision": "r1", "title": "Last screen", "state": "", "places": {"title": "A drill"}})
     monkeypatch.setattr(runtime, "_PAGES", None)
     monkeypatch.setattr(feature_flags, "is_enabled", lambda name, **kw: name == "front_page.page_on_card")
-    assert page("s1", "POST", "ask", {**{k: v for k, v in question("s1", "q2").items() if k not in ("options", "default")}, "open": True})[0] == 200
+    assert page("s1", "POST", "ask", {**{k: v for k, v in question("s1", "q2").items() if k not in ("options", "default")}, "open": True, "if_nothing": "It stays as it is"})[0] == 200
     page.tick()
     before = page.state()
     assert page("s1", "POST", "ask/q2/page", {"design": "d1"})[0] == 200

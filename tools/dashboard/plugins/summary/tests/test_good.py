@@ -152,7 +152,7 @@ def test_needed_by_is_a_time_to_come(e, by, fit):  # noqa: F811
 
 def test_the_order(e, monkeypatch):  # noqa: F811
     ask(e, "plain")
-    ask(e, "look", options=[], default="", open=True)
+    ask(e, "look", options=[], default="", open=True, if_nothing="It stays as it is")
     ask(e, "later", needed_by="2026-12-28 10:00Z")
     ask(e, "sooner", needed_by="2026-12-25 10:00Z")
     ask(e, "replied")

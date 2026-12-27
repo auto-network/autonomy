@@ -206,6 +206,7 @@ def normalize(raw: dict) -> dict:
         "changes": " ".join(redact(str(raw.get("changes") or "")).split())[:300],
         "section": " ".join(redact(str(raw.get("section") or "")).split())[:40],
         "holds_up": " ".join(redact(str(raw.get("holds_up") or "")).split())[:300],
+        "if_nothing": " ".join(redact(str(raw.get("if_nothing") or "")).split())[:300],
         "needed_by": needed(raw.get("needed_by")),
     }
     return out
@@ -285,6 +286,23 @@ def _block(b: Any) -> dict | None:
     return base
 
 
+def _answers_without_a_difference(a: dict) -> list[str]:
+    """Whether an answer decides anything: which are possible, and what
+    follows from each. Two that lead to the same are one answer; an open
+    question can be answered with "nothing"."""
+    if a.get("open_question"):
+        return [] if a.get("if_nothing") else ["Say what you do if their answer is \"nothing\" (--if-nothing \"it is built as drawn\"). If your graph "
+                                               "doesn't know that option, run `graph worktree sync`."]
+    seen: dict[tuple, str] = {}
+    for o in a["options"]:
+        then = o.get("then") or {}
+        leads = tuple(" ".join(re.findall(r"\w+", str(x).casefold())) for x in (then.get("title") or "", *(then.get("steps") or [])))
+        if leads[0] and leads in seen:
+            return [f"{seen[leads]!r} and {o['label']!r} lead to the same: \u201c{then['title']}\u201d. Make them one answer, or say what is done differently."]
+        seen[leads] = o["label"]
+    return []
+
+
 def fixed_checks(a: dict) -> list[str]:
     """Reasons the ask is not yet fit to show; empty = fit. Words, not codes:
     these go back to the asking session verbatim."""
@@ -331,6 +349,8 @@ def fixed_checks(a: dict) -> list[str]:
         elif max(len(o["then"]["title"]), len(o["then"].get("done") or "")) > TITLE_MAX:
             out.append(f"What the card says after {o['label']!r} is too long for a title: aim for {TITLE_AIM} "
                        f"characters or fewer, never more than {TITLE_MAX}.")
+    if not high_stakes(a):
+        out += _answers_without_a_difference(a)
     if is_open:
         pass                                # nothing to fall back on: the session waits, or goes on without it
     elif not a["default"]:

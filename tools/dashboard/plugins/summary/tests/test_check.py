@@ -51,8 +51,35 @@ def test_a_clear_question_is_read_once_and_leaves_no_trace():
 
 def test_without_answers_it_is_an_open_question():
     e = env()
-    assert e.svc.check("autonomy", {"ask": "What would you change in the shed?"})["status"] == "clear"
+    assert e.svc.check("autonomy", {"ask": "What would you change in the shed?", "if_nothing": "It is painted as drawn."})["status"] == "clear"
     assert json.loads(e.reader.got[0].new_markdown)["open"] is True
+
+
+def test_an_open_question_says_what_happens_when_the_answer_is_nothing():
+    e = env()
+    said = e.svc.check("autonomy", {"ask": "What would you change in the shed?"})
+    assert said["status"] == "unclear" and "--if-nothing" in said["notes"][0] and not e.reader.got
+    out = e.submit({"id": "o", "section": "Shed", "ask": "What would you change in the shed?", "why": "It is the drawing.", "open": True})
+    assert out["status"] == "returned" and "--if-nothing" in out["notes"][0]
+
+
+SAME = [OPTIONS[0], {"id": "dark", "label": "Dark red", "then": {"title": "Painting the shed, red."}}]
+
+
+def test_two_answers_that_lead_to_the_same_are_returned_without_a_reading():
+    e = env()
+    said = e.svc.check("autonomy", {**Q, "options": SAME})
+    assert said["status"] == "unclear" and "'Red' and 'Dark red' lead to the same" in said["notes"][0] and not e.reader.got
+    out = e.submit({**Q, "id": "s", "section": "Shed", "default": "red", "options": SAME})
+    assert out["status"] == "returned" and "lead to the same" in out["notes"][0]
+    steps = [{**SAME[0], "then": {**SAME[0]["then"], "steps": ["Buy red paint"]}}, {**SAME[1], "then": {**SAME[1]["then"], "steps": ["Buy dark paint"]}}]
+    assert e.svc.check("autonomy", {**Q, "options": steps})["status"] == "clear"
+
+
+def test_the_two_checks_never_hold_back_what_only_they_decide():
+    e = env()
+    assert e.svc.check("autonomy", {**Q, "ask": "Delete the old loans?", "options": SAME})["status"] == "clear"
+    assert e.svc.check("autonomy", {"ask": "Who should get access to the shed?"})["status"] == "clear"
 
 
 def test_what_is_wrong_comes_back_in_at_most_two_sentences():

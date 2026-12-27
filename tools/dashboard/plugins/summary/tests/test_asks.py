@@ -291,7 +291,7 @@ def test_section_name_names_the_topic(monkeypatch):
 
 
 OPEN = {"id": "feel", "section": "Lending desk", "ask": "How does the new checkout screen feel on your phone?",
-        "why": "I'm holding the other two screens until you've tried it.", "open": True,
+        "why": "I'm holding the other two screens until you've tried it.", "open": True, "if_nothing": "The other two are built the same way",
         "link": {"label": "Try the screen", "href": "/design/abc?machine=SJC"}}
 
 

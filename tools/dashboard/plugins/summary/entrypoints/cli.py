@@ -164,7 +164,7 @@ def _build_ask(args) -> dict:
     body = {"ask": " ".join(args.words), "why": args.why or "", "default": args.default or "",
             "options": options, "look_first": bool(args.look_first), "section": args.section or "",
             "open": bool(args.open), "design": args.design or "", "changes": args.changes or "", "holds_up": args.holds_up or "",
-            "needed_by": args.needed_by or ""}
+            "needed_by": args.needed_by or "", "if_nothing": args.if_nothing or ""}
     if args.link:
         label, _, href = args.link.partition("=")
         body["link"] = {"label": label.strip(), "href": href.strip()}
@@ -596,6 +596,7 @@ def register(sub) -> None:
     a.add_argument("--quiet", action="append", metavar="ID", help="nothing follows this answer")
     a.add_argument("--final", action="append", metavar="ID", help="cannot be taken back once started")
     a.add_argument("--default", help="option id you act on without an answer")
+    a.add_argument("--if-nothing", metavar="TEXT", help="for an open question: what you do when they would change nothing or have no answer")
     a.add_argument("--changes", metavar="TEXT", help="when a question was not shown because its answer changes nothing: what you do "
                                                      "under one answer and not under another")
     a.add_argument("--peek", metavar="LABEL=BLOCK", help="link on the card that opens a detail block")
