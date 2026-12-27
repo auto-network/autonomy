@@ -25,6 +25,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 FRAME_S = 0.1
+TEXT = ("Good morning. The train leaves at a quarter past nine, so there is time for a second cup of coffee. "
+        "Bring a warm coat, because the wind at the harbor is colder than it looks from the window. "
+        "The library closes early today. If you want that book about bridges, call them before noon and ask them to keep it. "
+        "Afterwards we could walk along the river, and buy bread, apples and a bit of cheese for the evening.")    # what dictation.wav says
 SAY = ("The road along the lake is open again, and the ferry goes every half hour. If it rains, take the train. "
        "There is a small bakery at the station, and they keep the last loaf for people who ask. I would leave before eight.")
 
@@ -122,7 +126,9 @@ def compare(alone: tuple, other: tuple) -> dict:
     same = difflib.SequenceMatcher(None, alone[0], other[0], autojunk=False).ratio()
     later = [b - a for a, b in zip(alone[1], other[1])] or [0.0]
     later.sort()
-    return {"same words": round(same, 3), "later, median s": round(statistics.median(later), 2),
+    text = words(TEXT)
+    lost = len(text) - sum(b.size for b in difflib.SequenceMatcher(None, text, other[0], autojunk=False).get_matching_blocks())
+    return {"same words": round(same, 3), "of the text missing": lost, "later, median s": round(statistics.median(later), 2),
             "later, 95 of 100 s": round(later[int(len(later) * 0.95) - 1], 2)}
 
 
@@ -136,8 +142,8 @@ def changed(alone: list[str], other: list[str]) -> list[str]:
 def verdict(by_itself: dict, beside: dict) -> list[str]:
     """What got worse beyond what dictation differs by itself; empty is good."""
     out = []
-    if beside["same words"] < min(0.97, by_itself["same words"]) - 0.02:
-        out.append(f"words were lost or changed: {beside['same words']} of 1, by itself {by_itself['same words']}")
+    if beside["of the text missing"] > by_itself["of the text missing"]:
+        out.append(f"words of the text are missing: {beside['of the text missing']}, by itself {by_itself['of the text missing']}")
     if beside["later, median s"] > max(0.0, by_itself["later, median s"]) + 0.3:
         out.append(f"words come later: {beside['later, median s']} s in the middle")
     if beside["later, 95 of 100 s"] > max(0.0, by_itself["later, 95 of 100 s"]) + 1.0:
@@ -177,8 +183,8 @@ async def main() -> int:
     by_itself, with_it = compare(first, again), compare(first, beside)
     print("alone again     ", by_itself)
     print("beside the voice", with_it)
-    for where in changed(first[0], beside[0]):
-        print("different beside the voice", where)
+    for name, run in (("alone", first), ("beside the voice", beside), ("alone again", again)):
+        print(f"{name}: {len(run[0])} words, the text has {len(words(TEXT))};", "; ".join(changed(words(TEXT), run[0])) or "exactly the text")
     worse = verdict(by_itself, with_it)
     print("DICTATION SUFFERS: " + "; ".join(worse) if worse else "DICTATION DOES NOT SUFFER")
     return 1 if worse else 0

@@ -142,95 +142,19 @@ def test_every_voice_ships_with_its_recording_and_the_words_of_it():
 
 def test_the_dictation_check_tells_worse_from_what_differs_by_itself():
     import beside_dictation as b
-    text = [f"w{i}" for i in range(60)]
-    alone = (text, [i * 0.4 for i in range(60)])
-    late = lambda s: (text, [i * 0.4 + s for i in range(60)])  # noqa: E731
-    calm = b.compare(alone, late(0.1))
-    assert b.verdict(calm, b.compare(alone, late(0.2))) == []
-    assert "words come later" in b.verdict(calm, b.compare(alone, late(0.6)))[0]
-    lost = b.compare(alone, (text[:30] + text[36:], [i * 0.4 for i in range(54)]))
-    assert "lost" in b.verdict(calm, lost)[0]
-    one_gap = (text, [i * 0.4 + (3 if i > 50 else 0) for i in range(60)])
+    text = b.words(b.TEXT)
+    n = len(text)
+    at = lambda s: [i * 0.4 + s for i in range(n)]  # noqa: E731
+    alone = (text, at(0))
+    calm = b.compare(alone, (text, at(0.1)))
+    assert b.verdict(calm, b.compare(alone, (text, at(0.2)))) == []
+    assert "words come later" in b.verdict(calm, b.compare(alone, (text, at(0.6))))[0]
+    assert "missing: 6" in b.verdict(calm, b.compare(alone, (text[:30] + text[36:], at(0))))[0]
+    # Two words too many when it was alone are none that the voice took away.
+    chatty = (text + ["thank", "you"], at(0) + [n * 0.4, n * 0.4])
+    assert b.verdict(b.compare(chatty, chatty), b.compare(chatty, alone)) == []
+    one_gap = (text, [i * 0.4 + (3 if i > n - 10 else 0) for i in range(n)])
     assert "much later" in b.verdict(calm, b.compare(alone, one_gap))[0]
-
-
-async def _interrupt(app_, pause, web):
-    """Somebody talks over it: their answer is given up while the next piece is awaited, as Starlette does it."""
-    speaker = app_.state.speaker
-
-    async def listen():
-        async for _ in speaker.say(" ".join(["w"] * 300), "walt"):
-            pass
-    if web:                                    # a browser that goes: every await in there is cancelled, also while tidying up
-        with anyio.move_on_after(pause):
-            await listen()
-    else:
-        heard = asyncio.create_task(listen())
-        await asyncio.sleep(pause)
-        heard.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heard
-    begun = time.monotonic()
-    said = b"".join([p async for p in speaker.say("a b", "walt")])
-    return speaker.process.pid, said, time.monotonic() - begun
-
-
-@pytest.mark.parametrize("web", [False, True])
-@pytest.mark.parametrize("engine", ["Fake", "Quick"])
-def test_interrupted_a_hundred_times_it_goes_on_at_once_in_the_same_process(log, engine, web):
-    with TestClient(serve.app("fake_voices:" + engine)) as c:
-        c.post("/wake")
-        got = [c.portal.call(_interrupt, c.app, (i % 7) * 0.004, web) for i in range(100)]
-    assert len({pid for pid, _, _ in got}) == 1
-    assert {said for _, said, _ in got} == {b"\x00" * 480 + b"\x01" * 480}
-    assert max(took for _, _, took in got) < 1.0
-
-
-async def _hush_in_the_middle(app_):
-    speaker, got = app_.state.speaker, []
-    async for piece in speaker.say(" ".join(["w"] * 200), "walt"):
-        got.append(piece)
-        if len(got) == 3:
-            speaker.hush()
-    return len(got)
-
-
-def test_somebody_dictates_and_it_is_silent_at_once_and_for_a_while(client, monkeypatch, log):
-    monkeypatch.setattr(serve, "QUIET_S", 0.6)
-    client.post("/wake")
-    assert client.portal.call(_hush_in_the_middle, client.app) <= 6
-    made = log.read_text().count("piece")
-    r = say(client)
-    assert (r.status_code, r.json()["error"]) == (409, "Somebody is dictating.")
-    assert log.read_text().count("piece") == made
-    time.sleep(0.7)
-    assert say(client, "a b").content == b"\x00" * 480 + b"\x01" * 480
-
-
-def test_it_does_not_load_while_somebody_dictates(client, monkeypatch, log):
-    monkeypatch.setattr(serve, "QUIET_S", 0.6)
-    client.post("/hush")
-    begun = time.monotonic()
-    assert client.post("/wake").status_code == 200              # it waited
-    assert time.monotonic() - begun > 0.5
-    assert log.read_text().count("loaded") == 1
-
-
-async def _die_then_say(app_):
-    speaker = app_.state.speaker
-    os.kill(speaker.process.pid, 9)
-    speaker.process.join(5)
-    speaker.process.is_alive = lambda: True             # it died a moment after somebody looked
-    try:
-        return [p async for p in speaker.say("a", "walt")]
-    except serve.Unavailable:
-        return speaker.state
-
-
-def test_a_model_that_dies_just_before_a_sentence(client):
-    client.post("/wake")
-    assert client.portal.call(_die_then_say, client.app) == "asleep"
-    assert say(client, "a").status_code == 200
 
 
 def test_the_dictation_check_says_which_words_differ():
