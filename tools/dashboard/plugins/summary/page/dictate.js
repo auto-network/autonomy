@@ -203,6 +203,7 @@
     // A phone gives a page the microphone only from inside a tap.
     var ask = c.voice.effectiveState === 'enable_required' || c.voice.connState === 'disconnected'
       ? c.mic.enableFromGesture : c.mic.activateFromGesture;
+    dispatchEvent(new Event('summary:microphone'));          // before it is asked for: whatever sounds here is silent by then (auto-voice.js)
     if (typeof ask === 'function') ask();
     if (c.voice.setMicMode('listening') === false) { stop(false); return say('The microphone could not start.'); }
     var end = function () { stop(true); };

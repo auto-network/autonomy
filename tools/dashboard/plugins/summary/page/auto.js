@@ -41,8 +41,10 @@
     if (face) { var i = el('img'); i.alt = ''; i.src = face; btn.appendChild(i); } else btn.appendChild(el('b', null, 'A'));
     if (news) btn.appendChild(el('i')); btn.setAttribute('aria-label', 'Auto' + (news ? ', something new' : ''));
   }
+  /* a microphone of the app around this page is open as well */
+  function hears() { try { var s = window.parent !== window && window.parent.Alpine && window.parent.Alpine.store('voice'); return !!s && !!s.boundSessionId && (s.micMode === 'listening' || s.micMode === 'vad_paused'); } catch (e) { return false; } }
   /* its voice, where this computer has one (auto-voice.js) */
-  var voice = window.AutoVoice ? AutoVoice.make({ shows: function () { return on; }, listening: function () { return !!(window.SUMMARY_VOICE && SUMMARY_VOICE.listening && SUMMARY_VOICE.listening()); }, changed: function () { drawn = ''; lines(); } }) : null;
+  var voice = window.AutoVoice ? AutoVoice.make({ shows: function () { return on; }, listening: function () { return !!(window.SUMMARY_VOICE && SUMMARY_VOICE.listening && SUMMARY_VOICE.listening()) || hears(); }, changed: function () { drawn = ''; lines(); } }) : null;
   function news_() { return !!A && !on && (unread() || !!page && kept(LAST) !== page); }
   /* An answer read large, or a note, lies over the page, and the flame of the app over both, just where "Back" is: meanwhile it is away. */
   function large() { var f = sv().querySelector('.file_'); return !!f && !f.hidden || !!window.DocumentView && !!DocumentView.current(); }

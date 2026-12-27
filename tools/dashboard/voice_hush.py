@@ -1,8 +1,7 @@
 """Auto is silent while somebody dictates.
 
 Dictation and Auto's voice share one graphics card, and dictation comes first:
-beside a speaking voice its words came half a second later (Home, 25 December
-2026). So whoever passes a microphone's sound on tells the `speech` service as
+beside a voice that spoke without a pause its words came half a second later. So whoever passes a microphone's sound on tells the `speech` service as
 long as somebody is speaking. Without SPEECH_URL there is no such service, and
 nothing is looked at.
 """

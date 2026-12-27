@@ -5,6 +5,9 @@
  *   v.opened()          Auto's page came to the front                                                  v.hush() silent, now
  *
  * - Only a NEW answer, once, and only on the page they last touched: the first page that asks the dashboard has it.
+ * - Dictation first: a second sound output beside an open microphone may cost an iPhone the microphone. So while one is open no tap makes or
+ *   resumes ours, and it is suspended before a microphone is asked for (dictate.js says so: 'summary:microphone'). Afterwards it is resumed if the
+ *   browser lets it; if not, that answer isn't said. A spoken answer may be lost, a dictated word not.
  * - Silence beats everything: a tap, a key, a microphone, the page left or hidden. Nothing is said later instead.
  * - No voice, a voice asleep, or no sound allowed: the page is as it is without one, and nobody is told. */
 (function () {
@@ -18,6 +21,14 @@
 
     function sound() {          /* made and let loose inside a tap: no browser plays anything before one */
       var C = window.AudioContext || window.webkitAudioContext; if (!ctx && C) ctx = new C(); if (ctx && ctx.state !== 'running') ctx.resume().catch(function () {}); return ctx;
+    }
+    /* a microphone is about to be asked for */
+    function yields() { hush(); if (ctx && ctx.state !== 'closed') ctx.suspend().catch(function () {}); }
+    /* once it is over: whether there is an output that plays */
+    function plays() {
+      if (!ctx || o.listening()) return Promise.resolve(false); if (ctx.state === 'running') return Promise.resolve(true);
+      return Promise.race([ctx.resume().then(function () { return true; }, function () { return false; }), new Promise(function (r) { setTimeout(r, 400, false); })]).then(function (ok) {
+        if (ok && !o.listening() && ctx.state === 'running') return true; if (ctx.state !== 'closed') ctx.suspend().catch(function () {}); return false; });
     }
     function hush() {
       var n = now; if (!n) return; now = null; clearInterval(n.watch); n.gone.abort(); n.parts.forEach(function (p) { try { p.onended = null; p.stop(); } catch (e) { /* it was over */ } }); o.changed();
@@ -44,13 +55,15 @@
       return call('GET', 'voice').then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (s) { var was = here + '' + aloud; here = s.here === true; aloud = s.aloud === true; if (was !== here + '' + aloud) o.changed(); }, function () {});
     }
     function wake() { if (here && aloud && Date.now() - woke > WAKE) { woke = Date.now(); call('POST', 'wake').catch(function () {}); } }
-    function may() { return here && aloud && o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED && ctx && ctx.state === 'running'; }
+    function may() { return here && aloud && o.shows() && !document.hidden && !o.listening() && Date.now() - touched < TOUCHED && !!ctx; }
 
-    ['pointerdown', 'keydown'].forEach(function (k) { addEventListener(k, function (e) { touched = Date.now(); if (aloud) sound(); if (!(e.target.closest && e.target.closest('.au-v'))) hush(); }, { capture: true, passive: true }); });
-    ['touchend', 'click'].forEach(function (k) { addEventListener(k, function () { if (aloud) sound(); }, { capture: true, passive: true }); });      /* what an iPhone takes for a tap */
+    /* never beside an open microphone: an iPhone then changes how it hears */
+    function loose(e) { if (aloud && !o.listening() && !(e.target.closest && e.target.closest('.mic'))) sound(); }
+    ['pointerdown', 'keydown'].forEach(function (k) { addEventListener(k, function (e) { touched = Date.now(); loose(e); if (!(e.target.closest && e.target.closest('.au-v'))) hush(); }, { capture: true, passive: true }); });
+    ['touchend', 'click'].forEach(function (k) { addEventListener(k, loose, { capture: true, passive: true }); });      /* what an iPhone takes for a tap */
     /* elsewhere in the app, around this page, a finger counts as well */
     try { if (window.parent !== window) window.parent.addEventListener('pointerdown', hush, { capture: true, passive: true }); } catch (e) { /* not ours */ }
-    document.addEventListener('visibilitychange', function () { if (document.hidden) hush(); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', hush);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) hush(); else if (o.shows()) look().then(wake); }); addEventListener('pagehide', hush); addEventListener('summary:microphone', yields);
 
     return {
       hush: hush, speaking: function () { return !!now; },
@@ -58,7 +71,8 @@
       heard: function (a) {
         var at = a ? a.at : ''; if (known === null) { known = at; return; }        /* what stood here when the page came isn't new */
         if (!a || !(at > known)) return; known = at;
-        if (Math.abs(Date.now() - Date.parse(at)) < FRESH && may()) say(a);
+        /* silent when it can't be heard: the dashboard isn't even asked */
+        if (Math.abs(Date.now() - Date.parse(at)) < FRESH && may()) plays().then(function (ok) { if (ok && may() && known === at) say(a); });
       },
       sign: function (a) {
         if (!here || !a) return null; var b = document.createElement('button'), on = aloud; b.type = 'button'; b.className = 'au-x au-v' + (now ? ' now_' : '');
@@ -66,7 +80,7 @@
         b.innerHTML = '<i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/>' + (on ? '<path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>' : '<path d="M16 9.500l5 5M21 9.500l-5 5"/>') + '</svg></i>';
         b.onclick = function (e) {
           e.stopPropagation(); if (busy) return; if (now) { hush(); return; }        /* it speaks: this is silence, not off for good */
-          sound(); busy = true; var to = !aloud;
+          if (!o.listening()) sound(); busy = true; var to = !aloud;
           call('PUT', 'choice', { aloud: to }).then(function (r) { if (!r.ok) throw 0; busy = false; aloud = to; o.changed(); if (to) { woke = 0; wake(); if (!o.listening()) say(a, true); } }).catch(function () { busy = false; });
         };
         return b;

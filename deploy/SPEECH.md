@@ -51,7 +51,7 @@ node_compose --profile speech stop speech      # the card is free at once
 ## Dictation comes first
 
 Both use the same card. On an RTX 5080, beside a voice that spoke without a
-pause, dictated words came 0.5 s later and 2 of 81 were missing. So Auto is
+pause, dictated words came 0.5 s later. So Auto is
 silent while somebody dictates: `tools/dashboard/voice_hush.py` listens where a
 microphone's sound passes on its way to `whisper`, and sends `POST /hush` as
 long as somebody is speaking. The service then ends the sentence under way,
