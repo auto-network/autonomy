@@ -98,6 +98,57 @@ never a mandated one. (Building from source is always from a git clone: the
 image stamps `/app/VERSION` by reading the commit from `.git` at build, so a
 detached source tarball with no `.git` is not a build input — clone instead.)
 
+### What Autonomy contacts, and what we switched off
+
+`README.md`, "What it contacts by itself", lists what a new installation contacts, and how
+to stop each. This is the other half: programs that come with Autonomy and, left alone,
+tell their makers something or ask them something. That is off in the images your
+sessions and the dashboard run in:
+
+| Program | What it does by itself | What switches it off |
+|---|---|---|
+| `bd`, the list of tasks | Tells its maker the name of each command, its version, the kind of computer and an id made from that computer | `BD_DISABLE_METRICS=1` |
+| `dolt`, the database under it | Starts a program that reports its use to its maker | `DOLT_DISABLE_EVENT_FLUSH=1` |
+| `gh`, GitHub's own program | Reports its use unless told not to, by its own help | `GH_TELEMETRY=false` |
+| `npm` | Asks at almost every command whether there is a newer `npm` | `NPM_CONFIG_UPDATE_NOTIFIER=false` |
+| Google Chrome in a session | With an empty page open, asks Google for updates, parts of itself, its search page and the time | A policy file, `/etc/opt/chrome_for_testing/policies/managed/autonomy.json` |
+| `agent-browser`, which drives it | Looks up at Google whether this Chrome is old | `AGENT_BROWSER_NO_VERSION_CHECK=1` |
+
+An older installation gets this with its new images. Sessions already running keep
+the old ones.
+
+**What stays on, on purpose:** Chrome's protection against dangerous pages (Safe Browsing).
+It warns of pages known to steal passwords or to carry harmful programs, and gets its
+lists from Google. What a page itself loads, it loads, as in any browser.
+
+**What you may notice:** in a session's Chrome, words typed into the address bar are not
+searched for, a new tab is empty, and it doesn't fetch lists of withdrawn certificates.
+
+**How we know.** On 25 December 2026 every connection of every container of a new
+installation on Linux (Intel) was recorded: once from before the dashboard's start for a
+few minutes, once for 82 minutes with a session at work and its browser in use.
+
+- The dashboard and its helpers: `github.com` at the start, to see whether there is an
+  update; by the code, again every 6 hours. Nobody else.
+- A session with Claude Code: `downloads.claude.ai` and `registry.npmjs.org`, once each at
+  its start. A session with Grok tries its maker, `cli-chat-proxy.grok.com`, at its
+  start.
+- `bd`, `gh` and `dolt`: nobody.
+- The session's Chrome: Google once, at the first page with a field to fill in
+  (`content-autofill.googleapis.com`). All else came from the pages that were opened.
+
+Not watched: what the assistants say to their makers, the browser you share with your
+assistants, a computer with an address on the network, several computers of one person, a
+Mac, Windows, and dictation, picture making and monitoring.
+
+**Look for yourself,** in a session:
+
+```bash
+/usr/local/bin/bd metrics    # its first line says OFF
+env | grep -E 'BD_DISABLE|DOLT_DISABLE|GH_TELEMETRY|NPM_CONFIG_UPDATE|AGENT_BROWSER_NO'
+cat /etc/opt/chrome_for_testing/policies/managed/autonomy.json
+```
+
 ### The Docker socket — required for a working node
 
 The compose file bind-mounts `/var/run/docker.sock` into the dashboard, and it
