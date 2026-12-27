@@ -34,6 +34,7 @@ from tools.dashboard.plugins.summary import answers as answers_mod, once
 
 logger = logging.getLogger(__name__)
 
+CHECK_NOTES = 2                 # what a checked question gets back: one or two sentences
 MAX_RETURNS = 2
 WHY_MAX = 140
 TITLE_AIM, TITLE_MAX = 60, 80     # a card's title, whatever its state (operator, 2026-12-22)
@@ -61,6 +62,9 @@ INTERNAL = [
 
 #: `graph ask` commands an older graph sends here as a question's words.
 NEWER_VERB = re.compile(r"took(?:\s+(?:list|[0-9a-f]{8}))?|keep\s+[a-z0-9][a-z0-9-]{0,47}(?:\s.*)?")
+
+#: The same for `graph ask check "…"`, which may have options.
+CHECK_VERB = re.compile(r"check\s+\S")
 
 #: Never kept from the operator, whatever the librarian says: money, publishing,
 #: deleting, who may get in, and what can't be undone (coordinator, 2026-12-23).
@@ -679,7 +683,13 @@ def ask_model(primer: str, version: str, card: dict, renderer, *, account: str =
     return (out if isinstance(out, dict) else None), res, call
 
 
-def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[[dict], Any] | None = None) -> dict:
+#: Added to the librarian's text when a question is only checked (AskService.check).
+NO_CARD = """
+
+This question is not put on a card: the session asks it in a conversation. It has no section and no default, and that is correct: never ask for either."""
+
+
+def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[[dict], Any] | None = None, no_card: bool = False) -> dict:
     """Ask the model. Returns {verdict, notes, cleaned, call}."""
     # What the card shows, and what each answer leads to ("then"), which says
     # whether the answers differ at all. The wording of "then" and "text" is
@@ -696,7 +706,10 @@ def librarian_review(a: dict, renderer, *, account: str = "", on_call: Callable[
         card["link"] = a["link"].get("label", "")
     elif a.get("design"):
         card["link"] = "the design, shown as a picture that opens it"
-    out, res, call = ask_model(REVIEW_PRIMER, "ask-review-10", card, renderer, account=account, on_call=on_call)
+    if no_card:
+        card = {k: v for k, v in card.items() if k not in ("section", "default")}
+    out, res, call = ask_model(REVIEW_PRIMER + (NO_CARD if no_card else ""), "ask-review-10" + ("+no-card" if no_card else ""), card, renderer,
+                               account=account, on_call=on_call)
     if out is None:
         return {"verdict": "error", "notes": ["unreadable reply"], "cleaned": {}, "call": call,
                 "model": res.model, "cost_usd": res.cost_usd, "latency_ms": res.latency_ms}
@@ -990,6 +1003,9 @@ class AskService:
         if NEWER_VERB.fullmatch(a["ask"]) and not a["options"] and not a["open_question"]:
             return {"status": "rejected", "error": "Nothing was asked: your graph is older than this command and took it for a "
                                                    "question. Commit your work, run `graph worktree sync`, and try again."}
+        if CHECK_VERB.match(a["ask"]):
+            return {"status": "rejected", "error": "Nothing was asked and nothing was checked: your graph is older than `graph ask check` and took it "
+                                                   "for a card. Commit your work, run `graph worktree sync`, and try again."}
         taken = sorted({o["id"] for o in a["options"]} & set(answers_mod.RESERVED))
         if taken:
             return {"status": "rejected", "error": f"An option can't have the id {taken[0]!r}: that is how the operator's own words, and a question "
@@ -1007,6 +1023,34 @@ class AskService:
         gone = [(k, (r.get("answer") or {}).get("asked") or r["ask"]) for k, r in self.view(org)
                 if r["session_ref"].lower() == session_ref.lower() and (r.get("answer") or {}).get("dismissal")]
         return any(k == key or plain(asked) == plain(ask) for k, asked in gone)
+
+    def check(self, org: str, raw: dict) -> dict:
+        """What the librarian says of a question that gets no card, for a
+        session that asks it in a conversation: ``{status: clear | unclear |
+        away, notes}``. Nothing is stored and nobody else is told. It is held
+        to a card's rules, without a section, a default or, when it names no
+        answers, options. Cards come first: the day's last readings are theirs."""
+        from tools.dashboard.plugins.summary import updates
+        a = normalize({**raw, "section": "", "detail": [], "peek": {}, "holds_up": "", "needed_by": ""})
+        a["open_question"] = not a["options"]
+        problems = fixed_checks({**a, "section": "Question", "why": a["why"] or "-", "default": a["options"][0]["id"] if a["options"] else ""})
+        if problems:
+            return {"status": "unclear", "notes": problems[:CHECK_NOTES]}
+        renderer, limited = self._reviewer_within_budget(org, keep=updates.QUESTIONS_KEEP)
+        if renderer is None:
+            return {"status": "away", "notes": [limited or "no librarian is set up for this organization"]}
+        try:
+            r = librarian_review(a, renderer, on_call=lambda call: self.on_call(call, org=org, update=False), no_card=True)
+        except Exception as exc:  # noqa: BLE001 — it is told that nothing was read
+            logger.warning("summary: a question could not be checked: %s", exc)
+            return {"status": "away", "notes": [f"the librarian failed ({type(exc).__name__})"]}
+        if r["verdict"] == "error":
+            return {"status": "away", "notes": ["the librarian's reply could not be read"]}
+        off, _calls = self._kept_off(org, {**a, "submitted": a}, r, no_card=True)
+        notes = [f"It does not need the operator: {r['reason'] or 'the answers lead to the same work, or a safe default exists.'}"] if off else []
+        if r["verdict"] == "return":
+            notes += r["notes"] or ["the librarian would send it back, and did not say why"]
+        return {"status": "unclear" if notes else "clear", "notes": notes[:CHECK_NOTES]}
 
     def _submit(self, org: str, key: str, session: str, session_ref: str, label: str, a: dict) -> dict:
         prev = self.store.get(org, key)
@@ -1281,7 +1325,7 @@ class AskService:
                        + r["notes"], by="librarian", state="shown",
                        edited=bool(row["review"].get("edited")), **meta)
 
-    def _kept_off(self, org: str, row: dict, r: dict) -> tuple[bool, list[dict]]:
+    def _kept_off(self, org: str, row: dict, r: dict, **how) -> tuple[bool, list[dict]]:
         """(whether the question stays off the page, the calls that took).
         The librarian is asked a second time before anything is kept off, and
         both must say so: a needless question costs the operator a tap, a
@@ -1299,7 +1343,7 @@ class AskService:
             calls.append(call)
             self.on_call(call, org=org, update=False)
         try:
-            again = librarian_review(row["submitted"], renderer, on_call=called)
+            again = librarian_review(row["submitted"], renderer, on_call=called, **how)
         except Exception:  # noqa: BLE001 — as for the first: a failed review hides nothing
             logger.warning("summary: the second review of %s failed; it is shown", row.get("ask_id"), exc_info=True)
             return False, calls

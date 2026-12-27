@@ -124,7 +124,7 @@ def cmd_log(args) -> None:
 # --------------------------------------------------------------------------
 # graph ask — a question to the operator, answered from the summary page
 
-ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took", "checked", "page", "words")
+ASK_VERBS = ("list", "withdraw", "keep", "progress", "adopt", "handover", "reply", "took", "checked", "page", "words", "check")
 
 
 def _pairs(values, flag):
@@ -339,6 +339,14 @@ def cmd_ask(args) -> None:
         return cmd_page(api, args)
     if verb == "took":
         return cmd_took(api, args)
+    if verb == "check":
+        args.words = args.words[1:]
+        out = api("POST", "/api/summary/ask/check", _build_ask(args))
+        print({"clear": "clear: the librarian finds nothing wrong with it", "unclear": "not clear:"}.get(
+            out["status"], "NOT CHECKED: the librarian is not available"))
+        for n in out.get("notes", []):
+            print("  - " + n)
+        return
     if verb == "checked":
         return cmd_checked(api, args)
     if verb == "reply":
@@ -569,7 +577,7 @@ def register(sub) -> None:
     a = sub.add_parser(
         "ask", help="Ask the operator one question; it appears as a card on their summary page",
         description=("graph ask \"QUESTION?\" --why TEXT --option ID=LABEL [--then ID=TITLE --step ID=TEXT …] "
-                     "--default ID   |   graph ask list | withdraw ID | keep ID REASON | progress ID --step N/--done/--failed WHY "
+                     "--default ID   |   graph ask check \"QUESTION?\" [--why TEXT --option ID=LABEL --then ID=TITLE]: what the librarian says of a question you ask in a conversation; no card, nobody else sees it   |   graph ask list | withdraw ID | keep ID REASON | progress ID --step N/--done/--failed WHY "
                      "--headline TEXT --detail TEXT "
                      "| reply MESSAGE-ID TEXT [--took LINE ...] | took LINE --words TEXT | adopt OLD-SESSION | handover NEW-SESSION "
                      "| page CARD-ID DESIGN-ID [--state NAME]: a page they can talk about, on that card; it draws its words from its fixture "

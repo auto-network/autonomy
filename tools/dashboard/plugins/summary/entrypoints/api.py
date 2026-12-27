@@ -334,6 +334,32 @@ async def post_ask(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code=400 if out.get("status") == "rejected" else 200)
 
 
+CHECK_WAIT_S = 45
+
+
+async def post_ask_check(request: Request) -> JSONResponse:
+    """The librarian's reading of a question that gets no card. The caller
+    alone gets it; nothing is stored."""
+    who = _caller_session(request)
+    if isinstance(who, JSONResponse):
+        return who
+    _session, org = who
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err("body must be JSON", 400)
+    if not isinstance(body, dict):
+        return _err("body must be an object", 400)
+    rt = _asks()
+    if org not in rt.shown_orgs():
+        return _not_shown(rt, org)
+    try:
+        out = await asyncio.wait_for(asyncio.to_thread(rt.ask_service().check, org, body), CHECK_WAIT_S)
+    except asyncio.TimeoutError:
+        out = {"status": "away", "notes": [f"the librarian did not answer within {CHECK_WAIT_S} seconds"]}
+    return JSONResponse(out)
+
+
 def _own_rows_for(rt, org: str, session: str) -> list[tuple[str, dict]]:
     """The caller's asks: the ones it asked and still holds, and the ones it
     carries on for another session (those keep that session's key)."""
@@ -2444,6 +2470,7 @@ routes: list[Route] = [
     Route("/api/summary/session/{tmux_name}/feedback", post_feedback, methods=["POST"]),
     Route("/api/summary/session/{tmux_name}/render", post_render, methods=["POST"]),
     Route("/api/summary/ask", post_ask, methods=["POST"]),
+    Route("/api/summary/ask/check", post_ask_check, methods=["POST"]),
     Route("/api/summary/asks", get_my_asks, methods=["GET"]),
     Route("/api/summary/ask/{ask_id}/withdraw", post_withdraw, methods=["POST"]),
     Route("/api/summary/ask/{ask_id}/keep", post_keep, methods=["POST"]),
