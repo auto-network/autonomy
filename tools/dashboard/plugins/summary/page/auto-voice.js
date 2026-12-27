@@ -50,7 +50,7 @@
     function ends(n, end, why) {
       if (now !== n) return; now = null; clearInterval(n.watch); tell(end, why, n); n.gone.abort(); n.parts.forEach(function (p) { try { p.onended = null; p.stop(); } catch (e) { /* it was over */ } });
       if (end === 'failed' || why === 'microphone') missed = n.id; if (end === 'cut') waits = []; o.changed();
-      if (end === 'failed' && why !== 'said' && (n.again || why !== 'busy') && o.sorry) o.sorry(why === 'silent'); turn();
+      if (end === 'failed' && why !== 'said' && o.sorry) o.sorry(why === 'silent' || why === 'busy'); turn();
     }
     function hush(why) { waits = []; if (now) ends(now, 'cut', why || 'left'); }
     function say(a, again) {
@@ -69,12 +69,13 @@
         n.bytes += bytes.length; if (!held) { play(bytes); return; } held.push(bytes); if (n.first) return; n.first = Date.now();
         plays().then(function (ok) { if (now !== n) return; if (!ok) { ends(n, 'failed', 'silent'); return; } var h = held; held = null; n.ready = Date.now(); h.forEach(play); done(); });
       }
-      o.changed();
-      call('POST', 'say', { text: String(a.text).replace(/\s+/g, ' ').trim().slice(0, 800), answer: a.id, again: !!again }, n.gone.signal).then(function (r) {
-        if (r.status !== 200 || !r.body) { var why = r.headers && r.headers.get('X-Auto-Voice'); ends(n, 'failed', why === 'said' || why === 'busy' ? why : 'service'); return; }
+      o.changed(); ask(0);
+      /* the voice stays silent for a moment after anybody's last dictated word: then it is asked again, for ten seconds */
+      function ask(tries) { call('POST', 'say', { text: String(a.text).replace(/\s+/g, ' ').trim().slice(0, 800), answer: a.id, again: !!again || tries > 0 }, n.gone.signal).then(function (r) {
+        if (r.status !== 200 || !r.body) { var why = r.headers && r.headers.get('X-Auto-Voice'); if (now === n && why === 'busy' && tries < 8) { setTimeout(function () { if (now === n) ask(tries + 1); }, 1200); return; } ends(n, 'failed', why === 'said' || why === 'busy' ? why : 'service'); return; }
         var from = r.body.getReader();
         return (function next() { return from.read().then(function (p) { if (now !== n) return; if (p.done) { n.read = true; if (!n.first) held = null; done(); return; } comes(p.value); return next(); }); })();
-      }).catch(function () { if (now !== n) return; if (n.first) { n.read = true; done(); } else ends(n, 'failed', 'service'); });
+      }).catch(function () { if (now !== n) return; if (n.first) { n.read = true; done(); } else ends(n, 'failed', 'service'); }); }
     }
     /* the next one that waits, once nothing is said */
     function turn() {

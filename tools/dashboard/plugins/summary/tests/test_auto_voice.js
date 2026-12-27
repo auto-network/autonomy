@@ -121,6 +121,15 @@ it('answers that come close together: each is said to its last word, in order', 
   assert.deepEqual(told().map((t) => t.end), ['spoken', 'spoken', 'spoken']);
 });
 
+it('right after a dictation the voice is still held silent: the answer is said a moment later, not lost', async () => {
+  server.status = 204; server.why = 'busy'; v.heard(answer()); await tick(); assert.equal(v.speaking(), true); assert.equal(page.sorry, undefined);
+  server.status = 200; await tick(1300); assert.deepEqual(said().map((s) => [s.answer, s.again]), [['a1', false], ['a1', true]]); assert.equal(played.length, 2);
+});
+
+it('but not once they are silent again or dictate themselves', async () => {
+  server.status = 204; server.why = 'busy'; v.heard(answer()); await tick(); mic(); server.status = 200; await tick(1300); assert.equal(said().length, 1); assert.equal(played.length, 0);
+});
+
 it('silence is silence for those that wait as well', async () => {
   const a = answer('a1', 3), b = answer('a2', 2); server.hold = true; v.heard(a); await tick(); v.heard([a, b]); touch(); await tick(); assert.deepEqual(said().map((s) => s.answer), ['a1']); assert.equal(v.speaking(), false);
 });
@@ -214,9 +223,9 @@ it('while the voice wakes up the loudspeaker shows it, and no tap calls it off',
 
 const tapSign = async (a) => { server.aloud = false; v.opened(); await tick(); const line = w.document.getElementById('line'), b = v.sign(a); line.replaceChildren(b); touch(b); b.click(); await tick(30); };
 
-it('they tapped for it and it can\'t speak: that is said, once; so it is when the voice is away, but not when another page said it or somebody dictates', async () => {
+it('they tapped for it and it can\'t speak: that is said, once; so it is when the voice is away, but not when another page said it', async () => {
   server.status = 204; server.why = 'service'; await tapSign(answer()); await tick(); assert.deepEqual([page.sorry, page.tap], [1, false]); assert.equal(v.speaking(), false);
-  for (const [id, why, n] of [['a2', 'said', 1], ['a3', 'busy', 1], ['a4', 'service', 2]]) { server.why = why; v.heard(answer(id, 0.5 - id[1] / 10)); await tick(); assert.equal(page.sorry, n, why); }
+  for (const [id, why, n] of [['a2', 'said', 1], ['a4', 'service', 2]]) { server.why = why; v.heard(answer(id, 0.5 - id[1] / 10)); await tick(); assert.equal(page.sorry, n, why); }
 });
 
 it('the browser let the output go while the voice woke up: it is taken up again, whole and in order', async () => {
