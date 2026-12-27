@@ -29,17 +29,24 @@ class Room:
     def __init__(self):
         self.bad, self.told, self.asked, self.now = [EMPTY, SLOGAN], [], [], 1_000_000.0
         self.awake = self.on = self.allowed = True
+        self.checked, self.wrong, self.instead = [], [], "delete"
         self.svc = dr.DocumentReviews(
             runtime.MemorySetStore("DocumentReviewV1"), read=runtime._document_to_review, ask=self.ask,
             writer=lambda org, d: d["by"] + "@alpha", awake=lambda ref: self.awake, tell=lambda ref, text: self.told.append((ref, text)) or True,
             on=lambda org: self.on, admit=lambda org: (self.allowed, "its limit"), clock=lambda: self.now)
         self.note = ops.create_note(TEXT, org="autonomy", session_id="writer")["id"]
 
-    def ask(self, org, texts):
+    def ask(self, org, primer, texts):
+        if primer == dr.CHECK:
+            self.checked.append(texts)
+            if isinstance(self.wrong, Exception):
+                raise self.wrong
+            return [json.dumps({"changed": [{"n": n, "fact": "x"} for n in self.wrong]}) if i == 0 else '{"changed": []}' for i in range(len(texts))]
+        assert dr.RULES in primer and dr.REPLY in primer
         self.asked.append(texts)
         if isinstance(self.bad, Exception):
             raise self.bad
-        return [reply(*[b for b in self.bad if b in text]) for text in texts]
+        return [reply(*[b for b in self.bad if b in text], instead=self.instead) for text in texts]
 
     def review(self):
         return self.svc.review("autonomy", self.note)
@@ -129,7 +136,7 @@ def test_another_organizations_note_and_a_page_are_not_read(room):
 def test_a_failed_reading_says_nothing_and_is_tried_again(room, bad, monkeypatch):
     room.bad = bad
     if isinstance(bad, list):
-        monkeypatch.setattr(room.svc, "ask", lambda org, texts: room.asked.append(texts) or ["Certainly!"])
+        monkeypatch.setattr(room.svc, "ask", lambda org, primer, texts: room.asked.append(texts) or ["Certainly!"])
     for n in range(1, dr.FAILURES_SOON + 1):
         assert room.review() == "failed"
         assert room.review() == "nothing new"           # not before a while
@@ -151,7 +158,7 @@ def test_off_or_at_its_limit_nothing_is_asked(room):
 
 def test_one_reading_at_a_time_and_the_view_says_so(room):
     began, go = threading.Event(), threading.Event()
-    room.svc.ask = lambda org, texts: (began.set(), go.wait(10), [reply()])[2]
+    room.svc.ask = lambda org, primer, texts: (began.set(), go.wait(10), [reply()])[2]
     t = threading.Thread(target=room.review)
     t.start()
     assert began.wait(10)
@@ -159,6 +166,32 @@ def test_one_reading_at_a_time_and_the_view_says_so(room):
     go.set()
     t.join(10)
     assert room.mark() == "checked"
+
+
+def test_a_proposal_that_could_change_a_fact_is_not_passed_on(room):
+    room.instead, room.wrong = "You own the backups.", [1]          # the first of the two readings names the second proposal
+    assert room.review() == "told"
+    [texts] = room.checked
+    assert len(texts) == dr.CHECKS and texts[0] == texts[1] and "Backups are deleted after 30 days." in texts[0] and f"SENTENCE: {SLOGAN}" in texts[0]
+    first, second = room.told[0][1].split("\n2. ")
+    assert "Instead: You own the backups." in first and SLOGAN in second and "Instead" not in second and "No proposal" in second
+
+
+def test_proposals_that_could_not_be_checked_are_left_out(room):
+    room.instead, room.wrong = "You own the backups.", RuntimeError("no account")
+    assert room.review() == "told"                      # the sentences still go to the writer
+    assert EMPTY in room.told[0][1] and "Instead" not in room.told[0][1] and room.told[0][1].count("No proposal") == 2
+
+
+@pytest.mark.parametrize("old,new,held", [
+    ("It costs 15 dollars.", "The price is 15 dollars.", True), ("It costs 15 dollars.", "It has a price.", False), ("Two of them wait.", "Some wait.", False),
+    ("Then Stripe answers.", "The provider answers.", False), ("Then we answer.", "The seller answers.", True), ("See https://a.example/x now.", "See the page.", False),
+    ("Run `graph note` first.", "Write the note first.", False), ("It says \u201cfree of charge\u201d there.", "It names no price.", False), ("It ends on 3 May.", "", False)])
+def test_a_proposal_without_the_sentences_number_name_or_quotation_is_left_out(room, old, new, held):
+    room.write(f"# Data retention\n\nThe first line. {old}\n")
+    room.bad, room.instead = [old], new or "delete"
+    room.review()
+    assert ("No proposal" not in room.told[0][1]) == held and bool(room.checked) == held
 
 
 def test_a_long_document_is_read_in_parts_that_name_their_title():
@@ -194,13 +227,13 @@ def test_the_rules_are_nine_and_the_plan_reads_them(monkeypatch):
     from tools.dashboard import token_ledger
     monkeypatch.setattr(token_ledger, "record_call", lambda call, **kw: calls.append((call, kw)))
     last = {"code": 0, "out": json.dumps({"result": reply(EMPTY), "session_id": "c2"})}
-    assert runtime._ask_document_reader("autonomy", ["one", TEXT]) == [reply(), reply(EMPTY)]
+    assert runtime._ask_document_reader("autonomy", "the primer", ["one", TEXT]) == [reply(), reply(EMPTY)]
     assert len(seen) == 1 and seen[0]["model"] == dr.MODEL and seen[0]["texts"] == ["one", TEXT] and seen[0]["timeout"] == dr.TIMEOUT_S
-    assert dr.RULES in seen[0]["primer"] and dr.REPLY in seen[0]["primer"]
+    assert seen[0]["primer"] == "the primer"
     assert [c["call_id"] for c, _kw in calls] == ["c1", "c2"] and calls[0][0]["paid_by"] == "plan" and calls[0][1] == {"use": dr.USE, "org": "autonomy"}
     last = {"late": True}                               # one part without a reply: the document counts as unread, what was used is recorded
     with pytest.raises(plan_review.PlanUnavailable):
-        runtime._ask_document_reader("autonomy", ["one", TEXT])
+        runtime._ask_document_reader("autonomy", "the primer", ["one", TEXT])
     assert len(calls) == 3
 
 
@@ -485,7 +518,8 @@ def test_from_a_real_note_to_the_list_at_its_writer(machines, monkeypatch, uuid,
     monkeypatch.setattr(runtime, "document_review_on", lambda org: True)
     monkeypatch.setattr(runtime, "_here", lambda ref: ref.partition("@")[0] if ref.endswith(runtime.machine_label()) else "")
     monkeypatch.setattr(runtime, "_ended_here", lambda ref: False)
-    monkeypatch.setattr(runtime, "_ask_document_reader", lambda org, texts: [reply(EMPTY) for _ in texts])
+    monkeypatch.setattr(runtime, "_ask_document_reader", lambda org, primer, texts: [
+        '{"changed": []}' if primer == dr.CHECK else reply(EMPTY) for _ in texts])
     monkeypatch.setattr(runtime, "notify", lambda ref, text: told.append((ref, text)) or True)
     from agents import use_gate
     monkeypatch.setattr(use_gate, "admit", lambda *a, **kw: SimpleNamespace(allowed=True, reason=""))

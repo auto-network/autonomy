@@ -524,7 +524,7 @@ export interface DocumentReviewV1 {
   lists?: unknown[];
   /** [{text, at, why}]: texts that stood on an open card while their writer was not told of the findings; why = rests | ended */
   on_card?: unknown[];
-  /** [{n, quote, rule, instead, told, stays, by}]: instead empty = delete the sentence; told = the writer has it; stays = why the session *by* leaves the sentence */
+  /** [{n, quote, rule, instead, unsure, told, stays, by}]: instead empty = delete the sentence, or with unsure = no proposal, because it could change a fact; told = the writer has it; stays = why the session *by* leaves the sentence */
   findings?: unknown[];
 }
 
