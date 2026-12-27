@@ -213,7 +213,7 @@ def wired(room, monkeypatch):
     monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
     monkeypatch.setattr(runtime, "_PASSED_ON_FROM", {})
     monkeypatch.setattr(runtime, "document_review_on", lambda org: room.on)
-    monkeypatch.setattr(dashboard_db, "get_session", lambda name: {"tmux_name": name} if name == "writer" else None)
+    monkeypatch.setattr(dashboard_db, "get_tmux_name", lambda by: "writer" if by == "writer" else "")
     room.cards = []
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(view=lambda org: room.cards))
     monkeypatch.setattr(runtime, "review_soon", lambda org, note: room.review())
@@ -263,6 +263,21 @@ def test_what_the_other_machine_has_read_is_not_read_again(wired, later):
     later(360)
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == len(wired.told) == 2
+
+
+def test_a_reading_that_failed_is_tried_again_also_when_the_note_is_older(wired, later, monkeypatch):
+    wired.bad = RuntimeError("no claude")
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1
+    monkeypatch.setattr(dr, "LATELY_S", 60)
+    monkeypatch.setattr(runtime, "_REVIEWED_TO", {})        # the dashboard was started anew
+    wired.bad = [EMPTY]
+    later(7200)
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1
+    wired.now += dr.RETRY_S
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 2 and wired.told
 
 
 def test_an_old_note_linked_on_a_card_of_another_machine_is_read_here(wired, later, monkeypatch):
@@ -331,6 +346,58 @@ def test_it_runs_where_unattended_work_may_and_unless_switched_off(monkeypatch):
     assert runtime.document_review_on("autonomy") and not runtime.document_review_on("anchore")
     config["document_review"] = False
     assert not runtime.document_review_on("autonomy")
+
+
+@pytest.fixture
+def machines(room, tmp_path, monkeypatch):
+    """What a real note, a real session row and a real transcript hold: the
+    note names its session by a UUID, never by its name."""
+    from tools.dashboard.dao import dashboard_db
+    before = dashboard_db._active_path if dashboard_db._ready else None
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    dashboard_db.insert_session("auto-1-here", "container", "/w", session_uuid=OLD)
+    dashboard_db.update_jsonl_link("auto-1-here", NEW, str(tmp_path / f"{NEW}.jsonl"))
+    source = ops.insert_eager_session_source(org="autonomy", file_path=f"/x/{FAR}.jsonl", session_uuid=FAR, container_name="auto-2-far")
+    room.far = {"graph_source_id": source["id"], "last_activity": time.time() - 60}
+    room.rows = {f"auto-1-here@{runtime.machine_label()}": {"last_activity": time.time() - 60}, "auto-2-far@beta": room.far}
+    monkeypatch.setattr(runtime, "_sessions_everywhere", lambda: room.rows)
+    monkeypatch.setattr(runtime, "_DOCUMENTS", service(lambda *a: True))
+    yield room
+    dashboard_db.init_db(before)
+
+
+OLD, NEW, FAR = "0a1b2c3d-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002", "0a1b2c3d-0000-4000-8000-000000000003"
+
+
+@pytest.mark.parametrize("uuid,ref", [(OLD, "auto-1-here@{}"), (NEW, "auto-1-here@{}"), (FAR, "auto-2-far@beta"), ("0a1b2c3d-0000-4000-8000-00000000000f", "")])
+def test_the_writer_is_found_by_the_uuid_a_note_holds(machines, uuid, ref):
+    note = ops.create_note(TEXT, org="autonomy", session_id=uuid)["id"]
+    assert runtime._document_writer("autonomy", runtime._document_to_review("autonomy", note)) == ref.format(runtime.machine_label())
+
+
+def test_the_writer_on_another_machine_is_found_by_name_when_its_row_has_no_transcript(machines):
+    machines.far.pop("graph_source_id")
+    assert runtime._session_by_uuid("autonomy", FAR) == "auto-2-far@beta"
+
+
+@pytest.mark.parametrize("uuid,here", [(NEW, True), (FAR, False)])
+def test_from_a_real_note_to_the_list_at_its_writer(machines, monkeypatch, uuid, here):
+    """Everything as the dashboard wires it, but the model and the message."""
+    told = []
+    monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", None)
+    monkeypatch.setattr(runtime, "MOCK", True)          # the store in memory
+    monkeypatch.setattr(runtime, "document_review_on", lambda org: True)
+    monkeypatch.setattr(runtime, "_here", lambda ref: ref.partition("@")[0] if ref.endswith(runtime.machine_label()) else "")
+    monkeypatch.setattr(runtime, "_ended_here", lambda ref: False)
+    monkeypatch.setattr(runtime, "_ask_document_reader", lambda org, texts: [reply(EMPTY) for _ in texts])
+    monkeypatch.setattr(runtime, "notify", lambda ref, text: told.append((ref, text)) or True)
+    from agents import use_gate
+    monkeypatch.setattr(use_gate, "admit", lambda *a, **kw: SimpleNamespace(allowed=True, reason=""))
+    note = ops.create_note(TEXT, org="autonomy", session_id=uuid)["id"]
+    assert runtime.document_reviews().review("autonomy", note) == "told"
+    ref, text = told[0]
+    assert ref == (f"auto-1-here@{runtime.machine_label()}" if here else "auto-2-far@beta") and EMPTY in text
+    assert ("graph document stays" in text) == here and ("Leave a sentence that has to stay." in text) == (not here)
 
 
 def test_a_session_quiet_for_long_is_not_at_work(monkeypatch):

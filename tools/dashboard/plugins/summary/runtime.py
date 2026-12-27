@@ -1647,9 +1647,27 @@ def _document_to_review(org: str, note: str) -> dict | None:
 def _document_writer(org: str, document: dict) -> str:
     """Who mends the document: who answers for it, else who wrote it last."""
     ref = document_service().writer(org, document["note"])
-    if ref or not document["by"]:
-        return ref
-    return next((r for r in _sessions_everywhere() if r.partition("@")[0] == document["by"]), "")
+    return ref if ref and not _ended_here(ref) else _session_by_uuid(org, document["by"])
+
+
+def _session_by_uuid(org: str, by: str) -> str:
+    """name@machine of the session a note names, by its UUID; '' when no
+    machine lists it. One on another machine is found through its transcript
+    in the graph, which carries the UUID and which its row points at."""
+    from tools.dashboard.dao import dashboard_db
+    from tools.graph import ops as graph_ops
+    if not by:
+        return ""
+    if name := dashboard_db.get_tmux_name(by):
+        return f"{name}@{machine_label()}"
+    source = graph_ops.get_session(by, org=org)
+    if not source:
+        return ""
+    meta = source.get("metadata") or {}
+    name = (json.loads(meta) if isinstance(meta, str) else meta).get("container_name")
+    rows = _sessions_everywhere()
+    return next((r for r, row in rows.items() if row.get("graph_source_id") == source["id"]), "") \
+        or next((r for r in rows if name and r.partition("@")[0] == name), "")
 
 
 def _session_at_work(ref: str) -> bool:
@@ -1682,7 +1700,7 @@ def document_reviews():
             return got.allowed, got.reason
         _DOCUMENT_REVIEWS = dr.DocumentReviews(
             MemorySetStore("DocumentReviewV1") if MOCK else _SetStore(REVIEW_SET_ID), read=_document_to_review, ask=_ask_document_reader,
-            writer=_document_writer, awake=_session_at_work, tell=notify, on=document_review_on, admit=admit)
+            writer=_document_writer, awake=_session_at_work, here=lambda ref: bool(_here(ref)), tell=notify, on=document_review_on, admit=admit)
     return _DOCUMENT_REVIEWS
 
 
@@ -1708,7 +1726,7 @@ def _reviewed(org: str, document: dict) -> str:
         if not wrote["own"].strip():
             return ""
         from tools.dashboard.dao import dashboard_db
-        if dashboard_db.get_session(wrote["by"]) or time.time() - wrote["at"] > _LEFT_TO_THEIRS_S:
+        if dashboard_db.get_tmux_name(wrote["by"]) or time.time() - wrote["at"] > _LEFT_TO_THEIRS_S:
             review_soon(org, document["note"])
         return "checking"
     except Exception:  # noqa: BLE001 -- the document opens without it
@@ -1737,14 +1755,15 @@ def review_new_documents(org: str) -> None:
     for _key, row in ask_service().view(org):
         if row.get("state") == "shown" and not row.get("dismissed"):
             links[bool(_here(row["session_ref"]))].update(re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row)))
-    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False]), org=org):
+    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False] | set(svc.failed(org))), org=org):
         note, by = found["note"], found["by"]
         if looked.get(note) == found["at"]:
             continue
-        ours = any(note.startswith(i) for i in links[True]) or by and dashboard_db.get_session(by)
+        ours = any(note.startswith(i) for i in links[True]) or by and dashboard_db.get_tmux_name(by)
         if not ours and (now - found["at"] < _LEFT_TO_THEIRS_S or not by and not any(note.startswith(i) for i in links[False])):
             continue
-        if svc.review(org, note) != "failed":
+        svc.review(org, note)
+        if note not in svc.failed(org):             # that one is looked at until it could be read
             looked[note] = found["at"]
     for note in svc.waiting(org):
         document = svc.read(org, note)

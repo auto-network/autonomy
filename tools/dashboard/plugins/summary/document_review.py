@@ -110,10 +110,10 @@ class DocumentReviews:
     did; ``ask(org, texts)`` the reader's reply to each, raises when one has none;
     ``store`` rows by note id; ``writer(org, document)`` name@machine or '';
     ``awake(ref)`` whether that session is at work; ``tell(ref, text)``
-    whether it arrived; ``on(org)``; ``admit(org)`` (allowed, why not)."""
+    whether it arrived; ``here(ref)`` whether it runs on this machine; ``on(org)``; ``admit(org)`` (allowed, why not)."""
 
-    def __init__(self, store, *, read, ask, writer, awake, tell, on, admit, clock: Callable[[], float] = time.time) -> None:
-        self.store, self.read, self.ask, self.writer, self.awake, self.tell, self.on, self.admit, self.clock = store, read, ask, writer, awake, tell, on, admit, clock
+    def __init__(self, store, *, read, ask, writer, awake, tell, on, admit, here=lambda ref: True, clock: Callable[[], float] = time.time) -> None:
+        self.store, self.read, self.ask, self.writer, self.awake, self.tell, self.on, self.admit, self.here, self.clock = store, read, ask, writer, awake, tell, on, admit, here, clock
         self._lock, self._busy = threading.Lock(), set()
 
     @staticmethod
@@ -202,7 +202,7 @@ class DocumentReviews:
         if not found:
             return "clear" if not self._open(row, document["source"]) else "nothing new"
         ref = self.writer(org, document)
-        if len(self._lists(row)) >= LISTS_MAX or not ref or not self.awake(ref) or not self.tell(ref, list_text(document, found)):
+        if len(self._lists(row)) >= LISTS_MAX or not ref or not self.awake(ref) or not self.tell(ref, list_text(document, found, command=self.here(ref))):
             return "waits"
         numbers = {f["n"] for f in found}
         self.store.write(org, note, {**row, "lists": [*self._lists(row), self.clock()], "findings": [
@@ -213,6 +213,10 @@ class DocumentReviews:
         """The documents with findings their writer was not told."""
         return [note for note, row in self.store.rows(org) if row["state"] == "read" and self.clock() - row["at"] < WAITS_S
                 and any(not f.get("told") and not f.get("stays") for f in row["findings"])]
+
+    def failed(self, org: str) -> list[str]:
+        """The documents whose last reading failed, so that they are tried again."""
+        return [note for note, row in self.store.rows(org) if row["state"] == "failed" and self.clock() - row["at"] < WAITS_S]
 
     def listed(self, org: str, note: str) -> dict | None:
         """The findings that still stand in the text, for who asks for them."""
@@ -240,9 +244,10 @@ def line(f: dict) -> str:
     return f"{f['n']}. \u201c{f['quote']}\u201d (rule {f['rule']})\n   " + (f"Instead: {f['instead']}" if f["instead"] else "Delete it.")
 
 
-def list_text(document: dict, found: list[dict]) -> str:
+def list_text(document: dict, found: list[dict], *, command: bool = True) -> str:
+    """*command*: whether the writer's machine is known to have ``graph document stays``."""
     note, one = document["note"][:12], len(found) == 1
     return (f"Your document \u201c{document['title']}\u201d ({note}) has {len(found)} sentence{' that breaks' if one else 's that break'} the rules "
             "for writing (they are in your primer). Replace or delete each with `graph note update`. A model wrote the proposals: check that they "
-            f"keep every fact. For a sentence that has to stay: graph document stays {note} NUMBER \"why\". Don't ask the operator about this list.\n"
+            "keep every fact. " + (f"For a sentence that has to stay: graph document stays {note} NUMBER \"why\"." if command else "Leave a sentence that has to stay.") + " Don't ask the operator about this list.\n"
             + "\n".join(line(f) for f in found))

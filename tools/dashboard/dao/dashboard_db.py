@@ -2133,6 +2133,17 @@ def get_session(tmux_name: str) -> dict | None:
     return dict(row) if row else None
 
 
+def get_tmux_name(session: str) -> str:
+    """The session of this machine that *session* names, by its tmux name or by
+    any UUID it has had (one that was resumed or compacted has several); ''."""
+    if not session:
+        return ""
+    row = get_conn().execute(
+        "SELECT tmux_name FROM tmux_sessions WHERE tmux_name = ?1 OR session_uuid = ?1 OR EXISTS "
+        "(SELECT 1 FROM json_each(COALESCE(NULLIF(session_uuids, ''), '[]')) WHERE value = ?1) ORDER BY created_at DESC LIMIT 1", (session,)).fetchone()
+    return row["tmux_name"] if row else ""
+
+
 def sessions_of_members(names: list[str]) -> dict[str, str]:
     """tmux name -> persona, of those of *names* that were started here for a member."""
     return {row[0]: row[1] for row in get_conn().execute(
