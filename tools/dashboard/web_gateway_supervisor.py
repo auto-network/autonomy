@@ -211,6 +211,8 @@ def _desired_hostname_leases() -> dict[str, dict[str, str]]:
                     leases[reservation_id] = service_gateway.reservation_hostname(
                         org, reservation_id
                     )
+                except service_publication.ServicePublicationError:
+                    continue            # released since the list was read
                 except ValueError as exc:
                     # Its own address only: every other one keeps its lease.
                     if reservation_id not in _unusable:
