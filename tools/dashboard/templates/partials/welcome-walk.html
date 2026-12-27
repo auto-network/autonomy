@@ -44,7 +44,7 @@
     {{ told() }}
     <ol class="wk-steps"><template x-for="row in walkRows()" :key="row.no">
       <li :class="row.done ? 'ok' : ''" data-testid="welcome-step"><i><span x-show="!row.done" x-text="row.no"></span><span x-show="row.done">{{ ok }}</span></i>
-        <div><b x-text="row.label"></b><template x-for="line in row.lines" :key="line"><span x-text="line"></span></template></div></li></template></ol>
+        <div><b x-text="row.label"></b><template x-for="line in row.lines" :key="line"><span><template x-for="(part, i) in (/\s/.test(line) ? [line] : line.split(/(?<=\.)/))" :key="i"><span><span :class="/\s/.test(line) ? '' : 'wk-whole'" x-text="part"></span><wbr></span></template></span></template></div></li></template></ol>
     <div class="wk-go"><button type="button" data-testid="welcome-steps-continue" @click="walkOn()" x-text="walkDone()[2] ? 'Launch Auto' : 'Continue'"></button></div>
   </div>
 </template>

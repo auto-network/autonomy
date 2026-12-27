@@ -13,8 +13,8 @@
 .welcome.ob-theme .wk h1 em { font-style: italic; }
 .welcome.ob-theme .wk h1.wk-long { font-size: 29px !important; line-height: 1.16 !important; }
 .welcome.ob-theme .wk h2 { margin: 20px 0 6px; font: 500 25px/1.2 var(--ob-serif); letter-spacing: -.01em; color: var(--ob-ink); }
-.welcome.ob-theme .wk-you { margin-top: 6px; }
-.welcome.ob-theme .wk-you h1 { white-space: nowrap; font-size: clamp(27px, 9.9vw, 42px) !important; }
+.welcome.ob-theme .wk-you { margin-top: 6px; container-type: inline-size; }
+.welcome.ob-theme .wk-you h1 { white-space: nowrap; font-size: clamp(24px, 11cqi, 42px) !important; }
 .wk .wk-lede { margin: 12px 0 0; font: 17px/1.45 var(--ob-sans); color: var(--ob-ink2); }
 .wk .wk-p { margin: 18px 0 0; font: 16.5px/1.45 var(--ob-sans); color: var(--ob-ink2); }
 .wk .wk-note { margin: 12px 0 0; font: 15.5px/1.45 var(--ob-sans); color: var(--ob-ink2); }
@@ -52,7 +52,8 @@
 .wk-cards { display: grid; gap: 12px; margin: 26px 0 0; }
 .wk-ways { gap: 10px; margin-top: 20px; }
 .welcome.ob-theme .wk .wk-cards button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 60px; margin: 0; padding: 17px 18px !important; text-align: left; border: 0 !important; border-radius: 20px !important; background: var(--ob-bg2) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; color: var(--ob-ink) !important; white-space: normal; }
-.welcome.ob-theme .wk .wk-cards button:hover, .welcome.ob-theme .wk .wk-cards button:focus-visible { box-shadow: inset 0 0 0 2px var(--ob-act) !important; }
+.welcome.ob-theme .wk .wk-cards button:hover { box-shadow: inset 0 0 0 1px var(--ob-ink3) !important; }
+.welcome.ob-theme .wk .wk-cards button:focus-visible { box-shadow: inset 0 0 0 2px var(--ob-act) !important; }
 .wk-cards b { font: 600 19px/1.3 var(--ob-sans); }
 .wk-cards em { font: 15px/1.3 var(--ob-sans); color: var(--ob-ink2); }
 .wk-cards span { font: 400 15px/1.4 var(--ob-sans); color: var(--ob-ink2); }
@@ -64,7 +65,7 @@
 .welcome.ob-theme .wk .wk-plain button { display: block; }
 .wk-plain span { display: block; font-size: 16px; color: var(--ob-ink); }
 .wk-plain .wk-small { margin-top: 9px; font-size: 15px; color: var(--ob-ink2); }
-.wk-address { position: sticky; top: 0; z-index: 3; margin: 16px 0 0; padding: 15px 18px 13px; border-radius: 18px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1.5px var(--ob-act), 0 12px 20px -12px var(--ob-bg); }
+.wk-address { position: sticky; top: -1.5rem; z-index: 3; margin: 16px 0 0; padding: 15px 18px 13px; border-radius: 18px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1.5px var(--ob-act), 0 12px 20px -12px var(--ob-bg); }
 .wk-address small { display: block; font: 600 14px/1.3 var(--ob-sans); color: var(--ob-ink2); }
 .wk-address b { display: block; margin: 5px 0 0; font: 600 26px/1.3 var(--ob-sans); letter-spacing: -.01em; color: var(--ob-ink); overflow-wrap: anywhere; }
 .wk-address .on { color: var(--ob-mark); }
@@ -118,7 +119,7 @@
 @media (min-width: 700px) {
   .welcome.ob-theme > .wk { margin-top: 46px; flex: none; }
   .welcome.ob-theme .wk h1 { font-size: 46px !important; }
-  .welcome.ob-theme .wk-you h1 { font-size: 52px !important; }
+  .welcome.ob-theme .wk-you h1 { font-size: clamp(24px, 11cqi, 52px) !important; }
   .welcome.ob-theme .wk .wk-face { top: 0; width: 72px; height: 72px; }
   .wk-go { margin-top: 0; padding-top: 32px; }
 }
@@ -163,3 +164,4 @@
   body:has(.wk) :is(.or-factor-err, .or-warn) { color: #A8402B; }
   body:has(.wk) .or-warn { background: #F8E6E0; border-color: #E5BDB1; }
 }
+.wk-steps .wk-whole { white-space: nowrap; }
