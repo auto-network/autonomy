@@ -6,17 +6,19 @@ const path = require('node:path');
 const { JSDOM } = require('jsdom');
 
 const CODE = fs.readFileSync(path.join(__dirname, '..', 'page', 'auto-voice.js'), 'utf8');
-const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
-let w, v, page, calls, played, server, old, made, did;
+const tick = (ms = 90) => new Promise((r) => setTimeout(r, ms));
+let w, v, page, calls, played, server, old, made, did, ctxs;
 
 function piece(n) { return new Uint8Array(n); }
 beforeEach(async () => {
   w = new JSDOM('<button id="b">x</button><div id="line"></div>', { url: 'https://dash.test/summary', runScripts: 'outside-only', pretendToBeVisual: true }).window;
   page = { shows: true, listening: false, drawn: 0 };
   calls = []; played = []; server = { here: true, aloud: true, pieces: [piece(481), piece(479)], hold: null, status: 200 };
-  made = 0; did = [];
+  made = 0; did = []; ctxs = [];
   w.AudioContext = class {
-    constructor() { made += 1; this.state = 'suspended'; this.currentTime = 0; }
+    constructor() { made += 1; ctxs.push(this); this.state = 'suspended'; this.from = Date.now(); this.still = !!server.still; }
+    get currentTime() { return this.state === 'running' && !this.still ? (Date.now() - this.from) / 1000 + 1 : 1; }
+    close() { did.push('close'); this.state = 'closed'; return Promise.resolve(); }
     resume() { did.push('resume'); if (server.mute) return Promise.reject(new Error('NotAllowedError')); this.state = 'running'; return Promise.resolve(); }
     suspend() { did.push('suspend'); this.state = 'suspended'; return Promise.resolve(); }
     createBuffer(c, n, r) { assert.equal(r, 24000); return { duration: n / r, getChannelData: () => new Float32Array(n), n }; }
@@ -28,13 +30,13 @@ beforeEach(async () => {
     if (what === 'voice') return { ok: true, json: async () => ({ here: server.here, aloud: server.aloud }) };
     if (what !== 'say') return { ok: true, status: 204 };
     const left = server.pieces.slice();
-    return { ok: true, status: server.status, body: server.status === 200 ? { getReader: () => ({ read: async () => {
+    return { ok: true, status: server.status, headers: new Map([['X-Auto-Voice', server.why]]), body: server.status === 200 ? { getReader: () => ({ read: async () => {
       if (server.hold && left.length === 1) await new Promise((ok, no) => o.signal.addEventListener('abort', () => no(new Error('gone'))));
       return left.length ? { value: left.shift(), done: false } : { done: true };
     } }) } : null };
   };
   w.eval(CODE);
-  v = w.AutoVoice.make({ shows: () => page.shows, listening: () => page.listening, changed: () => { page.drawn += 1; } });
+  v = w.AutoVoice.make({ shows: () => page.shows, listening: () => page.listening, changed: () => { page.drawn += 1; }, sorry: (tap) => { page.sorry = (page.sorry || 0) + 1; page.tap = tap; } });
   old = { id: 'old', text: 'Old.', at: ago(60) }; v.heard(old);
   v.opened(); await tick(); touch();
 });
@@ -42,6 +44,8 @@ afterEach(() => { v.hush(); w.close(); });
 const ago = (s) => new Date(Date.now() - s * 1000).toISOString();
 const touch = (el = w.document.getElementById('b')) => el.dispatchEvent(new w.Event('pointerdown', { bubbles: true }));
 const answer = (id = 'a1', s = 1) => ({ id, text: 'It ran \n this morning.', at: ago(s) });
+const told = () => calls.filter((c) => c[1] === 'told').map((c) => c[2]);
+const mic = () => w.dispatchEvent(new w.Event('summary:microphone'));
 const said = () => calls.filter((c) => c[1] === 'say').map((c) => c[2]);
 
 it('a new answer is said, whole and in order, and the voice was woken before', async () => {
@@ -54,7 +58,7 @@ it('a new answer is said, whole and in order, and the voice was woken before', a
 });
 
 it('not what stood here before, not twice, and not what comes late', async () => {
-  v.heard(old); v.heard(answer('late', 100)); const a = answer(); v.heard(a); v.heard(a); await tick();
+  v.heard(old); v.heard(answer('late', 200)); const a = answer(); v.heard(a); v.heard(a); await tick();
   assert.deepEqual(said().map((s) => s.answer), ['a1']);
 });
 
@@ -98,60 +102,90 @@ it('the loudspeaker: not there without a voice; a tap switches on and says what 
 const TAPS = ['pointerdown', 'touchend', 'click', 'keydown'];
 const tapped = (el = w.document.body) => TAPS.forEach((k) => el.dispatchEvent(new w.Event(k, { bubbles: true })));
 
-it('while a microphone is open no tap makes or resumes a sound output', async () => {
-  const u = w.AutoVoice.make({ shows: () => true, listening: () => page.listening, changed() {} }); u.opened(); await tick();
-  const before = made; page.listening = true; tapped(); assert.equal(made, before);
-  w.dispatchEvent(new w.Event('summary:microphone')); did = []; tapped(); assert.deepEqual(did, []);
-  page.listening = false; touch(); assert.equal(made, before + 1);
+it('a conversation: they dictate, send, and it answers aloud, each time, from the one output it has', async () => {
+  for (const id of ['a1', 'a2', 'a3']) {
+    mic(); page.listening = true; await tick(20); tapped(); page.listening = false;
+    v.heard(answer(id, 0)); await tick(); played.splice(0).forEach((s) => s.onended());
+  }
+  assert.deepEqual(said().map((s) => s.answer), ['a1', 'a2', 'a3']); assert.equal(made, 1); assert.ok(!did.includes('suspend') && !did.includes('close'));
+  assert.deepEqual(told().map((t) => [t.end, t.bytes]), [['spoken', 960], ['spoken', 960], ['spoken', 960]]);
 });
 
-it('the tap on the microphone itself makes none either', () => {
-  w.dispatchEvent(new w.Event('summary:microphone')); did = [];
-  const m = w.document.createElement('button'); m.className = 'mic'; w.document.body.append(m); tapped(m); assert.deepEqual(did, []);
+it('the tap on Send makes the output if there is none yet; the tap on the microphone doesn\'t', async () => {
+  const u = w.AutoVoice.make({ shows: () => true, listening: () => page.listening, changed() {} }); u.opened(); await tick(); const before = made;
+  const m = w.document.createElement('button'); m.className = 'mic'; w.document.body.append(m); tapped(m); assert.equal(made, before);
+  page.listening = true; tapped(); assert.equal(made, before + 1);
 });
 
-it('before a microphone is asked for it is silent and its output suspended', async () => {
-  server.hold = true; v.heard(answer()); await tick(); assert.equal(v.speaking(), true); did = [];
-  w.dispatchEvent(new w.Event('summary:microphone'));
-  assert.equal(v.speaking(), false); assert.deepEqual(did, ['suspend']); assert.ok(played.every((s) => s.stopped));
+it('a microphone silences it at once, also while it wakes up', async () => {
+  server.hold = true; v.heard(answer()); await tick(); assert.equal(v.speaking(), true); mic();
+  assert.equal(v.speaking(), false); assert.ok(played.length && played.every((s) => s.stopped)); assert.deepEqual(told().map((t) => [t.end, t.why]), [['cut', 'microphone']]);
+  w.fetch = ((f) => (u, o) => (/say$/.test(u) ? new Promise(() => {}) : f(u, o)))(w.fetch);
+  v.heard(answer('a2', 0)); await tick(); assert.equal(v.speaking(), true); mic(); assert.equal(v.speaking(), false);
 });
 
-it('after Send it speaks again if the browser lets it', async () => {
-  w.dispatchEvent(new w.Event('summary:microphone')); page.listening = true; tapped(); page.listening = false;
-  v.heard(answer()); await tick(20); assert.deepEqual(said().map((s) => s.answer), ['a1']); assert.equal(played.length, 2);
+it('an output that says it runs and stands still (Safari\'s engine after a resume) is replaced, and the answer heard', async () => {
+  ctxs[0].still = true; v.heard(answer()); await tick(600);
+  assert.equal(made, 2); assert.deepEqual(did.filter((d) => d === 'close'), ['close']); assert.equal(played.length, 2); assert.equal(page.sorry, undefined);
 });
 
-it('and if not, that answer is lost: nothing is asked for, and nothing later', async () => {
-  w.dispatchEvent(new w.Event('summary:microphone')); server.mute = true; const a = answer(); v.heard(a); await tick(20);
-  assert.deepEqual(said(), []); server.mute = false; touch(); v.heard(a); await tick(20); assert.deepEqual(said(), []);
+it('if no new one plays without a tap, that is said; the next tap makes one, and the loudspeaker says what was missed', async () => {
+  ctxs[0].still = true; server.still = true; const a = answer(); v.heard(a); await tick(1000);
+  assert.deepEqual(said(), []); assert.deepEqual([page.sorry, page.tap], [1, true]); assert.deepEqual(told().map((t) => [t.end, t.why]), [['skipped', 'silent']]);
+  server.still = false; const line = w.document.getElementById('line'), b = v.sign(a); assert.equal(b.getAttribute('aria-label'), 'Hear this answer'); line.replaceChildren(b); tapped(b); b.onclick({ stopPropagation() {} }); await tick();
+  assert.deepEqual(said().map((s) => [s.answer, s.again]), [['a1', true]]); assert.equal(calls.filter((c) => c[1] === 'choice').length, 0, 'not switched off');
 });
 
-for (const [why, leaves, back] of [
-  ['Auto\'s page is left', () => { page.shows = false; v.left(); }, () => { page.shows = true; }],
-  ['the page is hidden', () => { Object.defineProperty(w.document, 'hidden', { value: true, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); }, () => { Object.defineProperty(w.document, 'hidden', { value: false, configurable: true }); }],
-  ['the page goes', () => w.dispatchEvent(new w.Event('pagehide')), () => {}],
-]) {
-  it('when ' + why + ' no output of ours runs on; back there a tap brings it back', async () => {
-    v.heard(answer()); await tick(20); did = []; leaves(); assert.deepEqual(did, ['suspend']); assert.equal(v.speaking(), false);
-    if (!page.shows) { tapped(); assert.deepEqual(did, ['suspend'], 'taps elsewhere on the page don\'t'); }
-    back(); touch(); assert.equal(did.at(-1), 'resume');
-  });
-}
+it('an output that stops in the middle: it doesn\'t stand there as speaking for ever', async () => {
+  server.hold = true; v.heard(answer()); await tick(); assert.equal(v.speaking(), true); ctxs[0].still = true; await tick(1000);
+  assert.equal(v.speaking(), false); assert.deepEqual([page.sorry, page.tap], [1, true]);
+});
 
-it('a tap in the app around the page suspends it: it may be on the app\'s microphone', async () => {
+it('what came while a microphone was open is not said later by itself; a tap on the loudspeaker says it', async () => {
+  page.listening = true; const a = answer(); v.heard(a); await tick(); page.listening = false; v.heard(a); await tick(); assert.deepEqual(said(), []);
+  assert.deepEqual(told().map((t) => [t.end, t.why]), [['skipped', 'microphone']]); const b = v.sign(a); w.document.getElementById('line').replaceChildren(b); b.click(); await tick(); assert.equal(said().length, 1);
+});
+
+it('a tap in the app around the page silences it, as one on the page does', async () => {
   const outer = new JSDOM('', { url: 'https://dash.test/', pretendToBeVisual: true }).window;
   Object.defineProperty(w, 'parent', { value: outer, configurable: true }); w.eval(CODE);
-  const u = w.AutoVoice.make({ shows: () => true, listening: () => false, changed() {} }); u.opened(); await tick(); touch(); did = [];
-  outer.document.body.dispatchEvent(new outer.Event('pointerdown', { bubbles: true })); assert.deepEqual(did, ['suspend']); outer.close();
+  const u = w.AutoVoice.make({ shows: () => true, listening: () => false, changed() {} }); u.heard(null); u.opened(); await tick(); touch(); server.hold = true; u.heard(answer()); await tick(); assert.equal(u.speaking(), true);
+  outer.document.body.dispatchEvent(new outer.Event('pointerdown', { bubbles: true })); assert.equal(u.speaking(), false); outer.close();
 });
 
-it('a microphone opened while it is being resumed wins', async () => {
-  w.dispatchEvent(new w.Event('summary:microphone')); did = []; v.heard(answer()); page.listening = true; await tick(20);
-  assert.deepEqual(said(), []); assert.equal(did.at(-1), 'suspend');
+it('what is told about an answer has no word of it', async () => {
+  v.heard(answer()); await tick(); played.slice().forEach((s) => s.onended());
+  assert.deepEqual(Object.keys(told()[0]).sort(), ['bytes', 'end', 'played', 'ready', 'state', 'waited', 'why']); assert.ok(!JSON.stringify(told()).includes('morning'));
 });
 
 it('dictation says so before it asks for the microphone, and Auto\'s page counts the app\'s own microphone', () => {
   const at = (f, a) => { const c = fs.readFileSync(path.join(__dirname, '..', 'page', f), 'utf8'), i = c.indexOf(a); assert.ok(i > 0, a); return i; };
   assert.ok(at('dictate.js', "new Event('summary:microphone')") < at('dictate.js', "if (typeof ask === 'function') ask();"));
   at('auto.js', "s.micMode === 'listening' || s.micMode === 'vad_paused'");
+});
+
+it('while the voice wakes up the loudspeaker shows it, and no tap calls it off', async () => {
+  let go; const f = w.fetch; w.fetch = (u, o) => (/say$/.test(u) ? new Promise((r) => { go = () => r(f(u, o)); }) : f(u, o));
+  v.heard(answer()); await tick(20); const line = w.document.getElementById('line'); let b = v.sign(answer()); line.replaceChildren(b);
+  assert.match(b.className, /soon_/); assert.equal(b.getAttribute('aria-label'), 'Auto is about to speak');
+  touch(); touch(b); b.click(); assert.equal(v.speaking(), true); assert.equal(calls.filter((c) => c[1] === 'choice').length, 0);
+  server.hold = true; go(); await tick(); assert.match(v.sign(answer()).className, /now_/); assert.equal(played.length, 1);
+  touch(); assert.equal(v.speaking(), false, 'once it is heard a tap silences it');
+});
+
+const tapSign = async (a) => { server.aloud = false; v.opened(); await tick(); const line = w.document.getElementById('line'), b = v.sign(a); line.replaceChildren(b); touch(b); b.click(); await tick(30); };
+
+it('they tapped for it and it can\'t speak: that is said, once; so it is when the voice is away, but not when another page said it or somebody dictates', async () => {
+  server.status = 204; server.why = 'service'; await tapSign(answer()); await tick(); assert.deepEqual([page.sorry, page.tap], [1, false]); assert.equal(v.speaking(), false);
+  for (const [id, why, n] of [['a2', 'said', 1], ['a3', 'busy', 1], ['a4', 'service', 2]]) { server.why = why; v.heard(answer(id, 0.5 - id[1] / 10)); await tick(); assert.equal(page.sorry, n, why); }
+});
+
+it('the browser let the output go while the voice woke up: it is taken up again, whole and in order', async () => {
+  const f = w.fetch; w.fetch = async (u, o) => { if (/say$/.test(u)) for (const c of ctxs) c.state = 'suspended'; return f(u, o); };
+  await tapSign(answer()); await tick(); assert.deepEqual(played.map((s) => s.buffer.n), [240, 240]); assert.equal(page.sorry, undefined);
+});
+
+it('and if it isn\'t given back, that is said', async () => {
+  const f = w.fetch; w.fetch = async (u, o) => { if (/say$/.test(u)) { for (const c of ctxs) c.state = 'suspended'; server.mute = true; } return f(u, o); };
+  await tapSign(answer()); await tick(1000); assert.equal(played.length, 0); assert.deepEqual([page.sorry, page.tap], [1, true]);
 });

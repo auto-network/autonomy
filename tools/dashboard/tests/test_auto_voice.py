@@ -66,10 +66,13 @@ def say(c, text="It ran this morning.", answer="msg:s7@tag:1/0", **more):
     return c.post("/api/auto/say", json={"text": text, "answer": answer, **more})
 
 
+TOLD = {"end": "spoken", "why": "", "state": "running", "waited": 300, "ready": 320, "bytes": 1440, "played": 30}
+
+
 @pytest.mark.parametrize("kind", [k for k in Kind if k is not Kind.OPERATOR_COOKIE])
 def test_nobody_but_the_person_at_this_dashboard(monkeypatch, service, mine, kind):
     c = client(monkeypatch, kind)
-    assert [c.get("/api/auto/voice").status_code, c.post("/api/auto/wake").status_code, say(c).status_code] == [403] * 3
+    assert [c.get("/api/auto/voice").status_code, c.post("/api/auto/wake").status_code, say(c).status_code, c.post("/api/auto/told", json=TOLD).status_code] == [403] * 4
     assert not service.asked
 
 
@@ -85,7 +88,7 @@ def test_an_answer_is_said_in_the_voice_they_chose_and_once(monkeypatch, service
 
 
 @pytest.mark.parametrize("why", ["off", "no service", "away", "dictating", "stuck"])
-def test_when_it_cannot_speak_the_page_is_told_nothing(monkeypatch, service, mine, why):
+def test_when_it_cannot_speak_the_page_is_told_why(monkeypatch, service, mine, why):
     if why == "off":
         mine["aloud"] = False
     if why == "no service":
@@ -95,10 +98,32 @@ def test_when_it_cannot_speak_the_page_is_told_nothing(monkeypatch, service, min
     c = client(monkeypatch)
     r = say(c)
     assert (r.status_code, r.content) == (204, b"")
+    assert r.headers["X-Auto-Voice"] == {"off": "off", "dictating": "busy"}.get(why, "service")
     service.away, service.status = False, 200
     mine["aloud"] = True
     if why in ("dictating", "stuck"):
         assert say(c).status_code == 204, "nothing is said later instead"
+
+
+def test_the_sound_is_not_packed_on_its_way(monkeypatch, service, mine):
+    from starlette.middleware.gzip import GZipMiddleware
+    monkeypatch.setattr(auto_voice.api_auth, "principal_from_request", lambda r: ApiPrincipal(Kind.OPERATOR_COOKIE, subject="x"))
+    r = say(TestClient(GZipMiddleware(Starlette(routes=auto_voice.routes), minimum_size=0)))
+    assert r.headers["content-encoding"] == "identity" and len(r.content) == 1440
+
+
+def test_what_became_of_an_answer_stands_in_the_log(monkeypatch, caplog):
+    c = client(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        r = c.post("/api/auto/told", json=TOLD, headers={"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) secret"})
+    assert r.status_code == 204
+    assert "spoken  on iPhone: first piece after 300 ms, output ready after 320 ms, 1440 bytes, played 30 ms, output running" in caplog.text and "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("more", [{"text": "x"}, {"end": "x"}, {"why": "It ran."}, {"state": "a\nb"}, {"waited": -1}, {"bytes": True}, {"played": "3"}, {"why": []}])
+def test_and_nothing_but_fixed_words_and_numbers(monkeypatch, caplog, more):
+    assert client(monkeypatch).post("/api/auto/told", json={**TOLD, **more}).status_code == 400
+    assert not caplog.text
 
 
 def test_what_the_page_may_show(monkeypatch, service, mine):

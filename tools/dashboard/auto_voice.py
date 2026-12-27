@@ -2,9 +2,10 @@
 
 For the person at this dashboard only: no session, no member of an organization
 and no other computer comes through. The text goes to the service and the sound
-back; neither is kept, and neither stands in a log. An answer is said once,
+back; neither is kept, and neither stands in a log. What became of an answer does: the
+page tells it (``/told``), as numbers and fixed words. An answer is said once,
 whichever of their open pages asks first. Without the service, or while it
-can't speak, the answer here is 204: the page is as it is without a voice.
+can't speak, the answer here is 204, with the reason in ``X-Auto-Voice``.
 """
 from __future__ import annotations
 
@@ -105,6 +106,36 @@ async def post_wake(request: Request) -> Response:
 _WAKING: set[asyncio.Task] = set()
 
 
+def _silent(why: str, more: str = "") -> Response:
+    logger.warning("auto voice: not given: %s %s", why, more)          # warnings are what this log keeps
+    return Response(status_code=204, headers={"X-Auto-Voice": why})
+
+
+ENDS = {"spoken", "cut", "failed", "skipped"}
+WHYS = {"", "tap", "microphone", "left", "hidden", "newer", "said", "busy", "service", "silent", "nothing", "old", "elsewhere"}
+STATES = {"none", "running", "suspended", "interrupted", "closed"}
+
+
+async def post_told(request: Request) -> Response:
+    """What became of an answer on the page. Fixed words and numbers only: nothing of what was said."""
+    denied = _guard(request)
+    if denied is not None:
+        return denied
+    try:
+        b = await request.json()
+    except ValueError:
+        b = None
+    if not (isinstance(b, dict) and set(b) == {"end", "why", "state", "waited", "ready", "bytes", "played"}
+            and all(isinstance(b[k], str) for k in ("end", "why", "state")) and b["end"] in ENDS and b["why"] in WHYS and b["state"] in STATES
+            and all(type(b[k]) is int and 0 <= b[k] < 10**8 for k in ("waited", "ready", "bytes", "played"))):
+        return JSONResponse({"error": "what became of it"}, status_code=400)
+    agent = request.headers.get("user-agent", "")
+    device = next((d for d in ("iPhone", "iPad", "Macintosh", "Android", "Windows") if d in agent), "other")
+    logger.warning("auto voice: %s %s on %s: first piece after %d ms, output ready after %d ms, %d bytes, played %d ms, output %s",
+                   b["end"], b["why"], device, b["waited"], b["ready"], b["bytes"], b["played"], b["state"])
+    return Response(status_code=204)
+
+
 async def post_say(request: Request) -> Response:
     denied = _guard(request)
     if denied is not None:
@@ -119,21 +150,21 @@ async def post_say(request: Request) -> Response:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHARS or not isinstance(answer, str) or not ANSWER_RE.fullmatch(answer):
         return JSONResponse({"error": f"text of 1 to {MAX_CHARS} characters, and which answer it is"}, status_code=400)
     there, mine = await voices(), await asyncio.to_thread(auto_choice.read)
-    if not there or not mine["aloud"] or not _once(answer, body.get("again") is True):
-        return Response(status_code=204)
+    if not there or not mine["aloud"]:
+        return _silent("service" if mine["aloud"] else "off")
+    if not _once(answer, body.get("again") is True):
+        return _silent("said")
     voice = mine["voice"] if mine["voice"] in there else FIRST_VOICE if FIRST_VOICE in there else there[0]
     c = _client()
     try:
         r = await c.send(c.build_request("POST", "/v1/audio/speech", json={"input": text, "voice": voice}), stream=True)
         if r.status_code != 200:                       # somebody dictates, others are waiting, or it can't speak
-            logger.info("the voice was asked and said %s", r.status_code)
             await r.aclose()
             await c.aclose()
-            return Response(status_code=204)
+            return _silent("busy" if r.status_code in (409, 429) else "service", str(r.status_code))
     except httpx.HTTPError as exc:
-        logger.info("the voice was asked and didn't answer: %s", type(exc).__name__)
         await c.aclose()
-        return Response(status_code=204)
+        return _silent("service", type(exc).__name__)
     except BaseException:
         await c.aclose()
         raise
@@ -148,11 +179,13 @@ async def post_say(request: Request) -> Response:
             await r.aclose()
             await c.aclose()
 
-    return StreamingResponse(sound(), media_type="audio/pcm", headers={"Cache-Control": "no-store"})
+    # Said to be as it is, so that nobody packs it (server.py's GZipMiddleware): a packer holds back what should be heard now.
+    return StreamingResponse(sound(), media_type="audio/pcm", headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
 
 
 routes = [
     Route("/api/auto/voice", get_voice, methods=["GET"]),
     Route("/api/auto/wake", post_wake, methods=["POST"]),
     Route("/api/auto/say", post_say, methods=["POST"]),
+    Route("/api/auto/told", post_told, methods=["POST"]),
 ]
