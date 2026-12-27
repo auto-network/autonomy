@@ -313,7 +313,7 @@ def test_a_machine_that_does_not_review_is_not_waited_for(wired, monkeypatch):
     assert len(wired.told) == 3
 
 
-def test_a_machine_is_asked_once_a_day_whether_it_reviews(monkeypatch, later):
+def test_a_machine_that_reviews_is_asked_once_a_day_and_another_soon_again(monkeypatch, later):
     from tools.dashboard import remote_api
     from tools.dashboard.plugins.summary import addresses
     asked, answer = [], [None]
@@ -331,8 +331,8 @@ def test_a_machine_is_asked_once_a_day_whether_it_reviews(monkeypatch, later):
     assert there(ask=False) is None and not asked
     day, minutes = runtime._ASKED_AGAIN_S + 1, runtime._SILENT_AGAIN_S + 1
     steps = [((None, None, {"refusal": "unreachable"}), None, minutes), (OSError("gone"), None, minutes), ((500, None, {}), None, minutes),
-             ((None, None, {"refusal": remote_api.ROUTE_NOT_REMOTE}), False, day), ((404, None, {}), False, day),
-             ((200, {"reviews": []}, {}), False, day), ((200, {"reviews": ["autonomy"]}, {}), True, day)]
+             ((None, None, {"refusal": remote_api.ROUTE_NOT_REMOTE}), False, minutes), ((404, None, {}), False, minutes),
+             ((200, {"reviews": []}, {}), False, minutes), ((200, {"reviews": ["autonomy"]}, {}), True, day)]
     now = 0
     for n, (got, known, again) in enumerate(steps, 1):
         answer[0] = got

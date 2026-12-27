@@ -1741,13 +1741,14 @@ _ASKED_AGAIN_S, _SILENT_AGAIN_S = 24 * 3600, 10 * 60
 
 def _reviews_there(org: str, ref: str, *, ask: bool = True) -> bool | None:
     """Whether the other machine of the session *ref* reviews *org*'s documents
-    itself: asked once a day; one that has no such question doesn't. None when
-    it can't be told, and then it is asked again after some minutes."""
+    itself; one that has no such question doesn't. None when it can't be told.
+    Asked again after a day when it does, else after some minutes: it may just
+    have been updated, and until this is known both would read the same note."""
     from tools.dashboard import remote_api
     from tools.dashboard.plugins.summary import addresses
     machine, now = ref.partition("@")[2], time.time()
     at, known = _REVIEWS_THERE.get(f"{org}@{machine}", (0.0, None))
-    if not ask or now - at < (_SILENT_AGAIN_S if known is None else _ASKED_AGAIN_S):
+    if not ask or now - at < (_ASKED_AGAIN_S if known else _SILENT_AGAIN_S):
         return known
     known = None
     try:
