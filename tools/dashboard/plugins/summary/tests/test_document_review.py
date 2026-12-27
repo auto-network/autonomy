@@ -34,11 +34,11 @@ class Room:
             on=lambda org: self.on, admit=lambda org: (self.allowed, "its limit"), clock=lambda: self.now)
         self.note = ops.create_note(TEXT, org="autonomy", session_id="writer")["id"]
 
-    def ask(self, org, text):
-        self.asked.append(text)
+    def ask(self, org, texts):
+        self.asked.append(texts)
         if isinstance(self.bad, Exception):
             raise self.bad
-        return reply(*[b for b in self.bad if b in text])
+        return [reply(*[b for b in self.bad if b in text]) for text in texts]
 
     def review(self):
         return self.svc.review("autonomy", self.note)
@@ -128,13 +128,16 @@ def test_another_organizations_note_and_a_page_are_not_read(room):
 def test_a_failed_reading_says_nothing_and_is_tried_again(room, bad, monkeypatch):
     room.bad = bad
     if isinstance(bad, list):
-        monkeypatch.setattr(room.svc, "ask", lambda org, text: room.asked.append(text) or "Certainly!")
-    for n in range(1, dr.FAILURES_MAX + 1):
+        monkeypatch.setattr(room.svc, "ask", lambda org, texts: room.asked.append(texts) or ["Certainly!"])
+    for n in range(1, dr.FAILURES_SOON + 1):
         assert room.review() == "failed"
         assert room.review() == "nothing new"           # not before a while
         room.now += dr.RETRY_S
-    assert room.review() == "nothing new" and len(room.asked) == dr.FAILURES_MAX
+    assert room.review() == "nothing new" and len(room.asked) == dr.FAILURES_SOON
     assert room.mark() == "" and not room.told
+    room.now += dr.RETRY_LATE_S                         # never given up: the machine may be mended
+    room.bad, room.svc.ask = [EMPTY], room.ask
+    assert room.review() == "told"
 
 
 def test_off_or_at_its_limit_nothing_is_asked(room):
@@ -147,7 +150,7 @@ def test_off_or_at_its_limit_nothing_is_asked(room):
 
 def test_one_reading_at_a_time_and_the_view_says_so(room):
     began, go = threading.Event(), threading.Event()
-    room.svc.ask = lambda org, text: (began.set(), go.wait(10), reply())[2]
+    room.svc.ask = lambda org, texts: (began.set(), go.wait(10), [reply()])[2]
     t = threading.Thread(target=room.review)
     t.start()
     assert began.wait(10)
@@ -179,19 +182,25 @@ def test_only_what_stands_in_the_text_is_a_finding():
 
 def test_the_rules_are_nine_and_the_plan_reads_them(monkeypatch):
     assert [line[0] for line in dr.RULES.splitlines() if line[:1].isdigit()] == list("123456789")
-    seen, calls = {}, []
+    seen, calls = [], []
 
     def run(cmd, **kw):
-        seen.update(cmd=cmd, **kw)
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"result": reply(), "session_id": "c1", "usage": {"input_tokens": 5, "output_tokens": 2}}))
+        seen.append(json.loads(kw["input"]))
+        out = json.dumps({"result": reply(), "session_id": "c1", "usage": {"input_tokens": 5, "output_tokens": 2}})
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps([{"code": 0, "out": out}, last]))
     plan = plan_review.PlanRenderer
-    monkeypatch.setattr(plan_review, "PlanRenderer", lambda **kw: plan(sign_in=lambda: ("acct", "tok"), run=run, which=lambda n: "claude", **kw))
+    monkeypatch.setattr(plan_review, "PlanRenderer", lambda **kw: plan(sign_in=lambda: ("acct", "tok"), run=run, which=lambda n: n, **kw))
     from tools.dashboard import token_ledger
     monkeypatch.setattr(token_ledger, "record_call", lambda call, **kw: calls.append((call, kw)))
-    assert dr.findings(runtime._ask_document_reader("autonomy", TEXT), TEXT) == []
-    assert dr.MODEL in seen["cmd"] and seen["input"] == TEXT and seen["timeout"] == dr.TIMEOUT_S
-    assert dr.RULES in seen["cmd"][seen["cmd"].index("--system-prompt") + 1]
-    assert calls[0][0]["paid_by"] == "plan" and calls[0][0]["model"] == dr.MODEL and calls[0][1] == {"use": dr.USE, "org": "autonomy"}
+    last = {"code": 0, "out": json.dumps({"result": reply(EMPTY), "session_id": "c2"})}
+    assert runtime._ask_document_reader("autonomy", ["one", TEXT]) == [reply(), reply(EMPTY)]
+    assert len(seen) == 1 and seen[0]["model"] == dr.MODEL and seen[0]["texts"] == ["one", TEXT] and seen[0]["timeout"] == dr.TIMEOUT_S
+    assert dr.RULES in seen[0]["primer"] and dr.REPLY in seen[0]["primer"]
+    assert [c["call_id"] for c, _kw in calls] == ["c1", "c2"] and calls[0][0]["paid_by"] == "plan" and calls[0][1] == {"use": dr.USE, "org": "autonomy"}
+    last = {"late": True}                               # one part without a reply: the document counts as unread, what was used is recorded
+    with pytest.raises(plan_review.PlanUnavailable):
+        runtime._ask_document_reader("autonomy", ["one", TEXT])
+    assert len(calls) == 3
 
 
 # ---- where it starts

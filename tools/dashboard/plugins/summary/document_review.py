@@ -24,7 +24,6 @@ import logging
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -38,8 +37,9 @@ WAITS_S = 7 * 24 * 3600         # so long a list waits for a writer who isn't at
 KEEP = 200                      # findings kept for one note
 PART = 60                       # sentences read at a time
 TEXT_MAX = 60_000
-FAILURES_MAX = 3
-RETRY_S = 10 * 60
+RETRY_S = 10 * 60               # after a reading that failed
+FAILURES_SOON = 3               # then only after RETRY_LATE_S: what failed may be this machine, not the text
+RETRY_LATE_S = 6 * 3600
 LATELY_S = 3600                 # after a start of the dashboard: what was written shortly before
 
 RULES = r"""You review a document before its reader sees it. The reader has rejected hundreds of agent-written sentences and wants none of them again. You return the sentences that break a rule. You do not review facts, and you do not return a sentence that is merely long, dry or technical: dry and exact is what the reader wants.
@@ -107,7 +107,7 @@ def findings(reply: str, text: str) -> list[dict]:
 class DocumentReviews:
     """``read(org, note)`` {note, title, source, by, own} or None: *by* the
     session that last wrote it, *own* what sessions wrote of it, '' when none
-    did; ``ask(org, text)`` the reader's reply, raises when there is none;
+    did; ``ask(org, texts)`` the reader's reply to each, raises when one has none;
     ``store`` rows by note id; ``writer(org, document)`` name@machine or '';
     ``awake(ref)`` whether that session is at work; ``tell(ref, text)``
     whether it arrived; ``on(org)``; ``admit(org)`` (allowed, why not)."""
@@ -145,7 +145,7 @@ class DocumentReviews:
             return False
         if row is None or row["text"] != sha(text):
             return True
-        return row["state"] == "failed" and row["failures"] < FAILURES_MAX and self.clock() - row["at"] >= RETRY_S
+        return row["state"] == "failed" and self.clock() - row["at"] >= (RETRY_S if row["failures"] < FAILURES_SOON else RETRY_LATE_S)
 
     def review(self, org: str, note: str) -> str:
         """Read the document as it stands, unless that text was read. Returns
@@ -173,8 +173,7 @@ class DocumentReviews:
             return why or "the limit is reached"
         pieces = parts(text)
         try:
-            with ThreadPoolExecutor(min(4, len(pieces))) as pool:
-                found = [f for piece, reply in zip(pieces, pool.map(lambda p: self.ask(org, p), pieces)) for f in findings(reply, piece)]
+            found = [f for piece, reply in zip(pieces, self.ask(org, pieces), strict=True) for f in findings(reply, piece)]
         except Exception as exc:  # noqa: BLE001 -- the document stands as it is, and nothing says that it was reviewed
             logger.warning("summary: the document %s could not be reviewed: %s", note, exc)
             again = before["failures"] if before.get("text") == sha(text) else 0

@@ -2,6 +2,7 @@
 price of a lost question, and never a secret where it can be read."""
 import json
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -17,17 +18,22 @@ OK = {"verdict": "ok", "notes": [], "needs_operator": True}
 REQ = SimpleNamespace(primer="the rules", new_markdown=json.dumps({"ask": "Ship it?"}))
 
 
-def renderer(reply=None, stdout=None, raises=None, which="/usr/bin/claude", seen=None):
+def said(reply=None):
+    return json.dumps({"is_error": False, "result": json.dumps(OK), "session_id": "c1", "duration_ms": 4300,
+                       "usage": {"input_tokens": 2, "cache_creation_input_tokens": 1289, "cache_read_input_tokens": 10, "output_tokens": 831},
+                       **(reply or {})})
+
+
+def renderer(reply=None, stdout=None, raises=None, has=("docker",), seen=None, **more):
     def run(cmd, **kw):
         if seen is not None:
             seen.append((cmd, kw))
-        if raises:
+        if raises and cmd[1] != "rm":
             raise raises
-        out = {"is_error": False, "result": json.dumps(OK), "session_id": "c1",
-               "usage": {"input_tokens": 2, "cache_creation_input_tokens": 1289, "cache_read_input_tokens": 10, "output_tokens": 831},
-               **(reply or {})}
-        return SimpleNamespace(stdout=json.dumps(out) if stdout is None else stdout, returncode=0)
-    return plan_review.PlanRenderer(sign_in=lambda: ("acct-1", TOKEN), run=run, which=lambda n: which)
+        each = {"code": 0, "out": said(reply), **more}
+        return SimpleNamespace(stdout=json.dumps([each] * len(json.loads(kw["input"])["texts"])) if stdout is None and "input" in kw else stdout,
+                               stderr=f"it broke {TOKEN}", returncode=1)
+    return plan_review.PlanRenderer(sign_in=lambda: ("acct-1", TOKEN), run=run, which=lambda n: n if n in has else None)
 
 
 def openrouter(verdict="ok", fail=False):
@@ -39,19 +45,57 @@ def openrouter(verdict="ok", fail=False):
     return SimpleNamespace(render=render)
 
 
-def test_one_call_without_tools_settings_or_a_secret_in_its_arguments():
+def test_the_sign_in_is_on_no_command_line_and_in_no_setting_of_the_container():
     seen = []
     res = renderer(seen=seen).render(REQ)
-    cmd, kw = seen[0]
-    assert TOKEN not in " ".join(cmd) and kw["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == TOKEN
-    assert set(kw["env"]) == {"PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN"} and kw["env"]["HOME"] == kw["cwd"]
-    assert cmd[cmd.index("--tools") + 1] == "" and "--no-session-persistence" in cmd and kw["input"] == REQ.new_markdown
+    [(cmd, kw)] = seen
+    assert cmd[:2] == ["docker", "run"] and cmd[cmd.index("--entrypoint") + 2] == "autonomy-session"
+    assert TOKEN not in " ".join(cmd) and "env" not in kw and json.loads(kw["input"])["token"] == TOKEN
+    assert {"--rm", "--read-only", "--pull=never", "-i"} <= set(cmd) and not {"-v", "--volume", "--mount", "-d", "--privileged"} & set(cmd)
+    assert not [x for x in cmd if "docker.sock" in x] and cmd[cmd.index("--log-driver") + 1] == "none" and cmd[cmd.index("--cap-drop") + 1] == "ALL"
     call = asks.call_record(res, started=1.0)
-    assert (call["paid_by"], call["account"], call["cost_usd"]) == ("plan", "acct-1", None)
+    assert (call["paid_by"], call["account"], call["cost_usd"], call["duration_ms"]) == ("plan", "acct-1", None, 4300)
     assert (call["input_tokens"], call["cache_creation_tokens"], call["cache_read_tokens"], call["output_tokens"]) == (2, 1289, 10, 831)
 
 
-@pytest.mark.parametrize("kw", [{"which": None}, {"reply": {"is_error": True, "result": f"Not logged in {TOKEN}"}}, {"stdout": "Segfault"},
+FAKE = """#!{python}
+import json, os, sys, time
+text = sys.stdin.read()
+if text == "slow":
+    time.sleep(30)
+if text == "broken":
+    sys.exit("no")
+print(json.dumps({{"result": json.dumps({{"text": text, "args": sys.argv[1:], "home": os.environ["HOME"], "cwd": os.getcwd(), "env": sorted(os.environ),
+                                         "token": os.environ["CLAUDE_CODE_OAUTH_TOKEN"], "there": os.listdir(".")}}), "session_id": text}}))
+"""
+
+
+def test_each_text_is_one_plain_reply_in_an_empty_home(tmp_path, monkeypatch):
+    """The program itself, beside a stand-in for claude."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE.format(python=sys.executable))
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("SECRET_OF_THE_DASHBOARD", "x")
+    texts = [f"text {n}" for n in range(6)]
+    plan = plan_review.PlanRenderer(sign_in=lambda: ("acct-1", TOKEN), model="m-1", timeout=3)
+    got = plan.render_all("the rules", [*texts, "slow", "broken"])
+    assert [g.call_id for g in got[:6]] == texts and "within 3 seconds" in str(got[6]) and "no readable reply" in str(got[7])
+    one = json.loads(got[0].output)
+    assert one["token"] == TOKEN and one["home"] == one["cwd"] and one["there"] == [] and "SECRET_OF_THE_DASHBOARD" not in one["env"]
+    args = one["args"]
+    assert args[args.index("--tools") + 1] == "" and args[args.index("--model") + 1] == "m-1" and args[args.index("--system-prompt") + 1] == "the rules"
+    assert "--no-session-persistence" in args and TOKEN not in args
+
+
+def test_a_container_that_takes_too_long_is_removed():
+    seen = []
+    with pytest.raises(plan_review.PlanUnavailable, match="no reply within"):
+        renderer(raises=subprocess.TimeoutExpired("docker", 55), seen=seen).render(REQ)
+    assert seen[1][0] == ["docker", "rm", "-f", seen[0][0][seen[0][0].index("--name") + 1]]
+
+
+@pytest.mark.parametrize("kw", [{"has": ()}, {"late": True}, {"out": "[]"}, {"reply": {"is_error": True, "result": f"Not logged in {TOKEN}"}}, {"stdout": "Segfault"},
                                 {"stdout": "[]"}, {"raises": subprocess.TimeoutExpired("claude", 25)}])
 def test_when_the_plan_cannot_openrouter_does_and_no_secret_is_said(kw, caplog):
     with pytest.raises(plan_review.PlanUnavailable) as e:
@@ -64,7 +108,7 @@ def test_when_the_plan_cannot_openrouter_does_and_no_secret_is_said(kw, caplog):
 
 
 def test_a_question_still_shows_when_both_fail():
-    e = Env(review=plan_review.PlanFirst(renderer(which=None), openrouter(fail=True)))
+    e = Env(review=plan_review.PlanFirst(renderer(has=()), openrouter(fail=True)))
     e.now = time.time()
     e.submit(GOOD)
     e.svc.tick("autonomy")
@@ -88,7 +132,7 @@ def test_side_by_side_openrouter_decides_and_does_not_wait():
 
 def test_side_by_side_a_failure_of_either_changes_nothing_else():
     got, done = [], threading.Event()
-    plan_review.SideBySide(openrouter(), renderer(which=None), lambda *a: (got.append(a), done.set())).render(REQ)
+    plan_review.SideBySide(openrouter(), renderer(has=()), lambda *a: (got.append(a), done.set())).render(REQ)
     assert done.wait(5) and got[0][2] is None and "not installed" in got[0][3]
     with pytest.raises(OSError):
         plan_review.SideBySide(openrouter(fail=True), renderer(), lambda *a: got.append("no")).render(REQ)

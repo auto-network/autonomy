@@ -1657,15 +1657,18 @@ def _session_at_work(ref: str) -> bool:
     return time.time() - float(row.get("last_activity") or 0) < _AT_WORK_S and not _ended_here(ref)
 
 
-def _ask_document_reader(org: str, text: str) -> str:
+def _ask_document_reader(org: str, texts: list[str]) -> list[str]:
     from tools.dashboard import token_ledger
     from tools.dashboard.plugins.summary import document_review as dr, plan_review
-    from tools.summaryview.contract import RenderRequest
     started = time.time()
-    res = plan_review.PlanRenderer(model=dr.MODEL, timeout=dr.TIMEOUT_S).render(RenderRequest(
-        mode="keyframe", new_markdown=text, kit_version=dr.USE, primer_version=dr.sha(dr.RULES), primer=dr.RULES + "\n\n" + dr.REPLY))
-    token_ledger.record_call(asks.call_record(res, started=started), use=dr.USE, org=org)
-    return res.output
+    got = plan_review.PlanRenderer(model=dr.MODEL, timeout=dr.TIMEOUT_S).render_all(dr.RULES + "\n\n" + dr.REPLY, texts)
+    for res in got:                             # used, whatever becomes of the others
+        if not isinstance(res, Exception):
+            token_ledger.record_call(asks.call_record(res, started=started), use=dr.USE, org=org)
+    for res in got:
+        if isinstance(res, Exception):
+            raise res
+    return [res.output for res in got]
 
 
 def document_reviews():

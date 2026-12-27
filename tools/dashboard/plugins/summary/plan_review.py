@@ -10,17 +10,19 @@ Three ways, by ``session.summary.config`` ``review_on``:
 * ``plan``: the plan decides, and OpenRouter steps in when it cannot.
 
 The account is the one the dashboard's own chooser picks for its jobs, and its
-sign-in is opened by the launcher's helper. It reaches the process in its
-environment, never as an argument, and is not kept or logged.
+sign-in is opened by the launcher's helper. The dashboard's own container has
+no claude, so a reading runs in a container of the sessions' image that is gone
+afterwards. The sign-in goes in through standard input: it stands on no command
+line and in no container's settings, and is not kept or logged.
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
+import secrets
 import shutil
 import subprocess
-import tempfile
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -50,11 +52,44 @@ def sign_in() -> tuple[str, str]:
     return chosen.id, token.decode().strip()
 
 
-class PlanRenderer:
-    """One reply from `claude -p`: no tools, no settings, no saved session, and
-    an empty home, so nothing on this machine reaches the prompt."""
+#: What runs beside claude: each text is one reply of `claude -p` without
+#: tools, settings or a saved session, in an empty home, so nothing of the
+#: machine reaches the prompt. Everything it needs comes on standard input.
+PROGRAM = """
+import json, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+d = json.load(sys.stdin)
+def one(text):
+    with tempfile.TemporaryDirectory(prefix="plan-review-") as home:
+        try:
+            p = subprocess.run(["claude", "-p", "--model", d["model"], "--system-prompt", d["primer"], "--tools", "",
+                                "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
+                                "--no-session-persistence", "--output-format", "json"],
+                               input=text, capture_output=True, text=True, timeout=d["timeout"], cwd=home,
+                               env={"PATH": os.environ.get("PATH", ""), "HOME": home, "CLAUDE_CODE_OAUTH_TOKEN": d["token"]})
+        except subprocess.TimeoutExpired:
+            return {"late": True}
+        return {"code": p.returncode, "out": p.stdout}
+with ThreadPoolExecutor(d["at_once"]) as pool:
+    print(json.dumps(list(pool.map(one, d["texts"]))))
+"""
+AT_ONCE = 4
+START_S = 30                    # for the container itself, beside the readings
+#: No volume, no Docker, nothing written but in memory, no log kept. It ends by
+#: itself when the readings do or their time is up, also without the dashboard.
+CLOSED = ("--memory", "3g", "--memory-swap", "3g", "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+          "--read-only", "--tmpfs", "/tmp:rw,exec,mode=1777,size=512m", "--log-driver", "none")
 
-    id = f"plan:{MODEL}"
+
+def container(name: str) -> list[str]:
+    from tools.dashboard.harness_signin import IMAGE
+    return ["docker", "run", "--rm", "-i", "--init", "--pull=never", "--name", name, *CLOSED,
+            "-e", "HOME=/tmp", "-w", "/tmp", "--entrypoint", "python3", IMAGE, "-c", PROGRAM]
+
+
+class PlanRenderer:
+    """Replies from `claude -p`: where claude is installed there, else in a
+    container of the sessions' image, one for all texts of a call."""
 
     def __init__(self, *, sign_in: Callable[[], tuple[str, str]] = sign_in, run=subprocess.run, which=shutil.which,
                  model: str = MODEL, timeout: float = TIMEOUT_S) -> None:
@@ -62,31 +97,53 @@ class PlanRenderer:
         self.id = f"plan:{model}"
 
     def render(self, req) -> RenderResult:
-        exe = self.which("claude")
-        if not exe:
-            raise PlanUnavailable("claude is not installed where the dashboard runs")
+        [out] = self.render_all(req.primer, [req.new_markdown])
+        if isinstance(out, PlanUnavailable):
+            raise out
+        return out
+
+    def render_all(self, primer: str, texts: list[str]) -> list[RenderResult | PlanUnavailable]:
+        """One reply for each text, or why there is none. Raises PlanUnavailable
+        when nothing could run at all."""
+        name = f"autonomy-reading-{secrets.token_hex(4)}"
+        here = bool(self.which("claude"))
+        if not here and not self.which("docker"):
+            raise PlanUnavailable("claude is not installed where the dashboard runs, and neither is docker")
         account, token = self.sign_in()
+        rounds = -(-len(texts) // AT_ONCE)
         started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="plan-review-") as home:
-            try:
-                p = self.run([exe, "-p", "--model", self.model, "--system-prompt", req.primer, "--tools", "",
-                              "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
-                              "--no-session-persistence", "--output-format", "json"],
-                             input=req.new_markdown, capture_output=True, text=True, timeout=self.timeout, cwd=home,
-                             env={"PATH": os.environ.get("PATH", ""), "HOME": home, "CLAUDE_CODE_OAUTH_TOKEN": token})
-            except subprocess.TimeoutExpired:
-                raise PlanUnavailable(f"no verdict within {self.timeout} seconds") from None
         try:
-            d = json.loads(p.stdout)
+            p = self.run([sys.executable, "-c", PROGRAM] if here else container(name), capture_output=True, text=True,
+                         timeout=self.timeout * rounds + START_S, input=json.dumps({
+                             "model": self.model, "primer": primer, "texts": texts, "timeout": self.timeout, "token": token, "at_once": AT_ONCE}))
+        except subprocess.TimeoutExpired:
+            if not here:                        # the client is gone, its container may not be
+                self.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            raise PlanUnavailable(f"no reply within {self.timeout * rounds + START_S:.0f} seconds") from None
+        took = int((time.monotonic() - started) * 1000)
+        try:
+            replies = json.loads(p.stdout)
         except ValueError:
-            raise PlanUnavailable(f"claude -p ended with {p.returncode} and no readable reply") from None
+            replies = None
+        if not isinstance(replies, list) or len(replies) != len(texts):
+            said = " ".join((p.stderr or "").replace(token, "\u2026").split())[-200:]
+            raise PlanUnavailable(f"the reading ended with {p.returncode}: {said or 'no word why'}")
+        return [self._result(r, account, token, took) for r in replies]
+
+    def _result(self, reply: dict, account: str, token: str, took: int) -> RenderResult | PlanUnavailable:
+        if reply.get("late"):
+            return PlanUnavailable(f"no verdict within {self.timeout} seconds")
+        try:
+            d = json.loads(reply["out"])
+        except ValueError:
+            return PlanUnavailable(f"claude -p ended with {reply['code']} and no readable reply")
         if not isinstance(d, dict) or d.get("is_error") or not d.get("result"):
             said = str((d if isinstance(d, dict) else {}).get("result") or "no reply")[:160]
-            raise PlanUnavailable(said.replace(token, "…"))
+            return PlanUnavailable(said.replace(token, "\u2026"))
         u = d.get("usage") or {}
         read, made = int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
         out = RenderResult(output=str(d["result"]), renderer=self.id, model=self.model, provider="anthropic",
-                           latency_ms=int((time.monotonic() - started) * 1000), cost_usd=None,
+                           latency_ms=int(d.get("duration_ms") or took), cost_usd=None,
                            usage=Usage(int(u.get("input_tokens") or 0) + read, int(u.get("output_tokens") or 0), read),
                            call_id=str(d.get("session_id") or ""))
         out.paid_by, out.account, out.cache_creation_tokens = "plan", account, made
