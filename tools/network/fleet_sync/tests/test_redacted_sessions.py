@@ -36,25 +36,25 @@ def test_a_computer_that_had_the_original_gets_the_replacement(tmp_path, monkeyp
         monkeypatch.setattr(ops, "_open", lambda org: source)
         monkeypatch.setattr(source, "close", lambda: None)
         with server.transaction(2_000, "redact"):
-            assert ops.redact_sessions(VALUE, "[redacted]") == 1
+            rows = ops.session_rows_with(VALUE)
+            assert ops.replace_session_rows([(t, i, old, old.replace(VALUE, "[redacted]")) for t, i, old in rows]) == 1
         for _at, name, items in _served(server):
             if name == "redact":
                 client.apply_remote_batch(items)
         for conn in (source.conn, target.conn):
             assert conn.execute(f"SELECT content FROM {table}").fetchone()[0] == "try [redacted] there, and [redacted] again"
             assert not _found(conn, table) and VALUE not in _rows(conn)
-        assert ops.redact_sessions(VALUE, "[redacted]") == 0
+        assert ops.session_rows_with(VALUE) == [] and ops.replace_session_rows([(t, i, old, "x") for t, i, old in rows]) == 0
     finally:
         monkeypatch.undo()
         source.close(); target.close()
 
 
-def test_notes_and_other_organizations_are_left_alone(orgs_root):  # noqa: F811
+def test_notes_are_left_alone(orgs_root):  # noqa: F811
     from tools.graph.db import GraphDB
     for org in ("autonomy", "anchore"):
         GraphDB.create_org_db(org).close()
-    note = ops.create_note(f"the word {VALUE} in a note", org="autonomy")["id"]
-    assert ops.redact_sessions(VALUE, "[redacted]", org="autonomy") == 0
-    assert VALUE in ops.note_document(note, org="autonomy")["source"]
+    ops.create_note(f"the word {VALUE} in a note", org="autonomy")
+    assert ops.session_rows_with(VALUE, org="autonomy") == []
     with pytest.raises(ValueError):
-        ops.redact_sessions("abc", "x", org="autonomy")
+        ops.replace_session_rows([("sources", "x", "a", "b")], org="autonomy")

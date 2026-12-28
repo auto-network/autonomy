@@ -34,7 +34,7 @@ ITEMS_MAX = 40
 def request_body(librarian: Librarian, rows: list[dict], machine: str) -> dict:
     ask, one = librarian.ask, rows[0] if len(rows) == 1 else None
     return {"librarian_label": librarian.label, "machine": machine, "title": (ask.title(one) if one else ask.many.format(n=len(rows)))[:120],
-            "facts": [{"label": label[:40], "value": str(value)[:200]} for label, value in (ask.facts(one) if one else [])],
+            "facts": [{"label": label[:40], "value": str(value)[:200]} for label, value in (ask.facts(one) if one else []) if value],
             "effect": ask.effect[:300], "yes": ask.yes.label, "no": ask.no.label,
             "items": [{"finding": row["key"], "line": ask.line(row)[:200]} for row in rows]}
 
@@ -125,11 +125,13 @@ class Desk:
                     row = {**row, "state": "right" if answer.right else "wrong", "done": {"state": "begun", "at": self.clock()}}
                     self.store.put(FINDING_SET_ID, key, row, "machine")
                     self.count(librarian, {row["state"]: 1})
+                given = {"key": key, **row, "touched": list((row.get("done") or {}).get("touched") or [])}
                 try:
-                    state, words = "done", answer.do({"key": key, **row})
+                    state, words = "done", answer.do(given)
                 except NotYet as exc:
                     state, words = "begun", str(exc)
-                self.store.put(FINDING_SET_ID, key, {**row, "done": {"state": state, "at": self.clock(), "words": words[:300]}}, "machine")
+                self.store.put(FINDING_SET_ID, key, {**row, "done": {"state": state, "at": self.clock(), "words": words[:300],
+                                                                     "touched": given["touched"]}}, "machine")
 
     def operator_result(self, status: ApprovalStatus) -> dict:
         if status.resolution is None:
@@ -139,10 +141,13 @@ class Desk:
         words = [w if len(rows) == 1 else f"{n} \u00d7 {w}" for w, n in said.most_common(4)]
         return {"state": "done", "words": " ".join(words) or "Your answer was saved. The computer that has the text acts on it."}
 
-    def shown(self, key: str) -> str | None:
-        """What the review shows of the text; None when it lies on another computer."""
+    def shown(self, key: str) -> dict | None:
+        """What the review shows of the text and says of this moment; None when it lies on another computer."""
         row, librarian = self.store.get(FINDING_SET_ID, key, "machine"), self._librarian(key)
-        return None if row is None or librarian is None or librarian.ask is None else librarian.ask.shown({"key": key, **row})
+        if row is None or librarian is None or librarian.ask is None:
+            return None
+        whole = {"key": key, **row}
+        return {"line": librarian.ask.shown(whole), "now": librarian.ask.now(whole)}
 
 
 class Coordinator(DashboardAccessCoordinator):

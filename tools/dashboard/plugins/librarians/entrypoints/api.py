@@ -24,8 +24,8 @@ async def get_shown_here(request: Request) -> JSONResponse:
     if denied := _refused(request):
         return denied
     from tools.dashboard.plugins.librarians import service
-    line = await asyncio.to_thread(service.desk().shown, request.path_params["finding"])
-    return JSONResponse({"error": "not_found"} if line is None else {"line": line}, status_code=404 if line is None else 200,
+    got = await asyncio.to_thread(service.desk().shown, request.path_params["finding"])
+    return JSONResponse(got or {"error": "not_found"}, status_code=200 if got else 404,
                         headers={"Cache-Control": "no-store"})
 
 

@@ -2404,20 +2404,30 @@ def notes_written(*, since: float, ids: Iterable[str] = (), org: str | None = No
         db.close()
 
 
-def redact_sessions(value: str, word: str, *, org: str | None = None) -> int:
-    """Put *word* where *value* stands in what the organization's store keeps of
-    session logs, and so in its search. Returns the number of rows. The rows
+def session_rows_with(text: str, *, org: str | None = None, limit: int = 1000) -> list[tuple[str, str, str]]:
+    """``(table, id, content)`` of what the organization's store keeps of
+    session logs, and searches, where *text* stands. Notes are not among them:
+    they have versions."""
+    db = _open(org)
+    try:
+        return [(table, r[0], r[1]) for table in ("thoughts", "derivations") for r in db.conn.execute(
+            f"SELECT id, content FROM {table} WHERE instr(content, ?) > 0 AND source_id NOT IN (SELECT id FROM sources WHERE type = 'note') LIMIT ?",
+            (text, limit)).fetchall()]
+    finally:
+        db.close()
+
+
+def replace_session_rows(rows: Iterable[tuple[str, str, str, str]], *, org: str | None = None) -> int:
+    """Write ``(table, id, old, new)`` where the row still says *old*. The rows
     are replaced, so the operator's other computers get the new ones through
-    the sync and keep no old one. Notes are left alone: they have versions."""
-    if len(value) < 4:
-        raise ValueError("too short to be told from other text")
+    the sync and keep no old one."""
     db = _open(org)
     try:
         changed = 0
-        for table in ("thoughts", "derivations"):
-            changed += db.conn.execute(
-                f"UPDATE {table} SET content = replace(content, ?1, ?2) WHERE instr(content, ?1) > 0 "
-                "AND source_id NOT IN (SELECT id FROM sources WHERE type = 'note')", (value, word)).rowcount
+        for table, row_id, old, new in rows:
+            if table not in ("thoughts", "derivations"):
+                raise ValueError(f"{table} holds no session text")
+            changed += db.conn.execute(f"UPDATE {table} SET content = ? WHERE id = ? AND content = ?", (new, row_id, old)).rowcount
         db.conn.commit()
         return changed
     finally:

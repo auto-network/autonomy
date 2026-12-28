@@ -24,17 +24,23 @@ export function librarianReviewState(result, actions) {
   return (actions || []).includes('granted') ? '' : 'This request is no longer available.';
 }
 
-/* *lines*: the text around each result, by its finding. */
-export function librarianReview(safe, lines = {}, unavailable = '') {
+/* A moment in the reader's own time and form; anything else as it is. */
+export function plainValue(value) {
+  const at = /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(value || '') ? new Date(value) : null;
+  return at && !isNaN(at) ? at.toLocaleString(undefined, {day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit'}) : value;
+}
+
+/* *lines*: the text around each result, by its finding; *now*: what is to be known at this moment. */
+export function librarianReview(safe, lines = {}, unavailable = '', now = '') {
   const items = safe.items || [], one = items.length === 1, line = one ? lines[items[0].finding] : '';
   return {
     review: {
       kind: 'service', title: safe.title || 'A librarian asks',
       requester: {kind: 'Librarian', name: safe.librarian_label || '', byline: safe.machine || ''},
       fields: one
-        ? [...(safe.facts || []).map(f => ({label: f.label, value: f.value})), ...(line ? [{label: 'Text', value: line, mono: true}] : [])]
+        ? [...(safe.facts || []).map(f => ({label: f.label, value: plainValue(f.value)})), ...(line ? [{label: 'Text', value: line, mono: true}] : [])]
         : items.map(i => ({control: 'choice', id: i.finding, label: i.line, value: lines[i.finding] || '', checked: true})),
-      effect: safe.effect || '', primaryLabel: safe.yes || 'Yes', secondaryLabel: one ? safe.no || 'No' : 'None of them', unavailable,
+      effect: [now, safe.effect].filter(Boolean).join(' '), primaryLabel: safe.yes || 'Yes', secondaryLabel: one ? safe.no || 'No' : 'None of them', unavailable,
     },
     result: {working: 'Working\u2026', success: 'Done', copy: '', fact: {name: '', byline: ''}},
   };
@@ -49,13 +55,13 @@ export function chosenItems(fields) {
 export async function openLibrarianCentralApproval(item, {onResolved = () => {}, onClose = () => {}} = {}) {
   const itemUrl = '/api/attention/items/' + encodeURIComponent(item.id);
   const detail = await readJson(itemUrl);
-  const safe = item.safeReview || {}, unavailable = librarianReviewState(detail.review?.application_result || null, item.actions), lines = {};
+  const safe = item.safeReview || {}, unavailable = librarianReviewState(detail.review?.application_result || null, item.actions), lines = {}, now = new Set();
   if (!unavailable) {
     await Promise.all((safe.items || []).map(async i => {
-      lines[i.finding] = await readJson('/api/librarians/shown/' + encodeURIComponent(i.finding)).then(r => r.line || '', () => 'The text can\u2019t be read right now.');
+      lines[i.finding] = await readJson('/api/librarians/shown/' + encodeURIComponent(i.finding)).then(r => { if (r.now) now.add(r.now); return r.line || ''; }, () => 'The text can\u2019t be read right now.');
     }));
   }
-  const {review, result} = librarianReview(safe, lines, unavailable);
+  const {review, result} = librarianReview(safe, lines, unavailable, [...now].join(' '));
   let decision = {};
 
   async function decide(outcome, body) {

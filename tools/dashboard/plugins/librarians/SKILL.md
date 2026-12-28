@@ -66,6 +66,11 @@ the retry after a restart are the framework's.
 - Four or more new results of one run become one request with a list.
 - The request is copied to the operator's other computers, so it holds no
   secret. `shown(row)` reads the text when the request is opened.
+- What the operator has to know before they answer and what depends on the
+  moment goes into `now(row)`: one sentence, made when the request is opened.
+- **What can't be undone touches as little as possible.** Act on the places that
+  were found, and on others only when they can't be anything else. Write what
+  you changed to `row["touched"]`.
 
 ## Rules
 

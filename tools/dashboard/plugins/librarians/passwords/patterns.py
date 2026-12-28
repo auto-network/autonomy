@@ -34,7 +34,9 @@ FORMS = [(kind, re.compile(p)) for kind, p in (
 FIRM = frozenset({"private key", "provider key", "signed token", "login in an address"})
 #: Never a secret, whatever stands beside it.
 PLAIN = re.compile(r"(?i)^[\W_]*$|example|placeholder|redacted|your[_-]|xxx|\*\*\*|\.\.\.|changeme|dummy|fake|invented|not-?a-|test-?(?:token|key)|[${]|^%|%[sd(]"
-                   r"|^(?:none|null|true|false|undefined|str|string)\b|\b(?:self|os|this|secrets)\.|credential:|^/|/run/|https?:|graph://|^[a-z_]+$|^[A-Z_]+$|^[\w.]+\($")
+                   r"|^(?:none|null|true|false|undefined|str|string)\b|\b(?:self|os|this|secrets)\.|credential:|^/|/run/|https?:|graph://|^[\w.]+\($")
+#: A single word: a name in code, but in a sentence it can be a password.
+WORD_ALONE = re.compile(r"^(?:[a-z_]+|[A-Z_]+)$")
 #: Names that only look like one: commits, uuids, sessions.
 NAMES = re.compile(r"^(?:[0-9a-f]{7,12}|[0-9a-f]{40}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){0,3}[0-9a-f]{3,12}|(?:auto|host)-\d{4}-\d{6}[\w@-]*|sha256:\w+)$")
 CODE = re.compile(r"^!?[A-Za-z_][\w]*(?:\??\.[A-Za-z_]\w*)+[?;,:(\[]*$|\w\[[^\]]*\]|=>|&&|\|\||::")
@@ -52,9 +54,16 @@ def mixed(text: str) -> float:
     return -sum(n / len(text) * math.log2(n / len(text)) for n in counts.values())
 
 
-def usable(value: str) -> bool:
-    """Whether it can be a secret at all."""
-    return len(value) >= 4 and not PLAIN.search(value) and not NAMES.match(value) and not CODE.search(value)
+def usable(value: str, *, spoken: bool = False) -> bool:
+    """Whether it can be a secret at all; *spoken*: it stands in what somebody said."""
+    return len(value) >= 4 and (spoken or not WORD_ALONE.match(value)) and not PLAIN.search(value) and not NAMES.match(value) and not CODE.search(value)
+
+
+def unmistakable(value: str) -> bool:
+    """Whether it can't be ordinary text by chance: at least 12 characters with
+    letters and digits, well mixed, or 40 of any kind. Only such a value is
+    looked for beyond the places where it was found."""
+    return len(value) >= 40 or len(value) >= 12 and mixed(value) >= 3.0 and bool(re.search(r"\d", value)) and bool(re.search(r"[^\W\d_]", value))
 
 
 def plausible(hit: Hit) -> bool:

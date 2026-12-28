@@ -12,6 +12,7 @@ from tools.dashboard.plugins.librarians.passwords import redact
 from tools.dashboard.plugins.librarians.tests.test_librarians import LINE, SECRET, desk, engine, found, tick  # noqa: F401 -- the fixtures
 
 VALUE = LINE.partition(": ")[2]
+KEY = "Zk7" + "pQ2mW9xT4" + "vB8nL5"
 
 
 @pytest.fixture
@@ -26,9 +27,15 @@ def office(desk, monkeypatch):  # noqa: F811
     monkeypatch.setattr(service, "_RUNNER", desk.runner)
     monkeypatch.setattr(service, "_DESK", desk.central)
     desk.end = lambda: dashboard_db.mark_dead("auto-1-here")
-    desk.searched = []
+    desk.search = {}                                    # what the store keeps of the logs: {id: text}
     from tools.graph import ops
-    monkeypatch.setattr(ops, "redact_sessions", lambda value, word, org=None: desk.searched.append((value, word, org)) or 1)
+    monkeypatch.setattr(ops, "session_rows_with", lambda text, org=None: [("thoughts", i, c) for i, c in desk.search.items() if text in c])
+
+    def replace(rows, org=None):
+        for _table, i, old, new in rows:
+            assert desk.search[i] == old
+            desk.search[i] = new
+    monkeypatch.setattr(ops, "replace_session_rows", replace)
     desk.coordinator = central.Coordinator(desk=lambda: desk.central, approvals=desk.approvals)
 
     def decide(approval_id, outcome, decision=None):
@@ -55,10 +62,13 @@ def test_one_result_is_one_request_without_the_secret(office):
     [rid] = requests(office)
     got = review(office, rid)
     assert (got["title"], got["yes"], got["no"], got["machine"]) == ("Password found in a session log", "Redact", "Not a password", "Alpha")
-    assert dict((f["label"], f["value"]) for f in got["facts"]) == {"Session": "auto-1-here", "Date": "2 January, 03:04 UTC", "Type": "Password", "Found in": "1 session log"}
+    assert dict((f["label"], f["value"]) for f in got["facts"]) == {"Session": "auto-1-here", "Date": "2027-01-02T03:04:05Z", "Type": "Password", "Found in": "1 session log"}
     assert VALUE not in json.dumps(office.approvals.status(rid).request.payload)
     [key] = found(office)
-    assert office.central.shown(key) == "the note says password: [redacted] and more"
+    assert office.central.shown(key) == {"line": "the note says password: [redacted] and more",
+                                         "now": "The session is still running, so its log is redacted when it ends. The search is redacted at once."}
+    office.end()
+    assert office.central.shown(key)["now"] == ""
     tick(office)
     assert requests(office) == [rid]
     assert central.inbox_text(office.approvals.status(rid))[0] == "Password found in a session log"
@@ -87,12 +97,13 @@ def test_redact_takes_every_copy_out_of_the_log_and_moves_nothing(office):
 
 def test_a_running_sessions_log_is_redacted_when_it_has_ended(office):
     office.said(LINE)
+    office.search["t1"] = LINE
     tick(office)
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
     assert row["done"]["state"] == "begun" and VALUE.encode() in office.log.read_bytes()
     assert row["done"]["words"] == "Redacted in the search. 1 session log will be redacted when the session ends."
-    assert office.searched == [(VALUE, "[redacted]", row["org"] or "personal")]
+    assert office.search == {"t1": "password: [redacted]"}
     office.end()
     tick(office)                                        # nobody taps again
     [row] = found(office).values()
@@ -157,7 +168,7 @@ def test_a_log_that_has_changed_is_left_alone(office):
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
     assert row["done"]["words"] == "It no longer stood in the session logs" and office.log.read_bytes() == other
-    assert office.central.shown(next(iter(found(office)))) == "It no longer stands in the log."
+    assert office.central.shown(next(iter(found(office))))["line"] == "It no longer stands in the log."
 
 
 def test_a_request_of_another_computer_is_left_to_it(office):
@@ -169,16 +180,96 @@ def test_a_request_of_another_computer_is_left_to_it(office):
     assert "acts on it" in office.central.operator_result(office.approvals.status(rid))["words"] and VALUE.encode() in office.log.read_bytes()
 
 
+def model_finds(d, *values):
+    d.engine.reply = lambda text: {"secrets": [{"value": v, "kind": "pin"} for v in values if v in text]}
+
+
+@pytest.mark.parametrize("value,said,elsewhere", [
+    ("2048", "The door code is 2048, tell nobody.", ["The picture is 2048 pixels wide.", "port 12048 and 2048"]),
+    ("desk", "You get in as ana with desk, as always.", ["open the desktop app at the desk", "desk"]),
+    ("summer", "Say summer at the gate.", ["It was a long summer."])])
+def test_an_ordinary_word_or_number_goes_only_where_it_was_found(office, value, said, elsewhere):
+    """What is replaced can't be brought back."""
+    model_finds(office, value)
+    office.said(elsewhere[0])
+    office.engine.reply = lambda text: {"secrets": []}
+    tick(office)
+    model_finds(office, value)
+    office.said(said)
+    tick(office)
+    office.engine.reply = lambda text: {"secrets": []}
+    for text in elsewhere:
+        office.said(text)
+    office.search = {"hit": said, **{f"other{n}": text for n, text in enumerate(elsewhere)}}
+    office.end()
+    before = office.log.read_text()
+    office.decide(requests(office)[0], "granted")
+    after = office.log.read_text()
+    want = said.replace(value, "*" * len(value), 1)
+    assert after == before.replace(said, want) and want in after
+    assert office.search == {"hit": said.replace(value, "[redacted]", 1), **{f"other{n}": text for n, text in enumerate(elsewhere)}}
+    [row] = found(office).values()
+    assert {(t.get("file"), t.get("length")) for t in row["done"]["touched"] if "file" in t} == {(str(office.log), len(value))}
+    assert [t["id"] for t in row["done"]["touched"] if "table" in t] == ["hit"] and value not in json.dumps(row)
+
+
+def test_the_same_number_twice_in_one_entry_goes_only_at_the_place_found(office):
+    model_finds(office, "2048")
+    text = "The screen shows 2048 pixels in every row of it. The code for the back door is 2048 since Monday."
+    office.said(text)
+    tick(office)
+    [(key, row)] = found(office).items()
+    office.rows.put(schemas.FINDING_SET_ID, key, {**row, "places": [p for p in row["places"] if p["start"] > 40]}, "machine")
+    office.end()
+    office.decide(row["request"], "granted")
+    assert text.replace("door is 2048", "door is ****") in office.log.read_text()
+
+
+def test_a_real_key_goes_everywhere_but_never_inside_another(office):
+    office.said(f"api_key = {KEY}")
+    tick(office)
+    office.said(f"I used {KEY}, and x{KEY}y is something else")
+    office.search = {"a": f"key {KEY} here", "b": f"x{KEY}y", "c": "nothing"}
+    office.end()
+    office.decide(requests(office)[0], "granted")
+    log = office.log.read_text()
+    assert log.count(KEY) == 1 and f"x{KEY}y" in log
+    assert office.search == {"a": "key [redacted] here", "b": f"x{KEY}y", "c": "nothing"}
+    [row] = found(office).values()
+    assert len([t for t in row["done"]["touched"] if "file" in t]) == 2
+
+
+def test_with_too_many_copies_only_those_found_go_and_the_answer_says_so(office):
+    office.said(f"api_key = {KEY}")
+    tick(office)
+    office.search = {str(n): f"line {n} with {KEY}" for n in range(redact.FAR_MAX + 1)} | {"hit": f"api_key = {KEY}"}
+    office.end()
+    office.decide(requests(office)[0], "granted")
+    [row] = found(office).values()
+    assert row["done"]["words"] == f"Redacted in 1 session log. It stands in {redact.FAR_MAX + 1} more places, which were left."
+    assert office.search["hit"] == "api_key = [redacted]" and all(KEY in office.search[str(n)] for n in range(redact.FAR_MAX + 1))
+
+
+@pytest.mark.parametrize("value,sure", [("2048", False), ("desk", False), ("Harbor" + "1950!", False), ("a long ordinary word", False), ("aaaaaaaaaaa1", False), (KEY, True),
+                                        ("copper lantern violet harbor maple tunnel cactus window pepper saddle", True)])
+def test_which_values_cannot_be_ordinary_text(value, sure):
+    from tools.dashboard.plugins.librarians.passwords import patterns
+    assert patterns.unmistakable(value) == sure
+
+
 def test_escaped_and_nested_copies_keep_their_length(tmp_path):
-    value = 'Käfer "blau"\\1987'
+    value = 'K\u00e4fer "blau"\\1987'
     path = tmp_path / "x.jsonl"
     inner = json.dumps({"password": value})
-    path.write_bytes("\n".join([json.dumps({"a": value}), json.dumps({"a": value}, ensure_ascii=False), json.dumps({"a": inner}), '{"a": "other"}']).encode() + b"\n")
+    lines = [json.dumps({"a": f"so \u201c{value}\u201d"}), json.dumps({"a": f"a\n{value}\nb"}, ensure_ascii=False), json.dumps({"a": inner}), json.dumps({"a": f"x{value}"}), '{"a": "other"}']
+    path.write_bytes("\n".join(lines).encode() + b"\n")
     before = path.read_bytes()
-    assert redact.redact_file(path, value) == 3
+    places = redact.spots(before, value)
+    assert len(places) == 3
+    redact.write_file(path, places)
     after = path.read_bytes()
-    assert [len(x) for x in before.splitlines()] == [len(x) for x in after.splitlines()] and b"1987" not in after
-    assert all(json.loads(x) for x in after.splitlines()) and redact.redact_file(path, value) == 0
+    assert [len(x) for x in before.splitlines()] == [len(x) for x in after.splitlines()] and after.count(b"1987") == 1
+    assert all(json.loads(x) for x in after.splitlines()) and json.loads(after.splitlines()[3])["a"] == f"x{value}"
 
 
 def test_what_the_dialog_reads_is_the_operators_alone(office, monkeypatch):

@@ -35,9 +35,9 @@ def read(reply: dict, block: Block) -> list[Found]:
     out = []
     for one in reply["secrets"]:
         value, kind = str(one.get("value") or "").strip(), " ".join(str(one.get("kind") or "").split())
-        if not patterns.usable(value):
-            continue
         for piece in block.pieces:
+            if not patterns.usable(value, spoken=piece.spoken):
+                continue
             for at in re.finditer(re.escape(value), piece.text):
                 out.append(_found(piece, "secret" if value.casefold() in kind.casefold() else kind or "secret", value, at.start(), "model"))
     return out
@@ -58,12 +58,8 @@ def noun(row: dict) -> str:
 
 
 def when(row: dict) -> str:
-    from datetime import datetime
-    try:
-        at = datetime.fromisoformat(row["places"][0]["said_at"].replace("Z", "+00:00"))
-    except (ValueError, KeyError, IndexError):
-        return ""
-    return f"{at.day} {at:%B}, {at:%H:%M} UTC"
+    """The moment; the page writes it in the reader's own time and form."""
+    return str((row["places"] or [{}])[0].get("said_at") or "")
 
 
 def session(row: dict) -> str:
@@ -83,7 +79,8 @@ def facts(row: dict) -> list[tuple[str, str]]:
 ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, many="{n} passwords found in session logs",
           line=lambda row: f"{noun(row)} \u00b7 {session(row)}",
           effect="Redacting removes it from the session logs on your computers. Backups and the AI provider keep their copies, so change the password as well.",
-          yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown)
+          yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown,
+          now=redact.now)
 
 SECRETS = Librarian(name="secrets", label="Password librarian", every_s=3600, source=SessionLogs(), rules=rules, ask=ASK,
                     question=Question(primer=PRIMER, schema=SCHEMA, read=read, wants=wants))

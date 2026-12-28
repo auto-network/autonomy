@@ -66,7 +66,8 @@ class NotYet(Exception):
 class Answer:
     """One of the two buttons. ``do`` gets the row and returns what was done,
     in words for the operator. It may be called again for the same row until it
-    has returned, so doing it twice must be harmless."""
+    has returned, so doing it twice must be harmless. What it changed it adds to
+    ``row["touched"]``, which is kept with the result."""
     label: str
     right: bool                         # whether the result was one
     do: Callable[[dict], str]
@@ -79,13 +80,14 @@ class Ask:
     because it is copied to the operator's other computers. ``shown`` is read
     when they open it, on the computer that has the text, and stays nowhere."""
     title: Callable[[dict], str]
-    facts: Callable[[dict], list[tuple[str, str]]]
+    facts: Callable[[dict], list[tuple[str, str]]]      # a value that is an ISO time is shown in the reader's own time
     yes: Answer
     no: Answer
     effect: str                         # one sentence: what follows from yes, and what doesn't
     many: str                           # the title for several at once, with {n}
     line: Callable[[dict], str]         # one of several, in a few words
     shown: Callable[[dict], str] = lambda row: ""
+    now: Callable[[dict], str] = lambda row: ""         # as shown: a sentence they need before they answer
     together: int = 4                   # so many new results of one run become one request
 
 

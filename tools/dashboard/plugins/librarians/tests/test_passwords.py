@@ -61,3 +61,9 @@ def test_measuring_uses_the_librarians_own_question_and_counts_both_parts():
     said, nothing = got["found"]["said"], got["found"]["nothing in it"]
     assert said["model"] == said["both"] == said["of"] and nothing == {"of": 60, "patterns": 0, "model": 0, "both": 0}
     assert set(got["missed"]) <= {c["name"] for c in CASES if c["group"] in ("named", "typed")}
+
+
+@pytest.mark.parametrize("spoken,found", [(True, 1), (False, 0)])
+def test_a_single_word_can_be_a_password_in_a_sentence_but_not_in_code(spoken, found):
+    piece = Piece("say summer at the gate", {}, spoken=spoken)
+    assert len(passwords.read({"secrets": [{"value": "summer", "kind": "password"}]}, Block((piece,)))) == found
