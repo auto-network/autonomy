@@ -189,6 +189,8 @@ $admin endings off home.uni.lat --by "<who decided>" --why "<reason>"
 domain above it must lead here, and an address under it must have opened: give
 one name out by hand for that (`domain reserve <name>.<ending> --org <uuid>`).
 A whole domain stands for all of its words. Off takes nobody's name away.
+Unlike `switch` and `room` it runs in an agent session too: `--by` names the
+person whose yes it is.
 
 ## Logs
 

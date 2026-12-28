@@ -209,7 +209,9 @@ def test_an_ending_is_offered_and_given_out_only_once_it_is_on(app, maya, ben):
         assert got["free"] is True and got["endings"] == [domains.BASE_DOMAIN, HOME]
         # Off again: nobody new, and whoever has a name there keeps it.
         endings.switch(store, ["uni.lat"], False, by_whom="Ben", reason="a break", now=2)
-        assert name(mine, "check", "maya12", HOME)["mine_under"] == HOME
+        kept = name(mine, "check", "maya12", HOME)
+        assert (kept["mine_under"], kept["endings"]) == (HOME, [domains.BASE_DOMAIN, HOME])
+        assert name(his, "check", "benjam")["endings"] == [domains.BASE_DOMAIN]
         assert _ctrl(mine, "serve.zone.claim", {"zone": "maya12." + HOME, "binding_kind": "registry"})["ok"]
         assert publish(mine, "maya12." + HOME)["ok"]
         assert name(his, "claim", "benjam", HOME)["error"] == "bad-request"

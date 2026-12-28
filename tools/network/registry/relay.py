@@ -2351,7 +2351,8 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
     label, _, ending = (mine or "").partition(".")
     return {"name": name, "free": why is None, "why": why, "mine": label or None,
             "mine_under": ending or None, "zone": asked if why is None else None,
-            "endings": list(endings)}
+            # Their own stays among them when it's switched off for others.
+            "endings": [e for e in names.NAME_DOMAINS if e in endings or e == ending]}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
