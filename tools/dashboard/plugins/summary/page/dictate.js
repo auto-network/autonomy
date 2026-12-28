@@ -252,7 +252,7 @@
   /* How the words are sent, as long as the box can still say it: a view that is being closed can't any more. */
   function mailOf(c) {
     var box = c.box, m = box.isConnected && box.key === c.key && box.mail && box.mail();
-    if (m) { m.to = box.to() || ''; m.who = box.who || ''; c.mail = m; }
+    if (m) { m.to = box.to() || ''; m.who = m.who || box.who || ''; c.mail = m; }
     return c.mail;
   }
   /* What stands beside the words in the drafts: whom they were begun for (summary-view.html, said_to). It goes and comes with them. */

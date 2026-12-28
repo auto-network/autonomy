@@ -1582,7 +1582,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function freshTalk(s){var hit=false;Object.keys(undoneM).forEach(function(k){if(undoneM[k].talk&&Date.now()<=undoneM[k].till)backInto_(s,undoneM[k])});s.orgs.forEach(function(n){var o=state.orgs.find(function(o){return o.id===n.id});if(o)freshBox_(o,n);if(!o||!o.talk||!n.talk||(o.talk.to||{}).ref!==(n.talk.to||{}).ref||JSON.stringify(o.talk)===JSON.stringify(n.talk))return;
      if(o.talk.seen_at>(n.talk.seen_at||''))n.talk.seen_at=o.talk.seen_at;if(newer(n.talk)<newer(o.talk))return;o.talk=n.talk;state.generated_at=s.generated_at;if(o===org())hit=true});if(hit)drawTalk()}
  /* a comment, for *w* or for everybody; or a word to the session that answers here (dictate.js, away) */
- function overMail_(o,w){var k=!com_(o)&&talkOf(o);return com_(o)?w&&{path:'/api/summary/message',body:{overview:true,org:o.id,everybody:w.ref?undefined:true,to:w.ref||undefined}}:k&&{path:'/api/summary/message',body:{overview:true,org:o.id,to:{kind:'session',ref:k.to.ref}}}}
+ function overMail_(o,w){var k=!com_(o)&&talkOf(o);return com_(o)?w&&{path:'/api/summary/message',body:{overview:true,org:o.id,everybody:w.ref?undefined:true,to:w.ref||undefined},who:w.label}:k&&{path:'/api/summary/message',body:{overview:true,org:o.id,to:{kind:'session',ref:k.to.ref}},who:k.to.label}}
  function talkBox(o){var f=editor(function(v,up,for_){return com_(o)?comment_(o,v,up,whomOf_(for_)||overWhom_(o)):tells(o,v,up)});f.to=function(){return com_(o)?(lends_(o)||{}).ref:talkOf(o)&&talkOf(o).to&&talkOf(o).to.ref};f.mail=function(){return overMail_(o,overWhom_(o))};f.draft('talk:'+o.id);f.placeholder=com_(o)?boxSays_(o):talkOf(o).to.label;return f}
  /* ---- who the box at the bottom belongs to ----
     The card on top: what is written there is said in that card's conversation, to its session, and never answers its question. For a
@@ -1785,8 +1785,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function msgBody_(place,to,extra){return Object.assign({to:to,topic:extra.topic||undefined,files:extra.files},place.kind==='card'?{ask:place.ref,about:place.about,showing:extra.showing,page:extra.page}:place.kind==='line'?{about:place.about,line:place.line}:{},place.inside?{inside:true}:{})}
  /* How a box's words are sent when its dictation goes on without it (dictate.js, away): what the box itself would send, without the words. *next*: the
     same for what is said after that, when it is no longer the same thing: an answer is given once. */
- function mail_(place,to,extra){return {path:'/api/summary/message',body:Object.assign(msgBody_(place,to,extra||{}),{org:extra&&extra.org||org().id})}}
- function giveAnswer_(a,more){var n=mail_({kind:'card',ref:a.id,about:a.ask,inside:true},a.ref);n.key='q:'+a.id+':after';return {path:'/api/summary/answer',body:Object.assign({ask:a.id,asked:a.ask,option:'own-words',to:a.ref,org:window.SUMMARY_ORG&&SUMMARY_ORG(a.id)||undefined},more),next:n}}
+ function mail_(place,to,extra){return {path:'/api/summary/message',body:Object.assign(msgBody_(place,to,extra||{}),{org:extra&&extra.org||org().id}),who:to&&(to.label||nameOf_(to.ref,'the session'))||''}}
+ function giveAnswer_(a,more){var n=mail_({kind:'card',ref:a.id,about:a.ask,inside:true},a.ref);n.key='q:'+a.id+':after';return {path:'/api/summary/answer',body:Object.assign({ask:a.id,asked:a.ask,option:'own-words',to:a.ref,org:window.SUMMARY_ORG&&SUMMARY_ORG(a.id)||undefined},more),who:n.who,next:n}}
  function tell(place,to,text,extra,up){delete atMsg[place.ref];extra.org=extra.org||org().id;extra.box=extra.box||boxNow_;
    var ref=to&&to.ref,first=up||extra.files||extra.waited?null:photoFirst_(ref),until_=up||first;
    if(until_){var w_={id:'local',org:extra.org,place:place,to:{ref:ref,label:extra.label},text:text,files:up&&up.pics&&up.pics.map(asSeen_),at:new Date().toISOString(),state:'sending'},sent__;sending.push(w_);showPlace(place);

@@ -26,7 +26,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
   if (url.startsWith('/api/graph/settings/dashboard.feature_flags')) return json({members: Object.keys(flags).map(key => ({key, payload: {enabled: flags[key]}}))});
   const up = http.request({port, host: '127.0.0.1', path: q.url, method: q.method, headers: q.headers}, r => { a.writeHead(r.statusCode, r.headers); r.pipe(a); }); up.on('error', () => a.destroy()); a.on('close', () => up.destroy()); q.pipe(up); });
 (async () => {
-  const port = await free(), out = {}, t = await require(process.env.TOUCH || './touch.cjs').open('front-page-leaves-' + process.pid), f = front(port), js = e => t.js(e);
+  const port = await free(), out = {}, names = {}, t = await require(process.env.TOUCH || './touch.cjs').open('front-page-leaves-' + process.pid), f = front(port), js = e => t.js(e);
   const eq = (n, a, b) => { out[n] = JSON.stringify(a) === JSON.stringify(b); if (!out[n]) console.log('NOT', n, JSON.stringify(a), JSON.stringify(b)); };
   const until = async (e, ms = 6000) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(40)) if (await js(`(()=>{try{return !!(${e})}catch(_){return false}})()`).catch(() => false)) return true; return false; };
   const V = `Alpine.store('voice')`, F = `document.getElementById('summary-frame').contentWindow`, Q = s => `${F}.document.querySelector(${JSON.stringify(s)})`, words = x => js(`${V}.setBufferText(${JSON.stringify(x)},{update:'partial'});0`);
@@ -78,6 +78,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
       const [way, leave, path] = OWN[name] || WAYS[Object.keys(PLACES).indexOf(name) % WAYS.length], from = await js('location.pathname+location.search');
       await js(`${B}.querySelector('.mic').click();0`); await t.wait(150); await words('one'); await t.wait(250); await leave(); await until(`location.pathname===${JSON.stringify(path)}`); await t.wait(350); await words('one two');
       eq(`${name}, left by ${way}: it listens on, with its words`, [await js('location.pathname'), await store(), await js('window.asked')], [path, ['listening', 'one two', true], 1]);
+      eq(`${name}: a screen reader hears whom it is for, and nothing of it is seen`, await js(`(e=>[/^To \\S/.test(e.getAttribute('aria-label')),e.innerText.replace(/[\\d\\s]/g,'')])(document.querySelector('.voice-capsule'))`), [true, '']); names[name] = await js(`document.querySelector('.voice-capsule').getAttribute('aria-label')`);
       got.length = 0; await js(`${V}.sendBuffer();0`); await t.wait(300); eq(`${name}: Send there sends what the box would`, [got.length, got[0] && got[0].text, plain(got[0])], [1, 'one two', plain(own)]);
       // and back
       if (p.answers) { got.length = 0; await words('one more thing'); await js(`${V}.sendBuffer();0`); await t.wait(300); eq(`${name}: what follows the answer is a message, never a second answer`, [got[0].url, got[0].ask, got[0].text], ['/api/summary/message', p.answers, 'one more thing']);
@@ -97,6 +98,6 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
       await js(`${Q('.dv-done')}.click();0`); await t.wait(700); await go('/design/d1'); await js('history.back();0'); await t.wait(600); await ready(); await t.wait(900); eq('and closed again it stays closed, also by the browser\'s own way back', await js(`${F}.DocumentView.shows()`), null);
       await go('/summary?document=n1'); await t.wait(600); eq('the same link opens it a second time', await until(`${F}.DocumentView&&${F}.DocumentView.shows()?.note==='n1'`), true);
     }
-    const failed = Object.entries(out).filter(([, ok]) => ok !== true).map(x => x[0]); assert.deepEqual(failed, []); console.log('PASS dictation from every box, and the way back (' + Object.keys(out).length + ' checks)');
+    if (process.env.NAMES) console.log(JSON.stringify(names)); const failed = Object.entries(out).filter(([, ok]) => ok !== true).map(x => x[0]); assert.deepEqual(failed, []); console.log('PASS dictation from every box, and the way back (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); try { mock('stop', '--port', String(port)); } catch (_) {} f.closeAllConnections(); f.close(); fs.rmSync(home, {recursive: true, force: true}); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
