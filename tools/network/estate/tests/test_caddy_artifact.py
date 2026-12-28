@@ -51,9 +51,9 @@ def test_the_apex_serves_three_pages_and_leaves_the_rest_to_the_registry():
     """A page whose file isn't there falls through to the registry."""
     text = CADDYFILE.read_text(encoding="utf-8")
     apex = text[text.index("\nauto.network {"):]
-    assert "path /network/terms /network/privacy /network/what-we-keep\n" in apex
+    assert "path /network/terms /network/privacy /network/data-retention\n" in apex
     assert "file {\n\t\t\troot /srv/autonomy-pages\n\t\t\ttry_files {path}.html" in apex
-    assert "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" in apex
+    assert "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'" in apex
     assert apex.rstrip().endswith("handle {\n\t\timport registry_edge\n\t}\n}")
 
 
@@ -64,13 +64,24 @@ def test_the_front_page_and_its_files_need_no_restart_and_reach_nowhere():
     policy = re.search(r'Content-Security-Policy "([^"]*)"', home).group(1)
     assert policy.startswith("default-src 'none'; ") and "form-action 'none'" in policy
     assert "connect-src" not in policy and "http" not in policy
-    asset = text[text.index("\t@asset {"):text.index("\t@page {")]
+    asset = text[text.index("\t@asset {"):text.index("\t@font {")]
     allowed = re.compile(re.search(r"path_regexp (\S+)", asset).group(1))
     for name in ("home.webp", "a-1_b.min.png", "serif.woff2", "mark.svg"):
         assert allowed.match("/assets/" + name)
     for name in ("", "page.html", "run.js", ".hidden.png", "Upper.png", "sub/a.png", "../home.png"):
         assert not allowed.match("/assets/" + name)
     assert "sandbox" in asset and "browse" not in text
+
+
+def test_the_pages_bring_their_typefaces_and_nothing_else():
+    text = CADDYFILE.read_text(encoding="utf-8")
+    font = text[text.index("\t@font {"):text.index("\t@page {")]
+    allowed = re.compile(re.search(r"path_regexp (\S+)", font).group(1))
+    for name in ("newsreader-latin.woff2", "hanken-grotesk-latin.woff2"):
+        assert allowed.match("/network/fonts/" + name)
+    for name in ("", "a.html", "a.js", "a.woff2.html", "../terms.html", "sub/a.woff2", "A.woff2"):
+        assert not allowed.match("/network/fonts/" + name)
+    assert "sandbox" in font
 
 
 def test_no_host_specific_ip_only_the_bind_placeholder():
