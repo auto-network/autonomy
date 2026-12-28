@@ -70,13 +70,22 @@ def _tunnel(client, clock, root, *, persona=PERSONA, caps=CAPS):
 _SEQ = iter(range(100_000))
 
 
-def _ctrl(ws, op, args):
+def _send_ctrl(ws, op, args):
     correlation = format(next(_SEQ), "032x")
     ws.send_bytes(encode_frame(
         FRAME_CTRL, CTRL_CHANNEL_ID,
         json.dumps({"id": correlation, "op": op, "args": args}).encode(),
     ))
-    reply = json.loads(decode_frame(ws.receive_bytes()).payload.decode())
+    return correlation
+
+
+def _next_ctrl(ws):
+    return json.loads(decode_frame(ws.receive_bytes()).payload.decode())
+
+
+def _ctrl(ws, op, args):
+    correlation = _send_ctrl(ws, op, args)
+    reply = _next_ctrl(ws)
     assert reply["id"] == correlation
     return reply
 

@@ -1764,7 +1764,7 @@ class RegistryStore:
         state: str, now: int, verified_at: Optional[int] = None,
     ) -> dict:
         """Claim or refresh a zone for an org. A zone already claimed by a
-        DIFFERENT org is refused (ValueError) — never silently re-owned."""
+        DIFFERENT org is refused (ValueError): only prove_serve_zone moves one."""
         current = self._conn.execute(
             "SELECT org_uuid FROM serve_zones WHERE zone = ?", (zone,)
         ).fetchone()
@@ -1781,6 +1781,47 @@ class RegistryStore:
         )
         self._conn.commit()
         return self.get_serve_zone.__wrapped__(self, zone)  # type: ignore[attr-defined]
+
+    @_locked
+    def prove_serve_zone(
+        self, zone: str, *, org: str, instead_of: Optional[str],
+        binding_kind: str, binding_value: str, now: int,
+    ) -> tuple[dict, list[str]]:
+        """*org* has proven the zone, which *instead_of* held until now (None
+        for nobody). Returns the row, and the reservations directly under the
+        zone that end with the one before. Refused (ValueError) when somebody
+        else has it by now, and for a zone given out here (``registry``)."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._conn.execute(
+                "SELECT org_uuid, binding_kind FROM serve_zones WHERE zone = ?", (zone,)).fetchone()
+            holder = row["org_uuid"] if row is not None else None
+            if holder not in (None, org) and (
+                    holder != instead_of or row["binding_kind"] == "registry"):
+                raise ValueError("zone is owned by another organization")
+            ended = []
+            if holder not in (None, org):
+                ended = [r["reservation_id"] for r in self._conn.execute(
+                    "SELECT reservation_id, host FROM serve_hosts")
+                    if r["host"].partition(".")[2] == zone]
+                self._conn.executemany("DELETE FROM serve_hosts WHERE reservation_id = ?",
+                                       [(r,) for r in ended])
+                self._conn.execute("DELETE FROM serve_challenges WHERE name = ?",
+                                   (f"_acme-challenge.{zone}.",))
+                self._conn.execute("DELETE FROM serve_zones WHERE zone = ?", (zone,))
+            self._conn.execute(
+                "INSERT INTO serve_zones (zone, org_uuid, binding_kind,"
+                " binding_value, state, verified_at, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'active', ?, ?, ?)"
+                " ON CONFLICT (zone) DO UPDATE SET binding_kind = excluded.binding_kind,"
+                " binding_value = excluded.binding_value, state = excluded.state,"
+                " verified_at = excluded.verified_at, updated_at = excluded.updated_at",
+                (zone, org, binding_kind, binding_value, now, now, now))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return self.get_serve_zone.__wrapped__(self, zone), ended  # type: ignore[attr-defined]
 
     @_locked
     def set_serve_zone_state(self, zone: str, state: str, *, now: int,

@@ -18,7 +18,7 @@ from tools.network.registry.relay import DNS01_DOMAIN
 from tools.network.registry.store import RegistryStore
 
 from .conftest import ORG, register
-from .test_dns01_ops import _ctrl, _dns01_cert, _tunnel
+from .test_dns01_ops import _ctrl, _dns01_cert, _next_ctrl, _send_ctrl, _tunnel
 from .test_dns_responder import RELAY_IP, ask
 from tools.network.idkit import KeyPair
 
@@ -145,7 +145,7 @@ def test_token_zone_feed_and_responder_answer_the_token_name_servers(app, client
     from tools.network.registry import dns_responder as r
     from tools.network.registry.dns_lookup import _build_query
     import struct
-    monkeypatch.setattr(dl, "delegation_ns", lambda zone: list(relay_mod.zone_token_names(ORG)))
+    monkeypatch.setattr(dl, "look", lambda *_a, **_k: list(relay_mod.zone_token_names(ORG)))
     with _tunnel(client, clock, root) as ws:
         reply = _claim(ws, kind="ns-token")
         assert reply["ok"] is True and reply["state"] == "active", reply
@@ -177,13 +177,14 @@ def _claim(ws, zone=ORG_ZONE, kind="parent-txt"):
 def test_zone_claim_activates_only_when_the_parent_binds_this_org(app, client, clock, root, monkeypatch):
     register(client, clock, root, org_uuid=ORG)
     import tools.network.registry.dns_lookup as dl
-    monkeypatch.setattr(dl, "delegation_ns", lambda zone: ["ns1.auto.network", "ns2.auto.network"])
-    monkeypatch.setattr(dl, "query", lambda name, rtype, **kw: [f"autonomy-org={OTHER_ORG}"])
+    bound = [f"autonomy-org={OTHER_ORG}"]
+    monkeypatch.setattr(dl, "look", lambda kind, _name, **_k: list(bound) if kind == "txt"
+                        else ["ns1.auto.network", "ns2.auto.network"])
     with _tunnel(client, clock, root) as ws:
         reply = _claim(ws)
         assert reply["ok"] is False and reply["error"].startswith("zone-unverified")
-        assert app.state.store.get_serve_zone(ORG_ZONE)["state"] == "pending"
-        monkeypatch.setattr(dl, "query", lambda name, rtype, **kw: [f"autonomy-org={ORG}"])
+        assert app.state.store.get_serve_zone(ORG_ZONE) is None
+        bound[:] = [f"autonomy-org={ORG}"]
         reply = _claim(ws)
         assert reply["ok"] is True and reply["state"] == "active", reply
         assert app.state.store.active_serve_zones() == {ORG_ZONE: ORG}
@@ -191,6 +192,153 @@ def test_zone_claim_activates_only_when_the_parent_binds_this_org(app, client, c
         reply = _ctrl(ws, "serve.zone.release", {"zone": ORG_ZONE})
         assert reply["ok"] is True and reply["state"] == "revoked"
         assert client.get("/v1/dns/zone-state").json()["zones"] == []
+
+
+# ------------------------------------------- the proof decides who has a zone
+
+NOW = 1_000
+TOKEN = {org: list(relay_mod.zone_token_names(org)) for org in (ORG, OTHER_ORG)}
+
+
+@pytest.fixture
+def zones():
+    """Ask as one of two organizations, with the records as they are now."""
+    from types import SimpleNamespace
+    store, ended = RegistryStore(":memory:"), []
+    routes = SimpleNamespace(forget=ended.append)
+
+    def ask(org, *, delegation, txt=(), kind="ns-token", op="serve.zone.claim", now=NOW):
+        def lookup(what, _name):
+            answer = delegation if what == "delegation" else txt
+            answer = answer() if callable(answer) else answer
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        args = {"zone": ORG_ZONE, **({"binding_kind": kind} if op.endswith("claim") else {})}
+        try:
+            return relay_mod._ctrl_zone_op(
+                SimpleNamespace(org=org, caps=("host-lease/1",)), op, args, store, now,
+                lookup=lookup, host_routes=routes)["state"]
+        except relay_mod._CtrlError as exc:
+            return str(exc).split(":")[0]
+    return SimpleNamespace(ask=ask, store=store, ended=ended)
+
+
+def test_a_claim_without_proof_keeps_nothing_and_the_one_with_proof_has_the_zone(zones):
+    assert zones.ask(ORG, delegation=[]) == "zone-unverified"
+    assert zones.store.list_serve_zones() == []
+    assert zones.ask(OTHER_ORG, delegation=TOKEN[OTHER_ORG]) == "active"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: OTHER_ORG}
+
+
+@pytest.mark.parametrize("state", ["pending", "revoked"])
+def test_a_zone_nobody_uses_goes_to_whoever_proves_it(zones, state):
+    zones.store.upsert_serve_zone(ORG_ZONE, org=ORG, binding_kind="ns-token",
+                                  binding_value="", state=state, now=1)
+    assert zones.ask(OTHER_ORG, delegation=[]) == "zone-unverified"
+    assert zones.store.get_serve_zone(ORG_ZONE)["org_uuid"] == ORG
+    assert zones.ask(OTHER_ORG, delegation=TOKEN[OTHER_ORG]) == "active"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: OTHER_ORG}
+
+
+def test_records_that_changed_hands_take_the_zone_and_end_what_stood_under_it(zones):
+    assert zones.ask(ORG, delegation=TOKEN[ORG]) == "active"
+    for reservation, host in (("r1", f"a.{ORG_ZONE}"), ("r2", f"b.{ORG_ZONE}"),
+                              ("r3", f"a.deeper.{ORG_ZONE}"), ("r4", "a.maya.serve.auto.network")):
+        zones.store.upsert_host_ownership(reservation_id=reservation, org=ORG, persona_pub="p",
+                                          host=host, now=NOW, machine=None)
+    assert zones.ask(OTHER_ORG, delegation=TOKEN[OTHER_ORG]) == "active"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: OTHER_ORG}
+    assert sorted(zones.ended) == ["r1", "r2"]
+    assert [zones.store.get_host_ownership(r) is None for r in ("r1", "r2", "r3", "r4")] \
+        == [True, True, False, False]
+
+
+def test_a_zone_whose_records_still_stand_stays_where_it_is(zones):
+    both = [f"autonomy-org={org}" for org in (ORG, OTHER_ORG)]
+    ns = sorted(relay_mod.ZONE_NS_NAMES)
+    assert zones.ask(ORG, delegation=TOKEN[ORG]) == "active"
+    assert zones.ask(OTHER_ORG, delegation=TOKEN[ORG]) == "zone-unverified"
+    assert zones.ask(ORG, delegation=ns, txt=both, kind="parent-txt") == "active"
+    assert zones.ask(OTHER_ORG, delegation=ns, txt=both, kind="parent-txt") == "zone-owned-elsewhere"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: ORG} and zones.ended == []
+
+
+def test_a_zone_stays_where_it_is_while_nobody_can_tell(zones):
+    assert zones.ask(ORG, delegation=TOKEN[ORG]) == "active"
+    answers = iter([TOKEN[OTHER_ORG], OSError("no answer")])
+    assert zones.ask(OTHER_ORG, delegation=lambda: next(answers)) == "zone-owned-elsewhere"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: ORG} and zones.ended == []
+
+
+def test_an_active_zone_outlives_a_question_nobody_answered(zones):
+    assert zones.ask(ORG, delegation=TOKEN[ORG]) == "active"
+    assert zones.ask(ORG, delegation=OSError("no answer")) == "zone-unknown"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: ORG}
+    assert zones.ask(ORG, delegation=[]) == "zone-unverified"
+    assert zones.store.get_serve_zone(ORG_ZONE)["state"] == "pending"
+
+
+def test_a_zone_given_out_here_never_moves(zones):
+    zones.store.upsert_serve_zone(ORG_ZONE, org=ORG, binding_kind="registry",
+                                  binding_value=ORG, state="revoked", now=1)
+    assert zones.ask(OTHER_ORG, delegation=TOKEN[OTHER_ORG]) == "zone-owned-elsewhere"
+    assert zones.store.get_serve_zone(ORG_ZONE)["org_uuid"] == ORG
+
+
+def test_a_slow_answer_holds_up_nobody(app, client, clock, root, monkeypatch):
+    import threading
+    import tools.network.registry.dns_lookup as dl
+    register(client, clock, root, org_uuid=ORG)
+    go = threading.Event()
+
+    def slow(*_a, **_k):
+        assert go.wait(20)
+        return TOKEN[ORG]
+    monkeypatch.setattr(dl, "look", slow)
+    with _tunnel(client, clock, root) as ws:
+        ids = [_send_ctrl(ws, "serve.zone.claim", {"zone": z, "binding_kind": "ns-token"})
+               for z in (ORG_ZONE, "a.b.example", "c.d.example")]
+        # Two are being looked up; the third is told, and all else goes on.
+        reply = _next_ctrl(ws)
+        assert (reply["id"], reply["error"]) == (ids[2], "too-fast")
+        assert _ctrl(ws, "serve.zone.release", {"zone": ORG_ZONE})["error"] == "zone-not-owned"
+        go.set()
+        assert {_next_ctrl(ws)["id"] for _ in range(2)} == set(ids[:2])
+    assert set(app.state.store.active_serve_zones()) == {ORG_ZONE, "a.b.example"}
+
+
+@pytest.mark.parametrize("certainly, answer, holder", [
+    (TOKEN[ORG], "active", ORG),
+    (TOKEN[OTHER_ORG], "zone-unverified", OTHER_ORG),
+    (OSError("no two agree"), "zone-unknown", OTHER_ORG)])
+def test_an_active_zone_moves_on_certain_answers_only(
+        app, client, clock, root, monkeypatch, certainly, answer, holder):
+    import tools.network.registry.dns_lookup as dl
+    register(client, clock, root, org_uuid=ORG)
+    app.state.store.upsert_serve_zone(ORG_ZONE, org=OTHER_ORG, binding_kind="ns-token",
+                                      binding_value="", state="active", now=1, verified_at=1)
+
+    def look(_kind, _name, *, certain, until):
+        if certain and isinstance(certainly, Exception):
+            raise certainly
+        return certainly if certain else TOKEN[ORG]
+    monkeypatch.setattr(dl, "look", look)
+    with _tunnel(client, clock, root) as ws:
+        reply = _claim(ws, kind="ns-token")
+    assert (reply.get("state") or reply["error"].split(":")[0]) == answer
+    assert app.state.store.active_serve_zones() == {ORG_ZONE: holder}
+
+
+def test_a_proven_claim_of_a_free_zone_is_looked_up_once(app, client, clock, root, monkeypatch):
+    import tools.network.registry.dns_lookup as dl
+    register(client, clock, root, org_uuid=ORG)
+    looked = []
+    monkeypatch.setattr(dl, "look", lambda *_a, certain, **_k: looked.append(certain) or TOKEN[ORG])
+    with _tunnel(client, clock, root) as ws:
+        assert _claim(ws, kind="ns-token")["state"] == "active"
+        assert _claim(ws, kind="ns-token")["state"] == "active"
+    assert looked == [False, False]
 
 
 # ------------------------------------------------------- hosts under a zone
