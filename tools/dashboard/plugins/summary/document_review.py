@@ -3,7 +3,9 @@
 So that a reader never meets a sentence that says nothing. A note is read
 when it was written or changed, linked on a card, taken for a talk, or opened;
 each text once. The machine its writer runs on reads it at once; any other one
-that has the note does so after some minutes, when nobody has.
+that has the note does so after some minutes, when nobody has. How often the
+same note is read is PACE's: the writer mends what the reader named, and that
+is a change as well.
 
 The writer gets the sentences that break a rule, with the rule and other
 words, and answers with a new version or with ``graph document stays``. The
@@ -26,12 +28,14 @@ import threading
 import time
 from typing import Callable
 
+from tools.dashboard.plugins.librarians import pace as pacing
+
 logger = logging.getLogger(__name__)
 USE = "document.review"
 MODEL = "claude-sonnet-5-6"
 TIMEOUT_S = 90
-LISTS_MAX = 3                   # for one note within LISTS_S; then it rests
-LISTS_S = 24 * 3600
+PACE = pacing.Pace()
+LISTS_S = 24 * 3600             # so long a list is remembered
 MENDING_S = 3600                # so long after a list the view says that the writer is at it
 WAITS_S = 7 * 24 * 3600         # so long a list waits for a writer who isn't at work
 KEEP = 200                      # findings kept for one note
@@ -97,8 +101,7 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def _plain(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.casefold()))
+_plain = pacing.plain
 
 
 def parts(text: str, size: int = PART) -> list[str]:
@@ -116,6 +119,22 @@ def parts(text: str, size: int = PART) -> list[str]:
     title = next((line for line in lines if line.strip()), "")
     lead = f"(The document's title, already reviewed: {title})\n(The first line below was reviewed, too.)\n"
     return [("" if n == 0 else lead) + "\n".join(piece) for n, piece in enumerate(out)]
+
+
+def changed(text: str, only: frozenset[str]) -> str:
+    """The paragraphs of *text* with a sentence of *only*, under the title."""
+    lines = [line for line in text[:TEXT_MAX].split("\n") if line.strip()]
+    kept = [line for line in lines if any(pacing.unit(s) in only for s in pacing.sentences(line))]
+    if kept and kept[0] != lines[0]:
+        kept.insert(0, f"(The document's title: {lines[0]})\n(Only the paragraphs that changed follow.)")
+    return "\n\n".join(kept)
+
+
+def is_new(quote: str, text: str, only: frozenset[str]) -> bool:
+    """Whether *quote* holds or stands in one of the sentences *only*."""
+    words = _plain(quote)
+    return any(words in said or said in words for line in text.split("\n") for s in pacing.sentences(line)
+               if pacing.unit(s) in only for said in [_plain(s)])
 
 
 def findings(reply: str, text: str) -> list[dict]:
@@ -138,13 +157,17 @@ def findings(reply: str, text: str) -> list[dict]:
     return seen
 
 
+class Held(Exception):
+    """It is due and may not start now; it keeps its place in the line."""
+
+
 class DocumentReviews:
     """``read(org, note)`` {note, title, source, by, own} or None: *by* the
     session that last wrote it, *own* what sessions wrote of it, '' when none
     did; ``ask(org, primer, texts)`` the reader's reply to each, raises when one has none;
     ``store`` rows by note id; ``writer(org, document)`` name@machine or '';
     ``awake(ref)`` whether that session is at work; ``tell(ref, text)``
-    whether it arrived; ``here(ref)`` whether it runs on this machine; ``on(org)``; ``admit(org)`` (allowed, why not)."""
+    whether it arrived; ``here(ref)`` whether it runs on this machine; ``on(org)``; ``admit(org, note)`` (allowed, why not)."""
 
     def __init__(self, store, *, read, ask, writer, awake, tell, on, admit, here=lambda ref: True, clock: Callable[[], float] = time.time) -> None:
         self.store, self.read, self.ask, self.writer, self.awake, self.tell, self.on, self.admit, self.here, self.clock = store, read, ask, writer, awake, tell, on, admit, here, clock
@@ -166,24 +189,33 @@ class DocumentReviews:
         row = self.store.get(org, note)
         if (org, note) in self._busy:
             return "checking"
-        if row is None or row["text"] != sha(text) or row["state"] != "read":
+        if row is None or row["state"] != "read" or row["text"] != sha(text) and not self._all_read(row, text):
             return ""
         found, lists = self._open(row, text), self._lists(row)
         if not found:
             return "checked"
         return "checking" if lists and self.clock() - lists[-1] < MENDING_S and any(f.get("told") for f in found) else ""
 
-    def due(self, org: str, note: str, text: str) -> bool:
-        row = self.store.get(org, note)
-        if not text.strip() or len(self._lists(row)) >= LISTS_MAX:
-            return False
-        if row is None or row["text"] != sha(text):
-            return True
-        return row["state"] == "failed" and self.clock() - row["at"] >= (RETRY_S if row["failures"] < FAILURES_SOON else RETRY_LATE_S)
+    @staticmethod
+    def _all_read(row: dict, text: str) -> bool:
+        return bool(row.get("pace")) and not pacing.fresh(row["pace"], pacing.units(text))
+
+    def due(self, org: str, note: str, text: str, written_at: float) -> pacing.Decision:
+        """Whether *text*, as it stands since *written_at*, is read now."""
+        row, now, there = self.store.get(org, note), self.clock(), pacing.units(text)
+        if not there:
+            return pacing.Decision(False, "nothing new")
+        if row is not None and row["text"] == sha(text):
+            if row["state"] == "read":
+                return pacing.Decision(False, "nothing new")
+            again = row["at"] + (RETRY_S if row["failures"] < FAILURES_SOON else RETRY_LATE_S)
+            if now < again:
+                return pacing.Decision(False, "failed", until=again)
+        return pacing.decide(PACE, (row or {}).get("pace") or None, there, changed_at=written_at, now=now)
 
     def review(self, org: str, note: str) -> str:
-        """Read the document as it stands, unless that text was read. Returns
-        what came of it: told, waits, clear, failed, or why nothing was done."""
+        """Read what is new in the document, when it is due. Returns what came
+        of it: told, waits, clear, failed, or why nothing was done."""
         if not self.on(org):
             return "off"
         document = self.read(org, note)
@@ -191,21 +223,24 @@ class DocumentReviews:
             return "not theirs to read"                 # no such note here, or the operator's own
         note, text = document["note"], document["source"]
         with self._lock:
-            if (org, note) in self._busy or not self.due(org, note, text):
-                return "nothing new"
+            if (org, note) in self._busy:
+                return "is being read"
+            due = self.due(org, note, text, document["at"])
+            if not due.ready:
+                return due.why
             self._busy.add((org, note))
         try:
-            return self._review(org, note, document, text)
+            return self._review(org, note, document, text, due)
         finally:
             with self._lock:
                 self._busy.discard((org, note))
 
-    def _review(self, org: str, note: str, document: dict, text: str) -> str:
+    def _review(self, org: str, note: str, document: dict, text: str, due: pacing.Decision) -> str:
         before = self.store.get(org, note) or {"findings": [], "lists": [], "failures": 0}
-        allowed, why = self.admit(org)
+        allowed, why = self.admit(org, note)
         if not allowed:
-            return why or "the limit is reached"
-        pieces = parts(text)
+            raise Held(why or "the limit is reached")
+        pieces = parts(text if due.only is None else changed(text, due.only))
         try:
             found = [f for piece, reply in zip(pieces, self.ask(org, RULES + "\n\n" + REPLY, pieces), strict=True) for f in findings(reply, piece)]
         except Exception as exc:  # noqa: BLE001 -- the document stands as it is, and nothing says that it was reviewed
@@ -217,13 +252,14 @@ class DocumentReviews:
         number, fresh = max([f["n"] for f in before["findings"]], default=0), []
         for f in found:
             words = _plain(f["quote"])
-            if words in own and words not in named:     # never the operator's words, and never the same sentence twice
+            if words in own and words not in named and (due.only is None or is_new(f["quote"], text, due.only)):     # never the operator's words, and never the same sentence twice
                 named.add(words)
                 number += 1
                 fresh.append({**f, "n": number})
         fresh = self._checked(org, text, fresh)
         self.store.write(org, note, {"text": sha(text), "state": "read", "at": self.clock(), "failures": 0, "lists": self._lists(before),
                                      "on_card": before.get("on_card") or [],
+                                     "pace": pacing.looked(PACE, before.get("pace"), pacing.units(text), now=self.clock(), follow_up=due.follow_up),
                                      "findings": [*before["findings"], *fresh][-KEEP:]})
         return self.pass_on(org, note, document)
 
@@ -257,10 +293,10 @@ class DocumentReviews:
         if not found:
             return "clear" if not self._open(row, document["source"]) else "nothing new"
         ref = self.writer(org, document)
-        if len(self._lists(row)) >= LISTS_MAX or not ref or not self.awake(ref) or not self.tell(ref, list_text(document, found, command=self.here(ref))):
+        if not ref or not self.awake(ref) or not self.tell(ref, list_text(document, found, command=self.here(ref))):
             return "waits"
         numbers = {f["n"] for f in found}
-        self.store.write(org, note, {**row, "lists": [*self._lists(row), self.clock()], "findings": [
+        self.store.write(org, note, {**row, "lists": [*self._lists(row), self.clock()], "pace": pacing.gave_feedback(row["pace"]) if row.get("pace") else {}, "findings": [
             {**f, "told": True} if f["n"] in numbers else f for f in row["findings"]]})
         return "told"
 

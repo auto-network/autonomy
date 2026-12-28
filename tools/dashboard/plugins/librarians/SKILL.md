@@ -115,3 +115,30 @@ found, what was missed, false alarms and speed.
 - `librarian.day` (all the operator's computers): a librarian's day.
 
 Never write `librarian.finding` or `librarian.day` by hand.
+
+## Work that starts when something changes
+
+A librarian that runs when something changes can set itself off: its feedback
+makes somebody change the thing, and that change makes it run again. `pace.py`
+holds the rules against that, for each target, such as one document:
+
+1. It waits until the target has not changed for ten minutes.
+2. After feedback it looks once more, at what changed alone.
+3. Then the target rests, until a third of it is new or a day has gone by.
+4. It never looks more than four times a day, whatever changes.
+
+Store the small dictionary that `looked` returns with your results. Before a
+run call `decide(pace, state, units, changed_at=..., now=...)`; it says whether
+to look, at which units, and otherwise when to ask again. Call
+`gave_feedback(state)` when somebody was told. A unit is a sentence, by
+`units(text)`; for something other than text give your own list.
+
+The start limit counts over all targets. Ask for a start with
+`use_gate.admit(use, ..., wait=True)`: at the limit it is refused, nothing
+stops, and the work keeps its place with you. Report how much waits after each
+pass with `use_gate.line(use, n, org=...)`. When that has grown for three hours
+in a row the use stops and the operator is asked. Name the target in `trigger`
+(`note:<id>` or `session:<name>`).
+
+The document reviews (`plugins/summary/document_review.py`) work this way. They
+use these parts, and keep their own store and loop.

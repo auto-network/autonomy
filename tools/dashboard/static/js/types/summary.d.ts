@@ -526,6 +526,8 @@ export interface DocumentReviewV1 {
   on_card?: unknown[];
   /** [{n, quote, rule, instead, unsure, told, stays, by}]: instead empty = delete the sentence, or with unsure = no proposal, because it could change a fact; told = the writer has it; stays = why the session *by* leaves the sentence */
   findings?: unknown[];
+  /** {units, looks, feedback, followed}: when it is read again (plugins/librarians/pace.py); units = a short hash of each sentence that was read */
+  pace?: Record<string, unknown>;
 }
 
 /**

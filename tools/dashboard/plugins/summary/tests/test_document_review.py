@@ -1,5 +1,6 @@
 """The review of the documents sessions write (document_review.py)."""
 import asyncio
+import dataclasses
 import json
 import threading
 import time
@@ -23,17 +24,21 @@ def reply(*quotes, instead="delete"):
     return json.dumps({"verdict": "return" if quotes else "clear", "findings": [{"quote": q, "rule": 2, "instead": instead} for q in quotes]})
 
 
+PACE = dr.PACE
+QUICK = dataclasses.replace(PACE, quiet_s=0)            # what a test writes is read at once
+
+
 class Room:
     """One organization's notes, a reader that names what stands in ``bad``."""
 
     def __init__(self):
-        self.bad, self.told, self.asked, self.now = [EMPTY, SLOGAN], [], [], 1_000_000.0
+        self.bad, self.told, self.asked, self.now = [EMPTY, SLOGAN], [], [], time.time() + 60
         self.awake = self.on = self.allowed = True
         self.checked, self.wrong, self.instead = [], [], "delete"
         self.svc = dr.DocumentReviews(
             runtime.MemorySetStore("DocumentReviewV1"), read=runtime._document_to_review, ask=self.ask,
             writer=lambda org, d: d["by"] + "@alpha", awake=lambda ref: self.awake, tell=lambda ref, text: self.told.append((ref, text)) or True,
-            on=lambda org: self.on, admit=lambda org: (self.allowed, "its limit"), clock=lambda: self.now)
+            on=lambda org: self.on, admit=lambda org, note: (self.allowed, "its limit"), clock=lambda: self.now)
         self.note = ops.create_note(TEXT, org="autonomy", session_id="writer")["id"]
 
     def ask(self, org, primer, texts):
@@ -51,6 +56,9 @@ class Room:
     def review(self):
         return self.svc.review("autonomy", self.note)
 
+    def row(self):
+        return self.svc.store.get("autonomy", self.note)
+
     def mark(self):
         return self.svc.mark("autonomy", self.note, ops.note_document(self.note, org="autonomy")["source"])
 
@@ -59,7 +67,8 @@ class Room:
 
 
 @pytest.fixture
-def room(orgs_root):  # noqa: F811
+def room(orgs_root, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(dr, "PACE", QUICK)
     GraphDB.create_org_db("autonomy").close()
     GraphDB.create_org_db("anchore").close()
     return Room()
@@ -79,6 +88,9 @@ def test_the_writer_gets_the_sentences_with_their_rule_and_what_to_do(room):
 def test_a_mended_document_is_reviewed(room):
     room.review()
     room.write("# Data retention\n\nBackups are deleted after 30 days.\n")
+    assert room.mark() == "checked"                     # what is left was read
+    assert room.review() == "nothing new" and len(room.asked) == 1
+    room.write("# Data retention\n\nBackups are deleted after 30 days, in every region.\n")
     assert room.mark() == ""
     assert room.review() == "clear"
     assert room.mark() == "checked" and len(room.told) == 1
@@ -94,15 +106,54 @@ def test_a_sentence_is_named_once_and_may_stay(room):
     assert room.mark() == "checked" and len(room.told) == 1
 
 
-def test_a_note_gets_three_lists_a_day(room):
-    for n in range(5):
-        room.bad = [f"This is slogan number {n}."]
-        room.write(f"# Data retention\n\n{room.bad[0]}\n")
-        room.review()
-    assert len(room.told) == len(room.asked) == dr.LISTS_MAX
-    assert room.mark() == ""                            # this text was not read
-    room.now += dr.LISTS_S + 1
+LONG = [f"Sentence number {n} says when a backup is deleted." for n in range(12)]
+
+
+def test_after_its_list_a_document_is_read_once_more_and_then_rests(room):
+    lines = [*LONG, EMPTY]
+    write = lambda: room.write("# Data retention\n\n" + "\n\n".join(lines) + "\n")     # noqa: E731
+    write()
     assert room.review() == "told"
+    # The writer mends it. Only what is new is read, and what the reader says of the rest is not passed on.
+    lines[-1], room.bad = SLOGAN, [SLOGAN, LONG[3]]
+    write()
+    assert room.review() == "told"
+    [text] = room.asked[-1]
+    assert SLOGAN in text and "# Data retention" in text and LONG[3] not in text
+    # And mends it again: that is not read any more today.
+    lines[-1] = "This is what matters."
+    write()
+    assert room.review() == "rests" and len(room.asked) == len(room.told) == 2
+    assert room.mark() == ""
+    room.now += dr.PACE.rest_s
+    room.bad = ["This is what matters."]
+    assert room.review() == "told" and SLOGAN not in room.asked[-1][0]
+
+
+def test_a_document_that_rests_is_read_when_a_third_of_it_is_new_and_never_more_than_four_times_a_day(room):
+    room.bad, lines = [], list(LONG)
+    for n in range(8):
+        room.write("# Data retention\n\n" + "\n\n".join(lines) + "\n")
+        room.review()
+        lines = [f"Version {n} changes sentence {k}." for k in range(5)] + lines[5:]
+    assert len(room.asked) == dr.PACE.most
+
+
+def test_a_document_that_is_still_changing_is_not_read(room, monkeypatch):
+    monkeypatch.setattr(dr, "PACE", PACE)
+    room.now = time.time() + PACE.quiet_s - 90
+    assert room.review() == "still changing" and not room.asked
+    room.now += 180
+    assert room.review() == "told"
+
+
+def test_what_was_read_before_there_was_a_pace_is_read_whole_once_it_changes(room):
+    room.review()
+    room.svc.store.write("autonomy", room.note, {k: v for k, v in room.row().items() if k != "pace"})
+    assert room.review() == "nothing new" and room.mark() == "checking"
+    room.write(TEXT + "\nA new line stands here.\n")
+    room.review()
+    assert "Backups are deleted" in room.asked[-1][0] and room.row()["pace"]["units"]
 
 
 def test_the_list_waits_for_a_writer_who_is_not_at_work(room):
@@ -139,9 +190,9 @@ def test_a_failed_reading_says_nothing_and_is_tried_again(room, bad, monkeypatch
         monkeypatch.setattr(room.svc, "ask", lambda org, primer, texts: room.asked.append(texts) or ["Certainly!"])
     for n in range(1, dr.FAILURES_SOON + 1):
         assert room.review() == "failed"
-        assert room.review() == "nothing new"           # not before a while
+        assert room.review() == "failed" and len(room.asked) == n      # not before a while
         room.now += dr.RETRY_S
-    assert room.review() == "nothing new" and len(room.asked) == dr.FAILURES_SOON
+    assert room.review() == "failed" and len(room.asked) == dr.FAILURES_SOON
     assert room.mark() == "" and not room.told
     room.now += dr.RETRY_LATE_S                         # never given up: the machine may be mended
     room.bad, room.svc.ask = [EMPTY], room.ask
@@ -152,7 +203,8 @@ def test_off_or_at_its_limit_nothing_is_asked(room):
     room.on = False
     assert room.review() == "off"
     room.on, room.allowed = True, False
-    assert room.review() == "its limit"
+    with pytest.raises(dr.Held, match="its limit"):
+        room.review()
     assert not room.asked and room.mark() == ""
 
 
@@ -162,7 +214,7 @@ def test_one_reading_at_a_time_and_the_view_says_so(room):
     t = threading.Thread(target=room.review)
     t.start()
     assert began.wait(10)
-    assert room.mark() == "checking" and room.review() == "nothing new"
+    assert room.mark() == "checking" and room.review() == "is being read"
     go.set()
     t.join(10)
     assert room.mark() == "checked"
@@ -240,9 +292,16 @@ def test_the_rules_are_nine_and_the_plan_reads_them(monkeypatch):
 # ---- where it starts
 
 @pytest.fixture
-def wired(room, monkeypatch):
+def wired(room, monkeypatch, tmp_path):
     """The service as the dashboard has it: this machine runs "writer"."""
+    from agents import use_gate
     from tools.dashboard.dao import dashboard_db
+    before = dashboard_db._active_path if dashboard_db._ready else None
+    dashboard_db.init_db(tmp_path / "dashboard.db")
+    room.lines = []
+    monkeypatch.setattr(use_gate, "line", lambda use, n, *, org: room.lines.append(n))
+    monkeypatch.setattr(runtime, "_NOT_BEFORE", {})
+    monkeypatch.setattr(runtime, "_HELD_UNTIL", {})
     monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", room.svc)
     monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
     monkeypatch.setattr(runtime, "_PASSED_ON_FROM", {})
@@ -254,7 +313,8 @@ def wired(room, monkeypatch):
     room.cards = []
     monkeypatch.setattr(runtime, "ask_service", lambda: SimpleNamespace(view=lambda org: room.cards))
     monkeypatch.setattr(runtime, "review_soon", lambda org, note: room.review())
-    return room
+    yield room
+    dashboard_db.init_db(before)
 
 
 def test_what_this_machines_sessions_wrote_lately_is_read_once(wired):
@@ -263,13 +323,69 @@ def test_what_this_machines_sessions_wrote_lately_is_read_once(wired):
     runtime.review_new_documents("autonomy")
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == len(wired.told) == 1
-    wired.write("# Data retention\n\nBackups are deleted after 30 days.\n")
+    wired.write("# Data retention\n\nBackups are deleted after 31 days.\n")
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == 2
     # Linked on a card of a session here, it is read here.
     wired.cards = [("k", {"state": "shown", "session_ref": f"writer@{runtime.machine_label()}", "links": [{"href": f"/graph/{elsewhere[:12]}"}]})]
     runtime.review_new_documents("autonomy")
     assert len(wired.asked) == 3
+
+
+def test_what_may_not_start_waits_in_line_and_is_read_later_also_after_a_restart(wired, later, monkeypatch):
+    more = [ops.create_note(TEXT, org="autonomy", session_id="writer")["id"] for _ in range(2)]
+    wired.allowed = False
+    runtime.review_new_documents("autonomy")
+    assert not wired.asked and wired.lines == [3]
+    wired.allowed = True
+    runtime.review_new_documents("autonomy")
+    assert not wired.asked                              # the limit is asked again after some minutes
+    monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
+    monkeypatch.setattr(runtime, "_HELD_UNTIL", {})
+    later(20 * 3600)                                    # long after what a start looks back
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 3 and wired.lines[-1] == 0
+    assert all(wired.svc.store.get("autonomy", n) for n in more)
+    monkeypatch.setattr(runtime, "_REVIEWED_TO", {})
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 3
+
+
+def test_an_old_note_that_waits_on_a_card_brings_up_no_others(wired, later, monkeypatch):
+    note = ops.create_note(TEXT, org="autonomy", session_id="far")["id"]
+    monkeypatch.setattr(dr, "LATELY_S", 60)
+    later(7200)
+    monkeypatch.setattr(runtime, "_here", lambda ref: "")
+    wired.cards = [("k", {"state": "shown", "session_ref": "far@alpha", "links": [{"href": f"/graph/{note[:12]}"}]})]
+    for ahead in (7200, 7300, 7600):
+        later(ahead)
+        runtime.review_new_documents("autonomy")
+    assert [ref for ref, _text in wired.told] == ["far@alpha"]
+
+
+def test_the_first_time_it_goes_on_from_the_newest_reading(wired, later):
+    later(20 * 3600)
+    runtime.review_new_documents("autonomy")
+    assert not wired.asked                              # nothing was ever read, and this note is old
+    from tools.dashboard.dao import dashboard_db
+    dashboard_db.get_conn().execute("DELETE FROM librarian_positions")
+    wired.svc.store.write("autonomy", "another", {"text": "x", "state": "read", "at": time.time() - 60, "findings": []})
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1
+
+
+def test_a_document_that_changes_is_looked_at_again_when_its_time_has_come(wired, later, monkeypatch):
+    monkeypatch.setattr(dr, "PACE", PACE)
+    reads = []
+    real = wired.svc.review
+    monkeypatch.setattr(wired.svc, "review", lambda org, note: reads.append(note) or real(org, note))
+    runtime.review_new_documents("autonomy")
+    runtime.review_new_documents("autonomy")
+    assert len(reads) == 1 and not wired.asked          # not on every pass
+    later(dr.PACE.quiet_s + 5)
+    wired.now += PACE.quiet_s + 5
+    runtime.review_new_documents("autonomy")
+    assert len(wired.asked) == 1
 
 
 @pytest.fixture
@@ -415,7 +531,7 @@ def test_it_is_noted_once_when_a_card_shows_a_text_nobody_corrects(wired, monkey
     runtime.review_new_documents("autonomy")
     runtime.review_new_documents("autonomy")
     assert [c["why"] for c in row()["on_card"]] == ["ended" if ended else "rests"]
-    wired.write(TEXT + "\nThis is what matters.\n")
+    wired.write(TEXT + "\nThis is what matters. The list has two more lines. They are new as well.\n")
     wired.bad = ["This is what matters."]
     runtime.review_new_documents("autonomy")
     assert len(row()["on_card"]) == 2                   # another text, and the first is still counted

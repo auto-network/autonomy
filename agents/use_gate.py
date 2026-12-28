@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS use_stops (
     carded       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, use)
 );
+CREATE TABLE IF NOT EXISTS use_lines (
+    org TEXT NOT NULL,
+    use TEXT NOT NULL,
+    at  REAL NOT NULL,
+    n   INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS use_hits (
     org TEXT NOT NULL,
     use TEXT NOT NULL,
@@ -123,6 +129,8 @@ class Admission:
     reason: str = ""
     #: This very call stopped the use (it was running until now).
     newly_stopped: bool = False
+    #: Refused only for now: the limit is reached, and the use goes on later.
+    waits: bool = False
 
 
 def librarian_use(job_type: str) -> str:
@@ -278,12 +286,13 @@ def _span(seconds: float) -> str:
 # The gate
 
 def admit(use: str, *, org: str, kind: str = "run", run_id: str = "", trigger: str = "",
-          label: str = "", now: float | None = None) -> Admission:
+          label: str = "", wait: bool = False, now: float | None = None) -> Admission:
     """Ask to start one piece of work of this *use*; records it when allowed.
 
     The start that would pass the limit is refused and stops the use. Later
     starts are refused without being recorded, so a loop cannot flood the
-    record of itself."""
+    record of itself. With *wait* it is refused and nothing stops: for work
+    that is kept and tried again. Whoever waits reports its line (:func:`line`)."""
     if not USE_RE.fullmatch(use or ""):
         raise UseNotNamed(f"not a use name: {use!r}")
     if not org:
@@ -305,6 +314,9 @@ def admit(use: str, *, org: str, kind: str = "run", run_id: str = "", trigger: s
                     "SELECT COUNT(*), MIN(started_at) FROM use_starts WHERE org = ? AND use = ? "
                     "AND started_at > ?", (org, use, max(now - window, since))).fetchone()
                 if count >= limit:
+                    if wait:
+                        conn.execute("ROLLBACK")
+                        return Admission(False, f"its limit of {limit} {name} is reached", waits=True)
                     reason = (f"It started {count} time{'' if count == 1 else 's'} in {_span(now - first)}. "
                               f"Its limit is {limit} {name}.")
                     _write_stop(conn, org, use, kind=kind, label=label, stopped=True, at=now, by="limit",
@@ -347,6 +359,44 @@ def too_many_waiting(use: str, waiting: int, *, org: str, kind: str = "run", lab
     if waiting > per_hour and not is_stopped(use, org=org):
         stop(use, org=org, by="limit", kind=kind, label=label,
              reason=f"{waiting} are waiting to start. Its limit is {per_hour} an hour.")
+
+
+#: A line that is longer at each of so many hourly looks in a row is work
+#: that comes in faster than it may start.
+GROWS_H = 3
+
+
+def line(use: str, waiting: int, *, org: str, kind: str = "call", label: str = "", now: float | None = None) -> bool:
+    """*waiting* pieces of work of *use* are kept until they may start
+    (``admit(wait=True)``). Stops the use, which asks the operator, when that
+    line has grown for GROWS_H hours in a row; returns whether it did. A long
+    line that gets shorter, as after a stop, is no reason."""
+    now = time.time() if now is None else now
+    grown = False
+    if is_stopped(use, org=org):
+        waiting = 0
+    conn = _connect()
+    try:
+        if waiting <= 0:
+            conn.execute("DELETE FROM use_lines WHERE org = ? AND use = ?", (org, use))
+            return False
+        seen = conn.execute("SELECT at, n FROM use_lines WHERE org = ? AND use = ? ORDER BY at DESC LIMIT ?", (org, use, GROWS_H)).fetchall()
+        if seen and now - seen[0]["at"] < HOUR_S:
+            return False
+        lengths = [waiting, *(r["n"] for r in seen)]
+        grown = len(lengths) > GROWS_H and all(a > b for a, b in zip(lengths, lengths[1:]))
+        if grown:
+            conn.execute("DELETE FROM use_lines WHERE org = ? AND use = ?", (org, use))
+        else:
+            conn.execute("INSERT INTO use_lines (org, use, at, n) VALUES (?, ?, ?, ?)", (org, use, now, waiting))
+            conn.execute("DELETE FROM use_lines WHERE org = ? AND use = ? AND at < ?", (org, use, now - DAY_S))
+    finally:
+        conn.close()
+    if grown:
+        per_hour, per_day = limits(org, use, kind)
+        stop(use, org=org, by="limit", kind=kind, label=label, now=now,
+             reason=f"{waiting} wait, more each hour for {GROWS_H} hours. It may start {per_hour} an hour, {per_day} a day.")
+    return grown
 
 
 def _set(org: str, use: str, *, stopped: bool, by: str, reason: str, kind: str | None, label: str,

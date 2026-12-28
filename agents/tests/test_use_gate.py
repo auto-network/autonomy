@@ -274,3 +274,26 @@ def test_a_cards_ref_keeps_naming_its_use(gate):
     gate["stop"](stopped=True, at=T0 + 5, by="limit", reason="x", counted_from=0.0, refs="other-ref")
     use_gate.resume(USE, org=ORG, by="operator", now=T0 + 6)
     assert use_gate.by_ref(first)["org"] == use_gate.by_ref("other-ref")["org"] == ORG
+
+
+def test_work_that_waits_is_refused_at_the_limit_and_goes_on_when_there_is_room(gate):
+    gate["limit"](2)
+    got = [use_gate.admit(USE, org=ORG, wait=True, now=T0 + i) for i in range(4)]
+    assert [(g.allowed, g.waits) for g in got] == [(True, False), (True, False), (False, True), (False, True)]
+    assert not use_gate.is_stopped(USE, org=ORG)
+    assert use_gate.admit(USE, org=ORG, wait=True, now=T0 + 3601).allowed
+    use_gate.stop(USE, org=ORG, by="operator", now=T0 + 3700)
+    refused = use_gate.admit(USE, org=ORG, wait=True, now=T0 + 9999)
+    assert not refused.allowed and not refused.waits
+
+
+@pytest.mark.parametrize("lengths,stops", [((5, 9, 12, 20), True), ((5, 9, 12), False), ((90, 70, 40, 10), False), ((5, 9, 9, 12, 14), False), ((5, 9, 0, 12, 14), False)])
+def test_a_line_that_grows_for_three_hours_stops_the_use_and_a_long_one_that_shrinks_does_not(gate, lengths, stops):
+    gate["limit"](60, 200)
+    for hour, n in enumerate(lengths):
+        for minute in (0, 20, 40):                      # looked at often, counted once an hour
+            use_gate.line(USE, n, org=ORG, now=T0 + hour * 3600 + minute * 60)
+    assert use_gate.is_stopped(USE, org=ORG) is stops
+    if stops:
+        row = use_gate.pending()[0]
+        assert row["by"] == "limit" and row["reason"] == "20 wait, more each hour for 3 hours. It may start 60 an hour, 200 a day."

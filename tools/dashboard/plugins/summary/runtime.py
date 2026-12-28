@@ -1694,9 +1694,9 @@ def document_reviews():
     if _DOCUMENT_REVIEWS is None:
         from tools.dashboard.plugins.summary import document_review as dr
 
-        def admit(org: str) -> tuple[bool, str]:
+        def admit(org: str, note: str) -> tuple[bool, str]:
             from agents import use_gate
-            got = use_gate.admit(dr.USE, org=org, kind="call")
+            got = use_gate.admit(dr.USE, org=org, kind="call", trigger=f"note:{note}", wait=True)
             return got.allowed, got.reason
         _DOCUMENT_REVIEWS = dr.DocumentReviews(
             MemorySetStore("DocumentReviewV1") if MOCK else _SetStore(REVIEW_SET_ID), read=_document_to_review, ask=_ask_document_reader,
@@ -1706,9 +1706,13 @@ def document_reviews():
 
 def review_soon(org: str, note: str) -> None:
     """Read the document beside whatever is going on."""
+    from tools.dashboard.plugins.summary import document_review as dr
+
     def go() -> None:
         try:
             document_reviews().review(org, note)
+        except dr.Held:                 # the loop comes to it
+            pass
         except Exception:  # noqa: BLE001 -- a review never holds up what was opened
             logger.warning("summary: the document %s was not reviewed", note, exc_info=True)
     _REVIEWING.submit(go)
@@ -1719,11 +1723,11 @@ def _reviewed(org: str, document: dict) -> str:
     try:
         svc = document_reviews()
         mark = svc.mark(org, document["note"], document["source"])
-        if mark or not document_review_on(org) or not svc.due(org, document["note"], document["source"]):
+        if mark or not document_review_on(org):
             return mark
         from tools.graph import ops as graph_ops
         wrote = graph_ops.note_by_sessions(document["note"], org=org)
-        if not wrote["own"].strip():
+        if not wrote["own"].strip() or not svc.due(org, document["note"], document["source"], wrote["at"]).ready:
             return ""
         from tools.dashboard.dao import dashboard_db
         if dashboard_db.get_tmux_name(wrote["by"]) \
@@ -1773,19 +1777,47 @@ def _left_to(org: str, refs, **how) -> int:
 
 
 _REVIEWED_TO: dict[str, dict[str, float]] = {}      # {org: {note: when the version looked at last was written}}
+_NOT_BEFORE: dict[tuple[str, str], tuple[float, float]] = {}    # {(org, note): (when its version was written, when it is due at the earliest)}
+_HELD_UNTIL: dict[str, float] = {}                  # {org: when the limit is asked again}
+_HELD_S = 5 * 60
 
 
 _LEFT_FROM: dict[tuple[str, str, float], float] = {}     # {(org, note, version's time): since when it is left to its own machine}
 _PASSED_ON_FROM: dict[tuple[str, str], float] = {}  # {(org, note): since when its writer on another machine could be told}
 
 
+def _reviewed_up_to(org: str, svc) -> float:
+    """Everything sessions wrote before this moment was dealt with, on this
+    machine. The first time: up to the newest reading there is, so that what
+    was written while the reviews were stopped is read as well."""
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import document_review as dr
+    row = dashboard_db.get_conn().execute("SELECT offset FROM librarian_positions WHERE librarian = ? AND path = ?", (dr.USE, org)).fetchone()
+    if row:
+        return float(row[0])
+    begins = max((r["at"] for _note, r in svc.store.rows(org)), default=time.time() - dr.LATELY_S)
+    _keep_reviewed_up_to(org, begins)
+    return begins
+
+
+def _keep_reviewed_up_to(org: str, at: float) -> None:
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.summary import document_review as dr
+    conn = dashboard_db.get_conn()
+    conn.execute("INSERT INTO librarian_positions (librarian, path, offset) VALUES (?, ?, ?) "
+                 "ON CONFLICT(librarian, path) DO UPDATE SET offset = excluded.offset", (dr.USE, org, int(at)))
+    conn.commit()
+
+
 def review_new_documents(org: str) -> None:
-    """Read what sessions wrote lately and what their open cards link, and pass
-    on the lists that waited for their writer. This machine's sessions come at
-    once. What belongs to another machine is left to it for some minutes, and
-    done here when it did nothing; at once when that machine doesn't review."""
+    """Read what sessions wrote and what their open cards link, when it is due,
+    and pass on the lists that waited for their writer. This machine's sessions
+    come at once. What belongs to another machine is left to it for some
+    minutes, and done here when it did nothing; at once when that machine
+    doesn't review. What isn't due, or may not start now, keeps its place."""
     if not document_review_on(org):
         return
+    from agents import use_gate
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.plugins.summary import document_review as dr
     from tools.graph import ops as graph_ops
@@ -1797,8 +1829,9 @@ def review_new_documents(org: str) -> None:
             for i in re.findall(r"(?:/graph/|graph://|document=)([0-9a-f]{8}[0-9a-f-]*)", json.dumps(row)):
                 links[bool(_here(row["session_ref"]))].add(i)
                 linked_by.setdefault(i, set()).add(row["session_ref"])
-    failed = svc.failed(org)
-    for found in graph_ops.notes_written(since=now - dr.LATELY_S, ids=sorted(links[True] | links[False] | set(failed)), org=org):
+    failed, up_to = svc.failed(org), _reviewed_up_to(org, svc)
+    left, held, may_start = [], 0, now >= _HELD_UNTIL.get(org, 0.0)
+    for found in sorted(graph_ops.notes_written(since=up_to, ids=sorted(links[True] | links[False] | set(failed)), org=org), key=lambda f: f["at"]):
         note, by = found["note"], found["by"]
         if looked.get(note) == found["at"]:
             continue
@@ -1810,11 +1843,38 @@ def review_new_documents(org: str) -> None:
             since = max(_LEFT_FROM.setdefault((org, note, found["at"]), now), failed.get(note, 0) + dr.RETRY_S)
             theirs = [_session_by_uuid(org, by), *(r for i, refs in linked_by.items() if note.startswith(i) for r in refs)]
             if now - since < _left_to(org, theirs):
+                left.append(found["at"])
                 continue
             _LEFT_FROM.pop((org, note, found["at"]), None)
-        svc.review(org, note)
-        if note not in svc.failed(org):             # that one is looked at until it could be read
+        version, earliest = _NOT_BEFORE.get((org, note), (0.0, 0.0))
+        if version == found["at"] and now < earliest:
+            left.append(found["at"])
+            continue
+        if not may_start:
+            left.append(found["at"])
+            held += 1
+            continue
+        try:
+            svc.review(org, note)
+        except dr.Held:
+            left.append(found["at"])
+            held, may_start = held + 1, False
+            _HELD_UNTIL[org] = now + _HELD_S
+            continue
+        document = svc.read(org, note)
+        due = svc.due(org, note, document["source"], document["at"]) if document and document["own"].strip() else None
+        if due is not None and (due.ready or due.until):    # it changed again, or its time has not come
+            _NOT_BEFORE[(org, note)] = (found["at"], due.until)
+            left.append(found["at"])
+        else:
+            _NOT_BEFORE.pop((org, note), None)
             looked[note] = found["at"]
+    if held or may_start:
+        use_gate.line(dr.USE, held, org=org)
+    # A note can arrive from another machine after it was written. An old one that only a card brought up holds nothing back.
+    lately = min([now - dr.LATELY_S, *(at for at in left if at >= up_to)])
+    if abs(lately - up_to) >= 60:
+        _keep_reviewed_up_to(org, lately)
     for note in svc.waiting(org):
         document = svc.read(org, note)
         ref = svc.writer(org, document) if document else ""
