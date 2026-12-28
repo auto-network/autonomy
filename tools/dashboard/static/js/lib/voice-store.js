@@ -51,7 +51,8 @@
           (value.micMode !== 'listening' && value.micMode !== 'muted')) {
         return null;
       }
-      return { sessionId: value.sessionId, micMode: value.micMode };
+      // Its session and its words come back; the microphone only by a tap, never by itself.
+      return { sessionId: value.sessionId, micMode: 'muted' };
     } catch (_err) {
       return null;
     }

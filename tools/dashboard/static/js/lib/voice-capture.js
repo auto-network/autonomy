@@ -793,7 +793,23 @@
       });
     }
   }
+  // On a phone, leaving the app, closing it or locking the screen ends the recording: the microphone is given back, the words stay, and only a tap
+  // starts it again. On a computer another tab in front changes nothing. A passkey sheet over the app is no leaving.
+  function _isPhone() {
+    try {
+      return navigator.standalone === true && navigator.maxTouchPoints > 0 || window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    } catch (_e) { return false; }
+  }
+  function _onLeave() {
+    var st = store();
+    if (document.visibilityState !== 'hidden' || s.systemAuthDepth > 0 || !_isPhone() || !st || !st.boundSessionId) return;
+    if (st.micMode !== 'listening' && st.micMode !== 'vad_paused' && !s.stream && !s.starting) return;
+    _preserveVisibleBufferForReconnect();
+    st.setMicMode('muted');
+    teardown();
+  }
   if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', _onLeave);
     document.addEventListener('visibilitychange', _onWake);
     window.addEventListener('focus', _onWake);
     window.addEventListener('pageshow', _onWake);

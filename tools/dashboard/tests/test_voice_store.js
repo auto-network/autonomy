@@ -289,7 +289,7 @@ describe('voice store substrate', () => {
     assert.equal(reloaded.sessionStorageData['autonomy.voice.resumeIntent'], undefined);
   });
 
-  it('restores listening intent as checking until capture and flow are observed', () => {
+  it('restores a dictation paused; after the tap it is checking until capture and flow are observed', () => {
     const h = loadVoiceStore({
       sessionStorage: {
         'autonomy.voice.resumeIntent': JSON.stringify({
@@ -298,9 +298,10 @@ describe('voice store substrate', () => {
       },
     });
 
-    assert.equal(h.store.desiredMode, 'listening');
+    assert.equal(h.store.desiredMode, 'muted', 'nothing listens by itself after a reload');
     assert.equal(h.store.captureStatus, 'absent');
     assert.equal(h.store.transportStatus, 'disconnected');
+    h.store.setMicMode('listening');
     assert.equal(h.store.effectiveState, 'checking');
 
     h.store.setCaptureStatus('live');
