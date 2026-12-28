@@ -86,6 +86,8 @@ test('v3 password policy → password field opens it', async () => {
   SERVER = { armor: await aV3Password(root, 'pw'), rootPub: root.rootPub,
     passkeys: [], factorPolicy: v3PolicyView() };
   const p = openRoot({ title: 'Approve X' });
+  await until(() => q('.or-ok'));
+  assert.equal(q('.or-req'), null, 'the field says what to enter');
   await until(() => q('input[type="password"]'));
   assert.ok(q('input[type="password"]'), 'password field shown');
   q('input[type="password"]').value = 'pw';
