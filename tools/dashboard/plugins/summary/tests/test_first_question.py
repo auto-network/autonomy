@@ -16,7 +16,7 @@ PRIMER = Path(__file__).parents[2] / "getting_started" / "settings" / "primer_ge
 
 def commands():
     blocks = re.findall(r"```bash\n(.*?)```", json.loads(PRIMER.read_text())["markdown"], re.S)
-    words = [shlex.split(b.replace("\\\n", " ")) for b in blocks if b.startswith("graph ask")]
+    words = [shlex.split(b.replace("\\\n", " ")) for b in blocks if b.startswith("graph ask \"")]
     return SimpleNamespace(overview=next(m[1] for b in blocks if (m := re.search(r"<<'MD'\n(.*?)\nMD\n", b, re.S))), asks=words, ask=words[-1])
 
 
