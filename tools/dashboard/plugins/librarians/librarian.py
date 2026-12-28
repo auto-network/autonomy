@@ -94,6 +94,8 @@ class Ask:
     shown: Callable[[dict], str] = lambda row: ""
     now: Callable[[dict], str] = lambda row: ""         # as shown: a sentence they need before they answer
     together: int = 4                   # so many new results of one run become one request
+    many_effect: str = ""               # the sentence for several, when it differs
+    many_done: Callable[[list[dict]], str] | None = None       # what was done for several, in one sentence
 
 
 class Source(Protocol):

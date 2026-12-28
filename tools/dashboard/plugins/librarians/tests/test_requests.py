@@ -139,7 +139,17 @@ def test_many_at_once_are_one_request_and_single_ones_can_be_left_out(office):
     rows = found(office)
     assert rows[keep]["state"] == "wrong" and sorted(r["state"] for r in rows.values()).count("right") == 4
     assert sum(v.encode() in office.log.read_bytes() for v in values) == 1
-    assert "4 \u00d7 Redacted in 1 session log. Change this password as well." in office.central.operator_result(office.approvals.status(rid))["words"]
+    assert office.central.operator_result(office.approvals.status(rid))["words"] == "Redacted in 1 session log. Change these passwords as well."
+    assert got["effect"].startswith("Change these passwords first")
+
+
+def test_many_at_once_of_a_running_session_say_what_waits(office):
+    office.said("\n".join(f"password: {word}-lantern-{n}7x" for n, word in enumerate(("copper", "violet", "harbor", "maple"))))
+    tick(office)
+    [rid] = requests(office)
+    office.decide(rid, "granted")
+    assert office.central.operator_result(office.approvals.status(rid))["words"] == \
+        "Redacted in the search. 4 wait for a running session to end. Change these passwords as well."
 
 
 @pytest.mark.parametrize("outcome,decision", [("granted", {"items": ["secrets:nothing"]}), ("granted", {"items": []}), ("granted", {"answer": "x"}), ("declined", {"items": ["x"]})])

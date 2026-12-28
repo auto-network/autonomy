@@ -35,7 +35,7 @@ def request_body(librarian: Librarian, rows: list[dict], machine: str) -> dict:
     ask, one = librarian.ask, rows[0] if len(rows) == 1 else None
     return {"librarian_label": librarian.label, "machine": machine, "title": (ask.title(one) if one else ask.many.format(n=len(rows)))[:120],
             "facts": [{"label": label[:40], "value": str(value)[:200]} for label, value in (ask.facts(one) if one else []) if value],
-            "effect": ask.effect[:300], "yes": ask.yes.label, "no": ask.no.label,
+            "effect": (ask.effect if one else ask.many_effect or ask.effect)[:300], "yes": ask.yes.label, "no": ask.no.label,
             "items": [{"finding": row["key"], "line": ask.line(row)[:200]} for row in rows]}
 
 
@@ -136,7 +136,10 @@ class Desk:
     def operator_result(self, status: ApprovalStatus) -> dict:
         if status.resolution is None:
             return {"state": "pending"}
-        rows = [r for r in self.store.rows(FINDING_SET_ID, "machine").values() if r.get("request") == status.request.approval_id]
+        rows = [{"key": k, **r} for k, r in self.store.rows(FINDING_SET_ID, "machine").items() if r.get("request") == status.request.approval_id]
+        librarian = self._librarian(rows[0]["key"]) if len(rows) > 1 else None
+        if librarian and librarian.ask and librarian.ask.many_done and all(r.get("done") for r in rows):
+            return {"state": "done", "words": librarian.ask.many_done(rows)}
         said = collections.Counter(w for r in rows if (w := (r.get("done") or {}).get("words")))
         words = [w if len(rows) == 1 else f"{n} \u00d7 {w}" for w, n in said.most_common(4)]
         return {"state": "done", "words": " ".join(words) or "Your answer was saved. The computer that has the text acts on it."}

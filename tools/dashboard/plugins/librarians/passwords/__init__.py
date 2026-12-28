@@ -81,9 +81,22 @@ def facts(row: dict) -> list[tuple[str, str]]:
             ("Found in", f"{logs} session log{'' if logs == 1 else 's'}")]
 
 
+def many_done(rows: list[dict]) -> str:
+    """Several at once: in how many logs, and what is left to do."""
+    right = [r for r in rows if r["state"] == "right"]
+    if not right:
+        return "Nothing was changed."
+    logs = len({t["file"] for r in right for t in r["done"].get("touched") or [] if "file" in t})
+    waits = sum(r["done"]["state"] != "done" for r in right)
+    return ((f"Redacted in {logs} session log{'' if logs == 1 else 's'}. " if logs else "Redacted in the search. ") + (f"{waits} wait{'s' if waits == 1 else ''} for a running session to end. " if waits else "")
+            + "Change these passwords as well.")
+
+
 ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, many="{n} passwords found in session logs",
           line=lambda row: f"{noun(row)} \u00b7 {session(row)}",
           effect="Change this password first: backups and the AI provider keep their copies. Redacting removes it from the session logs on your computers.",
+          many_effect="Change these passwords first: backups and the AI provider keep their copies. The selected ones are redacted, the others count as no passwords.",
+          many_done=many_done,
           yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown,
           now=redact.now)
 
