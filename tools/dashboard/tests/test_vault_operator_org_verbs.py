@@ -109,6 +109,31 @@ def test_remove_naming_an_org_from_a_container_is_refused(monkeypatch, store):
     assert _keys(store) == {NAME, f"anchore:{NAME}"}
 
 
+def test_a_session_removes_its_orgs_ordinary_secret_but_not_a_dashboard_only_one(monkeypatch, store):
+    """A session of the organization keeps and removes its own ordinary
+    secrets, but removing a dashboard-only one is the operator's act."""
+    from tools.vault.storage_object import DASHBOARD_ONLY
+
+    for key, access in ((f"anchore:ordinary-{NAME}", None), (f"anchore:dash-{NAME}", DASHBOARD_ONLY)):
+        store.write_by_key(VAULT_AUDITED_SET_ID, VAULT_CREDENTIAL_REVISION, key,
+                           {"value": "v"}, org=None, vault_access=access)
+    session = ApiPrincipal(ApiPrincipalKind.ORG_SESSION, subject="auto-0930-161540", org="anchore")
+    client = _vault_app(monkeypatch, session, "anchore")
+
+    ordinary = client.delete(f"/api/vault/credential/{VAULT_AUDITED_SET_ID}/ordinary-{NAME}")
+    assert ordinary.status_code == 200, ordinary.text
+    assert f"anchore:ordinary-{NAME}" not in _keys(store)
+
+    dash = client.delete(f"/api/vault/credential/{VAULT_AUDITED_SET_ID}/dash-{NAME}")
+    assert dash.status_code == 403, dash.text
+    assert f"anchore:dash-{NAME}" in _keys(store)
+
+
+# The generic removal by id (settings_ops.remove_setting, inside session_write)
+# is covered end-to-end on a real organization store by
+# tools/graph/tests/test_vault_removal_by_id.py::test_removal_by_id.
+
+
 def test_retier_finds_and_removes_the_org_row(monkeypatch, store):
     """`graph vault seal NAME --org anchore --tier secured --retier` over an
     audited anchore row: the CLI finds anchore:NAME (exactly, not the bare

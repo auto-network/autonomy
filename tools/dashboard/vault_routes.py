@@ -1101,6 +1101,16 @@ async def remove_vault_credential(request: Request):
                 )},
                 status_code=409,
             )
+        if settings_ops._removal_needs_operator(set_id, base.get("payload")):
+            # A dashboard-only or secured secret, or a vaulted row whose access
+            # can't be read, is the operator's to remove. base's payload is the
+            # row's own, already decoded by layers_for — not a second read.
+            # (This route is not inside session_write, so the settings_ops
+            # removal guard does not reach it; this carries it here.)
+            from tools.dashboard.attention_routes import operator_mutation_guard
+
+            if (refused := operator_mutation_guard(request)) is not None:
+                return refused
         settings_ops.remove_setting(base["id"], org=scope)
     except NamedOrgRefused as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
