@@ -58,12 +58,13 @@ SUMMARY = "tools/dashboard/plugins/summary/tests/"
 #: path -> why the pass leaves it out, and who runs it instead.
 LEFT_OUT = {
     "tools/dashboard/tests/test_server.py": "no test module: importing it replaces the session monitor's check for the whole process",
-    SUMMARY + "test_attached.py": "the front page in a browser: run one at a time, beside the pass",
-    SUMMARY + "test_dictation.py": "the front page in a browser: run one at a time, beside the pass",
-    SUMMARY + "test_opening_card.py": "the front page in a browser: run one at a time, beside the pass",
+    SUMMARY + "test_attached.py": "the front page in a browser: run beside the pass",
+    SUMMARY + "test_dictation.py": "the front page in a browser: run beside the pass",
+    SUMMARY + "test_opening_card.py": "the front page in a browser: run beside the pass",
+    **{SUMMARY + f"test_page_{n}.py": "the front page in a browser: run beside the pass" for n in (2, 3, 4)},
 }
 #: path -> tests in it that are left out; the file's others are in.
-PARTLY = {SUMMARY + name: {"test_in_chromium": "the front page in a browser: run one at a time, beside the pass"}
+PARTLY = {SUMMARY + name: {"test_in_chromium": "the front page in a browser: run beside the pass"}
           for name in ("test_page.py", "test_undo.py")}
 
 #: path -> why it may give no test. It is asked for all the same, so it runs

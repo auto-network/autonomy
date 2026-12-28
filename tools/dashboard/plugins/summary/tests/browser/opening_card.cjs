@@ -27,7 +27,7 @@ const read = `(async()=>{for(let n=0;n<100&&!document.querySelector('.first .dee
   document.querySelector('.first .deed').click();await new Promise(r=>setTimeout(r,50));o.links=[...document.querySelectorAll('.item .go2>*')].map(x=>x.textContent);return JSON.stringify(o)})()`;
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const url = 'http://127.0.0.1:' + server.address().port + '/', see = async () => { await browser('open', url); return JSON.parse(JSON.parse(await browser('eval', read))); };
+  const url = 'http://127.0.0.1:' + server.address().port + '/', see = async () => { await browser('open', '--new', url); return JSON.parse(JSON.parse(await browser('eval', read))); };
   await browser('set', 'viewport', '1440', '900');
   const got = await see();
   // the overview's own lines, then only what changed after it was written; the job is there once, with its card's ring and the way to it

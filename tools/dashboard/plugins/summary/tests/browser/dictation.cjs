@@ -28,7 +28,7 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   await browser('set', 'viewport', '390', '844');
-  await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
+  await browser('open', '--new', 'http://127.0.0.1:' + server.address().port + '/');
   // one evaluation may take thirty seconds: it is begun here, and its result fetched
   await browser('eval', `window.GOT='';(async()=>{
     const wait=(ms=30)=>new Promise(r=>setTimeout(r,ms)), F=document.getElementById('f'), out={};

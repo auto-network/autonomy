@@ -9,7 +9,7 @@ exports.open = async function (session) {
     wait: ms => new Promise(r => setTimeout(r, ms)), send,
     async go(url, w, h) {
       if (!ws) {
-        await browser('open', 'about:blank');
+        await browser('open', '--new', 'about:blank');
         ws = new WebSocket((await browser('get', 'cdp-url')).trim());
         await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
         ws.onmessage = m => { const d = JSON.parse(m.data), p = waiting.get(d.id); if (p) { waiting.delete(d.id); d.error ? p[1](new Error(d.error.message)) : p[0](d.result); } };

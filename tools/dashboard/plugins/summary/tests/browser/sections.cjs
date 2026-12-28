@@ -26,7 +26,7 @@ const session = 'front-page-sections-' + process.pid;
 const browser = async (...a) => (await run('agent-browser', ['--session', session, ...a], {timeout: 40000, maxBuffer: 2e6})).stdout;
 const all = {};
 async function check(size, kind, code) {
-  await browser('set', 'viewport', ...size); await browser('open', 'http://127.0.0.1:' + server.address().port + '/' + kind);
+  await browser('set', 'viewport', ...size); await browser('open', '--new', 'http://127.0.0.1:' + server.address().port + '/' + kind);
   const out = JSON.parse(await browser('eval', `(async()=>{${LIB}${code};return out})()`));
   for (const [k, v] of Object.entries(out)) all[size[0] + ' ' + kind + ': ' + k] = v;
 }
