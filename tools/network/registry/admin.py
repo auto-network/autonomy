@@ -104,6 +104,14 @@ def main(argv=None) -> int:
             act.add_argument("visits", type=int)
         act.add_argument("--by", required=True, help="who decided it, for the record")
         act.add_argument("--why", required=True, help="the reason, for the record")
+    endings = sub.add_parser("endings", help="under which endings names are given out").add_subparsers(
+        dest="operation", required=True)
+    endings.add_parser("show")
+    for name in ("on", "off"):
+        act = endings.add_parser(name)
+        act.add_argument("ending", nargs="+", help="home.uni.lat, or uni.lat for all of its words")
+        act.add_argument("--by", required=True, help="who decided it, for the record")
+        act.add_argument("--why", required=True, help="the reason, for the record")
     sub.add_parser("whose", help="the organization behind a page's address or a link; asks for it")
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
@@ -181,6 +189,8 @@ def main(argv=None) -> int:
             result = _switch(path, args)
         elif args.command == "room":
             result = _room(path, args)
+        elif args.command == "endings":
+            result = _endings(path, args)
         elif args.command == "block":
             result = _block(path, args)
         elif args.command == "grant":
@@ -314,6 +324,21 @@ def _switch(path: Path, args) -> dict:
                 raise ValueError(f"{args.operation} is already {args.state}")
         return {name: "on" if store.network_setting(row) is None else "off"
                 for name, row in SWITCHES.items()}
+    finally:
+        store.close()
+
+
+def _endings(path: Path, args) -> dict:
+    from . import endings
+    from .store import RegistryStore
+    store = RegistryStore(str(path))
+    try:
+        if args.operation != "show":
+            if not args.by.strip() or not args.why.strip():
+                raise ValueError("--by and --why must say something")
+            endings.switch(store, args.ending, args.operation == "on", by_whom=args.by.strip(),
+                           reason=args.why.strip(), now=int(time.time()))
+        return {"names_are_given_under": list(endings.given_out(store))}
     finally:
         store.close()
 

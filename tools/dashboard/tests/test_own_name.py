@@ -13,7 +13,8 @@ from tools.dashboard import own_name, registration_choice, remote_access
 from tools.dashboard.tests.test_remote_access_publish import (  # noqa: F401
     remote_api,
 )
-from tools.network.registry import relay
+from tools.network.registry import endings, relay
+from tools.network.registry.domains import ROOT_DOMAINS
 from tools.network.registry.store import RegistryStore
 
 NOW = 1_800_000_000
@@ -28,6 +29,8 @@ class Network:
         self.store = RegistryStore(":memory:")
         for org in (MAYA, BEN):
             self.store.create_org(org, "ab" * 32, "none", None, now=NOW, expires_at=NOW * 2)
+        # Every ending is switched on: what an older network says has tests of its own.
+        endings.switch(self.store, ROOT_DOMAINS, True, by_whom="test", reason="they lead here", now=NOW)
         self.up, self.knows, self.can_start = True, True, True
         self.asked = self.started = 0
         self.maya, self.ben = (SimpleNamespace(org=org, caps=("host-lease/1",), name_asks=None)
@@ -436,3 +439,12 @@ def test_from_the_choice_to_the_gateway_under_every_ending(api, network, ending)
     assert gate_rp_id(host) == zone
     if ending != "serve.auto.network":
         assert service_certificate._zone_kwargs_for_apex(zone) == {"zone": zone}
+
+
+def test_the_page_offers_what_the_network_has_switched_on(network):
+    assert own_name.state()["domains"] == list(own_name.DOMAINS)
+    endings.switch(network.store, ("uni.lat", "taplink.net"), False, by_whom="test", reason="not yet", now=NOW)
+    offered = own_name.state()["domains"]
+    assert offered[0] == own_name.DOMAINS[0] and {e.partition(".")[2] for e in offered} == {"auto.network"}
+    refused = own_name.check("maya12", "home.uni.lat")
+    assert refused["state"] not in ("free", "available") and refused["address"] == "maya12.home.uni.lat"

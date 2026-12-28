@@ -177,6 +177,19 @@ most this machine's memory takes. A change needs no restart and holds within
 ten seconds; it refuses in an agent session, like `block`. The hourly totals
 have the peak beside the limit, and `/healthz/room` says no from 80 % on.
 
+## Under which endings names are given out
+
+```sh
+$admin endings show
+$admin endings on uni.lat --by "<who decided>" --why "<reason>"
+$admin endings off home.uni.lat --by "<who decided>" --why "<reason>"
+```
+
+`serve.auto.network` is always on. Before another one is switched on, the
+domain above it must lead here, and an address under it must have opened: give
+one name out by hand for that (`domain reserve <name>.<ending> --org <uuid>`).
+A whole domain stands for all of its words. Off takes nobody's name away.
+
 ## Logs
 
 `../../estate/deploy-journal.sh <ssh-target>` keeps a box's system log for 14

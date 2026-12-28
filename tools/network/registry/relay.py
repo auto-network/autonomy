@@ -2309,6 +2309,7 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
     the connection's own organization, which the request can't name. For people only: an organization has many
     members, and any of them could use up its one name."""
     from . import names
+    from .endings import given_out
 
     if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
         raise _CtrlError("not-authorized")
@@ -2332,9 +2333,12 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
             host_routes.forget(reservation)
         return {"name": name, "can": why is None, "why": why,
                 "given_back": why is None and ticket is not None}
-    kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
+    kept, endings = {"ticket": ticket, "kept_since": now - names.KEPT_S}, given_out(store)
     given = store.names_given(asked=asked, **kept)
     mine = names.held(tunnel.org, given, under)
+    label, _, ending = (mine or "").partition(".")
+    if under not in endings and ending != under:
+        raise _CtrlError("bad-request")     # as from a network that hasn't got it
     if op == "serve.name.check":
         why = names.refusal(name, tunnel.org, given, under)
     else:
@@ -2347,7 +2351,7 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
     label, _, ending = (mine or "").partition(".")
     return {"name": name, "free": why is None, "why": why, "mine": label or None,
             "mine_under": ending or None, "zone": asked if why is None else None,
-            "endings": list(names.NAME_DOMAINS)}
+            "endings": list(endings)}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,

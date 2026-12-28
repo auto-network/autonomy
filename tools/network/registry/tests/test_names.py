@@ -66,7 +66,7 @@ def test_a_free_name_becomes_the_first_ones_and_carries_a_page(app, client, maya
     with maya.connected() as mine, ben.connected() as his:
         assert check(mine, "maya12") | {"id": 0} == {
             "ok": True, "id": 0, "name": "maya12", "free": True, "why": None, "mine": None,
-            "mine_under": None, "zone": "maya12.serve.auto.network", "endings": list(domains.NAME_DOMAINS)}
+            "mine_under": None, "zone": "maya12.serve.auto.network", "endings": [domains.BASE_DOMAIN]}
         assert app.state.store.names_given() == []             # asking gives nothing out
         got = claim(mine, "maya12")
         assert (got["free"], got["mine"], got["zone"]) == (True, "maya12", "maya12.serve.auto.network")

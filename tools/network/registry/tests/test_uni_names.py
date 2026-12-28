@@ -6,7 +6,8 @@ from __future__ import annotations
 import pytest
 
 from tools.graph.schemas.serve_zone import validate_zone_value
-from tools.network.registry import domains, names, relay
+from tools.network.registry import admin, domains, endings, names, relay
+from tools.network.registry.store import RegistryStore
 from tools.network.registry.dns_server import DnsService
 
 from .test_dns01_ops import _ctrl
@@ -17,10 +18,20 @@ from .test_serve_zones import _state
 HOME, HOST = "home.uni.lat", "host.uni.lat"
 
 
+def _all_on(store):
+    endings.switch(store, domains.ROOT_DOMAINS, True, by_whom="test", reason="they lead here", now=1)
+
+
+@pytest.fixture
+def words(app):
+    _all_on(app.state.store)
+
+
 def name(ws, op, name, under=None, **more):
     return _ctrl(ws, f"serve.name.{op}", {"name": name, **({"under": under} if under else {}), **more})
 
 
+@pytest.mark.usefixtures("words")
 def test_a_free_name_under_a_word_is_a_whole_address(app, maya, ben):
     with maya.connected() as mine, ben.connected() as his:
         got = name(mine, "claim", "maya12", HOME)
@@ -38,6 +49,7 @@ def test_a_free_name_under_a_word_is_a_whole_address(app, maya, ben):
         "maya12.home.uni.lat": maya.org, "maya12.host.uni.lat": ben.org}
 
 
+@pytest.mark.usefixtures("words")
 def test_one_under_each_domain_not_under_each_word(maya):
     with maya.connected() as mine:
         assert name(mine, "claim", "maya12")["free"] is True
@@ -56,6 +68,7 @@ def test_the_same_ten_words_under_all_three_domains():
         for word in "home serve host hub base run build make live share".split()}
 
 
+@pytest.mark.usefixtures("words")
 @pytest.mark.parametrize("ending", [e for e in domains.NAME_DOMAINS if e.partition(".")[2] != "uni.lat"
                                     and e != domains.BASE_DOMAIN])
 def test_a_name_under_the_other_two_domains_too(app, maya, ben, ending):
@@ -125,6 +138,7 @@ def test_the_list_is_well_formed_and_nothing_stands_twice():
     assert all(names._NAME.fullmatch(word) for word in words)
 
 
+@pytest.mark.usefixtures("words")
 def test_an_unfinished_set_ups_name_comes_back_and_only_its_own_page_ends(app, maya, ben):
     with maya.connected() as old:
         zone = name(old, "claim", "maya12", HOME)["zone"]
@@ -136,6 +150,7 @@ def test_an_unfinished_set_ups_name_comes_back_and_only_its_own_page_ends(app, m
         assert name(new, "claim", "maya12", HOME, ticket=TICKET)["free"] is True
 
 
+@pytest.mark.usefixtures("words")
 def test_giving_one_name_back_leaves_the_page_under_the_other(app, maya):
     with maya.connected() as mine:
         first = name(mine, "claim", "maya12")["zone"]
@@ -177,3 +192,46 @@ def test_the_administrator_gives_out_the_same_kind_and_no_other(app, maya):
     for wrong in ("firstorg.uni.lat", "a.b.host.uni.lat"):
         with pytest.raises(ValueError):
             domains.reserve_domain(store, wrong, maya.org, now=1)
+
+
+# ------------------------------------------------- which endings are given out
+
+def test_an_ending_is_offered_and_given_out_only_once_it_is_on(app, maya, ben):
+    store = app.state.store
+    with maya.connected() as mine, ben.connected() as his:
+        assert name(mine, "check", "maya12")["endings"] == [domains.BASE_DOMAIN]
+        for op in ("check", "claim"):
+            refused = name(mine, op, "maya12", HOME)
+            assert (refused["ok"], refused["error"]) == (False, "bad-request")
+        assert store.get_serve_zone("maya12." + HOME) is None
+        endings.switch(store, [HOME], True, by_whom="Ben", reason="tried", now=1)
+        got = name(mine, "claim", "maya12", HOME)
+        assert got["free"] is True and got["endings"] == [domains.BASE_DOMAIN, HOME]
+        # Off again: nobody new, and whoever has a name there keeps it.
+        endings.switch(store, ["uni.lat"], False, by_whom="Ben", reason="a break", now=2)
+        assert name(mine, "check", "maya12", HOME)["mine_under"] == HOME
+        assert _ctrl(mine, "serve.zone.claim", {"zone": "maya12." + HOME, "binding_kind": "registry"})["ok"]
+        assert publish(mine, "maya12." + HOME)["ok"]
+        assert name(his, "claim", "benjam", HOME)["error"] == "bad-request"
+
+
+def test_the_administrator_switches_a_word_or_a_whole_domain(tmp_path, capsys):
+    path = tmp_path / "registry.db"
+    RegistryStore(str(path)).close()
+
+    def run(*args):
+        code = admin.main(["--db", str(path), "endings", *args])
+        return code, capsys.readouterr()
+    who = ("--by", "Maya", "--why", "an address opened")
+    assert run("show")[1].out == '{"names_are_given_under": ["serve.auto.network"]}\n'
+    assert run("on", "uni.lat", "home.auto.network", *who)[0] == 0
+    store = RegistryStore(str(path))
+    assert set(endings.given_out(store)) == {
+        domains.BASE_DOMAIN, "home.auto.network", *domains.words_of("uni.lat")}
+    assert endings.given_out(store)[0] == domains.BASE_DOMAIN
+    for wrong in (("on", "uni.lat"), ("off", domains.BASE_DOMAIN), ("on", "shop.uni.lat"),
+                  ("on", "example.com"), ("off", "taplink.net")):
+        assert run(*wrong, *who)[0] == 2
+    assert run("off", "auto.network", *who)[0] == 0
+    assert endings.given_out(store) == (domains.BASE_DOMAIN, *domains.words_of("uni.lat"))
+    store.close()
