@@ -140,7 +140,7 @@ test('the network takes nobody new: said in one line, and the one button goes on
   const choice = w.AutonomyRegistry.offer({ reason: 'reach' });
   btn(w, 'register').click(); await settle();
   const screen = w.document.querySelector('#registry-offer');
-  assert.equal(screen.querySelector('.ob-body').textContent, 'Autonomy Network isn’t taking new people yet.Go on without it');
+  assert.equal(screen.querySelector('.ob-body').textContent, 'Autonomy Network isn’t taking new users yet.Go on without it');
   assert.equal(btn(w, 'register'), null, 'trying again would change nothing');
   assert.equal(btn(w, 'decline').className, 'ob-btn');
   btn(w, 'decline').click();
@@ -284,7 +284,7 @@ test('an organization that was refused leaves the person connected: no is never 
   const own = bootWith(missing, { bound: false, results: [[{ step: 'binding', org: 'personal', error: 'closed', reason: 'no-new-organizations', reached: true }]] });
   const asked = own.w.AutonomyRegistry.ensureOrganization({ org: 'harbor', reason: 'invite' });
   await settle(); btn(own.w, 'register').click(); await settle();
-  assert.match(own.w.document.querySelector('#registry-offer .ob-body').textContent, /new people yet\.Go on without it$/);
+  assert.match(own.w.document.querySelector('#registry-offer .ob-body').textContent, /new users yet\.Go on without it$/);
   btn(own.w, 'decline').click();
   assert.equal(await asked, false);
   assert.deepEqual(own.calls.choices.map((c) => c.choice), ['opted_in', 'declined']);

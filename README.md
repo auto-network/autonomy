@@ -54,7 +54,7 @@ Either asks before it changes anything and prints the address to open. At first
 only this computer can open it. For your phone or another computer you choose a
 way at the first set-up: an address at auto.network, or your own Tailscale
 network, where you set up HTTPS in Tailscale first. At times auto.network isn't
-taking new people. The set-up then says so, and you go on without it. After this
+taking new users. The set-up then says so, and you go on without it. After this
 computer restarts, sign in on it once. Until then your address doesn't answer.
 `--open-to-network` also makes it reachable from the other devices in your local
 network, but not on Windows.

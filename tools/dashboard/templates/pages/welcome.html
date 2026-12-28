@@ -118,7 +118,7 @@
       <p class="code-line" x-show="codeWaiting.line" x-text="codeWaiting.line"></p>
       <p class="code-line" x-show="codeWaiting.again" data-testid="welcome-asks-again">This computer asks again every minute. If it stays like this, get a new code: on your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b>.</p>
       <p class="code-line" x-show="codeWaiting.newCode" data-testid="welcome-new-code">On your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b> for a new one. Then install Autonomy here again with it.</p>
-      <button type="button" class="code-new" data-testid="welcome-new-person" x-show="!newPerson" @click="newPerson = true">Set up as a new person instead</button>
+      <button type="button" class="code-new" data-testid="welcome-new-person" x-show="!newPerson" @click="newPerson = true">Set up as a new user instead</button>
       <div class="code-ask" x-show="newPerson" data-testid="welcome-new-person-ask">
         <p class="code-line">Your other computer’s organizations won’t be here.</p>
         <div class="code-choice">

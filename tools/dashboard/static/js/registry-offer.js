@@ -294,7 +294,7 @@
         // A failure thrown while an organization registers names none.
         var own = failed && state.failures.some(function (f) { return (f.org || (opts.org || 'personal')) === 'personal'; });
         var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new ' +
-          (own ? 'people yet' : 'organizations right now') + '.</h1>' : failed
+          (own ? 'users yet' : 'organizations right now') + '.</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
             ? '<h1 class="ob-title">Not registered yet</h1>' +
               '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
