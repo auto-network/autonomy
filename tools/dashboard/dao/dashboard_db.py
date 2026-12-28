@@ -197,6 +197,14 @@ CREATE TABLE IF NOT EXISTS token_usage_files (
     offset    INTEGER NOT NULL DEFAULT 0
 );
 
+-- How far each librarian has read in each session log (plugins/librarians).
+CREATE TABLE IF NOT EXISTS librarian_positions (
+    librarian TEXT NOT NULL,
+    path      TEXT NOT NULL,
+    offset    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (librarian, path)
+);
+
 -- What tokens_rollup last wrote for each closed day: the digest of its entries.
 -- A day is rewritten into the replicated Settings row only when it changes.
 CREATE TABLE IF NOT EXISTS token_usage_settled (

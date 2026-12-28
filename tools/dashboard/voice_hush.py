@@ -18,6 +18,13 @@ LOUD = 400              # of 32768: speech into a browser's microphone is well a
 SPOKEN_MS = 120.0       # so much of it, so that a click or a cough is none
 AGAIN_S = 0.8           # the service forgets after 2.5 s (deploy/speech/serve.py)
 logger = logging.getLogger(__name__)
+_SOUND_AT = float("-inf")               # when a microphone's sound last came through this process
+
+
+def dictating(within: float = 10.0) -> bool:
+    """Whether a microphone is open here: its sound comes many times a second,
+    also from a quiet room. What else wants the graphics card asks this."""
+    return time.monotonic() - _SOUND_AT < within
 
 
 class Hush:
@@ -33,6 +40,8 @@ class Hush:
     def heard(self, pcm: bytes) -> bool:
         """Whether somebody is speaking; if so the service is told, and nobody
         waits for that. Whatever goes wrong here, the piece goes on to dictation."""
+        global _SOUND_AT
+        _SOUND_AT = time.monotonic()
         try:
             return self._heard(pcm)
         except Exception:  # noqa: BLE001 - see above

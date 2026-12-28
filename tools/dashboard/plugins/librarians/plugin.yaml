@@ -1,0 +1,16 @@
+id: librarians
+api_version: 1
+org: personal
+
+# No librarian runs by itself: each needs its row in librarian.setup on the
+# computer that is to run it.
+default_enabled: true
+
+skill: SKILL.md
+
+entrypoints:
+  background: tools.dashboard.plugins.librarians.entrypoints.background:tasks
+  schemas:
+    - tools.dashboard.plugins.librarians.entrypoints.schemas:LibrarianSetupV1
+    - tools.dashboard.plugins.librarians.entrypoints.schemas:LibrarianFindingV1
+    - tools.dashboard.plugins.librarians.entrypoints.schemas:LibrarianDayV1
