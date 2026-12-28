@@ -132,7 +132,7 @@
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" maxlength="45" ' +
-      'placeholder="Its name" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
+      'aria-label="Name of the organization" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
       '</div>' +
       '<span id="create-org-pickerslot" class="contents">' + (S.founding ? '' : _pickerHtml()) + '</span>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
