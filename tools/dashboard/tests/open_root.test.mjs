@@ -86,6 +86,8 @@ test('v3 password policy → password field opens it', async () => {
   SERVER = { armor: await aV3Password(root, 'pw'), rootPub: root.rootPub,
     passkeys: [], factorPolicy: v3PolicyView() };
   const p = openRoot({ title: 'Approve X' });
+  await until(() => q('.or-ok'));
+  assert.equal(q('.or-req'), null, 'the field says what to enter');
   await until(() => q('input[type="password"]'));
   assert.ok(q('input[type="password"]'), 'password field shown');
   q('input[type="password"]').value = 'pw';
@@ -309,6 +311,25 @@ test('v3 grouped policy gathers one password AND one passkey', async () => {
   q('.or-factor-btn').click();
   const opened = await promise;
   assert.equal(bytesToHex(opened.seed), bytesToHex(root.seed));
+});
+
+test('one of two is enough: the two stand there and nothing is said about it; both needed is said', async () => {
+  for (const [op, said] of [['or', null], ['and', 'Both are needed.']]) {
+    const c = 'cred-lines', root = await mintRoot();
+    const made = await createPasswordFactor(root.rootPub, 'pw.primary', 'pw', IT); made.seed.fill(0);
+    const passkey = { factor_id: 'pk.primary', type: 'passkey', credential_id: enc(c),
+      recipients: [{ recipient_public_key: await rootRecipientPub(c), label: 'Test device', created_at: '2026-08-24T00:00:00Z' }] };
+    const armor = await buildFactorPolicyArmor({ rootSeed: root.seed, rootPub: root.rootPub, generation: 1, factors: [made.factor, passkey],
+      access: ['pw.primary', 'pk.primary'], policy: { op, children: [{ op: 'factor', factor_id: 'pw.primary' }, { op: 'factor', factor_id: 'pk.primary' }] } });
+    SERVER = { armor, rootPub: root.rootPub, passkeys: [{ credential_id: enc(c), rp_id: 'localhost' }],
+      factorPolicy: { armor_version: 3, factors: [{ factor_id: 'pw.primary', label: 'Main password' }, { factor_id: 'pk.primary', label: 'Phone passkey' }] } };
+    const abort = new AbortController(), promise = openRoot({ title: 'Approve X', signal: abort.signal });
+    await until(() => q('.or-ttl') && q('input[type="password"]'));
+    assert.equal(q('.or-req') && q('.or-req').textContent, said);
+    assert.ok(q('.or-factor-btn'), 'the passkey stands beside the password');
+    if (process.env.OPEN_ROOT_SAMPLE && op === 'or') (await import('node:fs')).writeFileSync(process.env.OPEN_ROOT_SAMPLE, JSON.stringify(SERVER));
+    abort.abort(); await promise.catch(() => {});
+  }
 });
 
 // ── what a failure says (the operator's window at every approval) ───────

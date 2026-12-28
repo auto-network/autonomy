@@ -126,13 +126,12 @@
 
   function _formHtml() {
     return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
-      '<p class="ob-lede">Share your work with family, a team or a company.</p>' +
       _orgFeaturesHtml() +
       '<label class="ob-label" for="create-org-name">Make it snappy</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" maxlength="45" ' +
-      'placeholder="Its name" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
+      'aria-label="Name of the organization" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
       '</div>' +
       '<span id="create-org-pickerslot" class="contents">' + (S.founding ? '' : _pickerHtml()) + '</span>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +

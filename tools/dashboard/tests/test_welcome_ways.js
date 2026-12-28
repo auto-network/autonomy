@@ -258,13 +258,9 @@ describe('the line under the title', () => {
     const { p } = page(); await p.openWays();
     assert.equal(p.waysLede(), 'You’re at maya.example.net now. This is where you sign in from today on.');
   });
-  it('on the computer itself: each opens the account by itself, only once that is so', async () => {
-    for (const [opens, line] of [[true, 'Each one opens your account by itself.'], [false, '']]) {
-      const { p } = await toPasskey({ local: true, passkey: { opens } });
-      assert.equal(p.waysLede(), '');
-      await p.waysCreatePasskey();
-      assert.equal(p.waysLede(), line);
-    }
+  it('on the computer itself there is nothing to say', async () => {
+    const { p } = await toPasskey({ local: true, passkey: { opens: true } });
+    assert.equal(p.waysLede(), ''); await p.waysCreatePasskey(); assert.equal(p.waysLede(), '');
   });
 });
 

@@ -104,7 +104,7 @@
         '<div class="mem-form">' +
           (this.error ? '<p class="mem-error">' + esc(this.error) + '</p>' : '') +
           '<label for="ch-name">Name</label>' +
-          '<input id="ch-name" type="text" maxlength="120" data-field="name" value="' + esc(f.name) + '">' +
+          '<input id="ch-name" type="text" maxlength="45" data-field="name" value="' + esc(f.name) + '">' +
           '<label for="ch-byline">Subtitle</label>' +
           '<input id="ch-byline" type="text" maxlength="60" data-field="byline" value="' + esc(f.byline) + '">' +
           '<p class="mem-hint"><span data-role="byline-left">' + (60 - (f.byline || '').length) + '</span> characters left — it sits under the name and stays one line on a phone.</p>' +
