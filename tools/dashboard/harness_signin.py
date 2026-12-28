@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 #: The image every session runs from; it carries claude, codex and grok.
 IMAGE = "autonomy-session"
+LABEL = "autonomy.signin=1"
 #: How long a sign-in may wait for the person (Codex's code lives 15 min).
 TIMEOUT_S = 15 * 60
 #: How long the CLI may take to show its sign-in link before the sign-in is
@@ -144,6 +145,7 @@ def parse(harness: str, raw: str) -> dict:
 def docker_argv(harness: str, image: str = IMAGE, name: str | None = None) -> list[str]:
     return [
         "docker", "run", "--pull=never", "--rm", "-i", "-t", "--name", name or f"autonomy-signin-{secrets.token_hex(4)}",
+        "--label", LABEL,  # deploy/remove.sh finds it by this, whatever its image is called by then
         "--tmpfs", f"{_HOME}:rw,mode=1777", "-e", f"HOME={_HOME}", "-e", "TERM=xterm",
         "-e", f"COLUMNS={COLUMNS}", "--entrypoint", "sh", image, "-c", COMMANDS[harness],
     ]

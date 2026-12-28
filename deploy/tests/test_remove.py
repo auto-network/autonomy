@@ -31,6 +31,9 @@ if a[0] == "info": sys.exit(0)
 if a[0] == "ps" and "-aq" in a:
     going = "status=running" in filters
     print("\n".join(o["name"] for o in state["containers"] if not going or o.get("running")))
+elif a[0] == "inspect" and "{{.Config.Image}}" in a:
+    o = next(o for o in state["containers"] if o["name"] == a[-1])
+    print(o.get("made_from", o.get("image", "x")))
 elif a[0] == "inspect":
     o = next(o for o in state["containers"] if o["name"] == a[-1])
     print("/" + o["name"] + "|" + o.get("kind", "json-file /bin/sh -c") + "|" + o.get("image", "x"))
@@ -103,7 +106,7 @@ def test_it_takes_all_of_this_installation_and_nothing_else(tmp_path):
 def test_what_it_shows_is_what_it_deletes(tmp_path):
     result, left = _run(tmp_path, BOTH, "--list")
     assert left == BOTH
-    shown = {line.strip() for line in result.stdout.splitlines() if line.startswith("  ")}
+    shown = {line.strip() for line in result.stdout.split("These containers stay")[0].splitlines() if line.startswith("  ")}
     assert shown == {o["name"] for objects in MINE.values() for o in objects}  # and no empty line
 
 
@@ -120,6 +123,21 @@ def test_what_something_else_uses_stays_and_is_named(tmp_path):
     assert result.returncode == 1 and "Not everything could be removed" in result.stdout and "Done." not in result.stdout
     assert "stays: autonomy-data" in result.stdout and "run this again" in result.stdout
     assert left["images"] == OTHERS["images"]
+
+
+def test_a_sign_in_open_while_the_images_were_built_again_goes(tmp_path):
+    """SEEN: four sign-ins stayed, their image had lost its name."""
+    state = {**BOTH, "containers": BOTH["containers"] + [
+        _o("autonomy-signin-111111111111", image="sha256:oldbuild", made_from="autonomy-session"),
+        _o("autonomy-signin-222222222222", {"autonomy.signin": "1"}, image="sha256:gone")]}
+    result, left = _run(tmp_path, state, answer="remove\n")
+    assert result.returncode == 0, result.stderr
+    assert left == OTHERS
+
+
+def test_a_sign_in_nothing_shows_to_be_ours_stays_and_is_named(tmp_path):
+    result, left = _run(tmp_path, BOTH, "--list")
+    assert "nothing shows that they are Autonomy's" in result.stdout and "autonomy-signin-0a1b2c3d\n" in result.stdout
 
 
 def test_without_autonomy_it_says_so(tmp_path):
@@ -157,6 +175,7 @@ def test_the_exact_names_are_those_the_code_gives():
     signin = (root / "tools" / "dashboard" / "harness_signin.py").read_text()
     assert set(re.findall(r'"autonomy-signin-\{([^}]*)\}"', signin)) == {"secrets.token_hex(4)", "secrets.token_hex(6)"}
     assert re.search(r'^IMAGE = "autonomy-session"$', signin, re.M) and "autonomy-signin-[0-9a-f]{8,12}" in script
+    assert re.search(r'^LABEL = "autonomy.signin=1"$', signin, re.M) and "label=autonomy.signin" in script
 
 
 # ── the entry among Windows' start-up programs ────────────────────────────

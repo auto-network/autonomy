@@ -63,6 +63,7 @@ def test_the_container_is_throwaway_and_mounts_nothing():
     argv = hs.docker_argv("claude")
     assert argv[:2] == ["docker", "run"] and "--rm" in argv and "-v" not in argv and "--volume" not in argv
     assert argv[-1] == "claude setup-token" and hs.IMAGE in argv
+    assert argv[argv.index("--label") + 1] == "autonomy.signin=1"   # deploy/remove.sh finds it by this
 
 
 def test_technical_detail_never_carries_a_token():
