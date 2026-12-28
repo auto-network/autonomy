@@ -54,7 +54,9 @@ class Question:
     wants: Callable[[Piece], bool] = lambda piece: True
     by: str = LOCAL
     model: str = ""                     # for the plan; a local engine has its own
-    block: int = 6000                   # characters
+    #: Characters in one call. The longer the piece, the more a small model overlooks:
+    #: of 16 invented secrets it found 13 in 300, 12 in 2000 and 10 in 4000 characters.
+    block: int = 2000
     #: A text and an identity its reader must find in it. It is asked first in
     #: every run: an engine that fails reads nothing, and the text waits.
     probe: tuple[str, str] | None = None

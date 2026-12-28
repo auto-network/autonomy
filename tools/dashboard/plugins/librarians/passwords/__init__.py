@@ -38,8 +38,9 @@ def read(reply: dict, block: Block) -> list[Found]:
         for piece in block.pieces:
             if not patterns.usable(value, spoken=piece.spoken):
                 continue
-            for at in re.finditer(re.escape(value), piece.text):
-                out.append(_found(piece, "secret" if value.casefold() in kind.casefold() else kind or "secret", value, at.start(), "model"))
+            # Models leave off what looks like the end of a sentence: "Summer1987" for "Summer1987!".
+            for at in re.finditer(re.escape(value) + r"[!#%$&*@^~+=]{0,4}", piece.text):
+                out.append(_found(piece, "secret" if value.casefold() in kind.casefold() else kind or "secret", at[0], at.start(), "model"))
     return out
 
 

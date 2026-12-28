@@ -67,3 +67,9 @@ def test_measuring_uses_the_librarians_own_question_and_counts_both_parts():
 def test_a_single_word_can_be_a_password_in_a_sentence_but_not_in_code(spoken, found):
     piece = Piece("say summer at the gate", {}, spoken=spoken)
     assert len(passwords.read({"secrets": [{"value": "summer", "kind": "password"}]}, Block((piece,)))) == found
+
+
+@pytest.mark.parametrize("text,whole", [("try Summer77! on the page", "Summer77!"), ("it is Summer77. Then", "Summer77"), ("it is 'Summer77#%'", "Summer77#%")])
+def test_the_signs_a_model_leaves_off_belong_to_the_password(text, whole):
+    [f] = passwords.read({"secrets": [{"value": "Summer77", "kind": "x"}]}, Block((Piece(text, {}),)))
+    assert f.identity == whole and f.at["length"] == len(whole)
