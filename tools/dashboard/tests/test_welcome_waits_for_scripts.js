@@ -56,3 +56,10 @@ it('an opening that ends without its screen is tried once more, then said', asyn
   assert.equal(calls, 2);
   assert.match(page.waitError, /^Page didn’t load$/);
 });
+
+it('wherever the address page can say that it didn’t load, Reload stands beside it', () => {
+  const html = require('node:fs').readFileSync(path.join(__dirname, '..', 'templates', 'partials', 'welcome-walk.html'), 'utf8');
+  const says = html.split('x-text="reachError"').length - 1;
+  assert.equal(html.split('data-testid="welcome-reach-reload"').length - 1, says);
+  assert.ok(says > 0);
+});
