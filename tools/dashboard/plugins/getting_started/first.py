@@ -14,6 +14,8 @@ WORKSPACE = "getting-started"
 #: ``launched_by`` of a session started on the front page, which always is with
 #: a sentence of theirs; it is sent once the session runs.
 FROM_THE_PAGE = "front-page"
+#: What the set-up calls that session, wherever a person meets it.
+AUTO = "Auto"
 
 
 def _with_words(name: str) -> bool:
@@ -56,3 +58,19 @@ def is_first(workspace: str, name: str) -> bool:
         except Exception:  # noqa: BLE001
             logger.warning("getting started: whether %s is their first session can't be told", name, exc_info=True)
     return True
+
+
+def auto_here() -> str:
+    """The name of the session that is this person's Auto: the one the set-up
+    started, the oldest of its workspace on this computer that came to run.
+    '' when there is none, or it can't be told."""
+    from tools.dashboard.dao import dashboard_db
+
+    try:
+        row = dashboard_db.get_conn().execute(
+            "SELECT tmux_name FROM tmux_sessions WHERE project = ? AND type = 'container' AND ifnull(state, '') != 'FAILED'"
+            " ORDER BY created_at, tmux_name LIMIT 1", (WORKSPACE,)).fetchone()
+        return row[0] if row else ""
+    except Exception:  # noqa: BLE001 — it goes by its title then
+        logger.warning("getting started: which session is Auto can't be told", exc_info=True)
+        return ""

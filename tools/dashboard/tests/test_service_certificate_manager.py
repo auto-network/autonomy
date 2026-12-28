@@ -374,6 +374,8 @@ def test_the_weekly_limit_is_read_as_certbot_prints_it_wrapped_or_not(width):
     now = datetime(2027, 1, 1, 20, 0, tzinfo=timezone.utc).timestamp()
     text = PRINTED if width is None else textwrap.fill(PRINTED, width, break_on_hyphens=False)
     assert manager.at_weekly_limit(text)
+    assert manager.at_weekly_limit(text.replace("auto.network", "uni.lat"))
+    assert not manager.at_weekly_limit(text.replace("auto.network", "example.com"))
     named = 82 * 60 + 30.0
     assert named <= manager.failure_hold_seconds(text, 1, now) <= named + manager.SPREAD_SECONDS
 

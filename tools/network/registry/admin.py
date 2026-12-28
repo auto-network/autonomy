@@ -95,6 +95,15 @@ def main(argv=None) -> int:
         act.add_argument("state", choices=("off", "on"))
         act.add_argument("--by", required=True, help="who decided it, for the record")
         act.add_argument("--why", required=True, help="the reason, for the record")
+    room = sub.add_parser("room", help="how many visits may be open at once").add_subparsers(
+        dest="operation", required=True)
+    room.add_parser("show")
+    for name in ("set", "default"):
+        act = room.add_parser(name)
+        if name == "set":
+            act.add_argument("visits", type=int)
+        act.add_argument("--by", required=True, help="who decided it, for the record")
+        act.add_argument("--why", required=True, help="the reason, for the record")
     sub.add_parser("whose", help="the organization behind a page's address or a link; asks for it")
     links = sub.add_parser("links", help="share links").add_subparsers(
         dest="operation", required=True)
@@ -122,7 +131,7 @@ def main(argv=None) -> int:
         if args.target and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*", args.target):
             raise ValueError("invalid SSH target")
         acts = (args.command == "block" and args.operation in ("set", "remove")
-                or args.command == "switch" and args.operation != "show")
+                or args.command in ("switch", "room") and args.operation != "show")
         if acts and os.environ.get("AUTONOMY_SESSION"):
             raise ValueError("this is the operator's own act; run it in your own terminal, "
                              "not in an agent session")
@@ -170,6 +179,8 @@ def main(argv=None) -> int:
             result = links_in_log(path, sys.stdin, now=int(time.time()))
         elif args.command == "switch":
             result = _switch(path, args)
+        elif args.command == "room":
+            result = _room(path, args)
         elif args.command == "block":
             result = _block(path, args)
         elif args.command == "grant":
@@ -303,6 +314,24 @@ def _switch(path: Path, args) -> dict:
                 raise ValueError(f"{args.operation} is already {args.state}")
         return {name: "on" if store.network_setting(row) is None else "off"
                 for name, row in SWITCHES.items()}
+    finally:
+        store.close()
+
+
+def _room(path: Path, args) -> dict:
+    from . import room
+    from .store import RegistryStore
+    store = RegistryStore(str(path))
+    try:
+        if args.operation != "show":
+            if not args.by.strip() or not args.why.strip():
+                raise ValueError("--by and --why must say something")
+            room.choose(store, args.visits if args.operation == "set" else None,
+                        by_whom=args.by.strip(), reason=args.why.strip(), now=int(time.time()))
+        now = int(time.time())
+        rows = store.network_totals(since=now - 24 * 3600, until=now + 1)
+        return {"visits_at_once": room.wanted(store), "most_this_machine_takes": room.ceiling(),
+                "most_open_in_24_hours": max((r["visits_peak"] for r in rows), default=0)}
     finally:
         store.close()
 

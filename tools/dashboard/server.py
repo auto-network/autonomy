@@ -104,6 +104,7 @@ from agents.dispatch_db import (
 from agents.session_launcher import fetch_origin_repos, launch_session
 from agents import tasks_rest, workspace_settings
 from agents.primer_renderer import render_workspace_primer
+from tools.dashboard.plugins.getting_started.first import auto_here as _auto_session
 from tools.dashboard.plugins.getting_started.first import is_first as _is_first_session
 from agents.workspace_manager import (
     GitFileChange,
@@ -156,7 +157,7 @@ _log_channels.configure()
 
 from tools.dashboard.event_bus import event_bus, current_server_epoch
 from tools.dashboard import crosstalk_delivery, session_harness
-from tools.dashboard import first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
+from tools.dashboard import auto_choice, first_setup, missing_keys, plain_listener, store_saves, unfinished_setup, waiting_starts, worker_handoff
 from tools.dashboard import worktree_summary
 from tools.dashboard.session_harness import (
     CLAUDE_HARNESS,
@@ -9488,6 +9489,8 @@ async def api_session_get(request):
         "activity_state": session.get("activity_state", "idle"),
         "project": session.get("project"),
         "org": resolve_session_org(session),
+        # The person's first session, which the set-up introduced as Auto.
+        "auto": session["tmux_name"] == _auto_session(),
         "is_live": derive_lifecycle_state(session) not in ("ENDED", "FAILED"),
         # LAUNCHING, ACTIVE (it runs), STOPPING, ENDED or FAILED.
         "state": derive_lifecycle_state(session),
@@ -16701,6 +16704,16 @@ def _new_order() -> bool:
         return True
 
 
+def _your_auto() -> bool:
+    """Whether the set-up's name page lets one choose how Auto looks and
+    sounds (onboarding.auto). Not unless somebody switched it on."""
+    try:
+        from tools.dashboard import feature_flags
+        return feature_flags.is_enabled("onboarding.auto", default=False)
+    except Exception:
+        return False
+
+
 def _fleet_waiting() -> bool:
     """One's own second computer that hasn't got everything from the other
     one yet; finishes its set-up once it has. Unreadable reads as not."""
@@ -16819,6 +16832,7 @@ async def page_welcome_fragment(request):
             # The set-up in the new order (onboarding.new_order): one switch,
             # read here only, carried to the page.
             "new_order": await asyncio.to_thread(_new_order),
+            "your_auto": await asyncio.to_thread(_your_auto),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -27648,6 +27662,7 @@ routes = [
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,
+    *auto_choice.routes,
     Route("/api/dispatch/limits", api_dispatch_limits_get),
     Route("/api/dispatch/limits", api_dispatch_limits_post, methods=["POST"]),
     Route("/api/dispatch/resume", api_dispatch_resume, methods=["POST"]),

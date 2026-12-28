@@ -27,6 +27,9 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   if(reachMode==='autonomy'){
     onboardToOrganization('alice',{name:'Alice',password:alicePassword,stopAtReach:true},aliceStep);
     withStep('alice','choose autonomy reach',()=>click('alice','[data-testid="welcome-reach-autonomy"]'));
+    withStep('alice','choose a free address',()=>click('alice','[data-testid="welcome-home-kind-continue"]'));
+    // With more than one domain the next screen asks which; the first will do.
+    withStep('alice','choose a domain',()=>js('alice',`(async()=>{for(let i=0;i<200;i++){const d=document.querySelector('[data-testid="welcome-home-domains"] button');if(d){d.click();return true;}if(document.querySelector('[data-testid="welcome-reach-name"]'))return true;await new Promise(r=>setTimeout(r,50));}throw new Error('UI timeout: a domain or a name');})()`));
     withStep('alice','publish on the autonomy network',()=>action('alice','[data-testid="welcome-reach-submit"]',{},'[data-testid="welcome-reach-progress"]','[data-testid="welcome-reach-error"]',30000));
     // The product polls its own status and stops (Check again appears) on a
     // failed certificate, on the advertised route, or on the live origin. One

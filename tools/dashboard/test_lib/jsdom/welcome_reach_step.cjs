@@ -45,7 +45,7 @@ async function main(){
         const names=state.names||{state:'not_asked',domains:['serve.auto.network'],suggested:'alice-moss',mine:null};
         const q=url.split('?name=')[1];
         if(q===undefined)return{ok:true,json:()=>json(names)};
-        const name=decodeURIComponent(q);
+        const name=decodeURIComponent(q.split('&')[0]);
         return{ok:true,json:()=>json((state.nameAnswers&&state.nameAnswers[name])||{name,domain:'serve.auto.network',state:names.state==='ready'?'free':names.state,reason:null,mine:null})};
       }
       if(url==='/api/network/guides')return{ok:!state.guidesHttp,status:state.guidesHttp||200,json:()=>json({ok:!state.guidesHttp})};
@@ -87,7 +87,7 @@ async function main(){
   assert.equal(app.reachName,'alice-moss');                    // from their name, at the first look
   assert.equal(app.reachCanSubmit(),true);
   assert.equal(app.reachSubmitText(),'Continue');
-  assert.equal(app.reachNameText(),'Checked for availability after you connect.');
+  assert.equal(app.reachNameText(),'Anyone can see this name. Checked for availability after you connect.');
   assert.equal(app.reachNameAddress(),'macbook-air.alice-moss.serve.auto.network');
   // 2. the name: what is wrong with it is said before anything is asked outside
   state.nameAnswers={aut0n0my:{name:'aut0n0my',state:'refused',reason:'reserved',mine:null}};
@@ -112,7 +112,7 @@ async function main(){
   delete state.names;delete state.nameAnswers;
   delete sandbox.window.AutonomyRegistry;
   const publish=calls.find(c=>c.url==='/api/network/remote-access/publish');
-  assert.deepEqual(publish.body,{mode:'autonomy',app_label:'macbook-air',name:'boat-lore'});
+  assert.deepEqual(publish.body,{mode:'autonomy',app_label:'macbook-air',name:'boat-lore',domain:'serve.auto.network'});
   // Nothing is asked or fetched for the guides; they come with Autonomy.
   assert.deepEqual(guides(),[]);
   assert.equal(app.reach.recorded,true);
@@ -246,7 +246,7 @@ async function main(){
   assert.equal(app4.reachChoice,'local');assert.equal(app4.reachError,'');assert.equal(app4.reachBusy,false);
   answer='chosen';state.names={state:'ready',domains:['serve.auto.network'],suggested:'alice-moss',mine:null};app4.reachChoice='autonomy';await app4.submitReach();delete state.names;
   const published=calls.filter(c=>c.url==='/api/network/remote-access/publish');
-  assert.deepEqual(published[published.length-1].body,{mode:'autonomy',app_label:'macbook-air',name:'alice-moss'});
+  assert.deepEqual(published[published.length-1].body,{mode:'autonomy',app_label:'macbook-air',name:'alice-moss',domain:'serve.auto.network'});
   if(app4.reachTimer){clearInterval(app4.reachTimer);app4.reachTimer=null;}
   delete sandbox.window.AutonomyRegistry;
 
@@ -344,7 +344,7 @@ async function main(){
     state.publish=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'name_taken'})});
     await n.submitReach();
     assert.equal(offered,1);                                 // not asked twice
-    assert.deepEqual(published().at(-1).body,{mode:'autonomy',app_label:'macbook-air',name:'maya12'});
+    assert.deepEqual(published().at(-1).body,{mode:'autonomy',app_label:'macbook-air',name:'maya12',domain:'serve.auto.network'});
     assert.equal(n.reachError,'Somebody took that name a moment ago. Choose another.');
     state.publish=null;
     // The network can't be asked: said, Try again, nothing published.

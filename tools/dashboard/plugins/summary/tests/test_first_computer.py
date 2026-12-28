@@ -190,3 +190,23 @@ def test_set_up_asked_restarted_answered(f, monkeypatch):
     addresses.forget()
     assert e.svc.answer(ORG, f"s1@{ID[:12]}:q9", "coord", "", "op")["delivery"] == "delivered" and f.heard[-1][0] == "s1"
     assert e.svc.progress(ORG, f"s1@{ID[:12]}:q9", step=1, headline="The block goes on", detail="It is on at the desk from tomorrow.")["status"] != "elsewhere"
+
+
+def test_in_ones_own_space_ones_own_sessions_are_at_work(monkeypatch):
+    """No machine says them to an organization: they stand in this one's record.
+    A session of an organization, or of nobody known, is not among them."""
+    from tools.dashboard import org_identity
+    from tools.dashboard.dao import dashboard_db
+    row = lambda name, whose, type="container", state="ACTIVE", **kw: {"tmux_name": name, "whose": whose, "type": type, "state": state, "label": name.title(), "created_at": 1, **kw}
+    rows = [row("auto", "personal"), row("newer", "personal", created_at=2, harness="codex"), row("theirs", ORG), row("nobody", org_identity.UNKNOWN_SLUG),
+            row("terminal", "personal", "host"), row("job", "personal", "dispatch"), row("starting", "personal", state="LAUNCHING")]
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
+    monkeypatch.setattr(dashboard_db, "get_live_sessions", lambda **k: rows)
+    monkeypatch.setattr(org_identity, "session_org_slug", lambda r: r["whose"])
+    monkeypatch.setattr(runtime, "session_state", lambda ref: "working" if ref == "auto@alpha" else "idle")
+    monkeypatch.setattr(runtime, "own_rows", lambda org, set_id, **k: [])
+    monkeypatch.setattr(runtime, "_LIVE_SESSIONS", {})
+    assert [(s["ref"], s["title"], s["harness"]) for s in runtime.live_session_rows(runtime.PERSONAL)] == [("newer@alpha", "Newer", "codex"), ("auto@alpha", "Auto", "claude")]
+    assert {p["ref"]: p["state"] for p in runtime.people_at_work(runtime.PERSONAL)} == {"auto@alpha": "working", "newer@alpha": "idle"}
+    assert runtime.live_session_rows(ORG) == []                    # and none of them shows in an organization

@@ -204,6 +204,12 @@ legacy pet auto-ash-1; `deploy/deploy.sh` refuses it by name and IP.
 tools/network/registry/deploy/deploy.sh root@<estate-host>
 ```
 
+Never stop the service first: the script copies and checks everything while
+the old one runs and restarts it as its last step, so the relay is away for a
+second or two. Going back is the same script from a checkout of the version
+before. Requests through Caddy wait up to five seconds meanwhile, and a change
+of Caddy's settings keeps open connections (`estate/caddy/estate.Caddyfile`).
+
 The unit (`deploy/autonomy-registry.service`) runs hardened
 (DynamicUser, ProtectSystem=strict), binds loopback :8477, and expects
 the estate's Caddy front to terminate TLS for `auto.network`.

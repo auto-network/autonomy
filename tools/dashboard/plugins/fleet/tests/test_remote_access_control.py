@@ -163,21 +163,23 @@ PUBLISH, CHECK = "/api/network/remote-access/publish", "/api/network/remote-acce
 NAME = "/api/network/remote-access/name"
 PROPOSED = {"state": "not_asked", "domains": ["serve.example.net", "home.example.org"], "suggested": "maya-chen", "mine": None}
 FREE = {"state": "free"}
+READY = {**PROPOSED, "state": "ready", "suggested": ""}
+FIRST = "name=maya-chen&domain=serve.example.net"
 AT_HOME = {"mode": "local", "origin": "http://localhost", "recorded": True, "bound_label": None, "default_machine": "studio",
            "tailnet_origin": "https://studio.tail1234.ts.net",
            "address": {"app": "dashboard", "default_slug": "maya", "suffix": "4f1c", "zone": "serve.example.net"}}
 
 
 def _change(status, *steps, **replies):
-    out = _run({"machine": LOCAL, "status": {**AT_HOME, **status}, "replies": {NAME: [PROPOSED, {"state": "not_asked"}, FREE], **replies}, "steps": list(steps)})
+    out = _run({"machine": LOCAL, "status": {**AT_HOME, **status}, "replies": {NAME: [PROPOSED, {"state": "not_asked"}, READY, FREE], **replies}, "steps": list(steps)})
     return out, [c for c in out["calls"] if "asked" in c or "label/check" in c["url"] or "/name?" in c["url"] or c["url"].endswith("/publish")]
 
 
 def test_from_this_computer_only_to_the_network_the_question_comes_before_the_address():
     out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
     assert out["names"] is True and out["shown"] == "studio.maya-chen.serve.example.net", "no letters and digits"
-    assert [c.get("asked") or c["url"].split("?")[-1] for c in calls] == ["for=maya", "app_label=studio", "name=maya-chen", "reach", "name=maya-chen", PUBLISH]
-    assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio", "name": "maya-chen"}
+    assert [c.get("asked") or c["url"].split("?")[-1] for c in calls] == ["for=maya", "app_label=studio", FIRST, "reach", "for=", FIRST, PUBLISH]
+    assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio", "name": "maya-chen", "domain": "serve.example.net"}
     assert out["after_steps"]["choosing"] is False and out["after_steps"]["choiceError"] == ""
 
 
@@ -186,8 +188,8 @@ def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_agai
             ({"mode": "autonomy", "yes": False}, {}, "", 1), ({"mode": "autonomy", "noRegistry": True}, {}, "Reload it", 0),
             ({"mode": "autonomy", "domain": ""}, {}, "Choose a domain first.", 0),
             ({"mode": "autonomy", "domain": "maya"}, {NAME: [PROPOSED, {"state": "refused", "reason": "short"}]}, "at least six", 0),
-            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, {"state": "taken"}]}, "taken", 1),
-            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, {"state": "unknown"}]}, "check names right now", 1),
+            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, READY, {"state": "taken"}]}, "taken", 1),
+            ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, READY, {"state": "unknown"}]}, "check names right now", 1),
             ({"mode": "autonomy", "machine": "my mac"}, {CHECK: {"ok": True, "app_label": {"ok": False}}}, "Use letters, digits", 0)):
         out, calls = _change({}, step, **replies)
         assert not any(c.get("url") == PUBLISH for c in calls) and sum("asked" in c for c in calls) == asked, step
@@ -213,8 +215,12 @@ def test_another_ending_goes_along_and_a_name_they_have_is_theirs():
     out, calls = _change({}, {"mode": "autonomy", "ending": "home.example.org"}, **{PUBLISH: {"ok": True}, CHECK: {"ok": True}})
     assert out["shown"] == "studio.maya-chen.home.example.org" and calls[-2]["url"].endswith("name=maya-chen&domain=home.example.org")
     assert calls[-1]["body"] == {"mode": "autonomy", "app_label": "studio", "name": "maya-chen", "domain": "home.example.org"}
-    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, NAME: [{**PROPOSED, "state": "ready", "mine": "boat-lore"}, {"state": "yours"}]})
-    assert calls[-1]["body"]["name"] == "boat-lore"
+    out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"ok": True}, NAME: [{**PROPOSED, "state": "ready", "mine": "boat-lore", "domains": ["home.example.org", "serve.example.net"]}, {"state": "yours"},
+                                                                            {**READY, "mine": "boat-lore", "domains": ["home.example.org", "serve.example.net"]}, {"state": "yours"}]})
+    assert (calls[-1]["body"]["name"], calls[-1]["body"]["domain"]) == ("boat-lore", "home.example.org"), "under the ending theirs has"
+    fewer = {**READY, "domains": ["serve.example.net"]}
+    out, calls = _change({}, {"mode": "autonomy", "ending": "home.example.org"}, **{PUBLISH: {"ok": True}, NAME: [PROPOSED, {"state": "not_asked"}, fewer]})
+    assert out["after_steps"]["choiceError"] == "That ending can’t be had here. Choose another." and not any(c.get("url") == PUBLISH for c in calls)
 
 
 def test_an_address_that_never_came_can_be_asked_for_again_and_a_live_one_is_left_alone():

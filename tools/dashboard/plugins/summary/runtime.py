@@ -1553,11 +1553,32 @@ def session_name(ref: str) -> str:
     machine doesn't know it."""
     try:
         from tools.dashboard.dao import dashboard_db
+        from tools.dashboard.plugins.getting_started import first as first_text
         name = _here(ref)
+        if name and name == first_text.auto_here():
+            return first_text.AUTO
         row = dashboard_db.get_session(name) if name else _sessions_everywhere().get(ref)
         return str((row or {}).get("label") or "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def auto_of(org: str) -> dict | None:
+    """{ref, figure}: which session on the page is the person's Auto, and the
+    figure they chose for it. Only in their own space, where it works."""
+    if MOCK or org != PERSONAL:
+        return None
+    from tools.dashboard import auto_choice
+    from tools.dashboard.plugins.getting_started import first as first_text
+    name = first_text.auto_here()
+    if not name:
+        return None
+    try:
+        figure = auto_choice.read()["figure"]
+    except Exception:  # noqa: BLE001 — the first figure stands there then
+        logger.warning("summary: the figure of Auto is unreadable", exc_info=True)
+        figure = ""
+    return {"ref": f"{name}@{machine_label()}", "figure": figure}
 
 
 def note_orgs(note: str, named: str = "") -> list[str]:
@@ -2425,7 +2446,7 @@ def live_session_rows(org: str) -> list[dict]:
     this operator). ``ref`` is name@machine, to write to it."""
     import time as _time
     if org == PERSONAL:
-        return []                           # as _present_sessions
+        return _own_live_sessions()         # no presence rows: machines say it to organizations only
     at, rows = _LIVE_SESSIONS.get(org, (float("-inf"), []))
     if _time.monotonic() - at < PRESENCE_S:
         return rows
@@ -2440,6 +2461,23 @@ def live_session_rows(org: str) -> list[dict]:
             for _since, name, p in found]
     _LIVE_SESSIONS[org] = (_time.monotonic(), rows)
     return rows
+
+
+def _own_live_sessions() -> list[dict]:
+    """The same for the person's own space, from this machine's own record. One
+    that belongs to an organization, or to nobody known, is not among them, and
+    neither are host terminals and the dashboard's own jobs."""
+    if MOCK:
+        return []
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.org_identity import session_org_slug
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    from tools.dashboard.plugins.getting_started import first as first_text
+    here, auto = machine_label(), first_text.auto_here()
+    return [{"session": r["tmux_name"], "title": first_text.AUTO if r["tmux_name"] == auto else " ".join(str(r.get("label") or "").split())[:120], "ref": f"{r['tmux_name']}@{here}",
+             "type": str(r.get("type") or ""), "harness": str(r.get("harness") or "claude")}
+            for r in sorted(dashboard_db.get_live_sessions(), key=lambda r: (r.get("created_at") or 0, r["tmux_name"]), reverse=True)
+            if r.get("type") not in NOT_OFFERED and session_org_slug(r) == PERSONAL and derive_lifecycle_state(r) == "ACTIVE"]
 
 
 def _live_sessions(org: str) -> list[dict]:
@@ -3343,7 +3381,8 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     first = first_session(org) if calm and not over and not talk and not stopped else None
     if first:                                                     # it stands alone: nobody else is at work yet, and nothing is done
         calm, box = {"quiet": {"lately": [], "first": first}}, {"box": None}
-    return ({"id": org, **_org_face(org), **calm, **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    auto = auto_of(org)
+    return ({"id": org, **_org_face(org), **({"auto": auto} if auto else {}), **calm, **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",

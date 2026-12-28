@@ -360,9 +360,9 @@ require(%s);
         import re as _re
 
         templates = Path(__file__).resolve().parents[3] / "dashboard" / "templates"
-        setup = (templates / "pages" / "welcome.html").read_text(encoding="utf-8")
+        setup = (templates / "partials" / "welcome-walk.html").read_text(encoding="utf-8")
         profile = (templates / "partials" / "profile-sheet.html").read_text(encoding="utf-8")
         named = _re.findall("“([^”]+)”", JOIN_HTML[JOIN_HTML.index('id="copy-link"'):JOIN_HTML.index('id="node-link"')])
         assert named == ["I have an invitation", "Add", "Join with an invitation link"]
-        assert f">{named[0]}</button>" in setup
+        assert f"<b>{named[0]}</b></button>" in setup
         assert f">{named[1]}</span>" in profile and f">{named[2]}</span>" in profile

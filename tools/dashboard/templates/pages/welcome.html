@@ -101,10 +101,11 @@
      data-fleet-enrollment='{{ fleet_enrollment|default(none)|tojson }}'
      data-fleet-sync='{{ fleet_sync|default(false)|tojson }}'
      data-new-order='{{ new_order|default(false)|tojson }}'
+     data-your-auto='{{ your_auto|default(false)|tojson }}'
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
-  <div class="ob-brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>Autonomy</div>
+  <div class="ob-brand" :class="walkScreen() === 'you' && ready && !comeBack && !fleetEnrollment && !fleetSync ? 'wk-none' : ''"><button type="button" class="wk-back" aria-label="Back" data-testid="welcome-back" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && !!walkBack()" x-cloak @click="walkGoBack()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>Autonomy<span class="wk-count" data-testid="welcome-count" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && setupOpen" x-cloak x-text="walkCount()"></span></div>
 
   <template x-if="!ready">
     <p class="sub" style="margin-top:4rem">One moment&hellip;</p>
@@ -231,9 +232,8 @@
 
 {% include 'partials/welcome-come-back.html' %}
 
-  <!-- ── SPLASH · before step 1, once per address: what Autonomy is and
-       what it promises, then Get started. -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && !splashSeen">
+  <!-- The old order, still there behind its switch. -->
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && !splashSeen && !newOrder">
     <div class="ob-two splash" data-testid="welcome-splash">
       <h1 class="splash-title"><em>Autonomy</em> belongs to&nbsp;you.</h1>
       <p class="splash-lede"><span>Your software, your data, your keys.</span> <span>Your agentic operating system is now ready.</span></p>
@@ -246,45 +246,6 @@
       <div class="ob-go"><button class="splash-go" data-testid="welcome-get-started" @click="getStarted()">Get started</button></div>
     </div>
   </template>
-
-  <!-- ── FRESH · no identity ── -->
-  <!-- The address's status didn't answer yet: never taken for "nothing
-       chosen"; asked again by itself, then Try again. -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'reach-wait'">
-    <div class="ob-two">
-      <div class="ob-left" data-testid="welcome-reach-wait">
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Reach your dashboard</h1>
-        <p class="ob-lede" x-text="reachUnread < 10 ? 'One moment\u2026' : 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.'"></p>
-        <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
-      </div>
-      {{ rail() }}
-    </div>
-  </template>
-
-  <!-- New order (onboarding.new_order): the name and the picture first, no
-       password; the key is made at the next step's choice. -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && newOrder">
-    <div class="ob-two ob-tall">
-      <div class="ob-left" data-testid="welcome-step-name">
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">What’s your name?</h1>
-        <form class="ob-name" @submit.prevent="nameContinue()" autocomplete="on">
-          <label class="ob-label ob-sr" for="welcome-name">Your name</label>
-          <input id="welcome-name" data-testid="welcome-name" class="ob-field" autocomplete="name" maxlength="80" x-model="nameDraft">
-          <div class="ob-picture" data-testid="welcome-picture" x-ref="pictureHost" x-init="$nextTick(() => mountPicture($refs.pictureHost))"></div>
-          <p class="ob-note">You can change all of it later.</p>
-          <div class="ob-go"><button type="submit" data-testid="welcome-name-continue" :disabled="!(nameDraft || '').trim()">Continue</button></div>
-        </form>
-        <div class="second-computer" x-show="!invited" data-testid="welcome-second-computer">
-          <a href="#" class="link" role="button" :aria-expanded="secondOpen ? 'true' : 'false'" data-testid="welcome-second-computer-link" @click.prevent="secondOpen = !secondOpen">I already use Autonomy on another computer</a>
-          <p x-show="secondOpen" data-testid="welcome-second-computer-how">Don’t start here. On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>.</p>
-        </div>
-      </div>
-      {{ rail() }}
-    </div>
-  </template>
-
   <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1 && splashSeen && !newOrder">
     <div class="ob-two">
       <div class="ob-left">
@@ -304,174 +265,6 @@
       {{ rail() }}
     </div>
   </template>
-
-  <!-- ── REACH · identity done, address current ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 2">
-    <div class="ob-two ob-tall ob-grows">
-      <div class="ob-left" data-testid="welcome-step-reach">
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Reach your dashboard</h1>
-        <p x-show="newOrder && !hasIdentity" x-cloak><a href="#" class="link" role="button" data-testid="welcome-back-to-name" @click.prevent="backToName()">Back</a></p>
-        <p class="reach-note" x-show="pictureNotKept" x-cloak data-testid="welcome-picture-not-kept" x-text="pictureNotKeptLine"></p>
-        <template x-if="!reachChosen()"><div>
-        <p class="ob-lede">Autonomy runs on your own machine. Choose how you reach it from your phone and other devices.</p>
-        <div class="reach-options">
-          <!-- Each choice: a name and one line (design review, 2026-12-23).
-               What it gives, what it costs; Tailscale's last, for those who use it. -->
-          <label class="reach-option" :class="reachChoice === 'autonomy' ? 'selected' : ''">
-            <input type="radio" name="reach" value="autonomy" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-autonomy"><span class="tick" aria-hidden="true"></span>
-            <div><b>Autonomy Network</b><span>Our relay network lets you reach your dashboard over the internet, end-to-end encrypted and secured by your passkey.</span></div>
-          </label>
-          <label class="reach-option" :class="reachChoice === 'local' ? 'selected' : ''">
-            <input type="radio" name="reach" value="local" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-local"><span class="tick" aria-hidden="true"></span>
-            <div><b x-text="hereOnlyLabel()">This computer only</b><span x-text="hereOnlyLine()">Only this machine can open Autonomy. You can change this later.</span></div>
-          </label>
-          <label class="reach-option" :class="reachChoice === 'tailscale' ? 'selected' : ''">
-            <input type="radio" name="reach" value="tailscale" x-model="reachChoice" autocomplete="off" data-testid="welcome-reach-tailscale"><span class="tick" aria-hidden="true"></span>
-            <div><b>My Tailnet</b><span>If you use Tailscale: open Autonomy by its Tailnet name on your own devices.</span></div>
-          </label>
-        </div>
-        <!-- Autonomy Network: a name of one's own, the ending, this
-             computer's name, where it opens. It stands there at once, filled
-             in; the network is asked about the name only after their yes. -->
-        <template x-if="reachChoice === 'autonomy'">
-          <div class="reach-names" data-testid="welcome-reach-names">
-            <div class="reach-field">
-              <label for="welcome-reach-name">Choose your domain</label>
-              <div class="reach-domain">
-                <input id="welcome-reach-name" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" :readonly="!!(names && names.mine)" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check">
-                <select class="reach-domain-end" data-testid="welcome-reach-ending" aria-label="Ending" :disabled="!!(names && names.mine)" @change="chooseEnding($event.target.value)">
-                  <template x-for="end in reachEndings()" :key="end"><option :value="end" :selected="end === reachEnding()" x-text="'.' + end"></option></template>
-                </select>
-              </div>
-              <div id="welcome-reach-name-check" class="reach-check" :class="reachNameTone()" data-testid="welcome-reach-name-check" role="status" x-text="reachNameText()"></div>
-              <p class="reach-note" data-testid="welcome-reach-name-public">Your address is public. Choose a name you’re happy for anyone to see.</p>
-            </div>
-            <div class="reach-field">
-              <label for="welcome-reach-machine">This computer’s name</label>
-              <input id="welcome-reach-machine" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" autocomplete="off" autocapitalize="none" spellcheck="false">
-              <div class="reach-check bad" x-show="reachMachineText()" data-testid="welcome-reach-machine-check" x-text="reachMachineText()"></div>
-            </div>
-            <p class="reach-full" x-show="reachNameAddress()" data-testid="welcome-reach-opens" x-text="'It opens at ' + reachNameAddress()"></p>
-            <p class="reach-note">Your passkey belongs to this address. If the address ever changes, you set up a passkey again.</p>
-          </div>
-        </template>
-        <template x-if="reachChoice === 'tailscale'">
-          <div class="reach-field">
-            <label for="welcome-reach-origin">This dashboard's Tailnet address</label>
-            <input id="welcome-reach-origin" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" spellcheck="false">
-          </div>
-        </template>
-        <template x-if="reachBusy && reachChoice === 'autonomy'">
-          <div>
-            <ul class="reach-progress" data-testid="welcome-reach-progress">
-              <template x-for="row in reachProgress()" :key="row.name">
-                <li :class="row.tone"><span x-text="row.mark"></span><span x-text="row.label"></span></li>
-              </template>
-            </ul>
-          </div>
-        </template>
-        <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
-        <div class="ob-go">
-          <button data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button>
-        </div>
-        </div></template>
-        <template x-if="reachChosen()"><div data-testid="welcome-reach-chosen">
-          <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
-          <p class="reach-note" x-show="reachChoice !== 'local' && (reach || {}).mode !== 'local'" data-testid="welcome-reach-restart">After this computer restarts, sign in on it once. Until then your address doesn’t answer.</p>
-          <ul class="reach-phases" x-show="reachPhases().length" data-testid="welcome-reach-phases">
-            <template x-for="row in reachPhases()" :key="row.id">
-              <li :class="row.state" :data-phase="row.id"><span class="mark" aria-hidden="true"></span><span><span x-text="row.label"></span><span class="detail" x-show="row.detail" x-text="row.detail"></span></span></li>
-            </template>
-          </ul>
-          <p class="reach-state" x-show="!reachPhases().length && reachStateLine()" data-testid="welcome-reach-state"><span x-text="reachStateLine()"></span></p>
-          <div x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on" style="margin-top:.6rem">
-            <p class="reach-slow" data-testid="welcome-reach-slow">Your address isn’t ready yet.</p>
-            <p class="reach-note" data-testid="welcome-reach-works" x-text="(reachWeeklyLimit() ? 'It can take some days. ' : '') + 'Finish here now; you can use Autonomy on this computer at once.'"></p>
-            <button :class="reachWeeklyLimit() ? '' : 'secondary'" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress()">Go on here</button>
-          </div>
-          <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
-          <button class="secondary" style="margin-top:.5rem" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-        <button style="margin-top:.6rem" x-show="staying() && reachLiveElsewhere()" :disabled="handoffBusy" data-testid="welcome-reach-open" @click="goToFinal()">Open your new dashboard</button>
-        <p class="reach-error" x-show="staying() && handoffError" x-text="handoffError"></p>
-        </div></template>
-      </div>
-      {{ rail() }}
-      <!-- The redirect is announced before it happens (operator, 2026-12-03). -->
-      <template x-if="handoffReady()">
-        <div class="handoff-dialog" role="dialog" aria-modal="true" aria-labelledby="welcome-handoff-title" data-testid="welcome-handoff">
-          <div class="handoff-card">
-            <h2 id="welcome-handoff-title">Ready</h2>
-            <p class="reach-origin" data-testid="welcome-reach-summary" :title="reachSummary()"><template x-for="(part, i) in reachOriginParts()" :key="i"><span><span x-text="part"></span><wbr></span></template></p>
-            <p class="reach-error" x-show="handoffError" x-text="handoffError" data-testid="welcome-handoff-error"></p>
-            <div class="actions">
-              <button data-testid="welcome-handoff-go" :disabled="handoffBusy" @click="goToFinal()" x-text="handoffBusy ? 'Opening…' : handoffSeconds > 0 ? ('Go now (' + handoffSeconds + ')') : 'Go now'"></button>
-              <button class="secondary" data-testid="welcome-handoff-stay" @click="stayOnThisAddress()">Stay here for now</button>
-            </div>
-          </div>
-        </div>
-      </template>
-    </div>
-  </template>
-
-  <!-- ── THREE WAYS BACK IN · the set-up's new order, at the address ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'ways'">
-    <div class="ob-two ob-tall">
-      <div class="ob-left">
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        {% include 'partials/welcome-ways.html' %}
-      </div>
-      {{ rail() }}
-    </div>
-  </template>
-
-  <!-- ── YOUR VAULT · after Secure your account, every path; the question only on the Autonomy Network ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'vault'">
-    <div class="ob-two">
-      <div class="ob-left" data-testid="welcome-step-vault">
-        {{ address_ready() }}
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Your vault</h1>
-        <p class="vt-intro">The Autonomy Vault encrypts all your secrets at rest, cryptographically protected by your password, passkey, and recovery code.</p>
-        <p class="vt-lead">There are two tiers of secrets in Autonomy:</p>
-        <div class="vt-cards">
-          <div class="vt-card vt-audited">
-            <p class="vt-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>Audited Secrets</p>
-            <p>Stored encrypted at rest, and unlocked by your login. Agents can request access to audited secrets without prior approval, and Autonomy tracks and records all requests.</p>
-          </div>
-          <div class="vt-card vt-secured">
-            <p class="vt-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>Secured Secrets</p>
-            <p>Your approval, along with your password or passkey, is cryptographically required in order to decrypt each individual secret, even after you have logged in.</p>
-          </div>
-        </div>
-        <p class="vt-bridge">Your Autonomy Vault also protects your machine identity, which secures the remote connection to your Dashboard.</p>
-        <!-- On a Tailnet: no question; the operator's sentence, verbatim. -->
-        <p x-show="vaultOnTailnet()" data-testid="welcome-vault-tailnet">When accessing your Dashboard over the Tailscale network, consider using State Encryption to ensure an attacker cannot gain access to your network and impersonate your Dashboard, even if they steal your device.</p>
-        <template x-if="vaultAsks()"><div>
-        <h3 class="vault-q">Allow remote connections to your Dashboard while the vault is still locked?</h3>
-        <div class="reach-options">
-          <label class="reach-option" :class="vaultChoice === 'allowed' ? 'selected' : ''">
-            <input type="radio" name="vault" value="allowed" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-allowed"><span class="tick" aria-hidden="true"></span>
-            <div><span>After a Dashboard restart, remote connections are permitted to login and unlock the vault.</span></div>
-          </label>
-          <label class="reach-option" :class="vaultChoice === 'local_only' ? 'selected' : ''">
-            <input type="radio" name="vault" value="local_only" x-model="vaultChoice" autocomplete="off" data-testid="welcome-vault-local"><span class="tick" aria-hidden="true"></span>
-            <div><span>Require authentication on your local machine before allowing any remote connections while the vault is cold.</span></div>
-          </label>
-          <p class="vault-note" x-show="vaultChoice === 'local_only'" data-testid="welcome-vault-note"><strong>Note: You will require local access to your dashboard if the dashboard restarts in order to reestablish remote connectivity!</strong></p>
-        </div>
-        <p>Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker machine and unlocking your vault.</p>
-        </div></template>
-        <div class="ob-go">
-          <button data-testid="welcome-vault-continue" :disabled="vaultAsks() && !vaultChoice" @click="vaultContinue()">Continue</button>
-        </div>
-        {{ reach_status() }}
-      </div>
-      {{ rail() }}
-    </div>
-  </template>
-
-  <!-- ── SECURE · on the final address ── -->
   <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 3">
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-step-secure">
@@ -487,117 +280,25 @@
     </div>
   </template>
 
-  <!-- ── ORGANIZATION ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 4">
+  <!-- The address's status didn't answer yet: never taken for "nothing
+       chosen"; asked again by itself, then Try again. -->
+  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 'reach-wait'">
     <div class="ob-two">
-      <div class="ob-left">
-        {{ address_ready() }}
+      <div class="ob-left" data-testid="welcome-reach-wait">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Create an organization</h1>
-        <template x-if="invited">
-          <div class="invite-org" data-testid="welcome-invite-org">
-            <span class="mark" x-show="inviteName" x-text="inviteInitial"></span>
-            <p x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
-          </div>
-        </template>
-        <p class="ob-lede" x-show="!invited">Share your work with family, a team or a company, or keep your own space for now.</p>
-        <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">This invitation link isn’t complete. Ask whoever sent it for the whole link.</p>
-        <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p>
-        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
-        <!-- Invited: Join leads. Otherwise Create leads. -->
-        <div class="ob-go">
-          <template x-if="invited">
-            <div class="actions">
-              <button data-testid="welcome-join" @click="joinOrg()">Accept the invitation</button>
-              <button class="secondary" data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()" x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'">Create an organization</button>
-            </div>
-          </template>
-          <template x-if="!invited">
-            <div class="actions">
-              <button data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()" x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'">Create an organization</button>
-              <button class="secondary" data-testid="welcome-join" @click="joinOrg()">I have an invitation</button>
-              <a href="#" class="link just-me" data-testid="welcome-just-me" @click.prevent="justMe()">Just me for now</a>
-            </div>
-          </template>
-        </div>
-        {{ reach_status() }}
+        <h1 class="ob-h1">Let’s find your dashboard a home</h1>
+        <p class="ob-lede" x-text="reachUnread < 10 ? 'One moment\u2026' : 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.'"></p>
+        <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
       </div>
       {{ rail() }}
     </div>
   </template>
 
-  <!-- ── SOFTWARE UPDATES · Get started finishes onboarding and opens the assistant ── -->
-  <template x-if="ready && !comeBack && !fleetEnrollment && !fleetSync && step === 5">
-    <div class="ob-two">
-      <div class="ob-left">
-        {{ address_ready() }}
-        <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Software updates</h1>
-        <div data-testid="welcome-step-workspace" :class="assistantReady ? 'done' : 'current'">
-        <p class="ob-lede" x-show="assistantReady && !updatePrefError">Your update choices are saved.</p>
-        <div data-testid="welcome-software-updates">
-        <label class="pref">
-          <input type="checkbox" data-testid="welcome-update-auto-check"
-                 :checked="updatePref.auto_check" :disabled="updatePrefSaving"
-                 @change="saveUpdatePref({ auto_check: $event.target.checked, auto_install: $event.target.checked ? updatePref.auto_install : false })">
-          <span class="pref-copy">
-            <span class="pref-label">Automatically check for and notify me of updates</span>
-          </span>
-        </label>
-        <!-- Both choices stand from the start; installing by itself is dimmed
-             until checking is on. -->
-        <label class="pref nested" :class="updatePref.auto_check ? '' : 'dim'">
-          <input type="checkbox" data-testid="welcome-update-auto-install"
-                 :checked="updatePref.auto_install" :disabled="updatePrefSaving || !updatePref.auto_check"
-                 @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })">
-          <span class="pref-copy">
-            <span class="pref-label">Automatically install updates when available</span>
-          </span>
-        </label>
-        <p class="pref-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>
-        </div>
-        </div>
-        <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p>
-        <p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
-        <div x-init="loadImages()" data-testid="welcome-images" x-show="images && images.state !== 'ready'" style="margin:1.2rem 0 0">
-          <template x-if="images && images.state === 'building'">
-            <p class="reach-state" data-testid="welcome-images-building"><span class="spin"></span>
-              <span x-text="launchWhenReady ? 'Your sessions are still being prepared. Yours starts by itself as soon as they are ready.'
-                : 'Your sessions are being prepared. The first one takes about ten minutes.'"></span></p>
-          </template>
-          <template x-if="images && images.state === 'failed'">
-            <div data-testid="welcome-images-failed">
-              <p class="reach-error" x-text="images.reason || 'Preparing your sessions didn\u2019t work.'"></p>
-              <p class="reach-state" x-show="imagesNextTry()" x-text="imagesNextTry()"></p>
-              <button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button>
-              <p class="reach-error" x-show="imagesTryNote" x-text="imagesTryNote" data-testid="welcome-images-try-note"></p>
-            </div>
-          </template>
-          <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-images-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()" x-text="launchWhenReady ? 'Go to your dashboard' : 'Go to your dashboard without a session'"></a></p>
-        </div>
-        <p x-show="assistantReady" x-text="assistantReady ? (assistantNames[assistantReady] + ' is connected.') : ''" data-testid="welcome-assistant-connected" style="margin:1.2rem 0 0"></p>
-        <button style="margin-top:1.2rem" data-testid="welcome-open-workspace" x-show="!firstFailure" :disabled="startBusy || (!!assistantReady && !imagesReady())" @click="assistantReady ? launchFirstSession() : goToWorkspace()"
-                x-text="startBusy ? (assistantReady ? 'Starting your first session…' : 'Checking…') : assistantReady ? 'Launch your first session' : 'Get started'"></button>
-        <div x-show="firstSession && firstSlow" data-testid="welcome-first-slow">
-          <p class="reach-state" style="margin-top:.9rem">This is taking longer than usual.</p>
-          <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-slow-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
-        </div>
-        <div x-show="firstFailure" data-testid="welcome-first-failed" style="margin-top:.8rem">
-          <p class="reach-error" x-text="firstFailure"></p>
-          <button type="button" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
-          <p style="margin:.9rem 0 0"><a href="/" data-testid="welcome-first-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
-        </div>
-        <p style="margin:.9rem 0 0" x-show="!assistantReady && !firstSession && !firstFailure && imagesReady()"><a href="/" data-testid="welcome-step6-skip" style="text-decoration:underline;text-underline-offset:3px" @click.prevent="goOnWithoutSession()">Go to your dashboard without a session</a></p>
-        <p class="sub" x-show="startError" x-text="startError" data-testid="welcome-start-error" style="color:#fca5a5"></p>
-        {{ reach_status() }}
-      </div>
-      {{ rail() }}
-    </div>
-  </template>
+{% include 'partials/welcome-walk.html' %}
 
   <!-- Choose your assistant, opened by Get started (operator, 2026-12-03):
        found sign-ins are choices, never used without asking. -->
-  <template x-if="assistantOpen">
+  <template x-if="assistantOpen && walkScreen() === 'sheet'">
     <div class="assistant-sheet" role="dialog" aria-modal="true" aria-labelledby="assistant-title" data-testid="welcome-assistant">
       <div class="assistant-card">
         <!-- No step count here: a second "Step 6 of 6" read as a seventh page

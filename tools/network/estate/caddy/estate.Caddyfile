@@ -35,7 +35,16 @@
 	request_body @bounded {
 		max_size 8MB
 	}
-	reverse_proxy 127.0.0.1:8477
+	reverse_proxy 127.0.0.1:8477 {
+		# A reload cuts every open connection unless told otherwise. They live
+		# on until the registry or the other side ends them: who is revoked or
+		# blocked is the registry's to decide, and its close passes at once.
+		stream_close_delay 720h
+		# While the registry restarts, a request waits instead of failing.
+		# Every waiting one costs memory and a dial each interval, so not long.
+		lb_try_duration 5s
+		lb_try_interval 500ms
+	}
 }
 
 # registry.auto.network: automatic HTTPS (Let's Encrypt) -> loopback registry.

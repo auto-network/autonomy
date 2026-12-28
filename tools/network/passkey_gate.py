@@ -70,18 +70,26 @@ def gate_rp_id(hostname: str) -> str:
     operator owns, never a public suffix. A host too short to carry a label
     above such a suffix is its own relying party."""
     host = (hostname or "").strip().lower().rstrip(".")
+    if _SHARED.fullmatch(host):
+        # Everybody's: a passkey for it would reach every name beneath it.
+        raise ValueError(f"no relying party: {host!r} is shared")
     labels = host.split(".")
     if len(labels) >= 4:
         suffix = ".".join(labels[1:])
         # Never the relay's shared base: that is every operator's suffix,
         # not this one's.
-        if suffix != RELAY_BASE:
+        if not _SHARED.fullmatch(suffix):
             return suffix
     return host
 
 
 #: The relay's shared base under which every persona label lives.
 RELAY_BASE = "serve.auto.network"
+#: What many people's names stand under: ``home.uni.lat`` and its like
+#: (tools/network/registry/domains.py, whose words these are; the helper
+#: imports nothing of ours).
+_SHARED = re.compile(r"(?:[a-z0-9-]+\.)?uni\.lat"
+                     r"|(?:home|serve|host|hub|base|run|build|make|live|share)\.(?:auto\.network|taplink\.net)")
 
 
 def _rp_covers(rp_id: str, host: str) -> bool:

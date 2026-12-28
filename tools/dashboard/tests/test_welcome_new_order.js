@@ -293,7 +293,7 @@ function withNames(offers, published = []) {
   p.with = async (go) => { global.setTimeout = (f, ms) => (ms === 250 ? (clocks.push(f), 0) : real(f, ms)); try { await p.look(); return await go(); } finally { global.setTimeout = real; } };
   return p;
 }
-const LATER = 'Checked for availability after you connect.';
+const LATER = 'Anyone can see this name. Checked for availability after you connect.';
 const bright = (p) => [p.step, p.reachBusy, p.reachCanSubmit(), p.reachMachineText(), p.reachNameText(), p.reachError];
 
 it('Continue, Go back, Continue, Confirm: nothing red, and it goes on to publish', async () => {
@@ -396,7 +396,8 @@ it('the first look at the choice of the network, before any key: name, ending an
   await new Promise((done) => setTimeout(done, 300));
   p.reachChoice = 'autonomy';
   assert.deepEqual([p.hasIdentity, p.reachName, p.reachEndings(), p.reachEnding(), p.reachMachine], [false, 'maya-chen', ['serve.example.net', 'home.example.org'], 'serve.example.net', 'studio']);
-  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
+  assert.deepEqual([p.reachNameText(), p.reachNameTone(), p.reachNameAddress()], ['Anyone can see this name. Checked for availability after you connect.', '', 'studio.maya-chen.serve.example.net']);
+  assert.match(asked.at(-1), /name=maya-chen&domain=serve\.example\.net$/);
   p.chooseEnding('home.example.org');
   await new Promise((done) => setTimeout(done, 300));
   assert.equal(p.reachNameAddress(), 'studio.maya-chen.home.example.org');
@@ -431,7 +432,26 @@ it('connected, and the names can\u2019t be asked: said on the page, Try again, a
   let offers = 0; window.AutonomyRegistry = { offer: async () => { offers++; return 'chosen'; } };
   p.askReachName = async (name) => ({ name, state: 'free' });
   await p.submitReach();
-  assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen' }]]);
+  assert.deepEqual([offers, sent], [0, [{ mode: 'autonomy', name: 'maya-chen', domain: 'serve.auto.network' }]]);
+});
+
+it('the ending they saw isn\u2019t given after connecting: the page stops and says so, and never takes another in silence', async () => {
+  const { p } = atTheChoice({ publish: async () => ({ ok: true, json: async () => ({ ok: true, remote_access: { mode: 'autonomy', recorded: true } }) }) });
+  const sent = [], before = global.fetch;
+  global.fetch = async (url, options) => { if (url.endsWith('/publish')) sent.push(JSON.parse(options.body)); return before(url, options); };
+  p.startReachPolling = () => {}; window.dispatchEvent = () => {};
+  p.names = { state: 'not_asked', domains: ['serve.example.net', 'home.example.org'], mine: null };
+  p.chooseEnding('home.example.org');
+  let given = ['serve.example.net'];
+  p.loadNames = async function () { this.names = { state: 'ready', domains: given, mine: null }; };
+  await p.submitReach();
+  assert.deepEqual([sent, p.step, p.reachBusy, p.reachName, p.reachNameText(), p.reachNameTone()],
+    [[], 2, false, 'maya-chen', 'This network only offers serve.example.net. Continue with it?', 'bad']);
+  assert.deepEqual([p.reachEnding(), p.reachCanSubmit()], ['serve.example.net', true], 'what the list shows now is theirs to take');
+  // Only the order changed meanwhile: the one they saw stays.
+  given = ['home.example.org', 'serve.example.net'];
+  await p.submitReach();
+  assert.deepEqual(sent.map((b) => b.domain), ['serve.example.net']);
 });
 
 it('coming back while the address is ready: nobody is carried off behind the page, and after Go on it is counted down in sight', (t) => {
@@ -623,4 +643,60 @@ it('something that is no name, no way and no picture is not taken up', async () 
   kept[p._begunKey()] = JSON.stringify({ name: 'Maya', on: 'yes', way: 'elsewhere', picture: { own: 'x) url(//out.example', hue: 'red', photo: true } });
   const again = (await load()).p;
   assert.deepEqual([again.step, again.nameDraft, again.reachChoice, again.picture.own, again.picture.hue, again.picture.photo], [1, 'Maya', p.reachChoice, '', 262, false]);
+});
+
+/** Auto's part of the page (your-auto.js), as far as the page speaks to it. */
+function autoOnThePage() {
+  const heard = [];
+  const node = (name) => ({ name, has: [], appendChild(x) { this.has.push(x.name); } });
+  global.document.createElement = () => node('Auto');
+  window.AutoMoves = {};
+  window.AutonomyYourAuto = {
+    defaults: () => ({ figure: 'flame', voice: 'walt' }),
+    mount: (host, state, changed, folded) => {
+      assert.equal(folded, true, 'the choice opens at a tap');
+      heard.push(['made', state.figure, state.voice]);
+      return { greet: () => heard.push('speaks'), stop: () => heard.push('stops'), choose: (voice) => { state.voice = voice; changed(state); } };
+    },
+    save: async (state) => { heard.push(['kept', state.figure, state.voice]); },
+  };
+  return { heard, node };
+}
+
+it('Auto speaks inside the tap on Get started, before its page is drawn, and what is chosen reaches the account', async () => {
+  const load = loads();
+  let { p } = await load();
+  let { heard, node } = autoOnThePage();
+  p.yourAuto = true; p._autoLoads = Promise.resolve();
+  p.getStarted();
+  assert.deepEqual(heard, [['made', 'flame', 'walt'], 'speaks'], 'synchronously: later no browser lets it');
+  const place = node('');
+  await p.placeAuto(place);
+  assert.deepEqual([place.has, heard.length], [['Auto'], 2], 'the one that speaks is the one that is placed');
+  p._auto.choose('pip');
+  p = (await load()).p;
+  ({ heard, node } = autoOnThePage());
+  p.yourAuto = true; p._autoLoads = Promise.resolve();
+  await p.placeAuto(node(''));
+  assert.deepEqual(heard, [['made', 'flame', 'pip']], 'loaded anew before a name was given: the choice is there, and it stays quiet');
+  p.nameDraft = 'Maya Chen'; p.nameContinue();
+  assert.equal(heard.pop(), 'stops');
+  let kept; ({ p, kept } = await load());
+  ({ heard } = autoOnThePage());
+  p.yourAuto = true;
+  await p.beginHeld();
+  assert.deepEqual([heard, p._begunKey() in kept], [[['kept', 'flame', 'pip']], false]);
+});
+
+it('switched off, or without its script, the page is the page without Auto', async () => {
+  for (const [on, script] of [[false, true], [true, false]]) {
+    const { p } = await loads()();
+    const { heard, node } = autoOnThePage();
+    if (!script) delete window.AutonomyYourAuto;
+    p.yourAuto = on; p._autoLoads = Promise.resolve();
+    p.getStarted(); await p.placeAuto(node(''));
+    p.nameDraft = 'Maya Chen'; p.nameContinue();
+    await p.beginHeld();
+    assert.deepEqual([heard, p.heldUnfinished], [[], true]);
+  }
 });

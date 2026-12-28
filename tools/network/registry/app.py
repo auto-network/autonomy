@@ -853,8 +853,11 @@ def create_app(
     def has_grant(org: str) -> bool:
         return grants.for_org(org).priority
 
+    from .room import Room
+    visits_room = Room(store, abuse_limiter)
+    app.state.room = visits_room
     totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path,
-                           ours=has_grant)
+                           ours=has_grant, room=visits_room)
     app.state.totals = totals
     from .pair_rate import ORG_RATE
     from .usage import KEEP_DAYS, OrgUsage
@@ -2441,7 +2444,7 @@ def create_app(
     @app.on_event("startup")
     async def _start_background():
         app.state.background = [
-            asyncio.create_task(enforce_forever(hub, store, host_routes, switches)),
+            asyncio.create_task(enforce_forever(hub, store, host_routes, switches, visits_room)),
             asyncio.create_task(totals.run()),
             asyncio.create_task(usage.run()),
             asyncio.create_task(retention.run(store, now_fn)),
@@ -2513,7 +2516,7 @@ def create_app(
         # Anybody may ask, and the answer sums a whole table: worked out once
         # in ROOM_ANSWER_S, however many ask.
         if room_answer.get("until", 0) <= time.monotonic():
-            low = running_low(store, db_path)
+            low = running_low(store, db_path, visits_room)
             if low:
                 logging.getLogger("registry.room").warning("running low: %s", ", ".join(low))
             room_answer.update(ok=not low, until=time.monotonic() + ROOM_ANSWER_S)

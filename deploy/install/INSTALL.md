@@ -280,9 +280,10 @@ Hand the link to the user only; do not enter the code for them.
 **Get started** leads through the set-up in the browser. In this order, the user
 
 1. gives their name, and a picture if they like;
-2. chooses how they reach the dashboard: **Autonomy Network** (an address at
-   auto.network), **This computer only**, or **My Tailnet**. For the address they
-   choose a name that anybody may see; their own is proposed. Autonomy Network asks
+2. finds the dashboard a home: **Autonomy Network** (a public address),
+   **Tailscale / Private VPN**, or **Local machine only**. For a public address they
+   choose a domain, then a name that anybody may see, with a subdomain; their own
+   name is proposed. Autonomy Network asks
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever
@@ -302,7 +303,7 @@ same browser, the set-up goes on where it stopped. In another browser it needs t
 recovery code, once that is saved. Never advise "Start again" or a new
 installation because a page was closed.
 
-**My Tailnet** needs HTTPS in Tailscale for this computer first
+**Tailscale / Private VPN** needs HTTPS in Tailscale for this computer first
 (`tailscale serve`). The set-up doesn't check it. Without it their browser shows a
 certificate warning at that address, or nothing.
 

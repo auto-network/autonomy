@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import re
 import uuid as _uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Coroutine, Dict, List, NamedTuple, Optional, Tuple
 
@@ -529,6 +531,8 @@ class Tunnel:
         self.streams: Dict[str, Stream] = {}
         #: How often this connection asked for a name of its own (names.py).
         self.name_asks = None
+        self.zone_asks = None
+        self.zone_lookups: set = set()  # zone claims still being looked up
         self._send_lock = asyncio.Lock()
         self._background_tasks: set[asyncio.Task] = set()
 
@@ -1087,6 +1091,19 @@ async def _close_quietly(ws: WebSocket, code: int, reason: str = "") -> None:
             await ws.close(code=code)
 
 
+#: Longer than a connector takes for its proof before it says hello
+#: (relaykit/connector.py HANDSHAKE_TIMEOUT_S).
+TUNNEL_HELLO_TIMEOUT_S = 60.0
+#: How long the goodbye to a line may take.
+CLOSE_TIMEOUT_S = 10.0
+_closing: set = set()
+
+
+async def _close_within(ws: WebSocket, code: int, reason: str = "") -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(_close_quietly(ws, code, reason), CLOSE_TIMEOUT_S)
+
+
 # -- auto-0zdky: serving hostname ownership + live leases ------------------
 
 #: The delegated serving zone every registered hostname must live under.
@@ -1153,6 +1170,14 @@ class ZoneValidationError(Exception):
     """A zone claim that fails closed."""
 
 
+class ZoneUnknown(ZoneValidationError):
+    """Its records couldn't be read just now, so they prove nothing either way."""
+
+
+class _NotCertain(Exception):
+    """An active zone would be lost on answers that weren't made certain."""
+
+
 def validate_org_zone(zone: str, *, allow_managed: bool = False) -> str:
     """Normalize and bound an org zone name: lowercase FQDN without a
     trailing dot, at least three labels, never the base zone, never under
@@ -1171,9 +1196,9 @@ def validate_org_zone(zone: str, *, allow_managed: bool = False) -> str:
         raise ZoneValidationError("a delegated zone needs at least three labels")
     if any(_ZONE_LABEL_RE.match(label) is None for label in labels):
         raise ZoneValidationError("zone carries a malformed label")
-    if zone == SERVE_BASE_DOMAIN or zone.endswith("." + SERVE_BASE_DOMAIN) \
-            or zone == "auto.network" or zone.endswith(".auto.network"):
-        raise ZoneValidationError("zone must be outside auto.network")
+    from .domains import is_platform_name
+    if is_platform_name(zone):
+        raise ZoneValidationError("zone must be outside the network's own domains")
     return zone
 
 
@@ -1197,7 +1222,7 @@ def verify_zone_binding(zone: str, org: str, binding_kind: str, *,
     try:
         delegated = {str(n).rstrip(".").lower() for n in lookup("delegation", zone)}
     except Exception as exc:
-        raise ZoneValidationError(f"delegation lookup failed: {exc}") from exc
+        raise ZoneUnknown(f"delegation lookup failed: {exc}") from exc
     if binding_kind == "ns-token":
         # Every name server in the delegation must carry THIS org's id: a
         # foreign server in the set would mean the zone is not ours alone.
@@ -1217,7 +1242,7 @@ def verify_zone_binding(zone: str, org: str, binding_kind: str, *,
     try:
         strings = [str(s) for s in lookup("txt", binding_name)]
     except Exception as exc:
-        raise ZoneValidationError(f"binding lookup failed: {exc}") from exc
+        raise ZoneUnknown(f"binding lookup failed: {exc}") from exc
     wanted = f"autonomy-org={org}"
     if not any(s.strip().strip('"') == wanted for s in strings):
         raise ZoneValidationError(
@@ -1226,9 +1251,11 @@ def verify_zone_binding(zone: str, org: str, binding_kind: str, *,
 
 
 def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
-                  store: RegistryStore, now: int, *, lookup=None) -> dict:
+                  store: RegistryStore, now: int, *, lookup=None,
+                  host_routes: "HostRoutes | None" = None, certain: bool = True) -> dict:
     """serve.zone.claim / serve.zone.release on the authenticated org tunnel.
-    Identity is the tunnel's org; the body never names one."""
+    Identity is the tunnel's org; the body never names one. An active zone is
+    lost only on *certain* answers (dns_lookup); _NotCertain asks for them."""
     if CAP_HOST_LEASE not in tunnel.caps:
         raise _CtrlError("not-authorized")
     if not isinstance(args, dict) or set(args) != _ZONE_OP_ARGS[op]:
@@ -1255,26 +1282,111 @@ def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
         store.set_serve_zone_state(zone, "revoked", now=now)
         return {"zone": zone, "state": "revoked"}
     binding_kind = args["binding_kind"]
+    row = store.get_serve_zone(zone)
+    mine = row is not None and row["org_uuid"] == tunnel.org
     try:
         value = verify_zone_binding(zone, tunnel.org, binding_kind, lookup=lookup)
     except ZoneValidationError as exc:
-        # Record the failed claim so the operator can see WHY, then refuse.
-        try:
-            store.upsert_serve_zone(
-                zone, org=tunnel.org, binding_kind=str(binding_kind)[:32],
-                binding_value="", state="pending", now=now,
-            )
-        except ValueError:
-            raise _CtrlError("zone-owned-elsewhere") from exc
+        # Nothing is kept for a claim without proof. An organization's own
+        # active zone waits again once its records are really gone, and stays
+        # when they only couldn't be read.
+        if isinstance(exc, ZoneUnknown):
+            raise _CtrlError(f"zone-unknown: {exc}") from exc
+        if mine and row["state"] == "active" and row["binding_kind"] == binding_kind:
+            if not certain:
+                raise _NotCertain from exc
+            store.set_serve_zone_state(zone, "pending", now=now)
         raise _CtrlError(f"zone-unverified: {exc}") from exc
+    # The proof decides. Another organization keeps the zone only while its
+    # own records still stand, or while nobody can tell.
+    if row is not None and not mine and row["state"] == "active":
+        try:
+            verify_zone_binding(zone, row["org_uuid"], row["binding_kind"], lookup=lookup)
+        except ZoneUnknown as exc:
+            raise _CtrlError("zone-owned-elsewhere") from exc
+        except ZoneValidationError as exc:
+            if not certain:
+                raise _NotCertain from exc
+        else:
+            raise _CtrlError("zone-owned-elsewhere")
     try:
-        row = store.upsert_serve_zone(
-            zone, org=tunnel.org, binding_kind=binding_kind,
-            binding_value=value, state="active", now=now, verified_at=now,
-        )
+        row, ended = store.prove_serve_zone(
+            zone, org=tunnel.org, instead_of=None if row is None else row["org_uuid"],
+            binding_kind=binding_kind, binding_value=value, now=now)
     except ValueError as exc:
         raise _CtrlError("zone-owned-elsewhere") from exc
+    for reservation in ended if host_routes is not None else ():
+        host_routes.forget(reservation)
     return {"zone": zone, "state": row["state"], "verified_at": row["verified_at"]}
+
+
+#: Zone claims ask servers that other people run, which may answer slowly or
+#: never. They are asked beside the relay's own loop, by these few threads.
+_ZONE_LOOKUPS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="zone-lookup")
+ZONE_ASKS_AT_ONCE = 2
+ZONE_ASKS_PER_SECOND, ZONE_ASKS_BURST = 0.2, 20
+
+
+def _zone_questions(tunnel: "Tunnel", op: object, args: object,
+                    store: RegistryStore) -> list:
+    """The records a zone claim has to be held against: none for a request
+    that is refused, or answered, without them."""
+    from .domains import is_managed_domain
+
+    if op != "serve.zone.claim" or CAP_HOST_LEASE not in tunnel.caps \
+            or not isinstance(args, dict) or set(args) != _ZONE_OP_ARGS[op] \
+            or args["binding_kind"] not in ZONE_BINDING_KINDS:
+        return []
+    try:
+        zone = validate_org_zone(args["zone"], allow_managed=True)
+    except ZoneValidationError:
+        return []
+    if is_managed_domain(zone):
+        return []
+    row = store.get_serve_zone(zone)
+    asked = [("delegation", zone)]
+    if "parent-txt" in (args["binding_kind"], row and row["binding_kind"]):
+        asked.append(("txt", f"{ZONE_BINDING_LABEL}.{zone.split('.', 1)[1]}"))
+    return asked
+
+
+async def _look_up(questions: list, *, certain: bool, until: float):
+    """Ask them all, and return the ``lookup`` that hands out the answers."""
+    from tools.network.registry import dns_lookup
+
+    loop = asyncio.get_running_loop()
+    answers = dict(zip(questions, await asyncio.gather(
+        *(loop.run_in_executor(_ZONE_LOOKUPS, functools.partial(
+            dns_lookup.look, *question, certain=certain, until=until))
+          for question in questions),
+        return_exceptions=True)))
+
+    def lookup(kind: str, name: str) -> list:
+        answer = answers.get((kind, name), LookupError("not asked"))
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    return lookup
+
+
+async def _zone_claim(tunnel: "Tunnel", args: dict, store: RegistryStore, now: int,
+                      questions: list, host_routes: "HostRoutes | None") -> dict:
+    """A claim, looked up once, and once more with certainty before an active
+    zone is lost on it. One limit holds for both."""
+    from time import monotonic
+
+    from .dns_lookup import LOOK_SECONDS
+
+    until = monotonic() + LOOK_SECONDS
+    for certain in (False, True):
+        lookup = await _look_up(questions, certain=certain, until=until)
+        try:
+            return _ctrl_zone_op(tunnel, "serve.zone.claim", args, store, now,
+                                 lookup=lookup, host_routes=host_routes, certain=certain)
+        except _NotCertain:
+            continue
+    raise _CtrlError("zone-unknown")
 
 
 def zone_reservation_id(zone: str, app_label: str) -> str:
@@ -2154,32 +2266,41 @@ def _adds_a_row(tunnel: "Tunnel", op: object, args: object, store: RegistryStore
         row = store.get_serve_zone(args["zone"]) if isinstance(args.get("zone"), str) else None
         return row is None or row["org_uuid"] != tunnel.org
     if op == "serve.name.claim":
-        return all((name, owner) != (args.get("name"), tunnel.org)
-                   for name, owner, _state in store.names_given())
+        from .names import BASE_DOMAIN, domain_of
+        asked = domain_of(args.get("name"), args.get("under", BASE_DOMAIN))
+        return all((domain, owner) != (asked, tunnel.org)
+                   for domain, owner, _state in store.names_given())
     return False
 
 
-def _may_ask_for_names(tunnel: "Tunnel") -> bool:
+def _may_ask(tunnel: "Tunnel", bucket: str, per_second: float, burst: int) -> bool:
     from time import monotonic
 
     from .abuse import ByteLimit, _TokenBucket
-    from .names import ASKS_BURST, ASKS_PER_SECOND
 
-    limit, now = ByteLimit(ASKS_PER_SECOND, ASKS_BURST), monotonic()
-    if tunnel.name_asks is None:
-        tunnel.name_asks = _TokenBucket(limit, now)
-    tunnel.name_asks.refill(limit, now)
-    if tunnel.name_asks.tokens < 1:
+    limit, now = ByteLimit(per_second, burst), monotonic()
+    if getattr(tunnel, bucket) is None:
+        setattr(tunnel, bucket, _TokenBucket(limit, now))
+    left = getattr(tunnel, bucket)
+    left.refill(limit, now)
+    if left.tokens < 1:
         return False
-    tunnel.name_asks.tokens -= 1
+    left.tokens -= 1
     return True
+
+
+def _asked(task: "asyncio.Task") -> None:
+    """A connection that ended before its answer is nothing to report."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.info("a zone claim's answer found no connection: %s", task.exception())
 
 
 def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
                   store: RegistryStore, now: int,
                   host_routes: "HostRoutes | None" = None) -> dict:
     """serve.name.check / serve.name.claim: a person asks for a name of their
-    own (names.py). serve.name.give-back: the name of a set-up that was never
+    own (names.py), *under* one of the endings we give names under; without
+    that it's the first. serve.name.give-back: the name of a set-up that was never
     finished; without a ticket it's only asked. Whose a name is or becomes is
     the connection's own organization, which the request can't name. For people only: an organization has many
     members, and any of them could use up its one name."""
@@ -2187,46 +2308,49 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
 
     if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
         raise _CtrlError("not-authorized")
-    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket"}:
+    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket", "under"}:
+        raise _CtrlError("bad-request")
+    under = args.get("under", names.BASE_DOMAIN)
+    if under not in names.NAME_DOMAINS:
         raise _CtrlError("bad-request")
     ticket = names.ticket_mark(args["ticket"]) if "ticket" in args else None
     if "ticket" in args and ticket is None:
         raise _CtrlError("bad-request")
-    if not _may_ask_for_names(tunnel):
+    if not _may_ask(tunnel, "name_asks", names.ASKS_PER_SECOND, names.ASKS_BURST):
         raise _CtrlError("too-fast")
     name = args["name"]
+    asked = names.domain_of(name, under) if isinstance(name, str) else ""
     if op == "serve.name.give-back":
         # Without a ticket it only says whether it could be.
         why, ended = store.give_name_back(
-            names.domain_of(name) if isinstance(name, str) else "", org=tunnel.org,
-            ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
+            asked, org=tunnel.org, ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
         for reservation in ended if host_routes is not None else ():
             host_routes.forget(reservation)
         return {"name": name, "can": why is None, "why": why,
                 "given_back": why is None and ticket is not None}
     kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
-    given = store.names_given(
-        asked=names.domain_of(name) if isinstance(name, str) else "", **kept)
-    mine = next((n for n, owner, state in given
-                 if owner == tunnel.org and state != names.GIVEN_BACK), None)
+    given = store.names_given(asked=asked, **kept)
+    mine = names.held(tunnel.org, given, under)
     if op == "serve.name.check":
-        why = names.refusal(name, tunnel.org, given)
+        why = names.refusal(name, tunnel.org, given, under)
     else:
-        why = names.own_rule(name) if name != mine else None
+        why = names.own_rule(name, under) if asked != mine else None
         if why is None:
             why = store.claim_name(
-                names.domain_of(name), org=tunnel.org, now=now, **kept,
-                refusal=lambda current: names.refusal(name, tunnel.org, current))
-            mine = name if why is None else mine
-    return {"name": name, "free": why is None, "why": why, "mine": mine,
-            "zone": names.domain_of(name) if why is None else None}
+                asked, org=tunnel.org, now=now, **kept,
+                refusal=lambda current: names.refusal(name, tunnel.org, current, under))
+            mine = asked if why is None else mine
+    label, _, ending = (mine or "").partition(".")
+    return {"name": name, "free": why is None, "why": why, "mine": label or None,
+            "mine_under": ending or None, "zone": asked if why is None else None,
+            "endings": list(names.NAME_DOMAINS)}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
                              store: RegistryStore, base_url: str,
                              now: int, turn_issuer=None,
                              host_routes: "HostRoutes | None" = None,
-                             directed_streams=None) -> None:
+                             directed_streams=None, looking: bool = False) -> None:
     """Parse one control request and reply on the control channel. A
     malformed payload raises FrameError (drops the tunnel); a clean op
     failure replies {ok: false} and leaves the tunnel up."""
@@ -2261,7 +2385,26 @@ async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
         elif op in _HOST_OP_ARGS:
             result = _ctrl_host_op(tunnel, op, args, host_routes)
         elif op in _ZONE_OP_ARGS:
-            result = _ctrl_zone_op(tunnel, op, args, store, now)
+            questions = _zone_questions(tunnel, op, args, store)
+            if questions and not looking:
+                # The answer follows on its own; this organization's other
+                # traffic and everybody else's go on meanwhile.
+                if len(tunnel.zone_lookups) >= ZONE_ASKS_AT_ONCE or not _may_ask(
+                        tunnel, "zone_asks", ZONE_ASKS_PER_SECOND, ZONE_ASKS_BURST):
+                    raise _CtrlError("too-fast")
+
+                async def answer_later() -> None:
+                    await _handle_ctrl_frame(
+                        tunnel, payload, store, base_url, now,
+                        host_routes=host_routes, looking=True)
+
+                asking = asyncio.create_task(answer_later())
+                tunnel.zone_lookups.add(asking)
+                asking.add_done_callback(tunnel.zone_lookups.discard)
+                asking.add_done_callback(_asked)
+                return
+            result = (await _zone_claim(tunnel, args, store, now, questions, host_routes)
+                      if questions else _ctrl_zone_op(tunnel, op, args, store, now))
         elif op in _NAME_OPS:
             result = _ctrl_name_op(tunnel, op, args, store, now, host_routes)
         elif op in _DNS01_ARGS:
@@ -2375,7 +2518,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
     """Handle one dashboard tunnel connection for its whole lifetime."""
     await websocket.accept()
     try:
-        raw_hello = await websocket.receive_text()
+        raw_hello = await asyncio.wait_for(websocket.receive_text(), TUNNEL_HELLO_TIMEOUT_S)
+    except TimeoutError:
+        await _close_within(websocket, CLOSE_UNAUTHENTICATED, "no hello")
+        return
     except (WebSocketDisconnect, KeyError, RuntimeError):
         return
     try:
@@ -2431,7 +2577,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
         # leases fail closed immediately — never silently migrated.
         if host_routes is not None:
             host_routes.drop_connection(replaced)
-        await _close_quietly(replaced.ws, CLOSE_REPLACED)
+        # Beside the answer, not before it: the old line may be a dead one.
+        closing = asyncio.create_task(_close_within(replaced.ws, CLOSE_REPLACED))
+        _closing.add(closing)
+        closing.add_done_callback(_closing.discard)
     # Every accepted hello is v2 or v3 now, so the reply always carries the
     # negotiated capabilities; there is no versionless branch left.
     await websocket.send_json({

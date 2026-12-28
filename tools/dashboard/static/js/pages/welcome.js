@@ -71,6 +71,8 @@ function welcomeApp() {
     fleetSync: false,
     // The set-up in the new order (onboarding.new_order, read by the server).
     newOrder: false,
+    yourAuto: false,       // onboarding.auto: Auto speaks on the name page and is chosen there
+    auto: null,            // {figure, voice}, once there is something to keep
     // New order: the name given at step 1 before any key exists, the picture
     // chosen beside it, and whether the account is still unfinished (its key
     // held until the password is saved at the final address).
@@ -255,7 +257,8 @@ function welcomeApp() {
       // Never behind a page that stands before the steps (coming back): the
       // countdown is seen only at its step, and whoever is typing a recovery
       // code would be carried off. It begins when that page has gone.
-      if (this.comeBack || this.handoffTimer || !this.handoffReady()) return;
+      // The walk's page says the address is ready and waits for the tap.
+      if (this.walkScreen || this.comeBack || this.handoffTimer || !this.handoffReady()) return;
       this.handoffSeconds = 5;
       this.handoffTimer = setInterval(function () {
 
@@ -430,6 +433,8 @@ function welcomeApp() {
       try { this.fleetEnrollment = JSON.parse(data.fleetEnrollment || 'null'); } catch (e) {}
       this.fleetSync = data.fleetSync === 'true';
       this.newOrder = data.newOrder === 'true';
+      this.yourAuto = data.yourAuto === 'true';
+      if (this.yourAuto) this.loadAuto();
       try { this.localStoreSlugs = JSON.parse(data.localStoreSlugs || '[]'); } catch (e) {}
       // A finish is recorded only while set-up is open: the operator's own
       // /welcome (start=1, assistant=1) never writes one.
@@ -473,6 +478,7 @@ function welcomeApp() {
       try { this.splashSeen = localStorage.getItem(this._splashKey()) === '1'; } catch (e) {}
       try { if (localStorage.getItem(this._vaultSeenKey()) === '1' && !this.vaultRemote) this.vaultRemote = 'seen'; } catch (e) {}
       this.takeUpBegun();
+      if (this.walkBegin) this.walkBegin();
       if (this.comeBackHolds) this.comeBackHolds();
       // New order: the hold a link brought is taken out of the address line
       // before anything asks how the set-up stands.
@@ -685,6 +691,7 @@ function welcomeApp() {
         if (!body || !body.state || whose !== (this.heldName || this.userName || '')) return;
         this.names = { state: body.state, domains: body.domains && body.domains.length ? body.domains : null, mine: body.mine || null };
         if (body.state === 'ready') this.reachRegistered = true;
+        if (body.mine) this.reachUnder = '';              // theirs stands under the first one
         var name = body.mine || (this.reachNameTyped ? this.reachName : body.suggested || '');
         if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
       } catch (e) { /* asked again with Continue */ }
@@ -696,8 +703,7 @@ function welcomeApp() {
     // One question about the name as it stands there. No answer before the
     // network is connected says nothing against it; afterwards it is 'unknown'.
     async askReachName(name) {
-      var url = '/api/network/remote-access/name?name=' + encodeURIComponent(name);
-      if (this.reachEnding() !== this.reachEndings()[0]) url += '&domain=' + encodeURIComponent(this.reachEnding());
+      var url = '/api/network/remote-access/name?name=' + encodeURIComponent(name) + '&domain=' + encodeURIComponent(this.reachEnding());
       try {
         var response = await fetch(url, { cache: 'no-store' });
         var answer = response.ok ? await response.json().catch(function () { return null; }) : null;
@@ -729,8 +735,18 @@ function welcomeApp() {
       this.reachAskingNames = true;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       try {
+        var shown = this.reachEnding();
         await this.loadNames();
         if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
+        if (this.names && this.names.state === 'ready' && !this.names.mine) {
+          // Another ending than the one they saw is never taken in silence.
+          if (this.reachEndings().indexOf(shown) < 0) {
+            this.reachUnder = '';
+            this.reachNameCheck = { name: this.reachNameWanted(), state: 'ending' };
+            return false;
+          }
+          this.reachUnder = shown;
+        }
         var name = this.reachNameWanted(), waits = [0].concat(this.reachNameRetryMs), answer = { name: name, state: 'unknown' };
         for (var i = 0; name && answer.state === 'unknown' && i < waits.length; i++) {
           if (waits[i]) await new Promise(function (r) { setTimeout(r, waits[i]); });
@@ -746,10 +762,12 @@ function welcomeApp() {
       if (!this.reachNameWanted()) return this.names ? 'At least six characters: small letters, digits and dashes.' : '';
       var c = this.reachNameCheck;
       if (!c) return 'Checking…';
-      if (c.state === 'not_asked') return 'Checked for availability after you connect.';
+      if (c.state === 'not_asked') return 'Anyone can see this name. Checked for availability after you connect.';
       if (c.state === 'free') return 'Free.';
       if (c.state === 'yours') return 'This is your name.';
       if (c.state === 'taken') return 'Taken. Try another.';
+      if (c.state === 'ending' && this.reachEndings().length === 1) return 'This network only offers ' + this.reachEnding() + '. Continue with it?';
+      if (c.state === 'ending') return 'That domain can\u2019t be had here. Choose another.';
       if (c.state === 'refused') return {
         short: 'At least six characters.',
         letters: 'Small letters, digits and dashes only.',
@@ -791,6 +809,7 @@ function welcomeApp() {
       if (this.reachChoice === 'autonomy') {
         var machine = (this.reachMachine || '').trim().toLowerCase();
         var machineOk = !machine || this.reachMayPass(this.reachMachineCheck, machine);
+        if (this.homeKind === 'own') return machineOk && this.homeOwnOk();
         var check = this.reachNameCheck;
         return machineOk && !!this.reachNameWanted() && !!check && check.state !== 'taken' && check.state !== 'refused';
       }
@@ -866,7 +885,9 @@ function welcomeApp() {
           this.reachBusy = false;
           return;
         }
-        var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
+        var ask = { reason: 'reach' };
+        if (this.newOrder && this.walkCount) ask.count = this.walkCount();
+        var choice = await window.AutonomyRegistry.offer(ask);
         if (choice === 'back') {      // Go back: the choices as they were, nothing recorded
           this.reachCheckAgain();
           this.reachBusy = false;
@@ -879,15 +900,23 @@ function welcomeApp() {
         }
         this.reachRegistered = true;
       }
-      if (this.reachChoice === 'autonomy' && !(await this.reachNameHad())) {
+      // One's own domain: the records first, then the address under it.
+      var own = this.reachChoice === 'autonomy' && this.homeKind === 'own';
+      if (own && !(this.homeRecords && this.homeRecords.state === 'found' && this.homeRecords.domain === this.homeOwnDomain())) {
+        this.homePanel = 'dns';
+        this.reachBusy = false;
+        return;
+      }
+      if (this.reachChoice === 'autonomy' && !own && !(await this.reachNameHad())) {
         this.reachBusy = false;
         return;
       }
       var body = { mode: this.reachChoice };
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
-      if (this.reachChoice === 'autonomy') {
+      if (own) body.own_domain = this.homeOwnDomain();
+      else if (this.reachChoice === 'autonomy') {
         body.name = this.reachNameWanted();
-        if (this.reachEnding() !== this.reachEndings()[0]) body.domain = this.reachEnding();
+        body.domain = this.reachEnding();
       }
       if (this.reachChoice === 'tailscale') body.origin = this.reachOrigin.trim();
       try {
@@ -906,10 +935,18 @@ function welcomeApp() {
             name_needed: 'Choose a name first.',
           }[payload.error] || 'Can\u2019t check names right now. Try again.');
         }
+        if (own && /^zone_/.test(String(payload.error || ''))) {
+          // The records are gone, or it's somebody else's by now: they are asked for again.
+          this.homeRecords = null;
+          this.homePanel = 'dns';
+          this.homeCheckAgain();
+          return;
+        }
         if (!response.ok || payload.ok === false) {
           throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
         }
         this.reach = Object.assign({ recorded: true }, payload.remote_access);
+        if (own) this.homeKeepOwn(false);
         this.reachStatus = null;
         if (this.reachChoice === 'autonomy') this.startReachPolling();
         if (this.reachChoice === 'tailscale') this.startHandoffCountdown();
@@ -999,6 +1036,7 @@ function welcomeApp() {
     _splashKey() { return 'autonomy.welcome.splashSeen:' + location.host; },
     getStarted() {
       try { localStorage.setItem(this._splashKey(), '1'); } catch (e) {}
+      if (this.newOrder) this.makeAuto(true);
       this.splashSeen = true;
       if (!this.newOrder) this.beginIdentity();   // new order: the name page, no overlay
     },
@@ -1042,7 +1080,7 @@ function welcomeApp() {
     // the current one ticked, in the order they come.
     railRows() {
       var order = this.newOrder && this.step !== 3 ? [1, 2, 'ways', 'vault', 4, 5] : [1, 2, 3, 'vault', 4, 5];
-      var labels = { 1: 'You', 2: 'Reach your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
+      var labels = { 1: 'You', 2: 'A home for your dashboard', 3: 'Secure your account', ways: 'Three ways back in',
                      vault: 'Your vault', 4: 'Create an organization', 5: 'Software updates' };
       var self = this, now = order.indexOf(this.step);
       return order.filter(function (id) { return id !== 'vault' || self.showVault(); }).map(function (id) {
@@ -1327,7 +1365,7 @@ function welcomeApp() {
     _begunKey() { return 'autonomy.welcome.begun:' + location.host; },
     keepBegun() {
       if (!this.newOrder || this.hasIdentity) return;
-      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null };
+      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null, auto: this.auto || null };
       try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (e) {
         // A photo may be too large to be kept; the rest isn't.
         if (kept.picture) kept.picture = Object.assign({}, kept.picture, { own: '', photo: false });
@@ -1338,6 +1376,8 @@ function welcomeApp() {
       if (!this.newOrder) return;
       var kept = null;
       try { kept = JSON.parse(localStorage.getItem(this._begunKey()) || 'null'); } catch (e) { /* none */ }
+      var a = kept && kept.auto;
+      if (a && typeof a.figure === 'string' && typeof a.voice === 'string') this.auto = { figure: a.figure, voice: a.voice };
       if (!kept || typeof kept.name !== 'string' || !kept.name) return;
       this.nameDraft = kept.name;
       if (kept.on === true) { this.heldName = kept.name; this.userName = kept.name; }
@@ -1356,6 +1396,7 @@ function welcomeApp() {
       if (!name) return;
       this.heldName = name;
       this.userName = name;
+      if (this._auto) this._auto.stop();
       if (this.picture) this.picture.name = name;
       this.keepBegun();
       this.loadNames();
@@ -1369,6 +1410,40 @@ function welcomeApp() {
       if (!this.picture) this.picture = P.defaults(this.nameDraft);
       var drawn = P.mount(host, this.picture);
       this.$watch('nameDraft', (v) => { this.picture.name = v; drawn.show(); });
+    },
+    // Its files are loaded only where it is shown, while the splash stands,
+    // so that it is there at the tap. One that doesn't come: no Auto.
+    loadAuto() {
+      if (!this._autoLoads) this._autoLoads = new Promise(function (done) {
+        var own = document.querySelector('script[src*="/js/initials-picture.js"]');
+        var v = own && own.src.indexOf('?') > 0 ? own.src.slice(own.src.indexOf('?')) : '';
+        var style = document.createElement('link');
+        style.rel = 'stylesheet'; style.href = '/static/css/your-auto.css' + v;
+        document.head.appendChild(style);
+        ['lib/auto-moves.js', 'your-auto.js'].forEach(function (file) {
+          var s = document.createElement('script');
+          s.async = false; s.src = '/static/js/' + file + v; s.onload = s.onerror = file === 'your-auto.js' ? done : null;
+          document.head.appendChild(s);
+        });
+      });
+      return this._autoLoads;
+    },
+    // Auto on the name page (your-auto.js). It is made inside the tap on Get
+    // started, before the page it stands on is drawn: no browser lets it
+    // speak later. Without its script the page is the page without it.
+    makeAuto(speaks) {
+      var A = window.AutonomyYourAuto;
+      if (!this.yourAuto || !A || !window.AutoMoves || this._auto) return;
+      if (!this.auto) this.auto = A.defaults();
+      var host = document.createElement('div');
+      this._auto = A.mount(host, this.auto, () => this.keepBegun(), true);
+      this._auto.host = host;
+      if (speaks) this._auto.greet();
+    },
+    // It stands above the question, its choice folded away.
+    async placeAuto(place) {
+      if (this.yourAuto && !this._auto) { await this.loadAuto(); this.makeAuto(false); }
+      if (this._auto && place) place.appendChild(this._auto.host);
     },
     // The key, held until the password is saved (the key's part,
     // network-onboarding.js); the picture is stored once it exists.
@@ -1391,6 +1466,8 @@ function welcomeApp() {
         this.picture.name = this.heldName;
         P.save(this.picture).catch(function () { P.noteNotKept(true); });
       }
+      // Not kept, it is the one everybody begins with.
+      if (this.yourAuto && this.auto && window.AutonomyYourAuto) window.AutonomyYourAuto.save(this.auto).catch(function () {});
     },
 
     // Step 1 → the delivered identity ceremony (network-onboarding.js).
@@ -1399,7 +1476,8 @@ function welcomeApp() {
     },
     // Step 2 create → the delivered create-org screen (create-org.js).
     createOrg() {
-      return this.withScript('AutonomyCreateOrg', 'create', function (co) { return co.open({ entry: 'standalone' }); });
+      var count = this.newOrder && this.walkCount ? this.walkCount() : '';
+      return this.withScript('AutonomyCreateOrg', 'create', function (co) { return co.open({ entry: 'standalone', count: count }); });
     },
     // Step 2 join → the delivered stepped accept flow, carrying whatever
     // invitation context the URL holds (the bearer in #t= rides along and
@@ -1728,13 +1806,6 @@ function welcomeApp() {
       var host = (location.hostname || '').toLowerCase();
       return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
     },
-    hereOnlyLabel() {
-      return this.onItsComputer() ? 'This computer only' : 'Only the computer it runs on';
-    },
-    // The line follows the label: opened from a phone, 'this' would be the phone.
-    hereOnlyLine() {
-      return (this.onItsComputer() ? 'Only this machine can open Autonomy.' : 'Only the computer Autonomy runs on can open it.') + ' You can change this later.';
-    },
     assistantConnected(harness) {
       this.stopSigninWatch();
       this.signin = null;
@@ -1901,6 +1972,7 @@ function welcomeApp() {
         // The first session puts its first question on the front page, so
         // that is where the person goes, not the session's own view.
         this.forgetFirstSession();
+        if (this.walkSendWish) await this.walkSendWish();
         await this.recordFinished();
         location.assign('/summary');
         return;
@@ -1958,6 +2030,8 @@ function welcomeApp() {
       }
     },
   }, (typeof window !== 'undefined' && window.AutonomyWelcomeComeBack) || {},
+     (typeof window !== 'undefined' && window.AutonomyWelcomeHome) || {},
+     (typeof window !== 'undefined' && window.AutonomyWelcomeWalk) || {},
      (typeof window !== 'undefined' && window.AutonomyWelcomeWays) || {});
 }
 

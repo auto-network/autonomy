@@ -31,6 +31,7 @@ FLAGS = {
     "front_page.words_wide": (False, "a trial of a wider text box"),
     "disclosure.publish_gate": (False, "asks the operator of this project before a push"),
     "onboarding.new_order": (True, "the set-up asks for the password at the address where it will be used"),
+    "onboarding.auto": (False, "Auto speaks on the set-up's name page and its look and voice are chosen there"),
 }
 
 

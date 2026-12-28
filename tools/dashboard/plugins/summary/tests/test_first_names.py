@@ -98,4 +98,7 @@ def test_another_sections_name_is_not_taken_and_stays(page):
 def test_the_names_are_those_the_first_sessions_text_gives():
     text = (Path(runtime.__file__).parents[1] / "getting_started/settings/primer_getting_started.json").read_text()
     given = re.findall(r"MD'\\n# ([^\\]+)\\n", text) + re.findall(r'--section \\"([^"\\]+)\\"', text)
+    example = "Your trip"                    # how a question about their wish is named: by what it is about
+    assert example in given
+    given.remove(example)
     assert len(given) == 2 and {asks.slug(x, 48) for x in given} == set(quiet.FIRST_NAMES)

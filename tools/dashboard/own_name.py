@@ -1,4 +1,5 @@
-"""The person's own name on the network: ``maya12.serve.auto.network``.
+"""The person's own name on the network: ``maya12.serve.auto.network``, or
+``maya12.home.uni.lat``, under one of the endings the network gives names under.
 
 The registry decides (tools/network/registry/names.py); this asks it over the
 person's own connection and says what came back. That connection runs only
@@ -22,14 +23,15 @@ import time
 import unicodedata
 from typing import Callable
 
-from tools.graph.schemas.serve_zone import SERVE_BASE_DOMAIN
 from tools.network.registry import names
+from tools.network.registry.domains import NAME_DOMAINS
 
 logger = logging.getLogger(__name__)
 
 #: The endings a name can have, as the choice offers them. One is here only
 #: when the network's server really gives names out under it.
-DOMAINS = (SERVE_BASE_DOMAIN,)
+#: Once a name can stand under an ending, the ending stays.
+DOMAINS = NAME_DOMAINS
 
 SCOPE = "personal"
 #: How long the first question waits for the connection, and one while typing.
@@ -122,8 +124,16 @@ def state(display_name: object = None) -> dict:
         return answer
     # An empty name is nobody's: the answer only says that names exist.
     reply = _try("serve.name.check", "", FIRST_WAIT_S)
-    return {**answer, "state": "unknown" if reply is None else "ready",
-            "mine": (reply or {}).get("mine")}
+    if reply is None:
+        return {**answer, "state": "unknown"}
+    # An older server gives names under the first ending only and says none.
+    given = [domain for domain in DOMAINS if domain in (reply.get("endings") or DOMAINS[:1])]
+    mine, under = reply.get("mine"), reply.get("mine_under") or DOMAINS[0]
+    if mine is None and (known := recorded()):
+        mine, _, under = known.partition(".")       # theirs under another ending than the one asked for
+    if mine is not None and under in given:
+        given = [under, *(domain for domain in given if domain != under)]
+    return {**answer, "state": "ready", "domains": given, "domain": given[0], "mine": mine}
 
 
 def check(name: str, domain: str | None = None) -> dict:
@@ -134,16 +144,17 @@ def check(name: str, domain: str | None = None) -> dict:
               "state": "unknown", "reason": None, "mine": None}
     if not _registered():
         # The registry's own rule about the name itself (registry/names.py).
-        wrong = names.own_rule(name)
+        wrong = names.own_rule(name, domain)
         answer["state"], answer["reason"] = ("not_asked", None) if wrong is None \
             else _SAID.get(wrong, ("refused", None))
         return answer
-    reply = _try_with_ticket("serve.name.check", name, TYPING_WAIT_S)
+    reply = _try_with_ticket("serve.name.check", name, domain, TYPING_WAIT_S)
     if reply is None:
         return answer
     answer["mine"] = reply.get("mine")
     if reply.get("free"):
-        answer["state"] = "yours" if answer["mine"] == name else "free"
+        theirs = (answer["mine"], reply.get("mine_under") or DOMAINS[0]) == (name, domain)
+        answer["state"] = "yours" if theirs else "free"
     else:
         answer["state"], answer["reason"] = _SAID.get(reply.get("why"), ("refused", None))
     return answer
@@ -153,7 +164,8 @@ def _one_of_ours(domain: object) -> str:
     from tools.dashboard.service_publication import ServicePublicationError
 
     if domain is None:
-        return DOMAINS[0]
+        known = recorded()
+        return known.partition(".")[2] if known else DOMAINS[0]
     if domain not in DOMAINS:
         raise ServicePublicationError("domain_unknown", 400)
     return domain
@@ -165,11 +177,11 @@ def claim(name: str, domain: str | None = None) -> str:
     from tools.dashboard import service_publication
     from tools.dashboard.service_publication import ServicePublicationError
 
-    _one_of_ours(domain)
+    domain = _one_of_ours(domain)
     if not isinstance(name, str):
         raise ServicePublicationError("name_refused", 409)
     name = name.strip().lower()
-    reply = _try_with_ticket("serve.name.claim", name, FIRST_WAIT_S)
+    reply = _try_with_ticket("serve.name.claim", name, domain, FIRST_WAIT_S)
     if reply is None:
         raise ServicePublicationError("name_unavailable", 409)
     if not reply.get("free"):
@@ -183,11 +195,16 @@ def claim(name: str, domain: str | None = None) -> str:
 
 
 def recorded() -> str | None:
-    """The domain of the name this person has, as recorded here."""
-    from tools.dashboard import service_publication
+    """The domain of the name this person has, as recorded here. Of two, one
+    under each of the network's domains, the one this computer's address uses."""
+    from tools.dashboard import remote_access, service_publication
 
-    return next((row["zone"] for row in service_publication.list_zones(SCOPE)
-                 if row["binding_kind"] == "registry" and row["state"] == "active"), None)
+    zones = [row["zone"] for row in service_publication.list_zones(SCOPE)
+             if row["binding_kind"] == "registry" and row["state"] == "active"]
+    if len(zones) > 1:
+        host = remote_access._host_of(str((remote_access.current() or {}).get("origin") or ""))
+        return next((zone for zone in zones if host.endswith("." + zone)), zones[0])
+    return zones[0] if zones else None
 
 
 # -- a set-up that was never finished ----------------------------------------
@@ -210,15 +227,24 @@ def _tickets() -> dict:
         return {}
 
 
-def _try_with_ticket(op: str, name: str, wait_s: float) -> dict | None:
-    """A question about *name*, with the ticket if this computer gave it back.
-    A registry that knows no tickets is asked once more without."""
-    ticket = _tickets().get(name) if name else None
+def _under(domain: str) -> dict:
+    """Said only for another ending than the first: an older server knows none."""
+    return {} if domain == DOMAINS[0] else {"under": domain}
+
+
+def _ticket_key(name: str, domain: str) -> str:
+    return name if domain == DOMAINS[0] else f"{name}.{domain}"
+
+
+def _try_with_ticket(op: str, name: str, domain: str, wait_s: float) -> dict | None:
+    """A question about *name* under *domain*, with the ticket if this computer
+    gave it back. A registry that knows no tickets is asked once more without."""
+    ticket = _tickets().get(_ticket_key(name, domain)) if name else None
     if ticket is not None:
-        reply = _try(op, name, wait_s, ticket=ticket)
+        reply = _try(op, name, wait_s, ticket=ticket, **_under(domain))
         if reply is not None:
             return reply
-    return _try(op, name, wait_s)
+    return _try(op, name, wait_s, **_under(domain))
 
 
 def _keep_ticket(name: str, ticket: str) -> None:
@@ -230,11 +256,6 @@ def _keep_ticket(name: str, ticket: str) -> None:
         {"ticket": ticket, "given_back_at": time.time()}, org="machine")
 
 
-def _own_label() -> str | None:
-    zone = recorded()
-    return None if zone is None else zone.removesuffix("." + SERVE_BASE_DOMAIN)
-
-
 def give_back(*, only_ask: bool = False) -> str:
     """Call before an unfinished set-up starts again, while its person is still
     here; never for a finished one. ``"free"``: this computer can choose the
@@ -242,18 +263,20 @@ def give_back(*, only_ask: bool = False) -> str:
     or the network can't be asked). ``"none"``: there is no name. *only_ask*
     changes nothing. Never raises: starting again doesn't wait for this."""
     try:
-        name = _own_label()
-        if name is None:
+        zone = recorded()
+        if zone is None:
             return "none"
-        ticket = _tickets().get(name)
-        args = {}
+        name, _, domain = zone.partition(".")
+        key = _ticket_key(name, domain)
+        ticket = _tickets().get(key)
+        args = _under(domain)
         if not only_ask:
             # Kept here first: a ticket nobody holds would lock the name. And
             # one that is here is never replaced: after a try that broke off
             # it may be the only one that fits.
             if ticket is None:
                 ticket = secrets.token_hex(32)
-                _keep_ticket(name, ticket)
+                _keep_ticket(key, ticket)
             args["ticket"] = ticket
         reply = _try("serve.name.give-back", name, FIRST_WAIT_S, **args) or {}
         if only_ask and (reply.get("can") is True

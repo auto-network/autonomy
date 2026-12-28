@@ -525,6 +525,10 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
   .ob-theme .ob-coderow .ob-btn { flex: 1 1 0; min-height: 48px; }
 }
 
+/* Auto above the question (your-auto.js). Its sentence is given the lines the
+   longest one takes at this width. */
+.ob-theme .ob-auto { margin: 12px 0 22px; }
+@media (min-width: 900px) { .ob-theme .ob-auto .ya-said { min-height: 4.05em; } }
 /* Your picture (initials-picture.js): the circle, its colour and size, the
    typefaces (the faces declared at the top). As in the set-up's drawing. */
 .ob-theme .ob-picture { margin: 18px 0 22px; }
@@ -564,3 +568,40 @@ html.welcome-shell body:not(:has([data-testid="welcome"])) header[data-app-chrom
 .welcome.ob-theme .ip .ip-swap { border-radius: 8px !important; padding: 0 8px !important; min-height: 44px; color: var(--ob-link) !important; font-size: 15px !important; }
 /* New order, the name page: the field keeps the distance the label gave it. */
 .welcome.ob-theme .ob-name { margin-top: 22px; }
+
+/* ── A home for your dashboard (welcome-home.js): one choice a screen ─ */
+.welcome.ob-theme .home-trail { margin: 10px 0 14px; }
+.welcome.ob-theme .home-trail > span { display: inline-flex; align-items: center; }
+.welcome.ob-theme .home-trail { display: flex; flex-wrap: wrap; gap: 8px 5px; }
+.welcome.ob-theme .home-trail .sep { margin-right: 5px; color: var(--ob-ink3); }
+.welcome.ob-theme .home-trail button { min-height: 44px; padding: 0 13px !important; border: 0 !important; border-radius: 22px !important; background: var(--ob-bg2) !important; color: var(--ob-ink) !important; font: 600 15px var(--ob-sans) !important; box-shadow: none !important; }
+.welcome.ob-theme .home-trail button:focus-visible, .welcome.ob-theme .home-cards button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
+.welcome.ob-theme .home-cards { display: grid; gap: 10px; margin: 20px 0 0; }
+.welcome.ob-theme .home-cards button { display: block; width: 100%; padding: 15px 17px !important; text-align: left; border: 0 !important; border-radius: 18px !important; background: var(--ob-bg2) !important; color: var(--ob-ink) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; transition: transform .15s, box-shadow .15s; }
+.welcome.ob-theme .home-cards button:hover { box-shadow: inset 0 0 0 2px var(--ob-act) !important; }
+.welcome.ob-theme .home-cards button:active { transform: scale(.985); }
+.welcome.ob-theme .home-cards b { display: block; font: 600 19px/1.3 var(--ob-sans); }
+.welcome.ob-theme .home-cards span { display: block; margin-top: 4px; font: 400 15px/1.4 var(--ob-sans); color: var(--ob-ink2); }
+.welcome.ob-theme .home-cards.domains button { padding: 20px !important; }
+.welcome.ob-theme .mono, .welcome.ob-theme .home-cards span.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.welcome.ob-theme .home-kind { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 22px 0 0; padding: 4px; border-radius: 15px; background: var(--ob-bg2); }
+.welcome.ob-theme .home-kind label { display: grid; place-items: center; min-height: 48px; border-radius: 12px; font: 600 16.5px var(--ob-sans); color: var(--ob-ink2); cursor: pointer; }
+.welcome.ob-theme .home-kind input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.welcome.ob-theme .home-kind label.on { background: var(--ob-act); color: var(--ob-act-ink); }
+.welcome.ob-theme .home-kind label:focus-within { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
+.welcome.ob-theme .home-offer { min-height: 214px; margin-top: 24px; }
+.welcome.ob-theme .home-offer p { margin: 8px 0 0; font: 16.5px/1.5 var(--ob-sans); color: var(--ob-ink2); max-width: 34em; }
+.welcome.ob-theme .home-offer .ex { margin: 0 0 14px; font: 500 clamp(18px, 5.2vw, 24px)/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ob-ink); }
+.welcome.ob-theme .home-offer .pr { font-weight: 600; font-size: 17px; color: var(--ob-ink); }
+.welcome.ob-theme .home-name { margin-top: 20px; }
+.welcome.ob-theme .home-two { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; }
+.welcome.ob-theme .home-two > * { min-width: 0; margin-bottom: 0; }
+.welcome.ob-theme .home-name .reach-check { margin: 6px 0 18px; }
+.welcome.ob-theme .home-name select { width: 100%; min-height: 54px; padding: 0 36px 0 14px; border: 0; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--ob-rule); appearance: none; background: var(--ob-in) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a84a6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 13px center / 16px; color: var(--ob-ink); font: 17px var(--ob-sans); cursor: pointer; }
+.welcome.ob-theme .home-name select:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 1px; }
+.welcome.ob-theme .home-name select option { background: var(--ob-field); color: var(--ob-ink); }
+.welcome.ob-theme .home-name .reach-field input { padding: 0 14px !important; font-size: 17px !important; }
+.welcome.ob-theme .home-opens { margin: 20px 0 0; font: 15px/1.5 var(--ob-sans); color: var(--ob-ink2); }
+.welcome.ob-theme .home-opens b { display: block; margin-top: 2px; font-weight: 500; font-size: clamp(16.5px, 4.7vw, 20px); color: var(--ob-ink); }
+.welcome.ob-theme .home-opens .part { white-space: nowrap; }
+.welcome.ob-theme .home-flies { position: fixed; z-index: 60; box-sizing: border-box; display: grid; place-items: center; border-radius: 22px; background: var(--ob-bg2); box-shadow: inset 0 0 0 2px var(--ob-act); color: var(--ob-ink); font: 600 15px var(--ob-sans); white-space: nowrap; overflow: hidden; pointer-events: none; }

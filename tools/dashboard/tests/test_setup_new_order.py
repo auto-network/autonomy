@@ -439,6 +439,19 @@ def test_a_photo_goes_with_the_set_up_it_was_chosen_in(dashboard, tmp_path):
     assert not photo.exists() and before.is_file()
 
 
+def test_how_auto_looks_and_sounds_is_kept_before_the_password_and_goes_when_it_begins_again(dashboard):
+    import httpx
+    from tools.dashboard import auto_choice
+
+    _begun(dashboard)
+    pip = {"figure": "flame", "voice": "pip"}
+    answer = httpx.put(f"{dashboard.base}/api/auto/choice", json=pip, cookies=dashboard.cookies,
+                       headers={"origin": dashboard.base}, timeout=30)
+    assert answer.status_code == 200 and auto_choice.read() == pip
+    start_again.start_again()
+    assert auto_choice.read() == {"figure": "", "voice": ""}
+
+
 @pytest.mark.parametrize("what", ["the photos", "the ticket", "the connections"])
 def test_what_cannot_be_looked_for_keeps_nobody_from_beginning_again(dashboard, monkeypatch, what):
     import sqlite3
@@ -584,7 +597,7 @@ def test_the_name_given_back_can_be_taken_again_after_every_start_again(dashboar
     from tools.dashboard import own_name
 
     asked = []
-    monkeypatch.setattr(own_name, "_own_label", lambda: "maya12")
+    monkeypatch.setattr(own_name, "recorded", lambda: "maya12.serve.auto.network")
     monkeypatch.setattr(own_name, "_try", lambda op, name, wait_s, **args: (
         asked.append((op, args.get("ticket"))), {"can": True, "given_back": "ticket" in args})[1])
     for _ in range(2):

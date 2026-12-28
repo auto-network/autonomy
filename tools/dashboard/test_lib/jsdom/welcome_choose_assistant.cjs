@@ -222,9 +222,12 @@ async function main(){
   assert.equal(appV.displayNo(3),3);
   assert.equal(appV.displayNo('vault'),4);
   assert.equal(appV.displayNo(5),6);
-  // The question is asked only once a restart obeys it (review,
-  // 2026-12-23): until then the Autonomy Network path explains and stores
-  // nothing, like the others.
+  // The question has its own screen on the network. Switched off, the vault
+  // is only explained and nothing is stored, like on the other ways.
+  assert.equal(appV.vaultAsks(),false);
+  appV.vaultQuestionLive=true;
+  assert.equal(appV.vaultAsks(),true);
+  appV.vaultQuestionLive=false;
   assert.equal(appV.vaultAsks(),false);
   const postsV=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
   appV.vaultContinue();
@@ -251,12 +254,9 @@ async function main(){
   // A device setting up from elsewhere isn't "this computer".
   sandbox.location.hostname='localhost';
   const appH=factory();appH.userName='Maya Chen';
-  assert.equal(appH.hereOnlyLabel(),'This computer only');
-  assert.equal(appH.hereOnlyLine(),'Only this machine can open Autonomy. You can change this later.');
+  assert.equal(appH.onItsComputer(),true);
   sandbox.location.hostname='192.168.1.20';
-  assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
-  // The line follows the label: from a phone, 'this machine' would be the phone.
-  assert.equal(appH.hereOnlyLine(),'Only the computer Autonomy runs on can open it. You can change this later.');
+  assert.equal(appH.onItsComputer(),false);
   // Copy says what happened.
   appH.signin={code:'ABCD-1234'};
   sandbox.navigator.clipboard={writeText:async()=>{}};

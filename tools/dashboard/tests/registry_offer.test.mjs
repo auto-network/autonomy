@@ -66,7 +66,7 @@ test('Go back returns where it was asked, records nothing, registers nothing', a
   assert.equal(w.document.querySelectorAll('#registry-offer .ro-feat').length, 4);
   assert.match(screen, /Share notes, slides, designs and entire folders/);
   assert.match(screen, /End-to-end encrypted/);
-  assert.match(screen, /What auto\.network can see/);
+  assert.match(screen, /No PII or tracking/);
   assert.equal(btn(w, 'register').textContent, 'Confirm');
   assert.equal(btn(w, 'decline').textContent, 'Go back');
   btn(w, 'decline').click();

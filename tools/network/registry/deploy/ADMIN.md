@@ -164,6 +164,19 @@ their published pages nor their own dashboard on their phone. The visitor's
 browser says that the page can't be reached; the owner's dashboard may go on
 calling the page live. Shared links stay open, because an invitation is one.
 
+## How many visits at once
+
+```sh
+$admin room show
+$admin room set 2048 --by "<who decided>" --why "<reason>"
+$admin room default --by "<who decided>" --why "<reason>"
+```
+
+`show` says the number, the most that was open in the last 24 hours, and the
+most this machine's memory takes. A change needs no restart and holds within
+ten seconds; it refuses in an agent session, like `block`. The hourly totals
+have the peak beside the limit, and `/healthz/room` says no from 80 % on.
+
 ## Logs
 
 `../../estate/deploy-journal.sh <ssh-target>` keeps a box's system log for 14
