@@ -24,7 +24,7 @@ def test_nothing_claims_a_session_that_does_not_exist():
     text = WALK.read_text()
     assert "Open and waiting" not in text
     start = text.index("walkScreen() === 'auto'")
-    assert "@click=\"walkAsk(t)\"" in text[start:] and "launchFirstSession" not in text
+    assert "@click=\"walkAsk(t, walkFirst.title)\"" in text[start:] and "launchFirstSession" not in text
 
 
 def test_ones_own_second_computer_is_told_before_anything_is_made():
