@@ -241,7 +241,7 @@
     overlay.className = 'ob-theme';
     overlay.innerHTML =
       '<div class="ob-screen">' +
-      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span></div>' +
+      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span>' + (S.count ? '<span class="wk-count">' + _esc(S.count) + '</span>' : '') + '</div>' +
       '<div class="ob-body">' +
       (S.phase === 'form' ? _formHtml() : _doneHtml()) +
       '</div></div>';
@@ -451,6 +451,7 @@
   function open(opts) {
     opts = opts || {};
     S = { entry: opts.entry === 'onboarding' ? 'onboarding' : 'standalone',
+          count: opts.count || '',      // where the set-up stands, as its other pages say it
           phase: 'form', name: '', color: '', icon: '',
           pickerOpen: false, busy: false, error: '',
           // {createOrganization, openRoot}: the founding ceremony, injected

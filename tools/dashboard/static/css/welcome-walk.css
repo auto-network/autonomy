@@ -150,7 +150,7 @@
 #create-org .co-feat { border: 0; padding: 0; }
 #create-org .co-icon { border: 0; background: none; box-shadow: none; color: var(--ob-mark); }
 #create-org .co-feat b { font: 600 17.5px/1.35 var(--ob-sans); }
-.welcome.ob-theme .wk-back-in [data-testid="ways-continue"] { width: 100%; min-height: 56px; border-radius: 15px !important; font: 600 18px var(--ob-sans) !important; }
+.welcome.ob-theme .wk-back-in .ob-go > button[data-testid="ways-continue"] { width: 100%; min-height: 56px; border-radius: 15px !important; font: 600 18px var(--ob-sans) !important; }
 /* The window that asks for the password or the passkey, on the light paper. */
 @media (prefers-color-scheme: light) {
   body:has(.wk) .or-overlay { background: rgba(35, 30, 60, .38); }
@@ -176,3 +176,14 @@
 .welcome.ob-theme .wk .wk-later button { display: block; min-height: 44px; margin: 0 auto; padding: 0 12px !important; background: none !important; border: 0 !important; box-shadow: none !important; color: var(--ob-link) !important; font: 600 15.5px var(--ob-sans) !important; }
 .wk-rec dd small { display: block; font-size: 13.5px; color: var(--ob-ink3); }
 .welcome.ob-theme .wk button.wk-again { align-self: start; min-height: 44px; margin: 12px 0 0; }
+/* Where the set-up stands, on the two pages that lie over it. */
+#registry-offer .wk-count, #create-org .wk-count { margin-left: auto; font: 400 14px/1 var(--ob-sans); color: var(--ob-ink3); }
+/* A low window: the way out of the page stands in it too. */
+@media (min-width: 700px) and (max-height: 900px) {
+  #create-org .ob-screen { padding-top: 24px; padding-bottom: 12px; }
+  #create-org .ob-top { margin-bottom: 18px; }
+  #create-org .co-feats { gap: 7px; margin-top: 12px; }
+  #create-org .ob-actions { padding-top: 16px; gap: 2px; }
+}
+/* The window for password and passkey speaks in the page's typeface. */
+body:has(.wk) .or-overlay, body:has(.wk) .or-overlay button, body:has(.wk) .or-overlay input { font-family: "FP Text", -apple-system, "Segoe UI", system-ui, sans-serif; }

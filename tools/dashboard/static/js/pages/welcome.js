@@ -885,7 +885,9 @@ function welcomeApp() {
           this.reachBusy = false;
           return;
         }
-        var choice = await window.AutonomyRegistry.offer({ reason: 'reach' });
+        var ask = { reason: 'reach' };
+        if (this.newOrder && this.walkCount) ask.count = this.walkCount();
+        var choice = await window.AutonomyRegistry.offer(ask);
         if (choice === 'back') {      // Go back: the choices as they were, nothing recorded
           this.reachCheckAgain();
           this.reachBusy = false;
@@ -1474,7 +1476,8 @@ function welcomeApp() {
     },
     // Step 2 create → the delivered create-org screen (create-org.js).
     createOrg() {
-      return this.withScript('AutonomyCreateOrg', 'create', function (co) { return co.open({ entry: 'standalone' }); });
+      var count = this.newOrder && this.walkCount ? this.walkCount() : '';
+      return this.withScript('AutonomyCreateOrg', 'create', function (co) { return co.open({ entry: 'standalone', count: count }); });
     },
     // Step 2 join → the delivered stepped accept flow, carrying whatever
     // invitation context the URL holds (the bearer in #t= rides along and

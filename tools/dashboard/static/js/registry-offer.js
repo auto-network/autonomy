@@ -316,7 +316,8 @@
         var secondary = failed ? 'Continue without it' : 'Go back';
         el.className = 'ob-theme';
         el.innerHTML =
-          '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
+          '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span>' +
+          (opts.count ? '<span class="wk-count">' + esc(opts.count) + '</span>' : '') + '</div>' +
           '<div class="ob-body">' + body +
           '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Go on without it' : 'Close') + '</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +
