@@ -15163,8 +15163,6 @@ _CREATE_ORG_JS = r"""
         // ── standalone entry: form state ──────────────────────────
         CO.open({entry: 'standalone', ceremony});
         r.title = ((q('create-org-title') || {}).textContent || '').trim();
-        r.concept_line = overlayText().indexOf(
-            'Share your work with family, a team or a company') !== -1;
         // What an organization can do is told after it exists (the deck).
         r.no_bullets_before = overlayText().indexOf('development environment') === -1;
         r.mark_hidden_when_empty = !q('create-org-mark');
@@ -15330,7 +15328,6 @@ class TestCreateOrgScreen:
     def test_form_copy_and_structure(self):
         c = self._checks
         assert c["title"] == "Create an organization"
-        assert c["concept_line"] is True
         assert c["no_bullets_before"] is True
         assert c["techdetail_present"] is False   # removed, Mac run 5
         assert c["no_crypto_jargon"] is True

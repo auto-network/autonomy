@@ -126,7 +126,6 @@
 
   function _formHtml() {
     return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
-      '<p class="ob-lede">Share your work with family, a team or a company.</p>' +
       _orgFeaturesHtml() +
       '<label class="ob-label" for="create-org-name">Make it snappy</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +

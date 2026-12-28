@@ -29,7 +29,6 @@
     waysShown: false,
     waysPasswordSet: false,
     waysPasskey: '',          // '', 'made', 'later'
-    waysPasskeyOpens: false,
     waysSettling: false,      // the passkey's row stands there since a moment
     waysBusy: '',             // 'code', 'password', 'passkey'
     waysSaid: '',
@@ -73,10 +72,8 @@
     waysLede() {
       var at = '';
       try { at = this.onItsComputer() ? '' : location.hostname; } catch (e) { /* no address */ }
-      if (at) return 'You’re at ' + at + ' now. ' + (this.waysAtTheDoor() && this.waysPasskey !== 'made'
-        ? 'From today on, a passkey opens it.' : 'This is where you sign in from today on.');
-      // Only when it is so: a passkey that can't hold the key opens nothing by itself.
-      return this.waysPasskey === 'made' && this.waysPasskeyOpens ? 'Each one opens your account by itself.' : '';
+      return at ? 'You’re at ' + at + ' now. ' + (this.waysAtTheDoor() && this.waysPasskey !== 'made'
+        ? 'From today on, a passkey opens it.' : 'This is where you sign in from today on.') : '';
     },
     waysGroups() { return this.waysCode ? this.waysCode.split('-') : []; },
     // The code with its hyphens, which stay outside what is wrapped.
@@ -183,16 +180,14 @@
       if (this.waysSettling) return;
       if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Type your password.'; return; }
       await this.waysDo('passkey', async function () {
-        var made = { opens: false };
         try {
-          made = await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
+          await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
         } catch (e) {
           if (e && e.abandoned) return;            // given up by "Not now": no error
           // This device has one for this address already: then it is there.
           if (!/already enrolled/.test((e && e.message) || '')) throw this.waysPasskeySays(e);
         }
         this.waysPassword = '';
-        this.waysPasskeyOpens = made.opens === true;
         this.waysPasskey = 'made';
       });
     },

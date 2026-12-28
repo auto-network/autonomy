@@ -12,3 +12,10 @@ test('45 characters at both fields, and the new one has a name for screen reader
   assert.match(made, /maxlength="45"/); assert.match(changed, /maxlength="45"/);
   assert.match(made, /aria-label="Name of the organization"/); assert.doesNotMatch(made, /placeholder/);
 });
+
+test('where one way out of several opens something, the ways stand there and no line explains that one is enough', () => {
+  for (const f of ['ceremony/open-root.js', 'pages/welcome-ways.js', 'create-org.js']) {
+    assert.doesNotMatch(read(f), /one is enough|these is enough|opens your account by itself|Share your work with/i, f);
+  }
+  assert.match(read('ceremony/open-root.js'), /Both are needed\./, 'more than one: that has to be said');
+});

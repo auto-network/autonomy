@@ -261,9 +261,7 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
       const flat = expression && ['and', 'or'].includes(expression.op)
         && (expression.children || []).every((child) => child.op === 'factor');
       if (flat && expression.op === 'or') {
-        return factors.length === 2
-          ? 'Either one is enough.'
-          : 'Any one of these is enough.';
+        return '';      // the choices stand there, and one of them opens it
       }
       if (flat && expression.op === 'and') {
         return factors.length === 2
@@ -386,7 +384,9 @@ async function openRootPolicy(model, { title, detail, mount, signal, view }) {
       if (!mount) {
         card.appendChild(el('div', 'or-ttl', title));
         if (detail) card.appendChild(el('div', 'or-sub', detail));
-        card.appendChild(el('div', 'or-req', requirementLine()));
+        const needs = requirementLine();
+        if (needs) card.appendChild(el('div', 'or-req', needs));
+        else card.lastChild.style.marginBottom = '16px';
       }
       const expression = model.envelope.policy;
       const flat = ['and', 'or'].includes(expression.op)

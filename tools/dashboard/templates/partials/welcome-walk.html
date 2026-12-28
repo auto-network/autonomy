@@ -186,7 +186,6 @@
 <template x-if="{{ on }} && walkScreen() === 'org'">
   <div class="wk" data-testid="welcome-step-org">{{ told() }}
     <h1>Create or join<br><em>your first organization</em></h1>
-    <p class="wk-lede" x-show="!invited">Share your work with family, a team or a company, or keep your own space for now.</p>
     <p class="wk-lede" x-show="invited" data-testid="welcome-invite-org" x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
     <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">This invitation link isn’t complete. Ask whoever sent it for the whole link.</p>
     <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p><p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
