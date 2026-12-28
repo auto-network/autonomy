@@ -60,9 +60,7 @@
     'stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 text-indigo-400" aria-hidden="true">' +
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>';
 
-  var _MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
-    'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
-    'stroke="currentColor" stroke-width="2.6"/></svg>';
+  var _MARK = (typeof window !== 'undefined' && window.AUTONOMY_MARK) || '';
 
   function _swatchesHtml() {
     return ORG_SWATCHES.map(function (c) {

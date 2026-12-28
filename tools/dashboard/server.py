@@ -17025,7 +17025,7 @@ async def page_network_join_fragment(request):
 async def page_favicon(request):
     """The tab's icon for a browser that asks /favicon.ico whatever the page
     says (Safari showed the address's first letter: operator, 2026-12-23)."""
-    return RedirectResponse("/static/icon-192.png", status_code=302)
+    return RedirectResponse("/static/brand/favicon-96.png", status_code=302)
 
 
 async def page_unlock(request):

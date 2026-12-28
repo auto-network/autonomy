@@ -62,8 +62,7 @@
     ['Privacy protected', 'Only your IP address and domain name can be seen by the relay server.'],
     ['No PII or tracking', 'Only your total network bandwidth is recorded, for billing.'],
   ];
-  var MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
-    'stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>';
+  var MARK = (typeof window !== 'undefined' && window.AUTONOMY_MARK) || '';
   var LOCK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">' +
     '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>';
   function featureHtml(f) {
