@@ -1977,6 +1977,7 @@ async def summary_page(request: Request):
         "<script>['pointerdown','touchstart','keydown'].forEach(function(n){addEventListener(n,function(){try{parent.HOME_TOUCHED=true}catch(e){}},{capture:true,once:true,passive:true})})</script>"
         "</head><body>"
         # The version belongs to the name, so that no copy from before an update runs beside this page.
+        f"<script src=\"/static/js/lib/outside-link.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/again.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/orgs.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/seam.js?v={version}\"></script>"
