@@ -104,6 +104,9 @@ def test_a_running_sessions_log_is_redacted_when_it_has_ended(office):
     assert row["done"]["state"] == "begun" and VALUE.encode() in office.log.read_bytes()
     assert row["done"]["words"] == "Redacted in the search. 1 session log will be redacted when the session ends."
     assert office.search == {"t1": "password: [redacted]"}
+    office.search["t1"] = LINE                          # read in anew from the log, which still has it
+    tick(office)
+    assert office.search == {"t1": "password: [redacted]"}
     office.end()
     tick(office)                                        # nobody taps again
     [row] = found(office).values()
