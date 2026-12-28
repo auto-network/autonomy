@@ -119,7 +119,7 @@ SESSIONS_MAY = {
     "a new secret, nobody is asked; over a secured one that is there only with the operator's signature": """
         POST /api/identity/vault-settings
     """,
-    "its own organization's secrets, nobody is asked: keep or remove one; a secured one is changed with a signature and removed by the operator": """
+    "its own organization's secrets, nobody is asked: keep or remove an ordinary one; a secured or dashboard-only one is removed by the operator, and a secured one changed with a signature": """
         POST /api/vault/org-seal
         DELETE /api/vault/credential/{set_id}/{name}
     """,

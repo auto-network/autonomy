@@ -632,6 +632,59 @@ def _guard_a_sessions_write(set_id: str, key: "str | None", store: "str | None")
         f"({set_id})")
 
 
+def _vaulted_removal_needs_operator(value) -> bool:
+    """*value* is a vaulted (audited) row's DECODED payload — a vault locator
+    string. True when only the operator may retire it: dashboard-only access,
+    or a value that isn't a readable vault locator (its access is unknown, so
+    refused rather than assumed open; row_access would answer "all")."""
+    from tools.vault import personal_object
+    from tools.vault.storage_object import DASHBOARD_ONLY
+    if not (isinstance(value, str)
+            and (personal_object.is_personal_locator(value) or personal_object.is_vault_locator(value))):
+        return True
+    return _stored_access(value) in (DASHBOARD_ONLY, None)
+
+
+def _removal_needs_operator(set_id: str, value) -> bool:
+    """Whether retiring this row is the operator's act, decided from its
+    DECODED payload *value*: a secured vault set, or a dashboard-only /
+    unreadable vaulted secret. A session keeps and removes its own ordinary
+    secrets, and anything in a non-vaulted set. The by-name vault route passes
+    what layers_for already decoded."""
+    tier = schemas.declared_vault_tier(set_id)
+    if tier is None:
+        return False
+    if tier == "secured":
+        return True
+    return _vaulted_removal_needs_operator(value)
+
+
+def _guard_a_sessions_removal(set_id: str, stored_payload) -> None:
+    """Refuse a session retiring (removing, deprecating) a secret only the
+    operator may: a secured or dashboard-only vault secret, or a vaulted row
+    whose value cannot be read. Only inside :func:`session_write`.
+
+    *stored_payload* is the row's raw ``payload`` column; it is decoded here,
+    AFTER the session- and set-checks, so an unparseable row never errors for
+    the operator or in a non-vault set, and a prefix sweep is never stopped by
+    one. An unparseable vault row is refused for a session."""
+    if _session_writing.get() is None:
+        return
+    tier = schemas.declared_vault_tier(set_id)
+    if tier is None:
+        return
+    if tier != "secured":
+        try:
+            value = json.loads(stored_payload) if isinstance(stored_payload, str) else stored_payload
+        except (ValueError, TypeError):
+            value = None
+        if not _vaulted_removal_needs_operator(value):
+            return
+    raise ProtectedSettingError(
+        "A session can't change this secret. The operator can, on its page or in a host "
+        f"terminal. ({set_id})")
+
+
 _signed_only: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
     "settings_signed_only", default=False)
 
@@ -5203,6 +5256,7 @@ def deprecate_setting(
         if pre is None:
             _reject_peer_setting_target(setting_id, org)
             raise LookupError(f"setting not found: {setting_id!r}")
+        _guard_a_sessions_removal(pre["set_id"], pre["payload"])
         _assert_not_permanent(pre["set_id"], pre["schema_revision"], "deprecated")
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
@@ -5395,6 +5449,7 @@ def undeprecate_setting(
         if pre is None:
             _reject_peer_setting_target(setting_id, org)
             raise LookupError(f"setting not found: {setting_id!r}")
+        _guard_a_sessions_removal(pre["set_id"], pre["payload"])
         expires_at = schemas.cache_expires_at(
             pre["set_id"], int(pre["schema_revision"]), now,
         )
@@ -5495,6 +5550,7 @@ def remove_settings_by_key_prefix(
         for row in rows:
             _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
             _refuse_organization_delete(db, org, row)
+            _guard_a_sessions_removal(row["set_id"], row["payload"])
             deleted_keys.append((
                 row["set_id"], int(row["schema_revision"]), row["key"],
                 row["publication_state"], bool(row["deprecated"]),
@@ -5544,6 +5600,7 @@ def remove_setting(
             raise LookupError(f"setting not found: {setting_id!r}")
         _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
         _refuse_organization_delete(db, org, row)
+        _guard_a_sessions_removal(row["set_id"], row["payload"])
         if row["publication_state"] != "raw":
             raise ValueError(
                 f"can only remove raw Settings; this is "
@@ -5594,6 +5651,7 @@ def remove_raw_settings(
             for row in rows:
                 _assert_not_permanent(row["set_id"], row["schema_revision"], "deleted")
                 _refuse_organization_delete(db, org, row)
+                _guard_a_sessions_removal(row["set_id"], row["payload"])
             non_raw = [row for row in rows if row["publication_state"] != "raw"]
             if non_raw:
                 raise ValueError(
