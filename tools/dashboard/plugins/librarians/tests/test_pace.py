@@ -53,6 +53,17 @@ def test_never_more_than_four_looks_a_day_even_when_every_look_gives_feedback_an
     assert decide(state, ["x"], now=T + DAY + 10 * MIN).ready
 
 
+def test_a_look_that_failed_counts_and_leaves_everything_as_new_as_it_was():
+    state, now = None, T
+    for n in range(PACE.most):
+        assert decide(state, OLD, now=now).ready
+        state, now = p.tried(PACE, state, now=now), now + 20 * MIN
+    assert decide(state, OLD, now=now) == p.Decision(False, "rests", until=T + DAY)
+    told = p.gave_feedback(p.looked(PACE, None, OLD, now=T))
+    d = decide(p.tried(PACE, told, now=T + 20 * MIN), [*OLD, "new"], now=T + 40 * MIN)
+    assert d.ready and d.follow_up and d.only == {"new"}            # the look after feedback is still owed
+
+
 def test_units_are_sentences_whatever_their_layout():
     a = p.units("# Title\n\nOne thing. Another thing!\n\n- A third")
     assert len(a) == 4 and a == p.units("# Title\nOne thing.\nAnother *thing*!\n\nA third\n")

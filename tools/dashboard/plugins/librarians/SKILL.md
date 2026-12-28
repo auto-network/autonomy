@@ -129,7 +129,8 @@ holds the rules against that, for each target, such as one document:
 
 Store the small dictionary that `looked` returns with your results. Before a
 run call `decide(pace, state, units, changed_at=..., now=...)`; it says whether
-to look, at which units, and otherwise when to ask again. Call
+to look, at which units, and otherwise when to ask again. Call `tried` when a
+look failed, so that it counts as well, and
 `gave_feedback(state)` when somebody was told. A unit is a sentence, by
 `units(text)`; for something other than text give your own list.
 

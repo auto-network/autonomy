@@ -199,6 +199,17 @@ def test_a_failed_reading_says_nothing_and_is_tried_again(room, bad, monkeypatch
     assert room.review() == "told"
 
 
+def test_a_document_that_fails_and_keeps_changing_is_read_four_times_a_day_at_most(room):
+    room.bad = RuntimeError("no account")
+    for n in range(9):
+        room.write(f"# Data retention\n\nVersion {n} says something else in every line.\n")
+        room.review()
+    assert len(room.asked) == dr.PACE.most and room.review() == "rests"
+    room.now += dr.PACE.rest_s
+    room.bad = []
+    assert room.review() == "clear"
+
+
 def test_off_or_at_its_limit_nothing_is_asked(room):
     room.on = False
     assert room.review() == "off"

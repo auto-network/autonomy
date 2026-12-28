@@ -246,7 +246,8 @@ class DocumentReviews:
         except Exception as exc:  # noqa: BLE001 -- the document stands as it is, and nothing says that it was reviewed
             logger.warning("summary: the document %s could not be reviewed: %s", note, exc)
             again = before["failures"] if before.get("text") == sha(text) else 0
-            self.store.write(org, note, {**before, "text": sha(text), "state": "failed", "at": self.clock(), "failures": again + 1})
+            self.store.write(org, note, {**before, "text": sha(text), "state": "failed", "at": self.clock(), "failures": again + 1,
+                                         "pace": pacing.tried(PACE, before.get("pace"), now=self.clock())})
             return "failed"
         named, own = {_plain(f["quote"]) for f in before["findings"]}, _plain(document["own"])
         number, fresh = max([f["n"] for f in before["findings"]], default=0), []

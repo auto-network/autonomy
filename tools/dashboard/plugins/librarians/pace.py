@@ -11,7 +11,7 @@ end that, for any such librarian. For each target:
 
 What is remembered is one small dictionary for each target, which the librarian
 stores with its results. Its owner calls :func:`decide` before a run,
-:func:`looked` after it, and :func:`gave_feedback` when somebody was told.
+:func:`looked` after it (:func:`tried` when it failed), and :func:`gave_feedback` when somebody was told.
 How much may start in an hour, over all targets, is agents/use_gate.py's:
 ``admit(..., wait=True)`` and ``line()``.
 """
@@ -85,6 +85,12 @@ def decide(pace: Pace, state: dict | None, now_there: list[str], *, changed_at: 
 def looked(pace: Pace, state: dict | None, now_there: list[str], *, now: float, follow_up: bool = False) -> dict:
     return {"units": now_there, "looks": [*(at for at in (state or {}).get("looks") or [] if now - at < pace.rest_s), now],
             "feedback": False, "followed": follow_up}
+
+
+def tried(pace: Pace, state: dict | None, *, now: float) -> dict:
+    """A look that failed counts as one, and nothing was seen by it."""
+    state = state or {"units": [], "looks": [], "feedback": False, "followed": False}
+    return {**state, "looks": [*(at for at in state["looks"] if now - at < pace.rest_s), now]}
 
 
 def gave_feedback(state: dict) -> dict:
