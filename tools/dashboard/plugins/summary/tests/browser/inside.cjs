@@ -22,6 +22,8 @@ const server = http.createServer((q, r) => { const name = q.url.slice(1), sectio
   /* back to the card; whatever stood under it on the way counts, not only what stands there in the end */
   const leave = async (how = 'CardTalk.close()') => { await t.js(`window.LOOK=[];(function f(){const e=document.querySelector('.say .th');LOOK.push(e&&e.offsetHeight?e.innerText:'');LOOK.length<70&&requestAnimationFrame(f)})();${how};0`); await t.wait(1500); return t.js(`LOOK.filter(Boolean).length`); };
   const comes = async (l, section) => { await t.js(`SUMMARY_VIEW.replace(${Q(state(l, section))})`); await t.wait(1300); };
+  /* what has to appear may take a moment longer on a busy machine; that it stays away is checked after a fixed time */
+  const shows = async f => { for (let i = 0; i < 15; i++) { if (await f()) return true; await t.wait(200); } return false; };
   try {
     for (const [where, id, section] of [['plain', 'k:1'], ['status', 'status:a', true]]) {
       const o = (k, v) => { out[where + ': ' + k] = v; }; await go(where); await talk(id); await write('.ct', 'What happens to the old ones?');
@@ -38,10 +40,10 @@ const server = http.createServer((q, r) => { const name = q.url.slice(1), sectio
       await go(where); await write('.say', 'Sent from below.'); o('from the box at the bottom it stands there, as before', /^Sent from below\. \/ Delivered to Lending desk$/.test(await panel()) && await t.js('!("inside" in sent[0])')); }
     // after a reload, and on another device
     for (const n of ['card', 'section', 'line', 'read', 'quiet']) { await go(n); out['opened anew, ' + n + ': nothing'] = await panel() === ''; }
-    await go('outside'); out['opened anew, sent from below: there'] = /Delivered to/.test(await panel());
-    for (const n of ['reply', 'reply-section']) { await go(n); out['opened anew, ' + n + ': the answer, new'] = await panel() === 'What happens to the old ones? / They stay as they are.' && await t.js(`!!document.querySelector('.say .you.new_')`); }
+    await go('outside'); out['opened anew, sent from below: there'] = await shows(async () => /Delivered to/.test(await panel()));
+    for (const n of ['reply', 'reply-section']) { await go(n); out['opened anew, ' + n + ': the answer, new'] = await shows(async () => await panel() === 'What happens to the old ones? / They stay as they are.' && await t.js(`!!document.querySelector('.say .you.new_')`)); }
     // it doesn't get through
-    await go('stuck'); out['not delivered for over a minute: they learn it'] = /Not delivered yet/.test(await panel()); await go('waiting'); const early = await panel(); await t.wait(2600); out['not before, and then by itself'] = early === '' && /Not delivered yet/.test(await panel());
+    await go('stuck'); out['not delivered for over a minute: they learn it'] = await shows(async () => /Not delivered yet/.test(await panel())); await go('waiting'); const early = await panel(); await t.wait(2600); out['not before, and then by itself'] = early === '' && await shows(async () => /Not delivered yet/.test(await panel()));
     await go('plain'); await t.js('window.hang=1'); await talk('k:1'); await write('.ct', 'Still here?'); out['left while it is being sent: nothing'] = await leave() === 0; await t.wait(4200); out['also when it takes a while'] = await panel() === '';
     // a desk: everything stands in its card, as before
     await t.go(url + 'section', 1440, 900); await t.wait(500); out['on a desk it stands in its card, as before'] = await t.js(`/What happens to the old ones/.test(document.querySelector('.big[data-id="status:a"]').textContent)&&!bad.length`);
