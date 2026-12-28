@@ -8,6 +8,8 @@ it: ``themes.autonomy.toolroom.example``, one wildcard per zone, challenge at
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from tools.network.idkit import canonical_json
@@ -203,21 +205,21 @@ TOKEN = {org: list(relay_mod.zone_token_names(org)) for org in (ORG, OTHER_ORG)}
 @pytest.fixture
 def zones():
     """Ask as one of two organizations, with the records as they are now."""
-    from types import SimpleNamespace
     store, ended = RegistryStore(":memory:"), []
     routes = SimpleNamespace(forget=ended.append)
 
-    def ask(org, *, delegation, txt=(), kind="ns-token", op="serve.zone.claim", now=NOW):
+    def ask(org, *, delegation=(), txt=(), kind="ns-token", op="serve.zone.claim", now=NOW,
+            who="maya", **more):
         def lookup(what, _name):
             answer = delegation if what == "delegation" else txt
             answer = answer() if callable(answer) else answer
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        args = {"zone": ORG_ZONE, **({"binding_kind": kind} if op.endswith("claim") else {})}
+        args = {"zone": ORG_ZONE, **({"binding_kind": kind} if op.endswith("claim") else {}), **more}
         try:
             return relay_mod._ctrl_zone_op(
-                SimpleNamespace(org=org, caps=("host-lease/1",)), op, args, store, now,
+                SimpleNamespace(org=org, caps=("host-lease/1",), persona_pub=who), op, args, store, now,
                 lookup=lookup, host_routes=routes)["state"]
         except relay_mod._CtrlError as exc:
             return str(exc).split(":")[0]
@@ -284,6 +286,62 @@ def test_a_zone_given_out_here_never_moves(zones):
                                   binding_value=ORG, state="revoked", now=1)
     assert zones.ask(OTHER_ORG, delegation=TOKEN[OTHER_ORG]) == "zone-owned-elsewhere"
     assert zones.store.get_serve_zone(ORG_ZONE)["org_uuid"] == ORG
+
+
+def _page(store, name="menu", who="maya", now=NOW):
+    store.upsert_host_ownership(reservation_id=name, org=ORG, persona_pub=who,
+                                host=f"{name}.{ORG_ZONE}", now=now, machine=None)
+
+
+def test_who_added_a_domain_removes_it_and_no_other_member(zones):
+    remove = {"op": "serve.zone.release"}
+    assert zones.ask(ORG, delegation=TOKEN[ORG], who="maya") == "active"
+    # Proven again by somebody else: it stays Maya's.
+    assert zones.ask(ORG, delegation=TOKEN[ORG], who="ben") == "active"
+    assert zones.ask(ORG, who="ben", **remove) == "not-authorized"
+    assert zones.store.active_serve_zones() == {ORG_ZONE: ORG}
+    assert zones.ask(ORG, who="maya", **remove) == "revoked"
+    # Removed, and added anew by Ben: now it's his.
+    assert zones.ask(ORG, delegation=TOKEN[ORG], who="ben") == "active"
+    assert zones.ask(ORG, who="maya", **remove) == "not-authorized"
+    assert zones.ask(ORG, who="ben", **remove) == "revoked"
+
+
+def test_the_organizations_own_key_removes_it_through_any_member(zones):
+    root, other = KeyPair.generate(), KeyPair.generate()
+    zones.store.create_org(ORG, root.public_hex, "none", None, now=1, expires_at=NOW * 2)
+    assert zones.ask(ORG, delegation=TOKEN[ORG], who="maya") == "active"
+
+    def signed(key, zone=ORG_ZONE, ts=NOW):
+        core = canonical_json({"org": ORG, "zone": zone, "ts": ts})
+        return {"ts": ts, "root_sig": key.sign_hex(relay_mod.ZONE_RELEASE_DOMAIN + core)}
+
+    def remove(**more):
+        return zones.ask(ORG, who="ben", op="serve.zone.release", **more)
+    for wrong in (signed(other), signed(root, zone="other.example.com"), signed(root, ts=NOW - 100_000),
+                  {"ts": NOW, "root_sig": 7}, {"ts": NOW, "root_sig": "zz"}):
+        assert remove(**wrong) == "not-authorized"
+    assert remove(ts=NOW) == remove(root_sig="x") == "bad-request"
+    assert remove(**signed(root)) == "revoked"
+
+
+def test_a_domain_from_before_this_was_written_down(tmp_path):
+    path = str(tmp_path / "registry.db")
+    store = RegistryStore(path)
+    for zone in (ORG_ZONE, "bare.toolroom.example"):
+        store.upsert_serve_zone(zone, org=ORG, binding_kind="ns-token", binding_value="",
+                                state="active", now=1)
+    _page(store, "later", who="ben", now=20)
+    _page(store, "first", who="maya", now=10)
+    store._conn.execute("ALTER TABLE serve_zones DROP COLUMN added_by")
+    store.close()
+    store = RegistryStore(path)
+    assert store.get_serve_zone(ORG_ZONE)["added_by"] == "maya"
+    bare = store.get_serve_zone("bare.toolroom.example")
+    ben = SimpleNamespace(org=ORG, persona_pub="ben")
+    assert bare["added_by"] is None and relay_mod._may_remove(ben, bare, store)
+    assert not relay_mod._may_remove(ben, store.get_serve_zone(ORG_ZONE), store)
+    store.close()
 
 
 def test_a_slow_answer_holds_up_nobody(app, client, clock, root, monkeypatch):

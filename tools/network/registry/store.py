@@ -316,6 +316,7 @@ CREATE TABLE IF NOT EXISTS serve_labels (
 -- an org tunnel, verified against the PARENT zone's delegation and binding
 -- record, and served authoritatively by the registry's own responder.
 -- Services sit directly under it (<app>.<zone>); no persona label layer.
+-- added_by: the member (their persona key) who added it and may remove it.
 CREATE TABLE IF NOT EXISTS serve_zones (
     zone          TEXT PRIMARY KEY,
     org_uuid      TEXT NOT NULL,
@@ -324,7 +325,8 @@ CREATE TABLE IF NOT EXISTS serve_zones (
     state         TEXT NOT NULL,
     verified_at   INTEGER,
     created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL
+    updated_at    INTEGER NOT NULL,
+    added_by      TEXT
 );
 
 -- auto-e2ufw: the per-org allow-set of registered SERVING machine public
@@ -741,6 +743,17 @@ class RegistryStore:
         for column in ('connections_peak', 'memory_available_min_bytes', 'domains_active_peak'):
             if column not in counted:
                 self._conn.execute(f"ALTER TABLE network_totals ADD COLUMN {column} INTEGER")
+        if "added_by" not in {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(serve_zones)")
+        }:
+            self._conn.execute("ALTER TABLE serve_zones ADD COLUMN added_by TEXT")
+            # Nobody wrote it down until now: whoever has had a page there longest.
+            for row in self._conn.execute(
+                    "SELECT org_uuid, persona_pub, host FROM serve_hosts"
+                    " ORDER BY created_at DESC, reservation_id DESC").fetchall():
+                self._conn.execute(
+                    "UPDATE serve_zones SET added_by = ? WHERE zone = ? AND org_uuid = ?",
+                    (row["persona_pub"], row["host"].partition(".")[2], row["org_uuid"]))
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orgs)")}
         if "policy_epoch" not in cols:
             self._conn.execute(
@@ -1761,7 +1774,7 @@ class RegistryStore:
     def get_serve_zone(self, zone: str) -> Optional[dict]:
         row = self._conn.execute(
             "SELECT zone, org_uuid, binding_kind, binding_value, state,"
-            " verified_at, created_at, updated_at FROM serve_zones"
+            " verified_at, created_at, updated_at, added_by FROM serve_zones"
             " WHERE zone = ?",
             (zone,),
         ).fetchone()
@@ -1794,12 +1807,14 @@ class RegistryStore:
     @_locked
     def prove_serve_zone(
         self, zone: str, *, org: str, instead_of: Optional[str],
-        binding_kind: str, binding_value: str, now: int,
+        binding_kind: str, binding_value: str, now: int, added_by: Optional[str] = None,
     ) -> tuple[dict, list[str]]:
         """*org* has proven the zone, which *instead_of* held until now (None
         for nobody). Returns the row, and the reservations directly under the
         zone that end with the one before. Refused (ValueError) when somebody
-        else has it by now, and for a zone given out here (``registry``)."""
+        else has it by now, and for a zone given out here (``registry``).
+        *added_by* is the member who asked: kept for a zone that is new to the
+        organization or was removed, not for one that is only proven again."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             row = self._conn.execute(
@@ -1820,12 +1835,14 @@ class RegistryStore:
                 self._conn.execute("DELETE FROM serve_zones WHERE zone = ?", (zone,))
             self._conn.execute(
                 "INSERT INTO serve_zones (zone, org_uuid, binding_kind,"
-                " binding_value, state, verified_at, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, 'active', ?, ?, ?)"
-                " ON CONFLICT (zone) DO UPDATE SET binding_kind = excluded.binding_kind,"
+                " binding_value, state, verified_at, created_at, updated_at, added_by)"
+                " VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)"
+                " ON CONFLICT (zone) DO UPDATE SET added_by = CASE serve_zones.state"
+                "  WHEN 'revoked' THEN excluded.added_by ELSE serve_zones.added_by END,"
+                " binding_kind = excluded.binding_kind,"
                 " binding_value = excluded.binding_value, state = excluded.state,"
                 " verified_at = excluded.verified_at, updated_at = excluded.updated_at",
-                (zone, org, binding_kind, binding_value, now, now, now))
+                (zone, org, binding_kind, binding_value, now, now, now, added_by))
             self._conn.commit()
         except Exception:
             self._conn.rollback()
@@ -1841,6 +1858,12 @@ class RegistryStore:
             (state, now, verified_at, zone),
         )
         self._conn.commit()
+
+    @_locked
+    def pages_under(self, zone: str) -> int:
+        """How many published addresses stand directly under *zone*."""
+        return sum(row["host"].partition(".")[2] == zone
+                   for row in self._conn.execute("SELECT host FROM serve_hosts"))
 
     def active_serve_zones(self) -> dict:
         """{zone: org_uuid} for every ACTIVE org-owned zone."""

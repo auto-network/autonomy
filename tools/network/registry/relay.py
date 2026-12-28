@@ -1163,6 +1163,9 @@ _ZONE_OP_ARGS = {
     "serve.zone.claim": frozenset({"zone", "binding_kind"}),
     "serve.zone.release": frozenset({"zone"}),
 }
+#: A removal in the organization's own name carries both of these too.
+_BY_ROOT = frozenset({"ts", "root_sig"})
+ZONE_RELEASE_DOMAIN = b"autonomy.network.serve.zone.release.v1\n"
 _NAME_OPS = ("serve.name.check", "serve.name.claim", "serve.name.give-back")
 _ZONE_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
@@ -1251,6 +1254,33 @@ def verify_zone_binding(zone: str, org: str, binding_kind: str, *,
     return wanted
 
 
+def _may_remove(tunnel: "Tunnel", row: dict, store: RegistryStore) -> bool:
+    """The member who added a domain removes it again. Where nobody is written
+    down, anybody may as long as no page stands under it. In a person's own
+    area there is nobody else."""
+    from .names import is_person
+
+    if is_person(tunnel.org):
+        return True
+    if row["added_by"] is None:
+        return store.pages_under(row["zone"]) == 0
+    return row["added_by"] == tunnel.persona_pub
+
+
+def _root_removes(tunnel: "Tunnel", args: dict, zone: str, store: RegistryStore, now: int) -> bool:
+    """The organization's own key says so, whichever member brings it."""
+    binding = store.get_org(tunnel.org)
+    if binding is None or type(args["ts"]) is not int or abs(now - args["ts"]) > MAX_CLOCK_SKEW \
+            or not isinstance(args["root_sig"], str):
+        return False
+    try:
+        verify_signature(binding.root_pub, args["root_sig"], ZONE_RELEASE_DOMAIN + canonical_json(
+            {"org": tunnel.org, "zone": zone, "ts": args["ts"]}))
+    except Exception:  # noqa: BLE001 -- not signed by it, in whatever way
+        return False
+    return True
+
+
 def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
                   store: RegistryStore, now: int, *, lookup=None,
                   host_routes: "HostRoutes | None" = None, certain: bool = True) -> dict:
@@ -1259,7 +1289,8 @@ def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
     lost only on *certain* answers (dns_lookup); _NotCertain asks for them."""
     if CAP_HOST_LEASE not in tunnel.caps:
         raise _CtrlError("not-authorized")
-    if not isinstance(args, dict) or set(args) != _ZONE_OP_ARGS[op]:
+    by_root = isinstance(args, dict) and op == "serve.zone.release" and _BY_ROOT <= set(args)
+    if not isinstance(args, dict) or set(args) - (_BY_ROOT if by_root else set()) != _ZONE_OP_ARGS[op]:
         raise _CtrlError("bad-request")
     try:
         zone = validate_org_zone(args["zone"], allow_managed=True)
@@ -1280,6 +1311,9 @@ def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
         row = store.get_serve_zone(zone)
         if row is None or row["org_uuid"] != tunnel.org:
             raise _CtrlError("zone-not-owned")
+        if not (_root_removes(tunnel, args, zone, store, now) if by_root
+                else _may_remove(tunnel, row, store)):
+            raise _CtrlError("not-authorized")
         store.set_serve_zone_state(zone, "revoked", now=now)
         return {"zone": zone, "state": "revoked"}
     binding_kind = args["binding_kind"]
@@ -1313,7 +1347,8 @@ def _ctrl_zone_op(tunnel: "Tunnel", op: str, args: dict,
     try:
         row, ended = store.prove_serve_zone(
             zone, org=tunnel.org, instead_of=None if row is None else row["org_uuid"],
-            binding_kind=binding_kind, binding_value=value, now=now)
+            binding_kind=binding_kind, binding_value=value, now=now,
+            added_by=tunnel.persona_pub)
     except ValueError as exc:
         raise _CtrlError("zone-owned-elsewhere") from exc
     for reservation in ended if host_routes is not None else ():
