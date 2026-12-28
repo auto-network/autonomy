@@ -288,8 +288,9 @@ Hand the link to the user only; do not enter the code for them.
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever
-   went on here, the front page says when it's ready. At times the network isn't
-   taking new people: the page says so, and they go on with **This computer only**.
+   went on here, the front page says when it's ready. If the page says
+   **Registration closed**, they press **Continue without it** and use Autonomy at
+   this computer.
    The way in can be changed later, under Synchronization;
 3. gets three ways back in, on one page: a recovery code to keep, a password, and
    a passkey ("Not now" leaves it for later);
