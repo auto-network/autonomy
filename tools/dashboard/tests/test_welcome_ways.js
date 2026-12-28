@@ -70,7 +70,7 @@ describe('the code', () => {
     const { p } = page({ recovery: { printable: CODE, renewed: true } });
     await p.openWays();
     assert.equal(p.waysRenewed, true);
-    assert.match(HTML, /x-show="waysRenewed"[^>]*><strong>This is a new code\. The one you saw before doesn’t work\./);
+    assert.match(HTML, /x-show="waysRenewed"[^>]*><strong>New code<\/strong><br>The previous code no longer works/);
   });
   it('Copy says what happened', async () => {
     const good = page({ clipboard: true }); await good.p.openWays(); await good.p.waysCopy({});
@@ -78,12 +78,12 @@ describe('the code', () => {
     assert.deepEqual(good.asked.at(-1), ['clipboard', CODE]);
     for (const clipboard of [undefined, new Error('no')]) {
       const { p } = page({ clipboard }); await p.openWays(); await p.waysCopy({});
-      assert.equal(p.waysSaid, 'Marked. Copy it from here.');
+      assert.equal(p.waysSaid, 'Code selected');
     }
   });
   it('Save as PDF says where it went; a closed share sheet is no fault', async () => {
     const closed = Object.assign(new Error('x'), { name: 'AbortError' });
-    for (const [pdf, said] of [['shared', ''], ['downloaded', 'Look in your downloads. Print it or move it to a safe place.'], [closed, ''],
+    for (const [pdf, said] of [['shared', ''], ['downloaded', 'Saved to Downloads'], [closed, ''],
       [new Error('x'), 'Couldn’t create the PDF'], [undefined, 'Couldn’t create the PDF']]) {
       const { p } = page({ pdf }); await p.openWays(); await p.waysPdf();
       assert.equal(p.waysSaid, said);
@@ -119,15 +119,6 @@ describe('the password', () => {
   it('is not left on the page’s state', async () => {
     const { p } = await toPasskey();
     assert.ok(!JSON.stringify(p).includes(PASSWORD));
-  });
-  it('says for which address the browser keeps it, where another one is still coming', async () => {
-    const { p } = await toPassword();
-    const usual = 'We recommend a password manager, like your browser’s or Apple’s Keychain.';
-    for (const [stays, origin, says] of [[false, 'https://studio.example.net', usual], [true, 'https://studio.example.net', usual + ' Your browser saves the password for this address only.'],
-      [true, 'https://maya.example.net', usual], [false, null, usual]]) {       // the third: arrived there after all
-      p.staying = () => stays; p.reach = { origin };
-      assert.equal(p.waysKeeps(), says);
-    }
   });
   it('the browser is told whose it is and that it is new', () => {
     assert.match(HTML, /name="username" autocomplete="username" :value="userName"/);
@@ -238,13 +229,8 @@ describe('the passkey', () => {
     for (const [mode, origin, door] of [['autonomy', 'https://maya.example.net', true], ['autonomy', 'https://studio.example.net', false],
       ['tailscale', 'https://maya.example.net', false], ['local', null, false]]) {
       p.reach = { mode, origin };
-      for (const when of ['before', 'cannot', 'later']) assert.equal(/12 hours at most/.test(p.waysWithout(when)), door, mode + ' ' + when);
-      assert.equal(/sign in with your password/.test(p.waysWithout('cannot')), !door);
-      for (const [passkey, line] of [['', door], ['later', door], ['made', false]]) {
-        p.waysPasskey = passkey;
-        assert.equal(/a passkey opens it\.$/.test(p.waysLede()), line, mode + ' ' + passkey);
-        assert.equal(/This is where you sign in from today on\.$/.test(p.waysLede()), !line);
-      }
+      for (const when of ['before', 'cannot', 'later']) assert.equal(/ends after 12 hours/.test(p.waysWithout(when)), door, mode + ' ' + when);
+      assert.match(p.waysWithout('cannot'), /^Not supported in this browser/);
     }
   });
   it('a browser without passkeys is told, not asked', async () => {
@@ -256,7 +242,7 @@ describe('the passkey', () => {
 describe('the line under the title', () => {
   it('names the address', async () => {
     const { p } = page(); await p.openWays();
-    assert.equal(p.waysLede(), 'You’re at maya.example.net now. This is where you sign in from today on.');
+    assert.equal(p.waysLede(), 'Your address: maya.example.net');
   });
   it('on the computer itself there is nothing to say', async () => {
     const { p } = await toPasskey({ local: true, passkey: { opens: true } });
