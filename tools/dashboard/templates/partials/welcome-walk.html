@@ -108,7 +108,7 @@
           <div class="wk-field"><label for="welcome-own-domain" class="wk-p-base">Your domain</label>
             <input id="welcome-own-domain" class="wk-in" data-testid="welcome-own-domain" x-model="homeOwn" placeholder="example.com" @focus="homeFocus = 'base'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"></div></div>
 </div></template>
-      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>{{ fault('reachError') }}
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div>
       <p class="wk-later" x-show="homeKind === 'own'">Custom domains can also be set up at any time later.<button type="button" @click="homeBack()">Go back</button></p>
     </div></template>
@@ -121,7 +121,7 @@
       <button type="button" class="secondary wk-again" data-testid="welcome-records-again" x-show="homeRecordsStopped()" @click="homeCheckAgain()">Check again</button>
       <div class="wk-rec" x-show="homeRecords"><dl><dt>Type</dt><dd>NS</dd><dt>Name</dt><dd><span x-text="homeRecordName()" data-testid="welcome-record-name"></span><small x-text="homeOwnDomain()" data-testid="welcome-record-full"></small></dd></dl>
         <template x-for="(r, i) in (homeRecords ? homeRecords.records : [])" :key="r.value"><div><span x-text="'Value ' + (i + 1)"></span><b data-testid="welcome-record-value"><template x-for="(part, i) in r.value.split(/(?=\.ns\d)/)" :key="i"><span class="wk-whole"><span x-text="part"></span><wbr></span></template></b><button type="button" class="secondary" @click="homeCopy(r.value)" x-text="homeCopied === r.value ? 'Copied' : 'Copy'"></button></div></template></div>
-      <p class="reach-error" x-show="reachError" x-text="reachError"></p>{{ fault('reachError') }}
+      <p class="reach-error" x-show="reachError" x-text="reachError"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
       <div class="wk-go"><button type="button" data-testid="welcome-records-continue" :disabled="reachBusy || !homeRecords || homeRecords.state !== 'found'" @click="submitReach()" x-text="reachSubmitText()"></button></div>
       <p class="wk-later">Custom domains can also be set up at any time later.<button type="button" data-testid="welcome-records-back" @click="homeBack()">Go back</button></p>
     </div></template>
@@ -136,11 +136,11 @@
     <template x-if="homeScreen() === 'vpn'"><div><h1>Tailscale / <em>Private VPN</em></h1>
       <div class="wk-field"><label for="welcome-reach-origin">This dashboard’s address</label>
         <input id="welcome-reach-origin" class="wk-in" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
-      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>{{ fault('reachError') }}
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div></div></template>
 
     <template x-if="homeScreen() === 'local'"><div><h1>Your address is <em>ready</em></h1>{{ address("[[{ id: 'machine', text: location.host }]]") }}
-      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>{{ fault('reachError') }}
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy" @click="submitReach()" x-text="reachBusy ? 'Opening…' : 'Open it'"></button></div></div></template>
   </div>
 </template>
