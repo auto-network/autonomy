@@ -40,7 +40,7 @@ test('one request without an answer is no lost connection', async () => {
 test('after a minute it names the address and the one thing to do there', async () => {
   for (const [url, platform, bold, plain] of [
     ['http://localhost:8080/welcome', 'MacIntel', 'Autonomy isn’t running at localhost:8080.', 'Open Docker Desktop. Autonomy starts with it.'],
-    ['http://localhost:8080/welcome', 'Linux x86_64', 'Autonomy isn’t running at localhost:8080.', 'Start Docker. Autonomy starts with it.'],
+    ['http://localhost:8080/welcome', 'Linux x86_64', 'Autonomy isn’t running at localhost:8080.', 'Start Docker in a terminal: sudo systemctl start docker'],
     ['https://home.maya.example.net/welcome', 'iPhone', 'Autonomy isn’t running at home.maya.example.net.', 'Check that the computer it runs on is on.']]) {
     const p = page(url, platform); p.state.there = false;
     await p.line.ask(); p.state.now += 61000; await p.line.ask();

@@ -24,7 +24,7 @@
     var os = navigator.platform || '';
     return ['Autonomy isn\u2019t running at ' + location.host + '.',
       !local() ? 'Check that the computer it runs on is on.'
-        : /Mac|Win/.test(os) ? 'Open Docker Desktop. Autonomy starts with it.' : 'Start Docker. Autonomy starts with it.'];
+        : /Mac|Win/.test(os) ? 'Open Docker Desktop. Autonomy starts with it.' : 'Start Docker in a terminal: sudo systemctl start docker'];
   }
 
   async function answers() {

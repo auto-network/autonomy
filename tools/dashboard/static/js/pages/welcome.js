@@ -310,9 +310,9 @@ function welcomeApp() {
           location.assign('/unlock?next=' + encodeURIComponent('/welcome'));
           return;
         }
-        this.handoffError = this.reachErrorText(body.error, body.detail, response.status);
+        this.handoffError = this.saidPlainly(this.reachRefusal(body, response));
       } catch (e) {
-        this.handoffError = 'This dashboard could not open your new address. Try again in a moment.';
+        this.handoffError = this.saidPlainly(e);
       } finally {
         this.handoffBusy = false;
       }
@@ -805,7 +805,7 @@ function welcomeApp() {
         reserved: 'That name is kept for Autonomy.',
         have_one: c.mine ? 'You have ' + c.mine + ' already; one name each.' : 'You have a name already; one name each.',
       }[c.reason] || 'That name can\u2019t be had.';
-      return 'Can\u2019t check names right now.';
+      return 'auto.network can\u2019t be reached from this computer. Try again.';
     },
     reachNameTone() {
       var c = this.reachNameCheck;
@@ -963,7 +963,7 @@ function welcomeApp() {
             name_refused: 'That name can\u2019t be had. Choose another.',
             name_have_one: 'You have a name already; one name each.',
             name_needed: 'Choose a name first.',
-          }[payload.error] || 'Can\u2019t check names right now. Try again.');
+          }[payload.error] || 'auto.network can\u2019t be reached from this computer. Try again.');
         }
         if (own && /^zone_/.test(String(payload.error || ''))) {
           // The records are gone, or it's somebody else's by now: they are asked for again.
@@ -973,7 +973,7 @@ function welcomeApp() {
           return;
         }
         if (!response.ok || payload.ok === false) {
-          throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
+          throw this.reachRefusal(payload, response);
         }
         this.reach = Object.assign({ recorded: true }, payload.remote_access);
         if (own) this.homeKeepOwn(false);
@@ -997,17 +997,21 @@ function welcomeApp() {
     },
     reachErrorText(code, detail, status) {
       var texts = {
-        origin_invalid: 'That address does not fit the choice: a Tailscale address ends in .ts.net, a local one is this machine.',
-        origin_not_this_node: 'That is not this node\u2019s Tailnet name.',
-        through_gateway: 'Choose this from the dashboard itself, not through its published address.',
-        dashboard_container_unavailable: 'This dashboard is not running as a node container, so it cannot be published yet.',
+        origin_invalid: 'A Tailscale address ends in .ts.net.',
+        origin_not_this_node: 'That address belongs to another computer. Type this computer\u2019s Tailscale address.',
+        through_gateway: 'Open Autonomy on its own computer to choose this.',
+        dashboard_container_unavailable: 'This installation can\u2019t have a public address. Choose Local machine only.',
         persona_not_configured: 'Create your identity first.',
-        invalid_app_label: 'That name is not a valid address part.',
+        invalid_app_label: 'Use letters, digits and hyphens.',
         not_published: 'Your new address isn\u2019t ready yet. Try again in a moment.',
       };
       if (code && code.indexOf('label_') === 0) return detail || 'That name cannot be used.';
-      if (code === 'origin_not_this_node' && detail) return texts[code] + ' ' + detail + '.';
-      return texts[code] || (code ? code.replace(/_/g, ' ') : ('The request failed (' + status + ').'));
+      return texts[code] || '';
+    },
+    // Why the dashboard said no. What has no sentence of its own is a fault in Autonomy.
+    reachRefusal(body, response) {
+      var said = this.reachErrorText(body.error, body.detail, response.status);
+      return said ? new Error(said) : this.fault('Something went wrong in Autonomy. Try again.', 'address', response, body);
     },
     // Live means reachable NOW: the route advertised, its gate up, and the
     // gateway serving the loaded config. Windows run 10 handed the tab to
@@ -1383,9 +1387,22 @@ function welcomeApp() {
       } catch (e) { /* the compact row stays synchronizing */ }
     },
 
+    // A fault in Autonomy itself: trying again may not help, so its cause can be
+    // read and copied under Technical detail.
+    faultDetail: '',
+    faultCopied: false,
+    fault(sentence, where, response, body) {
+      var cause = body && [body.error, body.detail].filter(Boolean).join(': ');
+      return Object.assign(new Error(sentence), { fault: [where, 'HTTP ' + response.status, cause, new Date().toISOString()].filter(Boolean).join(' \u00b7 ') });
+    },
+    async copyFault() {
+      try { await navigator.clipboard.writeText(this.faultDetail); this.faultCopied = true; } catch (e) { /* it stands there to be selected */ }
+    },
     // The key's part rejects with a sentence to show; a broken connection
     // (a TypeError from fetch) gets the pages' own.
     saidPlainly(e) {
+      this.faultDetail = (e && e.fault) || '';
+      this.faultCopied = false;
       var none = !e || !e.message || e.name === 'TypeError';
       return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (none ? 'That didn\u2019t work. Try again.' : e.message);
     },
@@ -1546,8 +1563,7 @@ function welcomeApp() {
           credentials: 'same-origin', body: JSON.stringify(next),
         });
         if (!res.ok) {
-          throw new Error('Could not save the update preference (HTTP ' + res.status
-            + '). Your previous choice stays in effect.');
+          throw this.fault('That couldn\u2019t be saved. Try again.', 'updates', res, await res.json().catch(function () { return {}; }));
         }
         var body = await res.json();
         this.updatePref = { auto_check: !!body.auto_check, auto_install: !!body.auto_install };
@@ -1625,7 +1641,7 @@ function welcomeApp() {
       this.assistantError = '';
       var response = await fetch('/api/plugins/getting_started/harnesses', { cache: 'no-store', credentials: 'same-origin' });
       var body = await response.json().catch(function () { return {}; });
-      if (!response.ok) throw new Error('Could not check this computer for a sign-in (HTTP ' + response.status + ').');
+      if (!response.ok) throw this.fault('Something went wrong in Autonomy. Try again.', 'assistants', response, body);
       this.assistantScan = (body && body.harnesses) || [];
       this.startDetails = noSignInDetails(body);
       return body;
@@ -1712,11 +1728,13 @@ function welcomeApp() {
       var st = this.signin && this.signin.state;
       return st === 'connected' || st === 'expired' || st === 'failed' || st === 'cancelled';
     },
-    signinRefusal(status, body) {
-      if (status === 429) return 'Another sign-in is already running. Try again in a moment.';
-      if (status === 403) return 'Only this dashboard\u2019s owner can sign in here.';
-      if (status === 409) return 'That sign-in isn\u2019t waiting for a code. Start again.';
-      return (body && (body.detail || body.error)) || ('The sign-in could not start (HTTP ' + status + ').');
+    signinRefusal(response, body) {
+      var said = {
+        429: 'Another sign-in is already running. Try again in a moment.',
+        403: 'Only this dashboard\u2019s owner can sign in here.',
+        409: 'That sign-in isn\u2019t waiting for a code. Start again.',
+      }[response.status] || (body && (body.detail || body.error));
+      return said ? new Error(said) : this.fault('Something went wrong in Autonomy. Try again.', 'sign-in', response, body);
     },
     async startSignin() {
       if (this.assistantBusy || !this.assistantPick) return;
@@ -1737,7 +1755,7 @@ function welcomeApp() {
           this.assistantOpen = this.assistantBusy = false;
           return this.goToWorkspace();
         }
-        if (!response.ok) throw new Error(this.signinRefusal(response.status, body));
+        if (!response.ok) throw this.signinRefusal(response, body);
         this.signin = body;
         this.watchSignin();
       } catch (e) {
@@ -1801,7 +1819,7 @@ function welcomeApp() {
           body: JSON.stringify({ code: code }),
         });
         var body = await response.json().catch(function () { return {}; });
-        if (!response.ok) throw new Error(response.status === 400 ? 'That doesn\u2019t look like the whole code. Copy it again and paste it here.' : this.signinRefusal(response.status, body));
+        if (!response.ok) throw response.status === 400 ? new Error('That doesn\u2019t look like the whole code. Copy it again and paste it here.') : this.signinRefusal(response, body);
         this.signinPaste = '';
         this.signin = body;
         this.watchSignin();
@@ -1953,7 +1971,7 @@ function welcomeApp() {
       var body = await response.json().catch(function () { return {}; });
       if (body.needs === 'assistant-sign-in') { await this.needSignIn(body.error); return; }
       if (!response.ok || !body.tmux_name) {
-        throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
+        throw body.error ? new Error(body.error) : this.fault('Auto couldn\u2019t be started. Try again.', 'session', response, body);
       }
       // The name and the assistant: a reload watches the same session, and its
       // Try again starts one with the same assistant.

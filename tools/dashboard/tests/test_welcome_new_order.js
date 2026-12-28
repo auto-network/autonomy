@@ -428,7 +428,7 @@ it('connected, and the names can\u2019t be asked: said on the page, Try again, a
   p.startReachPolling = () => {}; window.dispatchEvent = () => {}; p.reachNameRetryMs = [1];
   p.askReachName = async (name) => ({ name, state: 'unknown' });
   await p.submitReach();
-  assert.deepEqual([p.step, p.reachBusy, p.reachNameText(), p.reachSubmitText(), sent], [2, false, 'Can\u2019t check names right now.', 'Try again', []]);
+  assert.deepEqual([p.step, p.reachBusy, p.reachNameText(), p.reachSubmitText(), sent], [2, false, 'auto.network can\u2019t be reached from this computer. Try again.', 'Try again', []]);
   let offers = 0; window.AutonomyRegistry = { offer: async () => { offers++; return 'chosen'; } };
   p.askReachName = async (name) => ({ name, state: 'free' });
   await p.submitReach();

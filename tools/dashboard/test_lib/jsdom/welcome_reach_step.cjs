@@ -209,7 +209,7 @@ async function main(){
   state.publish=async(body)=>({ok:false,status:409,json:async()=>({ok:false,error:'dashboard_container_unavailable'})});
   app2.reachChoice='local';
   await app2.submitReach();
-  assert.match(app2.reachError,/not running as a node container/);
+  assert.match(app2.reachError,/can.t have a public address/);
   assert.equal(app2.step,2);
   // 7. Tailscale needs an origin and then goes to it (announced); Local only
   //    stays here and moves on to Secure your account / Create an organization.
@@ -350,7 +350,7 @@ async function main(){
     // The network can't be asked: said, Try again, nothing published.
     calls.length=0;state.nameAnswers={maya12:{name:'maya12',state:'unknown',mine:null}};
     await n.submitReach();
-    assert.equal(published().length,0);assert.equal(n.reachNameText(),'Can\u2019t check names right now.');
+    assert.equal(published().length,0);assert.equal(n.reachNameText(),'auto.network can\u2019t be reached from this computer. Try again.');
     assert.equal(n.reachSubmitText(),'Try again');assert.equal(n.reachCanSubmit(),true);
     state.nameAnswers={};
     await n.submitReach();
