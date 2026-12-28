@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth, auto_choice
+from tools.dashboard import api_auth, auto_choice, spoken
 
 MAX_CHARS = 800                         # as the service has it; an answer of Auto's has at most 400
 ANSWER_RE = re.compile(r"[\w:./@+-]{1,200}")
@@ -155,6 +155,7 @@ async def post_say(request: Request) -> Response:
     if not _once(answer, body.get("again") is True):
         return _silent("said")
     voice = mine["voice"] if mine["voice"] in there else FIRST_VOICE if FIRST_VOICE in there else there[0]
+    text = spoken.speakable(text) or "It's on your page."       # no address, path or id is ever spelled out
     c = _client()
     try:
         r = await c.send(c.build_request("POST", "/v1/audio/speech", json={"input": text, "voice": voice}), stream=True)

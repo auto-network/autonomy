@@ -21,6 +21,7 @@ import re
 import threading
 from typing import Callable
 
+from tools.dashboard import spoken
 from tools.dashboard.plugins.summary import asks, updates
 from tools.dashboard.plugins.summary.entrypoints.schemas import SCHEMA_REVISION, SPEECH_KEY, SPEECH_SET_ID
 from tools.dashboard.plugins.summary.messages import MISSING, MessageService
@@ -178,7 +179,7 @@ class DocumentService:
             said.append({"id": key.rpartition(":")[2], "text": row["text"], "at": row["at"],
                          **({"start": at[0], "end": at[1]} if at else {}), **({"everything": True} if place.get("everything") else {}),
                          "state": "replied" if last else "delivered" if row.get("delivery") == "delivered" else "waiting",
-                         **({"reply": {k: v for k, v in last.items() if k not in ("wording", "over")}} if last else {})})
+                         **({"reply": {**{k: v for k, v in last.items() if k not in ("wording", "over")}, **_aloud(last)}} if last else {})})
         talked = []
         for mid, row in self._open(remarks, document).items():
             place, after = self._target(row), row["replies"][-1]["wording"]
@@ -395,6 +396,9 @@ class DocumentService:
         sentence, sub = " ".join((sentence or "").split()), " ".join((sub or "").split())
         if not sentence:
             return {"status": "rejected", "error": "say one sentence to them"}
+        refused = spoken.refusal(f"{sentence} {sub}")           # both are read aloud
+        if refused:
+            return {"status": "rejected", "error": refused}
         if wording is not None and row["place"].get("everything"):
             return {"status": "rejected", "error": "they are talking about the whole document and have chosen nothing, so no wording can change: "
                                                    "send again without --wording, and say which sentence they could tap to change it"}
@@ -424,6 +428,13 @@ class DocumentService:
             **({"sub": updates.clip(asks.redact(sub), SUB_MAX)} if sub else {}), **({"wording": wording} if wording is not None else {}),
             **({"over": "paragraph"} if wording is not None and whole else {})})
         return {"status": "ok", "wording": wording is not None}
+
+
+def _aloud(reply: dict) -> dict:
+    """``spoken``: how the page reads a reply that was stored with something in it that no voice can say."""
+    words = " ".join(filter(None, (reply.get("text"), reply.get("sub"))))
+    said = spoken.speakable(words)
+    return {"spoken": said} if said != words else {}
 
 
 HEARD = " Your sentence and the second line are read aloud to them, the new wording is not: write what sounds right when spoken."

@@ -190,7 +190,9 @@ wrote it, soon, in one to three plain sentences (at most 400 characters):
 `graph ask reply ID "It's live since this morning; the phone test is next."`
 Reply again when there is something new. To show them a design or a
 deck with a reply, add `--design ID`: the reply says it can be opened. A reply
-can't carry `--link`.
+can't carry `--link`. These words are read aloud, so a reply or a `graph document
+say` that holds a web address, a path, a session name or an id is refused: say
+it in words.
 
 ## What they ask you for
 

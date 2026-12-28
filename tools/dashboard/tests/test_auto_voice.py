@@ -105,6 +105,13 @@ def test_when_it_cannot_speak_the_page_is_told_why(monkeypatch, service, mine, w
         assert say(c).status_code == 204, "nothing is said later instead"
 
 
+def test_an_address_in_an_answer_is_not_spelled_out(monkeypatch, service, mine):
+    c = client(monkeypatch)
+    assert say(c, "Please open http://localhost:8098 in Safari.").status_code == 200
+    assert say(c, "https://example.com/x", answer="msg:s7@tag:2/0").status_code == 200
+    assert [s["input"] for s in service.said()] == ["Please open in Safari.", "It's on your page."]
+
+
 def test_the_sound_is_not_packed_on_its_way(monkeypatch, service, mine):
     from starlette.middleware.gzip import GZipMiddleware
     monkeypatch.setattr(auto_voice.api_auth, "principal_from_request", lambda r: ApiPrincipal(Kind.OPERATOR_COOKIE, subject="x"))
