@@ -528,7 +528,7 @@
     /* What the app does by itself, left of the status (js/lib/front-notices.js).
        On the front page it takes the place of the restart bar. */
     #front-page-notices, #front-page-notices-panel { display: none; }
-    body.front-page .sse-banner { display: none !important; }
+    body.front-page .sse-banner, body:has([data-testid="welcome"]) .sse-banner { display: none !important; }
     body.front-page #front-page-notices:not([hidden]) {
       position: absolute; left: 46px; z-index: 1; min-width: 44px; height: 44px; padding: 0 5px; display: flex; align-items: center;
       justify-content: center; gap: 3px; border: 0; border-radius: 14px; background: none; color: var(--fp-ink); transition: background .15s;

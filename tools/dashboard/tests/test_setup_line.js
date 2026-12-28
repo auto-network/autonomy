@@ -66,3 +66,9 @@ test('an error with words of its own keeps them; the browser’s own never reach
   assert.equal(p.line.unanswered(new p.w.TypeError('Failed to fetch')), 'Couldn’t connect');
   assert.ok(p.state.asked > 0, 'it looks at once');
 });
+
+test('on a page of the set-up the app’s own bar about a restart stays away', () => {
+  const html = fs.readFileSync(require.resolve('../templates/base.html'), 'utf8');
+  const rule = html.split('\n').find((l) => /body\.front-page \.sse-banner/.test(l));
+  assert.match(rule, /body:has\(\[data-testid="welcome"\]\) \.sse-banner \{ display: none !important; \}/);
+});
