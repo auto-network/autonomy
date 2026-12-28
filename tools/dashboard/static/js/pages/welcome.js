@@ -102,6 +102,7 @@ function welcomeApp() {
     names: null,               // {state, domains, mine}, what the dashboard says of names
     reachName: '',
     reachNameTyped: false,     // changed by hand: no longer proposed from the person's name
+    reachFreeName: '',         // a free one of the same kind, while the one that stands there is taken
     reachNameCheck: null,      // {name, state, reason} for reachName
     reachNameTimer: null,
     reachUnder: '',            // the ending they chose, '' is the first one
@@ -167,7 +168,7 @@ function welcomeApp() {
       } catch (e) {
         // Moving on still works on this page; only the dashboard's memory
         // of the choice is missing, so this step may show again later.
-        this.orgSkipNote = 'This choice could not be saved on the dashboard, so you may see this step again.';
+        this.orgSkipNote = 'Couldn\u2019t save';
       }
     },
     // Getting started finishes onboarding on the dashboard, so the Welcome
@@ -205,7 +206,7 @@ function welcomeApp() {
           await new Promise(function (r) { setTimeout(r, 200); });
         }
         if (!window[name]) {
-          this.waitError = 'This page didn\u2019t load completely. Reload it and try again.';
+          this.waitError = 'Page didn\u2019t load';
           return;
         }
         await go(window[name]);
@@ -213,7 +214,7 @@ function welcomeApp() {
         // by itself, then the page says so; a tap never vanishes.
         if (stands && !stands()) {
           await go(window[name]);
-          if (!stands()) this.waitError = 'This page didn\u2019t load completely. Reload it and try again.';
+          if (!stands()) this.waitError = 'Page didn\u2019t load';
         }
       } finally {
         this.waiting = '';
@@ -309,18 +310,18 @@ function welcomeApp() {
           location.assign('/unlock?next=' + encodeURIComponent('/welcome'));
           return;
         }
-        this.handoffError = this.reachErrorText(body.error, body.detail, response.status);
+        this.handoffError = this.saidPlainly(this.reachRefusal(body, response));
       } catch (e) {
-        this.handoffError = 'This dashboard could not open your new address. Try again in a moment.';
+        this.handoffError = this.saidPlainly(e);
       } finally {
         this.handoffBusy = false;
       }
     },
-    // Go on here: set-up continues on this address and the new one comes by
+    // Continue: set-up continues on this address and the new one comes by
     // itself. Offered from the start of setting up, not only once it is live,
     // so nobody waits on a certificate (the weekly limit can mean hours), and
     // kept across a reload or the next day.
-    // Go on here: the dashboard keeps the address waited for (no browser
+    // Continue: the dashboard keeps the address waited for (no browser
     // storage), so a reload stays here, and the front page says when it is
     // ready, only to whoever tapped it, until it is opened or put away.
     stayOnThisAddress() {
@@ -356,7 +357,7 @@ function welcomeApp() {
       if (!this.reachShutAt) this.reachShutAt = Date.now();
       return Date.now() - this.reachShutAt < 60000;
     },
-    // Go on here shows only once the address has taken a minute, counted from
+    // Continue shows only once the address has taken a minute, counted from
     // when the server could begin (working_since: chosen, and the vault open;
     // after a restart of the computer that is anew), so a reload keeps it; at
     // the weekly limit at once. The status is asked every 2 s while it works,
@@ -379,7 +380,7 @@ function welcomeApp() {
     // Later steps, while the address is still coming: days only where it is
     // known that many are waiting, and never how many.
     reachWaitLine() {
-      return this.reachWeeklyLimit() ? 'It can take some days. It comes by itself.' : '';
+      return this.reachWeeklyLimit() ? 'This can take a few days' : '';
     },
     // The address is there and one stayed here. With the set-up finished here
     // the link lets one in but doesn't sign in: the password is typed there
@@ -406,6 +407,7 @@ function welcomeApp() {
     },
 
     async init() {
+      if (window.AutonomyLine) window.AutonomyLine.start();
       // When a step opens below the fold (on a phone everything finished
       // above it is tall), bring it to the top. A step that already starts
       // in view stays put: moving it hid the title and the step before it
@@ -585,6 +587,7 @@ function welcomeApp() {
         this.orgName = orgs.length ? (orgs[0].name || orgs[0].slug) : '';
       } catch (e) { /* org list unreadable → stay on the org step */ }
       if (this.hasIdentity) await this.refreshReach();
+      if (!this.ready && typeof document !== 'undefined' && document.fonts && document.fonts.load) await this.fontsThere();
       this.ready = true;
     },
 
@@ -664,9 +667,20 @@ function welcomeApp() {
       }
       if (this.reach && this.reach.recorded && this.reach.mode === 'autonomy' && !this.reachLive()) this.startReachPolling();
     },
+    // The first screen waits for its letters, a second and a half at most: in the
+    // stand-in font a title takes a line more, and everything under it would
+    // move up just when somebody taps.
+    fontsThere() {
+      return Promise.race([
+        Promise.all(['400 40px "FP News"', 'italic 400 40px "FP News"', '400 17px "FP Text"', '600 17px "FP Text"'].map(function (f) { return document.fonts.load(f); })).catch(function () {}),
+        new Promise(function (r) { setTimeout(r, 1500); }),
+      ]);
+    },
     destroy() {
       // Alpine calls this when the component leaves the page: no interval
       // may outlive the welcome rail.
+      this.homeGone = true;
+      if (window.AutonomyLine) window.AutonomyLine.stop();
       if (this.reachTimer) clearInterval(this.reachTimer);
       this.reachTimer = null;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
@@ -691,11 +705,34 @@ function welcomeApp() {
         if (!body || !body.state || whose !== (this.heldName || this.userName || '')) return;
         this.names = { state: body.state, domains: body.domains && body.domains.length ? body.domains : null, mine: body.mine || null };
         if (body.state === 'ready') this.reachRegistered = true;
+        // Both parts come with the one quick answer: the status that has the
+        // computer's name as well also tries the address from outside.
+        if (body.machine && !this.reachMachine) { this.reachMachine = body.machine; this.checkReachMachine(); }
         if (body.mine) this.reachUnder = '';              // theirs stands under the first one
-        var name = body.mine || (this.reachNameTyped ? this.reachName : body.suggested || '');
+        var name = body.mine || (this.reachNameTyped ? this.reachName : this.reachNameFit(body.suggested));
         if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
       } catch (e) { /* asked again with Continue */ }
     },
+    // A name made from theirs, long enough for an address: "Ada" on a computer
+    // called studio -> "ada-studio".
+    reachNameFit(name) {
+      name = name || '';
+      if (!name || name.length >= 6) return name;
+      return (name + '-' + ((this.reachMachine || '').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'autonomy')).slice(0, 39).replace(/-+$/, '');
+    },
+    // Taken: the next one of the same kind that is free, offered beside it.
+    async reachNextFree(name) {
+      var under = this.reachEnding();
+      this.reachFreeName = '';
+      for (var i = 2; i < 6; i++) {
+        var next = name.slice(0, 37) + i, answer = await this.askReachName(next);
+        if (this.reachNameWanted() !== name || this.reachEnding() !== under) return;     // they typed on
+        if (answer.state === 'free') { this.reachFreeName = next; return; }
+        if (answer.state !== 'taken' && answer.reason !== 'looks_alike') return;
+        await new Promise((go) => setTimeout(go, 1000));      // the network answers one question a second
+      }
+    },
+    useFreeName() { this.reachName = this.reachFreeName; this.reachNameTyped = true; this.reachFreeName = ''; this.checkReachName(); },
     reachEndings() { return (this.names && this.names.domains) || ['serve.auto.network']; },
     reachEnding() { return this.reachEndings().indexOf(this.reachUnder) > 0 ? this.reachUnder : this.reachEndings()[0]; },
     chooseEnding(under) { this.reachUnder = under; this.checkReachName(); },
@@ -714,6 +751,7 @@ function welcomeApp() {
     checkReachName() {
       var self = this, name = this.reachNameWanted(), under = this.reachEnding();
       this.reachNameCheck = null;
+      this.reachFreeName = '';
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       if (!name) return;
       // 'unknown' can come from typing fast (one question a second) or a
@@ -725,6 +763,7 @@ function welcomeApp() {
           if (self.reachNameWanted() !== name || self.reachEnding() !== under) return;   // superseded
           if (answer.state === 'unknown' && i + 1 < waits.length) { ask(i + 1); return; }
           self.reachNameCheck = answer;
+          if (answer.state === 'taken') self.reachNextFree(name);
         }, waits[i]);
       };
       ask(0);
@@ -754,28 +793,29 @@ function welcomeApp() {
         }
         // Connected, and the dashboard hasn't noticed: no judgement either.
         this.reachNameCheck = answer.state === 'not_asked' ? { name: name, state: 'unknown' } : answer;
+        if (answer.state === 'taken') this.reachNextFree(name);
         return this.reachNameOk();
       } finally { this.reachAskingNames = false; }
     },
     reachNameText() {
       // A name in letters no address has proposes nothing.
-      if (!this.reachNameWanted()) return this.names ? 'At least six characters: small letters, digits and dashes.' : '';
+      if (!this.reachNameWanted()) return this.names ? 'Use at least 6 letters, numbers or hyphens' : '';
       var c = this.reachNameCheck;
       if (!c) return 'Checking…';
-      if (c.state === 'not_asked') return 'Anyone can see this name. Checked for availability after you connect.';
-      if (c.state === 'free') return 'Free.';
-      if (c.state === 'yours') return 'This is your name.';
-      if (c.state === 'taken') return 'Taken. Try another.';
-      if (c.state === 'ending' && this.reachEndings().length === 1) return 'This network only offers ' + this.reachEnding() + '. Continue with it?';
-      if (c.state === 'ending') return 'That domain can\u2019t be had here. Choose another.';
+      if (c.state === 'not_asked') return 'Public';
+      if (c.state === 'free') return 'Available';
+      if (c.state === 'yours') return 'Your name';
+      if (c.state === 'taken') return 'Name taken';
+      if (c.state === 'ending' && this.reachEndings().length === 1) return 'Only ' + this.reachEnding() + ' is available';
+      if (c.state === 'ending') return 'Domain unavailable';
       if (c.state === 'refused') return {
-        short: 'At least six characters.',
-        letters: 'Small letters, digits and dashes only.',
-        looks_alike: 'Too close to a name that is taken.',
-        reserved: 'That name is kept for Autonomy.',
-        have_one: c.mine ? 'You have ' + c.mine + ' already; one name each.' : 'You have a name already; one name each.',
-      }[c.reason] || 'That name can\u2019t be had.';
-      return 'Can\u2019t check names right now.';
+        short: 'Use at least 6 characters',
+        letters: 'Use letters, numbers and hyphens',
+        looks_alike: 'Too similar to another name',
+        reserved: 'Name reserved',
+        have_one: c.mine ? 'Your name is already ' + c.mine : 'You already have a name',
+      }[c.reason] || 'Name unavailable';
+      return 'Couldn\u2019t reach auto.network';
     },
     reachNameTone() {
       var c = this.reachNameCheck;
@@ -817,8 +857,9 @@ function welcomeApp() {
       return this.reachChoice === 'local';
     },
     reachSubmitText() {
-      if (this.reachAskingNames) return 'One moment…';
+      if (this.reachAskingNames) return 'Checking name…';
       if (this.reachBusy) return 'Publishing…';
+      if (this.reachError && this.errDo === 'again') return 'Try again';
       if (this.reachChoice === 'autonomy' && this.reachNameCheck && this.reachNameCheck.state === 'unknown') return 'Try again';
       return 'Continue';
     },
@@ -826,7 +867,7 @@ function welcomeApp() {
       var machine = (this.reachMachine || '').trim();
       if (!machine || !this.reachMachineCheck) return '';
       if (this.reachMachineCheck.ok || this.reachMachineCheck.unjudged) return '';
-      return this.reachMachineCheck.reason || 'Use letters, digits and hyphens for this computer\u2019s name.';
+      return this.reachMachineCheck.reason || 'Use letters, numbers and hyphens in the computer name';
     },
     checkReachMachine() {
       var self = this;
@@ -841,7 +882,7 @@ function welcomeApp() {
           if ((self.reachMachine || '').trim().toLowerCase() !== machine) return;   // superseded
           var r = body && body.app_label;
           self.reachMachineCheck = r ? { ok: !!r.ok, label: r.label || machine,
-            reason: r.ok ? '' : 'Use letters, digits and hyphens for this computer\u2019s name.' }
+            reason: r.ok ? '' : 'Use letters, numbers and hyphens in the computer name' }
             : { ok: false, label: machine, unjudged: true };
         } catch (e) {
           self.reachMachineCheck = { ok: false, label: machine, unjudged: true };
@@ -866,7 +907,7 @@ function welcomeApp() {
       // registered or published; one way for all three choices.
       if (this.newOrder && !this.hasIdentity) {
         try { await this.beginHeld(); } catch (e) {
-          this.reachError = this.saidPlainly(e);
+          await this.reachFailed(e);
           this.reachBusy = false;
           return;
         }
@@ -881,7 +922,7 @@ function welcomeApp() {
           await new Promise(function (r) { setTimeout(r, 200); });
         }
         if (!window.AutonomyRegistry) {
-          this.reachError = 'This page didn\u2019t load completely. Reload it and try again.';
+          this.reachError = 'Page didn\u2019t load'; this.errDo = 'reload';
           this.reachBusy = false;
           return;
         }
@@ -929,11 +970,11 @@ function welcomeApp() {
         if (response.status === 409 && /^name_/.test(String(payload.error || ''))) {
           // Nothing was changed; the name couldn't be had: say why.
           throw new Error({
-            name_taken: 'Somebody took that name a moment ago. Choose another.',
-            name_refused: 'That name can\u2019t be had. Choose another.',
-            name_have_one: 'You have a name already; one name each.',
-            name_needed: 'Choose a name first.',
-          }[payload.error] || 'Can\u2019t check names right now. Try again.');
+            name_taken: 'Name taken\nChoose another name',
+            name_refused: 'Name unavailable\nChoose another name',
+            name_have_one: 'You already have a name',
+            name_needed: 'Enter an account name',
+          }[payload.error] || 'Couldn\u2019t reach auto.network');
         }
         if (own && /^zone_/.test(String(payload.error || ''))) {
           // The records are gone, or it's somebody else's by now: they are asked for again.
@@ -943,7 +984,7 @@ function welcomeApp() {
           return;
         }
         if (!response.ok || payload.ok === false) {
-          throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
+          throw this.reachRefusal(payload, response);
         }
         this.reach = Object.assign({ recorded: true }, payload.remote_access);
         if (own) this.homeKeepOwn(false);
@@ -953,24 +994,35 @@ function welcomeApp() {
         if (this.reachChoice === 'autonomy' && this.reachLive()) this.startHandoffCountdown();
         window.dispatchEvent(new Event('autonomy:remote-access-changed'));
       } catch (error) {
-        this.reachError = this.saidPlainly(error);
+        await this.reachFailed(error);
       } finally {
         this.reachBusy = false;
       }
     },
+    // Without an answer it was no error of theirs: it goes on by itself when the
+    // dashboard is back, if they are still at the same choice.
+    async reachFailed(e) {
+      var line = window.AutonomyLine, self = this, way = this.reachChoice, step = this.step;
+      if (!line || !e || e.name !== 'TypeError' || await line.ask()) { this.reachError = this.saidPlainly(e); return; }
+      line.whenBack(function () { if (!self.homeGone && self.reachChoice === way && self.step === step) self.submitReach(); });
+    },
     reachErrorText(code, detail, status) {
       var texts = {
-        origin_invalid: 'That address does not fit the choice: a Tailscale address ends in .ts.net, a local one is this machine.',
-        origin_not_this_node: 'That is not this node\u2019s Tailnet name.',
-        through_gateway: 'Choose this from the dashboard itself, not through its published address.',
-        dashboard_container_unavailable: 'This dashboard is not running as a node container, so it cannot be published yet.',
-        persona_not_configured: 'Create your identity first.',
-        invalid_app_label: 'That name is not a valid address part.',
-        not_published: 'Your new address isn\u2019t ready yet. Try again in a moment.',
+        origin_invalid: 'Not a Tailscale address\nEnter an address ending in .ts.net',
+        origin_not_this_node: 'Wrong computer\nEnter this computer\u2019s Tailscale address',
+        through_gateway: 'Not available remotely\nOpen Autonomy on its own computer',
+        dashboard_container_unavailable: 'Public address unavailable\nChoose Local machine only',
+        persona_not_configured: 'Enter your name first',
+        invalid_app_label: 'Computer name not allowed\nUse letters, numbers and hyphens',
+        not_published: 'Address not ready yet',
       };
-      if (code && code.indexOf('label_') === 0) return detail || 'That name cannot be used.';
-      if (code === 'origin_not_this_node' && detail) return texts[code] + ' ' + detail + '.';
-      return texts[code] || (code ? code.replace(/_/g, ' ') : ('The request failed (' + status + ').'));
+      if (code && code.indexOf('label_') === 0) return detail || 'Name unavailable\nChoose another name';
+      return texts[code] || '';
+    },
+    // Why the dashboard said no. What has no sentence of its own is a fault in Autonomy.
+    reachRefusal(body, response) {
+      var said = this.reachErrorText(body.error, body.detail, response.status);
+      return said ? new Error(said) : this.fault('Couldn\u2019t save your address', 'address', response, body);
     },
     // Live means reachable NOW: the route advertised, its gate up, and the
     // gateway serving the loaded config. Windows run 10 handed the tab to
@@ -1106,7 +1158,7 @@ function welcomeApp() {
         });
         if (!response.ok) throw new Error(String(response.status));
       } catch (e) {
-        this.vaultNote = 'This choice could not be saved on the dashboard, so you may see this step again.';
+        this.vaultNote = 'Couldn\u2019t save';
       }
       this.vaultRemote = choice;
     },
@@ -1224,15 +1276,15 @@ function welcomeApp() {
     },
     reachRetryLine(st) {
       if (st.certificate !== 'retrying' || st.certificate_waiting_for === 'weekly_limit') return '';
-      if (!this.reachRetryWaiting(st)) return 'Trying again';
-      return 'Trying again at ' + new Date(st.certificate_next_attempt_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (!this.reachRetryWaiting(st)) return 'Retrying\u2026';
+      return 'Retrying at ' + new Date(st.certificate_next_attempt_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     },
     reachErrorLine() {
       var st = this.reachStatus || this.reach || {};
       if (st.mode !== 'autonomy') return '';
       // A retried certificate is the normal first race with the connector,
       // still "Setting up" above, never an error (Mac run 2026-12-03, M6).
-      if (st.certificate === 'failed') return 'The security certificate could not be issued. Check again in a few minutes, or see Published Links.';
+      if (st.certificate === 'failed') return 'Certificate not issued';
       return '';
     },
 
@@ -1242,13 +1294,13 @@ function welcomeApp() {
       // newCode, again: the template's own lines, with how to get a new one.
       var e = this.fleetEnrollment;
       return !e ? null : {
-        asking: { title: 'Looking for your other computer.', line: 'One moment.' },
-        unreachable: { title: e.where ? e.where + ' doesn\u2019t answer.' : 'Your other computer doesn\u2019t answer.',
-          line: e.where ? 'This computer keeps trying.' : 'Is it on? This one keeps trying.' },
-        unknown: { title: 'This install code doesn\u2019t work right now.', again: 60000 },
-        expired: { title: 'This install code has expired.', newCode: true },
-        unreadable: { title: 'This install code isn\u2019t complete.', newCode: true },
-        declined: { title: 'Your other computer said no.', newCode: true },
+        asking: { title: 'Connecting to your other computer', line: '' },
+        unreachable: { title: e.where ? e.where + ' isn\u2019t responding' : 'Your other computer isn\u2019t responding',
+          line: 'Make sure it\u2019s on' },
+        unknown: { title: 'Install code not accepted', again: 60000 },
+        expired: { title: 'Install code expired', newCode: true },
+        unreadable: { title: 'Install code incomplete', newCode: true },
+        declined: { title: 'Request declined', newCode: true },
       }[e.status] || null;
     },
     newPerson: false, newPersonBusy: false, newPersonError: '',
@@ -1260,7 +1312,7 @@ function welcomeApp() {
         if (!response.ok) throw new Error('HTTP ' + response.status);
         location.reload();
       } catch (error) {
-        this.newPersonError = 'That didn\u2019t work. Please try it again.';
+        this.newPersonError = 'Couldn\u2019t start the set-up';
         this.newPersonBusy = false;
       }
     },
@@ -1323,7 +1375,7 @@ function welcomeApp() {
       } catch (error) {
         // A transient relay outage does not discard the request. Keep the
         // waiting state and expose the last check failure without spinning.
-        this.fleetEnrollment.error = (error && error.message) || String(error);
+        this.fleetEnrollment.error = this.saidPlainly(error);
       } finally {
         this.fleetResumeBusy = false;
       }
@@ -1346,11 +1398,27 @@ function welcomeApp() {
       } catch (e) { /* the compact row stays synchronizing */ }
     },
 
+    // A fault in Autonomy itself: trying again may not help, so its cause can be
+    // read and copied under Technical detail.
+    faultDetail: '',
+    errDo: '',                 // the button of the message shown: 'again', 'reload' or none
+    faultCopied: false,
+    fault(sentence, where, response, body) {
+      var cause = body && [body.error, body.detail].filter(Boolean).join(': ');
+      return Object.assign(new Error(sentence), { fault: [where, 'HTTP ' + response.status, cause, new Date().toISOString()].filter(Boolean).join(' \u00b7 ') });
+    },
+    async copyFault() {
+      try { await navigator.clipboard.writeText(this.faultDetail); this.faultCopied = true; } catch (e) { /* it stands there to be selected */ }
+    },
     // The key's part rejects with a sentence to show; a broken connection
     // (a TypeError from fetch) gets the pages' own.
     saidPlainly(e) {
-      if (!e || e instanceof TypeError || !e.message) return 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.';
-      return e.message;
+      this.faultDetail = (e && e.fault) || '';
+      this.faultCopied = false;
+      // What the button beside the message does: nothing where the person has to change something first.
+      this.errDo = !e || !e.message || e.name === 'TypeError' || e.fault || /^Couldn/.test(e.message) ? 'again' : e.does || '';
+      var none = !e || !e.message || e.name === 'TypeError';
+      return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (none ? 'Couldn\u2019t connect' : e.message);
     },
     // New order: back from the choice to the name, while nothing is made.
     backToName() {
@@ -1449,7 +1517,7 @@ function welcomeApp() {
     // network-onboarding.js); the picture is stored once it exists.
     async beginHeld() {
       var ob = window.AutonomyOnboarding;
-      if (!ob || !ob.beginHeld) throw new Error('This page didn\u2019t load completely. Reload it and try again.');
+      if (!ob || !ob.beginHeld) throw Object.assign(new Error('Page didn\u2019t load'), { does: 'reload' });
       // Before there is a key nothing can be recorded. Said before it is made:
       // making it lets the page look again, and the choice has to stay where
       // it is (never 'One moment…' in the middle of the tap). What it proposes
@@ -1502,6 +1570,7 @@ function welcomeApp() {
       var before = Object.assign({}, this.updatePref);
       this.updatePref = Object.assign({}, this.updatePref, next);
       this.updatePrefSaving = true;
+      this.updatePrefNext = next;
       this.updatePrefError = '';
       try {
         var res = await fetch('/api/software/preference', {
@@ -1509,14 +1578,13 @@ function welcomeApp() {
           credentials: 'same-origin', body: JSON.stringify(next),
         });
         if (!res.ok) {
-          throw new Error('Could not save the update preference (HTTP ' + res.status
-            + '). Your previous choice stays in effect.');
+          throw this.fault('Couldn\u2019t save', 'updates', res, await res.json().catch(function () { return {}; }));
         }
         var body = await res.json();
         this.updatePref = { auto_check: !!body.auto_check, auto_install: !!body.auto_install };
       } catch (e) {
         this.updatePref = before;
-        this.updatePrefError = (e && e.message) || String(e);
+        this.updatePrefError = this.saidPlainly(e);
       } finally {
         this.updatePrefSaving = false;
       }
@@ -1588,7 +1656,7 @@ function welcomeApp() {
       this.assistantError = '';
       var response = await fetch('/api/plugins/getting_started/harnesses', { cache: 'no-store', credentials: 'same-origin' });
       var body = await response.json().catch(function () { return {}; });
-      if (!response.ok) throw new Error('Could not check this computer for a sign-in (HTTP ' + response.status + ').');
+      if (!response.ok) throw this.fault('Couldn\u2019t load your agents', 'assistants', response, body);
       this.assistantScan = (body && body.harnesses) || [];
       this.startDetails = noSignInDetails(body);
       return body;
@@ -1606,7 +1674,7 @@ function welcomeApp() {
         await this.resumeSignin();
         this.assistantOpen = true;
       } catch (e) {
-        this.startError = e.message || 'Could not check this computer for a sign-in.';
+        this.startError = this.saidPlainly(e);
       } finally {
         this.startBusy = false;
       }
@@ -1675,11 +1743,13 @@ function welcomeApp() {
       var st = this.signin && this.signin.state;
       return st === 'connected' || st === 'expired' || st === 'failed' || st === 'cancelled';
     },
-    signinRefusal(status, body) {
-      if (status === 429) return 'Another sign-in is already running. Try again in a moment.';
-      if (status === 403) return 'Only this dashboard\u2019s owner can sign in here.';
-      if (status === 409) return 'That sign-in isn\u2019t waiting for a code. Start again.';
-      return (body && (body.detail || body.error)) || ('The sign-in could not start (HTTP ' + status + ').');
+    signinRefusal(response, body) {
+      var said = {
+        429: 'Another sign-in is open\nFinish or cancel it first',
+        403: 'Owner only\nSign in as the owner of this dashboard',
+        409: 'Sign-in expired',
+      }[response.status] || (body && (body.detail || body.error));
+      return said ? new Error(said) : this.fault('Couldn\u2019t start the sign-in', 'sign-in', response, body);
     },
     async startSignin() {
       if (this.assistantBusy || !this.assistantPick) return;
@@ -1700,11 +1770,11 @@ function welcomeApp() {
           this.assistantOpen = this.assistantBusy = false;
           return this.goToWorkspace();
         }
-        if (!response.ok) throw new Error(this.signinRefusal(response.status, body));
+        if (!response.ok) throw this.signinRefusal(response, body);
         this.signin = body;
         this.watchSignin();
       } catch (e) {
-        this.assistantError = e.message;
+        this.assistantError = this.saidPlainly(e);
       } finally {
         this.assistantBusy = false;
       }
@@ -1764,12 +1834,12 @@ function welcomeApp() {
           body: JSON.stringify({ code: code }),
         });
         var body = await response.json().catch(function () { return {}; });
-        if (!response.ok) throw new Error(response.status === 400 ? 'That doesn\u2019t look like the whole code. Copy it again and paste it here.' : this.signinRefusal(response.status, body));
+        if (!response.ok) throw response.status === 400 ? new Error('Code incomplete\nPaste the whole code') : this.signinRefusal(response, body);
         this.signinPaste = '';
         this.signin = body;
         this.watchSignin();
       } catch (e) {
-        this.assistantError = e.message;
+        this.assistantError = this.saidPlainly(e);
       } finally {
         this.assistantBusy = false;
       }
@@ -1796,7 +1866,7 @@ function welcomeApp() {
     },
     copySigninCode() {
       var self = this;
-      var cant = function () { self.signinCopied = 'Couldn\u2019t copy, select it instead.'; };
+      var cant = function () { self.signinCopied = 'Couldn\u2019t copy'; };
       if (!(this.signin && this.signin.code) || !navigator.clipboard) { cant(); return; }
       navigator.clipboard.writeText(this.signin.code).then(function () { self.signinCopied = 'Copied'; }, cant);
     },
@@ -1861,7 +1931,7 @@ function welcomeApp() {
       if (!at) return '';
       var t = new Date(at);
       if (isNaN(t)) return '';
-      return 'It tries again by itself at ' + t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.';
+      return 'Retrying at ' + t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     },
     async tryImagesNow() {
       if (this.imagesBusy) return;
@@ -1872,7 +1942,7 @@ function welcomeApp() {
         if (r.ok) this.images = await r.json();
         else if (r.status === 503) {
           // Nothing is there to prepare them: say so, with its state.
-          this.imagesTryNote = 'That couldn\u2019t be started.';
+          this.imagesTryNote = 'Couldn\u2019t start';
           var body = await r.json().catch(function () { return null; });
           if (body && body.state) this.images = body;
         }
@@ -1896,7 +1966,7 @@ function welcomeApp() {
       try {
         await this.startAssistantSession(this.assistantReady);
       } catch (e) {
-        this.startError = e.message || 'Could not start your assistant.';
+        this.startError = this.saidPlainly(e);
         this.startBusy = false;
       }
     },
@@ -1916,7 +1986,7 @@ function welcomeApp() {
       var body = await response.json().catch(function () { return {}; });
       if (body.needs === 'assistant-sign-in') { await this.needSignIn(body.error); return; }
       if (!response.ok || !body.tmux_name) {
-        throw new Error(body.error || ('Could not start your assistant (HTTP ' + response.status + ').'));
+        throw body.error ? new Error(body.error) : this.fault('Couldn\u2019t start Auto', 'session', response, body);
       }
       // The name and the assistant: a reload watches the same session, and its
       // Try again starts one with the same assistant.
@@ -1953,7 +2023,7 @@ function welcomeApp() {
         if (r.status === 404) {
           this.forgetFirstSession();
           this.startBusy = false;
-          this.startError = 'That session is gone. Start it again.';
+          this.startError = 'Session not found';
           return;
         }
         if (r.ok) info = await r.json();
@@ -1982,14 +2052,14 @@ function welcomeApp() {
         if (failure.needs === 'assistant-sign-in') { await this.needSignIn(failure.reason); return; }
         this.forgetFirstSession();
         this.startBusy = false;
-        this.firstFailure = failure.reason || 'Your first session didn\u2019t start.';
+        this.firstFailure = failure.reason || 'Couldn\u2019t start your session';
         return;
       }
       if (info && info.state === 'ENDED') {
         // Ended before it could be opened (closed elsewhere, or it stopped).
         this.forgetFirstSession();
         this.startBusy = false;
-        this.firstFailure = 'Your first session ended before it opened.';
+        this.firstFailure = 'Session ended';
         return;
       }
       // LAUNCHING, STOPPING (a failure being cleaned up), or no answer: wait.
@@ -2018,14 +2088,14 @@ function welcomeApp() {
         var usable = (result && result.usable) || [];
         if (!imported.ok || usable.indexOf(this.assistantPick) === -1) {
           throw new Error(imported.ok
-            ? 'That sign-in could not be used. Sign in to ' + this.assistantNames[this.assistantPick] + ' again on this computer.'
-            : 'Could not use that sign-in (HTTP ' + imported.status + ').');
+            ? 'Sign-in not accepted\nSign in to ' + this.assistantNames[this.assistantPick] + ' again'
+            : 'Couldn\u2019t use this sign-in');
         }
         // Imported: back to the step list, ready to launch.
         this.assistantBusy = false;
         this.assistantConnected(this.assistantPick);
       } catch (e) {
-        this.assistantError = e.message || 'Could not start your assistant.';
+        this.assistantError = this.saidPlainly(e);
         this.assistantBusy = false;
       }
     },

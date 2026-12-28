@@ -60,9 +60,7 @@
     'stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 text-indigo-400" aria-hidden="true">' +
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>';
 
-  var _MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
-    'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
-    'stroke="currentColor" stroke-width="2.6"/></svg>';
+  var _MARK = (typeof window !== 'undefined' && window.AUTONOMY_MARK) || '';
 
   function _swatchesHtml() {
     return ORG_SWATCHES.map(function (c) {
@@ -181,14 +179,13 @@
   }
   function foundingErrorText(e, name) {
     if (e && e.status === 409) {
-      return 'That name is already in use here \u2014 organization names need to be unique.';
+      return 'Name taken\nChoose another name';
     }
     if (_partly(e)) {
-      return (name || 'The organization') + ' was only partly created. Try again to finish it. '
-        + 'If you leave it, the name stays taken on this computer.';
+      return 'Organization not finished';
     }
-    if (e && e.progress) return (name || 'The organization') + ' could not be created. Try again.';
-    return (e && e.message) || 'Could not create the organization.';
+    if (e && e.progress) return 'Couldn\u2019t create the organization';
+    return (typeof window !== 'undefined' && window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (e && e.message) || 'Couldn\u2019t create the organization';
   }
   function foundingErrorDetail(e) {
     var progress = e && e.progress;

@@ -55,9 +55,9 @@
       } catch (e) { this.waysError = this.waysSays(e); }
     },
     waysSays(e) {
-      if (!e || !e.message || e.name === 'TypeError') return 'Autonomy didn’t answer. Try again in a moment.';
+      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'Couldn’t connect';
       var said = e.message.charAt(0).toUpperCase() + e.message.slice(1);
-      return /[.!?]$/.test(said) ? said : said + '.';
+      return said;
     },
     // Which of the three is open now; 3: none, all are through.
     waysRow() {
@@ -87,19 +87,19 @@
         try {
           var range = document.createRange(), sel = window.getSelection();
           range.selectNodeContents(node); sel.removeAllRanges(); sel.addRange(range);
-        } catch (e) { self.waysSaid = 'It couldn’t be copied. Write it down.'; }
+        } catch (e) { self.waysSaid = 'Couldn’t copy'; }
       };
       if (!navigator.clipboard) { mark(); return Promise.resolve(); }
       return navigator.clipboard.writeText(this.waysCode).then(function () { self.waysSaid = 'Copied.'; }, mark);
     },
     async waysPdf() {
       var pdf = window.AutonomyRecoveryPdf;
-      if (!pdf) { this.waysSaid = 'The PDF couldn’t be made. Copy the code instead.'; return; }
+      if (!pdf) { this.waysSaid = 'Couldn’t create the PDF'; return; }
       try {
         var day = new Date().toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
         this.waysSaid = await pdf.save(this.waysCode, day) === 'shared' ? '' : 'Look in your downloads. Print it or move it to a safe place.';
       } catch (e) {
-        if (!e || e.name !== 'AbortError') this.waysSaid = 'The PDF couldn’t be made. Copy the code instead.';
+        if (!e || e.name !== 'AbortError') this.waysSaid = 'Couldn’t create the PDF';
       }
     },
     async waysSavedIt() {
@@ -178,7 +178,7 @@
     waysPasskeyNeedsPassword() { return this.waysPasswordSet && !typed; },
     async waysCreatePasskey() {
       if (this.waysSettling) return;
-      if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Type your password.'; return; }
+      if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Enter your password'; return; }
       await this.waysDo('passkey', async function () {
         try {
           await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
@@ -195,11 +195,11 @@
     // doesn't answer are something else than a passkey that wasn't made.
     waysPasskeySays(e) {
       if (e && e.name === 'TypeError') return e;
-      if (/password/.test((e && e.message) || '')) return new Error('That password isn’t right. Try again.');
+      if (/password/.test((e && e.message) || '')) return new Error('Wrong password');
       // Made, but not entered, so it is taken back and never ticked; which of
       // the two happened the key's part says in a sentence.
       if (e && e.name === 'PasskeyNotUsable') return e;
-      return new Error('No passkey was made. Try again, or choose Not now.');
+      return new Error('Passkey not created');
     },
     // Also while the device is waited for: a browser that never answers must
     // hold nobody up. One that is made after all still counts.

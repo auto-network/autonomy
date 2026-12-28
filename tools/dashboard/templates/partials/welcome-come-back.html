@@ -2,7 +2,7 @@
    says which of these stands. No password is ever asked for here: there is
    none yet. #}
 <template x-if="ready && comeBack === 'asking'">
-  <p class="sub" style="margin-top:4rem" data-testid="come-back-asking">One moment&hellip;</p>
+  <p class="sub" style="margin-top:4rem" data-testid="come-back-asking">Loading&hellip;</p>
 </template>
 <template x-if="ready && comeBack && comeBack !== 'asking'">
   <div class="ob-two cb-page" data-testid="welcome-come-back" :data-page="comeBack">
@@ -10,7 +10,7 @@
       <h1 class="ob-h1" x-text="comeBackTitle()"></h1>
 
       <template x-if="comeBack === 'here'"><div>
-        <div class="ob-go"><button data-testid="come-back-go-on" @click="goOn()">Go on</button></div>
+        <div class="ob-go"><button data-testid="come-back-go-on" @click="goOn()">Continue</button></div>
       </div></template>
 
       <template x-if="comeBack === 'at-computer'"><div>
@@ -40,7 +40,7 @@
         <textarea id="come-back-code" class="ob-field cb-code" rows="3" x-model="comeBackCode" data-testid="come-back-code"
                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" :disabled="comeBackBusy"></textarea>
         <div class="ob-go cb-ways">
-          <button data-testid="come-back-code-go" :disabled="comeBackBusy" x-text="comeBackBusy ? 'One moment…' : 'Go on'"></button>
+          <button data-testid="come-back-code-go" :disabled="comeBackBusy" x-text="comeBackBusy ? 'Checking…' : 'Continue'"></button>
           <button type="button" class="secondary" data-testid="come-back-code-back" :disabled="comeBackBusy" @click="backFromHere()">Go back</button>
         </div>
       </form></template>
@@ -51,7 +51,7 @@
         <p class="ob-lede" x-show="comeBackCodeSaved()" data-testid="come-back-code-stops">The recovery code you saved stops working.</p>
         <div class="ob-go cb-ways">
           <button data-testid="come-back-start-again-no" :disabled="comeBackBusy" @click="backFromHere()">Go back</button>
-          <button class="secondary" data-testid="come-back-start-again-yes" :disabled="comeBackBusy" @click="startAgain()" x-text="comeBackBusy ? 'One moment…' : 'Start again'"></button>
+          <button class="secondary" data-testid="come-back-start-again-yes" :disabled="comeBackBusy" @click="startAgain()" x-text="comeBackBusy ? 'Starting…' : 'Start again'"></button>
         </div>
       </div></template>
 

@@ -186,7 +186,7 @@ def test_from_this_computer_only_to_the_network_the_question_comes_before_the_ad
 def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_again():
     for step, replies, said, asked in (
             ({"mode": "autonomy", "yes": False}, {}, "", 1), ({"mode": "autonomy", "noRegistry": True}, {}, "Reload it", 0),
-            ({"mode": "autonomy", "domain": ""}, {}, "Choose a domain first.", 0),
+            ({"mode": "autonomy", "domain": ""}, {}, "Choose an account name first.", 0),
             ({"mode": "autonomy", "domain": "maya"}, {NAME: [PROPOSED, {"state": "refused", "reason": "short"}]}, "at least six", 0),
             ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, READY, {"state": "taken"}]}, "taken", 1),
             ({"mode": "autonomy"}, {NAME: [PROPOSED, {"state": "not_asked"}, READY, {"state": "unknown"}]}, "check names right now", 1),
@@ -196,7 +196,7 @@ def test_a_no_or_a_name_that_cannot_be_had_changes_nothing_and_can_be_tried_agai
         after = out["after_steps"]
         assert said in after["choiceError"] and after["choosing"] is True and after["busy"] is None, step
     out, calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: {"http": False, "ok": False, "error": "name_taken"}})
-    assert out["after_steps"]["choiceError"].startswith("Somebody took that domain") and out["after_steps"]["choosing"] is True
+    assert out["after_steps"]["choiceError"].startswith("Somebody took that account name") and out["after_steps"]["choosing"] is True
     # No code of ours and no words of the browser's are shown.
     for reply, says in (({"http": False, "ok": False, "error": "reservation_conflict"}, "That didn’t work. Try again."), ({"throws": "Failed to fetch"}, "didn’t answer just now")):
         out, _calls = _change({}, {"mode": "autonomy"}, **{PUBLISH: reply})

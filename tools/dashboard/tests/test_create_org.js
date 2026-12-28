@@ -67,7 +67,7 @@ describe('create-org success screen registration outcome (auto-2vseu)', () => {
 
 describe('create-org founding failures (auto-awyxd)', () => {
   it('a taken name says so', () => {
-    assert.match(org.foundingErrorText({ status: 409, message: 'x' }), /already in use/);
+    assert.match(org.foundingErrorText({ status: 409, message: 'x' }), /^Name taken\nChoose another name$/);
   });
   it('a failure before registration is the plain error: nothing exists', () => {
     assert.equal(org.foundingErrorText(new Error('registry refused the registration (503)')),
@@ -76,13 +76,12 @@ describe('create-org founding failures (auto-awyxd)', () => {
   it('a creation that stopped part way says what that means, and keeps our words under Technical detail', () => {
     const stopped = { message: 'x', progress: {
       succeeded: ['store', 'vault-prepare'], failed: { step: 'sealed-key', error: 'sealed-key: disk' } } };
-    assert.equal(org.foundingErrorText(stopped, 'Maple Street'), 'Maple Street was only partly created. '
-      + 'Try again to finish it. If you leave it, the name stays taken on this computer.');
+    assert.equal(org.foundingErrorText(stopped, 'Maple Street'), 'Organization not finished');
     assert.equal(org.foundingErrorDetail(stopped), 'sealed-key: disk. Done: store, vault-prepare.');
   });
   it('one that stopped before anything was stored leaves no name taken', () => {
     const first = { progress: { succeeded: [], failed: { step: 'store', error: 'store: disk' } } };
-    assert.equal(org.foundingErrorText(first, 'Maple Street'), 'Maple Street could not be created. Try again.');
+    assert.equal(org.foundingErrorText(first, 'Maple Street'), 'Couldn\u2019t create the organization');
   });
 });
 

@@ -217,7 +217,7 @@ test('a new passkey is granted as a root factor with the same password', async (
 // Only the signed policy lets a passkey in. One that isn't entered there
 // opens nothing, so it is taken back and said; nobody goes on with it.
 test('a passkey that could not be entered is taken back, and the step says so', async () => {
-  for (const [why, said] of [['Failed to fetch', /couldn.t be added/]]) {
+  for (const [why, said] of [['Failed to fetch', /not created/]]) {
     const { w, calls } = boot({ rootFactor: { grantPasskeyRootFactor: async () => { throw new Error(why); } } });
     const asked = [], real = w.fetch;
     w.fetch = async (url, options) => { if ((options || {}).method === 'DELETE') { asked.push(String(url)); return { ok: true, json: async () => ({ ok: true }) }; } return real(url, options); };
@@ -428,7 +428,7 @@ for (const [what, stored, goesOn] of [
     q('#onboarding-skip-passkey').click();
     for (let i = 0; i < 20 && q('#network-onboarding') && !(q('#onboarding-error') || {}).textContent; i++) await settle();
     if (goesOn === 'unknown') {
-      assert.equal(q('#onboarding-error').textContent, 'That couldn\u2019t be checked. Try again.');
+      assert.equal(q('#onboarding-error').textContent, 'Couldn\u2019t check the password');
       assert.equal(q('[data-testid="onboarding-recovery-code"]').textContent, 'CODE-7', 'the code stays');
     } else if (goesOn) {
       assert.equal(q('#network-onboarding'), null);
@@ -502,7 +502,7 @@ test('a wrong password at Secure your account is said plainly', async () => {
   const box = q('#onboarding-recovery-saved'); box.checked = true; box.dispatchEvent(new w.Event('change'));
   q('#onboarding-skip-passkey').click();
   for (let i = 0; i < 20 && !(q('#onboarding-error') || {}).textContent; i++) await settle();
-  assert.equal(q('#onboarding-error').textContent, 'That isn’t your password. Try again.');
+  assert.equal(q('#onboarding-error').textContent, 'Wrong password');
 });
 
 test('skipping without ticking the box says what to do', async () => {

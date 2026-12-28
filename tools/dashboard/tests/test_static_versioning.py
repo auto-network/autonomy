@@ -37,6 +37,7 @@ EXEMPT = {
     "manifest.json",       # the browser refetches this on its own schedule
     "icon-192.png",        # named in the manifest, resolved by the browser
     "icon.svg",
+    "notification-badge.png",  # named by the service worker, which has no version to read
 }
 
 

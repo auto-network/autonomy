@@ -105,10 +105,10 @@
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
-  <div class="ob-brand" :class="walkScreen() === 'you' && ready && !comeBack && !fleetEnrollment && !fleetSync ? 'wk-none' : ''"><button type="button" class="wk-back" aria-label="Back" data-testid="welcome-back" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && !!walkBack()" x-cloak @click="walkGoBack()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>Autonomy<span class="wk-count" data-testid="welcome-count" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && setupOpen" x-cloak x-text="walkCount()"></span></div>
+  <div class="ob-brand" :class="walkScreen() === 'you' && ready && !comeBack && !fleetEnrollment && !fleetSync ? 'wk-none' : ''"><button type="button" class="wk-back" aria-label="Back" data-testid="welcome-back" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && !!walkBack()" x-cloak @click="walkGoBack()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>{% include "partials/autonomy-mark.html" %}Autonomy<span class="wk-count" data-testid="welcome-count" x-show="ready && !comeBack && !fleetEnrollment && !fleetSync && setupOpen" x-cloak x-text="walkCount()"></span></div>
 
   <template x-if="!ready">
-    <p class="sub" style="margin-top:4rem">One moment&hellip;</p>
+    <p class="sub" style="margin-top:4rem">Loading&hellip;</p>
   </template>
 
   <!-- Fleet-linked install · the request exists, authority does not. -->
@@ -116,7 +116,7 @@
     <div class="code-waiting" data-testid="welcome-code-waiting" aria-live="polite">
       <h1 x-text="codeWaiting.title"></h1>
       <p class="code-line" x-show="codeWaiting.line" x-text="codeWaiting.line"></p>
-      <p class="code-line" x-show="codeWaiting.again" data-testid="welcome-asks-again">This computer asks again every minute. If it stays like this, get a new code: on your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b>.</p>
+      <p class="code-line" x-show="codeWaiting.again" data-testid="welcome-asks-again">For a new code, on your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b>.</p>
       <p class="code-line" x-show="codeWaiting.newCode" data-testid="welcome-new-code">On your other computer, open <b>Synchronization</b> and choose <b>Add another computer</b> for a new one. Then install Autonomy here again with it.</p>
       <button type="button" class="code-new" data-testid="welcome-new-person" x-show="!newPerson" @click="newPerson = true">Set up as a new user instead</button>
       <div class="code-ask" x-show="newPerson" data-testid="welcome-new-person-ask">
@@ -252,7 +252,7 @@
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">You</h1>
         <p class="ob-lede">Your name and a password.</p>
-        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
+        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p><button type="button" class="secondary" x-show="waitError" x-cloak @click="location.reload()">Reload</button>
         <div class="ob-go"><button data-testid="welcome-begin" :disabled="!!waiting" @click="beginIdentity()" x-text="waiting === 'begin' ? 'Opening…' : 'Begin'">Begin</button></div>
         <!-- One's own second computer joins from the first one: whoever begins
              here becomes another person, and an install code given later is
@@ -272,7 +272,7 @@
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Secure your account</h1>
         <p class="ob-lede" x-text="hasRecovery ? 'A passkey for this address.' : 'A recovery code, and a passkey for this address.'"></p>
-        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
+        <p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p><button type="button" class="secondary" x-show="waitError" x-cloak @click="location.reload()">Reload</button>
         <div class="ob-go"><button data-testid="welcome-secure" :disabled="!!waiting" @click="secureAccount()" x-text="waiting === 'secure' ? 'Opening…' : 'Begin'">Begin</button></div>
         {{ reach_status() }}
       </div>
@@ -287,7 +287,7 @@
       <div class="ob-left" data-testid="welcome-reach-wait">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
         <h1 class="ob-h1">Let’s find your dashboard a home</h1>
-        <p class="ob-lede" x-text="reachUnread < 10 ? 'One moment\u2026' : 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.'"></p>
+        <p class="ob-lede" x-text="reachUnread < 10 ? 'Loading\u2026' : 'Couldn\u2019t connect'"></p>
         <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
       </div>
       {{ rail() }}

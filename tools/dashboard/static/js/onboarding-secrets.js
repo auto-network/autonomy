@@ -256,7 +256,7 @@ export var SECRETS_MARKUP = `
       <!-- Organization this step belongs to -->
       <div class="flex items-center gap-2.5 mb-4">
         <div class="w-7 h-7 rounded-md flex items-center justify-center font-bold text-xs flex-shrink-0"
-             :style="'background:' + org.color" x-text="org.initial"></div>
+             :style="org.favicon ? '' : 'background:' + org.color"><template x-if="org.favicon"><img :src="org.favicon" alt="" class="w-full h-full rounded-md object-contain"></template><span x-show="!org.favicon" x-text="org.initial"></span></div>
         <span class="text-sm text-gray-300" x-text="org.name"></span>
       </div>
 

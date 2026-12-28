@@ -311,8 +311,9 @@ Hand the link to the user only; do not enter the code for them.
 1. gives their name, and a picture if they like;
 2. finds the dashboard a home: **Autonomy Network** (a public address),
    **Tailscale / Private VPN**, or **Local machine only**. For a public address they
-   choose a domain, then a name that anybody may see, with a subdomain; their own
-   name is proposed. Autonomy Network asks
+   choose a domain, then the address on one page: **Computer name**, **Account
+   name**, **Subdomain** and **Domain**. The names are proposed and anybody may
+   see them. Autonomy Network asks
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever

@@ -487,7 +487,7 @@ def test_favicon_ico_leads_to_the_icon_without_signing_in(test_client):
     # Safari asks /favicon.ico whatever the page says (operator, on the Mac).
     response = test_client.get("/favicon.ico", follow_redirects=False)
     assert response.status_code == 302
-    assert response.headers["location"] == "/static/icon-192.png"
+    assert response.headers["location"] == "/static/brand/favicon-96.png"
     from tools.dashboard import unlock_routes
     assert unlock_routes._path_is_gated("/favicon.ico") is False
 

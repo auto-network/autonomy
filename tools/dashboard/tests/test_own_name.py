@@ -57,6 +57,7 @@ class Network:
 
 @pytest.fixture
 def network(monkeypatch):
+    monkeypatch.setenv("AUTONOMY_HOST_NAME", "Studio")
     from tools.dashboard import link_serving_supervisor
 
     net = Network()
@@ -74,7 +75,7 @@ def ask(api, name=None):
     return reply.json()
 
 
-FIRST = {"domain": "serve.auto.network", "domains": list(own_name.DOMAINS), "suggested": "", "mine": None}
+FIRST = {"domain": "serve.auto.network", "domains": list(own_name.DOMAINS), "suggested": "", "mine": None, "machine": "studio"}
 HAS_ONE = remote_access._has_address_with_digits
 
 

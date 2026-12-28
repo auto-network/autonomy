@@ -84,7 +84,7 @@ describe('which page stands', () => {
     ob.heldState = () => new Promise(() => {});
     p.comeBackHolds();
     await p.lookWhetherBack();
-    assert.deepEqual([p.comeBack, p.comeBackError, p.comeBackTitle()], ['unknown', 'Autonomy doesn’t answer right now.', 'That didn’t work.']);
+    assert.deepEqual([p.comeBack, p.comeBackError, p.comeBackTitle()], ['unknown', '', 'Couldn’t connect']);
   });
   it('with today’s order, where there is no such question, nothing stands', async () => {
     const { p, ob } = page('elsewhere');
@@ -167,14 +167,14 @@ describe('what it does', () => {
     p.askForCode();
     p.comeBackCode = 'AAAA';
     await p.useCode();
-    assert.equal(p.comeBackError, 'Autonomy didn’t answer. Try again in a moment.');
+    assert.equal(p.comeBackError, 'Couldn’t connect');
   });
   it('an empty field asks nobody', async () => {
     const { p, asked } = page('elsewhere');
     p.askForCode();
     await p.useCode();
     assert.equal(asked.length, 0);
-    assert.equal(p.comeBackError, 'Type or paste your recovery code.');
+    assert.equal(p.comeBackError, 'Enter your recovery code');
   });
   it('says that the address comes back only once the network has said so', async () => {
     let say;

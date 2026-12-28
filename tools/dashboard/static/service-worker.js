@@ -47,7 +47,7 @@ function notificationOptions(message) {
     renotify: false,
     requireInteraction: false,
     icon: '/static/icon-192.png',
-    badge: '/static/icon-192.png',
+    badge: '/static/brand/notification-badge.png',
     data: { route: message.route },
   };
   if (self.Notification && Number(self.Notification.maxActions) > 0) {

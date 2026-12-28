@@ -1166,7 +1166,7 @@ function remoteAccessControl(machine) {
         }
       }
       const name = this.domainName.trim().toLowerCase();
-      if (!name) { this.choiceError = 'Choose a domain first.'; return false; }
+      if (!name) { this.choiceError = 'Choose an account name first.'; return false; }
       const query = 'name=' + encodeURIComponent(name) + '&domain=' + encodeURIComponent(this.ending);
       let said = await this._name(query);
       for (const wait of connected ? this.nameAgainMs : []) {
@@ -1176,13 +1176,13 @@ function remoteAccessControl(machine) {
       }
       if (said.state === 'free' || said.state === 'yours') return true;
       if (said.state === 'taken' || said.state === 'refused') {
-        this.choiceError = said.state === 'taken' ? 'That domain is taken. Try another.' : {
-          short: 'Your domain needs at least six characters.',
-          letters: 'Use small letters, digits and dashes for your domain.',
-          looks_alike: 'That is too close to a domain that is taken.',
+        this.choiceError = said.state === 'taken' ? 'That account name is taken. Try another.' : {
+          short: 'Your account name needs at least six characters.',
+          letters: 'Use small letters, digits and dashes for your account name.',
+          looks_alike: 'That is too close to an account name that is taken.',
           reserved: 'That name is kept for Autonomy.',
           have_one: said.mine ? 'You have ' + said.mine + ' already; one name each.' : 'You have a name already; one name each.',
-        }[said.reason] || 'That domain can\u2019t be had.';
+        }[said.reason] || 'That account name can\u2019t be had.';
         return false;
       }
       if (connected) this.choiceError = 'Can\u2019t check names right now. Try again.';
@@ -1196,10 +1196,10 @@ function remoteAccessControl(machine) {
         origin_invalid: this.draft === 'tailscale' ? 'A Tailnet address ends in .ts.net.' : 'Open Autonomy on this computer to choose this.',
         origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
         through_gateway: 'Open Autonomy on this computer to change this.',
-        name_taken: 'Somebody took that domain a moment ago. Try another.',
-        name_refused: 'That domain can\u2019t be had.',
+        name_taken: 'Somebody took that account name a moment ago. Try another.',
+        name_refused: 'That account name can\u2019t be had.',
         name_have_one: 'You have a name already; one name each.',
-        name_needed: 'Choose a domain first.',
+        name_needed: 'Choose an account name first.',
         name_unavailable: 'Can\u2019t check names right now. Try again.',
       }[error && error.code] || (error && error.detail) || (error && error.code
         ? 'That didn\u2019t work. Try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
