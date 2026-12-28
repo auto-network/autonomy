@@ -750,8 +750,9 @@ def _seed_bootstrap_allowlist(data: Path, report: InitReport) -> None:
 def _init_tls(data: Path, report: InitReport, *, domain: str | None) -> None:
     """Self-signed keypair at ``data/tls.crt`` + ``data/tls.key``.
 
-    Good enough for LAN/tailnet HTTPS (browsers warn once). Never
-    overwrites: an existing pair reports ``exists``; a half-pair is left
+    Good enough for LAN/tailnet HTTPS (browsers warn once). An existing pair
+    reports ``exists`` and is never overwritten, but for one made here that
+    runs out within three weeks: a start replaces it. A half-pair is left
     alone for the operator to resolve. Missing/failing ``openssl``
     degrades to ``skipped`` — the dashboard then serves plain HTTP.
     """
@@ -760,10 +761,16 @@ def _init_tls(data: Path, report: InitReport, *, domain: str | None) -> None:
     # from init's own argument, so nothing else could relocate them.
     crt = resolve_store("tls_cert", root=data)
     key = resolve_store("tls_key", root=data)
+    from tools.dashboard import tls_certificate
+
+    renews = False
     if crt.exists() and key.exists():
-        report.add("tls", EXISTS, f"{crt} + {key}")
-        return
-    if crt.exists() or key.exists():
+        facts = tls_certificate.read_certificate(crt)
+        renews = facts is not None and facts.own and tls_certificate.expiry_condition(facts) is not None
+        if not renews:
+            report.add("tls", EXISTS, f"{crt} + {key}")
+            return
+    elif crt.exists() or key.exists():
         half = crt if crt.exists() else key
         report.add(
             "tls", SKIPPED,
@@ -776,11 +783,14 @@ def _init_tls(data: Path, report: InitReport, *, domain: str | None) -> None:
     san = f"DNS:localhost,IP:127.0.0.1,DNS:{socket.gethostname()}"
     if domain or os.environ.get("DASHBOARD_DOMAIN"):
         san += f",DNS:{cn}"
+    # Beside the pair and then in its place, so that a start that fails here
+    # leaves the one that is served.
+    new = [p.with_name(p.name + ".new") for p in (crt, key)]
     cmd = [
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256",
         "-days", "825", "-nodes",
-        "-keyout", str(key), "-out", str(crt),
-        "-subj", f"/CN={cn}",
+        "-keyout", str(new[1]), "-out", str(new[0]),
+        "-subj", f"/O={tls_certificate.OWN_ORGANIZATION}/CN={cn}",
         "-addext", f"subjectAltName={san}",
     ]
     try:
@@ -788,16 +798,18 @@ def _init_tls(data: Path, report: InitReport, *, domain: str | None) -> None:
             cmd, capture_output=True, text=True, timeout=60,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        report.add("tls", SKIPPED, f"openssl unavailable ({exc}); dashboard will serve HTTP")
+        report.add("tls", SKIPPED, f"openssl unavailable ({exc}); dashboard will serve {'the old one' if renews else 'HTTP'}")
         return
     if proc.returncode != 0:
         # Never leave a half-pair behind on failure.
-        for p in (crt, key):
+        for p in new:
             p.unlink(missing_ok=True)
         report.add(
             "tls", SKIPPED,
             f"openssl failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}",
         )
         return
-    key.chmod(0o600)
-    report.add("tls", CREATED, f"self-signed CN={cn} → {crt} + {key}")
+    new[1].chmod(0o600)
+    new[1].replace(key)
+    new[0].replace(crt)
+    report.add("tls", CREATED, f"{'renewed ' if renews else ''}self-signed CN={cn} → {crt} + {key}")

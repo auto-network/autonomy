@@ -28,20 +28,22 @@ function fleetPage() {
         first: 'Not synced yet', synced: 'Synced', idle: '',
         link_off: 'Invite link off',
         degraded: 'Some tunnels down',
-        rearm: 'Re-arm failed',
-        launch_failing: 'Connector not starting',
+        rearm: 'Not connected',
+        launch_failing: 'Not connected',
       },
       note: {
-        locked: 'The serving connector for {scopes} has no key and this dashboard holds no cached credential. Unlock this dashboard to arm it.',
-        rearm: 'The serving connector for {scopes} keeps exiting because its key file was never written, although this dashboard holds the credential. Run the runtime re-arm or restart the dashboard; an unlock is not needed.',
-        launch_failing: 'The serving connector for {scopes} keeps exiting at launch with its key file present. Read its serve log.',
+        locked: 'The connection for {scopes} needs your password. Sign in on this computer.',
+        rearm: 'The connection for {scopes} didn\u2019t start. Restart this computer, then sign in on it.',
+        launch_failing: 'The connection for {scopes} didn\u2019t start. Restart this computer, then sign in on it.',
         tunnel: "Your other devices can't reach this dashboard from outside. Bringing the tunnel back needs your root key.",
         degraded: 'This dashboard still serves your fleet, but not every organization it is set up to serve.',
         first: 'This machine has joined your fleet but has not synchronized with this dashboard yet. Syncing starts automatically once it comes online.',
         link_off: 'This machine was approved, but its invitation link is not active — reactivate the link on this dashboard to finish setup and start syncing.',
         paused: 'This machine is running a different version of Autonomy. Synchronization will resume once the versions match.',
-        cert_expiring: 'The certificate this dashboard serves expires in {days} days. The monthly renewal did not replace it: run tools/dashboard/renew-tls-cert.sh on this machine and read data/cert-renew.log.',
-        cert_expired: 'The certificate this dashboard serves has expired. Run tools/dashboard/renew-tls-cert.sh on this machine and read data/cert-renew.log.',
+        cert_expiring: 'The certificate of this computer\u2019s dashboard runs out in {days} days. Restart this computer, then sign in on it: Autonomy makes a new one.',
+        cert_expiring_theirs: 'The certificate that was put on this computer for its dashboard runs out in {days} days. Put a new one there the same way.',
+        cert_expired: 'The certificate of this computer\u2019s dashboard has run out. Restart this computer, then sign in on it: Autonomy makes a new one.',
+        cert_expired_theirs: 'The certificate that was put on this computer for its dashboard has run out. Put a new one there the same way.',
         away: 'Not responding — it may be asleep or offline. Syncing resumes automatically when it comes back.',
         failing: 'Sync attempts are failing and will keep retrying. If this keeps happening, make sure both machines are up to date.',
       },
@@ -112,6 +114,8 @@ function fleetPage() {
         adapted.connectorArmed = local.connectorArmed;
         adapted.tunnelServing = local.tunnelServing;
         adapted.tunnelScopesDown = local.tunnelScopesDown || [];
+        adapted.scopeStates = local.scopeStates || [];
+        adapted.dashboardCredentialPresent = local.dashboardCredentialPresent;
         adapted.runningStale = local.runningStale === true;
         adapted.certStatus = local.certStatus || null;
         adapted.certValidUntil = local.certValidUntil;
@@ -594,7 +598,7 @@ function fleetPage() {
         // Per-scope supervisor facts (graph://1418ca10-588 section 4): an
         // UNARMED connector is "Needs unlock" ONLY when this dashboard holds
         // no cached credential either; with one present, unlocking cannot
-        // help and the honest word is "Re-arm failed" naming the scope.
+        // help, and a restart brings it back.
         const states = machine.scopeStates || [];
         const name = (s) => s.label || s.scope;
         const unarmed = states.filter((s) => s.state === 'unarmed').map(name);
@@ -650,7 +654,7 @@ function fleetPage() {
       return {
         id, tone,
         word: this.STRINGS.word[id] || '',
-        note: (this.STRINGS.note[id] || '').replace('{scopes}', scopes.join(', ') || 'this dashboard')
+        note: ((/^cert_expir/.test(id) && !machine.dashboardCertificate.own && this.STRINGS.note[id + '_theirs']) || this.STRINGS.note[id] || '').replace('{scopes}', scopes.join(', ') || 'this dashboard')
           .replace('{days}', String(Math.max(0, Math.floor(((machine.dashboardCertificate || {}).daysRemaining) || 0)))),
       };
     },

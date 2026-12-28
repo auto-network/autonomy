@@ -149,3 +149,29 @@ describe('fleet card: an approved machine blocked by a deactivated invite', () =
     assert.equal(page.machineState(machine).id, 'first');
   });
 });
+
+describe('fleet card: what somebody with a fresh installation is told to do', () => {
+  const said = (over) => { const m = authorized({ isLocalMachine: true, entryId: 'me', ...over }), page = boot(); page.view = {}; return page.machineState(m); };
+  const cert = (daysRemaining, own) => ({ dashboardCertificate: { daysRemaining, expiring: true, own } });
+  it('the certificate made here comes new with a start; one that was put here is replaced by whoever put it', () => {
+    for (const [days, id] of [[9.4, 'cert_expiring'], [-2, 'cert_expired']]) {
+      assert.equal(said(cert(days, true)).id, id);
+      assert.match(said(cert(days, true)).note, /Restart this computer, then sign in on it: Autonomy makes a new one\.$/);
+      assert.match(said(cert(days, false)).note, /Put a new one there the same way\.$/);
+    }
+    assert.match(said(cert(9.4, true)).note, /in 9 days/);
+  });
+  it('what the server says of a connection that did not start reaches the card', () => {
+    const page = boot(), row = authorized({ entryId: 'me', rowKind: 'roster_machine', isLocalMachine: true, isTunnelServer: true });
+    const local = (state, dashboardCredentialPresent) => { page.view = { machines: [row], invitation: { status: 'active' }, localMachine: { tunnelServing: false, dashboardCredentialPresent, scopeStates: [{ scope: 'personal', label: 'personal', state }] } };
+      return page.machineState(page.machines[0]).id; };
+    assert.deepEqual([local('unarmed', true), local('unarmed', false), local('launch-failing', true)], ['rearm', 'locked', 'launch_failing']);
+  });
+  it('names no path of ours and no word of ours', () => {
+    const { word, note } = boot().STRINGS;
+    for (const id of ['rearm', 'launch_failing', 'locked', 'cert_expiring', 'cert_expired', 'cert_expiring_theirs', 'cert_expired_theirs']) {
+      assert.doesNotMatch((word[id] || '') + ' ' + note[id], /re-?arm|connector|runtime|credential|\/|\.sh|\.log/i, id);
+    }
+  });
+});
+

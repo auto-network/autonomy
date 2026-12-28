@@ -332,6 +332,7 @@ def _dashboard_certificate() -> dict | None:
         "daysRemaining": round(days, 1),
         "notAfter": int(facts.not_after.timestamp() * 1000),
         "expiring": days <= tls_certificate.EXPIRY_WARNING_DAYS,
+        "own": facts.own,                      # a start of Autonomy makes a new one
     }
 
 
