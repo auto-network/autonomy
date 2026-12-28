@@ -683,7 +683,8 @@
       var id = entry.identity_resolved || {};
       return { slug: id.slug || (entry.org || {}).slug || '',
                name: id.name || (entry.org || {}).slug || '',
-               initial: id.initial || '?', color: id.color || '#4b5563' };
+               initial: id.initial || '?', color: id.color || '#4b5563',
+               favicon: id.favicon || '' };
     }).filter(function (o) { return o.slug; });
   }
 
@@ -922,9 +923,7 @@
 
   // The merged design's look (bead auto-4cjye): semantic ob-* classes from
   // static/css/onboarding.css, one token set for day and night.
-  var _MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
-    'stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" ' +
-    'stroke="currentColor" stroke-width="2.6"/></svg>';
+  var _MARK = (typeof window !== 'undefined' && window.AUTONOMY_MARK) || '';
 
   // The Welcome page's count (six steps): the name and password are step 1,
   // Secure your account is step 3 (auto-ft7nt).

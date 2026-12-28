@@ -55,8 +55,7 @@
     ['M6 3h8l4 4v14H6zM14 3v4h4M9.5 15.5l5-3M9.5 12.5l5 3', 'Share notes, slides, designs and entire folders'],
     ['M3 3.5h18v6H3zM3 14.5h18v6H3zM6.5 6.5h.01M6.5 17.5h.01M10 6.5h5M10 17.5h5', 'Run sessions on shared computers'],
   ];
-  var MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" ' +
-    'stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>';
+  var MARK = (typeof window !== 'undefined' && window.AUTONOMY_MARK) || '';
   var LOCK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">' +
     '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>';
   function featureHtml(f) {

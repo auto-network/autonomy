@@ -31,6 +31,7 @@ data/                 — extracted/collected data
 | Graph | `tools/graph/` | `graph <cmd>` | Knowledge graph with FTS5 search, 6000+ sources, project scoping |
 | Scraper | `tools/scraper/` | HTTP REPL :8765 | Stealth browser + DOM extraction for ChatGPT/Claude.ai |
 | Dashboard | `tools/dashboard/` | `dashboard-mock` | Web UI for beads, sessions, graph, monitoring |
+| Brand | `tools/brand/` | `python3 -m tools.brand.build` | Brand book: the one Autonomy icon in every official form, its colors, typefaces and name. Never draw the A again |
 | Analytics | `tools/analytics/` | (planned) | Session log analysis, tool use metrics |
 
 Each tool has a `TOOL.md` describing its purpose, usage, and architecture.

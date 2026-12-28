@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Set up Autonomy</title>
   <!-- Inline: before set-up nothing under /static is served (first_setup.py). -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='#111827'/%3E%3Cpolygon points='229.05,107.52 282.95,107.52 386.81,404.48 125.19,404.48' fill='#fff'/%3E%3Cpolygon points='256.00,139.44 342.34,404.48 169.66,404.48' fill='#111827'/%3E%3Cpolygon points='172.08,270.40 339.92,270.40 352.28,305.74 159.72,305.74' fill='#fff'/%3E%3C/svg%3E">
+  <!--brand:tab--><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%2296 96 320 320%22%3E%3Cstyle%3E%40media(prefers-color-scheme:dark)%7Bpath%7Bfill:%23fff%7D%7D%3C/style%3E%3Cpath fill=%22%23111827%22 fill-rule=%22evenodd%22 d=%22M229.05 107.52L282.95 107.52L386.81 404.48L342.34 404.48L310.17 305.74L201.83 305.74L169.66 404.48L125.19 404.48ZM256 139.44L298.66 270.4L213.34 270.4Z%22/%3E%3C/svg%3E"><!--/brand-->
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -27,7 +27,7 @@
     button:disabled { opacity: .6; }
     button.second { margin-top: 0; background: #374151; }
     .whose { display: flex; align-items: center; gap: 8px; margin: 0 0 32px; color: #e5e7eb; font-weight: 600; }
-    .whose svg { width: 22px; height: 22px; color: #818cf8; }
+    .whose svg { width: 26px; height: 26px; }
     #error { min-height: 24px; margin: 12px 0 0; color: #fca5a5; }
     pre { margin: 0 0 16px; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
       background: #0b1220; border: 1px solid #374151; border-radius: 8px; user-select: all; }
@@ -35,7 +35,7 @@
 </head>
 <body>
 <main>
-  <p class="whose"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg> Autonomy</p>
+  <p class="whose"><!--brand:letter--><svg viewBox="58 58 396 396" aria-hidden="true"><rect x="58" y="58" width="396" height="396" rx="88.704" fill="var(--mark-tile,none)"/><path fill="var(--mark-letter,currentColor)" fill-rule="evenodd" d="M229.05 107.52L282.95 107.52L386.81 404.48L342.34 404.48L310.17 305.74L201.83 305.74L169.66 404.48L125.19 404.48ZM256 139.44L298.66 270.4L213.34 270.4Z"/></svg><!--/brand--> Autonomy</p>
   <h1>One more thing</h1>
   <p>Autonomy is installed and waiting for you to set it up. To make sure it’s you, enter the setup code.</p>
   <form id="form">

@@ -105,7 +105,7 @@
      data-setup="{{ 'open' if setup_open else 'done' }}"
      data-local-store-slugs='{{ local_store_slugs|tojson }}'>
 
-  <div class="ob-brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 28 L16 4.5 L25.5 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="miter"/><path d="M10.6 20 H21.4" stroke="currentColor" stroke-width="2.6"/></svg>Autonomy</div>
+  <div class="ob-brand">{% include "partials/autonomy-mark.html" %}Autonomy</div>
 
   <template x-if="!ready">
     <p class="sub" style="margin-top:4rem">One moment&hellip;</p>
