@@ -331,6 +331,6 @@ describe('welcome software-update preference', () => {
     const { app } = welcome({ 'PUT /api/software/preference': { ok: false, status: 503, json: () => Promise.resolve({}) } });
     await app.saveUpdatePref({ auto_check: false, auto_install: false });
     assert.deepEqual(plain(app.updatePref), { auto_check: true, auto_install: false });
-    assert.match(app.updatePrefError, /HTTP 503/);
+    assert.match(app.updatePrefError, /^Couldn\u2019t save$/);
   });
 });

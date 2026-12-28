@@ -1,7 +1,7 @@
 // Whether the set-up's page still reaches its dashboard. While it does, nothing
 // is shown. When it doesn't, a bar over the page gives the state, the seconds
-// until the next attempt and a button for one now. It moves nothing, and what
-// was typed stays.
+// until the next attempt and a button for one now. The page
+// makes room for it, and what was typed stays.
 //
 //   AutonomyLine.start() / stop()   while a page of the set-up is open
 //   AutonomyLine.ask()              a request got no answer: look now; resolves to true when the dashboard is there
@@ -30,10 +30,15 @@
     try { return (await fetch('/api/ping', { cache: 'no-store', signal: stop.signal })).status < 500; } catch (e) { return false; } finally { clearTimeout(t); }
   }
 
+  // The bar's height, however many lines it has: the stylesheets move the page
+  // and the screens that lie over it down by that much.
+  function room(height) { document.documentElement.style.setProperty('--setup-line-h', height + 'px'); }
+  var sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(function (all) { room(all[0].target.offsetHeight); }) : { observe: function (box) { room(box.offsetHeight); }, disconnect: function () {} };
+
   function draw() {
     var box = document.getElementById('setup-line');
     document.documentElement.classList.toggle('line-lost', !!since);
-    if (!since) { if (box) box.remove(); return; }
+    if (!since) { if (box) { sizes.disconnect(); box.remove(); room(0); } return; }
     if (!box) {
       box = document.createElement('div');
       box.id = 'setup-line';
@@ -41,6 +46,7 @@
       box.innerHTML = '<div><p><b role="alert"></b><span data-do></span><span data-count></span></p><button type="button">Retry now</button></div>';
       box.querySelector('button').addEventListener('click', ask);
       document.body.appendChild(box);
+      sizes.observe(box);
     }
     var said = words(Date.now() - since), put = function (what, text) { var e = box.querySelector(what); if (e.textContent !== text) e.textContent = text; };
     put('b', said[0]);
