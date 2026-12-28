@@ -15,11 +15,14 @@ only DATA admitted against issued byte credit until the endpoint drains it.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import struct
 
 CAP_TLS_STREAM = "tls-stream/1"
+#: The connector also takes the visitor's own address and port in each OPEN.
+CAP_STREAM_SOURCE = "stream-source/1"
 STREAM_OPEN_VERSION = 1
 
 
@@ -82,16 +85,39 @@ class NeedMoreData(Exception):
 # -- OPEN payload -----------------------------------------------------------
 
 
-def build_stream_open(*, host: str, reservation: str, credit: int) -> bytes:
+def build_stream_open(*, host: str, reservation: str, credit: int,
+                      source: tuple[str, int] | None = None) -> bytes:
     """Relay → connector OPEN payload. Carries only routing context — no
-    target, no grant (seam §4.1)."""
+    target, no grant (seam §4.1). *source*, the visitor's address and port,
+    goes only to a connector that negotiated CAP_STREAM_SOURCE."""
     return json.dumps({
         "kind": "tls-stream",
         "v": STREAM_OPEN_VERSION,
         "host": host,
         "reservation": reservation,
         "credit": credit,
+        **({} if source is None else {"source": list(source)}),
     }).encode("utf-8")
+
+
+def visitor_source(value) -> tuple[str, int] | None:
+    """A visitor's address and port as the relay names them, or None."""
+    try:
+        ip, port = value
+        if type(port) is not int or not 0 < port < 65536 or not isinstance(ip, str):
+            return None
+        address = ipaddress.ip_address(ip.partition("%")[0])
+    except (TypeError, ValueError):
+        return None
+    return str(getattr(address, "ipv4_mapped", None) or address), port
+
+
+def proxy_header(source: tuple[str, int]) -> bytes:
+    """The PROXY protocol line (version 1) that names a connection's visitor
+    to the server it is handed to."""
+    ip, port = source
+    family, own = ("TCP6", "::") if ":" in ip else ("TCP4", "0.0.0.0")
+    return f"PROXY {family} {ip} {own} {port} 443\r\n".encode("ascii")
 
 
 def parse_stream_open(meta: dict) -> tuple[str, str, int]:
@@ -99,7 +125,7 @@ def parse_stream_open(meta: dict) -> tuple[str, str, int]:
     Returns (host, reservation, credit)."""
     if (
         not isinstance(meta, dict)
-        or set(meta) != {"kind", "v", "host", "reservation", "credit"}
+        or set(meta) - {"source"} != {"kind", "v", "host", "reservation", "credit"}
         or meta.get("kind") != "tls-stream"
         or meta.get("v") != STREAM_OPEN_VERSION
         or not isinstance(meta.get("host"), str)

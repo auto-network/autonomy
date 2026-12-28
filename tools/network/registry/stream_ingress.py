@@ -27,6 +27,7 @@ from tools.network.relaykit.frames import (
     FRAME_STREAM_CTRL,
 )
 from tools.network.relaykit.stream_wire import (
+    CAP_STREAM_SOURCE,
     CAP_TLS_STREAM,
     CreditWindow,
     NeedMoreData,
@@ -48,6 +49,7 @@ from tools.network.relaykit.stream_wire import (
     build_stream_open,
     extract_sni,
     parse_ctrl,
+    visitor_source,
 )
 
 logger = logging.getLogger("registry.stream")
@@ -398,7 +400,9 @@ async def handle_stream_connection(
             await tunnel.send_frame(
                 FRAME_OPEN, channel_id,
                 build_stream_open(host=sni, reservation=stream.reservation,
-                                  credit=STREAM_INITIAL_CREDIT),
+                                  credit=STREAM_INITIAL_CREDIT,
+                                  source=visitor_source(peer[:2])
+                                  if CAP_STREAM_SOURCE in tunnel.caps else None),
             )
             credit = await asyncio.wait_for(
                 stream.open_ok, STREAM_HANDSHAKE_TIMEOUT

@@ -1703,7 +1703,7 @@ def _make_ice_serving_connector(
         from tools.network.fleet_relay_carrier import fleet_stream_offer_handler
         from tools.network.fleet_relay_sync import connector_runtime as _fleet_rt
 
-        caps = ("host-lease/1", "tls-stream/1", "dns-01/1",
+        caps = ("host-lease/1", "tls-stream/1", "stream-source/1", "dns-01/1",
                 "fleet-directed-stream/1")
         stream_kwargs = {
             "machine_key": machine_key,

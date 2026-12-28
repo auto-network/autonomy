@@ -151,3 +151,19 @@ def test_credit_window_bounds_sender_and_batches_replenish():
     assert receiver.consumed(10) is None       # below batch: no ctrl yet
     assert receiver.consumed(64 * 1024) == 64 * 1024 + 10
     assert receiver.consumed(1) is None
+
+
+def test_an_open_names_the_visitor_only_when_asked_to():
+    from tools.network.relaykit.stream_wire import (
+        build_stream_open, parse_stream_open, proxy_header, visitor_source)
+    plain = json.loads(build_stream_open(host="h", reservation="r", credit=1))
+    assert set(plain) == {"kind", "v", "host", "reservation", "credit"}
+    named = json.loads(build_stream_open(host="h", reservation="r", credit=1,
+                                         source=("2001:db8::7", 51000)))
+    assert parse_stream_open(named) == ("h", "r", 1)
+    assert proxy_header(visitor_source(named["source"])) == \
+        b"PROXY TCP6 2001:db8::7 :: 51000 443\r\n"
+    assert visitor_source(["::ffff:203.0.113.7", 1]) == ("203.0.113.7", 1)
+    for wrong in (None, [], ["203.0.113.7"], ["203.0.113.7", 0], ["203.0.113.7", True],
+                  ["1.1.1.1 443\r\nGET /", 5], [7, 5], ["fe80::1%a\r\n", "5"], "ab"):
+        assert visitor_source(wrong) is None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -234,3 +235,48 @@ def test_admin_load_surfaces_failed_config_without_retrying(monkeypatch):
     monkeypatch.setattr(service_gateway, "UnixHTTPConnection", FakeConnection)
     with pytest.raises(service_gateway.ServiceGatewayControlError, match="adapt failed"):
         service_gateway.load_caddyfile("bad config")
+
+
+def test_the_visitor_is_believed_from_the_dashboard_only_and_kept_out_of_the_log(monkeypatch):
+    assert "proxy_protocol" not in service_gateway.render_caddyfile([_route()])
+    rendered = service_gateway.render_caddyfile([_route()], visitors_from=("172.18.0.5", "fd00::5"))
+    assert "allow 172.18.0.5/32 fd00::5/128\n" in rendered and "fallback_policy ignore" in rendered
+    assert "request>remote_ip delete" in rendered and "request>client_ip delete" in rendered
+    with pytest.raises(ValueError):
+        service_gateway.render_caddyfile([_route()], visitors_from=("0.0.0.0/0",))
+
+
+@pytest.mark.parametrize("servers, reads", [
+    ({"srv0": {"listener_wrappers": [{"wrapper": "proxy_protocol"}, {"wrapper": "tls"}]}}, True),
+    ({"srv0": {}}, False), (None, False), ({}, False)])
+def test_whether_the_running_gateway_reads_the_visitor(monkeypatch, servers, reads):
+    class Answer:
+        status = 200
+
+        def __init__(self, *_a):
+            pass
+        request = close = lambda self, *_a, **_k: None
+
+        def getresponse(self):
+            return self
+
+        def read(self):
+            return json.dumps(servers).encode()
+    monkeypatch.setattr(service_gateway, "UnixHTTPConnection", Answer)
+    assert service_gateway.takes_proxy_line() is reads
+
+
+def test_addresses_that_cannot_be_read_just_now_stay_the_last_known_ones(monkeypatch):
+    found = [(2, 1, 6, "", ("172.18.0.5", 0))]
+    monkeypatch.setattr(service_gateway.socket, "getaddrinfo", lambda *_a, **_k: found)
+    assert service_gateway.own_addresses() == ("172.18.0.5",)
+
+    def fails(*_a, **_k):
+        raise OSError("not now")
+    monkeypatch.setattr(service_gateway.socket, "getaddrinfo", fails)
+    assert service_gateway.own_addresses() == ("172.18.0.5",)
+
+
+@pytest.mark.parametrize("header", service_gateway.VISITOR_CLAIMS)
+def test_what_visitors_write_about_themselves_is_not_handed_on(header):
+    assert f"request_header -{header}\n" in service_gateway.render_caddyfile([_route()])

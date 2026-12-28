@@ -16,7 +16,7 @@ import json
 import re
 import socket
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from tools.dashboard import service_publication
 from tools.graph.schemas.namespace_reservation import validate_reservation_key
@@ -86,6 +86,11 @@ def _static_response(lines: list[str], title: str, detail: str, status: int) -> 
             f"\trespond {json.dumps(_service_state_page(title, detail))} {status}",
         ]
     )
+
+
+#: Where applications also look for the visitor, and a visitor could write
+#: anything. X-Forwarded-For is the gateway's own.
+VISITOR_CLAIMS = ("X-Real-IP", "Forwarded", "X-Client-IP", "True-Client-IP", "CF-Connecting-IP")
 
 
 class ServiceGatewayControlError(RuntimeError):
@@ -189,6 +194,7 @@ def render_caddyfile(
     paused_hosts: Sequence[str] = (),
     unavailable_hosts: Sequence[str] = (),
     certificates: Mapping[str, tuple[str, str]] | None = None,
+    visitors_from: Iterable[str] = (),
 ) -> str:
     """Render the complete fail-closed gateway config.
 
@@ -196,7 +202,8 @@ def render_caddyfile(
     instances. Unknown SNI/Host combinations hit ``abort`` and never reach an
     upstream. ``paused_hosts`` returns an explicit operator-paused response;
     ``unavailable_hosts`` is the distinct fail-closed response for a missing
-    target. Neither state has an upstream handler.
+    target. Neither state has an upstream handler. ``visitors_from`` are the
+    addresses believed about who the visitor is.
     """
     routes = tuple(routes)
     paused_hosts = tuple(
@@ -226,6 +233,7 @@ def render_caddyfile(
         "\tpersist_config off",
         "\tauto_https off",
         f"\tservers :{LISTEN_PORT} {{",
+        *_visitor_lines(visitors_from),
         "\t\tprotocols h1 h2",
         "\t\tstrict_sni_host on",
         "\t}",
@@ -258,11 +266,16 @@ def render_caddyfile(
             # duration and the reverse-proxy error.
             "\tlog {",
             "\t\toutput stderr",
-            "\t\tformat json",
+            # Not who visited: applications are told that, this log keeps it out.
+            "\t\tformat filter {", "\t\t\twrap json",
+            *(f"\t\t\trequest>{field} delete"
+              for field in ("remote_ip", "remote_port", "client_ip")),
+            "\t\t}",
             "\t}",
             f"\ttls {cert_path} {key_path}",
         ])
         if route.gate is None:
+            lines.extend(f"\trequest_header -{header}" for header in VISITOR_CLAIMS)
             lines.extend([
                 f"\treverse_proxy {route.upstream_ip}:{route.port} {{",
                 "\t\tflush_interval -1", "\t}",
@@ -329,7 +342,7 @@ def render_gate(route: ServiceGatewayRoute) -> list[str]:
     lines.append("\troute {")
     for header in (
         "Authorization", "X-Auth-Request-*", "Remote-*", "X-Forwarded-*",
-        "X-Real-IP", "X-Original-URL", "X-Rewrite-URL",
+        *VISITOR_CLAIMS, "X-Original-URL", "X-Rewrite-URL",
     ):
         lines.append(f"\t\trequest_header -{header}")
     lines.extend([
@@ -355,6 +368,50 @@ def render_gate(route: ServiceGatewayRoute) -> list[str]:
         "\t\t\t\tflush_interval -1", "\t\t\t}", "\t\t}", "\t}",
     ])
     return lines
+
+
+_own_addresses: tuple[str, ...] = ()
+
+
+def own_addresses() -> tuple[str, ...]:
+    """This container's addresses, from which the gateway is dialled; the
+    last known ones when they can't be read just now."""
+    global _own_addresses
+    try:
+        found = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
+    except OSError:
+        found = []
+    _own_addresses = tuple(sorted({entry[4][0].partition("%")[0] for entry in found})) \
+        or _own_addresses
+    return _own_addresses
+
+
+def _visitor_lines(visitors_from: Iterable[str]) -> list[str]:
+    """The PROXY line names the visitor, so that applications find them in
+    X-Forwarded-For. It is believed from *visitors_from* only, and a
+    connection without one is served all the same."""
+    addresses = [str(ipaddress.ip_network(ipaddress.ip_address(a))) for a in visitors_from]
+    if not addresses:
+        return []
+    return ["\t\tlistener_wrappers {", "\t\t\tproxy_protocol {",
+            "\t\t\t\ttimeout 5s", f"\t\t\t\tallow {' '.join(addresses)}",
+            "\t\t\t\tfallback_policy ignore", "\t\t\t}", "\t\t\ttls", "\t\t}"]
+
+
+def takes_proxy_line(*, timeout: float = 2.0) -> bool:
+    """Does the config that Caddy runs now read the PROXY line?"""
+    connection = UnixHTTPConnection(ADMIN_SOCKET, timeout)
+    try:
+        connection.request("GET", "/config/apps/http/servers")
+        response = connection.getresponse()
+        servers = json.loads(response.read()) if response.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+    return isinstance(servers, dict) and bool(servers) and all(
+        any(w.get("wrapper") == "proxy_protocol" for w in server.get("listener_wrappers") or ())
+        for server in servers.values())
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):

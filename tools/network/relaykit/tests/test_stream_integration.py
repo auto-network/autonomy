@@ -104,7 +104,7 @@ async def _echo_server():
     return server, server.sockets[0].getsockname()[1]
 
 
-async def _serving_connector(stack, app_labels, echo_port):
+async def _serving_connector(stack, app_labels, echo_port, *, caps=CAPS, handler=None):
     root = stack["root"]
     serve_key, machine_key = KeyPair.generate(), KeyPair.generate()
     now = int(time.time())
@@ -116,11 +116,11 @@ async def _serving_connector(stack, app_labels, echo_port):
     connector = TunnelConnector(
         f"ws://127.0.0.1:{stack['port']}", ORG, serve_key, cert,
         min_backoff=0.1, max_backoff=0.5,
-        machine_key=machine_key, caps=CAPS,
+        machine_key=machine_key, caps=caps,
         channel_authorization_for=lambda _token: {
             "protocol": "fleet-enrollment",
         },
-        stream_handler=tcp_dial_handler("127.0.0.1", echo_port),
+        stream_handler=handler or tcp_dial_handler("127.0.0.1", echo_port),
     )
     task = asyncio.create_task(connector.run())
     await asyncio.wait_for(connector.connected.wait(), 10)
@@ -219,6 +219,36 @@ def test_stalled_stream_does_not_block_unstalled_transfers(stack):
             server.close()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_visitor_s_address_reaches_a_connector_that_asks_for_it(stack, asked):
+    class Named:
+        takes_source = True
+
+        def __init__(self, port):
+            self.dial, self.seen = tcp_dial_handler("127.0.0.1", port), []
+
+        async def __call__(self, host, reservation, source):
+            self.seen.append(source)
+            return await self.dial(host, reservation)
+
+    async def scenario():
+        server, port = await _echo_server()
+        handler = Named(port)
+        connector, task = await _serving_connector(
+            stack, ["named"], port, handler=handler,
+            caps=(*CAPS, sw.CAP_STREAM_SOURCE) if asked else CAPS)
+        reader, writer, hello = await _open_stream(stack, _host("named"))
+        assert await asyncio.wait_for(reader.readexactly(len(hello)), 10) == hello
+        mine = writer.get_extra_info("sockname")[:2]
+        writer.close()
+        connector.stop()
+        task.cancel()
+        server.close()
+        assert handler.seen == [mine if asked else None]
+
     asyncio.run(scenario())
 
 

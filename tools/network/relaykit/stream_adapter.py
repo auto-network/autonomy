@@ -235,7 +235,7 @@ class StreamAdapter:
         """Handle one tls-stream OPEN end to end (admission → open-ok →
         pumps). Runs as its own task so a slow local dial cannot stall
         the tunnel serve loop."""
-        from .stream_wire import parse_stream_open
+        from .stream_wire import parse_stream_open, visitor_source
 
         try:
             host, reservation, relay_credit = parse_stream_open(meta)
@@ -247,7 +247,11 @@ class StreamAdapter:
             return
         target = None
         try:
-            target = await self._handler(host, reservation)
+            if getattr(self._handler, "takes_source", False):
+                target = await self._handler(
+                    host, reservation, visitor_source(meta.get("source")))
+            else:
+                target = await self._handler(host, reservation)
         except Exception:
             logger.warning("stream handler failed host=%s", host)
         if target is None:

@@ -164,3 +164,30 @@ def test_production_connector_without_warm_machine_key_stays_legacy():
 
     assert "caps" not in captured
     assert "stream_handler" not in captured
+
+
+def test_the_visitor_is_named_once_the_gateway_reads_it(monkeypatch):
+    reads, written = False, []
+    monkeypatch.setattr(service_gateway_stream.service_publication, "_reservation_for_target",
+                        lambda *_a, **_k: _reservation())
+    monkeypatch.setattr(service_gateway_stream.service_gateway, "takes_proxy_line",
+                        lambda: reads)
+    monkeypatch.setattr(service_gateway_stream, "ASK_AGAIN_SECONDS", 0.0)
+
+    async def open_connection(_host, _port):
+        return "reader", SimpleNamespace(write=written.append)
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    handler = service_gateway_stream.LocalCaddyStreamHandler("autonomy")
+    maya = ("203.0.113.7", 51000)
+
+    asyncio.run(handler(HOST, RESERVATION, maya))      # an older config: left out
+    assert written == []
+    reads = True
+    asyncio.run(handler(HOST, RESERVATION, maya))
+    asyncio.run(handler(HOST, RESERVATION))            # an older relay names nobody
+    for inside in ("127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1"):
+        assert asyncio.run(handler(HOST, RESERVATION, (inside, 5)))[0] == "reader"
+    assert written == [b"PROXY TCP4 203.0.113.7 0.0.0.0 51000 443\r\n"]
+    reads = False                                      # another config was loaded
+    assert asyncio.run(handler(HOST, RESERVATION, maya))[0] == "reader"
+    assert len(written) == 1

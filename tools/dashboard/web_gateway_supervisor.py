@@ -605,6 +605,7 @@ async def _build_desired_state() -> GatewayDesiredState:
                 paused_hosts=paused_hosts,
                 unavailable_hosts=unavailable_hosts,
                 certificates=certificates,
+                visitors_from=service_gateway.own_addresses(),
             ),
             routes=tuple(desired_routes),
             helpers=tuple(helpers[key] for key in sorted(helpers)),
