@@ -65,8 +65,11 @@ describe('on the front page nothing listens unseen', () => {
   it('opened anew while it listened: it never begins', () => {
     const tab = { 'autonomy.voice.resumeIntent': JSON.stringify({ sessionId: 'auto-A', micMode: 'listening' }) };
     const a = app({ tab }); assert.equal(a.voice.micMode, 'muted'); assert.equal(a.sockets.length, 0);
-    const b = app({ tab, own: false }); assert.equal(b.voice.micMode, 'listening'); assert.equal(b.sockets.length, 1);      // without the switch: as before
-    const c = app({ tab, at: '/session/a' }); assert.equal(c.voice.micMode, 'listening');                                 // and on every other page
+    // nor without the switch, nor on another page: its session is there, and a tap begins
+    [{ tab, own: false }, { tab, at: '/session/a' }].forEach((where) => {
+      const b = app(where); assert.equal(b.voice.micMode, 'muted'); assert.equal(b.voice.boundSessionId, 'auto-A'); assert.equal(b.sockets.length, 0);
+      if (where.at) { b.voice.setMicMode('listening'); b.run(); assert.equal(b.sockets.length, 1); }
+    });
   });
   it('a box of the page that asked may listen, and only while it holds the microphone', () => {
     const a = app(); a.voice.requestBind('auto-B', { isLive: true }); const claim = a.api.claimSurface({ caption: 'plugin', controls: 'plugin' }); a.run();
