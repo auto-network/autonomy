@@ -4815,9 +4815,18 @@ async def _stop_session(name: str) -> tuple[dict, int]:
     """Stop *name* on THIS machine (api_terminal_kill's body, whoever called
     it: the local viewer, or another machine through the remote API)."""
     row = dashboard_db.get_session(name)
-    # A FAILED session still has its cleanup to run; an ENDED one has nothing.
-    if row is None or derive_lifecycle_state(row) == "ENDED":
-        return {"status": "not_found", "id": name, "error": _no_session(name, row)}, 404
+    missing = {"status": "not_found", "id": name, "error": _no_session(name, row)}, 404
+    if row is None:
+        return missing
+    if derive_lifecycle_state(row) == "ENDED":
+        # A row can be ENDED while its container lives: the tmux client died
+        # alone, or a sweep marked it dead wrongly. Then there is work to do.
+        there = await asyncio.to_thread(_container_exists, name)
+        if there is None:
+            return {"status": "unknown", "id": name,
+                    "error": f"couldn't ask docker about '{name}'; try again"}, 503
+        if not there:
+            return missing
 
     if dashboard_db.session_exists(name):
         job = LifecycleJob("stop", name, {"event_loop": asyncio.get_running_loop()})

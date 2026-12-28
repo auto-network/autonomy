@@ -77,15 +77,12 @@ def live_session(name: str) -> bool:
     """Whether the session table holds a session of exactly *name* that has
     not ended. Asked before any tmux command that stops, types into or attaches
     to a session: a name the table does not know reaches no tmux at all
-    (auto-rnem8)."""
+    (auto-rnem8). A table that can't be read raises: that is no answer, and
+    must not read as "no such session"."""
     from tools.dashboard.dao import dashboard_db
     from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
 
-    try:
-        row = dashboard_db.get_session(str(name))
-    except Exception:
-        logger.warning("tmux_route: session table unreadable for %s", name, exc_info=True)
-        return False
+    row = dashboard_db.get_session(str(name))
     return bool(row) and derive_lifecycle_state(row) not in ("ENDED", "FAILED")
 
 

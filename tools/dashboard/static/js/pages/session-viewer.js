@@ -3054,7 +3054,8 @@
         if (this.endingWait) return;
         this.endingWait = true;
         var done = await fetch('/api/terminal/' + encodeURIComponent(this.sessionId) + '/kill', { method: 'POST' })
-          .then(function (r) { return r.ok; }, function () { return false; });
+          // 404: the session had ended a moment before, which is done too.
+          .then(function (r) { return r.ok || r.status === 404; }, function () { return false; });
         if (done) window.location.assign('/sessions'); else this.endingWait = false;
       },
 
