@@ -27,7 +27,7 @@ from starlette.routing import Route
 from tools.dashboard import remote_api
 from tools.dashboard.api_auth import principal_from_request
 from tools.dashboard.dao.dashboard_db import USAGE_COMPONENTS
-from tools.dashboard.plugins.tokens import history, hours, ledger_read, plan, running, week
+from tools.dashboard.plugins.tokens import history, hours, ledger_read, plan, running, week, work
 
 logger = logging.getLogger(__name__)
 
@@ -502,6 +502,55 @@ async def get_plan_local(request: Request) -> JSONResponse:
     return JSONResponse(await asyncio.to_thread(_plan_here, q["account"], begins, read_at, time.time()))
 
 
+def _work_window(request: Request) -> tuple[str, float, float] | JSONResponse:
+    from agents import use_gate
+    q = request.query_params
+    try:
+        since, until = float(q["since"]), float(q["until"])
+    except (KeyError, ValueError):
+        since = until = float("nan")
+    if not use_gate.USE_RE.fullmatch(q.get("use") or "") or not (math.isfinite(since) and math.isfinite(until) and 0 < until - since <= 31 * 86400):
+        return JSONResponse({"error": "use, since and until are needed, at most 31 days apart"}, status_code=400)
+    return q["use"], since, until
+
+
+@remote_api.remote(remote_api.FLEET)
+async def get_work_local(request: Request) -> JSONResponse:
+    """GET /api/tokens/work/local?use=&since=&until=&machine_pub= -- what this machine started of it."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    asked = _work_window(request)
+    if isinstance(asked, JSONResponse):
+        return asked
+    use, since, until = asked
+    return JSONResponse(await asyncio.to_thread(
+        lambda: work.local(use, since=since, until=until, machine_pub=request.query_params.get("machine_pub") or "")))
+
+
+async def get_work(request: Request) -> JSONResponse:
+    """GET /api/tokens/work?use=&since=&until= -- what a kind of background
+    work was busy with in that time (work.py), on every machine."""
+    refused = _refuse_unless_operator(request)
+    if refused is not None:
+        return refused
+    asked = _work_window(request)
+    if isinstance(asked, JSONResponse):
+        return asked
+    use, since, until = asked
+
+    async def ask(machine: dict) -> dict:
+        window = {"since": since, "until": until, "machine_pub": machine["machine_pub"]}
+        if machine["local"]:
+            return {**machine, "data": await asyncio.to_thread(lambda: work.local(use, **window))}
+        return await _ask_peer(machine, "/api/tokens/work/local", {"use": use, **window})
+    asked_all, (uses, _names) = await asyncio.gather(asyncio.gather(*(ask(m) for m in await _machines())), asyncio.to_thread(_uses))
+    answers = [m["data"] for m in asked_all if m.get("data")]
+    orgs = sorted({u["org"] for u in uses if u["use"] == use} | {t["org"] for a in answers for t in a["things"]})
+    return JSONResponse({**await asyncio.to_thread(lambda: work.build(use, answers, orgs=orgs, since=since, until=until)),
+                         "missing": [m["label"] for m in asked_all if not m.get("data")]})
+
+
 async def get_plan(request: Request) -> JSONResponse:
     """GET /api/tokens/plan?account= -- one plan over its last seven days
     (plan.py): how much was used and when, and what used it."""
@@ -616,6 +665,8 @@ routes: list = [
     Route("/api/tokens/hours/local", post_hours_local, methods=["POST"]),
     Route("/api/tokens/plan", get_plan, methods=["GET"]),
     Route("/api/tokens/plan/local", get_plan_local, methods=["GET"]),
+    Route("/api/tokens/work", get_work, methods=["GET"]),
+    Route("/api/tokens/work/local", get_work_local, methods=["GET"]),
     Route("/api/tokens/screen", get_screen, methods=["GET"]),
     Route("/api/tokens/week/local", get_week_local, methods=["GET"]),
     Route("/api/tokens/running", get_running, methods=["GET"]),

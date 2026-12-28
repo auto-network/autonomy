@@ -81,6 +81,23 @@ def _words(row: dict, *, elsewhere: str = "") -> dict:
             "why": f"{row['reason']} Nothing new starts. Work already running finishes."}
 
 
+def _runs_link(row: dict) -> dict:
+    """Where its runs are: the Tokens page, open at this work on the day it
+    stopped. Nothing while that page is switched off."""
+    from urllib.parse import quote
+    try:
+        from tools.dashboard import server
+        if not server._plugin_enabled_map().get("tokens"):
+            return {}
+    except Exception:  # noqa: BLE001 -- the card stands without it
+        logger.warning("use control: whether the Tokens page is on can't be told", exc_info=True)
+        return {}
+    label = LINK_LABELS.get(row["use"], "See what it ran")
+    return {"link": {"label": label, "href": f"/tokens?work={quote(row['use'], safe='')}&at={int(row['at'])}"}}
+
+
+LINK_LABELS = {"document.review": "See the documents read"}
+
 NAMELESS = {"ask": "Agent work in another organization stopped itself. Keep it stopped?",
             "why": "It started more often than its limit. Nothing new starts. Work already running finishes."}
 
@@ -90,7 +107,7 @@ def card(row: dict, *, named: bool) -> dict:
     return {
         "id": f"stopped-{use_gate.card_ref(row)}-{int(row['at'] * 1000)}",
         "section": "Agent spend",
-        **(_words(row) if named else NAMELESS),
+        **({**_words(row), **_runs_link(row)} if named else NAMELESS),
         "default": "keep",
         "options": [
             {"id": "keep", "label": "Keep it stopped",
@@ -123,7 +140,7 @@ def name_for_operator(action: dict) -> dict:
         row = use_gate.by_ref(str(action.get("ref") or ""))
         if row is None:
             return {}
-        words = _words(row, elsewhere=row["org"].capitalize())
+        words = {**_words(row, elsewhere=row["org"].capitalize()), **_runs_link(row)}
         # A later stop or resume of the same use has its own reason.
         return words if row.get("stopped") and row.get("by") == "limit" else {
             "ask": words["ask"], "why": NAMELESS["why"]}

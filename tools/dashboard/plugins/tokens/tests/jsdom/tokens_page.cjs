@@ -12,8 +12,11 @@ let failures = 0, n = 0;
 const check = (name, ok) => { n += 1; if (!ok) { failures += 1; console.error("FAIL: " + name); } };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function open(answer) {
-  const dom = new JSDOM(`<body>${read(ROOT, "page.html")}</body>`, { runScripts: "outside-only", url: "https://dash/tokens", pretendToBeVisual: true });
+const WORK = { things: [["Lending rules", 4, 3, 2], ["Seed list", 1, 0, 3], ["", null, null, 4], ["Tool drills", 2, 1, 5], ["Garden plan", 1, 1, 6], ["Rota", 1, 0, 7], ["Open day", 1, 0, 8]]
+  .map(([label, n, found, ago], i) => ({ org: "tools", kind: i === 5 ? "session" : "note", id: i === 5 ? "auto-5@" + "bb22".repeat(16) : "n" + i, label, n, found, last: 1798034400 - ago * 60 })), more: 0, unsaid: 12, missing: [] };
+
+async function open(answer, address = "https://dash/tokens") {
+  const dom = new JSDOM(`<body>${read(ROOT, "page.html")}</body>`, { runScripts: "outside-only", url: address, pretendToBeVisual: true });
   const w = dom.window, sent = [], errors = [];
   w.addEventListener("error", (e) => errors.push(String(e.message)));
   w.console.warn = w.console.error = (...a) => errors.push(a.join(" "));
@@ -34,7 +37,7 @@ async function open(answer) {
 }
 
 (async () => {
-  const good = (url) => ({ body: String(url).startsWith("/api/tokens/plan?") ? PLAN : STATE });
+  const good = (url) => ({ body: String(url).startsWith("/api/tokens/plan?") ? PLAN : String(url).startsWith("/api/tokens/work?") ? WORK : STATE });
   let p = await open(good);
   // -- the page
   const q = new URL(p.sent[0].url, "https://dash");
@@ -75,7 +78,8 @@ async function open(answer) {
   check("and back to the day that was chosen", use("h2") === "Today" && bars().length === 7);
   // -- one kind of work
   await p.tap('[data-part="background"] .r', "Building tasks");
-  check("it says what stopping means, for each organization", p.text(".sheet .btn") === "Start again | Stop" && p.text(".sheet h2") === "Tools | Seedlings" && p.text(".sheet").includes("Tasks wait in line while this is stopped."));
+  check("it says what stopping means, for each organization", p.text(".sheet .btn") === "Start again | Stop" && p.text(".sheet h2") === "Worked on | Tools | Seedlings" && p.text(".sheet").includes("Tasks wait in line while this is stopped."));
+  check("and since when one is stopped", /^Tools: Stopped, \w+ \d+:\d\d [AP]M$/.test(p.text('[data-part="stopped"]')));
   p.sent.length = 0;
   await p.tap(".sheet .btn", "Start again");
   check("start again goes to its own organization", p.sent[0].method === "POST" && p.sent[0].url === "/api/use/bead.build/resume?org=tools" && p.sent[1].url.startsWith("/api/tokens/screen"));
@@ -91,6 +95,29 @@ async function open(answer) {
   check("the next refresh doesn't take that away", p.text(".sheet .say") === "That wasn\u2019t saved. Try again.");
   await p.tap(".sheet .back");
   check("the way back does", p.text(".tk > .say") === "");
+  // -- what it was busy with
+  await p.tap('[data-part="background"] .r', "Question reviews");
+  const work = (sel = "") => p.text('[data-part="work"] ' + sel), asked = p.sent.filter((s) => s.url.startsWith("/api/tokens/work?")).pop().url;
+  check("asked for that day alone", asked === "/api/tokens/work?use=summary.question-review&since=" + STATE.days[6].at + "&until=" + (STATE.days[6].at + 86400));
+  check("the latest first, how often, when, and what came of it", work(".r").startsWith("Lending rules 4 times \u00b7 last at ") && /3 suggestions \| Seed list once .* no suggestions \| Without a title last at \d+:\d\d [AP]M \| /.test(work(".r")) && work(".r").endsWith("| 1 more"));
+  check("what isn't known is said", work().endsWith("Not recorded for 12 runs"));
+  await p.tap('[data-part="work"] button');
+  check("the rest, each with the way to it", [...p.w.document.querySelectorAll('[data-part="work"] a')].map((e) => e.getAttribute("href")).slice(4).join() === "/graph/n4,/session/session/auto-5@" + "bb22".repeat(16) + ",/graph/n6" && !work("button"));
+  await p.tap(".sheet .back");
+  p.answer = (url) => String(url).startsWith("/api/tokens/work?") ? { body: { things: [], more: 0, unsaid: 0, missing: [] } } : good(url);
+  await p.tap('[data-part="background"] .r', "Question reviews");
+  check("nothing that day: no empty list", work() === "" && p.text(".sheet .btn") === "Stop");
+  await p.tap(".sheet .back");
+  p.answer = (url) => String(url).startsWith("/api/tokens/work?") ? { status: 503 } : good(url);
+  await p.tap('[data-part="background"] .r', "Question reviews");
+  check("it could not be read, and the limits still stand there", work() === "Worked on This can\u2019t be loaded right now." && p.text(".sheet .btn") === "Stop");
+  p.answer = good; await p.tap(".sheet .back");
+  { const from = await open(good, "https://dash/tokens?work=summary.question-review&at=" + (STATE.days[4].at + 3600)); await wait(80);
+    check("a card about stopped work opens it, on the day it stopped", from.text(".sheet h1") === "Question reviews" && from.text(".sheet .sub").includes("18 runs") && from.sent.some((s) => s.url.includes("since=" + STATE.days[4].at)));
+    await from.tap(".sheet .back"); await from.w.eval("Alpine.$data(document.querySelector('.tk')).load()"); await wait(30);
+    check("once: the next refresh leaves it closed", from.text(".sheet h1") === "" && from.errors.length === 0);
+    const none = await open(good, "https://dash/tokens?work=nothing.known");
+    check("work that isn't there: the page as it is", none.text(".sheet h1") === "" && none.text(".tk").startsWith("Today") && none.errors.length === 0); }
   // -- the other views
   await p.tap('[data-part="sessions"] .r', "Seed catalogue");
   check("a session: its days, what it paid, its plan, the way to it", /Seedlings.*Today 0\.3% Paid by the call \$1\.12 Plan Work Open the session$/.test(p.text(".sheet")) && p.w.document.querySelector(".sheet a.btn").getAttribute("href") === "/session/session/auto-7@" + "aa11".repeat(16));

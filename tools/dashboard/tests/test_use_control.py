@@ -93,6 +93,28 @@ def test_a_stop_files_one_card_and_one_activity_run(world):
     assert not world.sent                               # no session is written to
 
 
+def _tokens_page(monkeypatch, on):
+    from tools.dashboard import server
+    monkeypatch.setattr(server, "_plugin_enabled_map", lambda: {"tokens": on})
+
+
+def test_the_card_links_to_its_runs_on_the_day_it_stopped(world, monkeypatch):
+    _tokens_page(monkeypatch, True)
+    world.loop()
+    use_control.publish_pending()
+    row, = world.cards().values()
+    at = int(use_gate.overview()[0]["at"])
+    assert row["link"] == {"label": "See what it ran", "href": f"/tokens?work={USE}&at={at}"}
+    assert runtime.build_state()["orgs"][0]["topics"][0]["asks"][0]["link"] == row["link"]
+
+
+def test_no_link_to_a_page_that_is_switched_off(world, monkeypatch):
+    _tokens_page(monkeypatch, False)
+    world.loop()
+    use_control.publish_pending()
+    assert not next(iter(world.cards().values())).get("link")
+
+
 def test_the_card_has_no_session_to_open(world):
     world.loop()
     use_control.publish_pending()
@@ -223,7 +245,8 @@ def _all_that_sessions_can_read(world, tmp_path) -> str:
 
 
 @pytest.mark.parametrize("org", ["anchore", "personal"])
-def test_nothing_about_another_organizations_work_is_written_where_autonomy_reads(world, tmp_path, org):
+def test_nothing_about_another_organizations_work_is_written_where_autonomy_reads(world, tmp_path, monkeypatch, org):
+    _tokens_page(monkeypatch, True)
     world.loop(org=org, label=SECRET)
     use_control.publish_pending()
     (key, row), = world.cards().items()
@@ -236,11 +259,13 @@ def test_nothing_about_another_organizations_work_is_written_where_autonomy_read
     assert SECRET in world.settings[(schemas.USE_STOP_SET_ID, f"{org}:{USE}")]["label"]
 
 
-def test_the_operators_page_names_it_and_the_answer_reaches_it(world):
+def test_the_operators_page_names_it_and_the_answer_reaches_it(world, monkeypatch):
+    _tokens_page(monkeypatch, True)
     world.loop(org="anchore", label=SECRET)
     use_control.publish_pending()
     ask = runtime.build_state()["orgs"][0]["topics"][0]["asks"][0]
     assert ask["ask"] == f"\u201c{SECRET}\u201d in Anchore stopped itself. Keep it stopped?"
+    assert ask["link"]["href"].startswith(f"/tokens?work={USE}&at=")
     assert "It started 2 times" in ask["why"]
     key, = world.cards()
     world.svc.answer("autonomy", key, "run", "", "operator")

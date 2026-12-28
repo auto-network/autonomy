@@ -259,6 +259,18 @@ def starts_since(use: str, *, org: str, since: float) -> int:
         conn.close()
 
 
+def starts_of(use: str, *, since: float, until: float) -> list[tuple[str, float, str]]:
+    """(organization, when, what it was for) of each start on this machine;
+    the last is '' when the work didn't say."""
+    conn = _connect()
+    try:
+        return [(r["org"], float(r["started_at"]), str(r["trigger"] or "")) for r in conn.execute(
+            "SELECT org, started_at, trigger FROM use_starts WHERE use = ? AND started_at >= ? AND started_at < ? ORDER BY started_at",
+            (use, since, until))]
+    finally:
+        conn.close()
+
+
 def starts_by_hour(bounds: list[float]) -> dict[str, list[list[int]]]:
     """How often each use started on this machine: for each day between two of
     *bounds* its 24 hours. The hour a clock change adds counts with the last."""

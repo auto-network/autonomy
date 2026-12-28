@@ -88,9 +88,14 @@
 
   <template x-if="open.what==='agent'"><div>
    <div class="sub" x-text="[dayName(day),W.runs(it().runs[day]),value(it())].join(' · ')"></div>
+   <template x-for="c in it().controls.filter(c=>c.state==='stopped'&&c.at)" :key="c.org"><div class="chip" style="margin-top:6px" data-part="stopped" x-text="(it().controls.length>1?orgName(c.org)+': ':'')+W.since_(c.by,new Date(c.at*1000).toLocaleString([],{weekday:'long',hour:'numeric',minute:'2-digit'}))"></div></template>
    <div class="plot thin gap" style="height:120px" x-show="Math.max(...it().hours[day])>0"><template x-for="(n,i) in it().hours[day]" :key="i"><span class="c"><i :style="'height:'+100*n/Math.max(...it().hours[day])+'%;background:var(--b)'"></i></span></template></div>
    <div class="f sm sub n" style="margin-top:6px" x-show="Math.max(...it().hours[day])>0"><span x-text="clock(0)"></span><span x-text="clock(12)"></span><span x-text="clock(24)"></span></div>
    <div class="gap"><template x-for="(runs,w) in it().where" :key="w"><div class="r f"><span class="sub" x-text="w"></span><span class="n" x-text="W.runs(runs[day])"></span></div></template></div>
+   <div class="gap" x-data="tokensWork(open.id,days[day].at)" data-part="work" x-show="things===null||things.length||unsaid||said()"><h2 x-text="title()"></h2>
+    <p class="sub sm" style="padding:8px 0" x-show="things===null&&!failed" x-text="W.loading"></p><p class="say sm" style="padding:8px 0" x-show="said()" x-text="said()"></p>
+    <template x-for="t in shown()" :key="t.org+t.id"><a class="r" :href="href(t)"><span style="display:block" :class="!t.label&&'sub'" x-text="t.label||W.nameless"></span><span class="sub sm n" style="display:block;margin-top:3px" x-text="under(t)"></span></a></template>
+    <button class="r sub" x-show="rest()" @click="all=true" x-text="W.more(rest())"></button><p class="sub sm" style="padding:10px 0" x-show="things&&left()" x-text="things&&left()"></p></div>
    <template x-for="c in it().controls" :key="c.org"><div class="gap"><h2 x-show="it().controls.length>1" x-text="orgName(c.org)"></h2>
     <div class="r f"><span class="sub" x-text="W.perHour"></span><span class="pm n"><button @click="limit(c,'per_hour',-5)" :aria-label="W.lower">−</button><b x-text="c.per_hour"></b><button @click="limit(c,'per_hour',5)" :aria-label="W.raise">+</button></span></div>
     <div class="r f"><span class="sub" x-text="W.perDay"></span><span class="pm n"><button @click="limit(c,'per_day',-10)" :aria-label="W.lower">−</button><b x-text="c.per_day"></b><button @click="limit(c,'per_day',10)" :aria-label="W.raise">+</button></span></div>

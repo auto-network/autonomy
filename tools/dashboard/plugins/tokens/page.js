@@ -14,8 +14,11 @@ window.TOKENS_WORDS = {
   minutes: function (n) { return Math.round(n) + ' min'; }, results: function (r) { return !r || !r.found && !r.right && !r.wrong ? '' : [r.found + ' found', r.right + r.wrong ? r.right + ' confirmed' : '', r.wrong ? r.wrong + ' wrong' : ''].filter(Boolean).join(' \u00b7 '); }, more: function (n) { return n + ' more'; }, others: 'Others', none: 'Nothing',
   today: 'Today', yesterday: 'Yesterday', thisMonth: 'This month', working: 'Working now', history: 'History', here: 'on your computer',
   perHour: 'At most an hour', perDay: 'At most a day', lower: 'Lower', raise: 'Raise', stop: 'Stop', resume: 'Start again',
+  workedOn: { 'document.review': 'Documents read', other: 'Worked on' }, times: function (n) { return n === 1 ? 'once' : n + ' times'; }, lastAt: function (t) { return 'last at ' + t; }, found: function (n) { return n === 0 ? 'no suggestions' : n + (n === 1 ? ' suggestion' : ' suggestions'); },
+  since_: function (by, t) { return (by === 'limit' ? 'Stopped at its limit, ' : 'Stopped, ') + t; },
+  unsaid: function (n) { return 'Not recorded for ' + n + (n === 1 ? ' run' : ' runs'); }, nameless: 'Without a title', loading: 'Loading\u2026',
   without: { 'bead.build': 'Tasks wait in line while this is stopped.', 'summary.question-review': 'Questions reach you unchecked while this is stopped.',
-    'summary.page': 'Summaries keep their last text while this is stopped.', other: 'Nothing new starts while this is stopped.' },
+    'summary.page': 'Summaries keep their last text while this is stopped.', 'document.review': 'What sessions write isn\u2019t checked while this is stopped.', other: 'Nothing new starts while this is stopped.' },
   plan: 'Plan', paid: 'Paid by the call', openSession: 'Open the session', usedOn: 'Used on', noPlan: 'No plan recorded', now: 'now', guess: 'Expected',
   stopped: 'Stopped', stoppedIn: function (names) { return 'Stopped in ' + names.join(', '); }, notKnown: 'No reading', hit: 'Limit reached', unexplained: 'Not explained by a recorded call', andMore: 'and more',
   range: { month: '30 days', year: '12 months' }, zoom: { day: '1 day', week: '7 days', month: '30 days' },
@@ -35,7 +38,7 @@ window.tokensPage = function () {
   var sum = function (rows, of) { return rows.reduce(function (s, x) { return s + (of(x) || 0); }, 0); };
   return {
     W: W, kinds: KINDS, stack: [{ f: 'unknown', c: '--u' }, KINDS[1], KINDS[0]],
-    open: null, all: false, zoom: 'week', pick: null, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, waiting: {},
+    open: null, all: false, zoom: 'week', pick: null, range: 'month', split: 'org', day: 6, failed: '', unsaved: '', busy: false, arrived: false, waiting: {},
     at: 0, week_known: false, machines: [], left: [], accounts: [], days: null, background: { agents: [] }, sessions: [], others: { n: 0, used: null }, local: [], working: null, history: null,
 
     // ---- loading ----
@@ -59,9 +62,20 @@ window.tokensPage = function () {
         .then(function (state) {
           self.failed = '';
           Object.assign(self, state);
+          self.arrive();
           if (self.open && self.open.id && !self.it()) self.open = null;
         })
         .catch(function () { self.failed = W.notLoaded; });
+    },
+    /* a card about stopped work links here: ?work=its use, &at=when it stopped */
+    arrive: function () {
+      if (this.arrived) return;
+      this.arrived = true;
+      var q = new URLSearchParams(window.location.search), at = +q.get('at'), i = -1;
+      if (!q.get('work')) return;
+      if (at) this.days.forEach(function (d, k) { if (d.at <= at) i = k; });
+      if (i >= 0) this.day = i;
+      this.show('agent', q.get('work'));
     },
     said: function () {
       var gone = this.machines.filter(function (m) { return m.missing.length; }).map(function (m) { return m.label; });
@@ -233,6 +247,33 @@ window.tokensPage = function () {
         self.send('PUT', w.c, 'limit', { per_hour: w.c.per_hour, per_day: w.c.per_day });
       });
     },
+  };
+};
+
+/* What one kind of background work was busy with on the day that starts at
+   *since*: GET /api/tokens/work (work.py). */
+window.tokensWork = function (use, since) {
+  var W = window.TOKENS_WORDS, FIRST = 6;
+  return {
+    W: W, things: null, more: 0, unsaid: 0, missing: [], failed: false, all: false,
+    init: function () {
+      var self = this, until = new Date(since * 1000);
+      until.setDate(until.getDate() + 1);
+      return fetch('/api/tokens/work?use=' + encodeURIComponent(use) + '&since=' + since + '&until=' + until.getTime() / 1000, { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (a) { Object.assign(self, a); })
+        .catch(function () { self.failed = true; });
+    },
+    said: function () { return this.failed ? W.notLoaded : this.missing.length ? W.noAnswer(this.missing) : ''; },
+    title: function () { return W.workedOn[use] || W.workedOn.other; },
+    shown: function () { return this.all ? this.things : (this.things || []).slice(0, FIRST); },
+    rest: function () { return this.all || !this.things ? 0 : Math.max(0, this.things.length - FIRST); },
+    under: function (t) {
+      return [t.n ? W.times(t.n) : '', W.lastAt(new Date(t.last * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })), t.found === null || t.found === undefined ? '' : W.found(t.found)].filter(Boolean).join(' \u00b7 ');
+    },
+    href: function (t) { return t.kind === 'note' ? '/graph/' + encodeURIComponent(t.id) : window.SessionAddress.href(t.id); },
+    /* what the list doesn't show; before runs said what they were for, only the documents are known */
+    left: function () { return this.unsaid || this.more ? [this.more ? W.more(this.more) : '', this.unsaid ? W.unsaid(this.unsaid) : ''].filter(Boolean).join(' \u00b7 ') : ''; },
   };
 };
 

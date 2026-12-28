@@ -67,6 +67,15 @@ names and enums. The page owns its fixed words (`TOKENS_WORDS` in page.js).
 To add something, add a field with a source first, then the same name to
 `tests/jsdom/screen_state.py`; a test holds the two to the same names.
 
+## What background work was busy with
+
+`/api/tokens/work` (`work.py`) is behind the list in the view of one kind of
+background work. It adds up the starts recorded by `agents/use_gate.py` by what
+they were for: whoever calls `use_gate.admit` says it as `trigger="note:<id>"`
+or `trigger="session:<name>"`. Without one, a start is only counted.
+`/tokens?work=<use>&at=<epoch seconds>` opens that view on that day; the front
+page's card about work that stopped itself links there.
+
 ## Session verbs
 
 ```bash
@@ -101,6 +110,7 @@ Operator authority only: an organization session is refused.
 GET /api/tokens/summary?range=today|48h|7d|30d|90d&bucket=3600|86400&account=&session=
 GET /api/tokens/screen?days=                                    # the Spend screen's view state; days: eight midnights, epoch seconds
 GET /api/tokens/week/local?days=&readings=&openrouter_at=       # one machine's seven days; fleet remote route
+GET /api/tokens/work?use=&since=&until=                           # what one kind of background work was busy with; /local is one machine
 GET /api/tokens/running                                         # now, last and next 12 hours, lined up, most started today
 GET /api/tokens/running/local?at=                               # one machine; fleet remote route
 POST /api/tokens/hours {items: {id: [name@machine]}}              # what each item's sessions used in the last twelve hours
