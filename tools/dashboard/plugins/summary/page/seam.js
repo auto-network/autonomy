@@ -174,7 +174,7 @@
   function patience() { return AGAIN_MS * Math.pow(2, Math.max(0, Math.min(tries - 1, 3))); }
   function load() {
     if (inflight && Date.now() - began < patience()) return;
-    var mine = inflight = ++number; began = Date.now(); tries++; setTimeout(function () { if (inflight === mine && !document.hidden) load(); }, patience() + 50);
+    var mine = inflight = ++number; began = Date.now(); tries++; window.SUMMARY_LOADING = true; setTimeout(function () { if (inflight === mine && !document.hidden) load(); }, patience() + 50);
     var asked_ = window.SUMMARY_VIEW && SUMMARY_VIEW.asking ? SUMMARY_VIEW.asking() : 0;
     answered(fetch('/api/summary/state?comments=1', { credentials: 'same-origin', cache: 'no-store' }), STATE_MS, mine).then(function (r) {
       if (r.status === 401) {              // with words in a box the page says so there, and they go when they want
@@ -208,7 +208,7 @@
       if (sh !== lastShape || needReplace || V.held && V.held()) { lastShape = sh; V.replace(s, asked_); }
       else if (V.box) V.box(s);            // who is at work changes all the time: only the line over the box follows it
     }).catch(function () { failed++; /* keep showing what we have */ })
-      .then(function () { if (inflight === mine) inflight = tries = 0; });      // an old one that ends takes no time from the newer
+      .then(function () { if (inflight === mine) { inflight = tries = 0; window.SUMMARY_LOADING = false; } });      // an old one that ends takes no time from the newer
   }
   function schedule(ms) { clearTimeout(timer); timer = setTimeout(load, ms); }
 
@@ -237,7 +237,9 @@
   setTimeout(askLive, 1000);
 
   load();
-  setInterval(function () { if (!document.hidden) load(); }, POLL_MS);
+  // The page shows how long it is until the next one, where something couldn't be loaded.
+  function next() { window.SUMMARY_NEXT_AT = Date.now() + POLL_MS; }
+  next(); setInterval(function () { next(); if (!document.hidden) load(); }, POLL_MS);
   // While a message of theirs waits for an answer: whether the session has it,
   // is busy or answers. Its own words arrive by event; its state does not.
   setInterval(function () {
@@ -245,6 +247,7 @@
     if (V.state().orgs.some(function (o) { var l = o.talk && o.talk.lines, z = l && l[l.length - 1]; return z && (z.who === 'you' || z.kind === 'comment' && !(z.replies || []).length) && Date.now() - Date.parse(z.at) < 600000; })) load();
   }, 3000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(100); });
+  addEventListener('summary:images', function () { fetch('/api/session-images/try', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).catch(function () {}).then(function () { schedule(0); }); });
   addEventListener('summary:ask', function () { schedule(0); });       // the page expects something to have changed
   try {
     var es = window.SUMMARY_EVENTS = new EventSource('/api/events');      // auto-frame.js listens to it as well

@@ -49,9 +49,9 @@ test('an organization that can\'t be read keeps what was last known, and says so
 });
 
 test('no list at all: every organization stays as it was; at a start without one there is only the line', () => {
-  const none = () => state(line('', 'unreadable', 'It tries again by itself.')), fresh = make().take(none()); assert.deepEqual([fresh.orgs[0].id, fresh.orgs[0].line], ['', undefined]);
+  const none = () => state(line('', 'unreadable', 'Not loaded')), fresh = make().take(none()); assert.deepEqual([fresh.orgs[0].id, fresh.orgs[0].line], ['', undefined]);
   const g = make(); g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk()])));
-  for (let i = 0; i < 2; i++) { const s = g.take(none()); assert.deepEqual(s.orgs.map(o => [o.id, o.line]), [['acorn', 'It tries again by itself.'], ['birch', 'It tries again by itself.']]); }
+  for (let i = 0; i < 2; i++) { const s = g.take(none()); assert.deepEqual(s.orgs.map(o => [o.id, o.line]), [['acorn', 'Not loaded'], ['birch', 'Not loaded']]); }
 });
 
 test('one that isn\'t set up, or is not known here, is no memory of an earlier one', () => {

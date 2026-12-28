@@ -113,7 +113,7 @@ def why_not_prepared(images: dict | None, now: float) -> str:
     if not images or images.get("state") not in ("building", "failed"):
         return ""
     if images["state"] == "failed":
-        return str(images.get("reason") or "Your sessions could not be prepared.") + " It tries again by itself."
+        return str(images.get("reason") or "Your sessions could not be prepared.")
     try:
         gone = (now - datetime.fromisoformat(images["started_at"]).astimezone(timezone.utc).timestamp()) / 60
     except (KeyError, TypeError, ValueError):
@@ -196,7 +196,10 @@ class Starts:
         try:
             if self.assistant() is False:
                 return {"can": False, "why": NO_ASSISTANT, "needs": "assistant"}
-            wait = why_not_prepared(self.images(), time.time())
+            images = self.images()
+            wait = why_not_prepared(images, time.time())
+            if wait and images["state"] == "failed":        # tried again at that time, or when they press the button
+                return {"can": False, "why": wait, "needs": "images", "again_at": images.get("next_try_at") or ""}
             if wait:
                 return {"can": False, "why": wait}
             names = self.workspaces(org)

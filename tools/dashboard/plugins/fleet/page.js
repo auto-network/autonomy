@@ -866,7 +866,7 @@ function imagesRenewal() {
     text() {
       const r = this.renewal, next = this.when(r.next_try_at);
       return 'Preparing the newer one has failed since ' + this.when(r.failed_since) + '. ' + r.reason +
-        (r.trying ? '' : r.waits ? ' ' + r.waits : next ? ' It tries again by itself on ' + next + '.' : '');
+        (r.trying ? '' : r.waits ? ' ' + r.waits : next ? ' Retrying on ' + next + '.' : '');
     },
     async tryNow() {
       this.error = '';
