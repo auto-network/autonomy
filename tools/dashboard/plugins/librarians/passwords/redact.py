@@ -147,16 +147,19 @@ def redact(row: dict) -> str:
         if new != content:
             rows[(table, row_id)] = (table, row_id, content, new)
     # and, for a value that is nothing else, every other one
-    note = ""
-    more_files = {path: set(spots(path.read_bytes(), value)) for path in files}
-    more_rows = {(t, i): (t, i, c, word.sub(WORD, c)) for t, i, c in graph_ops.session_rows_with(value, org=org) if word.search(c)}
-    more = sum(len(v - files[p]) for p, v in more_files.items()) + len(more_rows.keys() - rows.keys())
-    if more and not patterns.unmistakable(value):
-        note = f" The same text stands in {more} other place{'' if more == 1 else 's'}, left as {'it' if more == 1 else 'they'} may be ordinary words. Change this password."
-    elif more > FAR_MAX:
-        note = f" It stands in {more} more places, which were left."
-    elif more:
-        files, rows = more_files, {**rows, **more_rows}
+    note, held = "", graph_ops.session_rows_with(value, org=org)
+    more_rows = {(t, i): (t, i, c, word.sub(WORD, c)) for t, i, c in held if word.search(c)}
+    if not patterns.unmistakable(value):                # counted in the search alone: a message in a log stands there as well
+        if more := len(more_rows.keys() - rows.keys()):
+            many = f"{more}{'+' if len(held) >= graph_ops.SESSION_ROWS_MAX else ''} other message{'' if more == 1 else 's'}"
+            note = f" The same text stands in {many}, left as it may be an ordinary word. Change this password."
+    else:
+        more_files = {path: set(spots(path.read_bytes(), value)) for path in files}
+        more = sum(len(v - files[p]) for p, v in more_files.items()) + len(more_rows.keys() - rows.keys())
+        if more > FAR_MAX:
+            note = f" It stands in {more} more places, which were left."
+        else:
+            files, rows = more_files, {**rows, **more_rows}
     waits = {path for path in files if any(dashboard_db.is_session_live(p["session"]) for p, _t, _v in there if Path(p["file"]) == path)}
     touched = [{"file": str(path), "at": at, "length": n} for path in files if path not in waits for at, n in sorted(files[path])]
     graph_ops.replace_session_rows(rows.values(), org=org)

@@ -2404,7 +2404,10 @@ def notes_written(*, since: float, ids: Iterable[str] = (), org: str | None = No
         db.close()
 
 
-def session_rows_with(text: str, *, org: str | None = None, limit: int = 1000) -> list[tuple[str, str, str]]:
+SESSION_ROWS_MAX = 1000
+
+
+def session_rows_with(text: str, *, org: str | None = None, limit: int = SESSION_ROWS_MAX) -> list[tuple[str, str, str]]:
     """``(table, id, content)`` of what the organization's store keeps of
     session logs, and searches, where *text* stands. Notes are not among them:
     they have versions."""
