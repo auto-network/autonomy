@@ -16,7 +16,8 @@ PRIMER = Path(__file__).parents[2] / "getting_started" / "settings" / "primer_ge
 
 def commands():
     blocks = re.findall(r"```bash\n(.*?)```", json.loads(PRIMER.read_text())["markdown"], re.S)
-    return SimpleNamespace(overview=re.search(r"<<'MD'\n(.*?)\nMD\n", blocks[0], re.S)[1], ask=shlex.split(blocks[1].replace("\\\n", " ")))
+    words = [shlex.split(b.replace("\\\n", " ")) for b in blocks if b.startswith("graph ask")]
+    return SimpleNamespace(overview=next(m[1] for b in blocks if (m := re.search(r"<<'MD'\n(.*?)\nMD\n", b, re.S))), asks=words, ask=words[-1])
 
 
 def test_the_question_of_the_primer_passes_and_stands_there_at_once(p, monkeypatch):  # noqa: F811
@@ -39,7 +40,14 @@ def test_the_overview_of_the_primer_is_a_headline_and_three_plain_sentences():
     assert not re.search(r"\b(node|graph|org|session|dashboard|bead|commit|repository|terminal)\b", commands().overview, re.I)
 
 
-def test_both_come_before_everything_else():
+def test_the_wish_comes_first_and_no_question_is_asked_beside_it():
     text = json.loads(PRIMER.read_text())["markdown"]
-    assert "Without an answer nothing happens: you wait." in text
-    assert text.index("graph overview set") < text.index("graph ask \"What") < text.index("graph read fedda572") < text.index("Do not start work on your own")
+    assert "You are Auto" in text and "Never ask what you shall do first when it has come." in text
+    assert text.index("Their first wish") < text.index("graph ask \"What") < text.index("graph overview set") < text.index("graph read fedda572") < text.index("Start no work they didn't ask for.")
+
+
+def test_every_kind_the_set_up_offers_is_explained():
+    text = json.loads(PRIMER.read_text())["markdown"]
+    page = (PRIMER.parents[3] / "static" / "js" / "pages" / "welcome-walk.js").read_text()
+    kinds = re.findall(r"title: '(\w+)', examples", page)
+    assert len(kinds) == 4 and all(f'"Your first {k}: ' in text for k in kinds)

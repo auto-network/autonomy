@@ -145,6 +145,7 @@
     {{ address('walkAddress()') }}
     <ul class="wk-run" x-show="reachPhases().length" data-testid="welcome-reach-phases"><template x-for="row in reachPhases()" :key="row.id">
       <li :class="row.state" :data-phase="row.id"><i><span x-show="row.state === 'done'">{{ ok }}</span></i><span><span x-text="row.label"></span><small x-show="row.detail" x-text="row.detail"></small></span></li></template></ul>
+    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">This usually takes less than a minute.</p>
     <p class="wk-note" x-show="!reachPhases().length && reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
     <div class="wk-told" x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on"><b>This is taking longer than usual.</b>
       <p>You can go on with the set-up here. Your address keeps getting ready, and you’ll be told as soon as it’s there.</p>
@@ -223,7 +224,7 @@
       <template x-if="signin.state === 'link'"><div>
         <div class="wk-code" x-show="signin.code"><small>Enter this code</small><code x-text="signin.code" data-testid="welcome-signin-code"></code><button type="button" class="secondary" @click="copySigninCode()">Copy</button></div>
         <a class="wk-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="'Sign in to ' + assistantLabel(signin.harness)"></a>
-        <div class="wk-field" x-show="signin.needs_paste"><label for="welcome-signin-paste">Paste the code</label><input id="welcome-signin-paste" class="wk-in" data-testid="welcome-signin-paste" x-model="signinPaste" autocomplete="off" spellcheck="false" @keydown.enter="pasteSignin()"></div>
+        <div class="wk-field" x-show="signin.needs_paste"><label for="welcome-signin-paste">Paste the code</label><input id="welcome-signin-paste" class="wk-in" data-testid="welcome-signin-paste" x-model="signinPaste" autocomplete="off" spellcheck="false" @keydown.enter="pasteSignin()" aria-describedby="welcome-signin-where"><p id="welcome-signin-where" class="wk-note" data-testid="welcome-signin-where">Claude shows the code after you sign in.</p></div>
         <p class="wk-wait" x-show="!signin.needs_paste">Waiting for you to finish in your browser</p></div></template>
       <p class="reach-error" x-show="signin.state === 'failed' && signin.reason" x-text="signin.reason" data-testid="welcome-signin-reason"></p>
       <div class="wk-go"><button type="button" x-show="signin.state === 'link' && signin.needs_paste" data-testid="welcome-signin-connect" :disabled="assistantBusy || !signinPaste.trim()" @click="pasteSignin()">Connect</button>

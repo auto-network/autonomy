@@ -207,7 +207,7 @@
   var _ORG_SLIDES = [
     ['Bring your people', 'Invite the people you work with. Everyone keeps their own space and shares what they choose.'],
     ['Share what you make', 'Notes, slides, designs and folders, the same on every computer.'],
-    ['Assistants that work together', 'Your organization’s assistants share skills and hand work to each other.'],
+    ['Agents that work together', 'Your organization’s agents share skills and hand work to each other.'],
     ['Knowledge that stays', 'What your organization learns is kept, and anyone in it can find it again.'],
   ];
 
