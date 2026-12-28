@@ -121,6 +121,15 @@ def test_without_a_second_look_every_sentence_goes_to_the_writer(room, bad, monk
     assert EMPTY in room.told[0][1] and SLOGAN in room.told[0][1] and room.row()["fine"] == []
 
 
+@pytest.mark.parametrize("numbers", [(1, 2), (0, 0), (0,), (0, 1, 2), ("0", "1")])
+def test_a_second_look_with_wrong_numbers_takes_nothing_out(room, numbers, monkeypatch):
+    real = room.svc.ask
+    monkeypatch.setattr(room.svc, "ask", lambda org, primer, texts: [json.dumps(
+        {"verdicts": [{"n": n, "fine": True} for n in numbers]})] if primer == dr.SURE else real(org, primer, texts))
+    assert room.review() == "told"
+    assert EMPTY in room.told[0][1] and SLOGAN in room.told[0][1] and room.row()["fine"] == []
+
+
 def test_a_mended_document_is_reviewed(room):
     room.review()
     room.write("# Data retention\n\nBackups are deleted after 30 days.\n")
@@ -682,7 +691,7 @@ def test_from_a_real_note_to_the_list_at_its_writer(machines, monkeypatch, uuid,
     monkeypatch.setattr(runtime, "_here", lambda ref: ref.partition("@")[0] if ref.endswith(runtime.machine_label()) else "")
     monkeypatch.setattr(runtime, "_ended_here", lambda ref: False)
     monkeypatch.setattr(runtime, "_ask_document_reader", lambda org, primer, texts: [
-        '{"changed": []}' if primer == dr.CHECK else '{"verdicts": []}' if primer == dr.SURE else reply(EMPTY) for _ in texts])
+        '{"changed": []}' if primer == dr.CHECK else '{"verdicts": [{"n": 0, "fine": false}]}' if primer == dr.SURE else reply(EMPTY) for _ in texts])
     monkeypatch.setattr(runtime, "notify", lambda ref, text: told.append((ref, text)) or True)
     from agents import use_gate
     monkeypatch.setattr(use_gate, "admit", lambda *a, **kw: SimpleNamespace(allowed=True, reason=""))

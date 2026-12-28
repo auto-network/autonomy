@@ -16,7 +16,8 @@ The rules are RULES. The organization's primer (autonomy.org.primer, block
 no-empty-sentences) quotes them to every session: who changes one changes both.
 In parts of 60 sentences one reading finds more than in one piece, and still
 about half of all that deserve it. Of what it names about half does; after the
-second look (SURE) about three of four do.
+second look (SURE) about three of four do, as two quick readings by a model
+judged; no person has.
 """
 from __future__ import annotations
 
@@ -67,6 +68,8 @@ REPLY = r"""Return only JSON: {"verdict":"clear"|"return","findings":[{"quote":"
 #: fresh ones it took out 15 of 21 that two blind readers found fine, and 1 of
 #: 35 that both would send back. One that takes out whatever it wouldn't name
 #: itself lost 7 of 18 good ones, and examples in the first primer a quarter.
+#: The readers were one model, asked twice, and quick: this says that the look
+#: is better than none, not what the exact rate is (graph://1cfff54a-afc).
 SURE = r"""A reader has rejected hundreds of sentences written by agents. These are the reader's rules.
 
 """ + RULES[RULES.index("THE RULES"):] + r"""
@@ -282,7 +285,7 @@ class DocumentReviews:
 
     def _second_look(self, org: str, text: str, found: list[dict]) -> tuple[list[dict], list[str]]:
         """(the findings that stand, the sentences that are certainly fine).
-        When the look fails, all of them stand."""
+        When the look fails, or a number is wrong in it, all of them stand."""
         groups = [found[i:i + CHECK_MAX] for i in range(0, len(found), CHECK_MAX)]
         if not groups:
             return found, []
@@ -291,7 +294,10 @@ class DocumentReviews:
         try:
             texts = ["".join(f"#{i}\nPASSAGE:\n{passage(text, f['quote']) or f['quote']}\nSENTENCE: {f['quote']}\n\n" for i, f in enumerate(group)) for group in groups]
             for group, reply in zip(groups, self.ask(org, SURE, texts), strict=True):
-                fine |= {group[int(v["n"])]["n"] for v in catalog.parse_json(reply)["verdicts"] if v.get("fine") is True and 0 <= int(v["n"]) < len(group)}
+                verdicts = sorted(catalog.parse_json(reply)["verdicts"], key=lambda v: v["n"])
+                if [v["n"] for v in verdicts] != list(range(len(group))):
+                    raise ValueError("a verdict for each number, once, was asked for")      # counted from 1, it would mean the neighbours
+                fine |= {f["n"] for f, v in zip(group, verdicts) if v.get("fine") is True}
         except Exception as exc:  # noqa: BLE001 -- a sentence too many does less harm than none
             logger.warning("summary: a second look at the sentences of a document failed: %s", exc)
             return found, []
