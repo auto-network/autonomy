@@ -90,7 +90,8 @@ class CommentService:
         """``org.box`` of the page, None when no session runs. ``looks``: a
         comment to everybody would look for its one, else it goes to the named
         one at once. ``at_work``: how many would read it at once; when nobody
-        would, ``one`` is the session that gets it. ``now_names``: whom they could
+        would, ``one`` is the session that gets it. ``busy``: how many are in the
+        middle of something, whether they read it or not. ``now_names``: whom they could
         choose, who works first."""
         people = self.people(org)
         if not people:
@@ -100,7 +101,7 @@ class CommentService:
         named = {"ref": who, "label": next((p["label"] for p in people if p["ref"].lower() == who.lower()), "")}
         at_work = sum(map(self.reached, around))
         one = None if at_work else self._idle_one(around, who) or named
-        return {"looks": bool(around), "at_work": at_work, "one": one and {"ref": one["ref"], "label": one["label"]}, "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
+        return {"looks": bool(around), "at_work": at_work, "busy": sum(p["state"] == "working" for p in people), "one": one and {"ref": one["ref"], "label": one["label"]}, "now_names": [{"ref": p["ref"], "label": p["label"]} for p in around[:NAMES]], "named": named, "holder": named}
 
     def _idle_one(self, left: list[dict], named: str) -> dict | None:
         """The one worth waking: the named one, or else the last active."""

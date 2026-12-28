@@ -104,6 +104,7 @@ from agents.dispatch_db import (
 from agents.session_launcher import fetch_origin_repos, launch_session
 from agents import tasks_rest, workspace_settings
 from agents.primer_renderer import render_workspace_primer
+from tools.dashboard.plugins.getting_started.first import auto_here as _auto_session
 from tools.dashboard.plugins.getting_started.first import is_first as _is_first_session
 from agents.workspace_manager import (
     GitFileChange,
@@ -9488,6 +9489,8 @@ async def api_session_get(request):
         "activity_state": session.get("activity_state", "idle"),
         "project": session.get("project"),
         "org": resolve_session_org(session),
+        # The person's first session, which the set-up introduced as Auto.
+        "auto": session["tmux_name"] == _auto_session(),
         "is_live": derive_lifecycle_state(session) not in ("ENDED", "FAILED"),
         # LAUNCHING, ACTIVE (it runs), STOPPING, ENDED or FAILED.
         "state": derive_lifecycle_state(session),
