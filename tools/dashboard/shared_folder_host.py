@@ -182,7 +182,8 @@ class Holding:
 def _tmux_alive(session: str) -> bool:
     import subprocess
     from tools.dashboard import tmux_route
-    return subprocess.run(tmux_route.argv(session, "has-session", "-t", session),
+    return subprocess.run(tmux_route.argv(session, "has-session", "-t",
+                                          tmux_route.session_target(session)),
                           capture_output=True).returncode == 0
 
 

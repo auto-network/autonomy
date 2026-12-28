@@ -4807,7 +4807,7 @@ async def _stop_session(name: str) -> tuple[dict, int]:
     # Non-dashboard tmux session, or queue-full fallback: direct kill of
     # both halves — the tmux session and any same-named container (each a
     # no-op when absent, including for host terminals).
-    subprocess.run(tmux_route.argv(name, "kill-session", "-t", name), capture_output=True)
+    subprocess.run(tmux_route.argv(name, "kill-session", "-t", tmux_route.session_target(name)), capture_output=True)
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     await session_monitor.deregister(name)
     await asyncio.to_thread(auth_db.revoke_token, name)
@@ -9355,7 +9355,7 @@ async def api_session_interrupt(request):
             status_code=404,
         )
     subprocess.run(
-        tmux_route.argv(tmux_name, "send-keys", "-t", tmux_name, "Escape"),
+        tmux_route.argv(tmux_name, "send-keys", "-t", tmux_route.pane_target(tmux_name), "Escape"),
         capture_output=True,
     )
     logger.warning("[session-interrupt] tmux=%r", tmux_name)
@@ -9387,7 +9387,7 @@ async def api_session_background(request):
             status_code=404,
         )
     subprocess.run(
-        tmux_route.argv(tmux_name, "send-keys", "-t", tmux_name, "C-b"),
+        tmux_route.argv(tmux_name, "send-keys", "-t", tmux_route.pane_target(tmux_name), "C-b"),
         capture_output=True,
     )
     logger.warning("[session-background] tmux=%r", tmux_name)
@@ -10865,14 +10865,15 @@ def _launch_keep_pane(tmux_name: str) -> list[str]:
     instant leaves its error on screen for the failure capture and
     ``_verify_container_started``'s pane tail. Applied before the server
     handles the child's exit; released by :func:`_release_launch_pane`."""
-    return [";", "set-option", "-t", tmux_name, "remain-on-exit", "on"]
+    return [";", "set-option", "-t", tmux_route.pane_target(tmux_name), "remain-on-exit", "on"]
 
 
 def _release_launch_pane(tmux_name: str) -> None:
     """The container is up: from here a harness exit ends the tmux session
     as it always has."""
     subprocess.run(
-        tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, "remain-on-exit", "off"),
+        tmux_route.argv(tmux_name, "set-option", "-t", tmux_route.pane_target(tmux_name),
+                        "remain-on-exit", "off"),
         capture_output=True, timeout=5,
     )
 
@@ -10892,13 +10893,14 @@ def _launch_client_alive(tmux_name: str) -> bool | None:
     """
     try:
         pr = subprocess.run(
-            tmux_route.argv(tmux_name, "display-message", "-t", tmux_name, "-p", "#{pane_dead}"),
+            tmux_route.argv(tmux_name, "display-message", "-t",
+                            tmux_route.pane_target(tmux_name), "-p", "#{pane_dead}"),
             capture_output=True, text=True, timeout=_LIFECYCLE_TMUX_OP_TIMEOUT_S,
         )
         if pr.returncode == 0 and pr.stdout.strip() in ("0", "1"):
             return pr.stdout.strip() == "0"
         hs = subprocess.run(
-            tmux_route.argv(tmux_name, "has-session", "-t", tmux_name),
+            tmux_route.argv(tmux_name, "has-session", "-t", tmux_route.session_target(tmux_name)),
             capture_output=True, text=True, timeout=_LIFECYCLE_TMUX_OP_TIMEOUT_S,
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
@@ -11369,7 +11371,7 @@ def _teardown_stop_container_and_tmux(tmux_name: str) -> None:
         timeout=_LIFECYCLE_STOP_TIMEOUT_S,
     )
     subprocess.run(
-        tmux_route.argv(tmux_name, "kill-session", "-t", tmux_name),
+        tmux_route.argv(tmux_name, "kill-session", "-t", tmux_route.session_target(tmux_name)),
         capture_output=True,
         text=True,
         timeout=_LIFECYCLE_STOP_TIMEOUT_S,
@@ -12212,7 +12214,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
             ("allow-passthrough", "on"),
         ):
             subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
+                tmux_route.argv(tmux_name, "set-option", "-t", tmux_route.pane_target(tmux_name), opt, val),
                 capture_output=True,
                 timeout=_remaining_step_timeout(launch_deadline, "launching"),
             )
@@ -12552,7 +12554,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             ("allow-passthrough", "on"),
         ):
             subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
+                tmux_route.argv(tmux_name, "set-option", "-t", tmux_route.pane_target(tmux_name), opt, val),
                 capture_output=True,
                 timeout=_remaining_step_timeout(launch_deadline, "launching"),
             )
@@ -12720,7 +12722,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             ("allow-passthrough", "on"),
         ):
             subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
+                tmux_route.argv(tmux_name, "set-option", "-t", tmux_route.pane_target(tmux_name), opt, val),
                 capture_output=True,
                 timeout=_remaining_step_timeout(launch_deadline, "launching"),
             )
@@ -15573,7 +15575,7 @@ async def _store_uploads(uploads, *, tmux_session: str):
 # ── WebSocket Terminal ─────────────────────────────────────────
 
 def _tmux_session_exists(name: str) -> bool:
-    return subprocess.run(tmux_route.argv(name, "has-session", "-t", name),
+    return subprocess.run(tmux_route.argv(name, "has-session", "-t", tmux_route.session_target(name)),
                           capture_output=True).returncode == 0
 
 
@@ -15669,7 +15671,8 @@ def _detect_terminal_type(tmux_name: str) -> dict:
     else:
         # Host session -- check tmux pane for claude
         pr = subprocess.run(
-            tmux_route.argv(tmux_name, "display-message", "-t", tmux_name, "-p",
+            tmux_route.argv(tmux_name, "display-message", "-t",
+             tmux_route.pane_target(tmux_name), "-p",
              "#{pane_start_command} #{pane_current_command}"),
             capture_output=True, text=True,
         )
@@ -15687,7 +15690,8 @@ async def _terminal_prepare(tmux_name: str) -> None:
                           ("allow-passthrough", "on")):
         await asyncio.to_thread(
             subprocess.run,
-            tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, option, value),
+            tmux_route.argv(tmux_name, "set-option", "-t",
+                            tmux_route.pane_target(tmux_name), option, value),
             capture_output=True)
     if not dashboard_db.session_exists(tmux_name):
         info = _detect_terminal_type(tmux_name)

@@ -560,11 +560,11 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
         "tmux", "new-session", "-d", "-s", "host-life", "-x", "120", "-y", "40",
         server._record_exit("docker run host-terminal", run_dir),
         # Keep the pane if docker run dies at once, so its error is captured.
-        ";", "set-option", "-t", "host-life", "remain-on-exit", "on",
+        ";", "set-option", "-t", "=host-life:", "remain-on-exit", "on",
     ]
     # Released once the container is verified: a harness exit ends the session.
     assert any(
-        cmd[-4:] == ["-t", "host-life", "remain-on-exit", "off"] for cmd, _ in calls["tmux"]
+        cmd[-4:] == ["-t", "=host-life:", "remain-on-exit", "off"] for cmd, _ in calls["tmux"]
     )
     assert calls["verify"], "a host terminal is a container and is verified"
     assert calls["inject"] and calls["inject"][0]["message"] == "resumed orientation"

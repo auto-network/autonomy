@@ -131,8 +131,8 @@ def test_a_container_pane_is_one_capture_with_its_flags(monkeypatch):
     assert ts.capture_screen("auto-c") == "pane text\n"
     assert ts.capture_screen("auto-c", scrollback=200, join_wrapped=True) == "pane text\n"
     assert [a[-6:] if len(a) > 4 else a for a in seen][0][-4:] == [
-        "capture-pane", "-p", "-t", "auto-c"]
-    assert seen[1][-7:] == ["capture-pane", "-p", "-J", "-S", "-200", "-t", "auto-c"]
+        "capture-pane", "-p", "-t", "=auto-c:"]
+    assert seen[1][-7:] == ["capture-pane", "-p", "-J", "-S", "-200", "-t", "=auto-c:"]
 
 
 def test_a_failed_capture_is_screen_unavailable(monkeypatch):

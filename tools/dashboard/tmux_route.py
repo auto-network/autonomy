@@ -49,6 +49,26 @@ def legacy_socket() -> str | None:
     return sock
 
 
+# tmux reads ``-t name`` as a prefix when no session has that exact name, so a
+# command for a closed ``auto-X`` reaches ``auto-X-96`` (auto-rnem8). Every
+# ``-t`` that names a session goes through one of these two.
+
+
+def session_target(name: str) -> str:
+    """``-t`` for a command on a session (has-session, kill-session,
+    attach-session, set-environment): that name, or nothing."""
+    name = str(name)
+    return name if name.startswith(("=", "%", "@", "$")) else f"={name}"
+
+
+def pane_target(name: str) -> str:
+    """``-t`` for a command on a session's pane or window (send-keys,
+    paste-buffer, capture-pane, set-option, display-message): tmux takes the
+    exact form there only with a ``:`` after the name."""
+    target = session_target(name)
+    return f"{target}:" if target.startswith("=") and ":" not in target else target
+
+
 def _session_name(target: str) -> str:
     return str(target).split(":", 1)[0]
 
@@ -56,7 +76,7 @@ def _session_name(target: str) -> str:
 def _has_session(sock: str, name: str) -> bool:
     try:
         return subprocess.run(
-            ["tmux", "-S", sock, "has-session", "-t", f"={name}"],
+            ["tmux", "-S", sock, "has-session", "-t", session_target(name)],
             capture_output=True, timeout=5,
         ).returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -201,7 +221,7 @@ def deliverable(target: str, *, has_session=None) -> bool:
     if has_session is not None:
         return bool(has_session(target))
     name = _session_name(target)
-    return subprocess.run(argv(name, "has-session", "-t", name),
+    return subprocess.run(argv(name, "has-session", "-t", session_target(name)),
                           capture_output=True).returncode == 0
 
 
