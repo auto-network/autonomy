@@ -73,7 +73,7 @@
       <h1>Choose your address</h1>
       <div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
         <b data-testid="welcome-reach-opens"><template x-for="part in homeParts()" :key="part.id"><span><span :class="{ on: part.on, none: part.none }" x-text="part.text"></span><span x-show="part.dot">.</span><wbr></span></template></b>
-        <p id="welcome-reach-name-check" role="status" :class="homeTone()" x-show="homeKind === 'free' && homeSays()" x-text="homeSays()" data-testid="welcome-reach-name-check"></p></div>
+        <p id="welcome-reach-name-check" role="status" :class="homeTone()" x-show="homeSays()" x-text="homeSays()" data-testid="welcome-reach-name-check"></p></div>
       <div class="wk-tabs" role="radiogroup" aria-label="Address">
         <template x-for="k in [['free', 'Free', ''], ['premium', 'Premium', '$1.99 a year'], ['own', 'Your domain', '']]" :key="k[0]"><button type="button" role="radio" :aria-checked="String(homeKind === k[0])" :data-testid="'welcome-home-' + k[0]" @click="homeTab(k[0])"><b x-text="k[1]"></b><small x-show="k[2]" x-text="k[2]"></small></button></template></div>
       <template x-if="homeKind === 'free'"><div>
@@ -90,10 +90,33 @@
         <div class="wk-field"><label for="welcome-reach-machine">This computer</label>
           <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
       </div></template>
-      <template x-if="homeKind === 'own'"><div data-testid="welcome-home-own"><p class="wk-lede">Custom domains are freely supported and can be set up once Autonomy is fully installed.</p>
-        <div class="wk-go"><button type="button" class="wk-quiet" @click="homeFree()">Go back</button></div></div></template>
+      <template x-if="homeKind === 'own'"><div data-testid="welcome-home-own">
+        <div class="wk-field"><label for="welcome-own-name">Your name</label>
+          <input id="welcome-own-name" class="wk-in" data-testid="welcome-own-name" x-model="reachName" @input="reachNameTyped = true" @focus="homeFocus = 'name'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-under">
+          <div class="wk-field"><label for="welcome-own-word">Subdomain</label>
+            <input id="welcome-own-word" class="wk-in" data-testid="welcome-own-word" x-model="homeOwnWord" @focus="homeFocus = 'word'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <i aria-hidden="true">.</i>
+          <div class="wk-field"><label for="welcome-own-domain">Your domain</label>
+            <input id="welcome-own-domain" class="wk-in" data-testid="welcome-own-domain" x-model="homeOwn" placeholder="example.com" @focus="homeFocus = 'base'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"></div></div>
+        <div class="wk-field"><label for="welcome-own-machine">This computer</label>
+          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div></template>
       <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
-      <div class="wk-go" x-show="homeKind === 'free'"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div>
+      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div>
+      <p class="wk-later" x-show="homeKind === 'own'">Custom domains can also be set up at any time later.<button type="button" @click="homeBack()">Go back</button></p>
+    </div></template>
+
+    <template x-if="homeScreen() === 'dns'"><div data-testid="welcome-home-dns" x-init="homeCheckAgain()">
+      <h1>Your domain</h1><p class="wk-lede" x-text="'DNS records for ' + homeOwnRoot()"></p>
+      <div class="wk-address"><small>Your dashboard’s address</small>
+        <b><template x-for="part in homeParts()" :key="part.id"><span><span x-text="part.text"></span><span x-show="part.dot">.</span><wbr></span></template></b>
+        <p role="status" :class="homeUnasked ? 'bad' : homeRecords && homeRecords.state === 'found' ? 'ok' : homeRecords && homeRecords.state === 'owned_elsewhere' ? 'bad' : ''" x-text="homeRecordsSay()" data-testid="welcome-records-say"></p></div>
+      <button type="button" class="secondary wk-again" data-testid="welcome-records-again" x-show="homeRecordsStopped()" @click="homeCheckAgain()">Check again</button>
+      <div class="wk-rec" x-show="homeRecords"><dl><dt>Type</dt><dd>NS</dd><dt>Name</dt><dd><span x-text="homeRecordName()" data-testid="welcome-record-name"></span><small x-text="homeOwnDomain()" data-testid="welcome-record-full"></small></dd></dl>
+        <template x-for="(r, i) in (homeRecords ? homeRecords.records : [])" :key="r.value"><div><span x-text="'Value ' + (i + 1)"></span><b data-testid="welcome-record-value"><template x-for="(part, i) in r.value.split(/(?=\.ns\d)/)" :key="i"><span class="wk-whole"><span x-text="part"></span><wbr></span></template></b><button type="button" class="secondary" @click="homeCopy(r.value)" x-text="homeCopied === r.value ? 'Copied' : 'Copy'"></button></div></template></div>
+      <p class="reach-error" x-show="reachError" x-text="reachError"></p>
+      <div class="wk-go"><button type="button" data-testid="welcome-records-continue" :disabled="reachBusy || !homeRecords || homeRecords.state !== 'found'" @click="submitReach()" x-text="reachSubmitText()"></button></div>
+      <p class="wk-later">Custom domains can also be set up at any time later.<button type="button" data-testid="welcome-records-back" @click="homeBack()">Go back</button></p>
     </div></template>
 
     <template x-if="homeScreen() === 'premium'"><div data-testid="welcome-home-premium-page"><h1>Premium</h1><p class="wk-lede">$1.99 a year</p>

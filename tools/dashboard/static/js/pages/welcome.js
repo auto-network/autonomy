@@ -809,6 +809,7 @@ function welcomeApp() {
       if (this.reachChoice === 'autonomy') {
         var machine = (this.reachMachine || '').trim().toLowerCase();
         var machineOk = !machine || this.reachMayPass(this.reachMachineCheck, machine);
+        if (this.homeKind === 'own') return machineOk && this.homeOwnOk();
         var check = this.reachNameCheck;
         return machineOk && !!this.reachNameWanted() && !!check && check.state !== 'taken' && check.state !== 'refused';
       }
@@ -897,13 +898,21 @@ function welcomeApp() {
         }
         this.reachRegistered = true;
       }
-      if (this.reachChoice === 'autonomy' && !(await this.reachNameHad())) {
+      // One's own domain: the records first, then the address under it.
+      var own = this.reachChoice === 'autonomy' && this.homeKind === 'own';
+      if (own && !(this.homeRecords && this.homeRecords.state === 'found' && this.homeRecords.domain === this.homeOwnDomain())) {
+        this.homePanel = 'dns';
+        this.reachBusy = false;
+        return;
+      }
+      if (this.reachChoice === 'autonomy' && !own && !(await this.reachNameHad())) {
         this.reachBusy = false;
         return;
       }
       var body = { mode: this.reachChoice };
       if (this.reachChoice === 'autonomy' && (this.reachMachine || '').trim()) body.app_label = this.reachMachine.trim().toLowerCase();
-      if (this.reachChoice === 'autonomy') {
+      if (own) body.own_domain = this.homeOwnDomain();
+      else if (this.reachChoice === 'autonomy') {
         body.name = this.reachNameWanted();
         body.domain = this.reachEnding();
       }
@@ -928,6 +937,7 @@ function welcomeApp() {
           throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
         }
         this.reach = Object.assign({ recorded: true }, payload.remote_access);
+        if (own) this.homeKeepOwn(false);
         this.reachStatus = null;
         if (this.reachChoice === 'autonomy') this.startReachPolling();
         if (this.reachChoice === 'tailscale') this.startHandoffCountdown();

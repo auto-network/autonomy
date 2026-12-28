@@ -43,6 +43,7 @@
       this.walkOrg = store(this._walkKey('org')) === '1';
       this.walkUpdates = store(this._walkKey('updates')) === '1';
       this.walkAgents = store(this._walkKey('agents')) === '1';
+      this.homeTakeUpOwn();
     },
     walkMark(what) {
       store(this._walkKey(what), '1');

@@ -85,6 +85,67 @@ test('the settled words stand as they are', () => {
     'Use a public address to reach your dashboard, which also lets you connect, share, and publish content online directly from your own devices.',
     'Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.',
     'Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.',
-    'Custom domains are freely supported and can be set up once Autonomy is fully installed.',
+    'Custom domains can also be set up at any time later.',
   ]) assert.ok(page.includes(words), words);
+});
+
+test('one\u2019s own domain: name, piece and domain make the address, and the records are named as a provider wants them', () => {
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya', reachMachine: 'studio', homeKind: 'own' });
+  a.reachMachineCheck = { ok: true, label: 'studio' };
+  assert.equal(a.reachCanSubmit(), false, 'no domain yet');
+  assert.equal(a.homeParts()[3].none, true);
+  a.homeOwn = 'https://Example.co.uk/'; assert.equal(a.reachCanSubmit(), true);
+  assert.equal(a.homeParts().map((p) => p.text).join('.'), 'studio.maya.home.example.co.uk');
+  assert.equal(a.homeOwnDomain(), 'maya.home.example.co.uk');
+  assert.equal(a.homeOwnRoot(), 'example.co.uk'); assert.equal(a.homeRecordName(), 'maya.home');
+  a.homeOwn = 'lab.example.com'; assert.equal(a.homeRecordName(), 'maya.home.lab');
+  a.homeOwn = 'not a domain'; assert.equal(a.reachCanSubmit(), false);
+});
+
+test('the records are asked for until they are there, and nothing is published before', async () => {
+  const kept = new Map(), sent = [];
+  global.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  global.location = { host: 'localhost:8080' };
+  global.window.dispatchEvent = () => {}; global.Event = global.Event || class {};
+  const a = app({ newOrder: false, hasIdentity: true, reachRegistered: true, reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya', reachMachine: 'studio', homeKind: 'own', homeOwn: 'example.com' });
+  a.reachMachineCheck = { ok: true, label: 'studio' };
+  a.startReachPolling = () => {};
+  let state = 'waiting';
+  global.fetch = async (url, o) => { sent.push([url, o && o.body && JSON.parse(o.body)]);
+    return { ok: true, json: async () => (/own-domain/.test(url) ? { domain: 'maya.home.example.com', records: [], state } : { ok: true, remote_access: { mode: 'local' } }) }; };
+  await a.submitReach();
+  assert.equal(a.homeScreen(), 'dns'); assert.equal(sent.length, 0);
+  await a.homeLookForRecords(); assert.ok(a.homeRecordsAgain, 'asked again'); assert.equal(kept.size, 1);
+  await a.submitReach(); assert.equal(sent.filter((x) => /publish/.test(x[0])).length, 0);
+  state = 'unknown'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /couldn.t be reached/, 'no answer is not "not there yet"');
+  state = 'waiting'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /^Checking/);
+  state = 'found'; await a.homeLookForRecords(); assert.equal(a.homeRecordsAgain, null); assert.equal(a.homeRecordsSay(), 'Records found');
+  await a.submitReach();
+  assert.deepEqual(sent[sent.length - 1], ['/api/network/remote-access/publish', { mode: 'autonomy', app_label: 'studio', own_domain: 'maya.home.example.com' }]);
+  assert.equal(kept.size, 0);
+});
+
+test('a page loaded anew stands at the records again, and going back forgets them', () => {
+  global.localStorage = { getItem: () => JSON.stringify(['maya', 'home', 'example.com', 'studio']), setItem() {}, removeItem() { this.gone = true; } };
+  global.location = { host: 'localhost:8080' };
+  const a = app(); a.checkReachMachine = () => {};
+  a.homeTakeUpOwn(); assert.equal(a.homeScreen(), 'dns'); assert.equal(a.homeOwnDomain(), 'maya.home.example.com');
+  a.homeBack(); assert.equal(a.homeScreen(), 'way'); assert.equal(global.localStorage.gone, true);
+});
+
+test('the records are asked for ten minutes at most, and not while nobody looks', async () => {
+  global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }; global.location = { host: 'localhost:8080' };
+  const a = app({ reachChoice: 'autonomy', reachName: 'maya', homeKind: 'own', homeOwn: 'example.com', homePanel: 'dns' }), wait = global.setTimeout;
+  let asked = 0, waits = [];
+  global.fetch = async () => { asked += 1; return { ok: true, json: async () => ({ domain: a.homeOwnDomain(), records: [], state: 'waiting' }) }; };
+  global.setTimeout = (f, ms) => { waits.push(ms); return 1; };
+  try {
+    for (let i = 0; i < 20; i++) await a.homeLookForRecords();
+    assert.equal(asked, 20); assert.equal(waits.length, 19); assert.ok(waits.every((ms) => ms === 30000)); assert.equal(a.homeRecordsStopped(), true);
+    await a.homeCheckAgain(); assert.equal(a.homeRecordsStopped(), false); assert.equal(asked, 21);
+    let seen; global.document = { visibilityState: 'hidden', addEventListener: (_n, f) => { seen = f; } };
+    await a.homeLookForRecords(); assert.equal(asked, 21, 'hidden: nothing is asked');
+    global.document.visibilityState = 'visible'; seen(); assert.equal(asked, 22);
+    a.homePanel = ''; await new Promise((r) => wait(r, 5));          // it asks no more once the page is left
+  } finally { global.setTimeout = wait; delete global.document; }
 });

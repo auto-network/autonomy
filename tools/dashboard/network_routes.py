@@ -4621,6 +4621,30 @@ async def get_remote_access_name(request: Request) -> JSONResponse:
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
 
+async def post_remote_access_own_domain(request: Request) -> JSONResponse:
+    """``{domain}``: the two DNS records that hand it to the network, and
+    whether they are there (own_domain.py). Asked again by the page until then."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import own_domain
+    from tools.dashboard.service_publication import ServicePublicationError
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _service_publication_error("invalid_json")
+    if not isinstance(body, dict) or set(body) != {"domain"}:
+        return _service_publication_error("unknown_fields")
+    try:
+        answer = await asyncio.to_thread(own_domain.look, body["domain"])
+    except ValueError as exc:
+        return _service_publication_error("zone_invalid", 400, str(exc))
+    except ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
 async def post_remote_access_publish(request: Request) -> JSONResponse:
     """One call performs the whole publish (graph://c9d72ea4-feb §10):
     {mode, app_label?}. Idempotent; returns the recorded row."""
@@ -4632,13 +4656,14 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
     except Exception:
         return _service_publication_error("invalid_json")
     if not isinstance(body, dict) or not {"mode"} <= set(body) <= {
-            "mode", "app_label", "label", "origin", "name", "domain"}:
+            "mode", "app_label", "label", "origin", "name", "domain", "own_domain"}:
         return _service_publication_error("unknown_fields")
     if "domain" in body and "name" not in body:
         return _service_publication_error("unknown_fields")
     if "origin" in body and body.get("mode") != "tailscale":
         return _service_publication_error("unknown_fields")
-    if "name" in body and body.get("mode") != "autonomy":
+    if ("name" in body or "own_domain" in body) and body.get("mode") != "autonomy" \
+            or "name" in body and "own_domain" in body:
         return _service_publication_error("unknown_fields")
     from tools.dashboard import remote_access, service_publication
 
@@ -4657,7 +4682,7 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
         row = await remote_access.publish(
             body.get("mode"), org=org, app_label=body.get("app_label"), label=body.get("label"),
             request_origin=request_origin, origin=body.get("origin"), name=body.get("name"),
-            domain=body.get("domain"))
+            domain=body.get("domain"), own_domain=body.get("own_domain"))
     except service_publication.ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     except ValueError:
@@ -5014,6 +5039,7 @@ ROUTES = [
     Route("/api/network/registration-choice", post_registration_choice, methods=["POST"]),
     Route("/api/network/remote-access/label/check", get_remote_access_label_check, methods=["GET"]),
     Route("/api/network/remote-access/name", get_remote_access_name, methods=["GET"]),
+    Route("/api/network/remote-access/own-domain", post_remote_access_own_domain, methods=["POST"]),
     Route("/api/network/remote-access/publish", post_remote_access_publish, methods=["POST"]),
     Route("/api/network/remote-access/status", get_remote_access_status, methods=["GET"]),
     Route("/api/network/remote-access/enrollment/open", post_remote_access_enrollment_open, methods=["POST"]),
