@@ -1637,7 +1637,7 @@ def _document_to_review(org: str, note: str) -> dict | None:
     from tools.graph import ops as graph_ops
     try:
         document = graph_ops.note_document(note, org=org)
-    except ValueError:                          # a page of its own, not sentences
+    except (ValueError, LookupError):           # a page of its own, or what a note leaves behind that was moved away
         return None
     if document is None or document["org"] != org:
         return None

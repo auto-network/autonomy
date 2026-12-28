@@ -1422,12 +1422,21 @@ async def post_document_take(request: Request) -> JSONResponse:
         return _err(str(exc), 400)
 
 
+def _reviewed_in(rt, org: str, note: str) -> str:
+    """The organization whose document the caller means: its own. The operator's
+    own terminal is in none, so there it is the one that has the note."""
+    if org != "personal" or rt._document_to_review(org, note) is not None:
+        return org
+    return next((o for o in rt.note_orgs(note) if rt._document_to_review(o, note) is not None), org)
+
+
 async def get_document_review(request: Request) -> JSONResponse:
     """What the review of a document found (`graph document review`)."""
     who = _caller_session(request)
     if isinstance(who, JSONResponse):
         return who
-    return _document_reply(await asyncio.to_thread(_asks().document_reviews().listed, who[1], request.path_params["note"]))
+    rt, note = _asks(), request.path_params["note"]
+    return _document_reply(await asyncio.to_thread(lambda: rt.document_reviews().listed(_reviewed_in(rt, who[1], note), note)))
 
 
 async def post_document_stays(request: Request) -> JSONResponse:
@@ -1440,9 +1449,9 @@ async def post_document_stays(request: Request) -> JSONResponse:
         number, why = body.get("number"), body.get("why")
     except (ValueError, AttributeError):
         number, why = None, ""
-    rt = _asks()
+    rt, note = _asks(), request.path_params["note"]
     return _document_reply(await asyncio.to_thread(
-        rt.document_reviews().stays, who[1], request.path_params["note"], number, why, f"{who[0]}@{rt.machine_label()}"))
+        lambda: rt.document_reviews().stays(_reviewed_in(rt, who[1], note), note, number, why, f"{who[0]}@{rt.machine_label()}")))
 
 
 async def post_document_propose(request: Request) -> JSONResponse:

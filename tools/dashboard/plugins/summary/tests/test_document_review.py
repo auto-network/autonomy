@@ -557,6 +557,25 @@ def test_a_session_reads_the_list_and_leaves_a_sentence(room, monkeypatch, capsy
     assert c.post(f"/api/summary/document/{room.note}/stays", json=[]).status_code == 404
 
 
+@pytest.mark.parametrize("caller,status", [("personal", 200), ("anchore", 404)])
+def test_a_note_that_was_moved_is_found_from_the_operators_terminal_and_from_no_other_organization(room, monkeypatch, caller, status):
+    """In the store it left stays a row without text: `stays` ended in an error there."""
+    c, _e = client(SESSION, monkeypatch)
+    monkeypatch.setattr(api, "_caller_session", lambda request: ("host-1", caller))
+    monkeypatch.setattr(runtime, "_DOCUMENT_REVIEWS", room.svc)
+    monkeypatch.setattr(runtime, "note_orgs", lambda note, named="": ["anchore", "autonomy"])
+    real = ops.note_document
+
+    def document(note, org=None):
+        if org == "personal":
+            raise LookupError(f"note has no text: {note}")
+        return real(note, org=org)
+    monkeypatch.setattr(ops, "note_document", document)
+    room.review()
+    assert c.get(f"/api/summary/document/{room.note}/review").status_code == status
+    assert c.post(f"/api/summary/document/{room.note}/stays", json={"number": 1, "why": "a title"}).status_code == status
+
+
 def test_the_operators_cookie_does_not_answer_for_a_session(room, monkeypatch):
     c, _e = client(OPERATOR, monkeypatch)
     assert c.post(f"/api/summary/document/{room.note}/stays", json={"number": 1, "why": "x"}).status_code in (401, 403)
