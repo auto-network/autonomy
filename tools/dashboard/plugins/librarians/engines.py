@@ -81,7 +81,10 @@ class LocalEngine(LLMRenderer):
         self.schema = schema
 
     def _body(self, req: RenderRequest) -> dict:
-        return {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens, "chat_template_kwargs": {"enable_thinking": False},
+        return {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens, 
+                # Without thinking, said both ways: llama.cpp and vLLM read the first, Ollama the second. A model
+                # that thinks uses up the reply's length and answers nothing.
+                "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
                 "messages": [{"role": "system", "content": req.primer}, {"role": "user", "content": req.new_markdown}],
                 "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": self.schema}}}
 

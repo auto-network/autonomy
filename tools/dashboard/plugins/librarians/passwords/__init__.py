@@ -82,5 +82,7 @@ ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, 
           yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown,
           now=redact.now)
 
+PROBE = ("I moved the ladder back. Try " + "Orchard" + "-Maple-88 on the storage room page, that worked for me yesterday. The list is on the wall.", "Orchard" + "-Maple-88")
+
 SECRETS = Librarian(name="secrets", label="Password librarian", every_s=3600, source=SessionLogs(), rules=rules, ask=ASK,
-                    question=Question(primer=PRIMER, schema=SCHEMA, read=read, wants=wants))
+                    question=Question(primer=PRIMER, schema=SCHEMA, read=read, wants=wants, probe=PROBE))

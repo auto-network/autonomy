@@ -84,6 +84,9 @@ the retry after a restart are the framework's.
   is open, and goes on at the next run from the same place.
 - **`found` may get the same row twice.** A row stays `new` until the librarian
   has given it another state, so what `found` does must be safe to repeat.
+- **Give a question a `probe`:** a text and what the model has to find in it. It
+  is asked first in every run. An engine that answers can still find nothing,
+  and then the text waits and isn't lost.
 - One text that an engine never answers holds up only its own log, and only for
   three runs. Then it counts as unread.
 - A run may break off at any moment. Results are stored before the position,

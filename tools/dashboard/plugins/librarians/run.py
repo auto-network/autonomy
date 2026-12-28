@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable
 
 from tools.dashboard.plugins.librarians import engines
 from tools.dashboard.plugins.librarians.entrypoints.schemas import DAY_SET_ID, FINDING_SET_ID, SCHEMA_REVISION, SETUP_SET_ID
-from tools.dashboard.plugins.librarians.librarian import Found, Librarian, blocks
+from tools.dashboard.plugins.librarians.librarian import Block, Found, Librarian, Piece, blocks
 
 logger = logging.getLogger(__name__)
 PLACES_MAX = 50                 # of one result
@@ -75,7 +75,7 @@ class Runner:
         engine = self.store.get(SETUP_SET_ID, "engine", "machine")
         yields = bool((engine or {}).get("yields_to_dictation", True))
         day = {"runs": 0, "seconds": 0.0, "characters": 0, "calls": 0, "unread": 0, "waited": 0, "found": 0}
-        began, admitted, why, held = self.clock(), False, "", set()
+        began, admitted, why, held, self._probed = self.clock(), False, "", set(), False
         try:
             self.key()                          # locked: before anything is read or asked
             for batch in librarian.source.read(librarian.name):
@@ -116,6 +116,8 @@ class Runner:
         found = [f for p in pieces for f in librarian.rules(p)]
         q = librarian.question
         todo = blocks((p for p in pieces if q.wants(p)), q.block) if q else []
+        if todo and q.probe and not self._probed:
+            self._probe(librarian, engine, day, stop)
         for org in dict.fromkeys(b.pieces[0].org for b in todo):       # each organization's calls stand under its name
             part = [b for b in todo if b.pieces[0].org == org]
             replies = self.ask(q, [b.text for b in part], engine=engine, stop=stop,
@@ -130,6 +132,21 @@ class Runner:
                     day["unread"] += 1
                     logger.info("librarians: a reply for %s could not be read: %s", librarian.name, type(exc).__name__)
         return found
+
+    def _probe(self, librarian: Librarian, engine, day: dict, stop) -> None:
+        """An engine that answers can still find nothing: another model behind
+        the address, one that thinks until its reply is full, a cut text."""
+        q, (text, want) = librarian.question, librarian.question.probe
+        block = Block((Piece(text, {"of": "probe"}),))
+        [reply] = self.ask(q, [text], engine=engine, stop=stop, on_call=lambda call: self.record(call, librarian.use, ""))
+        day["calls"] += 1
+        try:
+            passed = not isinstance(reply, Exception) and want in {f.identity for f in q.read(reply, block)}
+        except Exception:  # noqa: BLE001 -- a reply that can't be read is a failed test
+            passed = False
+        if not passed:
+            raise engines.Away("the model didn't pass its test: it did not find what it was given to find")
+        self._probed = True
 
     def fingerprint(self, name: str, identity: str) -> str:
         return hmac.new(self.key(), f"{name}\0{identity}".encode(), hashlib.sha256).hexdigest()[:32]

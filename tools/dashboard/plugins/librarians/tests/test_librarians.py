@@ -42,7 +42,7 @@ class Engine:
     """A server that speaks the OpenAI-compatible call. ``says`` maps words in the text to the reply."""
 
     def __init__(self):
-        self.asked, self.reply, self.status, self.refuses = [], {"secrets": []}, 200, None
+        self.asked, self.reply, self.status, self.refuses, self.probed, self.blind = [], {"secrets": []}, 200, None, 0, False
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -55,7 +55,10 @@ class Engine:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.asked.append(body)
                 text = body["messages"][1]["content"]
-                reply = outer.reply(text) if callable(outer.reply) else outer.reply
+                if text == passwords.PROBE[0]:           # not among ``asked``: every run begins with it
+                    outer.asked.pop()
+                    outer.probed += 1
+                reply = {"secrets": [{"value": passwords.PROBE[1], "kind": "x"}]} if text == passwords.PROBE[0] and not outer.blind else outer.reply(text) if callable(outer.reply) else outer.reply
                 out = json.dumps({"id": f"r{len(outer.asked)}", "model": "stand-in", "choices": [{"message": {"content": reply if isinstance(reply, str) else json.dumps(reply)}}],
                                   "usage": {"prompt_tokens": 100, "completion_tokens": 7}}).encode()
                 self.send_response(500 if outer.refuses and outer.refuses in text else outer.status)
@@ -154,7 +157,7 @@ def test_the_days_figures_and_the_cost(desk):
     desk.said("nothing here")
     tick(desk)
     [(key, day)] = desk.rows.of(schemas.DAY_SET_ID).items()
-    assert key.endswith(":alpha:secrets") and (day["runs"], day["found"], day["calls"], day["unread"]) == (2, 1, 2, 0) and day["characters"] > 30
+    assert key.endswith(":alpha:secrets") and (day["runs"], day["found"], day["calls"], day["unread"]) == (2, 1, 4, 0) and day["characters"] > 30
     call, use, _org = desk.calls[0]
     assert use == "librarian.secrets" and call["paid_by"] == "local" and call["cost_usd"] is None and (call["input_tokens"], call["output_tokens"]) == (100, 7)
 
@@ -193,6 +196,27 @@ def test_text_waits_when_nobody_can_read_it(desk, trouble):
     before = len(desk.engine.asked)
     assert tick(desk) == "read"
     assert any("Try Lantern" in a["messages"][1]["content"] for a in desk.engine.asked[before:])
+
+
+def test_an_engine_that_answers_but_finds_nothing_reads_nothing(desk):
+    """Seen with a real one: it thought until its reply was full, and every password would have passed unread."""
+    tick(desk)
+    desk.said("password: copper-" + "lantern-42x")
+    desk.engine.blind = True
+    for answer in ({"secrets": []}, "", "I think the user wants"):
+        desk.engine.reply = answer
+        assert tick(desk).startswith("waits: the model didn't pass its test") and not desk.engine.asked and not found(desk)
+    desk.engine.blind = False
+    desk.engine.reply = {"secrets": []}
+    assert tick(desk) == "read" and len(found(desk)) == 1 and len(desk.engine.asked) == 1
+    assert tick(desk) == "nothing new" and desk.engine.probed == 4        # without new text nobody is tested
+
+
+def test_thinking_is_switched_off_in_both_ways(desk):
+    tick(desk)
+    desk.said("anything")
+    tick(desk)
+    assert desk.engine.asked[0]["reasoning_effort"] == "none" and desk.engine.asked[0]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_a_locked_vault_reads_nothing(desk):

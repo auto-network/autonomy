@@ -55,6 +55,9 @@ class Question:
     by: str = LOCAL
     model: str = ""                     # for the plan; a local engine has its own
     block: int = 6000                   # characters
+    #: A text and an identity its reader must find in it. It is asked first in
+    #: every run: an engine that fails reads nothing, and the text waits.
+    probe: tuple[str, str] | None = None
 
 
 class NotYet(Exception):
