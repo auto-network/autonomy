@@ -4791,11 +4791,33 @@ async def api_terminal_kill(request):
     return JSONResponse(payload, status_code=status)
 
 
+def _no_session(name: str, row: dict | None = None) -> str:
+    """Why a route answers 404 for *name*, in one sentence."""
+    if row is None:
+        row = dashboard_db.get_session(name)
+    if row is None:
+        return f"no session called '{name}': the session table has no entry for it"
+    return f"session '{name}' has ended"
+
+
+def _unknown_session(request, name: str) -> JSONResponse | None:
+    """404 for a label, role, topics or nag of a name the session table does not
+    know. A session naming itself passes: a dispatched or librarian session has
+    its token before its row."""
+    if os.environ.get("DASHBOARD_MOCK") or dashboard_db.get_session(name) is not None:
+        return None
+    if request.headers.get("authorization") and _crosstalk_auth(request)[0] == name:
+        return None
+    return JSONResponse({"error": _no_session(name)}, status_code=404)
+
+
 async def _stop_session(name: str) -> tuple[dict, int]:
     """Stop *name* on THIS machine (api_terminal_kill's body, whoever called
     it: the local viewer, or another machine through the remote API)."""
-    if not _tmux_session_exists(name) and not dashboard_db.session_exists(name):
-        return {"status": "not_found", "id": name}, 200
+    row = dashboard_db.get_session(name)
+    # A FAILED session still has its cleanup to run; an ENDED one has nothing.
+    if row is None or derive_lifecycle_state(row) == "ENDED":
+        return {"status": "not_found", "id": name, "error": _no_session(name, row)}, 404
 
     if dashboard_db.session_exists(name):
         job = LifecycleJob("stop", name, {"event_loop": asyncio.get_running_loop()})
@@ -9189,7 +9211,7 @@ async def api_session_send(request):
 
     if not exists:
         return JSONResponse(
-            {"error": f"tmux session '{tmux_session}' not found"},
+            {"error": _no_session(tmux_session)},
             status_code=404,
         )
 
@@ -9287,7 +9309,7 @@ async def api_session_notify(request):
     except FileNotFoundError:
         return JSONResponse({"error": "tmux is not available in this environment"}, status_code=503)
     if not exists:
-        return JSONResponse({"error": f"tmux session '{tmux_session}' not found"}, status_code=404)
+        return JSONResponse({"error": _no_session(tmux_session)}, status_code=404)
 
     key = (tmux_session, notification_id)
     if key in _SESSION_NOTIFICATION_IDS:
@@ -9352,7 +9374,7 @@ async def api_session_interrupt(request):
         )
     if not exists:
         return JSONResponse(
-            {"error": f"tmux session '{tmux_name}' not found"},
+            {"error": _no_session(tmux_name)},
             status_code=404,
         )
     subprocess.run(
@@ -9384,7 +9406,7 @@ async def api_session_background(request):
         )
     if not exists:
         return JSONResponse(
-            {"error": f"tmux session '{tmux_name}' not found"},
+            {"error": _no_session(tmux_name)},
             status_code=404,
         )
     subprocess.run(
@@ -9881,6 +9903,9 @@ async def api_session_label(request):
     """
     t0 = time.monotonic()
     tmux_name = request.path_params["tmux_name"]
+    refused = _unknown_session(request, tmux_name)
+    if refused is not None:
+        return refused
     body = await request.json()
     t_json = time.monotonic()
     label = body.get("label", "").strip()
@@ -9953,6 +9978,9 @@ async def api_session_topics(request):
     Rules: 1-4 strings, max 80 chars each, plain text only.
     """
     tmux_name = request.path_params["tmux_name"]
+    refused = _unknown_session(request, tmux_name)
+    if refused is not None:
+        return refused
     body = await request.json()
     topics_raw = body.get("topics", [])
 
@@ -9991,6 +10019,9 @@ async def api_session_role(request):
     Any string up to 32 characters accepted. Empty string clears the role.
     """
     tmux_name = request.path_params["tmux_name"]
+    refused = _unknown_session(request, tmux_name)
+    if refused is not None:
+        return refused
     body = await request.json()
     role = body.get("role", "")
 
@@ -10017,6 +10048,9 @@ async def api_session_nag(request):
     Body: {"enabled": true, "interval": 15, "message": "Status update please."}
     """
     tmux_name = request.path_params["tmux_name"]
+    refused = _unknown_session(request, tmux_name)
+    if refused is not None:
+        return refused
     body = await request.json()
     enabled = body.get("enabled")
     interval = body.get("interval")
@@ -10048,6 +10082,9 @@ async def api_session_nag_delete(request):
     DELETE /api/session/{tmux_name}/nag
     """
     tmux_name = request.path_params["tmux_name"]
+    refused = _unknown_session(request, tmux_name)
+    if refused is not None:
+        return refused
     if os.environ.get("DASHBOARD_MOCK"):
         await event_bus.broadcast("session:registry", dao_sessions.get_active_sessions())
         return JSONResponse({"ok": True})
@@ -15578,6 +15615,9 @@ async def _store_uploads(uploads, *, tmux_session: str):
 # ── WebSocket Terminal ─────────────────────────────────────────
 
 def _tmux_session_exists(name: str) -> bool:
+    """Whether *name* is a live session of the session table with a pane here."""
+    if not tmux_route.live_session(name):
+        return False
     return subprocess.run(tmux_route.argv(name, "has-session", "-t", tmux_route.session_target(name)),
                           capture_output=True).returncode == 0
 
@@ -15776,7 +15816,7 @@ async def api_terminal_stream(request):
         return JSONResponse({"error": "tmux is not available in this environment"},
                             status_code=503)
     if not exists:
-        return JSONResponse({"error": f"tmux session '{tmux_name}' not found"},
+        return JSONResponse({"error": _no_session(tmux_name)},
                             status_code=404)
     rows = terminal_stream.clamp(request.query_params.get("rows"), 40)
     cols = terminal_stream.clamp(request.query_params.get("cols"), 120)

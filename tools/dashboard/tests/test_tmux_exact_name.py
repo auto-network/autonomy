@@ -30,6 +30,8 @@ def tmux(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TMUX_TMPDIR", str(home))
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setattr(tmux_route, "LEGACY_HOST_TMPDIR", str(home / "none"))
+    # The session table is another safeguard (test_session_table_lookup.py).
+    monkeypatch.setattr(tmux_route, "live_session", lambda name: True)
     monkeypatch.setattr(tmux_route, "runtime_host", lambda _target: None)
 
     def run(*args):
