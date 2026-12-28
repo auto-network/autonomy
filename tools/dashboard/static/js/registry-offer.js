@@ -292,14 +292,11 @@
         var closed = failed && state.failures.some(function (f) { return f.reason === 'no-new-organizations'; });
         // A failure thrown while an organization registers names none.
         var own = failed && state.failures.some(function (f) { return (f.org || (opts.org || 'personal')) === 'personal'; });
-        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new ' +
-          (own ? 'people yet' : 'organizations right now') + '.</h1>' : failed
+        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Registration closed</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
-            ? '<h1 class="ob-title">Not registered yet</h1>' +
-              '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
-                ? 'Autonomy Network refused the registration.' : 'auto.network couldn’t be reached from this computer.') + '</p>'
-            : '<h1 class="ob-title">Not finished yet</h1>' +
-              '<p class="ob-lede">It is registered, but auto.network didn’t finish connecting it.</p>') +
+            ? '<h1 class="ob-title">' + (state.failures.some(function (f) { return f.reached === true; })
+                ? 'Registration declined' : 'Couldn’t reach auto.network') + '</h1>'
+            : '<h1 class="ob-title">Connection not finished</h1>') +
             '<details class="ob-tech"><summary>Technical detail</summary>' +
             '<ul data-testid="registry-offer-detail">' +
             state.failures.map(function (f) {
@@ -318,7 +315,7 @@
           '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span>' +
           (opts.count ? '<span class="wk-count">' + esc(opts.count) + '</span>' : '') + '</div>' +
           '<div class="ob-body">' + body +
-          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Go on without it' : 'Close') + '</button>' :
+          '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Continue without it' : 'Close') + '</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +
           (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Connecting&hellip;' : primary) + '</button>' +
           '<button data-testid="registry-offer-decline" class="ob-link ob-secondary">' + secondary + '</button>') +

@@ -12,11 +12,13 @@
 {%- endmacro %}
 {# Why Autonomy itself failed: under the sentence, to read and to copy. #}
 {%- macro fault(when) -%}<details class="ob-tech wk-fault" x-show="faultDetail && ({{ when }})" x-cloak data-testid="welcome-fault"><summary>Technical detail</summary><div x-text="faultDetail"></div><button type="button" class="secondary" @click="copyFault()" x-text="faultCopied ? 'Copied' : 'Copy'"></button></details>{%- endmacro %}
+{# The button of a message: what it does stands in errDo. #}
+{%- macro again(when, does) -%}<button type="button" class="secondary wk-again" x-show="({{ when }}) && errDo" x-cloak data-testid="welcome-error-again" @click="errDo === 'reload' ? location.reload() : ({{ does }})" x-text="errDo === 'reload' ? 'Reload' : 'Try again'"></button>{%- endmacro %}
 {%- macro told() -%}
 <div class="wk-told" x-show="staying() && reachLiveElsewhere()" role="status" data-testid="welcome-address-ready">
   <b>Your address is ready</b><p x-text="reachSummary()"></p>
   <button type="button" class="secondary" :disabled="handoffBusy" data-testid="welcome-address-ready-open" @click="openReadyAddress()">Open it</button>
-  <p class="reach-error" x-show="handoffError" x-text="handoffError"></p>{{ fault('handoffError') }}
+  <p class="reach-error" x-show="handoffError" x-text="handoffError"></p>{{ again('handoffError', 'goToFinal()') }}{{ fault('handoffError') }}
 </div>
 {%- endmacro %}
 
@@ -70,14 +72,14 @@
         <button type="button" data-testid="welcome-reach-tailscale" @click="homeWay('tailscale')"><i><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><g fill-opacity=".34"><circle cx="5" cy="5" r="2.500"/><circle cx="12" cy="5" r="2.500"/><circle cx="19" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/></g><circle cx="5" cy="12" r="2.500"/><circle cx="12" cy="12" r="2.500"/><circle cx="19" cy="12" r="2.500"/><circle cx="12" cy="19" r="2.500"/></svg></i><b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span></button>
         <button type="button" data-testid="welcome-reach-local" @click="homeWay('local')"><i>{{ ico('<rect x="4.500" y="5" width="15" height="10.500" rx="1.500"/><path d="M2.500 19h19"/>') }}</i><b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span></button>
       </div></div></template>
-    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait">One moment…</p></div></template>
+    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait">Loading domains…</p></div></template>
 
     <template x-if="homeScreen() === 'address'"><div data-testid="welcome-reach-names">
       <h1>Choose your <em>address</em></h1>
       <div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
         <b data-testid="welcome-reach-opens">{{ bits('homeHalves()') }}</b>
         <p id="welcome-reach-name-check" role="status" :class="homeTone()" x-show="homeSays()" x-text="homeSays()" data-testid="welcome-reach-name-check"></p></div>
-      <button type="button" class="secondary wk-again" x-show="homeKind === 'free' && reachFreeName" x-cloak data-testid="welcome-reach-free-name" @click="useFreeName()" x-text="'Use ' + reachFreeName"></button>
+      <button type="button" class="secondary wk-again" x-show="homeKind === 'free' && reachFreeName && reachNameCheck && reachNameCheck.state === 'taken'" x-cloak data-testid="welcome-reach-free-name" @click="useFreeName()" x-text="'Use ' + reachFreeName"></button>
       <div class="wk-tabs" role="radiogroup" aria-label="Address">
         <template x-for="k in [['free', 'Free', ''], ['premium', 'Premium', '$1.99 a year'], ['own', 'Your domain', '']]" :key="k[0]"><button type="button" role="radio" :aria-checked="String(homeKind === k[0])" :data-testid="'welcome-home-' + k[0]" @click="homeTab(k[0])"><b x-text="k[1]"></b><small x-show="k[2]" x-text="k[2]"></small></button></template></div>
       <template x-if="homeKind === 'free'"><div>
@@ -139,7 +141,7 @@
 
     <template x-if="homeScreen() === 'local'"><div><h1>Your address is <em>ready</em></h1>{{ address("[[{ id: 'machine', text: location.host }]]") }}
       <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>{{ fault('reachError') }}
-      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy" @click="submitReach()" x-text="reachBusy ? 'One moment…' : 'Open it'"></button></div></div></template>
+      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy" @click="submitReach()" x-text="reachBusy ? 'Opening…' : 'Open it'"></button></div></div></template>
   </div>
 </template>
 
@@ -150,14 +152,14 @@
     {{ address('walkAddress()') }}
     <ul class="wk-run" x-show="reachPhases().length" data-testid="welcome-reach-phases"><template x-for="row in reachPhases()" :key="row.id">
       <li :class="row.state" :data-phase="row.id"><i><span x-show="row.state === 'done'">{{ ok }}</span></i><span><span x-text="row.label"></span><small x-show="row.detail" x-text="row.detail"></small></span></li></template></ul>
-    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">This usually takes about a minute.</p>
+    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">About a minute</p>
     <p class="wk-note" x-show="!reachPhases().length && reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
-    <div class="wk-told" x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on"><b>This is taking longer than usual.</b>
-      <p>You can go on with the set-up here. Your address keeps getting ready, and you’ll be told as soon as it’s there.</p>
-      <button type="button" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress(); walkTop()">Go on here</button></div>
+    <div class="wk-told" x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on"><b>Taking longer than usual</b>
+      <p>Your address appears on the front page when it’s ready</p>
+      <button type="button" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress(); walkTop()">Continue</button></div>
     <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
     <button type="button" class="secondary" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
-    <p class="reach-error" x-show="handoffError" x-text="handoffError" data-testid="welcome-handoff-error"></p>{{ fault('handoffError') }}
+    <p class="reach-error" x-show="handoffError" x-text="handoffError" data-testid="welcome-handoff-error"></p>{{ again('handoffError', 'goToFinal()') }}{{ fault('handoffError') }}
     <div class="wk-go" x-show="handoffReady()"><button type="button" data-testid="welcome-handoff-go" :disabled="handoffBusy" @click="goToFinal()" x-text="handoffBusy ? 'Opening…' : 'Open it'"></button></div>
   </div>
 </template>
@@ -192,8 +194,9 @@
   <div class="wk" data-testid="welcome-step-org">{{ told() }}
     <h1>Create or join<br><em>your first organization</em></h1>
     <p class="wk-lede" x-show="invited" data-testid="welcome-invite-org" x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
-    <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">This invitation link isn’t complete. Ask whoever sent it for the whole link.</p>
-    <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p><p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p>
+    <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">Invitation link incomplete
+Ask for the whole link</p>
+    <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p><p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p><button type="button" class="secondary wk-again" x-show="waitError" x-cloak @click="location.reload()">Reload</button>
     <div class="wk-cards">
       <button type="button" x-show="invited" data-testid="welcome-join-invited" @click="joinOrg()"><b>Accept the invitation</b></button>
       <button type="button" data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()"><b x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'"></b></button>
@@ -206,7 +209,7 @@
   <div class="wk" data-testid="welcome-software-updates">{{ told() }}<h1>Software <em>updates</em></h1>
     <label class="wk-tick"><input type="checkbox" data-testid="welcome-update-auto-check" :checked="updatePref.auto_check" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: $event.target.checked, auto_install: $event.target.checked ? updatePref.auto_install : false })"><span>Automatically check for and notify me of updates</span></label>
     <label class="wk-tick wk-in-it" x-show="updatePref.auto_check"><input type="checkbox" data-testid="welcome-update-auto-install" :checked="updatePref.auto_install" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })"><span>Automatically install updates when available</span></label>
-    <p class="reach-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>{{ fault('updatePrefError') }}<p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
+    <p class="reach-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>{{ again('updatePrefError', 'saveUpdatePref(updatePrefNext)') }}{{ fault('updatePrefError') }}<p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
     <div class="wk-go"><button type="button" data-testid="welcome-updates-continue" @click="walkOpenAgents()">Continue</button></div></div>
 </template>
 
@@ -224,7 +227,7 @@
       <h1 x-show="signin.state !== 'expired' && signin.state !== 'failed'">Sign in to<br><em x-text="assistantLabel(signin.harness)"></em></h1>
       <h1 x-show="signin.state === 'expired'">That sign-in expired</h1><h1 x-show="signin.state === 'failed'" x-text="signin.reason ? 'Not ready yet' : assistantLabel(signin.harness) + ' didn’t finish signing in'"></h1>
       <p class="wk-wait" x-show="signin.state === 'preparing'" data-testid="welcome-signin-preparing">Your computer is still preparing the assistant.</p>
-      <p class="wk-wait" x-show="['starting', 'waiting', 'connected'].indexOf(signin.state) >= 0">One moment…</p>
+      <p class="wk-wait" x-show="['starting', 'waiting', 'connected'].indexOf(signin.state) >= 0">Connecting…</p>
       <template x-if="signin.state === 'link'"><div>
         <div class="wk-code" x-show="signin.code"><small>Enter this code</small><code x-text="signin.code" data-testid="welcome-signin-code"></code><button type="button" class="secondary" @click="copySigninCode()">Copy</button></div>
         <a class="wk-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="'Sign in to ' + assistantLabel(signin.harness)"></a>
@@ -235,7 +238,7 @@
         <button type="button" x-show="signin.state === 'expired' || signin.state === 'failed'" data-testid="welcome-signin-again" @click="signinStartOver()">Try again</button>
         <button type="button" class="wk-quiet" x-show="signin.state !== 'connected'" data-testid="welcome-signin-other" @click="cancelSignin()">Choose a different one</button></div>
     </div></template>
-    <p class="reach-error" x-show="assistantError || startError" x-text="assistantError || startError" data-testid="welcome-assistant-error"></p>{{ fault('assistantError || startError') }}
+    <p class="reach-error" x-show="assistantError || startError" x-text="assistantError || startError" data-testid="welcome-assistant-error"></p>{{ again('assistantError || startError', 'goToWorkspace()') }}{{ fault('assistantError || startError') }}
     <div class="wk-go" x-show="!signin"><button type="button" class="wk-quiet" data-testid="welcome-step6-skip" @click="goOnWithoutSession()">Go to your dashboard without a session</button></div>
   </div>
 </template>
@@ -256,9 +259,9 @@
       <div class="wk-cards"><template x-for="t in walkFirst.examples" :key="t"><button type="button" :disabled="startBusy" @click="walkAsk(t, walkFirst.title)"><b x-text="t"></b></button></template></div></div></template>
     <form @submit.prevent="walkAsk($refs.wish.value, walkFirst && walkFirst.title)"><div class="wk-field"><label for="welcome-wish">Ask for anything, big or small.</label><input id="welcome-wish" class="wk-in" x-ref="wish" x-model="walkWish" autocomplete="off" data-testid="welcome-wish" :readonly="startBusy"></div>
       <div data-testid="welcome-images" x-show="images && images.state !== 'ready'">
-        <p class="wk-wait" x-show="images && images.state === 'building'" data-testid="welcome-images-building" x-text="launchWhenReady ? 'Your sessions are still being prepared. Yours starts by itself as soon as they are ready.' : 'Your sessions are being prepared. The first one takes about ten minutes.'"></p>
-        <div x-show="images && images.state === 'failed'" data-testid="welcome-images-failed"><p class="reach-error" x-text="(images && images.reason) || 'Preparing your sessions didn’t work.'"></p><p class="wk-note" x-show="imagesNextTry()" x-text="imagesNextTry()"></p><button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button></div></div>
-      <p class="wk-wait" x-show="startBusy && !firstSlow">Starting your first session…</p><p class="wk-wait" x-show="firstSession && firstSlow" data-testid="welcome-first-slow">This is taking longer than usual.</p>
+        <p class="wk-wait" x-show="images && images.state === 'building'" data-testid="welcome-images-building" x-text="launchWhenReady ? 'Preparing your session…' : 'Preparing your sessions… About 10 minutes'"></p>
+        <div x-show="images && images.state === 'failed'" data-testid="welcome-images-failed"><p class="reach-error" x-text="(images && images.reason) || 'Couldn’t prepare your sessions'"></p><p class="wk-note" x-show="imagesNextTry()" x-text="imagesNextTry()"></p><button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button></div></div>
+      <p class="wk-wait" x-show="startBusy && !firstSlow">Starting your first session…</p><p class="wk-wait" x-show="firstSession && firstSlow" data-testid="welcome-first-slow">Taking longer than usual</p>
       <p class="reach-error" x-show="firstFailure || startError" x-text="firstFailure || startError" data-testid="welcome-first-failed"></p>{{ fault('firstFailure || startError') }}
       <div class="wk-go"><button type="submit" data-testid="welcome-open-workspace" x-show="!firstFailure" :disabled="startBusy || launchWhenReady || !walkWish.trim()">Ask</button>
         <button type="button" x-show="firstFailure" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>

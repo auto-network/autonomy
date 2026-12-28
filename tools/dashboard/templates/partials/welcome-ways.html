@@ -11,7 +11,7 @@
   <h1 class="ob-h1">Three ways back in</h1>
   <p class="ob-lede" x-show="waysLede()" x-text="waysLede()" data-testid="ways-lede"></p>
   <template x-if="!waysRead"><div>
-    <p class="ob-p" x-show="!waysError">One moment&hellip;</p>
+    <p class="ob-p" x-show="!waysError">Loading&hellip;</p>
     {{ wrong }}
     <div class="ob-go" x-show="waysError"><button type="button" data-testid="ways-look-again" @click="openWays()">Try again</button></div>
   </div></template>
@@ -31,7 +31,7 @@
             <button type="button" class="secondary" data-testid="ways-code-copy" @click="waysCopy($refs.waysCode)">Copy</button>
           </div>
           <p role="status" x-show="waysSaid" x-text="waysSaid" data-testid="ways-code-said"></p>
-          <label class="ob-check"><input type="checkbox" x-model="waysCodeTick" @change="waysSavedIt()" :disabled="!!waysBusy" data-testid="ways-code-saved"><span x-text="waysBusy === 'code' ? 'One moment…' : 'I’ve saved it'"></span></label>
+          <label class="ob-check"><input type="checkbox" x-model="waysCodeTick" @change="waysSavedIt()" :disabled="!!waysBusy" data-testid="ways-code-saved"><span x-text="waysBusy === 'code' ? 'Saving…' : 'I’ve saved it'"></span></label>
           {{ wrong }}
         </div></template>
       </div>

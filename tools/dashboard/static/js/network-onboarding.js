@@ -277,12 +277,12 @@
 
   async function _begin(opts) {
     var name = String(opts.name || '').trim();
-    if (!name) throw new Error('Enter your name.');
+    if (!name) throw new Error('Enter your name');
     var H = await _hold();
     var now = await heldState();
     if (now.state === 'here') return { ok: true };         // a second tap, or the page came back
     if (now.state === 'elsewhere') throw new Error(H.HOLD_ELSEWHERE);
-    if (now.state === 'finished') throw new Error('Autonomy is set up here already.');
+    if (now.state === 'finished') throw new Error('Already set up');
     var hold = H.newHold();
     var place = await H.keepTry(hold);
     if (!place) throw new Error(H.NOT_KEPT);
@@ -405,13 +405,13 @@
     var H = await _hold();
     var code;
     try { code = await recovery.decodeRecoveryCode(String(printable || '').trim()); }
-    catch (e) { throw new Error('That isn\u2019t a recovery code. Check the characters.'); }
+    catch (e) { throw new Error('Not a recovery code\nCheck for typos'); }
     var open = function () { return H.openWithCode({ code: code }); };
     var opened;
     try { opened = await open(); }
     catch (e) {
       if (e && e.name === 'TypeError') throw e;             // the connection, not the code
-      throw new Error('That isn\u2019t the recovery code of this set-up.');
+      throw new Error('Wrong recovery code');
     }
     try {
       await _signInIfNeeded(await _fetchJson('/api/identity/status'), open);
@@ -452,7 +452,7 @@
       if (now && now !== before) return { ok: true };
       await new Promise(function (go) { setTimeout(go, _tuning.workerLookMs); });
     }
-    throw new Error('Autonomy takes long to come back. Reload this page in a minute.');
+    throw new Error('Restart taking longer than usual');
   }
 
   // Finish the personal domain locally, as a sign-in does but without the
@@ -799,7 +799,7 @@
         // (the reply to an earlier try was lost); one saved from another
         // device means the code shown here opens nothing.
         var fits = await _recoveryFits(_pendingRecovery.code);
-        if (fits === null) throw new Error('That couldn\u2019t be checked. Try again.');
+        if (fits === null) throw new Error('Couldn\u2019t check the password');
         if (!fits) {
           _dropRecovery();
           try { sessionStorage.removeItem(_shownKey()); } catch (e2) { /* nothing to forget */ }
@@ -835,7 +835,7 @@
       }
     } catch (e) { /* it counts for nothing anyway: the status says lets_in */ }
     console.warn('[onboarding] the passkey was not entered:', (why && why.message) || why);
-    throw Object.assign(new Error('The passkey couldn\u2019t be added. Try again, or choose Not now.'), { name: 'PasskeyNotUsable' });
+    throw Object.assign(new Error('Passkey not created'), { name: 'PasskeyNotUsable' });
   }
 
   // Enter the passkey in the policy. Whether it also opens the identity on its
@@ -1111,7 +1111,7 @@
   // read as the ceremony's own message is said plainly.
   function _plain(message) {
     if (/password factor did not open|does not open with that password/i.test(message)) {
-      return 'That isn\u2019t your password. Try again.';
+      return 'Wrong password';
     }
     return message;
   }

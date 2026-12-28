@@ -46,8 +46,9 @@
         held = await this.comeBackWithin(ob.heldState(), 30000);
       } catch (e) {
         // Unknown is not "begun elsewhere": from there one can lose an address.
-        this.comeBackError = this.comeBackSays(e);
+        var said = this.comeBackSays(e);
         this.comeBack = 'unknown';
+        this.comeBackError = said === this.comeBackTitle() ? '' : said;
         return;
       }
       this.comeBackError = '';
@@ -63,7 +64,7 @@
     // An answer that never comes is none.
     comeBackWithin(answer, ms) {
       return Promise.race([answer, new Promise(function (_, no) {
-        setTimeout(function () { no(new Error('Autonomy doesn’t answer right now.')); }, ms);
+        setTimeout(function () { no(new Error('Couldn’t connect')); }, ms);
       })]);
     },
     // The page stands while the set-up goes on elsewhere: look again when one
@@ -73,16 +74,16 @@
     },
     comeBackSays(e) {
       // The key's part says what is wrong; a connection that broke has no words for a person.
-      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'That didn’t work. Try again.';
+      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'Couldn’t connect';
       return e.message;
     },
     comeBackTitle() {
       if (this.comeBack === 'here') return this.userName ? 'Welcome back, ' + this.userName + '.' : 'Welcome back.';
-      if (this.comeBack === 'at-computer') return 'Go on at your computer.';
-      if (this.comeBack === 'by-code') return 'The set-up was begun in another browser.';
-      if (this.comeBack === 'elsewhere') return 'The set-up was begun in another browser.';
+      if (this.comeBack === 'at-computer') return 'Continue on your computer';
+      if (this.comeBack === 'by-code') return 'Set-up open in another browser';
+      if (this.comeBack === 'elsewhere') return 'Set-up open in another browser';
       if (this.comeBack === 'code') return 'Your recovery code';
-      if (this.comeBack === 'unknown') return 'That didn’t work.';
+      if (this.comeBack === 'unknown') return 'Couldn’t connect';
       if (this.comeBack === 'start-again') {
         var address = this.comeBackAddress();
         return address ? 'Start again without ' + address + '?' : 'Start again?';
@@ -132,7 +133,7 @@
     async useCode() {
       var code = (this.comeBackCode || '').trim();
       if (this.comeBackBusy) return;
-      if (!code) { this.comeBackError = 'Type or paste your recovery code.'; return; }
+      if (!code) { this.comeBackError = 'Enter your recovery code'; return; }
       this.comeBackBusy = true;
       this.comeBackError = '';
       try {

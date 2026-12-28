@@ -28,9 +28,11 @@
     button.second { margin-top: 0; background: #374151; }
     .whose { display: flex; align-items: center; gap: 8px; margin: 0 0 32px; color: #e5e7eb; font-weight: 600; }
     .whose svg { width: 26px; height: 26px; }
-    #setup-line { position: fixed; top: 0; left: 0; right: 0; padding: 14px 24px 15px; background: #f4efe6; color: #17152b; }
-    #setup-line > div { max-width: 440px; margin: 0 auto; }
-    #setup-line b { display: block; }
+    #setup-line { position: fixed; top: 0; left: 0; right: 0; padding: 12px 24px; background: #f4efe6; color: #17152b; }
+    #setup-line > div { max-width: 440px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    #setup-line p { margin: 0; color: inherit; }
+    #setup-line b, #setup-line span { display: block; }
+    #setup-line button { width: auto; flex: none; margin: 0; padding: 11px 18px; background: #17152b; }
     .line-lost #error { visibility: hidden; }
     #error { min-height: 24px; margin: 12px 0 0; color: #fca5a5; }
     pre { margin: 0 0 16px; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -77,7 +79,7 @@
           input.select();
         })
         .catch(function (e) {
-          error.textContent = window.AutonomyLine.unanswered(e) || "That didn't work. Try again.";
+          error.textContent = window.AutonomyLine.unanswered(e) || "Couldn't connect";
           button.disabled = false;
         });
     });

@@ -1,30 +1,28 @@
-// Whether the set-up's page still reaches its dashboard. It asks every few
-// seconds, says at once when nothing answers, and goes away by itself when it
-// does again. It lies over the page and moves nothing: what was typed stays.
+// Whether the set-up's page still reaches its dashboard. While it does, nothing
+// is shown. When it doesn't, a bar over the page gives the state, the seconds
+// until the next attempt and a button for one now. It moves nothing, and what
+// was typed stays.
 //
 //   AutonomyLine.start() / stop()   while a page of the set-up is open
 //   AutonomyLine.ask()              a request got no answer: look now; resolves to true when the dashboard is there
 //   AutonomyLine.whenBack(fn)       once, when it is there again
 //
 // While it is lost, <html> has the class line-lost, which hides the pages' own
-// error lines: they would say the same with less truth.
+// error lines.
 (function () {
   'use strict';
 
-  var EVERY = 3000, SOON = 700, PATIENCE = 8000, LONG = 60000;
-  var timer = null, running = null, since = 0, back = [], on = false;
+  var EVERY = 3000, SOON = 700, AGAIN = 5, PATIENCE = 8000, LONG = 60000;
+  var timer = null, counter = null, running = null, since = 0, left = 0, back = [], on = false;
 
   function local() { return /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname); }
 
-  // What to say. The address stands in it: a tab may be left over from an
-  // installation that is gone while another one runs next door.
+  // The state, and what the person can do about it.
   function words(ms) {
-    if (ms < LONG) return ['This page has lost its connection to Autonomy.', 'It tries again by itself.'];
-    if (!local() && navigator.onLine === false) return ['This device has no internet connection.', 'This page goes on by itself when it has.'];
-    var os = navigator.platform || '';
-    return ['Autonomy isn\u2019t running at ' + location.host + '.',
-      !local() ? 'Check that the computer it runs on is on.'
-        : /Mac|Win/.test(os) ? 'Open Docker Desktop. Autonomy starts with it.' : 'Start Docker in a terminal: sudo systemctl start docker'];
+    if (navigator.onLine === false && !local()) return ['No internet connection', ''];
+    if (ms < LONG) return ['Connection lost', ''];
+    if (!local()) return ['Dashboard offline', 'Turn on the computer Autonomy runs on'];
+    return ['Autonomy isn\u2019t running', /Mac|Win/.test(navigator.platform || '') ? 'Open Docker Desktop' : 'Run: sudo systemctl start docker'];
   }
 
   async function answers() {
@@ -40,14 +38,26 @@
       box = document.createElement('div');
       box.id = 'setup-line';
       box.className = 'ob-theme';
-      box.setAttribute('role', 'alert');
-      box.innerHTML = '<div><b></b><span></span></div>';
+      box.innerHTML = '<div><p><b role="alert"></b><span data-do></span><span data-count></span></p><button type="button">Retry now</button></div>';
+      box.querySelector('button').addEventListener('click', ask);
       document.body.appendChild(box);
     }
-    var said = words(Date.now() - since);
-    if (box.querySelector('b').textContent === said[0]) return;
-    box.querySelector('b').textContent = said[0];
-    box.querySelector('span').textContent = said[1];
+    var said = words(Date.now() - since), put = function (what, text) { var e = box.querySelector(what); if (e.textContent !== text) e.textContent = text; };
+    put('b', said[0]);
+    put('[data-do]', said[1]);
+    put('[data-count]', running ? 'Reconnecting\u2026' : 'Retrying in ' + left + (left === 1 ? ' second' : ' seconds'));
+    box.querySelector('button').disabled = !!running;
+  }
+
+  // The seconds shown are the seconds there are.
+  function count() {
+    clearInterval(counter);
+    left = AGAIN;
+    counter = setInterval(function () {
+      if (running || document.visibilityState === 'hidden') return;
+      left -= 1;
+      if (left <= 0) ask(); else draw();
+    }, 1000);
   }
 
   function ask() {
@@ -56,29 +66,37 @@
       var there = await answers();
       // Once is a hiccup; twice is a lost connection.
       if (!there && !since) { await new Promise(function (r) { setTimeout(r, SOON); }); there = await answers(); }
+      return there;
+    })().then(function (there) {
+      running = null;
       if (!on) return there;
       since = there ? 0 : since || Date.now();
+      if (there) clearInterval(counter); else count();
       draw();
       if (there) back.splice(0).forEach(function (fn) { fn(); });
       return there;
-    })();
-    running.finally(function () { running = null; });
+    });
+    if (since) draw();
     return running;
   }
 
-  function tick() { if (document.visibilityState !== 'hidden') ask(); }
+  function tick() { if (!since && document.visibilityState !== 'hidden') ask(); }
+  function seen() { if (document.visibilityState !== 'hidden') ask(); }
 
   window.AutonomyLine = {
     start: function () {
       if (on) return;
       on = true;
       timer = setInterval(tick, EVERY);
-      document.addEventListener('visibilitychange', tick);
+      document.addEventListener('visibilitychange', seen);
+      window.addEventListener('online', seen);
     },
     stop: function () {
       on = false; since = 0; back = [];
       clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
+      clearInterval(counter);
+      document.removeEventListener('visibilitychange', seen);
+      window.removeEventListener('online', seen);
       draw();
     },
     ask: ask,
@@ -87,7 +105,7 @@
     unanswered: function (e) {
       if (e && e.message && e.name !== 'TypeError' && e.name !== 'AbortError') return '';
       ask();
-      return 'That didn\u2019t work. Try again.';
+      return 'Couldn\u2019t connect';
     },
   };
 })();

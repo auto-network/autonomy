@@ -14,12 +14,12 @@ beforeEach(() => {
 const say = async (answer) => { answers = [answer]; page.fleetAskedAt = 0; await page.resumeFleetEnrollment(); return page.codeWaiting; };
 
 it('says what it waits for, and keeps asking', async () => {
-  assert.equal(page.codeWaiting.title, 'Looking for your other computer.');
-  assert.deepEqual(await say({ ok: true, status: 'unreachable', where: '' }), { title: 'Your other computer doesn’t answer.', line: 'Is it on? This one keeps trying.' });
-  assert.equal((await say({ ok: true, status: 'unreachable', where: 'auto.network' })).title, 'auto.network doesn’t answer.');
+  assert.equal(page.codeWaiting.title, 'Connecting to your other computer');
+  assert.deepEqual(await say({ ok: true, status: 'unreachable', where: '' }), { title: 'Your other computer isn’t responding', line: 'Make sure it’s on' });
+  assert.equal((await say({ ok: true, status: 'unreachable', where: 'auto.network' })).title, 'auto.network isn’t responding');
   assert.equal(asked.length, 2);
 });
-for (const [status, title] of [['expired', /has expired\.$/], ['unreadable', /isn’t complete\.$/], ['declined', /said no\.$/]]) it('says how to get a new code and asks nobody again: ' + status, async () => {
+for (const [status, title] of [['expired', /expired$/], ['unreadable', /incomplete$/], ['declined', /declined$/]]) it('says how to get a new code and asks nobody again: ' + status, async () => {
   const said = await say({ ok: true, status });
   assert.ok(title.test(said.title) && said.newCode && !said.line);
   await say({ ok: true, status: 'pending' });
@@ -27,7 +27,7 @@ for (const [status, title] of [['expired', /has expired\.$/], ['unreadable', /is
 });
 it('keeps asking about a code that is only not known right now', async () => {
   const said = await say({ ok: true, status: 'unknown' });
-  assert.ok(/right now/.test(said.title) && said.again === 60000 && !said.newCode && !said.line);
+  assert.ok(/not accepted$/.test(said.title) && said.again === 60000 && !said.newCode && !said.line);
   page.fleetAskedAt = Date.now() - 59000; await page.resumeFleetEnrollment();
   assert.equal(asked.length, 1);
   page.fleetAskedAt = Date.now() - 61000; answers = [{ ok: true, status: 'pending', code: 'A1B2' }]; await page.resumeFleetEnrollment();

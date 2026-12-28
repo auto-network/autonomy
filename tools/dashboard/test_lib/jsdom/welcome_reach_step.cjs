@@ -25,7 +25,7 @@ async function main(){
       const json=async(v)=>v;
       if(url==='/api/identity/status')return{ok:true,json:()=>json({personal_identity:{display_name:'Alice'}})};
       if(url==='/api/orgs')return{ok:true,json:()=>json({orgs:[]})};
-      // The set-up's record on the dashboard: 'Go on here' keeps the address waited for there.
+      // The set-up's record on the dashboard: 'Continue' keeps the address waited for there.
       if(url==='/api/onboarding/state'){
         if(options.method==='POST'){const b=JSON.parse(options.body);if('address_waiting' in b){if(b.address_waiting)state.onboarding.address_waiting=b.address_waiting;else delete state.onboarding.address_waiting;}}
         return{ok:true,json:()=>json({ok:true,state:{...state.onboarding}})};
@@ -87,19 +87,19 @@ async function main(){
   assert.equal(app.reachName,'alice-moss');                    // from their name, at the first look
   assert.equal(app.reachCanSubmit(),true);
   assert.equal(app.reachSubmitText(),'Continue');
-  assert.equal(app.reachNameText(),'Anyone can see this name. Checked for availability after you connect.');
+  assert.equal(app.reachNameText(),'Public');
   assert.equal(app.reachNameAddress(),'macbook-air.alice-moss.serve.auto.network');
   // 2. the name: what is wrong with it is said before anything is asked outside
   state.nameAnswers={aut0n0my:{name:'aut0n0my',state:'refused',reason:'reserved',mine:null}};
   app.reachName='aut0n0my';app.checkReachName();await wait(300);
   assert.equal(app.reachCanSubmit(),false);
-  assert.match(app.reachNameText(),/kept for Autonomy/);
+  assert.match(app.reachNameText(),/reserved/);
   assert.equal(app.reachNameAddress(),'');
   app.reachName='boat-lore';app.reachNameTyped=true;app.checkReachName();await wait(300);
   assert.equal(app.reachCanSubmit(),true);
   app.reachMachine='Mac Book';app.checkReachMachine();await wait(300);
   assert.equal(app.reachCanSubmit(),false);
-  assert.match(app.reachMachineText(),/letters, digits and hyphens/);
+  assert.match(app.reachMachineText(),/letters, numbers and hyphens/);
   app.reachMachine='macbook-air';app.checkReachMachine();await wait(300);
   assert.equal(app.reachCanSubmit(),true);
   // 3. publish: one POST with the mode and the label; the browser is not on
@@ -135,11 +135,11 @@ async function main(){
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','active']]);
   state.status={...state.status,tunnel:'up',certificate:'retrying',certificate_attempts:3};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','active']]);
-  assert.equal(app.reachPhases()[1].detail,'Trying again');             // a try running: no time, no count
+  assert.equal(app.reachPhases()[1].detail,'Retrying\u2026');             // a try running: no time, no count
   const later=new Date(Date.now()+600000);
   state.status={...state.status,certificate_next_attempt_at:later.getTime()/1000};app.reachStatus=state.status;
   assert.deepEqual(app.reachPhases().map(r=>[r.id,r.state]),[['tunnel','done'],['certificate','retry']]);   // the ring stands still
-  assert.match(app.reachPhases()[1].detail,/^Trying again at \d/);
+  assert.match(app.reachPhases()[1].detail,/^Retrying at \d/);
   state.status={...state.status,certificate_next_attempt_at:null};app.reachStatus=state.status;
   assert.equal(app.reachPhases()[1].label,'Getting a security certificate');
   state.status={...state.status,certificate:'ok',advertised:false};app.reachStatus=state.status;
@@ -189,7 +189,7 @@ async function main(){
   state.handoff=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'not_published'})});
   await app.goToFinal();
   assert.equal(navigated,null);
-  assert.match(app.handoffError,/isn.t ready yet/);
+  assert.match(app.handoffError,/not ready yet/);
   // an expired sign-in on this computer asks for it again, then comes back
   state.handoff=async()=>({ok:false,status:401,json:async()=>({ok:false,error:'authentication_required'})});
   await app.goToFinal();
@@ -209,7 +209,7 @@ async function main(){
   state.publish=async(body)=>({ok:false,status:409,json:async()=>({ok:false,error:'dashboard_container_unavailable'})});
   app2.reachChoice='local';
   await app2.submitReach();
-  assert.match(app2.reachError,/can.t have a public address/);
+  assert.match(app2.reachError,/Public address unavailable/);
   assert.equal(app2.step,2);
   // 7. Tailscale needs an origin and then goes to it (announced); Local only
   //    stays here and moves on to Secure your account / Create an organization.
@@ -260,7 +260,7 @@ async function main(){
     assert.equal(own.reach?.recorded,true);
     own.destroy?.();
   }
-  // Go on here: offered from the start of setting up, not only when live;
+  // Continue: offered from the start of setting up, not only when live;
   // the weekly limit says so plainly, without "two minutes"; the choice
   // holds across a reload (review, 2026-12-23).
   {
@@ -268,7 +268,7 @@ async function main(){
     const g=factory();g.$root={dataset:{}};
     g.reach={mode:'autonomy',origin:'https://dashboard.alice-0123456789abcdef0123.serve.auto.network',recorded:true};
     g.hasIdentity=true;
-    // Go on here only once the address has taken a minute (from the
+    // Continue only once the address has taken a minute (from the
     // server's published_at, so a reload keeps it), at the weekly limit at once.
     g.reachStatus={...g.reach,certificate:'pending',advertised:false,gate:'pending',published_at:new Date(Date.now()-20000).toISOString()};
     assert.equal(g.step,2);
@@ -288,9 +288,9 @@ async function main(){
     g.reachStatus={...g.reachStatus,published_at:pub};
     assert.equal(g.reachRetryLine(g.reachStatus),'');                 // the weekly limit says it in full
     // No time of a next try: with many waiting it isn't theirs.
-    assert.equal(g.reachWaitLine(),'It can take some days. It comes by itself.');
+    assert.equal(g.reachWaitLine(),'This can take a few days');
     g.reachStatus={...g.reachStatus,certificate_next_attempt_at:null};
-    assert.equal(g.reachWaitLine(),'It can take some days. It comes by itself.');
+    assert.equal(g.reachWaitLine(),'This can take a few days');
     g.reachStatus={...g.reachStatus,certificate_waiting_for:'tunnel'};
     assert.equal(g.reachWaitLine(),'');   // another wait keeps the general line
     g.stayOnThisAddress();
@@ -336,21 +336,21 @@ async function main(){
     n.reachChoice='autonomy';n.checkReachMachine();await wait(300);
     await n.submitReach();                                   // connects, then the name turns out taken
     assert.equal(offered,1);assert.equal(published().length,0);
-    assert.equal(n.reachName,'alice-moss');assert.equal(n.reachNameText(),'Taken. Try another.');
+    assert.equal(n.reachName,'alice-moss');assert.equal(n.reachNameText(),'Name taken');
     assert.equal(n.reachCanSubmit(),false);
     n.reachName='maya12';n.reachNameTyped=true;n.checkReachName();await wait(300);
-    assert.equal(n.reachNameText(),'Free.');
+    assert.equal(n.reachNameText(),'Available');
     assert.equal(n.reachNameAddress(),'macbook-air.maya12.serve.auto.network');
     state.publish=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'name_taken'})});
     await n.submitReach();
     assert.equal(offered,1);                                 // not asked twice
     assert.deepEqual(published().at(-1).body,{mode:'autonomy',app_label:'macbook-air',name:'maya12',domain:'serve.auto.network'});
-    assert.equal(n.reachError,'Somebody took that name a moment ago. Choose another.');
+    assert.equal(n.reachError,'Name taken\nChoose another name');
     state.publish=null;
     // The network can't be asked: said, Try again, nothing published.
     calls.length=0;state.nameAnswers={maya12:{name:'maya12',state:'unknown',mine:null}};
     await n.submitReach();
-    assert.equal(published().length,0);assert.equal(n.reachNameText(),'auto.network can\u2019t be reached from this computer. Try again.');
+    assert.equal(published().length,0);assert.equal(n.reachNameText(),'Couldn\u2019t reach auto.network');
     assert.equal(n.reachSubmitText(),'Try again');assert.equal(n.reachCanSubmit(),true);
     state.nameAnswers={};
     await n.submitReach();
@@ -364,13 +364,13 @@ async function main(){
       const r=factory();r.$root={dataset:{}};r.reachNameRetryMs=[20,20];
       r.reachChoice='autonomy';r.reachName='slow12';r.checkReachName();
       await wait(270);assert.equal(r.reachCanSubmit(),false);           // still asking
-      await wait(100);assert.equal(asked,3);assert.equal(r.reachNameText(),'Free.');
+      await wait(100);assert.equal(asked,3);assert.equal(r.reachNameText(),'Available');
       state.nameAnswers={};
     }
     // Their name from another computer stands filled in.
     state.registered=true;state.names={...ready,mine:'maya12'};state.nameAnswers={maya12:{name:'maya12',state:'yours',mine:'maya12'}};state.status=unrecorded();
     const h=factory();h.$root={dataset:{}};await h.init();await wait(300);
-    assert.equal(h.reachName,'maya12');assert.equal(h.reachNameText(),'This is your name.');
+    assert.equal(h.reachName,'maya12');assert.equal(h.reachNameText(),'Your name');
     // Connected, page closed before choosing, back again: the choice stands
     // there, and the connection isn't offered a second time, also when the
     // names can't be asked at first.

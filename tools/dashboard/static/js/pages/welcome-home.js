@@ -86,8 +86,8 @@
     homeCheckAgain() { this.homeLooks = 0; return this.homeLookForRecords(); },
     homeRecordsSay() {
       var s = this.homeRecords && this.homeRecords.state;
-      if (this.homeUnasked) return 'auto.network couldn\u2019t be reached from this computer.';
-      return s === 'found' ? 'Records found' : s === 'owned_elsewhere' ? 'This domain is already connected to another organization.' : 'Checking for your records\u2026';
+      if (this.homeUnasked) return 'Couldn\u2019t reach auto.network';
+      return s === 'found' ? 'Records found' : s === 'owned_elsewhere' ? 'Domain already in use' : 'Checking for your records\u2026';
     },
     async homeCopy(value) {
       try { await navigator.clipboard.writeText(value); this.homeCopied = value; } catch (e) { /* it stands there to be selected */ }
@@ -115,8 +115,8 @@
       var c = this.reachNameCheck;
       if (this.reachMachineText()) return this.reachMachineText();
       // Always one line: what stands below never moves under a finger.
-      if (!this.reachNameWanted() || !c || c.state === 'not_asked') return 'Anyone can see this address.';
-      return c.state === 'free' ? 'Available. Anyone can see this address.' : this.reachNameText();
+      if (!this.reachNameWanted() || !c || c.state === 'not_asked') return 'Public';
+      return c.state === 'free' ? 'Available \u00b7 Public' : this.reachNameText();
     },
     homeTone() { return this.homeKind === 'own' && !this.reachMachineText() ? '' : this.reachMachineText() ? 'bad' : this.reachNameTone(); },
     // The ending a domain begins with: the word chosen already, else home.

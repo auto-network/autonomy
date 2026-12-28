@@ -51,9 +51,9 @@ test('the address is the computer, the name, the subdomain and the domain, and t
 
 test('what is known of the name stands with the address, and nothing where nothing is known', () => {
   const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya-chen' });
-  a.reachNameCheck = { state: 'not_asked' }; assert.equal(a.homeSays(), 'Anyone can see this address.');
-  a.reachNameCheck = { state: 'free' }; assert.equal(a.homeSays(), 'Available. Anyone can see this address.');
-  a.reachNameCheck = { state: 'taken' }; assert.equal(a.homeSays(), 'Taken. Try another.'); assert.equal(a.homeTone(), 'bad');
+  a.reachNameCheck = { state: 'not_asked' }; assert.equal(a.homeSays(), 'Public');
+  a.reachNameCheck = { state: 'free' }; assert.equal(a.homeSays(), 'Available · Public');
+  a.reachNameCheck = { state: 'taken' }; assert.equal(a.homeSays(), 'Name taken'); assert.equal(a.homeTone(), 'bad');
 });
 
 test('Premium shows what it gives and sells nothing; both ways lead back to a free address', () => {
@@ -118,12 +118,12 @@ test('the records are asked for until they are there, and nothing is published b
   assert.equal(a.homeScreen(), 'dns'); assert.equal(sent.length, 0);
   await a.homeLookForRecords(); assert.ok(a.homeRecordsAgain, 'asked again'); assert.equal(kept.size, 1);
   await a.submitReach(); assert.equal(sent.filter((x) => /publish/.test(x[0])).length, 0);
-  state = 'unknown'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /couldn.t be reached/, 'no answer is not "not there yet"');
+  state = 'unknown'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /Couldn.t reach/, 'no answer is not "not there yet"');
   state = 'waiting'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /^Checking/);
   state = 'found'; await a.homeLookForRecords(); assert.equal(a.homeRecordsAgain, null); assert.equal(a.homeRecordsSay(), 'Records found');
   refused = 'zone_owned_elsewhere'; state = 'owned_elsewhere'; await a.submitReach();
   assert.equal(a.homeScreen(), 'dns'); assert.equal(a.reachBusy, false); assert.match(sent[sent.length - 1][0], /own-domain/, 'lost meanwhile: the records are looked for again');
-  await new Promise((r) => setTimeout(r, 5)); assert.match(a.homeRecordsSay(), /another organization/);
+  await new Promise((r) => setTimeout(r, 5)); assert.match(a.homeRecordsSay(), /already in use/);
   refused = ''; state = 'found'; await a.homeLookForRecords();
   await a.submitReach();
   assert.deepEqual(sent[sent.length - 1], ['/api/network/remote-access/publish', { mode: 'autonomy', app_label: 'studio', own_domain: 'maya.home.example.com' }]);
@@ -200,6 +200,6 @@ test('a press the dashboard never answered goes on by itself when it is back, an
     const a = app({ reachChoice: 'local' }); let again = 0; a.submitReach = () => { again += 1; };
     await a.reachFailed(new TypeError('Failed to fetch')); assert.equal(a.reachError, ''); back(); assert.equal(again, 1);
     await a.reachFailed(new TypeError('Failed to fetch')); a.reachChoice = ''; back(); assert.equal(again, 1);
-    await a.reachFailed(new Error('Somebody took that name a moment ago. Choose another.')); assert.ok(a.reachError);
+    await a.reachFailed(new Error('Name taken\nChoose another name')); assert.ok(a.reachError);
   } finally { delete window.AutonomyLine; }
 });

@@ -179,14 +179,13 @@
   }
   function foundingErrorText(e, name) {
     if (e && e.status === 409) {
-      return 'That name is already in use here \u2014 organization names need to be unique.';
+      return 'Name taken\nChoose another name';
     }
     if (_partly(e)) {
-      return (name || 'The organization') + ' was only partly created. Try again to finish it. '
-        + 'If you leave it, the name stays taken on this computer.';
+      return 'Organization not finished';
     }
-    if (e && e.progress) return (name || 'The organization') + ' could not be created. Try again.';
-    return (typeof window !== 'undefined' && window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (e && e.message) || 'Could not create the organization.';
+    if (e && e.progress) return 'Couldn\u2019t create the organization';
+    return (typeof window !== 'undefined' && window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (e && e.message) || 'Couldn\u2019t create the organization';
   }
   function foundingErrorDetail(e) {
     var progress = e && e.progress;
