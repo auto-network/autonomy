@@ -1,16 +1,15 @@
-"""L1 tests for the MCP relay: spec plumbing, peer lifecycle, scope gating.
+"""L1 tests for the MCP relay: spec plumbing, authorization, scope gating.
 
-Runs the real server in a subprocess against a stubbed `graph` binary, so no
-graph database is touched.
+Runs the real relay as a child over stdin and stdout, against a stubbed
+dashboard and a stubbed `graph` binary, so no graph database is touched.
 """
 
 import importlib.util
 import json
-import socket
 import subprocess
 import sys
-import time
-import urllib.request
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -22,53 +21,24 @@ _spec = importlib.util.spec_from_file_location("gateway_mod", GATEWAY)
 gateway_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gateway_mod)
 
-_TUNNEL_XFCC = ("By=spiffe://unified.prod.svc-global-kube.applied.mia.openai.org"
-                "/ns/tunnel-service/sa/tunnel-service;Hash=abc")
 
-
-def test_extract_identity_from_meta():
-    headers = {"X-Forwarded-Client-Cert": _TUNNEL_XFCC}
+def test_the_identity_is_what_the_tunnel_stamped():
     params = {"_meta": {"openai/session": "v1/sess", "openai/subject": "v1/subj",
                         "openai/organization": "v1/org"}}
-    idn = gateway_mod.extract_identity(headers, params)
-    assert idn["openai_session"] == "v1/sess"
-    assert idn["openai_subject"] == "v1/subj"
-    assert idn["openai_org"] == "v1/org"
-    assert idn["tunnel_verified"] is True
+    idn = gateway_mod.extract_identity(params)
+    assert idn == {"openai_session": "v1/sess", "openai_subject": "v1/subj", "openai_org": "v1/org"}
     assert gateway_mod.identity_trusted(idn) is True
 
 
-def test_extract_identity_header_fallback():
-    # no _meta -> fall back to X-Openai-* headers
-    headers = {"X-Openai-Session": "v1/hs", "X-Openai-Subject": "v1/hu",
-               "X-Forwarded-Client-Cert": _TUNNEL_XFCC}
-    idn = gateway_mod.extract_identity(headers, {})
-    assert idn["openai_session"] == "v1/hs"
-    assert idn["openai_subject"] == "v1/hu"
-    assert idn["tunnel_verified"] is True
+def test_without_a_session_there_is_no_identity():
+    for params in (None, {}, {"_meta": {"openai/subject": "v1/u"}}, {"arguments": {"openai/session": "v1/x"}}):
+        assert gateway_mod.identity_trusted(gateway_mod.extract_identity(params)) is False
 
 
-def test_identity_untrusted_without_tunnel_cert(monkeypatch):
-    monkeypatch.setattr(gateway_mod, "REQUIRE_TUNNEL_CERT", True)
-    # a real session id but NO tunnel cert -> not trustable
-    idn = gateway_mod.extract_identity({}, {"_meta": {"openai/session": "v1/x"}})
-    assert idn["tunnel_verified"] is False
-    assert gateway_mod.identity_trusted(idn) is False
-    # unless the cert requirement is disabled for local testing
-    monkeypatch.setattr(gateway_mod, "REQUIRE_TUNNEL_CERT", False)
-    assert gateway_mod.identity_trusted(idn) is True
-
-
-def test_identity_trusted_needs_a_session():
-    monkeypatch_free = gateway_mod.extract_identity({"X-Forwarded-Client-Cert": _TUNNEL_XFCC}, {})
-    assert monkeypatch_free["openai_session"] is None
-    assert gateway_mod.identity_trusted(monkeypatch_free) is False
-
-
-# ---- dashboard-mode authorization (stubbed dashboard) ----
+# ---- authorization (stubbed dashboard) ----
 
 _TRUSTED = {"openai_session": "v1/s", "openai_subject": "v1/u",
-            "openai_org": "v1/o", "tunnel_verified": True}
+            "openai_org": "v1/o"}
 
 
 def _poster(session_resp, crosstalk_resp=None):
@@ -339,59 +309,19 @@ def test_crosstalk_inbox_empty_is_a_clear_message():
     assert res["is_error"] is False and "no new messages" in res["text"].lower()
 
 
-def test_dashboard_mode_strips_peer_token_from_the_advertised_schema(monkeypatch):
-    monkeypatch.setattr(gateway_mod, "DASHBOARD_MODE", True)
-    tools = {t["name"]: t for t in gateway_mod._advertised_tools()}
-    for name, tool in tools.items():
-        props = tool["inputSchema"].get("properties", {})
-        req = tool["inputSchema"].get("required", [])
-        for arg in ("peer_token", "peer_name"):  # registry-mode remnants
-            assert arg not in props, f"{name} still advertises {arg}"
-            assert arg not in req, f"{name} still requires {arg}"
-    # the real args survive the strip
+def test_the_advertised_tools_and_what_hello_asks_for():
+    tools = {t["name"]: t for t in gateway_mod.TOOL_DEFS}
+    assert list(tools) == ["hello", "search", "read", "tail", "sessions",
+                           "crosstalk_log", "note", "note_update", "crosstalk_send"]
     assert "intent" in tools["crosstalk_send"]["inputSchema"]["required"]
     assert tools["hello"]["inputSchema"]["required"] == ["intent", "access"]
-    assert tools["hello"]["inputSchema"]["properties"]["access"]["enum"] == [
-        "read", "readwrite"]
-    # registry mode is untouched (peer_token still there)
-    monkeypatch.setattr(gateway_mod, "DASHBOARD_MODE", False)
-    reg = {t["name"]: t for t in gateway_mod._advertised_tools()}
-    assert "peer_token" in reg["crosstalk_send"]["inputSchema"]["properties"]
-    assert reg["hello"]["inputSchema"]["required"] == ["intent"]
-
-
-def test_stdio_transport_is_its_own_trust_boundary(monkeypatch):
-    # Over stdio there is no TCP surface and no header to forge — the process
-    # boundary is the trust boundary, so a session with no cert is still trusted.
-    monkeypatch.setattr(gateway_mod, "REQUIRE_TUNNEL_CERT", True)
-    idn = gateway_mod.extract_identity({}, {"_meta": {"openai/session": "v1/x"}})
-    assert idn["tunnel_verified"] is False
-    monkeypatch.setattr(gateway_mod, "STDIO_TRANSPORT", True)
-    assert gateway_mod.identity_trusted(idn) is True
-    monkeypatch.setattr(gateway_mod, "STDIO_TRANSPORT", False)
-    assert gateway_mod.identity_trusted(idn) is False  # HTTP path, no cert -> untrusted
+    assert tools["hello"]["inputSchema"]["properties"]["access"]["enum"] == ["read", "readwrite"]
 
 
 def test_sess_tag_never_leaks_the_raw_session():
     tag = gateway_mod.sess_tag({"openai_session": "v1/supersecretsession"})
     assert "supersecret" not in tag and len(tag) == 12
 
-
-def test_stdio_loop_serves_tools_list(tmp_path):
-    proc = subprocess.Popen(
-        [sys.executable, str(GATEWAY), "--data-dir", str(tmp_path / "d"), "stdio"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, env={"PATH": "/usr/bin:/bin", "MCP_RELAY_REQUIRE_TUNNEL_CERT": "0"})
-    try:
-        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n")
-        proc.stdin.flush()
-        resp = json.loads(proc.stdout.readline())
-        names = [t["name"] for t in resp["result"]["tools"]]
-        assert "hello" in names and "note" in names
-    finally:
-        proc.stdin.close()
-        proc.terminate()
-        proc.wait(timeout=5)
 
 GRAPH_STUB = """#!/usr/bin/env bash
 case "$1" in
@@ -408,73 +338,75 @@ esac
 """
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+class _Dashboard(BaseHTTPRequestHandler):
+    level, asked = "read", []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).asked.append((self.path, self.headers["Authorization"], body))
+        said = json.dumps({"status": "approved", "autonomy_org": "acme", "level": self.level,
+                           "bearer": "chat-token"} if self.path.endswith("/session/status")
+                          else {"status": "pending"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
+    def log_message(self, *_args):
+        pass
 
 
-def rpc(port, payload, headers=None):
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/mcp",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", **(headers or {})},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        body = resp.read()
-        return resp.status, json.loads(body) if body else None
-
-
-def call_tool(port, name, arguments, msg_id=1):
-    return rpc(port, {
-        "jsonrpc": "2.0", "id": msg_id, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
-    })[1]
-
-
-def gateway_cli(data_dir, *argv):
-    return subprocess.run(
-        [sys.executable, str(GATEWAY), "--data-dir", str(data_dir), *argv],
-        capture_output=True, text=True, check=True,
-    ).stdout
-
-
-@pytest.fixture(scope="module")
-def relay(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("relay")
-    stub = tmp / "graph-stub"
+@pytest.fixture
+def relay(tmp_path):
+    """The relay as the tunnel's child; ``call`` sends one message."""
+    stub = tmp_path / "graph-stub"
     stub.write_text(GRAPH_STUB)
     stub.chmod(0o755)
-    data_dir = tmp / "data"
-    port = free_port()
+    _Dashboard.level, _Dashboard.asked = "read", []
+    dashboard = HTTPServer(("127.0.0.1", 0), _Dashboard)
+    threading.Thread(target=dashboard.serve_forever, daemon=True).start()
     proc = subprocess.Popen(
-        [sys.executable, str(GATEWAY), "--data-dir", str(data_dir), "run", "--port", str(port)],
-        env={"PATH": "/usr/bin:/bin", "GRAPH_BIN": str(stub)},
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
-    for _ in range(50):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1):
-                break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        pytest.fail("relay did not start")
-    yield {"port": port, "data_dir": data_dir}
+        [sys.executable, str(GATEWAY), "--data-dir", str(tmp_path / "data"), "stdio"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env={"PATH": "/usr/bin:/bin", "GRAPH_BIN": str(stub), "MCP_RELAY_SERVICE_TOKEN": "service",
+             "MCP_RELAY_DASHBOARD_URL": f"http://127.0.0.1:{dashboard.server_address[1]}"})
+
+    def call(method, params=None, *, msg_id=1):
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}}) + "\n")
+        proc.stdin.flush()
+        while True:
+            line = json.loads(proc.stdout.readline())
+            if line.get("id") == msg_id:
+                return line
+
+    def tool(name, session="v1/chat", **arguments):
+        meta = {"openai/session": session} if session else {}
+        return call("tools/call", {"name": name, "arguments": arguments, "_meta": meta})
+
+    call.tool, call.proc, call.data = tool, proc, tmp_path / "data"
+    yield call
+    proc.stdin.close()
     proc.terminate()
     proc.wait(timeout=5)
+    dashboard.shutdown()
+    dashboard.server_close()
 
 
-def test_health(relay):
-    with urllib.request.urlopen(f"http://127.0.0.1:{relay['port']}/healthz") as resp:
-        assert json.loads(resp.read())["ok"] is True
+@pytest.mark.parametrize("env", [{}, {"MCP_RELAY_DASHBOARD_URL": "https://d"}, {"MCP_RELAY_SERVICE_TOKEN": "t"}])
+def test_without_a_dashboard_to_decide_it_does_not_start(tmp_path, env):
+    done = subprocess.run([sys.executable, str(GATEWAY), "--data-dir", str(tmp_path), "stdio"], input="",
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **env}, timeout=20)
+    assert done.returncode == 2 and "refusing to run" in done.stderr
+
+
+@pytest.mark.parametrize("command", ["run", "peers", "approve", "revoke"])
+def test_stdio_is_the_only_way_in(command):
+    done = subprocess.run([sys.executable, str(GATEWAY), command], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 2 and "invalid choice" in done.stderr
 
 
 def test_server_discover(relay):
-    _, resp = rpc(relay["port"], {"jsonrpc": "2.0", "id": 1, "method": "server/discover"})
-    result = resp["result"]
+    result = relay("server/discover")["result"]
     # DiscoverResult required fields (2026-07-28): supportedVersions (NOT
     # protocolVersions), capabilities, cacheScope, resultType, ttlMs.
     assert "2026-07-28" in result["supportedVersions"]
@@ -486,132 +418,49 @@ def test_server_discover(relay):
     assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "autonomy-mcp-relay"
 
 
-def test_legacy_initialize(relay):
-    _, resp = rpc(relay["port"], {
-        "jsonrpc": "2.0", "id": 2, "method": "initialize",
-        "params": {"protocolVersion": "2025-06-18",
-                   "clientInfo": {"name": "test", "version": "0"}},
-    })
-    assert resp["result"]["protocolVersion"] == "2025-06-18"
-
-
-def test_notification_gets_202(relay):
-    status, body = rpc(relay["port"], {"jsonrpc": "2.0", "method": "notifications/initialized"})
-    assert status == 202
-    assert body is None
+def test_legacy_initialize_and_a_notification_without_an_answer(relay):
+    relay.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    said = relay("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "test", "version": "0"}})
+    assert said["result"]["protocolVersion"] == "2025-06-18"
 
 
 def test_tools_list(relay):
-    _, resp = rpc(relay["port"], {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
-    result = resp["result"]
-    names = [t["name"] for t in result["tools"]]
-    assert names == ["hello", "search", "read", "tail", "sessions",
-                     "crosstalk_log", "note", "note_update", "crosstalk_send"]
-    assert result["ttlMs"] > 0
-    assert result["cacheScope"] == "private"
-    for tool in result["tools"]:
-        assert tool["inputSchema"]["type"] == "object"
+    result = relay("tools/list")["result"]
+    assert result["tools"] == gateway_mod.TOOL_DEFS
+    assert result["ttlMs"] > 0 and result["cacheScope"] == "private"
 
 
-def test_header_mismatch_rejected(relay):
-    _, resp = rpc(relay["port"],
-                  {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
-                  headers={"Mcp-Method": "tools/call"})
-    assert resp["error"]["code"] == -32020
-
-
-def test_unauthed_call_is_tool_error(relay):
-    resp = call_tool(relay["port"], "search", {"query": "anything"})
-    assert resp["result"]["isError"] is True
-    assert resp["result"]["structuredContent"]["error"] == "not_authorized"
-
-
-def test_peer_lifecycle_and_scopes(relay):
-    port, data_dir = relay["port"], relay["data_dir"]
-
-    # 1. hello -> pending
-    resp = call_tool(port, "hello", {"peer_name": "test-peer"})
-    assert resp["result"]["structuredContent"]["status"] == "pending"
-
-    # 2. operator approves read+send only
-    out = gateway_cli(data_dir, "approve", "test-peer", "--scopes", "read,send")
-    assert "Approved 'test-peer'" in out
-
-    # 3. hello again -> token
-    resp = call_tool(port, "hello", {"peer_name": "test-peer"})
-    sc = resp["result"]["structuredContent"]
-    assert sc["status"] == "approved"
-    token = sc["peer_token"]
-    assert len(token) == 48
-
-    # 4. read-scope tool works
-    resp = call_tool(port, "search", {"peer_token": token, "query": "tunnel"})
-    assert resp["result"]["isError"] is False
-    assert resp["result"]["structuredContent"]["results"][0]["source_id"] == "abc-123"
-
-    # 5. send-scope tool works, message is attributed
-    resp = call_tool(port, "crosstalk_send",
-                     {"peer_token": token, "session": "auto-0808-230541", "message": "hi"})
-    assert resp["result"]["isError"] is False
-
-    # 6. write-scope tool denied
-    resp = call_tool(port, "note", {"peer_token": token, "text": "should fail"})
-    assert resp["result"]["isError"] is True
-    assert resp["result"]["structuredContent"]["error"] == "scope_denied"
-
-    # 7. extend scopes -> note now works
-    gateway_cli(data_dir, "approve", "test-peer", "--scopes", "read,send,write")
-    resp = call_tool(port, "note", {"peer_token": token, "text": "kept insight"})
-    assert resp["result"]["isError"] is False
-
-    # 8. revoke -> token dead
-    gateway_cli(data_dir, "revoke", "test-peer")
-    resp = call_tool(port, "search", {"peer_token": token, "query": "tunnel"})
-    assert resp["result"]["isError"] is True
-
-
-def test_bad_session_ident_rejected(relay):
-    gateway_cli(relay["data_dir"], "approve", "ident-peer", "--scopes", "read,send")
-    resp = call_tool(relay["port"], "hello", {"peer_name": "ident-peer"})
-    token = resp["result"]["structuredContent"]["peer_token"]
-    resp = call_tool(relay["port"], "crosstalk_send",
-                     {"peer_token": token, "session": "--evil-flag", "message": "x"})
-    assert resp["result"]["isError"] is True
+def test_a_chat_reads_with_the_dashboards_yes_and_not_without_an_identity(relay):
+    said = relay.tool("search", query="tunnel")["result"]
+    assert said["isError"] is False and said["structuredContent"]["results"][0]["source_id"] == "abc-123"
+    path, token, body = _Dashboard.asked[-1]
+    assert path == "/api/mcp/session/status" and token == "Bearer service" and body == {"openai_session": "v1/chat"}
+    asked = len(_Dashboard.asked)
+    refused = relay.tool("search", session=None, query="tunnel")["result"]
+    assert refused["structuredContent"]["error"] == "not_authorized" and len(_Dashboard.asked) == asked
+    assert "v1/chat" not in (relay.data / "relay.jsonl").read_text()
 
 
 def test_unknown_tool(relay):
-    resp = call_tool(relay["port"], "does_not_exist", {})
-    assert resp["error"]["code"] == -32602
+    assert relay.tool("does_not_exist")["error"]["code"] == -32602
 
 
 def test_note_update_revises_through_the_real_call_path(relay):
-    """ChatGPT could create notes but not revise one. note_update sends the
-    complete revised body on stdin to `graph note update <id> -c -` (a new
-    version; earlier ones stay readable), needs write scope, and refuses an id
-    that is not a note id (no argv flag injection)."""
-    port, data_dir = relay["port"], relay["data_dir"]
-    call_tool(port, "hello", {"peer_name": "reviser"})
-    gateway_cli(data_dir, "approve", "reviser", "--scopes", "read")
-    token = call_tool(port, "hello", {"peer_name": "reviser"})["result"]["structuredContent"]["peer_token"]
-
-    denied = call_tool(port, "note_update",
-                       {"peer_token": token, "source_id": "8811f592-84b", "text": "v2"})
-    assert denied["result"]["structuredContent"]["error"] == "scope_denied"
-
-    gateway_cli(data_dir, "approve", "reviser", "--scopes", "read,write")
-    ok = call_tool(port, "note_update", {
-        "peer_token": token, "source_id": "8811f592-84b",
-        "text": "Revised body\nwith a second line",
-    })
-    assert ok["result"]["isError"] is False, ok
-    out = ok["result"]["structuredContent"]["result"]
-    assert out.startswith("note updated: 8811f592-84b author=chatgpt:reviser")
+    """The complete revised body goes on stdin to `graph note update <id> -c -`
+    (a new version; earlier ones stay readable). It needs write access and
+    refuses an id that is not a note id (no argv flag injection)."""
+    note = {"source_id": "8811f592-84b", "text": "Revised body\nwith a second line"}
+    assert relay.tool("note_update", **note)["result"]["structuredContent"]["error"] == "not_authorized"
+    _Dashboard.level = "readwrite"
+    ok = relay.tool("note_update", **note)["result"]
+    assert ok["isError"] is False, ok
+    out = ok["structuredContent"]["result"]
+    assert out.startswith("note updated: 8811f592-84b author=chatgpt:")
     assert "body=Revised body\nwith a second line" in out
-
     for bad in ("--force", "../etc", "8811f592 --tags x", ""):
-        refused = call_tool(port, "note_update",
-                            {"peer_token": token, "source_id": bad, "text": "x"})
-        assert refused["result"]["isError"] is True, bad
+        assert relay.tool("note_update", source_id=bad, text="x")["result"]["isError"] is True, bad
+    for bad in ("--evil-flag", ""):
+        assert relay.tool("tail", session=bad)["result"]["isError"] is True, bad
 
 
 def test_stdio_tells_a_stale_client_to_refetch_until_it_does(tmp_path):
@@ -626,7 +475,7 @@ def test_stdio_tells_a_stale_client_to_refetch_until_it_does(tmp_path):
         return subprocess.Popen(
             [sys.executable, str(GATEWAY), "--data-dir", str(data), "stdio"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, env={"PATH": "/usr/bin:/bin", "MCP_RELAY_REQUIRE_TUNNEL_CERT": "0"})
+            text=True, env={"PATH": "/usr/bin:/bin", "MCP_RELAY_DASHBOARD_URL": "https://d", "MCP_RELAY_SERVICE_TOKEN": "t"})
 
     def send(proc, msg_id, method):
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method}) + "\n")
