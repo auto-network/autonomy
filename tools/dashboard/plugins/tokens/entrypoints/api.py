@@ -460,6 +460,8 @@ async def get_screen(request: Request) -> JSONResponse:
                       absent=week.settled_work(rows or (), machines=silent, readings=readings),
                       controls=week.controls_of(uses, label_of=label_of, machine=next(m["label"] for m in machines if m["local"])))
     size, known = days.pop("week"), days.pop("sizes")
+    results = await asyncio.to_thread(_librarian_results, bounds) if days["local"] else {}
+    days["local"] = [{**row, **({"results": results[row["id"]]} if row["id"] in results else {})} for row in days["local"]]
     running_on = {m["label"] for m in what_runs["machines"] if m["reachable"]}
     return JSONResponse({
         "at": now, "machines": [{"label": m["label"], "missing": [part for part, there in (("days", m.get("data")), ("working", m["label"] in running_on)) if not there]} for m in asked],
@@ -467,6 +469,16 @@ async def get_screen(request: Request) -> JSONResponse:
         **days, "working": what_runs["by_kind"],
         "history": None if rows is None else history.build(rows, today=datetime.fromtimestamp(now, timezone.utc).date(), week=size, sizes=known,
                                                           plan_of=lambda account: (accounts.get(account) or {}).get("alias"))})
+
+
+def _librarian_results(bounds: list[float]) -> dict[str, list[dict[str, int]]]:
+    """How often each librarian was right; the page stands without it."""
+    from tools.dashboard.plugins.librarians import days
+    try:
+        return days.results_here(bounds)
+    except Exception:  # noqa: BLE001
+        logger.warning("tokens: the librarians' results could not be read", exc_info=True)
+        return {}
 
 
 def _plan_here(account: str, begins: float, read_at: float, now: float) -> dict[str, Any]:

@@ -76,7 +76,7 @@
  </section></div></div>
  <div class="foot">
   <button class="go" data-part="working" @click="show('working')"><span x-text="W.working"></span><span class="n"><template x-for="k in kinds" :key="k.f"><span style="margin-left:14px"><span class="dot" :style="'--c:var('+k.c+')'"></span><span x-text="working[k.f]"></span></span></template></span></button>
-  <template x-for="l in local" :key="l.id"><div class="go" style="cursor:default"><span><span x-text="l.label"></span> <span class="sub sm" x-text="W.here"></span></span><span class="n" x-text="W.minutes(l.minutes[day])"></span></div></template>
+  <template x-for="l in local" :key="l.id"><div class="go" style="cursor:default"><span><span x-text="l.label"></span> <span class="sub sm" x-show="!W.results((l.results||[])[day])" x-text="W.here"></span><div class="sub sm" data-part="results" x-show="W.results((l.results||[])[day])" x-text="W.results((l.results||[])[day])"></div></span><span class="n" x-text="W.minutes(l.minutes[day])"></span></div></template>
   <button class="go" data-part="history" x-show="history" @click="show('history')"><span x-text="W.history"></span><span class="sub">›</span></button>
  </div>
 </div></template>

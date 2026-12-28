@@ -84,7 +84,9 @@ STATE = {
     "estimated": True, "week_known": True,
     "days": [{"at": MIDNIGHT - (6 - d) * DAY, "sessions": round(total(SESSIONS, d) + .2, 2), "background": total(AGENTS, d), "unknown": .5 if d == 0 else 0, "calls": 900 + d, "uncounted": 12 if d == 5 else 0, "hours": day_hours(d)} for d in range(7)],
     "background": {"agents": AGENTS, "most_in_a_day": 5.4}, "sessions": SESSIONS, "others": {"n": 3, "used": [.2] * 7},
-    "local": [{"id": "voice.dictation", "label": "Dictation", "minutes": [12, 31, 8, 4, 25, 38, 42.4]}],
+    "local": [{"id": "voice.dictation", "label": "Dictation", "minutes": [12, 31, 8, 4, 25, 38, 42.4]},
+              {"id": "librarian.secrets", "label": "Password librarian", "minutes": [0, 0, 0, 0, 6, 9, 11.2],
+               "results": [{"found": 0, "right": 0, "wrong": 0}] * 4 + [{"found": 2, "right": 2, "wrong": 0}, {"found": 1, "right": 0, "wrong": 0}, {"found": 3, "right": 2, "wrong": 1}]}],
     "working": {"sessions": 8, "background": 1, "hours": hours()},
     "history": {"month": {"bars": bars([1797984000 - (29 - i) * DAY - DAY for i in range(30)]), "by": PARTS}, "year": {"bars": bars([1767225600 + int(30.44 * DAY) * i for i in range(12)]), "by": PARTS}}}
 

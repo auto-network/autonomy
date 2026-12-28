@@ -95,7 +95,7 @@ def many_done(rows: list[dict]) -> str:
 ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, many="{n} passwords found in session logs",
           line=lambda row: f"{noun(row)} \u00b7 {session(row)}",
           effect="Change this password first: backups and the AI provider keep their copies. Redacting removes it from the session logs on your computers.",
-          many_effect="Change these passwords first: backups and the AI provider keep their copies. The selected ones are redacted, the others count as no passwords.",
+          many_effect="Change these passwords first: backups and the AI provider keep their copies. The selected ones are redacted, the others are treated as not being passwords.",
           many_done=many_done,
           yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown,
           now=redact.now)

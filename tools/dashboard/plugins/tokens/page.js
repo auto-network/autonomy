@@ -11,7 +11,7 @@ window.TOKENS_WORDS = {
     'Calls you pay for one by one, and work on your own computer, are not in it.'],
   used: function (v) { return v + ' used'; }, left: function (v) { return v + ' left'; }, resets: function (v) { return 'resets in ' + v; }, most: function (v) { return 'at most ' + v + ' a day'; },
   runs: function (n) { return n + (n === 1 ? ' run' : ' runs'); }, runsOf: function (n, most) { return most ? n + ' of ' + most + ' runs' : n + (n === 1 ? ' run' : ' runs'); },
-  minutes: function (n) { return Math.round(n) + ' min'; }, more: function (n) { return n + ' more'; }, others: 'Others', none: 'Nothing',
+  minutes: function (n) { return Math.round(n) + ' min'; }, results: function (r) { return !r || !r.found && !r.right && !r.wrong ? '' : [r.found + ' found', r.right + r.wrong ? r.right + ' confirmed' : '', r.wrong ? r.wrong + ' wrong' : ''].filter(Boolean).join(' \u00b7 '); }, more: function (n) { return n + ' more'; }, others: 'Others', none: 'Nothing',
   today: 'Today', yesterday: 'Yesterday', thisMonth: 'This month', working: 'Working now', history: 'History', here: 'on your computer',
   perHour: 'At most an hour', perDay: 'At most a day', lower: 'Lower', raise: 'Raise', stop: 'Stop', resume: 'Start again',
   without: { 'bead.build': 'Tasks wait in line while this is stopped.', 'summary.question-review': 'Questions reach you unchecked while this is stopped.',

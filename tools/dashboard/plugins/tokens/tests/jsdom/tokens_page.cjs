@@ -43,6 +43,9 @@ async function open(answer) {
   const march = p.w.eval("tokensPage()").midnights(new Date(2027, 2, 16, 12));
   check("the day the clock changes in has 23 hours", (march[5] - march[4]) / 3600 === 23 && march.length === 8);
   check("today: sessions and background, and the most of it in a day", /^Today Estimated 7\.2% of your weekly limits 1 day 7 days 30 days 8% Thu .* Wed Your sessions 6\.6% Background at most 5\.4% a day 0\.6%$/.test(p.text('[data-part="use"]')));
+  { const W = p.w.eval("TOKENS_WORDS"), shown = [...p.w.document.querySelectorAll('[data-part="results"]')].map((e) => e.style.display === "none" ? "" : e.textContent);
+    check("a librarian's line says how often it was right; other local work has none", shown.join() === ",3 found \u00b7 2 confirmed \u00b7 1 wrong");
+    check("and nothing when there is nothing to say", W.results(undefined) === "" && W.results({ found: 0, right: 0, wrong: 0 }) === "" && W.results({ found: 1, right: 0, wrong: 0 }) === "1 found"); }
   check("once, that it is an estimate", (p.text(".tk").match(/Estimated/g) || []).length === 1);
   check("what is used of each", /Work resets in 5 days 33% used \| Personal resets in 30 hours 79% used \| Codex No reading$/.test(p.text('[data-part="left"] .r')));
   check("background work, the heaviest first", /^Checks for private information 0\.4% 48 of 300 runs \| /.test(p.text('[data-part="background"] .r')) && /Question reviews <\$0\.01 38 of 400 runs$/.test(p.text('[data-part="background"] .r')));
