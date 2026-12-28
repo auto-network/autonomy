@@ -19,65 +19,54 @@ ChatGPT (Developer Mode connector, Tunnel mode)
    │  MCP JSON-RPC
    ▼
 OpenAI control plane  ←──outbound long-poll──  tunnel-client daemon
-                                                   │ http
+                                                   │ stdin / stdout
                                                    ▼
-                                        gateway.py  127.0.0.1:8787/mcp
+                                        gateway.py stdio  ── /api/mcp/* ──> dashboard
                                                    │ subprocess
                                                    ▼
-                                               graph CLI → graph.db
+                                               graph CLI ──────────────> dashboard
 ```
 
 - `gateway.py` — stdlib-only stateless MCP server (spec 2026-07-28, plus the
-  legacy `initialize` handshake for older clients). Plain JSON responses, no
-  SSE. Binds loopback only.
+  legacy `initialize` handshake for older clients). It is the tunnel-client's
+  child and listens nowhere.
 - `tunnel-client` — OpenAI's open-source daemon (github.com/openai/tunnel-client);
   authenticates outbound to the control plane with a runtime API key. The MCP
   server is reachable **only** while this daemon runs.
 
-## Peer model — one approval per peer, not per message
+## Who may do what: the dashboard decides
 
-1. ChatGPT calls the `hello` tool with a stable `peer_name` → peer is created
-   **pending**, a CrossTalk broadcast alerts live sessions.
-2. Operator approves once:
-   `python3 tools/mcp_relay/gateway.py approve <peer> --scopes read,send[,write]`
-3. ChatGPT calls `hello` again → receives its `peer_token`, passes it on every
-   later call. Scope classes: `read` (search/read/tail/sessions/crosstalk_log),
-   `write` (note), `send` (crosstalk_send).
-4. `revoke <peer>` kills the token immediately.
+1. A chat calls `hello` with its intent and the access it needs. The operator
+   approves it once, with an organization, `read` or `readwrite`, and an end.
+2. Every later call asks the dashboard about the chat, known by the
+   `openai/session` that the tunnel stamps. Nothing the model types counts.
+3. The first message to each session waits for the operator, who sees its words.
 
-Registry + call log live in `--data-dir` (default `data/mcp_relay/`,
-gitignored; tokens never belong in git). The peer layer is allowlisting on top
-of the tunnel's primary trust boundary (your OpenAI org), not a substitute
-for it.
+Without a dashboard to decide, the relay doesn't start. The call log lies in
+`--data-dir` (default `data/mcp_relay/`, gitignored) and never holds the
+session identity.
 
 ## Tools exposed
 
 | Tool | Scope | Backing command |
 |------|-------|-----------------|
-| `hello` | — | peer registration/token pickup |
+| `hello` | — | asks the operator for access |
 | `search` | read | `graph search <q> --json` (deduped per source) |
 | `read` | read | `graph read <id> --max-chars N` |
 | `tail` | read | `graph tail <session> N` |
 | `sessions` | read | `graph sessions --status --topics` |
-| `crosstalk_log` | read | `graph crosstalk --since D` |
+| `crosstalk_log` | read | the chat's own waiting messages, from the dashboard |
 | `note` | write | `graph note ... --author chatgpt:<peer> --tags chatgpt,...` |
-| `crosstalk_send` | send | `graph crosstalk send <session> "[from ChatGPT peer …] msg"` |
+| `note_update` | write | `graph note update <id> -c -` |
+| `crosstalk_send` | send | the dashboard delivers it, from the chat's own name |
 
-Notes written by ChatGPT are always tagged `chatgpt` and authored
-`chatgpt:<peer>`; CrossTalk messages are prefixed with their origin so
-receiving sessions know the sender is external.
+Notes written by ChatGPT are always tagged `chatgpt` and authored `chatgpt:<chat>`.
 
 ## Running
 
-```bash
-# server (loopback)
-python3 tools/mcp_relay/gateway.py run [--port 8787] [--data-dir DIR]
-
-# peer administration
-python3 tools/mcp_relay/gateway.py peers
-python3 tools/mcp_relay/gateway.py approve <peer> --scopes read,send
-python3 tools/mcp_relay/gateway.py revoke <peer>
-```
+The compose service `mcp-relay` runs it (`deploy/relay.sh`): the tunnel-client
+starts `gateway.py stdio` as its child, with `MCP_RELAY_DASHBOARD_URL` and
+`MCP_RELAY_SERVICE_TOKEN`.
 
 Env: `GRAPH_BIN` (default `graph`), `GRAPH_TIMEOUT` (default 45s).
 
@@ -98,11 +87,6 @@ mode) **while the daemon is running**.
 - Stateless: no sessions, no handshake; `server/discover` implemented;
   `resultType`/`_meta.serverInfo` stamped on every result; `tools/list`
   carries `ttlMs`/`cacheScope`.
-- `Mcp-Method`/`Mcp-Name` headers validated when present (HeaderMismatch
-  `-32020`), tolerated when absent (older clients).
-- Unknown GET paths return **404** deliberately: tunnel-client probes for
-  OAuth protected-resource metadata and treats 404-on-all-candidates as
-  "plain no-auth MCP server"; a 405 keeps readiness degraded.
 
 ## Tests
 
@@ -111,5 +95,5 @@ python3 -m pytest tools/mcp_relay/test_gateway.py -q
 ```
 
 L1, hermetic: runs the real server subprocess against a stubbed `graph`
-binary; covers spec plumbing, the peer lifecycle, scope gating, and argv
+binary and dashboard; covers spec plumbing, authorization, scope gating, and argv
 injection guards.
