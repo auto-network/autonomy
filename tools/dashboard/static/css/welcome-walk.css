@@ -47,8 +47,6 @@
 .wk-steps i svg { display: block; width: 19px; height: 19px; }
 .wk-steps b { display: block; padding-top: 5px; font: 500 18px/24px var(--ob-sans); color: var(--ob-ink); }
 .wk-steps div > span { display: block; margin-top: 2px; font: 16.5px/1.45 var(--ob-sans); color: var(--ob-ink2); overflow-wrap: anywhere; }
-.wk-trail { margin: -4px 0 18px; }
-.welcome.ob-theme .wk-trail button { min-height: 44px; padding: 0 15px !important; border: 0 !important; border-radius: 22px !important; background: var(--ob-bg2) !important; box-shadow: none !important; color: var(--ob-ink) !important; font: 600 15px var(--ob-sans) !important; }
 .wk-cards { display: grid; gap: 12px; margin: 26px 0 0; }
 .wk-ways { gap: 10px; margin-top: 20px; }
 .welcome.ob-theme .wk .wk-cards button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 60px; margin: 0; padding: 17px 18px !important; text-align: left; border: 0 !important; border-radius: 20px !important; background: var(--ob-bg2) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; color: var(--ob-ink) !important; white-space: normal; }
@@ -67,9 +65,22 @@
 .wk-plain .wk-small { margin-top: 9px; font-size: 15px; color: var(--ob-ink2); }
 .wk-address { position: sticky; top: -1.5rem; z-index: 3; margin: 16px 0 0; padding: 15px 18px 13px; border-radius: 18px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1.5px var(--ob-act), 0 12px 20px -12px var(--ob-bg); }
 .wk-address small { display: block; font: 600 14px/1.3 var(--ob-sans); color: var(--ob-ink2); }
-.wk-address b { display: block; margin: 5px 0 0; font: 600 26px/1.3 var(--ob-sans); letter-spacing: -.01em; color: var(--ob-ink); overflow-wrap: anywhere; }
-.wk-address .on { color: var(--ob-mark); }
-.wk-address .none { color: var(--ob-ink3); }
+.wk-address b { display: block; margin: 5px 0 0; font: 600 clamp(20px, 6.6vw, 26px)/1.3 var(--ob-sans); letter-spacing: -.01em; color: var(--ob-ink); overflow-wrap: anywhere; }
+.wk-half, .wk-bit { display: inline-block; max-width: 100%; vertical-align: top; }
+/* The four parts in their colours, the same at the field and in the address; the
+   one being edited is underlined. The computer keeps the colour of the text, and
+   subdomain and domain, which belong together, are two of a kind. */
+.welcome.ob-theme { --p-name: #5A4FE0; --p-word: #0B7A6F; --p-base: #1B6C93; }
+@media (prefers-color-scheme: dark) { .welcome.ob-theme { --p-name: #ABA3FF; --p-word: #72D8C6; --p-base: #84C9F0; } }
+.wk-address .wk-p-name { color: var(--p-name); }
+.wk-address .wk-p-word { color: var(--p-word); }
+.wk-address .wk-p-base { color: var(--p-base); }
+.wk-address .none { opacity: .6; }
+.wk-address .on { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 6px; text-decoration-skip-ink: none; }
+.wk-field label[class^="wk-p-"]:before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--ob-ink); }
+.wk-field label.wk-p-name:before { background: var(--p-name); }
+.wk-field label.wk-p-word:before { background: var(--p-word); }
+.wk-field label.wk-p-base:before { background: var(--p-base); }
 .wk-address p { margin: 5px 0 0; font: 15px/1.4 var(--ob-sans); color: var(--ob-ink3); }
 .wk-address p.ok { color: var(--ob-ok); }
 .wk-address p.bad { color: var(--ob-al); }

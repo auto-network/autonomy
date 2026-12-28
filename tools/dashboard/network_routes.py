@@ -4600,7 +4600,7 @@ def _remote_access_org(request: Request) -> tuple[str | None, JSONResponse | Non
 async def get_remote_access_name(request: Request) -> JSONResponse:
     """The person's own name on the network (own_name.py). Without ``name``:
     ``{domain, domains, state: not_asked|ready|unknown, suggested, mine}``,
-    ``suggested`` made from ``for``, the person's name; with it whether that one
+    ``suggested`` made from ``for``, the person's name, and ``machine``, this computer's; with it whether that one
     can be had under ``domain`` (the first of them when it isn't said): ``{name, domain, address, state:
     free|yours|taken|refused|not_asked|unknown, reason, mine}``. Always 200.
     ``not_asked``: before the person's yes to the network."""
@@ -4616,6 +4616,10 @@ async def get_remote_access_name(request: Request) -> JSONResponse:
         answer = await asyncio.to_thread(*(
             (own_name.check, asked["name"], asked.get("domain")) if asked.get("name")
             else (own_name.state, asked.get("for"))))
+        if not asked.get("name"):
+            from tools.dashboard import remote_access
+
+            answer = {**answer, "machine": await asyncio.to_thread(remote_access.default_machine_label)}
     except ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})

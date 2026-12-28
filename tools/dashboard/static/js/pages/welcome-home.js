@@ -21,8 +21,9 @@
     homeLooks: 0,              // how often the records were asked for: every 30 s, for ten minutes
     homeUnasked: false,        // the last look got no answer: nothing is known of the records
     homeCopied: '',
+    homeSilent: false,         // the dashboard gave no answer, twice
+    homeGone: false,           // the page was left
     homeFocus: '',             // the part of the address being edited: 'name', 'word', 'base', 'machine'
-    homeLooked: false,         // the domains were asked for since the network was chosen
 
     homeBases() {
       return this.reachEndings().map(base).filter(function (b, i, all) { return all.indexOf(b) === i; });
@@ -42,6 +43,7 @@
         { id: 'base', text: own ? this.homeOwnTyped() || 'example.com' : this.homeBase(), none: own && !this.homeOwnTyped() }]
         .map(function (p, i, all) { return Object.assign(p, { on: p.id === f, dot: i < all.length - 1 }); });
     },
+    homeHalves() { var p = this.homeParts(); return [p.slice(0, 2), p.slice(2)]; },
     // ── one's own domain ──
     homeOwnPart(v) { return String(v || '').trim().toLowerCase(); },
     homeOwnTyped() { return this.homeOwnPart(this.homeOwn).replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, ''); },
@@ -126,20 +128,26 @@
       if (!this.reachChoice) return 'way';
       if (this.reachChoice !== 'autonomy') return this.reachChoice === 'local' ? 'local' : 'vpn';
       if (this.homePanel) return this.homePanel;
-      return !this.names && !this.homeLooked ? 'wait' : 'address';
-    },
-    homeWayLabel() {
-      return { autonomy: 'Autonomy Network', tailscale: 'Tailscale / Private VPN', local: 'Local machine only' }[this.reachChoice] || '';
+      return this.names ? 'address' : 'wait';
     },
     // Which domains there are is known before the address is drawn.
     async homeWay(way) {
       this.reachError = '';
       this.homeKind = 'free';
       this.homePanel = '';
-      this.homeLooked = false;
       this.reachChoice = way;
       this.walkTop();
-      if (way === 'autonomy' && !this.names) { await this.loadNames(); this.homeLooked = true; }
+      // They were asked for while the name was typed. Without an answer nothing
+      // is shown that looks like one: it is asked again until the dashboard is back.
+      this.homeSilent = false;
+      for (var i = 0; way === 'autonomy' && !this.names && this.reachChoice === way && !this.homeGone; i++) {
+        await this.loadNames();
+        if (this.names) break;
+        this.homeSilent = i > 0;
+        await new Promise((go) => (this.later || setTimeout)(go, 2000));
+      }
+      this.homeSilent = false;
+      if (this.reachChoice !== way) return;
       // It begins with home, where the network has it.
       if (way === 'autonomy' && !this.reachUnder && !this.homeMine()) {
         var begins = this.homeEnding(this.homeBase());
@@ -151,6 +159,14 @@
       this.homeKind = kind;
     },
     homeFree() { this.homeKind = 'free'; this.homePanel = ''; this.homeKeepOwn(false); this.walkTop(); },
+    // One step back, by the arrow at the top: out of a page of its own to the
+    // address, and from there to the three ways.
+    homeStepBack() {
+      if (this.reachBusy || !this.homePanel) return this.homeBack();
+      this.homePanel = '';
+      this.homeKeepOwn(false);
+      this.reachError = '';
+    },
     homeBack() {
       if (this.reachBusy) return;
       this.reachError = '';

@@ -4,9 +4,11 @@
 {%- macro ico(d) -%}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ d|safe }}</svg>{%- endmacro %}
 {%- set ok = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'|safe %}
 {%- set on = "ready && !comeBack && !fleetEnrollment && !fleetSync"|safe %}
-{%- macro address(parts) -%}
+{# An address in two halves: computer and account, then subdomain and domain. Each stays on one line as long as it fits. #}
+{%- macro bits(halves) -%}<template x-for="(half, i) in {{ halves }}" :key="i"><span class="wk-half"><template x-for="part in half" :key="part.id"><span class="wk-bit"><span :class="['wk-p-' + part.id, part.on ? 'on' : '', part.none ? 'none' : '']" x-text="part.text"></span><span x-show="part.dot">.</span></span></template></span></template>{%- endmacro %}
+{%- macro address(halves) -%}
 <div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
-  <b data-testid="welcome-reach-summary"><template x-for="(part, i) in {{ parts }}" :key="i"><span><span x-text="part"></span><wbr></span></template></b></div>
+  <b data-testid="welcome-reach-summary">{{ bits(halves) }}</b></div>
 {%- endmacro %}
 {%- macro told() -%}
 <div class="wk-told" x-show="staying() && reachLiveElsewhere()" role="status" data-testid="welcome-address-ready">
@@ -58,7 +60,6 @@
 <!-- ── 1 · how one connects ── -->
 <template x-if="{{ on }} && walkScreen() === 'reach'">
   <div class="wk" data-testid="welcome-step-reach">
-    <nav class="wk-trail" x-show="reachChoice" x-cloak data-testid="welcome-home-trail" aria-label="Your choices"><button type="button" :disabled="reachBusy" @click="homeBack()" x-text="homeWayLabel()"></button></nav>
     <template x-if="homeScreen() === 'way'"><div>
       <h1>Connecting to<br><em>your dashboard</em></h1>
       <p class="wk-lede">Choose how you will securely access your agents and your data from anywhere.</p>
@@ -67,49 +68,52 @@
         <button type="button" data-testid="welcome-reach-tailscale" @click="homeWay('tailscale')"><i><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><g fill-opacity=".34"><circle cx="5" cy="5" r="2.500"/><circle cx="12" cy="5" r="2.500"/><circle cx="19" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/></g><circle cx="5" cy="12" r="2.500"/><circle cx="12" cy="12" r="2.500"/><circle cx="19" cy="12" r="2.500"/><circle cx="12" cy="19" r="2.500"/></svg></i><b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span></button>
         <button type="button" data-testid="welcome-reach-local" @click="homeWay('local')"><i>{{ ico('<rect x="4.500" y="5" width="15" height="10.500" rx="1.500"/><path d="M2.500 19h19"/>') }}</i><b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span></button>
       </div></div></template>
-    <template x-if="homeScreen() === 'wait'"><p class="wk-lede" data-testid="welcome-home-wait">One moment…</p></template>
+    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait" x-show="!homeSilent">One moment…</p>
+      <div class="wk-told" role="alert" x-show="homeSilent" x-cloak data-testid="welcome-silent"><b>This page has lost its connection to Autonomy.</b><p>It tries again by itself.</p></div></div></template>
 
     <template x-if="homeScreen() === 'address'"><div data-testid="welcome-reach-names">
-      <h1>Choose your address</h1>
+      <h1>Choose your <em>address</em></h1>
       <div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
-        <b data-testid="welcome-reach-opens"><template x-for="part in homeParts()" :key="part.id"><span><span :class="{ on: part.on, none: part.none }" x-text="part.text"></span><span x-show="part.dot">.</span><wbr></span></template></b>
+        <b data-testid="welcome-reach-opens">{{ bits('homeHalves()') }}</b>
         <p id="welcome-reach-name-check" role="status" :class="homeTone()" x-show="homeSays()" x-text="homeSays()" data-testid="welcome-reach-name-check"></p></div>
+      <button type="button" class="secondary wk-again" x-show="homeKind === 'free' && reachFreeName" x-cloak data-testid="welcome-reach-free-name" @click="useFreeName()" x-text="'Use ' + reachFreeName"></button>
       <div class="wk-tabs" role="radiogroup" aria-label="Address">
         <template x-for="k in [['free', 'Free', ''], ['premium', 'Premium', '$1.99 a year'], ['own', 'Your domain', '']]" :key="k[0]"><button type="button" role="radio" :aria-checked="String(homeKind === k[0])" :data-testid="'welcome-home-' + k[0]" @click="homeTab(k[0])"><b x-text="k[1]"></b><small x-show="k[2]" x-text="k[2]"></small></button></template></div>
       <template x-if="homeKind === 'free'"><div>
-        <div class="wk-field"><label for="welcome-reach-name">Your name</label>
+        <div class="wk-field"><label for="welcome-reach-machine" class="wk-p-machine">Computer name</label>
+          <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-field"><label for="welcome-reach-name" class="wk-p-name">Account name</label>
           <input id="welcome-reach-name" class="wk-in" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" @focus="homeFocus = 'name'" @blur="homeFocus = ''" :readonly="homeMine()" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check"></div>
         <div class="wk-under">
-          <div class="wk-field"><label for="welcome-reach-word">Subdomain</label>
+          <div class="wk-field"><label for="welcome-reach-word" class="wk-p-word">Subdomain</label>
             <select id="welcome-reach-word" class="wk-in" data-testid="welcome-reach-word" :disabled="homeMine()" @focus="homeFocus = 'word'" @blur="homeFocus = ''" @change="chooseEnding($event.target.value + '.' + homeBase())">
               <template x-for="w in homeWords()" :key="w"><option :value="w" :selected="w === homeWord()" x-text="w"></option></template></select></div>
           <i aria-hidden="true">.</i>
-          <div class="wk-field"><label for="welcome-reach-base">Domain</label>
+          <div class="wk-field"><label for="welcome-reach-base" class="wk-p-base">Domain</label>
             <select id="welcome-reach-base" class="wk-in" data-testid="welcome-reach-base" :disabled="homeMine()" @focus="homeFocus = 'base'" @blur="homeFocus = ''" @change="chooseEnding(homeEnding($event.target.value))">
               <template x-for="b in homeBases()" :key="b"><option :value="b" :selected="b === homeBase()" x-text="b"></option></template></select></div></div>
-        <div class="wk-field"><label for="welcome-reach-machine">This computer</label>
-          <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
       </div></template>
       <template x-if="homeKind === 'own'"><div data-testid="welcome-home-own">
-        <div class="wk-field"><label for="welcome-own-name">Your name</label>
+        <div class="wk-field"><label for="welcome-own-machine" class="wk-p-machine">Computer name</label>
+          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-field"><label for="welcome-own-name" class="wk-p-name">Account name</label>
           <input id="welcome-own-name" class="wk-in" data-testid="welcome-own-name" x-model="reachName" @input="reachNameTyped = true" @focus="homeFocus = 'name'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
         <div class="wk-under">
-          <div class="wk-field"><label for="welcome-own-word">Subdomain</label>
+          <div class="wk-field"><label for="welcome-own-word" class="wk-p-word">Subdomain</label>
             <input id="welcome-own-word" class="wk-in" data-testid="welcome-own-word" x-model="homeOwnWord" @focus="homeFocus = 'word'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
           <i aria-hidden="true">.</i>
-          <div class="wk-field"><label for="welcome-own-domain">Your domain</label>
+          <div class="wk-field"><label for="welcome-own-domain" class="wk-p-base">Your domain</label>
             <input id="welcome-own-domain" class="wk-in" data-testid="welcome-own-domain" x-model="homeOwn" placeholder="example.com" @focus="homeFocus = 'base'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"></div></div>
-        <div class="wk-field"><label for="welcome-own-machine">This computer</label>
-          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div></template>
+</div></template>
       <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div>
       <p class="wk-later" x-show="homeKind === 'own'">Custom domains can also be set up at any time later.<button type="button" @click="homeBack()">Go back</button></p>
     </div></template>
 
     <template x-if="homeScreen() === 'dns'"><div data-testid="welcome-home-dns" x-init="homeCheckAgain()">
-      <h1>Your domain</h1><p class="wk-lede" x-text="'DNS records for ' + homeOwnRoot()"></p>
+      <h1>Your <em>domain</em></h1><p class="wk-lede" x-text="'DNS records for ' + homeOwnRoot()"></p>
       <div class="wk-address"><small>Your dashboard’s address</small>
-        <b><template x-for="part in homeParts()" :key="part.id"><span><span x-text="part.text"></span><span x-show="part.dot">.</span><wbr></span></template></b>
+        <b>{{ bits('homeHalves()') }}</b>
         <p role="status" :class="homeUnasked ? 'bad' : homeRecords && homeRecords.state === 'found' ? 'ok' : homeRecords && homeRecords.state === 'owned_elsewhere' ? 'bad' : ''" x-text="homeRecordsSay()" data-testid="welcome-records-say"></p></div>
       <button type="button" class="secondary wk-again" data-testid="welcome-records-again" x-show="homeRecordsStopped()" @click="homeCheckAgain()">Check again</button>
       <div class="wk-rec" x-show="homeRecords"><dl><dt>Type</dt><dd>NS</dd><dt>Name</dt><dd><span x-text="homeRecordName()" data-testid="welcome-record-name"></span><small x-text="homeOwnDomain()" data-testid="welcome-record-full"></small></dd></dl>
@@ -132,7 +136,7 @@
       <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div></div></template>
 
-    <template x-if="homeScreen() === 'local'"><div><h1>Your address is <em>ready</em></h1>{{ address('[location.host]') }}
+    <template x-if="homeScreen() === 'local'"><div><h1>Your address is <em>ready</em></h1>{{ address("[[{ id: 'machine', text: location.host }]]") }}
       <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p>
       <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy" @click="submitReach()" x-text="reachBusy ? 'One moment…' : 'Open it'"></button></div></div></template>
   </div>

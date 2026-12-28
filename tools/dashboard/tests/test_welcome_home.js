@@ -154,3 +154,41 @@ test('the records are asked for ten minutes at most, and not while nobody looks'
     a.homePanel = ''; await new Promise((r) => wait(r, 5));          // it asks no more once the page is left
   } finally { global.setTimeout = wait; delete global.document; }
 });
+
+test('the address is two halves: computer and account, then subdomain and domain; the fields stand in that order, in the same colours', () => {
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'robin-vale', reachMachine: 'studio' });
+  assert.deepEqual(a.homeHalves().map((h) => h.map((p) => p.text)), [['studio', 'robin-vale'], ['home', 'auto.network']]);
+  a.reachSummary = () => 'https://studio.robin-vale.home.example.co.uk/'; a.reach = { mode: 'autonomy' };
+  assert.deepEqual(a.walkAddress().map((h) => h.map((p) => p.text)), [['studio', 'robin-vale'], ['home', 'example.co.uk']]);
+  a.reachSummary = () => 'http://localhost:8080'; a.reach = { mode: 'local' }; assert.deepEqual(a.walkAddress(), [[{ id: 'machine', text: 'localhost:8080' }]]);
+  for (const pre of ['reach', 'own']) {
+    const labels = [...page.matchAll(new RegExp(`for="welcome-${pre}-(machine|name|word|base|domain)" class="wk-p-(\\w+)">([^<]+)<`, 'g'))].map((m) => [m[2], m[3]]);
+    assert.deepEqual(labels, [['machine', 'Computer name'], ['name', 'Account name'], ['word', 'Subdomain'], ['base', pre === 'own' ? 'Your domain' : 'Domain']]);
+  }
+});
+
+test('both names are proposed: long enough for an address, and another one where it is taken', async () => {
+  const a = app(); a.reachMachine = 'studio';
+  assert.equal(a.reachNameFit('robin-vale'), 'robin-vale'); assert.equal(a.reachNameFit('ada'), 'ada-studio'); assert.equal(a.reachNameFit(''), '');
+  a.reachMachine = ''; assert.equal(a.reachNameFit('ada'), 'ada-autonomy');
+  const b = app({ names: { domains: ALL }, reachName: 'robin-vale' }), asked = [], wait = global.setTimeout;
+  b.askReachName = async (n) => { asked.push(n); return { state: n === 'robin-vale3' ? 'free' : 'taken' }; };
+  global.setTimeout = (f) => wait(f, 0);
+  try { await b.reachNextFree('robin-vale'); } finally { global.setTimeout = wait; }
+  assert.deepEqual(asked, ['robin-vale2', 'robin-vale3']); assert.equal(b.reachFreeName, 'robin-vale3');
+  b.useFreeName(); assert.equal(b.reachName, 'robin-vale3'); assert.equal(b.reachFreeName, '');
+});
+
+test('without an answer the page says so and goes on by itself; it never shows an address made of nothing', async () => {
+  const a = app(); let tries = 0; a.later = (f) => { silent.push(a.homeSilent); return setImmediate(f); }; const silent = [];
+  a.loadNames = async function () { tries += 1; if (tries === 4) this.names = { domains: ALL }; };
+  const going = a.homeWay('autonomy'); assert.equal(a.homeScreen(), 'wait'); await going;
+  assert.deepEqual(silent, [false, true, true]); assert.equal(a.homeSilent, false); assert.equal(a.homeScreen(), 'address');
+});
+
+test('the top stays as it is: one arrow, which leads back one step', () => {
+  assert.doesNotMatch(page, /wk-trail/);
+  const a = app({ reachChoice: 'autonomy', names: { domains: ALL } });
+  a.homePanel = 'dns'; a.homeStepBack(); assert.equal(a.homeScreen(), 'address'); a.homeStepBack(); assert.equal(a.homeScreen(), 'way');
+  assert.match(read('static/js/pages/welcome-walk.js'), /reach: this\.homeScreen\(\) !== 'way' \? function \(\) \{ self\.homeStepBack\(\); \}/);
+});

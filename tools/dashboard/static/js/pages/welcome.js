@@ -102,6 +102,7 @@ function welcomeApp() {
     names: null,               // {state, domains, mine}, what the dashboard says of names
     reachName: '',
     reachNameTyped: false,     // changed by hand: no longer proposed from the person's name
+    reachFreeName: '',         // a free one of the same kind, while the one that stands there is taken
     reachNameCheck: null,      // {name, state, reason} for reachName
     reachNameTimer: null,
     reachUnder: '',            // the ending they chose, '' is the first one
@@ -667,6 +668,7 @@ function welcomeApp() {
     destroy() {
       // Alpine calls this when the component leaves the page: no interval
       // may outlive the welcome rail.
+      this.homeGone = true;
       if (this.reachTimer) clearInterval(this.reachTimer);
       this.reachTimer = null;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
@@ -691,11 +693,34 @@ function welcomeApp() {
         if (!body || !body.state || whose !== (this.heldName || this.userName || '')) return;
         this.names = { state: body.state, domains: body.domains && body.domains.length ? body.domains : null, mine: body.mine || null };
         if (body.state === 'ready') this.reachRegistered = true;
+        // Both parts come with the one quick answer: the status that has the
+        // computer's name as well also tries the address from outside.
+        if (body.machine && !this.reachMachine) { this.reachMachine = body.machine; this.checkReachMachine(); }
         if (body.mine) this.reachUnder = '';              // theirs stands under the first one
-        var name = body.mine || (this.reachNameTyped ? this.reachName : body.suggested || '');
+        var name = body.mine || (this.reachNameTyped ? this.reachName : this.reachNameFit(body.suggested));
         if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
       } catch (e) { /* asked again with Continue */ }
     },
+    // A name made from theirs, long enough for an address: "Ada" on a computer
+    // called studio -> "ada-studio".
+    reachNameFit(name) {
+      name = name || '';
+      if (!name || name.length >= 6) return name;
+      return (name + '-' + ((this.reachMachine || '').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'autonomy')).slice(0, 39).replace(/-+$/, '');
+    },
+    // Taken: the next one of the same kind that is free, offered beside it.
+    async reachNextFree(name) {
+      var under = this.reachEnding();
+      this.reachFreeName = '';
+      for (var i = 2; i < 6; i++) {
+        var next = name.slice(0, 37) + i, answer = await this.askReachName(next);
+        if (this.reachNameWanted() !== name || this.reachEnding() !== under) return;     // they typed on
+        if (answer.state === 'free') { this.reachFreeName = next; return; }
+        if (answer.state !== 'taken' && answer.reason !== 'looks_alike') return;
+        await new Promise((go) => setTimeout(go, 1000));      // the network answers one question a second
+      }
+    },
+    useFreeName() { this.reachName = this.reachFreeName; this.reachNameTyped = true; this.reachFreeName = ''; this.checkReachName(); },
     reachEndings() { return (this.names && this.names.domains) || ['serve.auto.network']; },
     reachEnding() { return this.reachEndings().indexOf(this.reachUnder) > 0 ? this.reachUnder : this.reachEndings()[0]; },
     chooseEnding(under) { this.reachUnder = under; this.checkReachName(); },
@@ -714,6 +739,7 @@ function welcomeApp() {
     checkReachName() {
       var self = this, name = this.reachNameWanted(), under = this.reachEnding();
       this.reachNameCheck = null;
+      this.reachFreeName = '';
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
       if (!name) return;
       // 'unknown' can come from typing fast (one question a second) or a
@@ -725,6 +751,7 @@ function welcomeApp() {
           if (self.reachNameWanted() !== name || self.reachEnding() !== under) return;   // superseded
           if (answer.state === 'unknown' && i + 1 < waits.length) { ask(i + 1); return; }
           self.reachNameCheck = answer;
+          if (answer.state === 'taken') self.reachNextFree(name);
         }, waits[i]);
       };
       ask(0);
@@ -754,6 +781,7 @@ function welcomeApp() {
         }
         // Connected, and the dashboard hasn't noticed: no judgement either.
         this.reachNameCheck = answer.state === 'not_asked' ? { name: name, state: 'unknown' } : answer;
+        if (answer.state === 'taken') this.reachNextFree(name);
         return this.reachNameOk();
       } finally { this.reachAskingNames = false; }
     },

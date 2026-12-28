@@ -94,7 +94,14 @@
       return rows.map(function (r, i) { return { no: i + 1, done: done[i], label: r.label, lines: r.lines }; });
     },
     // The address without its scheme, in pieces that break only after a dot.
-    walkAddress() { return this.reachSummary().replace(/^https?:\/\//, '').replace(/\/$/, '').split(/(?<=\.)/); },
+    // The address that was made, in the same halves and colours as where it was
+    // chosen. One that isn't the network's, or a domain of the person's own with
+    // more pieces, is read from its beginning: computer, account, subdomain, domain.
+    walkAddress() {
+      var host = this.reachSummary().replace(/^https?:\/\//, '').replace(/\/$/, ''), l = host.split('.');
+      if (l.length < 5 || (this.reach || {}).mode !== 'autonomy') return [[{ id: 'machine', text: host }]];
+      return [[{ id: 'machine', text: l[0], dot: true }, { id: 'name', text: l[1], dot: true }], [{ id: 'word', text: l[2], dot: true }, { id: 'base', text: l.slice(3).join('.') }]];
+    },
     walkTitle() {
       var n = this.walkDone().filter(Boolean).length;
       return [['Nice to meet you,', this.walkFirstName()], ['Step 2', 'of 3'], ['Step 3', 'of 3'], ['Launch', 'Auto']][n];
@@ -114,7 +121,7 @@
     walkBack() {
       var s = this.walkScreen(), self = this;
       return { meet: !this.hasIdentity && function () { self.backToName(); }, picture: function () { self.walkPicture = false; },
-        reach: !this.hasIdentity && this.homeScreen() === 'way' && function () { self.walkMet = false; },
+        reach: this.homeScreen() !== 'way' ? function () { self.homeStepBack(); } : !this.hasIdentity && function () { self.walkMet = false; },
         lock: function () { self.walkVault = false; }, updates: function () { store(self._walkKey('updates'), null); self.walkUpdates = false; },
         agents: !this.signin && function () { store(self._walkKey('agents'), null); self.walkAgents = false; }, look: function () { self.assistantReady = ''; self.walkOpenAgents(); },
         first: function () { self.walkFirst = null; } }[s] || null;
