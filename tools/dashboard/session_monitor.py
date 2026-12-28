@@ -4317,8 +4317,11 @@ class SessionMonitor:
             )
             return False
         # Publish runs before persistence, so refresh the replay cache only
-        # after this model/offset CAS lands. Open clients receive the model
-        # directly on session:messages; new subscribers get the same value.
+        # after this model/offset CAS lands. A changed model is also
+        # broadcast when the drain ends: another machine keeps this registry's
+        # rows and shows their model (auto-b1pkz).
+        if window["model_to_write"]:
+            self._gate(tmux_name).publish_registry_after_drain = True
         if self._event_bus:
             self._event_bus.update_cache("session:registry", self.get_registry())
         if str(row.get("harness") or "claude").strip().lower() == "codex":
