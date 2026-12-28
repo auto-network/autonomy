@@ -80,6 +80,10 @@ class EventBus:
         self._subscriber_meta: dict[int, _SubscriberMeta] = {}
         # topic -> last-broadcast JSON string (for dedup + topic replay)
         self._last: dict[str, str] = {}
+        # Topics whose cached state was written by update_cache and so has
+        # reached no connected subscriber: the next broadcast is sent even
+        # when it equals the cache (auto-b1pkz).
+        self._unsent: set[str] = set()
         # topic -> seq of last broadcast (for subscribe replay)
         self._last_seq: dict[str, int] = {}
         # Global monotonic sequence counter
@@ -179,17 +183,22 @@ class EventBus:
         already delivered through a different topic (e.g. session:messages
         carries activity_state, so session:registry cache just needs to
         stay fresh for new connections).
+
+        A value stored here was not sent, so it does not make a later
+        broadcast of the same value a duplicate (auto-b1pkz).
         """
+        serialised = json.dumps(data, separators=(",", ":"), sort_keys=True)
         with self._lock:
-            self._last[topic] = json.dumps(
-                data, separators=(",", ":"), sort_keys=True,
-            )
+            if self._last.get(topic) != serialised:
+                self._unsent.add(topic)
+                self._last[topic] = serialised
 
     async def broadcast(self, topic: str, data: Any, dedup: bool = True) -> int:
         """Broadcast data to all subscribers tagged with topic name.
 
         Skips the broadcast if the serialised data is identical to the last
-        broadcast for this topic (dedup).  Pass ``dedup=False`` for topics
+        broadcast for this topic (dedup), unless update_cache has stored
+        something else since.  Pass ``dedup=False`` for topics
         where every message is unique (e.g. streaming session entries).
 
         Returns the number of subscribers that received the message.
@@ -210,7 +219,8 @@ class EventBus:
         """
         serialised = json.dumps(data, separators=(",", ":"), sort_keys=True)
         with self._lock:
-            if dedup and self._last.get(topic) == serialised:
+            if (dedup and topic not in self._unsent
+                    and self._last.get(topic) == serialised):
                 self._dedup_skipped_total += 1
                 self._record_recent_broadcast(
                     topic=topic, seq=self._last_seq.get(topic, 0),
@@ -218,6 +228,7 @@ class EventBus:
                 )
                 return 0
             self._last[topic] = serialised
+            self._unsent.discard(topic)
 
             # Assign global seq
             self._seq += 1
