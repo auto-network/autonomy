@@ -151,7 +151,7 @@ def test_another_browser_can_do_nothing_without_the_code(dashboard):
     state, link, saved, code = other.open(
         "heldState", "handOverLink", ("savePassword", PASSWORD), ("resumeWithRecovery", "not a code"))
     assert state["state"] == "elsewhere"
-    assert link == saved == "The set-up was begun in another browser, or at another address in this one. Go on there."
+    assert link == saved == "Set-up open in another browser\nContinue there"
     assert "recovery code" in code and unfinished_setup.held(_key())
 
 
@@ -168,7 +168,7 @@ def test_the_saved_code_goes_on_in_another_browser_and_the_first_one_is_out(dash
 
 def test_a_browser_that_keeps_nothing_is_told_before_anything_is_made(dashboard):
     (said,) = _denied(dashboard)
-    assert "can’t keep anything" in said and identity_routes._personal_member() is None
+    assert "Private window" in said and identity_routes._personal_member() is None
 
 
 def _denied(browser):
