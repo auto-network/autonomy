@@ -32,6 +32,7 @@
     walkAuto: false,           // Launch Auto was pressed: Auto's own page
     walkFirst: null,           // which "Your first ..." is open
     walkWish: '',
+    walkKind: '',              // the kind it was asked under: part of what they asked for
     walkVault: false,          // the vault was read, its question stands
     walkLook: null,            // {figure, voice}
     walkLater: '',             // what was tapped and isn't there yet
@@ -169,10 +170,11 @@
     },
 
     // ── the first thing ──
-    async walkAsk(text) {
+    async walkAsk(text, kind) {
       var wish = String(text || '').trim();
       if (!wish || this.startBusy) return;
       this.walkWish = wish;
+      this.walkKind = kind || '';
       if (!this.imagesChecked) await this.loadImages();
       await this.launchFirstSession();
     },
@@ -181,7 +183,7 @@
       if (!this.walkWish) return;
       try {
         await fetch('/api/summary/start', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ org: 'personal', text: this.walkWish }) });
+          body: JSON.stringify({ org: 'personal', text: (this.walkKind ? 'Your first ' + this.walkKind + ': ' : '') + this.walkWish }) });
       } catch (e) { /* the session asks its first question all the same */ }
     },
   };

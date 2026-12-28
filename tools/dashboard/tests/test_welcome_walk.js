@@ -75,6 +75,11 @@ test('the wish goes to the first session once it runs, and only if there is one'
   await a.walkSendWish(); assert.equal(sent.length, 0);
   a.walkWish = 'Plan a trip'; await a.walkSendWish();
   assert.deepEqual(sent, [['/api/summary/start', { org: 'personal', text: 'Plan a trip' }]]);
+  // A tile is one of a kind; asked twice, after a failure, the kind stands there once.
+  a.launchFirstSession = async () => {}; a.imagesChecked = true;
+  await a.walkAsk('Plan a trip', 'app'); await a.walkAsk(a.walkWish, 'app'); await a.walkSendWish();
+  assert.equal(sent.pop()[1].text, 'Your first app: Plan a trip'); assert.equal(a.walkWish, 'Plan a trip');
+  await a.walkAsk('Water the plants'); await a.walkSendWish(); assert.equal(sent.pop()[1].text, 'Water the plants');
 });
 
 test('no expression of the page hands Alpine the way back itself: it would call it', () => {
