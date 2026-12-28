@@ -587,6 +587,7 @@ function welcomeApp() {
         this.orgName = orgs.length ? (orgs[0].name || orgs[0].slug) : '';
       } catch (e) { /* org list unreadable → stay on the org step */ }
       if (this.hasIdentity) await this.refreshReach();
+      if (!this.ready && typeof document !== 'undefined' && document.fonts && document.fonts.load) await this.fontsThere();
       this.ready = true;
     },
 
@@ -665,6 +666,15 @@ function welcomeApp() {
         if (!this.reachOrigin && this.reach.tailnet_origin) this.reachOrigin = this.reach.tailnet_origin;
       }
       if (this.reach && this.reach.recorded && this.reach.mode === 'autonomy' && !this.reachLive()) this.startReachPolling();
+    },
+    // The first screen waits for its letters, a second and a half at most: in the
+    // stand-in font a title takes a line more, and everything under it would
+    // move up just when somebody taps.
+    fontsThere() {
+      return Promise.race([
+        Promise.all(['400 40px "FP News"', 'italic 400 40px "FP News"', '400 17px "FP Text"', '600 17px "FP Text"'].map(function (f) { return document.fonts.load(f); })).catch(function () {}),
+        new Promise(function (r) { setTimeout(r, 1500); }),
+      ]);
     },
     destroy() {
       // Alpine calls this when the component leaves the page: no interval

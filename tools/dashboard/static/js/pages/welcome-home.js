@@ -113,9 +113,9 @@
     homeSays() {
       if (this.homeKind === 'own') return this.reachMachineText();
       var c = this.reachNameCheck;
-      if (!this.reachNameWanted() || !c) return this.reachMachineText();
       if (this.reachMachineText()) return this.reachMachineText();
-      if (c.state === 'not_asked') return 'Anyone can see this address.';
+      // Always one line: what stands below never moves under a finger.
+      if (!this.reachNameWanted() || !c || c.state === 'not_asked') return 'Anyone can see this address.';
       return c.state === 'free' ? 'Available. Anyone can see this address.' : this.reachNameText();
     },
     homeTone() { return this.homeKind === 'own' && !this.reachMachineText() ? '' : this.reachMachineText() ? 'bad' : this.reachNameTone(); },
