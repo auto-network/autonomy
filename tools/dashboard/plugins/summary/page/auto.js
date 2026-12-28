@@ -29,7 +29,7 @@
     btn = el('button', 'au-b'); btn.type = 'button'; btn.onclick = function (e) { e.stopPropagation(); on ? close() : show(); };
     var top = sv().querySelector('.top'); top.insertBefore(btn, top.firstChild);
     view = el('div', 'au'); view.setAttribute('role', 'region'); view.setAttribute('aria-label', 'Auto'); place = el('div', 'au-place'); said = el('div', 'au-said'); said.setAttribute('role', 'log'); said.hidden = true;
-    box = V().editor(send); box.to = function () { return A && A.to.ref; }; box.who = 'Auto'; box.placeholder = 'Say something to Auto'; box.draft('auto:' + A.to.ref);
+    box = V().editor(send); box.to = function () { return A && A.to.ref; }; box.who = 'Auto'; box.mail = function () { return A && { path: '/api/summary/message', body: { auto: true, org: A.org, to: { ref: A.to.ref } } }; }; box.placeholder = 'Say something to Auto'; box.draft('auto:' + A.to.ref);
     var low = el('div', 'au-low'); low.appendChild(said); low.appendChild(box); if (edge) view.appendChild(edge); view.appendChild(place); view.appendChild(low); top.after(view);
     if (window.ResizeObserver) new ResizeObserver(function () { if (window.SUMMARY_VIEW && SUMMARY_VIEW.low) SUMMARY_VIEW.low(); }).observe(low);      // what is said for a moment stands above the line, which stays to be tapped
     /* an organization that is chosen, also the one that was chosen before, leads back to the page */
@@ -92,7 +92,11 @@
     items = sessions(s); var now = JSON.stringify(items); if (now !== asItems) { asItems = now; hours = null; count(); }
   }
   function look() { if (watch) watch.close(); items = hours = null; asItems = ''; counts++; watch = A && window.AutoFrame ? AutoFrame.watch({ design: A.design, machine: A.machine }, state) : null; }
-  function leave(to) { window.top.location.href = to; }
+  /* inside the app, as every link there: loading it anew would end a dictation */
+  function leave(to) {
+    try { var w = window.parent, u = new URL(to, location.origin); if (w !== window && typeof w.navigateTo === 'function' && u.origin === location.origin && !/^\/(api|static|browser|unlock)(\/|$)/.test(u.pathname)) { w.navigateTo(u.pathname + u.search + u.hash); return; } } catch (e) { /* as a plain link */ }
+    window.top.location.href = to;
+  }
   /* A note opens over Auto's page, as from every card: something to talk about. Done leads back to where they were. */
   function note(to) { return !!window.DocumentView && !!DocumentView.link && DocumentView.link(to, { onopen: button, onclose: button }, function () { leave(to); }); }
   /* A link on Auto's page, tapped. To a card of this page: Auto's page goes, and the card lies in front; one that isn't here any more leaves them where they are. */
@@ -147,7 +151,7 @@
   }
   function shut() { if (open_) open_.close(); open_ = null; }
   function close() {
-    drop_(); if (!on) return; on = false; if (voice) voice.left(); if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.stop(true);
+    drop_(); if (!on) return; on = false; if (voice) voice.left(); if (window.SUMMARY_VOICE && box.classList.contains('talking')) SUMMARY_VOICE.away();
     if (!over) { shut(); place.textContent = ''; }      /* sinking away it is still seen: settle() */
     sv().classList.remove('au-on'); button(); dispatchEvent(new Event('resize')); V().again();
   }

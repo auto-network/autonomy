@@ -731,6 +731,21 @@ body.voice-keyboard-modal {
   -webkit-touch-callout: none;
 }
 
+/* Whom a dictation is for that was begun on the front page (voice-store.js, carried). */
+.voice-capsule__to {
+  max-width: 88px;
+  padding: 0 4px 0 8px;
+  overflow: hidden;
+  color: var(--color-gray-200);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Its words would lie over the front page's own box. */
+body.front-page .voice-caption { display: none !important; }
+
 .voice-capsule__send {
   position: relative;
   /* Drained base. The blue lives in the fill layer so holding the keyboard can

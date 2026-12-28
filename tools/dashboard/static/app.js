@@ -2128,7 +2128,8 @@ function _quietCapsuleOnFrontPage() {
       const atRest = !!voice && !!flags && flags.get('front_page.words_above') === true
         && voice.micMode !== 'listening' && voice.micMode !== 'vad_paused'
         && !String(voice.bufferText || '').trim() && !(voice.attachments || []).length && !voice.sheetOpen;
-      const own = !!voice && !!flags && flags.get('front_page.own_microphone') === true;
+      const own = !!voice && !!flags && flags.get('front_page.own_microphone') === true
+        && !voice.carried;                 // it goes on without its box (voice-store.js): the capsule is its only sign
       document.body.classList.toggle('front-capsule-away', atRest || own);
       document.body.classList.toggle('front-own-microphone', own);
       if (own && !voice.surfaceClaim && (voice.micMode === 'listening' || voice.micMode === 'vad_paused')) voice.setMicMode('muted');

@@ -543,6 +543,12 @@
           return _previewWords((voice && voice.bufferText) || '', CAPTION_PREVIEW_WORDS);
         },
 
+        // Whom a dictation is for that was begun on the front page and goes on here.
+        get capsuleTo() {
+          var carried = this.voice && this.voice.carried;
+          return carried && carried.label ? 'To ' + carried.label : '';
+        },
+
         get hasCaptionText() {
           return this.captionText.length > 0;
         },
@@ -1009,12 +1015,18 @@
           return CAPTION_RESERVED_HEIGHT + CAPSULE_BOTTOM_GAP;
         },
 
+        // Three buttons, or four with Voiceover: 44 each, 6 between them, and the edge around (voice-ui.css).
+        _capsuleWidth() {
+          var n = this.voiceoverEnabled ? 4 : 3;
+          return n * 44 + (n - 1) * 6 + 14 + (this.capsuleTo ? 94 : 0);          // and the name, at its widest
+        },
+
         _defaultCapsulePosition(node) {
           var rect = node && typeof node.getBoundingClientRect === 'function'
             ? node.getBoundingClientRect()
-            : { width: 114, height: 54 };
-          var width = rect.width || 114;
-          var height = rect.height || 54;
+            : { width: 0, height: 0 };
+          var width = rect.width || this._capsuleWidth();       // not drawn yet: it must not come up half off the screen
+          var height = rect.height || 58;
           var safeBottom = this._capsuleBottomInset();
           var x = Math.max(8, this.viewportWidth - width - 14);
           var y = Math.max(8, this.viewportHeight - height - safeBottom);
@@ -1024,9 +1036,9 @@
         _clampCapsulePosition(position, node) {
           var rect = node && typeof node.getBoundingClientRect === 'function'
             ? node.getBoundingClientRect()
-            : { width: 114, height: 54 };
-          var width = rect.width || 114;
-          var height = rect.height || 54;
+            : { width: 0, height: 0 };
+          var width = rect.width || this._capsuleWidth();       // not drawn yet: it must not come up half off the screen
+          var height = rect.height || 58;
           // Keep the capsule below the iOS status bar/notch so it can't be
           // dragged under it and become ungrabbable (operator-reported).
           var minY = Math.max(8, _safeAreaInsetTop() + 8);

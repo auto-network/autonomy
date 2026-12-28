@@ -1531,6 +1531,21 @@
     onServerRecovered: onServerRecovered,
     // What stands in the box from before leads, and what is said next follows it.
     carry: function (text) { s.carryPrefix = String(text || '').trim(); s.finals = ''; s.lastRendered = s.carryPrefix; },
+    // The words before the ones spoken now are others from here on: *now* in place of *was*. The recorder goes on; returns what was spoken.
+    lead: function (was, now) {
+      var st = store(), old = String(was || '').trim(), core;
+      function cut(text) {
+        text = String(text || '').trim();
+        if (!old || !text) return text;
+        return text.indexOf(old) === 0 ? text.slice(old.length).trim() : text.split(/\s+/).slice(old.split(/\s+/).length).join(' ');
+      }
+      function join(a, b) { return a && b ? a + ' ' + b : a || b; }
+      now = String(now || '').trim(); core = cut(st && st.bufferText);
+      if (s.carryPrefix) s.carryPrefix = join(now, cut(s.carryPrefix)); else { s.finals = cut(s.finals); s.carryPrefix = now; }
+      s.lastRendered = join(now, core);
+      if (st) st.setBufferText(s.lastRendered, { update: 'lead' });
+      return core;
+    },
     resetEpoch: resetEpoch,   // #43: explicit Send/Clear reset hook (voice-shell.js calls this)
     dumpTrace: function () { return _traceDump('manual'); },
     startTrace: _traceEnable,

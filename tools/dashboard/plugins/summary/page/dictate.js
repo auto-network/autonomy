@@ -41,7 +41,7 @@
     + '@media(max-width:899px){#sv:has(.say .row_) .sheet:not(.open)~.toast{bottom:calc(var(--bar,74px) + 4px)}}'
     + '@media(prefers-reduced-motion:reduce){#sv .talking.waiting .mic i{animation:none;opacity:.6}}';
 
-  var said = null, capture = null, drafts = null, saved = '', say = function () {};
+  var said = null, capture = null, giveBack = null, drafts = null, saved = '', say = function () {};
 
   // ---- the app that hosts this page --------------------------------------
   function context() {
@@ -88,6 +88,8 @@
         if (!String(drafts[k] || '').trim()) return;
         out[k] = old[k] && old[k].text === drafts[k] ? old[k] : { text: drafts[k], at: Date.now() };
       });
+      var c = context(), on = c && c.api.carried && c.api.carried();
+      if (on) { if (old[on.key]) out[on.key] = old[on.key]; else delete out[on.key]; }        // the app keeps those (voice-store.js)
       localStorage.setItem(STORE, JSON.stringify(out)); saved = now;
     } catch (e) { /* storage full or off: the draft is still in the box */ }
   }
@@ -118,7 +120,7 @@
       var at = f.getBoundingClientRect(); x += at.left + f.clientLeft; y += at.top + f.clientTop;
       var over = f.ownerDocument.elementFromPoint(x, y);
       // The app's menu is opened to talk about what stands beside it: it covers nothing.
-      return !!over && over !== f && !over.closest('#app-menu, #sidebar-overlay');   // nothing there: the keyboard has moved the window
+      return !!over && over !== f && !over.closest('#app-menu, #sidebar-overlay, .voice-capsule');   // nothing there: the keyboard has moved the window
     });
   }
 
@@ -181,7 +183,10 @@
 
   // ---- listening ---------------------------------------------------------
   function start(box) {
-    var c = context();
+    var c = context(), on = c && c.api.carried && c.api.carried();
+    if (on && on.key === box.key) return again(c, box);
+    if (on) c.api.setDown();                                         // begun in another box: it ends there, with its words
+    c = context();
     if (!c || !c.voice || !c.voice.enabled) return say('Voice is off in this app.');
     if (c.voice.surfaceClaim) return say('Something else is using the microphone.');
     if (!visible(c)) return;
@@ -207,7 +212,54 @@
     dispatchEvent(new Event('summary:microphone'));          // before it is asked for: whatever sounds here is silent by then (auto-voice.js)
     if (typeof ask === 'function') ask();
     if (c.voice.setMicMode('listening') === false) { stop(false); return say('The microphone could not start.'); }
-    var end = function () { stop(true); };
+    listen(c, box);
+  }
+
+  /* The box is there again: the dictation that went on without it (away) is its own once more. Nothing is asked of the microphone. */
+  function again(c, box) {
+    if (!c.voice.enabled || c.voice.surfaceClaim || !c.voice.boundSessionId || !visible(c)) return;
+    var lease = c.api.claimSurface({ caption: 'plugin', controls: 'plugin' }), was = lease && c.api.take();
+    if (!was) { if (lease) lease.release(); return; }
+    capture = c;
+    c.box = box; c.key = box.key; c.bound = was.bound; c.lease = lease; c.claimId = c.voice.surfaceClaim.claimId; c.session = c.voice.boundSessionId;
+    c.own = true; c.theirs = c.kept = was.kept; c.prefix = was.prefix ? was.prefix + ' ' : ''; c.last = was.words; c.seen = true;
+    c.revision = c.api.snapshot().revision; c.cleanups = []; c.uncovered = Date.now();
+    box.value = was.words ? c.prefix + was.words : was.prefix; c.expected = box.value;
+    listen(c, box);
+  }
+
+  /* The box goes away while they speak: the page is left, or something lies over it. The microphone stays on and the app goes on with it, where the
+     box says how its words are sent (box.mail); any other dictation ends here, with its words in the box. */
+  function away() {
+    var c = capture, box = c && c.box, mail = box && box.mail && box.mail();
+    if (!c) return;
+    if (!mail || !c.own || !c.api.carry || c.tap || c.ending || !owns(c) || c.voice.micMode !== 'listening' && c.voice.micMode !== 'vad_paused' || c.voice.connState === 'disconnected' || c.voice.actionRequiredReason) return stop(true);
+    var last = c.api.snapshot(); if (last && last.revision > c.revision) hear(c, last);        // nothing said yet: the last word there is how an earlier use ended
+    if (capture !== c) return;
+    capture = null; c.cleanups.forEach(function (f) { f(); }); if (c.deaf) c.deaf();
+    c.lease.release();
+    if (!c.api.carry({ key: c.key, label: box.who || '', to: box.to(), path: mail.path, body: mail.body, prefix: c.prefix.trim(), kept: c.kept || '', bound: c.bound }, c.theirs)) {
+      c.voice.setMicMode('muted'); paint(box); save(); return;
+    }
+    box.value = ''; paint(box); save();
+  }
+  function resumes() {
+    var c = !capture && context(), on = c && c.api.carried && c.api.carried(), box;
+    if (!on || !visible(c)) return;
+    box = [].find.call(document.querySelectorAll('#sv .ed'), function (x) { return x.mic && x.key === on.key && !covered({ box: x, frames: c.frames }); });
+    if (box) again(c, box);
+  }
+  /* What the app says of those words: sent, ended, or not sent and back. */
+  function told(e) {
+    var d = e.detail; e.preventDefault();
+    if (d.back && giveBack) { if (giveBack(d.key, d.text)) say('Your words come back when this box is free.'); return; }
+    if (drafts) drafts[d.key] = d.text;
+    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.key === d.key && !(capture && capture.box === x)) x.value = d.text; });
+    save();
+  }
+
+  function listen(c, box) {
+    var end = away;
     [window, c.root].forEach(function (w) {
       w.addEventListener('pagehide', end); c.cleanups.push(function () { w.removeEventListener('pagehide', end); });
     });
@@ -218,11 +270,12 @@
     if (capture !== c) { off(); return; }
     var watch = setInterval(function () {
       if (capture !== c) return;
-      if (!owns(c) || !visible(c) || !c.box.isConnected) return stop(true);
+      if (!owns(c)) return stop(true);
+      if (!visible(c) || !c.box.isConnected) return document.hidden ? stop(true) : away();
       if (c.voice.connState === 'disconnected') { stop(true); return say('The connection dropped. Your words are kept.'); }
       if (c.voice.micMode === 'muted') return stop(true);          // paused elsewhere in the app
       if (!covered(c)) c.uncovered = Date.now();
-      else if (Date.now() - c.uncovered >= COVERED_MS) return stop(true);
+      else if (Date.now() - c.uncovered >= COVERED_MS) return away();
       var why = c.voice.actionRequiredReason;
       if (why) {
         stop(true);
@@ -476,6 +529,7 @@
 
   // ---- one box -----------------------------------------------------------
   function attach(box, o) {
+    giveBack = o.back;
     if (drafts !== o.drafts) restore(o.drafts);
     say = function (x) { if (said && said.row && /microphone|connection/i.test(x)) { trouble = said; paint(said); } o.say(x); };
     var b = document.createElement('button'), draft = box.draft;
@@ -513,6 +567,12 @@
     document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.mic) { x.classList.toggle('can-talk', can); if (row) x.widen(false); rowUse(x, row); if (!row) x.widen(wide && !x.row); } });
   }, 1000);
   document.addEventListener('visibilitychange', function () { if (document.hidden) { stop(true); save(); } });
+  setInterval(resumes, 300);
   addEventListener('pagehide', save);
-  window.SUMMARY_VOICE = { attach: attach, stop: stop, listening: function () { return !!capture; } };
+  (function () {
+    var c = context(); if (!c) return;
+    c.root.addEventListener('autonomy:carried', told);
+    addEventListener('pagehide', function () { c.root.removeEventListener('autonomy:carried', told); });
+  })();
+  window.SUMMARY_VOICE = { attach: attach, stop: stop, away: away, listening: function () { return !!capture; } };
 })();

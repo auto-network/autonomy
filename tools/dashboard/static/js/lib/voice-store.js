@@ -18,6 +18,8 @@
     discoverabilitySeen: 'autonomy.voice.discoverabilitySeen',
     resumeIntent: 'autonomy.voice.resumeIntent',
     keptWords: 'autonomy.voice.keptWords',
+    carried: 'autonomy.voice.carried',
+    unsent: 'autonomy.voice.unsent',
   };
 
   function _getLocalStorage() {
@@ -100,7 +102,7 @@
   function _mayListen() {
     if (!_ownMicrophone() || window.location.pathname !== '/summary') return true;
     var store = _voiceStore();
-    return !!(store && store.surfaceClaim);
+    return !!(store && (store.surfaceClaim || store.carried));
   }
 
   /* The page's microphone starts on a recorder that is bound to a session:
@@ -122,6 +124,151 @@
     store.setBufferText(text, { update: 'restore' });
     var recorder = window.Autonomy && window.Autonomy.voiceCapture;
     if (recorder && typeof recorder.carry === 'function') recorder.carry(text);
+    return true;
+  }
+
+  /* ---- A dictation of the front page that goes on while its box is away (graph://a86346fd-03f). The page is left, or something lies over the box: the
+     recorder isn't touched, the capsule is its sign, and its words are still for the one they were begun for.
+
+     store.carried: {key: the box's draft, label, to: the session, path, body: what the box would send, without its text, prefix: what stood in the
+     box before, kept: the recorder's own session's words (_keepWords), bound: the box had bound the recorder}. The words are kept at every change
+     where the front page keeps that box's draft, so a page that loads anew loses none. */
+  var DRAFTS = 'autonomy.frontPage.drafts';
+
+  function _join(a, b) { a = String(a || '').trim(); b = String(b || '').trim(); return a && b ? a + ' ' + b : a || b; }
+
+  function _draft(key, text) {
+    try {
+      var all = JSON.parse(_getLocalStorage().getItem(DRAFTS) || '{}');
+      if (text === undefined) return all[key] ? String(all[key].text || '') : '';
+      if (String(text).trim()) all[key] = { text: text, at: Date.now() }; else delete all[key];
+      _getLocalStorage().setItem(DRAFTS, JSON.stringify(all));
+    } catch (_err) { /* full or off: the words are still in the capsule */ }
+    return '';
+  }
+
+  function _setCarried(store, what) {
+    store.carried = what;
+    try {
+      if (what) _getSessionStorage().setItem(STORAGE_KEYS.carried, JSON.stringify(what));
+      else _getSessionStorage().removeItem(STORAGE_KEYS.carried);
+    } catch (_err) {}
+  }
+
+  function _readCarried(intent) {
+    try {
+      var what = JSON.parse(_getSessionStorage().getItem(STORAGE_KEYS.carried) || 'null');
+      if (!intent || !what || !what.key || !what.path) return null;
+      what.prefix = _draft(what.key).trim();       // all of it was said before this page was loaded
+      return what;
+    } catch (_err) { return null; }
+  }
+
+  function _lead(was, now) {
+    var recorder = window.Autonomy && window.Autonomy.voiceCapture;
+    return recorder && typeof recorder.lead === 'function' ? recorder.lead(was, now) : '';
+  }
+
+  /* what the front page's box holds from here on; it hears it when it is there */
+  function _tellBox(key, text, back) {
+    var there = !window.dispatchEvent(new CustomEvent('autonomy:carried', { cancelable: true, detail: { key: key, text: text, back: !!back } }));
+    if (!there) _draft(key, back ? _join(text, _draft(key)) : text);
+  }
+
+  function _carry(what, theirs) {
+    var store = _voiceStore();
+    if (!_ownMicrophone() || !store || !store.boundSessionId || store.carried || !what || !what.key || !what.path) return false;
+    _setCarried(store, what);
+    store.deliverySessionId = what.to || store.boundSessionId;
+    store.deliveryMode = 'session';
+    _lead(theirs, what.prefix);
+    return true;
+  }
+
+  /* The box is back: the words before, the ones spoken since, and the recorder as it was given. */
+  function _take() {
+    var store = _voiceStore(), what = store && store.carried, all, core;
+    if (!what) return null;
+    all = _normalizeText(store.bufferText).trim();
+    var whole = !store.carriedEdited && (!what.prefix || all.indexOf(what.prefix) === 0);
+    _setCarried(store, null); store.deliverySessionId = store.boundSessionId;
+    if (whole) core = _lead(what.prefix, what.kept);
+    else {                                           // changed by hand meanwhile: they stand as they are, and the recorder begins after them
+      store.setBufferText('', { update: 'lead' }); _resetVoiceCaptureEpoch('clear'); _lead('', what.kept); core = '';
+    }
+    store.carriedEdited = false; store.sheetOpen = false;
+    return { prefix: whole ? what.prefix : all, words: core, kept: what.kept || '', bound: what.bound === true };
+  }
+
+  /* It is over: its words wait in the box they were begun in, the recorder's session has its own back. */
+  function _setDown() {
+    var store = _voiceStore(), what = store && store.carried, text;
+    if (!what) return false;
+    text = _normalizeText(store.bufferText).trim();
+    _setCarried(store, null); store.carriedEdited = false; store.deliverySessionId = store.boundSessionId;
+    _tellBox(what.key, text);
+    store.setMicMode('muted'); store.setBufferText('', { update: 'clear' }); _resetVoiceCaptureEpoch('clear');
+    if (what.bound) store.endSession(); else if (what.kept) _giveWordsBack(what.kept);
+    return true;
+  }
+
+  /* They chose somebody else for these words: from here on they are ordinary words of the capsule. */
+  function _letGo(store) {
+    var what = store.carried;
+    if (!what) return;
+    _setCarried(store, null); store.carriedEdited = false;
+    _tellBox(what.key, '');
+    if (what.kept) store.owed = { sessionId: store.boundSessionId, text: what.kept };
+  }
+
+  // ---- sent from the capsule as the box would have: until the server has it, and never twice (the number, as in the front page's again.js)
+  var PAUSES = [1000, 2000, 4000, 8000, 15000], TRIED_MS = 36e5;
+
+  function _unsent(change) {
+    try {
+      var all = JSON.parse(_getLocalStorage().getItem(STORAGE_KEYS.unsent) || '[]');
+      if (change) { all = change(Array.isArray(all) ? all : []); _getLocalStorage().setItem(STORAGE_KEYS.unsent, JSON.stringify(all)); }
+      return Array.isArray(all) ? all : [];
+    } catch (_err) { return []; }
+  }
+
+  function _number() {
+    var a = new Uint8Array(6), i;
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(a); else for (i = 0; i < 6; i++) a[i] = Math.random() * 256;
+    return Date.now() + '.1.' + [].map.call(a, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  }
+
+  function _post(mail, tries) {
+    function over() { _unsent(function (all) { return all.filter(function (m) { return m.n !== mail.n; }); }); }
+    function failed(status) {
+      var again = !status || status >= 500 || status === 408 || status === 429;
+      if (again && Date.now() - mail.at < TRIED_MS) { setTimeout(function () { _post(mail, tries + 1); }, PAUSES[Math.min(tries, PAUSES.length - 1)]); return; }
+      over();
+      var store = _voiceStore(), what = store && store.carried;
+      if (what && what.key === mail.key) {          // before what was said since
+        var first = _join(mail.body.text, what.prefix); _lead(what.prefix, first); _setCarried(store, Object.assign({}, what, { prefix: first }));
+      } else _tellBox(mail.key, mail.body.text, true);
+      if (typeof window.showToast === 'function') window.showToast('That didn\u2019t send to ' + mail.label + '. Your words are back.', 'error');
+    }
+    var cut = typeof AbortController === 'function' ? new AbortController() : null, stop = setTimeout(function () { if (cut) cut.abort(); }, 20000);
+    return _sendFetch(mail.path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({}, mail.body, { n: mail.n })), signal: cut ? cut.signal : undefined })
+      .then(function (r) { clearTimeout(stop); if (r.ok) over(); else failed(r.status); }, function () { clearTimeout(stop); failed(0); });
+  }
+
+  function _sendCarried(store) {
+    var what = store.carried, text = _normalizeText(store.bufferText).trim(), to = store.deliverySessionId, files, mail;
+    files = store.attachments.map(function (a) { return { name: a.name, path: a.path, rel_path: a.rel_path, mime: a.mime, size: a.size, session: to }; });
+    if (!text && !files.length) return false;
+    mail = { n: _number(), key: what.key, label: what.label, path: what.path, at: Date.now(), body: Object.assign({}, what.body, { text: text }, files.length ? { files: files } : {}) };
+    _unsent(function (all) { return all.concat(mail); });
+    _setCarried(store, Object.assign({}, what, { prefix: '' })); store.carriedEdited = false;
+    var there = _getSessionStore(to);
+    if (there && there.outbox && there.outbox.source === 'voice' && there.outbox.state === 'capturing') there.outbox = null;
+    _resetVoiceCaptureEpoch('send');
+    store.setBufferText('', { update: 'send' });
+    store.clearAttachments(); store.sheetError = ''; store.sheetOpen = false; store.sheetMode = 'partial';
+    _post(mail, 0);
     return true;
   }
 
@@ -294,6 +441,12 @@
     var detail = meta && typeof meta === 'object' ? meta : {};
     _bufferRevision += 1;
     if (['clear', 'send', 'end', 'voiceover'].indexOf(String(detail.update || '')) >= 0) _writeKeptWords('', '');
+    if (store && store.carried) {
+      if (detail.update === 'edit') store.carriedEdited = true;
+      if (detail.update === 'clear' && store.carried.prefix) _setCarried(store, Object.assign({}, store.carried, { prefix: '' }));
+      if (store.carried.kept) _writeKeptWords(store.boundSessionId, store.carried.kept);
+      _draft(store.carried.key, _normalizeText(store.bufferText));
+    }
     _lastBufferSnapshot = Object.freeze({
       revision: _bufferRevision,
       text: _normalizeText(store && store.bufferText),
@@ -409,10 +562,13 @@
   }
 
   function _buildStore() {
-    var resumeIntent = _readResumeIntent();
+    var resumeIntent = _readResumeIntent(), carried = _readCarried(resumeIntent);
     return {
+      carried: carried,
+      carriedEdited: false,
+      owed: null,
       boundSessionId: resumeIntent ? resumeIntent.sessionId : '',
-      deliverySessionId: resumeIntent ? resumeIntent.sessionId : '',
+      deliverySessionId: carried ? carried.to || resumeIntent.sessionId : resumeIntent ? resumeIntent.sessionId : '',
       micMode: resumeIntent ? resumeIntent.micMode : 'idle',
       // micMode is the persisted operator intent kept for API compatibility.
       // These fields are current-document observations and are never persisted.
@@ -426,7 +582,7 @@
       //   'reconnecting'  — dropped, auto-retrying with backoff (mic shows red+spin)
       //   'disconnected'  — backoff exhausted; tap the mic to retry (solid red)
       connState: 'ok',
-      bufferText: resumeIntent ? _keptWords(resumeIntent.sessionId) : '',
+      bufferText: carried ? carried.prefix : resumeIntent ? _keptWords(resumeIntent.sessionId) : '',
       surfaceClaim: null,
       capsulePosition: _readPosition(STORAGE_KEYS.capsulePosition),
       pendingRebindTarget: '',
@@ -520,6 +676,7 @@
         // an in-flight dictation cuts over to the new target instead of being
         // stranded. Do NOT reset bufferText here — only a full unbind clears it.
         var priorActionRequired = this.boundSessionId ? this.actionRequiredReason : null;
+        _letGo(this);
         this.boundSessionId = sessionId || '';
         this.deliverySessionId = this.boundSessionId;
         this.pendingRebindTarget = '';
@@ -550,6 +707,7 @@
             priorStore.outbox.state === 'capturing') {
           priorStore.outbox = null;
         }
+        _letGo(this);
         this.deliverySessionId = sessionId;
         this.sheetError = '';
         return true;
@@ -688,6 +846,11 @@
       },
 
       endSession() {
+        if (this.carried) {                          // its session ended, or voice was ended: the words wait in their box
+          var what = this.carried;
+          _setCarried(this, null); this.carriedEdited = false;
+          _tellBox(what.key, _normalizeText(this.bufferText).trim());
+        }
         this.boundSessionId = '';
         this.deliverySessionId = '';
         this.pendingRebindTarget = '';
@@ -860,6 +1023,7 @@
       async sendBuffer() {
         // The words belong to the surface that holds the controls.
         if (this.surfaceClaim && this.surfaceClaim.controls !== 'platform') return false;
+        if (this.carried && !this.attachmentsPending) return _sendCarried(this);      // who is there to read it, the server knows
         var deliverySessionId = this.deliverySessionId;
         if (!deliverySessionId) {
           this.sheetError = 'Send failed. Session is no longer available.';
@@ -914,6 +1078,8 @@
             this.setMicMode('listening');
           }
           this.sheetResumeListeningOnDismiss = false;
+          if (this.owed && this.owed.sessionId === this.boundSessionId) _giveWordsBack(this.owed.text);
+          this.owed = null;
           return true;
         } catch (_err) {
           this.sheetError = _sendErrorMessage(0);
@@ -1003,6 +1169,8 @@
 
   document.addEventListener('alpine:init', function() {
     Alpine.store('voice', _buildStore());
+    // sent when the page was closed or loaded anew: the number keeps it from arriving twice
+    setTimeout(function () { _unsent().forEach(function (mail) { if (mail && mail.n && mail.body) _post(mail, 0); }); }, 1500);
   });
 
   window.Autonomy = window.Autonomy || {};
@@ -1017,4 +1185,8 @@
   window.Autonomy.voice.mayListen = _mayListen;
   window.Autonomy.voice.keepWords = _keepWords;
   window.Autonomy.voice.giveWordsBack = _giveWordsBack;
+  window.Autonomy.voice.carry = _carry;
+  window.Autonomy.voice.carried = function () { var store = _voiceStore(); return (store && store.carried) || null; };
+  window.Autonomy.voice.take = _take;
+  window.Autonomy.voice.setDown = _setDown;
 })();
