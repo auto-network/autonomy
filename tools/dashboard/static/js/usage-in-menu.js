@@ -18,6 +18,9 @@
     return { left: Math.max(0, Math.min(100, Math.round(100 - used))), resets_at: resets, minutes: number(w.window_minutes) };
   }
 
+  /* The name its owner gave the plan, else the provider's, as the Tokens page says it. */
+  var named = function (p) { return p.alias || PER[p.harness] || p.harness || ''; };
+
   function account(p, now) {
     if (p.harness === 'openrouter') {
       var s = p.spend || {}, ends = [number(s.limit_remaining), number(s.balance)].filter(function (v) { return v !== null; }), of = number(s.limit);
@@ -27,13 +30,13 @@
       return { name: 'OpenRouter', left: Math.min(100, Math.round(100 * money / of)), money: money, spent: rest === ends[0] && rest <= money ? Math.max(0, of - rest) : null, soon: null };
     }
     var w = p.windows || {}, l = [limit(w.short, now), limit(w.long, now)].filter(Boolean).sort(function (a, b) { return a.left - b.left; })[0];
-    return { name: p.identity_label || PER[p.harness] || p.harness || '', left: l ? l.left : null, money: null, soon: l && l.minutes && l.minutes < 1440 ? l.resets_at : null };
+    return { name: named(p), left: l ? l.left : null, money: null, soon: l && l.minutes && l.minutes < 1440 ? l.resets_at : null };
   }
 
   /* What shows: the low ones first, then in a fixed order, so that a place always means the same plan. */
   function shown(members, now) {
     var order = { claude: 0, codex: 1, grok: 2 }, rows = (members || []).map(function (m) { return m && m.payload; }).filter(Boolean);
-    rows.sort(function (a, b) { return (order[a.harness] === undefined ? 9 : order[a.harness]) - (order[b.harness] === undefined ? 9 : order[b.harness]) || String(a.identity_label || '').localeCompare(String(b.identity_label || '')); });
+    rows.sort(function (a, b) { return (order[a.harness] === undefined ? 9 : order[a.harness]) - (order[b.harness] === undefined ? 9 : order[b.harness]) || named(a).localeCompare(named(b)); });
     var all = rows.map(function (p) { return account(p, now); }).filter(function (a) { return a && (a.money === null || a.left < LOW); });
     if (!all.some(function (a) { return a.left !== null; })) return { rows: [], more: 0 };
     var rank = function (a) { return a.left === null ? 2 : a.left < LOW ? 0 : 1; };

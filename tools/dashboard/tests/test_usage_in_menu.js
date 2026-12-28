@@ -13,9 +13,19 @@ const { shown, html } = box.window.UsageInMenu;
 const NOW = 1798056000, H = 3600, D = 86400;
 const week = (used, resets = NOW + 4 * D) => ({ used_percent: used, resets_at: resets, window_minutes: 10080 });
 const five = (used, resets = NOW + 2 * H) => ({ used_percent: used, resets_at: resets, window_minutes: 300 });
-const plan = (name, windows, harness = 'claude') => ({ payload: { harness, identity_label: name, windows } });
+const plan = (name, windows, harness = 'claude') => ({ payload: { harness, identity_label: 'org 0000', alias: name, windows } });
 const router = (left, balance = 50, of = 10) => ({ payload: { harness: 'openrouter', spend: { limit: of, limit_remaining: left, balance } } });
 const rows = (...m) => JSON.parse(JSON.stringify(shown(m, NOW).rows)).map((r) => [r.name, r.left]);
+
+describe('what a plan is called', () => {
+  const w = { long: week(33) };
+  it('the name its owner gave, else the provider’s; never the internal one', () => {
+    const given = { payload: { harness: 'claude', identity_label: 'org 1a2b3c4d', alias: 'Work', windows: w } };
+    const none = { payload: { harness: 'codex', identity_label: 'org 9f8e7d6c', windows: w } };
+    assert.deepEqual(rows(given, none), [['Work', 67], ['Codex', 67]]);
+    assert.ok(!/org [0-9a-f]{8}/.test(html([given, none], NOW, '/tokens')));
+  });
+});
 
 describe('what shows', () => {
   it('a plan with only a weekly limit is no fault', () => {
