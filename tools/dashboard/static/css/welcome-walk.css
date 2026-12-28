@@ -152,6 +152,7 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
   .welcome.ob-theme .wk-you h1 { font-size: clamp(24px, 11cqi, 52px) !important; }
   .welcome.ob-theme .wk .wk-face { top: 0; width: 72px; height: 72px; }
   .wk-go { margin-top: 0; padding-top: 32px; }
+  #create-org .ob-actions { margin-top: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .wk-run .active i { animation: none; } }
 /* Three ways back in keeps its own headings and distances. */
@@ -213,7 +214,7 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
   #create-org .ob-screen { padding-top: 24px; padding-bottom: 12px; }
   #create-org .ob-top { margin-bottom: 18px; }
   #create-org .co-feats { gap: 7px; margin-top: 12px; }
-  #create-org .ob-actions { padding-top: 16px; gap: 2px; }
+  #create-org .ob-actions { padding-top: 24px; gap: 2px; }
 }
 /* The window for password and passkey speaks in the page's typeface. */
 body:has(.wk) .or-overlay, body:has(.wk) .or-overlay button, body:has(.wk) .or-overlay input { font-family: "FP Text", -apple-system, "Segoe UI", system-ui, sans-serif; }

@@ -15353,7 +15353,7 @@ class TestCreateOrgScreen:
 
     def test_conflict_shows_operator_copy_and_keeps_form(self):
         c = self._checks
-        assert "already in use" in c["error_409"]
+        assert "Name taken" in c["error_409"]
         assert c["form_still_alive_after_409"] is True
 
     def test_create_posts_real_payload_and_lands_on_created_page(self):
