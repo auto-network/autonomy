@@ -543,7 +543,7 @@
           return _previewWords((voice && voice.bufferText) || '', CAPTION_PREVIEW_WORDS);
         },
 
-        // Whom a dictation is for that was begun on the front page and goes on here.
+        // Whom a dictation is for that was begun on the front page and goes on here: for screen readers alone.
         get capsuleTo() {
           var carried = this.voice && this.voice.carried;
           return carried && carried.label ? 'To ' + carried.label : '';
@@ -1018,7 +1018,7 @@
         // Three buttons, or four with Voiceover: 44 each, 6 between them, and the edge around (voice-ui.css).
         _capsuleWidth() {
           var n = this.voiceoverEnabled ? 4 : 3;
-          return n * 44 + (n - 1) * 6 + 14 + (this.capsuleTo ? 94 : 0);          // and the name, at its widest
+          return n * 44 + (n - 1) * 6 + 14;
         },
 
         _defaultCapsulePosition(node) {

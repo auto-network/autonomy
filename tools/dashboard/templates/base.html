@@ -2961,9 +2961,10 @@
          x-cloak
          x-ref="capsule"
          data-testid="voice-floating-capsule"
+         role="group"
+         :aria-label="capsuleTo || 'Dictation'"
          :style="capsuleStyle"
          @pointerdown="onCapsulePointerDown($event)">
-      <span class="voice-capsule__to" x-show="capsuleTo" x-cloak x-text="capsuleTo" data-testid="voice-capsule-to"></span>
       <div class="voice-capsule__action voice-capsule__mic"
            role="button"
            tabindex="0"

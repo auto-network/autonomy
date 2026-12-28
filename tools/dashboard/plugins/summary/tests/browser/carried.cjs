@@ -1,5 +1,5 @@
 /* A dictation to Auto that goes on while its box is away (voice-store.js, carried; dictate.js, away): in the real app, through ten pages and back. The
- * capsule is its sign and says whom it is for; Send there goes to Auto as from the box. Words are put into the app's real voice store and no microphone
+ * capsule is its sign, and looks as ever; a screen reader hears whom it is for; Send there goes to Auto as from the box. Words are put into the app's real voice store and no microphone
  * is opened, so this says nothing about speech, nor about what an iPhone does with a microphone. */
 'use strict';
 const assert = require('assert/strict'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), net = require('net');
@@ -24,7 +24,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
   const until = async (e, ms = 8000) => { for (const z = Date.now(); Date.now() - z < ms; await t.wait(50)) if (await js(`(()=>{try{return !!(${e})}catch(_){return false}})()`).catch(() => false)) return true; return false; };
   const V = `Alpine.store('voice')`, F = `document.getElementById('summary-frame').contentWindow`, BOX = `${F}.document.querySelector('.au .ed')`;
   const words = x => js(`${V}.setBufferText(${JSON.stringify(x)},{update:'partial'});0`), store = () => js(`[${V}.micMode,${V}.bufferText,!!${V}.carried]`), box = () => js(`[${BOX}.value,${F}.SUMMARY_VOICE.listening()]`);
-  const sign = () => js(`(e=>e&&e.getClientRects().length&&e.getBoundingClientRect().right<=innerWidth?e.querySelector('.voice-capsule__to').innerText:'')(document.querySelector('.voice-capsule'))`);
+  const sign = () => js(`(e=>e&&e.getClientRects().length&&e.getBoundingClientRect().right<=innerWidth?e.getAttribute('aria-label'):'')(document.querySelector('.voice-capsule'))`);
   const draft = () => js(`((JSON.parse(localStorage['autonomy.frontPage.drafts']||'{}')['auto:s7@alpha'])||{}).text||''`), go = async p => { await js(`navigateTo(${JSON.stringify(p)});0`); await until(`location.pathname===${JSON.stringify(p)}`); await t.wait(350); };
   const auto = async () => { assert(await until(`${F}.AutoPage&&${V}.enabled&&${F}.document.querySelector('.au')`), 'Auto is there'); await js(`${F}.AutoPage.on()||${F}.AutoPage.show();0`); assert(await until(`${BOX}.classList.contains('can-talk')&&${BOX}.getClientRects().length`), 'its box is there'); await t.wait(700); };
   const talk = async () => { await js(`${BOX}.querySelector('.mic').click();0`); await t.wait(150); };
@@ -36,6 +36,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
     await load('/summary'); await auto(); await js(`${BOX}.value='Typed first.';0`); await talk(); let said = 'one'; await words(said); eq('the box hears', await box(), ['Typed first. one', true]);
     let all = 'Typed first. one', n = 0; for (const p of ['/presentations', '/present/d1', '/design', '/design/d1', '/graph/n1', '/sessions', '/session/s2', '/missions/m1', '/search', '/activity']) {
       await go(p); all += ' p' + ++n; await words(all); eq(p + ': it goes on, for Auto, and its words are kept', [await store(), await sign(), await draft()], [['listening', all, true], 'To Auto', all]); }
+    eq('the capsule shows its buttons and nothing else', await js(`(e=>[e.innerText.replace(/[\\d\\s]/g,''),Math.round(e.getBoundingClientRect().width)-[...e.querySelectorAll('.voice-capsule__action')].filter(x=>x.offsetWidth).length*50<=8])(document.querySelector('.voice-capsule'))`), ['', true]);
     eq('the microphone was asked for once', await js('window.asked'), 1); if (process.env.SHOT) await t.shot(process.env.SHOT + 'away.png');
     await go('/summary'); eq('the front page without its box: the sign stays, and its words don\'t lie over the page', [await sign(), (await store())[0], await js(`document.querySelector('.voice-caption').getClientRects().length`)], ['To Auto', 'listening', 0]); await auto(); eq('its box is back: the dictation is in it again', [await box(), (await store())[2], await sign()], [[all, true], false, '']);
     await words('one ' + all.split(' ').slice(3).join(' ') + ' more'); eq('and goes on there', (await box())[0], all + ' more');
@@ -50,7 +51,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
     // they are silent for a moment, and open a page then
     await talk(); await js(`${V}.setMicMode('vad_paused');0`); await go('/design'); eq('left in a moment of silence: it goes on too', [(await store())[2], await sign()], [true, 'To Auto']); await js(`${V}.setMicMode('listening');0`); await go('/summary'); await auto(); eq('and is in the box again', await box(), ['Refused. Said since', true]); await talk(); await t.wait(900);
     // somebody else is chosen
-    await talk(); await go('/sessions'); await js(`getSessionStore('s2').isLive=true;${V}.retargetDelivery('s2');0`); await t.wait(100); eq('somebody else is chosen: they have the words, Auto\'s box none', [await store(), await sign(), await draft(), await js(`${V}.deliverySessionId`)], [['listening', 'Refused. Said since', false], '', '', 's2']); await js(`${V}.endSession();0`);
+    await talk(); await go('/sessions'); await js(`getSessionStore('s2').isLive=true;${V}.retargetDelivery('s2');0`); await t.wait(100); eq('somebody else is chosen: they have the words, Auto\'s box none', [await store(), await sign(), await draft(), await js(`${V}.deliverySessionId`)], [['listening', 'Refused. Said since', false], 'Dictation', '', 's2']); await js(`${V}.endSession();0`);
     // the session it is recorded for ends
     await go('/summary'); await auto(); await talk(); await words('Kept'); await go('/sessions'); await js(`${V}.clearPendingRebindIfSessionEnded(${V}.boundSessionId);0`); await t.wait(100); eq('its session ends: the words wait for the box', [await store(), await draft()], [['idle', '', false], 'Kept']); await go('/summary'); await auto(); eq('and are there', await box(), ['Kept', false]); await js(`${BOX}.value='';0`);
     // a session's own words waited in the capsule
