@@ -214,6 +214,18 @@ def test_an_ordinary_word_or_number_goes_only_where_it_was_found(office, value, 
     [row] = found(office).values()
     assert {(t.get("file"), t.get("length")) for t in row["done"]["touched"] if "file" in t} == {(str(office.log), len(value))}
     assert [t["id"] for t in row["done"]["touched"] if "table" in t] == ["hit"] and value not in json.dumps(row)
+    assert "ordinary words. Change this password." in row["done"]["words"] and row["done"]["words"].startswith("Redacted in 1 session log. The same text stands in ")
+
+
+def test_an_ordinary_word_that_stands_nowhere_else_is_simply_redacted(office):
+    model_finds(office, "summer")
+    office.said("Say summer at the gate.")
+    office.search = {"hit": "Say summer at the gate."}
+    tick(office)
+    office.end()
+    office.decide(requests(office)[0], "granted")
+    [row] = found(office).values()
+    assert row["done"]["words"] == "Redacted in 1 session log" and office.search == {"hit": "Say [redacted] at the gate."}
 
 
 def test_the_same_number_twice_in_one_entry_goes_only_at_the_place_found(office):
