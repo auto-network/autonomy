@@ -38,3 +38,14 @@ def test_ones_own_second_computer_is_told_before_anything_is_made():
     old = TEMPLATE.read_text()
     old = old[old.index('step === 1 && splashSeen && !newOrder"'):]
     assert 'x-show="!invited" data-testid="welcome-second-computer"' in old[:old.index("\n  </template>")]
+
+
+def test_the_comparison_code_is_no_numbered_step():
+    """On a phone the numbered steps are a grid, which squeezed the code into one letter per line."""
+    text = TEMPLATE.read_text()
+    box = text[text.index('fleet-compare"'):]
+    assert 'data-testid="fleet-comparison-code"' in box[:box.index("Request sent")]
+    css = (TEMPLATE.parents[2] / "static" / "css" / "onboarding.css").read_text()
+    own = css.index(".step.current.fleet-compare { display: block !important;")
+    assert own > css.rindex(".welcome.ob-theme .step.current { display: grid !important;")
+

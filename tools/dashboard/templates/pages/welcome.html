@@ -144,7 +144,7 @@
       </div>
       <h1 x-text="fleetEnrollment.status === 'declined' ? 'Request declined' : fleetEnrollment.status === 'expired' ? 'Invitation expired' : 'Confirm this machine'"></h1>
       <p class="sub" x-text="fleetEnrollment.status === 'declined' ? 'The other Dashboard declined this enrollment request.' : fleetEnrollment.status === 'expired' ? 'Ask for a new Fleet invitation on your other Dashboard.' : 'Compare this code with the approval on your other Dashboard.'"></p>
-      <div class="step current" style="display:block;padding:1.45rem">
+      <div class="step current fleet-compare">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem">
           <h2 style="margin:0">Comparison code</h2>
           <span style="display:inline-flex;align-items:center;gap:.45rem;border-radius:999px;padding:.25rem .65rem;font-size:.72rem;font-weight:700;white-space:nowrap"
