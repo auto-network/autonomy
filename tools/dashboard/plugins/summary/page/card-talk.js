@@ -57,7 +57,7 @@
     v.frame = el('div', 'ct-in');
     v.ed = V().editor(function (text, files, to) { return send(v, text, files, to); });
     /* whom it goes to: a card's session; for a status card whoever the exchange in it was with, never changed under words */
-    v.to = V().whom(x.a, 'talk:' + id); v.ed.to = function () { return v.to && v.to.ref; };
+    v.to = V().whom(x.a, 'talk:' + id); v.ed.to = function () { return v.to && v.to.ref; }; v.ed.mail = function () { var x = V().find(id), a = x && x.a; return a && a.ref && V().mail(placeOf(a), v.to, more(v, a)); };
     v.ed.draft('talk:' + id); v.ed.placeholder = x.a.kind === 'wish' ? 'Message about this' : 'Talk about this'; v.box.appendChild(v.ed);
     v.ed.box.addEventListener('input', function () { if (!v.about) v.about = showing(id); });
     add(v.frame, v.cardEl, add(el('div', 'ct-talk'), v.said, v.box)); root.appendChild(v.frame);
@@ -77,7 +77,7 @@
   function close(now) {
     var v = view; if (!v) return; view = null; clearInterval(v.timer);
     removeEventListener('pointerup', v.up); removeEventListener('pointercancel', v.up); removeEventListener('keydown', v.key, true); removeEventListener('resize', v.size);
-    if (window.SUMMARY_VOICE && SUMMARY_VOICE.stop) SUMMARY_VOICE.stop();
+    if (window.SUMMARY_VOICE && SUMMARY_VOICE.away) SUMMARY_VOICE.away();
     if (v.root.contains(document.activeElement)) document.activeElement.blur();
     V().again();       // the box below has the same draft: what was written or sent here
     var x = V().find(v.id); if (x && !x.a.dismissed) V().fresh(x.a);      // its count, and whether something is unread
@@ -88,15 +88,19 @@
   function showing(id) { var x = V().find(id); return x && !x.a.answer && x.a.kind !== 'info' && x.a.kind !== 'wish' ? { ask: id, revision: x.a.updated_at || '' } : undefined; }
 
   /* ---- sending: always a message, never an answer ---- */
+  function placeOf(a) {
+    var place = a.kind === 'wish' ? { kind: 'line', ref: a.topic, about: a.ask, line: a.item.id } : a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
+    place.inside = true;       /* it stands here before their eyes: not once more under the cards */
+    return place;
+  }
+  function more(v, a) { return { showing: v.about || showing(v.id), topic: a.kind === 'wish' || a.kind === 'info' ? a.topic : undefined }; }
   function send(v, text, files, for_) {
     var x = V().find(v.id), a = x && x.a; if (!a || !a.ref) return false;
     var to = V().gets(for_, v.to);       // whom the words were begun for
     var m = { id: 'local', who: 'you', text: text || 'A photo', at: new Date().toISOString(), state: 'sending' }, about = v.about || showing(v.id);
     v.about = undefined; v.sending.push(m); draw(true);
     /* a status card stands for its section: written there, to the session behind it */
-    var line = a.kind === 'wish', place = line ? { kind: 'line', ref: a.topic, about: a.ask, line: a.item.id } : a.kind === 'info' ? { kind: 'section', ref: a.topic } : { kind: 'card', ref: a.id, about: clipped(a.ask, 118) };
-    place.inside = true;       /* it stands here before their eyes: not once more under the cards */
-    return Promise.resolve(V().tell(place, to, text, { label: to && to.label || who(v), showing: about, topic: line || a.kind === 'info' ? a.topic : undefined,
+    return Promise.resolve(V().tell(placeOf(a), to, text, { label: to && to.label || who(v), showing: about, topic: more(v, a).topic,
       late: function (s, n) { m.state = s; m.n = n; if (view === v) draw(true); } }, files)).then(function (ok) {
       if (ok === false) { v.sending.splice(v.sending.indexOf(m), 1); v.about = about; } else m.state = 'sent';
       if (view === v) draw(true); return ok;

@@ -46,7 +46,8 @@ let own = true; const front = port => http.createServer((q, a) => {
     await js(`${F}.document.querySelector('.say .mic').click();0`); await t.wait(1100); eq('paused: the words are in the box, the session has its own back', [await box(), await state(), await js(SEEN)], ['Buy the blue paint', ['muted', 's9@alpha', 'Please look at the shed'], []]);
     eq('nothing went to voiceover or a session', [await js(`${V}.voiceoverHistory.length`), await js(`${V}.voiceoverBusy`)], [0, false]);
     await js(`${F}.document.querySelector('.say .mic').click();0`); await t.wait(200); await js(`${V}.setBufferText('Please look at the shed and the brushes',{update:'final'});0`); await t.wait(80); await go('/beads'); await t.wait(700);
-    eq('left while it listens: it stops, and the capsule is there again, paused, with its words', [await state(), (await js(SEEN)).includes('capsule')], [['muted', 's9@alpha', 'Please look at the shed'], true]);
+    eq('left while it listens: it goes on with the box\'s words, and the capsule is its sign', [await state(), (await js(SEEN)).includes('capsule')], [['listening', 's9@alpha', 'Buy the blue paint and the brushes'], true]);
+    await js(`Autonomy.voice.setDown();0`); await t.wait(300); eq('ended: the session has its words again', await state(), ['muted', 's9@alpha', 'Please look at the shed']);
     // opened anew on the front page while it listened
     await js(`${V}.setMicMode('listening');window.top.asked=0;0`); await t.send('Page.navigate', {url: at + '/summary'}); assert(await until(`window.Alpine&&${V}&&${V}.enabled&&${F}.SUMMARY_VIEW`), 'opened anew'); await t.wait(900);
     eq('opened anew there: it never asks for the microphone', [await js('window.asked||0'), (await state()).slice(0, 2), await js(SEEN)], [0, ['muted', 's9@alpha'], []]);

@@ -138,11 +138,12 @@
 
   function _join(a, b) { a = String(a || '').trim(); b = String(b || '').trim(); return a && b ? a + ' ' + b : a || b; }
 
-  function _draft(key, text) {
+  function _draft(key, text, beside) {
     try {
       var all = JSON.parse(_getLocalStorage().getItem(DRAFTS) || '{}');
       if (text === undefined) return all[key] ? String(all[key].text || '') : '';
       if (String(text).trim()) all[key] = { text: text, at: Date.now() }; else delete all[key];
+      Object.keys(beside || {}).forEach(function (k) { if (all[key]) all[k] = { text: beside[k], at: Date.now() }; else delete all[k]; });
       _getLocalStorage().setItem(DRAFTS, JSON.stringify(all));
     } catch (_err) { /* full or off: the words are still in the capsule */ }
     return '';
@@ -171,9 +172,11 @@
   }
 
   /* what the front page's box holds from here on; it hears it when it is there */
-  function _tellBox(key, text, back) {
-    var there = !window.dispatchEvent(new CustomEvent('autonomy:carried', { cancelable: true, detail: { key: key, text: text, back: !!back } }));
-    if (!there) _draft(key, back ? _join(text, _draft(key)) : text);
+  function _tellBox(what, text, how) {
+    var back = how === 'back', to = null;
+    Object.keys(what.beside || {}).forEach(function (k) { try { to = to || JSON.parse(what.beside[k]); } catch (_err) {} });
+    var there = !window.dispatchEvent(new CustomEvent('autonomy:carried', { cancelable: true, detail: { key: what.key, text: text, beside: what.beside, to: to, back: back, sent: how === 'sent' } }));
+    if (!there) _draft(what.key, back ? _join(text, _draft(what.key)) : text, what.beside);
   }
 
   function _carry(what, theirs) {
@@ -198,7 +201,7 @@
       store.setBufferText('', { update: 'lead' }); _resetVoiceCaptureEpoch('clear'); _lead('', what.kept); core = '';
     }
     store.carriedEdited = false; store.sheetOpen = false;
-    return { prefix: whole ? what.prefix : all, words: core, kept: what.kept || '', bound: what.bound === true };
+    return { beside: what.beside || {}, prefix: whole ? what.prefix : all, words: core, kept: what.kept || '', bound: what.bound === true };
   }
 
   /* It is over: its words wait in the box they were begun in, the recorder's session has its own back. */
@@ -207,7 +210,7 @@
     if (!what) return false;
     text = _normalizeText(store.bufferText).trim();
     _setCarried(store, null); store.carriedEdited = false; store.deliverySessionId = store.boundSessionId;
-    _tellBox(what.key, text);
+    _tellBox(what, text);
     store.setMicMode('muted'); store.setBufferText('', { update: 'clear' }); _resetVoiceCaptureEpoch('clear');
     if (what.bound) store.endSession(); else if (what.kept) _giveWordsBack(what.kept);
     return true;
@@ -218,7 +221,7 @@
     var what = store.carried;
     if (!what) return;
     _setCarried(store, null); store.carriedEdited = false;
-    _tellBox(what.key, '');
+    _tellBox(what, '');
     if (what.kept) store.owed = { sessionId: store.boundSessionId, text: what.kept };
   }
 
@@ -248,22 +251,30 @@
       var store = _voiceStore(), what = store && store.carried;
       if (what && what.key === mail.key) {          // before what was said since
         var first = _join(mail.body.text, what.prefix); _lead(what.prefix, first); _setCarried(store, Object.assign({}, what, { prefix: first }));
-      } else _tellBox(mail.key, mail.body.text, true);
-      if (typeof window.showToast === 'function') window.showToast('That didn\u2019t send to ' + mail.label + '. Your words are back.', 'error');
+      } else _tellBox(mail, mail.body.text, 'back');
+      if (typeof window.showToast === 'function') window.showToast('That didn\u2019t send' + (mail.label ? ' to ' + mail.label : '') + '. Your words are back.', 'error');
     }
     var cut = typeof AbortController === 'function' ? new AbortController() : null, stop = setTimeout(function () { if (cut) cut.abort(); }, 20000);
     return _sendFetch(mail.path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Object.assign({}, mail.body, { n: mail.n })), signal: cut ? cut.signal : undefined })
-      .then(function (r) { clearTimeout(stop); if (r.ok) over(); else failed(r.status); }, function () { clearTimeout(stop); failed(0); });
+      .then(function (r) {
+        clearTimeout(stop);
+        if (!r.ok) { failed(r.status); return undefined; }
+        // An answer may come too late: the question has changed, or another answer stands. The server says so, and keeps nothing.
+        if (!/\/answer$/.test(mail.path)) { over(); return undefined; }
+        return r.json().catch(function () { return {}; }).then(function (d) { if (['ask', 'changed', 'other'].indexOf(d && d.status) >= 0) failed(409); else over(); });
+      }, function () { clearTimeout(stop); failed(0); });
   }
 
   function _sendCarried(store) {
     var what = store.carried, text = _normalizeText(store.bufferText).trim(), to = store.deliverySessionId, files, mail;
-    files = store.attachments.map(function (a) { return { name: a.name, path: a.path, rel_path: a.rel_path, mime: a.mime, size: a.size, session: to }; });
+    files = (what.files || []).concat(store.attachments.map(function (a) { return { name: a.name, path: a.path, rel_path: a.rel_path, mime: a.mime, size: a.size, session: to }; }));
     if (!text && !files.length) return false;
-    mail = { n: _number(), key: what.key, label: what.label, path: what.path, at: Date.now(), body: Object.assign({}, what.body, { text: text }, files.length ? { files: files } : {}) };
+    mail = { n: _number(), key: what.key, beside: what.beside, label: what.label, path: what.path, at: Date.now(), body: Object.assign({}, what.body, { text: text }, files.length ? { files: files } : {}) };
     _unsent(function (all) { return all.concat(mail); });
-    _setCarried(store, Object.assign({}, what, { prefix: '' })); store.carriedEdited = false;
+    if (what.files) _tellBox(what, '', 'sent');       // the photos went along
+    if (what.next) _draft(what.key, '', what.beside);
+    _setCarried(store, Object.assign({}, what, { prefix: '', files: undefined, next: undefined }, what.next || {})); store.carriedEdited = false;
     var there = _getSessionStore(to);
     if (there && there.outbox && there.outbox.source === 'voice' && there.outbox.state === 'capturing') there.outbox = null;
     _resetVoiceCaptureEpoch('send');
@@ -446,7 +457,7 @@
       if (detail.update === 'edit') store.carriedEdited = true;
       if (detail.update === 'clear' && store.carried.prefix) _setCarried(store, Object.assign({}, store.carried, { prefix: '' }));
       if (store.carried.kept) _writeKeptWords(store.boundSessionId, store.carried.kept);
-      _draft(store.carried.key, _normalizeText(store.bufferText));
+      _draft(store.carried.key, _normalizeText(store.bufferText), store.carried.beside);
     }
     _lastBufferSnapshot = Object.freeze({
       revision: _bufferRevision,
@@ -850,7 +861,7 @@
         if (this.carried) {                          // its session ended, or voice was ended: the words wait in their box
           var what = this.carried;
           _setCarried(this, null); this.carriedEdited = false;
-          _tellBox(what.key, _normalizeText(this.bufferText).trim());
+          _tellBox(what, _normalizeText(this.bufferText).trim());
         }
         this.boundSessionId = '';
         this.deliverySessionId = '';

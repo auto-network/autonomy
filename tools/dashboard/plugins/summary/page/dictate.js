@@ -89,7 +89,7 @@
         out[k] = old[k] && old[k].text === drafts[k] ? old[k] : { text: drafts[k], at: Date.now() };
       });
       var c = context(), on = c && c.api.carried && c.api.carried();
-      if (on) { if (old[on.key]) out[on.key] = old[on.key]; else delete out[on.key]; }        // the app keeps those (voice-store.js)
+      if (on) [on.key].concat(Object.keys(on.beside || {})).forEach(function (k) { if (old[k]) out[k] = old[k]; else delete out[k]; });        // the app keeps those (voice-store.js)
       localStorage.setItem(STORE, JSON.stringify(out)); saved = now;
     } catch (e) { /* storage full or off: the draft is still in the box */ }
   }
@@ -224,25 +224,40 @@
     c.box = box; c.key = box.key; c.bound = was.bound; c.lease = lease; c.claimId = c.voice.surfaceClaim.claimId; c.session = c.voice.boundSessionId;
     c.own = true; c.theirs = c.kept = was.kept; c.prefix = was.prefix ? was.prefix + ' ' : ''; c.last = was.words; c.seen = true;
     c.revision = c.api.snapshot().revision; c.cleanups = []; c.uncovered = Date.now();
+    Object.assign(drafts || {}, was.beside);
     box.value = was.words ? c.prefix + was.words : was.prefix; c.expected = box.value;
     listen(c, box);
+    if (window.SUMMARY_VIEW && SUMMARY_VIEW.again) SUMMARY_VIEW.again();              // the box names the one the words are for
   }
 
   /* The box goes away while they speak: the page is left, or something lies over it. The microphone stays on and the app goes on with it, where the
      box says how its words are sent (box.mail); any other dictation ends here, with its words in the box. */
   function away() {
-    var c = capture, box = c && c.box, mail = box && box.mail && box.mail();
+    var c = capture, box = c && c.box, mail = c && mailOf(c);
     if (!c) return;
     if (!mail || !c.own || !c.api.carry || c.tap || c.ending || !owns(c) || c.voice.micMode !== 'listening' && c.voice.micMode !== 'vad_paused' || c.voice.connState === 'disconnected' || c.voice.actionRequiredReason) return stop(true);
     var last = c.api.snapshot(); if (last && last.revision > c.revision) hear(c, last);        // nothing said yet: the last word there is how an earlier use ended
     if (capture !== c) return;
     capture = null; c.cleanups.forEach(function (f) { f(); }); if (c.deaf) c.deaf();
     c.lease.release();
-    if (!c.api.carry({ key: c.key, label: box.who || '', to: box.to(), path: mail.path, body: mail.body, prefix: c.prefix.trim(), kept: c.kept || '', bound: c.bound }, c.theirs)) {
+    var files = box.key === c.key && box.files ? box.files().map(function (f) { return f.meta; }) : [], out = window.SUMMARY_OUT || function (b) { return b; };
+    var next = mail.next && { key: mail.next.key, path: mail.next.path, body: out(mail.next.body) };
+    if (!c.api.carry({ key: c.key, label: mail.who, to: mail.to, path: mail.path, body: out(mail.body), next: next, files: files.length && files.every(Boolean) ? files : undefined, beside: beside(c.key),
+      prefix: c.prefix.trim(), kept: c.kept || '', bound: c.bound }, c.theirs)) {
       c.voice.setMicMode('muted'); paint(box); save(); return;
     }
-    box.value = ''; paint(box); save();
+    if (box.key === c.key) box.value = '';
+    paint(box); save();
   }
+  /* How the words are sent, as long as the box can still say it: a view that is being closed can't any more. */
+  function mailOf(c) {
+    var box = c.box, m = box.isConnected && box.key === c.key && box.mail && box.mail();
+    if (m) { m.to = box.to() || ''; m.who = box.who || ''; c.mail = m; }
+    return c.mail;
+  }
+  /* What stands beside the words in the drafts: whom they were begun for (summary-view.html, said_to). It goes and comes with them. */
+  var BESIDE = ['to ', 'whom '];
+  function beside(key) { var b = {}; BESIDE.forEach(function (p) { if (drafts && drafts[p + key]) b[p + key] = drafts[p + key]; }); return b; }
   function resumes() {
     var c = !capture && context(), on = c && c.api.carried && c.api.carried(), box;
     if (!on || !visible(c)) return;
@@ -252,9 +267,9 @@
   /* What the app says of those words: sent, ended, or not sent and back. */
   function told(e) {
     var d = e.detail; e.preventDefault();
-    if (d.back && giveBack) { if (giveBack(d.key, d.text)) say('Your words come back when this box is free.'); return; }
-    if (drafts) drafts[d.key] = d.text;
-    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.key === d.key && !(capture && capture.box === x)) x.value = d.text; });
+    if (d.back && giveBack) { if (giveBack(d.key, d.text, d.to)) say('Your words come back when this box is free.'); return; }
+    if (drafts) { drafts[d.key] = d.text; if (d.text) Object.assign(drafts, d.beside); }
+    document.querySelectorAll('#sv .ed').forEach(function (x) { if (x.key !== d.key || capture && capture.box === x) return; if (d.sent && x.files) x.files([]); x.value = d.text; });
     save();
   }
 
@@ -271,6 +286,7 @@
     var watch = setInterval(function () {
       if (capture !== c) return;
       if (!owns(c)) return stop(true);
+      if (c.own) mailOf(c);
       if (!visible(c) || !c.box.isConnected) return document.hidden ? stop(true) : away();
       if (c.voice.connState === 'disconnected') { stop(true); return say('The connection dropped. Your words are kept.'); }
       if (c.voice.micMode === 'muted') return stop(true);          // paused elsewhere in the app
@@ -541,7 +557,7 @@
       if (capture && capture.box === box) pause(); else { stop(true); start(box); }
     });
     box.draft = function (key) {
-      if (capture && capture.box === box && capture.key !== key) stop(true);       // another section: these words stay with theirs
+      if (capture && capture.box === box && capture.key !== key) away();       // another section: these words stay with theirs
       draft(key); box.key = key; taken(box, key);
       if (box.wide) Promise.resolve().then(function () { lay(box); });               // a card drawn anew: in the page by then, and before it is seen
       if (capture && capture.key === key && capture.box !== box) {                 // the same question, drawn again

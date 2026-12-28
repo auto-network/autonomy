@@ -263,6 +263,8 @@
       text.classList.toggle('picked', !!sel); units.forEach(function (u) { u.el.classList.toggle('sel', list.indexOf(u) >= 0); u.el.classList.remove('keep', 'aimed'); });
     }
     function start() { touched = true; attend(); toast.classList.remove('on'); showOld = false; talk(); showTray(true); text.classList.add('room'); setTimeout(bring, 30); }
+    /* come back to it: the sentences that were chosen are chosen again, as long as the text is the same */
+    function chosen() { var w = opts.chosen, l = w && w.version === doc.version ? units.filter(function (u) { return u.start >= w.start && u.end <= w.end; }) : []; if (l.length) { one = l[0]; paint(l); start(); } }
     function letGo() { if (!sel && tray.inert) return; hush(); settle(); paint([]); showTray(false); talkAll(); var f = document.activeElement; if (f && tray.contains(f)) f.blur(); setTimeout(function () { if (!sel) text.classList.remove('room'); }, 420); }
     var gliding = 0;
     function bring() {
@@ -362,6 +364,11 @@
         if (files && !up) { sents = sents.filter(function (x) { return x !== m; }); talk(); return false; }
         return post(m, version, up);
       });
+    }
+    /* what this box would send, without the words (dictate.js, away) */
+    function mailOf(all) {
+      if (!doc || doc.theirs || !all && !sel) return null;
+      return { path: '/api/summary/document/' + encodeURIComponent(note) + '/say', body: { everything: all || undefined, start: all ? undefined : sel.start, end: all ? undefined : sel.end, version: doc.version, part: all ? undefined : sel.part || undefined, org: at_() || undefined } };
     }
     function post(m, version, up) {
       var path = '/api/summary/document/' + encodeURIComponent(note) + '/say', body = { everything: m.all, start: m.start, end: m.end, version: version, text: m.text, part: m.part || undefined, org: at_() || undefined, files: up || undefined };
@@ -520,7 +527,7 @@
     }
     function box(say, key) {
       var make = window.SUMMARY_VIEW && window.SUMMARY_VIEW.editor;
-      if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.placeholder = 'What do you think?'; own.draft(key); return own; }
+      if (make) { var own = make(say); own.to = function () { return (doc.writer || {}).ref; }; own.who = (doc.writer || {}).label; own.mail = function () { return mailOf(say === sayAll); }; own.placeholder = 'What do you think?'; own.draft(key); return own; }
       var ed = el('div', 'dv-ed'), tx = el('div', 'dv-tx'), b = el('button', 'dv-send'); tx.contentEditable = 'true'; tx.setAttribute('role', 'textbox'); tx.setAttribute('aria-label', 'What do you think?'); tx.dataset.hint = 'What do you think?';
       b.setAttribute('aria-label', 'Send'); b.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V3.500M4 8l5-5 5 5"/></svg>';
       function has() { ed.classList.toggle('has', !!tx.textContent.trim()); }
@@ -539,7 +546,7 @@
     function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
-    (opts.first ? Promise.resolve(opts.first) : load()).then(function (d) { if (closed) return; doc = d; note = d.note || note; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },
+    (opts.first ? Promise.resolve(opts.first) : load()).then(function (d) { if (closed) return; doc = d; note = d.note || note; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); chosen(); if (sents.some(function (m) { return !m.reply; })) attend(); },
       function (e) { text.appendChild(el('p', null, e.status === 404 ? 'This document isn\u2019t here any more.' : 'This document didn\u2019t open. Go back and try again.')); });
     this.state = function () { return { doc: doc, sel: sel, sents: sents, writing: !!writing }; };
   }
@@ -570,10 +577,18 @@
     var id = noteOf(a.href), plain = !id && plainNote(a.href); if (!id && !plain) return; e.preventDefault(); e.stopPropagation();
     if (id) open({ note: id, ask: cardOf(a), from: a.closest('.card') || a }); else follow(plain, a, { ask: cardOf(a), from: a.closest('.card') || a }, function () { a.dataset.dvPlain = '1'; a.click(); delete a.dataset.dvPlain; });
   }, true);
-  (function first(n) { var id = noteOf(location.href); if (!id) return; if (!document.getElementById('sv') && n < 100) { setTimeout(first, 50, n + 1); return; } open({ note: id, onclose: function () { toNote(id); } }); })(0);
+  /* The document they had open when they went on from it is open again when they come back. */
+  function wasOpen() { try { var w = window.parent; return w !== window && !w.FRONT_PAGE_OPENS && w.FRONT_PAGE_PLACE && w.FRONT_PAGE_PLACE.document || {}; } catch (e) { return {}; } }
+  /* It is closed: the address no longer names it, neither the app's nor this page's. Else every way back to this page opened it again. */
+  function unnamed() {
+    [window.parent, window].forEach(function (w) {
+      try { var u = new w.URL(w.location.href); if (u.pathname !== '/summary' || !u.searchParams.has('document')) return; u.searchParams.delete('document'); u.searchParams.delete('from'); w.history.replaceState(w.history.state, '', u.pathname + u.search + u.hash); } catch (e) { /* it stays */ }
+    });
+  }
+  (function first(n) { var was = wasOpen(), id = noteOf(location.href) || was.note; if (!id) return; if (!document.getElementById('sv') && n < 100) { setTimeout(first, 50, n + 1); return; } open({ note: id, chosen: was.note === id ? was : null, onclose: function () { if (new URL(location.href).searchParams.get('from') === 'note') toNote(id); else unnamed(); } }); })(0);
 
   /* A link that is no element of this page (Auto's, which only names an address): whether it is one to a note, which is opened here then. */
   function link(href, o, onward) { var id = plainNote(href); if (id) follow(id, href, o, onward); return !!id; }
 
-  window.DocumentView = { open: open, link: link, close: function () { if (view) view.close(); }, current: function () { return view; } };
+  window.DocumentView = { open: open, link: link, close: function () { if (view) view.close(); }, current: function () { return view; }, shows: function () { var s = view && view.state(), d = s && s.doc; return d ? { note: d.note, version: d.version, start: s.sel ? s.sel.start : undefined, end: s.sel ? s.sel.end : undefined } : null; } };
 })();
