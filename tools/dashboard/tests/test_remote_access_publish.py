@@ -507,7 +507,7 @@ def test_status_before_recording_carries_what_the_question_needs(remote_api, mon
 
     address = status.pop("address")   # the fill-in-the-blank parts (auto-ft7nt)
     assert set(address) == {"app", "default_slug", "suffix", "zone"}
-    assert status == {"mode": None, "origin": None, "recorded": False, "domains": list(own_name.DOMAINS),
+    assert status == {"mode": None, "origin": None, "recorded": False, "domains": list(own_name.BEFORE_ASKING),
                       "bound_label": "jeremy", "tailnet_origin": "https://desktop.tail1234.ts.net",
                       "default_machine": "macbook-air"}
 

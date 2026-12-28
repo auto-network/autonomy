@@ -37,6 +37,8 @@ test('it begins with home where the network has it, and with what there is other
   a.chooseEnding('share.uni.lat'); await a.homeWay('autonomy'); assert.equal(a.reachEnding(), 'share.uni.lat', 'a choice stays');
   const b = app({ names: { domains: ['serve.auto.network'] } });
   await b.homeWay('autonomy'); assert.equal(b.reachEnding(), 'serve.auto.network');
+  assert.equal(b.homeParts().map((p) => p.text).join('.').endsWith('.serve.auto.network'), true);
+  assert.match(page, /class="wk-under" x-show="reachEndings\(\)\.length > 1"/, 'one ending is no choice');
 });
 
 test('the address is the computer, the name, the subdomain and the domain, and the edited part is lit', () => {

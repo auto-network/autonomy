@@ -94,7 +94,7 @@
           <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="reachMachineTyped = true; checkReachMachine()" @change="keepBegun()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
         <div class="wk-field"><label for="welcome-reach-name" class="wk-p-name">Account name</label>
           <input id="welcome-reach-name" class="wk-in" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" @change="keepBegun()" @focus="homeFocus = 'name'" @blur="homeFocus = ''" :readonly="homeMine()" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check"></div>
-        <div class="wk-under">
+        <div class="wk-under" x-show="reachEndings().length > 1" data-testid="welcome-reach-under">
           <div class="wk-field"><label for="welcome-reach-word" class="wk-p-word">Subdomain</label>
             <select id="welcome-reach-word" class="wk-in" data-testid="welcome-reach-word" :disabled="homeMine()" @focus="homeFocus = 'word'" @blur="homeFocus = ''" @change="chooseEnding($event.target.value + '.' + homeBase())">
               <template x-for="w in homeWords()" :key="w"><option :value="w" :selected="w === homeWord()" x-text="w"></option></template></select></div>

@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 #: when the network's server really gives names out under it.
 #: Once a name can stand under an ending, the ending stays.
 DOMAINS = NAME_DOMAINS
+#: The endings this release offers before somebody has joined, the first one
+#: chosen: those that work for everybody. Another one is one line more, once its
+#: entries at the domain exist and an address under it has opened.
+BEFORE_ASKING = (
+    "serve.auto.network",
+)
 
 SCOPE = "personal"
 #: How long the first question waits for the connection, and one while typing.
@@ -118,7 +124,7 @@ def suggested(display_name: object) -> str:
 def state(display_name: object = None) -> dict:
     """The choice as the page shows it on its first look, and which name is
     already this person's."""
-    answer = {"domain": DOMAINS[0], "domains": list(DOMAINS), "state": "not_asked",
+    answer = {"domain": BEFORE_ASKING[0], "domains": list(BEFORE_ASKING), "state": "not_asked",
               "suggested": suggested(display_name), "mine": None}
     if not _registered():
         return answer

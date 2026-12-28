@@ -721,7 +721,7 @@ def _what_the_question_needs() -> dict:
         bound = None
     from tools.dashboard import own_name
 
-    return {"domains": list(own_name.DOMAINS), "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
+    return {"domains": list(own_name.BEFORE_ASKING), "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
             "default_machine": default_machine_label(), "address": address_preview()}
 
 

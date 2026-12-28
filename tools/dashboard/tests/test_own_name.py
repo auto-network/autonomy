@@ -75,7 +75,7 @@ def ask(api, name=None):
     return reply.json()
 
 
-FIRST = {"domain": "serve.auto.network", "domains": list(own_name.DOMAINS), "suggested": "", "mine": None, "machine": "studio"}
+FIRST = {"domain": "serve.auto.network", "domains": list(own_name.BEFORE_ASKING), "suggested": "", "mine": None, "machine": "studio"}
 HAS_ONE = remote_access._has_address_with_digits
 
 
@@ -101,7 +101,7 @@ def publish(api, **more):
 
 def test_asked_before_anything_is_published_the_connection_comes_up(api, network):
     network.up = False
-    assert ask(api) == {**FIRST, "state": "ready"}
+    assert ask(api) == {**FIRST, "state": "ready", "domains": list(own_name.DOMAINS)}
     assert network.started == 1
 
 
@@ -330,10 +330,21 @@ def test_the_persons_name_is_filled_in_before_anything_is_asked(api, network, wh
     assert network.asked == 0
 
 
+@pytest.mark.parametrize("on", [own_name.BEFORE_ASKING, ("home.auto.network", "serve.auto.network")])
+def test_before_somebody_has_joined_only_the_endings_of_the_release_are_offered(api, network, monkeypatch, on):
+    """One line switches an ending on; the first one stands there first."""
+    assert set(on) <= set(own_name.DOMAINS)
+    monkeypatch.setattr(own_name, "BEFORE_ASKING", on)
+    network.choice = {"registry": False, "choice": None, "bound": False}
+    said = ask(api)
+    assert (said["domain"], said["domains"], said["state"]) == (on[0], list(on), "not_asked") and network.asked == 0
+    assert api.client.get("/api/network/remote-access/status", headers=LOCAL).json()["status"]["domains"] == list(on)
+
+
 def test_the_ending_is_one_that_can_be_had(api, network):
     status = api.client.get("/api/network/remote-access/status", headers=LOCAL).json()["status"]
-    assert status["domains"] == list(own_name.DOMAINS) == ask(api)["domains"]
-    assert status["domains"][:3] == ["serve.auto.network", "home.auto.network", "host.auto.network"]
+    assert status["domains"] == list(own_name.BEFORE_ASKING)                              # shown until the network has answered
+    assert ask(api)["domains"] == list(own_name.DOMAINS)
     for domain, code in (("serve.auto.network", 200), ("uni.lat", 400), ("cafe.uni.lat", 400), ("", 400)):
         reply = api.client.get("/api/network/remote-access/name", headers=LOCAL,
                                params={"name": "maya12", "domain": domain})
