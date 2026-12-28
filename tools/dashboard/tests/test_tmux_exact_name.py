@@ -21,6 +21,8 @@ def tmux(monkeypatch, tmp_path):
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setattr(tmux_route, "legacy_socket", lambda: None)
     monkeypatch.setattr(tmux_route, "runtime_host", lambda target: None)
+    # The session table is another safeguard (test_session_table_lookup.py).
+    monkeypatch.setattr(tmux_route, "live_session", lambda name: True)
 
     def run(*args):
         return subprocess.run(["tmux", *args], capture_output=True, text=True)

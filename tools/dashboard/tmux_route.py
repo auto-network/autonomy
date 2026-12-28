@@ -50,6 +50,22 @@ def legacy_socket() -> str | None:
     return sock
 
 
+def live_session(name: str) -> bool:
+    """Whether the session table holds a session of exactly *name* that has
+    not ended. Asked before any tmux command that stops, types into or attaches
+    to a session: a name the table does not know reaches no tmux at all
+    (auto-rnem8)."""
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+
+    try:
+        row = dashboard_db.get_session(str(name))
+    except Exception:
+        logger.warning("tmux_route: session table unreadable for %s", name, exc_info=True)
+        return False
+    return bool(row) and derive_lifecycle_state(row) not in ("ENDED", "FAILED")
+
+
 def _session_name(target: str) -> str:
     return str(target).split(":", 1)[0]
 
@@ -208,14 +224,16 @@ def deliverable(target: str, *, has_session=None) -> bool:
     session whose host takes it through the forwarded send and is reachable
     now (its event stream is up: an unreachable host is never "delivered",
     §7), or a pane on a tmux server here (*has_session*, default
-    ``tmux has-session``)."""
+    ``tmux has-session``). Only a live session of the session table is."""
     if ":" in str(target):
         return False                    # no session's name
     host = runtime_host(target)
     if host is not None:
-        return _host_connected is None or bool(_host_connected(host))
-    if has_session is not None:
+        return live_session(target) and (_host_connected is None or bool(_host_connected(host)))
+    if has_session is not None:           # which looks the session up itself
         return bool(has_session(target))
+    if not live_session(target):
+        return False
     name = _session_name(target)
     return subprocess.run(argv(name, "has-session", "-t", name),
                           capture_output=True).returncode == 0
