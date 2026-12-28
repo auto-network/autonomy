@@ -85,7 +85,7 @@ it('a broken connection at the choice is said in the pages\' words, a refusal in
   const { p } = page({ held: 'none', key: { beginHeld: async () => { throw new TypeError('Failed to fetch'); } } });
   p.hasIdentity = false; p.heldName = 'Maya Chen'; p.reachChoice = 'local'; p.reachCanSubmit = () => true;
   await p.submitReach();
-  assert.equal(p.reachError, 'Autonomy didn’t answer. Check that it’s running and try again.');
+  assert.equal(p.reachError, 'That didn’t work. Try again.');
   window.AutonomyOnboarding.beginHeld = async () => { throw new Error('This browser keeps nothing. Open Autonomy in a normal window.'); };
   await p.submitReach();
   assert.equal(p.reachError, 'This browser keeps nothing. Open Autonomy in a normal window.');
@@ -362,9 +362,9 @@ it('a broken connection at the choice and at Open it is said in the pages\u2019 
   p.hasIdentity = true; p.newOrder = false; p.reach = { recorded: false }; p.reachChoice = 'local'; p.reachCanSubmit = () => true;
   global.fetch = async () => { throw new TypeError('Failed to fetch'); };
   await p.submitReach();
-  assert.match(p.reachError, /didn\u2019t answer/);
+  assert.match(p.reachError, /^That didn\u2019t work\. Try again\.$/);
   await p.openReadyAddress();
-  assert.match(p.handoffError, /didn\u2019t answer/);
+  assert.match(p.handoffError, /^That didn\u2019t work\. Try again\.$/);
 });
 
 it('the choice proposes this computer\u2019s name before there is a key; what was typed stays', async () => {

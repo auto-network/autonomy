@@ -73,7 +73,7 @@
     },
     comeBackSays(e) {
       // The key's part says what is wrong; a connection that broke has no words for a person.
-      if (!e || !e.message || e.name === 'TypeError') return 'Autonomy didn’t answer. Try again in a moment.';
+      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'That didn’t work. Try again.';
       return e.message;
     },
     comeBackTitle() {

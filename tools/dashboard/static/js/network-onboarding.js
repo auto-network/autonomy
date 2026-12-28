@@ -1124,7 +1124,7 @@
     var busy = document.getElementById('onboarding-busy');
     if (busy) busy.classList.add('hidden');
     if (err) {
-      err.textContent = _plain((e && e.message) || String(e));
+      err.textContent = (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || _plain((e && e.message) || String(e));
       err.classList.remove('hidden');
       // On a phone the error may sit below the fold (Skip the passkey without
       // the password, 390x844): bring it into sight.

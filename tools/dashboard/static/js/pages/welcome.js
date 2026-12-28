@@ -407,6 +407,7 @@ function welcomeApp() {
     },
 
     async init() {
+      if (window.AutonomyLine) window.AutonomyLine.start();
       // When a step opens below the fold (on a phone everything finished
       // above it is tall), bring it to the top. A step that already starts
       // in view stays put: moving it hid the title and the step before it
@@ -669,6 +670,7 @@ function welcomeApp() {
       // Alpine calls this when the component leaves the page: no interval
       // may outlive the welcome rail.
       this.homeGone = true;
+      if (window.AutonomyLine) window.AutonomyLine.stop();
       if (this.reachTimer) clearInterval(this.reachTimer);
       this.reachTimer = null;
       if (this.reachNameTimer) clearTimeout(this.reachNameTimer);
@@ -894,7 +896,7 @@ function welcomeApp() {
       // registered or published; one way for all three choices.
       if (this.newOrder && !this.hasIdentity) {
         try { await this.beginHeld(); } catch (e) {
-          this.reachError = this.saidPlainly(e);
+          await this.reachFailed(e);
           this.reachBusy = false;
           return;
         }
@@ -981,10 +983,17 @@ function welcomeApp() {
         if (this.reachChoice === 'autonomy' && this.reachLive()) this.startHandoffCountdown();
         window.dispatchEvent(new Event('autonomy:remote-access-changed'));
       } catch (error) {
-        this.reachError = this.saidPlainly(error);
+        await this.reachFailed(error);
       } finally {
         this.reachBusy = false;
       }
+    },
+    // Without an answer it was no error of theirs: it goes on by itself when the
+    // dashboard is back, if they are still at the same choice.
+    async reachFailed(e) {
+      var line = window.AutonomyLine, self = this, way = this.reachChoice, step = this.step;
+      if (!line || !e || e.name !== 'TypeError' || await line.ask()) { this.reachError = this.saidPlainly(e); return; }
+      line.whenBack(function () { if (!self.homeGone && self.reachChoice === way && self.step === step) self.submitReach(); });
     },
     reachErrorText(code, detail, status) {
       var texts = {
@@ -1351,7 +1360,7 @@ function welcomeApp() {
       } catch (error) {
         // A transient relay outage does not discard the request. Keep the
         // waiting state and expose the last check failure without spinning.
-        this.fleetEnrollment.error = (error && error.message) || String(error);
+        this.fleetEnrollment.error = this.saidPlainly(error);
       } finally {
         this.fleetResumeBusy = false;
       }
@@ -1377,8 +1386,8 @@ function welcomeApp() {
     // The key's part rejects with a sentence to show; a broken connection
     // (a TypeError from fetch) gets the pages' own.
     saidPlainly(e) {
-      if (!e || e instanceof TypeError || !e.message) return 'Autonomy didn\u2019t answer. Check that it\u2019s running and try again.';
-      return e.message;
+      var none = !e || !e.message || e.name === 'TypeError';
+      return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (none ? 'That didn\u2019t work. Try again.' : e.message);
     },
     // New order: back from the choice to the name, while nothing is made.
     backToName() {
@@ -1544,7 +1553,7 @@ function welcomeApp() {
         this.updatePref = { auto_check: !!body.auto_check, auto_install: !!body.auto_install };
       } catch (e) {
         this.updatePref = before;
-        this.updatePrefError = (e && e.message) || String(e);
+        this.updatePrefError = this.saidPlainly(e);
       } finally {
         this.updatePrefSaving = false;
       }
@@ -1634,7 +1643,7 @@ function welcomeApp() {
         await this.resumeSignin();
         this.assistantOpen = true;
       } catch (e) {
-        this.startError = e.message || 'Could not check this computer for a sign-in.';
+        this.startError = this.saidPlainly(e);
       } finally {
         this.startBusy = false;
       }
@@ -1732,7 +1741,7 @@ function welcomeApp() {
         this.signin = body;
         this.watchSignin();
       } catch (e) {
-        this.assistantError = e.message;
+        this.assistantError = this.saidPlainly(e);
       } finally {
         this.assistantBusy = false;
       }
@@ -1797,7 +1806,7 @@ function welcomeApp() {
         this.signin = body;
         this.watchSignin();
       } catch (e) {
-        this.assistantError = e.message;
+        this.assistantError = this.saidPlainly(e);
       } finally {
         this.assistantBusy = false;
       }
@@ -1924,7 +1933,7 @@ function welcomeApp() {
       try {
         await this.startAssistantSession(this.assistantReady);
       } catch (e) {
-        this.startError = e.message || 'Could not start your assistant.';
+        this.startError = this.saidPlainly(e);
         this.startBusy = false;
       }
     },
@@ -2053,7 +2062,7 @@ function welcomeApp() {
         this.assistantBusy = false;
         this.assistantConnected(this.assistantPick);
       } catch (e) {
-        this.assistantError = e.message || 'Could not start your assistant.';
+        this.assistantError = this.saidPlainly(e);
         this.assistantBusy = false;
       }
     },

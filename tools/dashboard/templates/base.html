@@ -44,12 +44,22 @@
         if (window.location.pathname !== '/welcome') document.documentElement.classList.remove('welcome-shell');
       });
     }
+    // A picture that only decorates and can't be loaded leaves its place empty,
+    // never the browser's own frame. One with something to say keeps its words.
+    document.addEventListener('error', function (event) {
+      var i = event.target;
+      if (i && i.tagName === 'IMG' && (i.getAttribute('alt') === '' || i.classList.contains('sc-org-img'))) i.classList.add('img-gone');
+    }, true);
+    document.addEventListener('load', function (event) {
+      if (event.target && event.target.tagName === 'IMG') event.target.classList.remove('img-gone');
+    }, true);
     window.STATIC_V = (function () {
       var m = document.querySelector('meta[name="autonomy-static-version"]');
       var v = m && m.getAttribute('content');
       return v && v !== '__STATIC_VERSION__' ? '?v=' + encodeURIComponent(v) : '';
     })();
   </script>
+  <style>.img-gone { visibility: hidden !important; }</style>
   <!-- PWA -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -128,6 +138,7 @@
   <script src="/static/js/pages/personal-profile.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/operator-messages.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/profile-sheet.js?v=__STATIC_VERSION__" defer></script>
+  <script src="/static/js/setup-line.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome-come-back.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome-ways.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome-home.js?v=__STATIC_VERSION__" defer></script>

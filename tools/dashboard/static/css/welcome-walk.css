@@ -102,6 +102,11 @@
 @keyframes wk-turn { to { transform: rotate(1turn); } }
 .wk-told { margin: 24px 0 0; padding: 17px 18px; border-radius: 16px; background: var(--ob-bg2); font: 16.5px/1.45 var(--ob-sans); color: var(--ob-ink2); }
 .wk > .wk-told:first-child { margin: 0 0 22px; }
+/* The connection is lost (js/setup-line.js): over the top of every page of the set-up. */
+#setup-line { position: fixed; inset: 0 0 auto; z-index: 95; padding: calc(14px + env(safe-area-inset-top)) 20px 15px; background: var(--ob-ink); color: var(--ob-bg); font: 16.5px/1.4 var(--ob-sans); }
+#setup-line > div { max-width: 472px; margin: 0 auto; }
+#setup-line b { display: block; font-weight: 600; }
+.line-lost :is(.reach-error, .ob-error, .pref-error) { visibility: hidden; }
 .wk-told b { color: var(--ob-ink); }
 .wk-told p { margin: 4px 0 12px; overflow-wrap: anywhere; }
 .wk-tick { display: flex; align-items: center; gap: 12px; min-height: 48px; margin-top: 26px; font: 17px/1.35 var(--ob-sans); color: var(--ob-ink); cursor: pointer; }

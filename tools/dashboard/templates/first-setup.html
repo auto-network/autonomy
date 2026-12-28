@@ -28,6 +28,10 @@
     button.second { margin-top: 0; background: #374151; }
     .whose { display: flex; align-items: center; gap: 8px; margin: 0 0 32px; color: #e5e7eb; font-weight: 600; }
     .whose svg { width: 22px; height: 22px; color: #818cf8; }
+    #setup-line { position: fixed; top: 0; left: 0; right: 0; padding: 14px 24px 15px; background: #f4efe6; color: #17152b; }
+    #setup-line > div { max-width: 440px; margin: 0 auto; }
+    #setup-line b { display: block; }
+    .line-lost #error { visibility: hidden; }
     #error { min-height: 24px; margin: 12px 0 0; color: #fca5a5; }
     pre { margin: 0 0 16px; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
       background: #0b1220; border: 1px solid #374151; border-radius: 8px; user-select: all; }
@@ -53,8 +57,10 @@
     <button type="button" id="copy" class="second">Copy</button>
   </details>
 </main>
+<script>__LINE__</script>
 <script>
   (function () {
+    window.AutonomyLine.start();
     var form = document.getElementById('form'), input = document.getElementById('code');
     var button = document.getElementById('go'), error = document.getElementById('error');
     form.addEventListener('submit', function (event) {
@@ -70,8 +76,8 @@
           button.disabled = false;
           input.select();
         })
-        .catch(function () {
-          error.textContent = "The dashboard didn't answer. Try again.";
+        .catch(function (e) {
+          error.textContent = window.AutonomyLine.unanswered(e) || "That didn't work. Try again.";
           button.disabled = false;
         });
     });

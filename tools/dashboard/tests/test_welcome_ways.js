@@ -108,7 +108,7 @@ describe('the password', () => {
     const { p } = await toPassword({ save: new TypeError('Failed to fetch') });
     p.waysPassword = PASSWORD;
     await p.waysSavePassword();
-    assert.equal(p.waysError, 'Autonomy didn’t answer. Try again in a moment.');
+    assert.equal(p.waysError, 'That didn’t work. Try again.');
   });
   it('pressed twice it is saved once', async () => {
     const { p, names } = await toPassword();
@@ -191,7 +191,7 @@ describe('the passkey', () => {
   it('never the browser’s own words; a wrong password and no answer are told as what they are', async () => {
     for (const [e, said] of [[Object.assign(new Error('The operation is insecure.'), { name: 'SecurityError' }), 'No passkey was made. Try again, or choose Not now.'],
       [new Error('that password does not open your identity — check it and try again'), 'That password isn’t right. Try again.'],
-      [new TypeError('Failed to fetch'), 'Autonomy didn’t answer. Try again in a moment.']]) {
+      [new TypeError('Failed to fetch'), 'That didn’t work. Try again.']]) {
       const { p } = await toPasskey({ passkey: e });
       await p.waysCreatePasskey();
       assert.deepEqual([p.waysRow(), p.waysError], [2, said]);
@@ -271,7 +271,7 @@ it('what went wrong stands in the row that is open', () => {
 it('no answer when it opens: the page can look again', async () => {
   const { p } = page({ held: new TypeError('Failed to fetch') });
   await p.openWays();
-  assert.deepEqual([p.waysRead, p.waysError], [false, 'Autonomy didn’t answer. Try again in a moment.']);
+  assert.deepEqual([p.waysRead, p.waysError], [false, 'That didn’t work. Try again.']);
 });
 
 describe('when the page stands', () => {

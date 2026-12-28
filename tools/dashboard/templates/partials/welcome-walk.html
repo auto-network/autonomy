@@ -68,8 +68,7 @@
         <button type="button" data-testid="welcome-reach-tailscale" @click="homeWay('tailscale')"><i><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><g fill-opacity=".34"><circle cx="5" cy="5" r="2.500"/><circle cx="12" cy="5" r="2.500"/><circle cx="19" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/></g><circle cx="5" cy="12" r="2.500"/><circle cx="12" cy="12" r="2.500"/><circle cx="19" cy="12" r="2.500"/><circle cx="12" cy="19" r="2.500"/></svg></i><b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span></button>
         <button type="button" data-testid="welcome-reach-local" @click="homeWay('local')"><i>{{ ico('<rect x="4.500" y="5" width="15" height="10.500" rx="1.500"/><path d="M2.500 19h19"/>') }}</i><b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span></button>
       </div></div></template>
-    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait" x-show="!homeSilent">One moment…</p>
-      <div class="wk-told" role="alert" x-show="homeSilent" x-cloak data-testid="welcome-silent"><b>This page has lost its connection to Autonomy.</b><p>It tries again by itself.</p></div></div></template>
+    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait">One moment…</p></div></template>
 
     <template x-if="homeScreen() === 'address'"><div data-testid="welcome-reach-names">
       <h1>Choose your <em>address</em></h1>

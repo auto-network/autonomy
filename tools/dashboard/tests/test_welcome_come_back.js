@@ -167,7 +167,7 @@ describe('what it does', () => {
     p.askForCode();
     p.comeBackCode = 'AAAA';
     await p.useCode();
-    assert.equal(p.comeBackError, 'Autonomy didn’t answer. Try again in a moment.');
+    assert.equal(p.comeBackError, 'That didn’t work. Try again.');
   });
   it('an empty field asks nobody', async () => {
     const { p, asked } = page('elsewhere');

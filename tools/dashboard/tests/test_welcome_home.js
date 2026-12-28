@@ -51,8 +51,8 @@ test('the address is the computer, the name, the subdomain and the domain, and t
 
 test('what is known of the name stands with the address, and nothing where nothing is known', () => {
   const a = app({ reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya-chen' });
-  a.reachNameCheck = { state: 'not_asked' }; assert.equal(a.homeSays(), '');
-  a.reachNameCheck = { state: 'free' }; assert.equal(a.homeSays(), 'Available');
+  a.reachNameCheck = { state: 'not_asked' }; assert.equal(a.homeSays(), 'Anyone can see this address.');
+  a.reachNameCheck = { state: 'free' }; assert.equal(a.homeSays(), 'Available. Anyone can see this address.');
   a.reachNameCheck = { state: 'taken' }; assert.equal(a.homeSays(), 'Taken. Try another.'); assert.equal(a.homeTone(), 'bad');
 });
 
@@ -179,11 +179,11 @@ test('both names are proposed: long enough for an address, and another one where
   b.useFreeName(); assert.equal(b.reachName, 'robin-vale3'); assert.equal(b.reachFreeName, '');
 });
 
-test('without an answer the page says so and goes on by itself; it never shows an address made of nothing', async () => {
-  const a = app(); let tries = 0; a.later = (f) => { silent.push(a.homeSilent); return setImmediate(f); }; const silent = [];
+test('without an answer the page asks again and goes on by itself; it never shows an address made of nothing', async () => {
+  const a = app(); let tries = 0; a.later = (f) => setImmediate(f);
   a.loadNames = async function () { tries += 1; if (tries === 4) this.names = { domains: ALL }; };
   const going = a.homeWay('autonomy'); assert.equal(a.homeScreen(), 'wait'); await going;
-  assert.deepEqual(silent, [false, true, true]); assert.equal(a.homeSilent, false); assert.equal(a.homeScreen(), 'address');
+  assert.equal(tries, 4); assert.equal(a.homeScreen(), 'address');
 });
 
 test('the top stays as it is: one arrow, which leads back one step', () => {
@@ -191,4 +191,15 @@ test('the top stays as it is: one arrow, which leads back one step', () => {
   const a = app({ reachChoice: 'autonomy', names: { domains: ALL } });
   a.homePanel = 'dns'; a.homeStepBack(); assert.equal(a.homeScreen(), 'address'); a.homeStepBack(); assert.equal(a.homeScreen(), 'way');
   assert.match(read('static/js/pages/welcome-walk.js'), /reach: this\.homeScreen\(\) !== 'way' \? function \(\) \{ self\.homeStepBack\(\); \}/);
+});
+
+test('a press the dashboard never answered goes on by itself when it is back, and only at the same choice', async () => {
+  let back = null; const lost = { ask: async () => false, unanswered: () => 'x', whenBack: (f) => { back = f; } };
+  window.AutonomyLine = lost;
+  try {
+    const a = app({ reachChoice: 'local' }); let again = 0; a.submitReach = () => { again += 1; };
+    await a.reachFailed(new TypeError('Failed to fetch')); assert.equal(a.reachError, ''); back(); assert.equal(again, 1);
+    await a.reachFailed(new TypeError('Failed to fetch')); a.reachChoice = ''; back(); assert.equal(again, 1);
+    await a.reachFailed(new Error('Somebody took that name a moment ago. Choose another.')); assert.ok(a.reachError);
+  } finally { delete window.AutonomyLine; }
 });

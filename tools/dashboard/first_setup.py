@@ -485,7 +485,8 @@ def recorded() -> dict | None:
 
 def page_html() -> str:
     return (Path(__file__).parent / "templates" / "first-setup.html").read_text() \
-        .replace("__COMMAND__", COMMAND)
+        .replace("__COMMAND__", COMMAND) \
+        .replace("__LINE__", (Path(__file__).parent / "static" / "js" / "setup-line.js").read_text())
 
 
 def _forget_record_in(folder: str) -> int:

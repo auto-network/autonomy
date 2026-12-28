@@ -188,7 +188,7 @@
         + 'If you leave it, the name stays taken on this computer.';
     }
     if (e && e.progress) return (name || 'The organization') + ' could not be created. Try again.';
-    return (e && e.message) || 'Could not create the organization.';
+    return (typeof window !== 'undefined' && window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (e && e.message) || 'Could not create the organization.';
   }
   function foundingErrorDetail(e) {
     var progress = e && e.progress;

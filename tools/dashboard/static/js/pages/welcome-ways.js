@@ -55,7 +55,7 @@
       } catch (e) { this.waysError = this.waysSays(e); }
     },
     waysSays(e) {
-      if (!e || !e.message || e.name === 'TypeError') return 'Autonomy didn’t answer. Try again in a moment.';
+      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'That didn’t work. Try again.';
       var said = e.message.charAt(0).toUpperCase() + e.message.slice(1);
       return /[.!?]$/.test(said) ? said : said + '.';
     },

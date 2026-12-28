@@ -21,7 +21,6 @@
     homeLooks: 0,              // how often the records were asked for: every 30 s, for ten minutes
     homeUnasked: false,        // the last look got no answer: nothing is known of the records
     homeCopied: '',
-    homeSilent: false,         // the dashboard gave no answer, twice
     homeGone: false,           // the page was left
     homeFocus: '',             // the part of the address being edited: 'name', 'word', 'base', 'machine'
 
@@ -114,8 +113,10 @@
     homeSays() {
       if (this.homeKind === 'own') return this.reachMachineText();
       var c = this.reachNameCheck;
-      if (!this.reachNameWanted() || !c || c.state === 'not_asked') return this.reachMachineText();
-      return this.reachMachineText() || (c.state === 'free' ? 'Available' : this.reachNameText());
+      if (!this.reachNameWanted() || !c) return this.reachMachineText();
+      if (this.reachMachineText()) return this.reachMachineText();
+      if (c.state === 'not_asked') return 'Anyone can see this address.';
+      return c.state === 'free' ? 'Available. Anyone can see this address.' : this.reachNameText();
     },
     homeTone() { return this.homeKind === 'own' && !this.reachMachineText() ? '' : this.reachMachineText() ? 'bad' : this.reachNameTone(); },
     // The ending a domain begins with: the word chosen already, else home.
@@ -139,14 +140,11 @@
       this.walkTop();
       // They were asked for while the name was typed. Without an answer nothing
       // is shown that looks like one: it is asked again until the dashboard is back.
-      this.homeSilent = false;
-      for (var i = 0; way === 'autonomy' && !this.names && this.reachChoice === way && !this.homeGone; i++) {
+      while (way === 'autonomy' && !this.names && this.reachChoice === way && !this.homeGone) {
         await this.loadNames();
         if (this.names) break;
-        this.homeSilent = i > 0;
         await new Promise((go) => (this.later || setTimeout)(go, 2000));
       }
-      this.homeSilent = false;
       if (this.reachChoice !== way) return;
       // It begins with home, where the network has it.
       if (way === 'autonomy' && !this.reachUnder && !this.homeMine()) {
