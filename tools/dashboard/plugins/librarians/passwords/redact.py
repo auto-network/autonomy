@@ -29,6 +29,7 @@ AROUND = 160                    # characters shown on each side
 NEAR = 24                       # characters on each side that tell one place from another
 FAR_MAX = 20                    # more copies than that beyond those found: they are left, and the answer says so
 TOUCHED_MAX = 200
+CHANGE = " Change this password as well."      # the only step that protects; nobody but the operator knows whether it was done
 
 
 def _entry_texts(line: bytes, path: Path) -> list[str]:
@@ -149,15 +150,19 @@ def redact(row: dict) -> str:
     # and, for a value that is nothing else, every other one
     note, held = "", graph_ops.session_rows_with(value, org=org)
     more_rows = {(t, i): (t, i, c, word.sub(WORD, c)) for t, i, c in held if word.search(c)}
-    if not patterns.unmistakable(value):                # counted in the search alone: a message in a log stands there as well
+    if not patterns.unmistakable(value):
+        # Counted in the search alone, where every message stands once. What a
+        # command gave back stands only in the log.
         if more := len(more_rows.keys() - rows.keys()):
             many = f"{more}{'+' if len(held) >= graph_ops.SESSION_ROWS_MAX else ''} other message{'' if more == 1 else 's'}"
-            note = f" The same text stands in {many}, left as it may be an ordinary word. Change this password."
+            note = f" The same text stands in {many}, left as it may be an ordinary word.{CHANGE}"
+        elif any(set(spots(path.read_bytes(), value)) - files[path] for path in files):
+            note = f" The same text also stands elsewhere in the log, left as it may be an ordinary word.{CHANGE}"
     else:
         more_files = {path: set(spots(path.read_bytes(), value)) for path in files}
         more = sum(len(v - files[p]) for p, v in more_files.items()) + len(more_rows.keys() - rows.keys())
         if more > FAR_MAX:
-            note = f" It stands in {more} more places, which were left."
+            note = f" It stands in {more} more places, which were left.{CHANGE}"
         else:
             files, rows = more_files, {**rows, **more_rows}
     waits = {path for path in files if any(dashboard_db.is_session_live(p["session"]) for p, _t, _v in there if Path(p["file"]) == path)}
@@ -170,8 +175,8 @@ def redact(row: dict) -> str:
     if waits:
         gone = len(files) - len(waits)
         raise NotYet((f"Redacted in {logs(gone)} and in the search. " if gone else "Redacted in the search. ")
-                     + f"{logs(len(waits))} will be redacted when the session ends.{note}")
-    return f"Redacted in {logs(len(files))}{'.' + note if note else ''}"
+                     + f"{logs(len(waits))} will be redacted when the session ends.{note or CHANGE}")
+    return f"Redacted in {logs(len(files))}.{note or CHANGE}"
 
 
 def now(row: dict) -> str:

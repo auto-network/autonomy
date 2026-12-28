@@ -87,8 +87,8 @@ def test_redact_takes_every_copy_out_of_the_log_and_moves_nothing(office):
     assert [i for i, (a, b) in enumerate(zip(before.split(b"\n"), after.split(b"\n"))) if len(a) != len(b)] == []
     assert all(json.loads(line) for line in after.splitlines()) and b"the end" in after and b"in quotes" in after
     [row] = found(office).values()
-    assert (row["state"], row["done"]["state"], row["done"]["words"]) == ("right", "done", "Redacted in 1 session log")
-    assert office.central.operator_result(office.approvals.status(row["request"])) == {"state": "done", "words": "Redacted in 1 session log"}
+    assert (row["state"], row["done"]["state"], row["done"]["words"]) == ("right", "done", "Redacted in 1 session log. Change this password as well.")
+    assert office.central.operator_result(office.approvals.status(row["request"])) == {"state": "done", "words": "Redacted in 1 session log. Change this password as well."}
     office.said("new text")
     assert tick(office) == "read" and len(found(office)) == 1       # the position still holds, and the stars are no secret
     [day] = office.rows.of(schemas.DAY_SET_ID).values()
@@ -102,7 +102,7 @@ def test_a_running_sessions_log_is_redacted_when_it_has_ended(office):
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
     assert row["done"]["state"] == "begun" and VALUE.encode() in office.log.read_bytes()
-    assert row["done"]["words"] == "Redacted in the search. 1 session log will be redacted when the session ends."
+    assert row["done"]["words"] == "Redacted in the search. 1 session log will be redacted when the session ends. Change this password as well."
     assert office.search == {"t1": "password: [redacted]"}
     office.search["t1"] = LINE                          # read in anew from the log, which still has it
     tick(office)
@@ -110,7 +110,7 @@ def test_a_running_sessions_log_is_redacted_when_it_has_ended(office):
     office.end()
     tick(office)                                        # nobody taps again
     [row] = found(office).values()
-    assert row["done"]["words"] == "Redacted in 1 session log" and VALUE.encode() not in office.log.read_bytes()
+    assert row["done"]["words"] == "Redacted in 1 session log. Change this password as well." and VALUE.encode() not in office.log.read_bytes()
 
 
 def test_no_password_changes_nothing_and_is_not_asked_again(office):
@@ -139,7 +139,7 @@ def test_many_at_once_are_one_request_and_single_ones_can_be_left_out(office):
     rows = found(office)
     assert rows[keep]["state"] == "wrong" and sorted(r["state"] for r in rows.values()).count("right") == 4
     assert sum(v.encode() in office.log.read_bytes() for v in values) == 1
-    assert "4 \u00d7 Redacted in 1 session log" in office.central.operator_result(office.approvals.status(rid))["words"]
+    assert "4 \u00d7 Redacted in 1 session log. Change this password as well." in office.central.operator_result(office.approvals.status(rid))["words"]
 
 
 @pytest.mark.parametrize("outcome,decision", [("granted", {"items": ["secrets:nothing"]}), ("granted", {"items": []}), ("granted", {"answer": "x"}), ("declined", {"items": ["x"]})])
@@ -214,7 +214,7 @@ def test_an_ordinary_word_or_number_goes_only_where_it_was_found(office, value, 
     [row] = found(office).values()
     assert {(t.get("file"), t.get("length")) for t in row["done"]["touched"] if "file" in t} == {(str(office.log), len(value))}
     assert [t["id"] for t in row["done"]["touched"] if "table" in t] == ["hit"] and value not in json.dumps(row)
-    assert f"The same text stands in {len(elsewhere)} other message" in row["done"]["words"] and row["done"]["words"].endswith("Change this password.")
+    assert f"The same text stands in {len(elsewhere)} other message" in row["done"]["words"] and row["done"]["words"].endswith("Change this password as well.")
 
 
 def test_an_ordinary_word_that_stands_nowhere_else_is_simply_redacted(office):
@@ -225,7 +225,21 @@ def test_an_ordinary_word_that_stands_nowhere_else_is_simply_redacted(office):
     office.end()
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
-    assert row["done"]["words"] == "Redacted in 1 session log" and office.search == {"hit": "Say [redacted] at the gate."}
+    assert row["done"]["words"] == "Redacted in 1 session log. Change this password as well." and office.search == {"hit": "Say [redacted] at the gate."}
+
+
+def test_a_copy_that_only_the_log_has_is_said_as_well(office):
+    """What a command gave back is in the log and not in the search."""
+    model_finds(office, "2048")
+    office.said("The door code is 2048, tell nobody.")
+    tick(office)
+    office.engine.reply = lambda text: {"secrets": []}
+    office.said("size: 2048")
+    office.end()
+    office.decide(requests(office)[0], "granted")
+    [row] = found(office).values()
+    assert row["done"]["words"] == ("Redacted in 1 session log. The same text also stands elsewhere in the log, left as it may be an ordinary word. "
+                                    "Change this password as well.") and "size: 2048" in office.log.read_text()
 
 
 def test_the_same_number_twice_in_one_entry_goes_only_at_the_place_found(office):
@@ -261,7 +275,7 @@ def test_with_too_many_copies_only_those_found_go_and_the_answer_says_so(office)
     office.end()
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
-    assert row["done"]["words"] == f"Redacted in 1 session log. It stands in {redact.FAR_MAX + 1} more places, which were left."
+    assert row["done"]["words"] == f"Redacted in 1 session log. It stands in {redact.FAR_MAX + 1} more places, which were left. Change this password as well."
     assert office.search["hit"] == "api_key = [redacted]" and all(KEY in office.search[str(n)] for n in range(redact.FAR_MAX + 1))
 
 

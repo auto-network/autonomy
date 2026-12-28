@@ -39,8 +39,12 @@ def read(reply: dict, block: Block) -> list[Found]:
             if not patterns.usable(value, spoken=piece.spoken):
                 continue
             # Models leave off what looks like the end of a sentence: "Summer1987" for "Summer1987!".
-            for at in re.finditer(re.escape(value) + r"[!#%$&*@^~+=]{0,4}", piece.text):
-                out.append(_found(piece, "secret" if value.casefold() in kind.casefold() else kind or "secret", at[0], at.start(), "model"))
+            for at in re.finditer(re.escape(value) + r"[!#%$&*@^~+=]{0,6}", piece.text):
+                whole, line = at[0], piece.text[:at.start()].rpartition("\n")[2]
+                for mark in ("**", "~~", "=="):         # the end of something **bold** is no part of it
+                    if len(whole) - len(mark) >= len(value) and line.count(mark) % 2:
+                        whole = whole.removesuffix(mark)
+                out.append(_found(piece, "secret" if value.casefold() in kind.casefold() else kind or "secret", whole, at.start(), "model"))
     return out
 
 
@@ -79,7 +83,7 @@ def facts(row: dict) -> list[tuple[str, str]]:
 
 ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, many="{n} passwords found in session logs",
           line=lambda row: f"{noun(row)} \u00b7 {session(row)}",
-          effect="Redacting removes it from the session logs on your computers. Backups and the AI provider keep their copies, so change the password as well.",
+          effect="Change this password first: backups and the AI provider keep their copies. Redacting removes it from the session logs on your computers.",
           yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown,
           now=redact.now)
 
