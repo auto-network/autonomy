@@ -65,6 +65,7 @@ EXPECTED_KINDS = {
     "org_role_define",
     "org_join_request",
     "passkey_gate_enrollment",
+    "librarian_request",
     "shared_folder_commit",
     "branch_fetch",
 }
@@ -111,6 +112,7 @@ def test_production_catalog_field_map_is_exact():
         "org_role_define": ("organizations", "session_principal", "personal_root", "never"),
         "org_join_request": ("organizations", "internal_producer", "personal_root", "trusted_source_deadline"),
         "passkey_gate_enrollment": ("remote_access", "internal_producer", "operator_session", "fixed"),
+        "librarian_request": ("librarians", "internal_producer", "operator_session", "never"),
         "shared_folder_commit": ("shared_folders", "session_principal", "operator_session", "never"),
         "branch_fetch": ("worktrees", "session_principal", "operator_session", "never"),
     }

@@ -31,6 +31,18 @@ def words(value: Any) -> str:
     return ""
 
 
+def texts(harness: Any, raw: bytes) -> Iterable[tuple[dict, str]]:
+    """The entries of one line of a log with their text; pictures have none."""
+    try:
+        entries = harness.parse_line(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 -- one line that can't be read doesn't stop the log
+        return
+    for entry in entries if isinstance(entries, list) else [entries] if entries else []:
+        text = "" if entry.get("type") in PICTURES else words({k: v for k, v in entry.items() if k not in NAMES})
+        if text.strip():
+            yield entry, text
+
+
 class SessionLogs:
     """The new text of every session's log on this computer: what was said,
     the commands and what came back, without pictures. A batch is at most a
@@ -74,15 +86,9 @@ class SessionLogs:
             harness = harness or resolve_harness_for_path(path).harness
             pieces, at = [], start
             for raw in data.splitlines(keepends=True):
-                try:
-                    entries = harness.parse_line(raw.decode("utf-8", "replace"))
-                except Exception:  # noqa: BLE001 -- one line that can't be read doesn't stop the log
-                    entries = None
-                for entry in entries if isinstance(entries, list) else [entries] if entries else []:
-                    text = "" if entry.get("type") in PICTURES else words({k: v for k, v in entry.items() if k not in NAMES})
-                    if text.strip():
-                        pieces.append(Piece(text, {"of": row["tmux_name"], "session": row["tmux_name"], "file": str(path), "line_at": at,
-                                                   "said_at": str(entry.get("timestamp") or ""), "entry": str(entry.get("type") or "")},
-                                            org, entry.get("type") in SPOKEN))
+                for entry, text in texts(harness, raw):
+                    pieces.append(Piece(text, {"of": row["tmux_name"], "session": row["tmux_name"], "file": str(path), "line_at": at,
+                                               "said_at": str(entry.get("timestamp") or ""), "entry": str(entry.get("type") or "")},
+                                        org, entry.get("type") in SPOKEN))
                 at += len(raw)
             yield Batch(tuple(pieces), lambda offset=offset: self._store(conn, librarian, str(path), offset), str(path), start)

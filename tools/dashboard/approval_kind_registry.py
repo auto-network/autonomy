@@ -417,6 +417,10 @@ _PRODUCTION_ROWS = (
     ("passkey_gate_enrollment", "remote_access", RequesterPolicy.INTERNAL_PRODUCER,
      AuthorityRequirement.OPERATOR_SESSION,
      ApprovalExpiryPolicy(ExpiryMode.FIXED, fixed_seconds=3600)),
+    # What a librarian found and asks about; it waits until the operator answers
+    # (tools/dashboard/plugins/librarians/central.py).
+    ("librarian_request", "librarians", RequesterPolicy.INTERNAL_PRODUCER,
+     AuthorityRequirement.OPERATOR_SESSION, ApprovalExpiryPolicy(ExpiryMode.NEVER)),
     # A shared-folder commit whose delta is over 100,000,000 bytes: the
     # session asks, the operator sees the size the host measured
     # (tools/dashboard/shared_folder_commit_central.py). It waits for as long

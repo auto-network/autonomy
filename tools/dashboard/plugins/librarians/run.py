@@ -44,12 +44,14 @@ class Settings:
 class Runner:
     """``admit(use, org)`` (allowed, why not); ``record(call, use, org)`` the
     cost; ``dictating()`` whether a microphone is open; ``key`` what the
-    fingerprints are made with; ``machine`` this computer in the daily row."""
+    fingerprints are made with; ``machine`` this computer in the daily row;
+    ``ask_operator`` and ``settle`` the way to Central and back (central.py)."""
 
     def __init__(self, store, *, admit, record, dictating: Callable[[], bool], key: Callable[[], bytes], machine: Callable[[], str],
-                 ask=engines.ask, clock: Callable[[], float] = time.time) -> None:
+                 ask=engines.ask, ask_operator=None, settle=None, clock: Callable[[], float] = time.time) -> None:
         self.store, self.admit, self.record, self.dictating, self.key, self.machine, self.ask, self.clock = \
             store, admit, record, dictating, key, machine, ask, clock
+        self.ask_operator, self.settle = ask_operator, settle
         self._last: dict[str, float] = {}
         self._tries: dict[tuple[str, str, int], int] = {}
 
@@ -75,7 +77,7 @@ class Runner:
         day = {"runs": 0, "seconds": 0.0, "characters": 0, "calls": 0, "unread": 0, "waited": 0, "found": 0}
         began, admitted, why, held = self.clock(), False, "", set()
         try:
-            self._key = self.key()              # before anything is read or asked
+            self.key()                          # locked: before anything is read or asked
             for batch in librarian.source.read(librarian.name):
                 if batch.of in held:
                     continue
@@ -129,15 +131,15 @@ class Runner:
                     logger.info("librarians: a reply for %s could not be read: %s", librarian.name, type(exc).__name__)
         return found
 
-    def fingerprint(self, librarian: Librarian, identity: str) -> str:
-        return hmac.new(self._key, f"{librarian.name}\0{identity}".encode(), hashlib.sha256).hexdigest()[:32]
+    def fingerprint(self, name: str, identity: str) -> str:
+        return hmac.new(self.key(), f"{name}\0{identity}".encode(), hashlib.sha256).hexdigest()[:32]
 
     def _keep(self, librarian: Librarian, found: Iterable[Found], day: dict) -> None:
         """One row for each result, wherever it stands."""
         rows: dict[str, dict] = {}
         fresh = 0
         for f in found:
-            key = f"{librarian.name}:{self.fingerprint(librarian, f.identity)}"
+            key = f"{librarian.name}:{self.fingerprint(librarian.name, f.identity)}"
             row = rows.get(key) or self.store.get(FINDING_SET_ID, key, "machine")
             if row is None:
                 row = {"state": "new", "first_at": self.clock(), "org": f.piece.org, "keep": f.keep, "places": []}
@@ -152,13 +154,16 @@ class Runner:
 
     def _report(self, librarian: Librarian) -> None:
         """Give the librarian every row nobody has dealt with, also those of a run that broke off."""
-        if librarian.found is None:
+        deal = librarian.found or librarian.ask and self.ask_operator and (lambda rows: self.ask_operator(librarian, rows))
+        if librarian.ask and self.settle:
+            self.settle(librarian)
+        if not deal:
             return
         rows = [{"key": k, **row} for k, row in self.store.rows(FINDING_SET_ID, "machine").items()
                 if k.startswith(librarian.name + ":") and row["state"] == "new"]
         if rows:
             try:
-                librarian.found(rows)
+                deal(rows)
             except Exception:  # noqa: BLE001 -- they stay "new" and come again
                 logger.exception("librarians: %s could not deal with its results", librarian.name)
 

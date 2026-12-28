@@ -9,6 +9,7 @@ default_enabled: true
 skill: SKILL.md
 
 entrypoints:
+  api: tools.dashboard.plugins.librarians.entrypoints.api:routes
   background: tools.dashboard.plugins.librarians.entrypoints.background:tasks
   schemas:
     - tools.dashboard.plugins.librarians.entrypoints.schemas:LibrarianSetupV1

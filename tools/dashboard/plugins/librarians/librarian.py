@@ -57,6 +57,38 @@ class Question:
     block: int = 6000                   # characters
 
 
+class NotYet(Exception):
+    """What an answer asks for can't be done now. Its words are for the
+    operator, and it is tried again at every run."""
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One of the two buttons. ``do`` gets the row and returns what was done,
+    in words for the operator. It may be called again for the same row until it
+    has returned, so doing it twice must be harmless."""
+    label: str
+    right: bool                         # whether the result was one
+    do: Callable[[dict], str]
+
+
+@dataclass(frozen=True)
+class Ask:
+    """The request in Central that results become: two answers that lead to
+    different work; closing it decides nothing. Nothing in it may be a secret,
+    because it is copied to the operator's other computers. ``shown`` is read
+    when they open it, on the computer that has the text, and stays nowhere."""
+    title: Callable[[dict], str]
+    facts: Callable[[dict], list[tuple[str, str]]]
+    yes: Answer
+    no: Answer
+    effect: str                         # one sentence: what follows from yes, and what doesn't
+    many: str                           # the title for several at once, with {n}
+    line: Callable[[dict], str]         # one of several, in a few words
+    shown: Callable[[dict], str] = lambda row: ""
+    together: int = 4                   # so many new results of one run become one request
+
+
 class Source(Protocol):
     """New text since the last time. ``read`` yields batches; the position
     after a batch is stored by its ``done``, once its results are."""
@@ -83,6 +115,8 @@ class Librarian:
     #: Every row still "new", at the end of each run. It may come again for the same
     #: row until the librarian has given it another state.
     found: Callable[[list[dict]], None] | None = None
+    #: Or a request to the operator for each of them.
+    ask: Ask | None = None
 
     @property
     def use(self) -> str:

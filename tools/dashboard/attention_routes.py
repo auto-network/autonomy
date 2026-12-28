@@ -293,6 +293,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
     from tools.dashboard import org_role_define_central as org_role_define
     from tools.dashboard import org_join_central as org_join
     from tools.dashboard import passkey_gate_central as passkey_gate
+    from tools.dashboard.plugins.librarians import central as librarian_central, service as librarian_service
     from tools.dashboard import shared_folder_commit_central as shared_folder_commit
     from tools.dashboard import branch_fetch_central as branch_fetch
     dashboard_approval_runtime = dashboard_access_central.build_approval_runtime()
@@ -314,6 +315,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
         org_role_define.KIND: org_role_define.build_approval_runtime(),
         org_join.KIND: org_join.build_approval_runtime(),
         passkey_gate.KIND: passkey_gate.build_approval_runtime(),
+        librarian_central.KIND: librarian_central.build_approval_runtime(),
         shared_folder_commit.KIND: shared_folder_commit.build_approval_runtime(),
         branch_fetch.KIND: branch_fetch.build_approval_runtime(),
         **{kind: link_approval_central.build_approval_runtime(kind) for kind in link_approval_central.KINDS},
@@ -373,11 +375,12 @@ def build_production_runtime() -> AttentionRouteRuntime:
     passkey_gate_desk = passkey_gate.PasskeyGateDesk(approvals=approvals)
     passkey_gate_coordinator = passkey_gate.PasskeyGateCoordinator(
         desk=passkey_gate_desk, approvals=approvals)
+    librarian_coordinator = librarian_central.Coordinator(desk=librarian_service.desk, approvals=approvals)
     # The kinds that act when a decision arrives; each ignores other kinds' ids.
     reconcilers = mailbox_central.ReconcilerGroup(
         coordinator, email_coordinator, vault_coordinator, crosstalk_coordinator, jira_coordinator,
         vault_seal_coordinator, serve_publish_coordinator, github_coordinator,
-        passkey_gate_coordinator,
+        passkey_gate_coordinator, librarian_coordinator,
     )
     approval_http = ApprovalHttpBridge(
         approvals=approvals,
@@ -436,6 +439,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
             org_role_define.KIND: org_role_define.inbox_text,
             org_join.KIND: org_join.inbox_text,
             passkey_gate.KIND: passkey_gate.inbox_text,
+            librarian_central.KIND: librarian_central.inbox_text,
             shared_folder_commit.KIND: shared_folder_commit.inbox_text,
             branch_fetch.KIND: branch_fetch.inbox_text,
             **{kind: link_approval_central.inbox_text for kind in link_approval_central.KINDS},
@@ -460,6 +464,7 @@ def build_production_runtime() -> AttentionRouteRuntime:
                                     org_role_define.KIND: org_role_define_desk.operator_result,
                                     org_join.KIND: org_join.operator_result,
                                     passkey_gate.KIND: passkey_gate_desk.operator_result,
+                                    librarian_central.KIND: lambda status: librarian_service.desk().operator_result(status),
                                     **{kind: link_desk.operator_result
                                        for kind in link_approval_central.KINDS}},
         vault_open_delivery=vault_delivery,

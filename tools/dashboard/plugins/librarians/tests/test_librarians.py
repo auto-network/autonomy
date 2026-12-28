@@ -353,13 +353,10 @@ def test_blocks_keep_organizations_and_sessions_apart_and_lose_no_text():
 
 
 def test_fingerprints_differ_between_computers_and_librarians(desk):
-    a = desk.runner
-    a._key = b"1" * 32
-    one = a.fingerprint(passwords.SECRETS, "x")
-    a._key = b"2" * 32
-    assert a.fingerprint(passwords.SECRETS, "x") != one
-    assert a.fingerprint(Librarian("other", "x", 1, None), "x") != a.fingerprint(passwords.SECRETS, "x")
-    assert Block((Piece("t", {}),)).text == "t" and Found("i", {}, Piece("t", {})).at == {}
+    one = desk.runner.fingerprint("secrets", "x")
+    assert desk.runner.fingerprint("other", "x") != one
+    desk.runner.key = lambda: b"2" * 32
+    assert desk.runner.fingerprint("secrets", "x") != one
 
 
 def test_a_microphone_is_noticed_while_its_sound_comes(monkeypatch):

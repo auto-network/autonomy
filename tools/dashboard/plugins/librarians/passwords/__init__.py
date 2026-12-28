@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import re
 
-from tools.dashboard.plugins.librarians.librarian import Block, Found, Librarian, Piece, Question
-from tools.dashboard.plugins.librarians.passwords import patterns
+from tools.dashboard.plugins.librarians.librarian import Answer, Ask, Block, Found, Librarian, Piece, Question
+from tools.dashboard.plugins.librarians.passwords import patterns, redact
 from tools.dashboard.plugins.librarians.sources import SessionLogs
 
 SCHEMA = {"type": "object", "required": ["secrets"], "properties": {"secrets": {"type": "array", "items": {
@@ -48,5 +48,42 @@ def wants(piece: Piece) -> bool:
     return piece.spoken or piece.place.get("entry") in ("tool_use", "semantic_bash")
 
 
-SECRETS = Librarian(name="secrets", label="Passwords in session logs", every_s=3600, source=SessionLogs(), rules=rules,
+KINDS = (("private key", "Private key"), ("api key", "API key"), ("provider key", "API key"), ("token", "Access token"), ("link", "Sign-up link"),
+         ("recovery", "Recovery words"), ("pin", "PIN"), ("code", "Code"))
+
+
+def noun(row: dict) -> str:
+    kind = row["keep"]["kind"].casefold()
+    return next((name for word, name in KINDS if re.search(rf"\b{word}", kind)), "Password")
+
+
+def when(row: dict) -> str:
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(row["places"][0]["said_at"].replace("Z", "+00:00"))
+    except (ValueError, KeyError, IndexError):
+        return ""
+    return f"{at.day} {at:%B}, {at:%H:%M} UTC"
+
+
+def session(row: dict) -> str:
+    from tools.dashboard.dao import dashboard_db
+    name = str((row["places"] or [{}])[0].get("session") or "")
+    return str((dashboard_db.get_session(name) or {}).get("label") or name)
+
+
+def facts(row: dict) -> list[tuple[str, str]]:
+    logs = len({p["file"] for p in row["places"]})
+    kind = row["keep"]["kind"]
+    return [("Session", session(row)), ("Date", when(row)), ("Type", {"login in a command": "Password in a command", "said in words": "Password in a sentence",
+            "login in an address": "Password in an address", "named value": noun(row)}.get(kind, kind[:1].upper() + kind[1:])),
+            ("Found in", f"{logs} session log{'' if logs == 1 else 's'}")]
+
+
+ASK = Ask(title=lambda row: f"{noun(row)} found in a session log", facts=facts, many="{n} passwords found in session logs",
+          line=lambda row: f"{noun(row)} \u00b7 {session(row)}",
+          effect="Redacting removes it from the session logs on your computers. Backups and the AI provider keep their copies, so change the password as well.",
+          yes=Answer("Redact", True, redact.redact), no=Answer("Not a password", False, lambda row: "It isn't reported again."), shown=redact.shown)
+
+SECRETS = Librarian(name="secrets", label="Password librarian", every_s=3600, source=SessionLogs(), rules=rules, ask=ASK,
                     question=Question(primer=PRIMER, schema=SCHEMA, read=read, wants=wants))

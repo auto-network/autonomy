@@ -13,7 +13,8 @@ in common. A librarian itself is one description, usually under 100 lines.
 | Rules | calls them for every piece of text | `rules(piece)`, without a model |
 | Model | packs pieces into calls, asks, checks the form of the reply | `Question`: primer, reply schema, `read`, `wants`, and `by`: local or plan |
 | Result | one row for each result, with all its places | `Found`: an identity, and what may be stored |
-| Afterwards | calls `found` with every row whose state is `new` | `found(rows)`, which gives each row another state |
+| Request | one request in Central for each result, or one for many; the answer, once, on the computer that has the text | `ask`: title, facts, and two answers |
+| Or instead | calls `found` with every row whose state is `new` | `found(rows)`, which gives each row another state |
 | Figures | cost in the token ledger under `librarian.<name>`, one row a day in `librarian.day` | nothing |
 
 ## Write one
@@ -40,6 +41,31 @@ MISSING = Librarian(name="missing-commands", label="Commands that are missing",
 With a model, add `question=Question(primer=..., schema=..., read=...)`. `read`
 gets the reply as an object and the block that was read, and yields `Found`.
 A value that the model names must stand in the block: look for it there.
+
+## Ask the operator
+
+```python
+from tools.dashboard.plugins.librarians.librarian import Answer, Ask
+
+def install(row):
+    ...                                  # do it; safe to do twice
+    return "Installed"
+
+ASK = Ask(title=lambda row: "A command is missing", facts=lambda row: [("Command", row["keep"]["command"])],
+          yes=Answer("Install it", True, install), no=Answer("Not needed", False, lambda row: "It isn't reported again."),
+          effect="It is installed for new sessions on this computer.",
+          many="{n} commands are missing", line=lambda row: row["keep"]["command"])
+```
+
+Give it to the librarian as `ask=ASK`. The dialog, the saving of the answer and
+the retry after a restart are the framework's.
+
+- Two answers that lead to different work. Closing the request decides nothing.
+- `do` returns what was done, in a few words the operator reads. When it can't
+  be done now, `raise NotYet("...")`: it is tried again at every run.
+- Four or more new results of one run become one request with a list.
+- The request is copied to the operator's other computers, so it holds no
+  secret. `shown(row)` reads the text when the request is opened.
 
 ## Rules
 

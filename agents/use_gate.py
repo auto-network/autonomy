@@ -65,7 +65,7 @@ LABELS = {
     SESSION_USE: "Sessions",
     "summary.project-status": "Project status",
     "document.review": "Document reviews",
-    "librarian.secrets": "Passwords in session logs",
+    "librarian.secrets": "Password librarian",
     "voice.answers": "Spoken answers",
     "voice.dictation": "Dictation",
     "librarian.review_report": "Experience reviews",
