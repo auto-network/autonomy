@@ -117,7 +117,8 @@
     return c.frames.some(function (f) {
       var at = f.getBoundingClientRect(); x += at.left + f.clientLeft; y += at.top + f.clientTop;
       var over = f.ownerDocument.elementFromPoint(x, y);
-      return !!over && over !== f;                                   // nothing there: the keyboard has moved the window
+      // The app's menu is opened to talk about what stands beside it: it covers nothing.
+      return !!over && over !== f && !over.closest('#app-menu, #sidebar-overlay');   // nothing there: the keyboard has moved the window
     });
   }
 

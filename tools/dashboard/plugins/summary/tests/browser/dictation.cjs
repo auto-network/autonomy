@@ -113,6 +113,13 @@ const browser = async (...a) => (await run('agent-browser', ['--session', sessio
       doc.body.append(over);await wait(1500);over.remove();
       out['covered by the '+name]=!v.surfaceClaim&&v.micMode==='muted'&&v.boundSessionId==='mine'&&say().value==='covered';
     }
+    // the app's menu and the dimmed layer under it stop nothing, however long they are open
+    for(const id of ['app-menu','sidebar-overlay']){
+      say().value='';mic(say()).click();await wait();v.setBufferText('menu');await wait();
+      const over=document.createElement('div');over.id=id;over.style.cssText='position:fixed;inset:0;z-index:99999';document.body.append(over);await wait(1800);
+      out['still listening under #'+id]=!!v.surfaceClaim&&v.micMode==='listening';over.remove();
+      mic(say()).click();await wait(900);
+    }
     say().value='';
     // pausing elsewhere in the app, clearing there, losing the connection
     mic(say()).click();await wait();v.setBufferText('one');await wait();v.setMicMode('muted');await wait(260);out.capsulePause=!v.surfaceClaim&&say().value==='one';
