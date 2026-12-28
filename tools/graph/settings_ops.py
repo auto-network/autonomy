@@ -709,8 +709,8 @@ def _guard_a_sessions_removal(set_id: str, stored_payload) -> None:
         if not _vaulted_removal_needs_operator(value):
             return
     raise ProtectedSettingError(
-        "A session can't change this secret. The operator can, on its page or in a host "
-        f"terminal. ({set_id})")
+        "A session can't change this secret. The operator can, on its page. "
+        f"({set_id})")
 
 
 _signed_only: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
