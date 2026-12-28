@@ -40,7 +40,7 @@
   // What it means for people when a part is silent, by the API's names.
   var SILENT = {
     'The website': "The website doesn't open right now.",
-    'The registry': "New people can't register right now.",
+    'The registry': "New users can't register right now.",
     'The relay': "Links and dashboards can't be reached from outside right now.",
   };
 
@@ -150,7 +150,7 @@
       root.appendChild(el('h2', '', 'Day by day'));
       root.appendChild(bars(use));
     }
-    root.appendChild(el('h2', '', 'Room for new people'));
+    root.appendChild(el('h2', '', 'Room for new users'));
     root.appendChild(places(answer.certificates, use));
     if (use && use.days.length) {
       root.appendChild(el('h2', '', 'What went through since ' + name(use.days[0].day)));

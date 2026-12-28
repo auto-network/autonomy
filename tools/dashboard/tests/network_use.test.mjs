@@ -78,7 +78,7 @@ test('without an answer there is no number and no zero, but what answers is said
   assert.match((await open(t, null)).text, /couldn't be read/);
 });
 
-test('room for new people, and the disk only when it fills up', async t => {
+test('room for new users, and the disk only when it fills up', async t => {
   const rows = async (c, extra) => [...(await open(t, { state: 'ok', use: use(extra), parts: parts(), certificates: c }))
     .root.querySelectorAll('.net-kv')].map(r => [...r.children].map(x => x.textContent));
   const calm = await rows(certificates({ waiting_at_most: 0 }));
@@ -114,7 +114,7 @@ test('a silent part is said as what it means, and a dead line of our own is not 
     parts: all.map((name, i) => ({ name, answers: !silent.includes(i) })) })).root.querySelectorAll('.nu-bad')].map(n => n.textContent);
   assert.deepEqual(await said(), []);
   assert.deepEqual(await said(0), ["The website doesn't open right now."]);
-  assert.deepEqual(await said(1, 2), ["New people can't register right now.",
+  assert.deepEqual(await said(1, 2), ["New users can't register right now.",
     "Links and dashboards can't be reached from outside right now."]);
   assert.deepEqual(await said(4), ["One of the servers that look up addresses doesn't answer. The other one still does."]);
   assert.deepEqual(await said(3, 4), ["People's addresses can't be looked up right now."]);
@@ -129,7 +129,7 @@ test('a part that could not be asked is neither up nor down', async t => {
   assert.deepEqual(await said(true, true, true, true, true), ['The network is up.']);
   assert.deepEqual(await said(true, true, true, null, null), [unsure]);
   assert.deepEqual(await said(null, null, null, null, null), [unsure]);
-  assert.deepEqual(await said(true, false, true, true, null), ["New people can't register right now.", unsure]);
+  assert.deepEqual(await said(true, false, true, true, null), ["New users can't register right now.", unsure]);
   assert.deepEqual(await said(true, true, true, false, null),
     ["One of the servers that look up addresses doesn't answer.", unsure]);
 });
