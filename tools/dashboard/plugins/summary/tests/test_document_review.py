@@ -35,6 +35,7 @@ class Room:
         self.bad, self.told, self.asked, self.now = [EMPTY, SLOGAN], [], [], time.time() + 60
         self.awake = self.on = self.allowed = True
         self.checked, self.wrong, self.instead = [], [], "delete"
+        self.looked, self.fine = [], []
         self.svc = dr.DocumentReviews(
             runtime.MemorySetStore("DocumentReviewV1"), read=runtime._document_to_review, ask=self.ask,
             writer=lambda org, d: d["by"] + "@alpha", awake=lambda ref: self.awake, tell=lambda ref, text: self.told.append((ref, text)) or True,
@@ -42,6 +43,12 @@ class Room:
         self.note = ops.create_note(TEXT, org="autonomy", session_id="writer")["id"]
 
     def ask(self, org, primer, texts):
+        if primer == dr.SURE:
+            if isinstance(self.fine, Exception):
+                raise self.fine
+            self.looked.append(texts)
+            return [json.dumps({"verdicts": [{"n": n, "fine": q in self.fine} for n, q in enumerate(
+                line[10:] for line in text.splitlines() if line.startswith("SENTENCE: "))]}) for text in texts]
         if primer == dr.CHECK:
             self.checked.append(texts)
             if isinstance(self.wrong, Exception):
@@ -83,6 +90,35 @@ def test_the_writer_gets_the_sentences_with_their_rule_and_what_to_do(room):
         assert part in text
     assert room.mark() == "checking"
     assert room.review() == "nothing new" and len(room.asked) == 1
+
+
+def test_a_sentence_that_is_certainly_fine_is_taken_out_and_not_named_again(room):
+    room.fine = [EMPTY]
+    assert room.review() == "told"
+    assert SLOGAN in room.told[0][1] and EMPTY not in room.told[0][1]
+    assert "Backups are deleted after 30 days." in room.looked[0][0]            # it judges in the passage
+    row = room.row()
+    assert row["fine"] == [EMPTY] and [f["quote"] for f in row["findings"]] == [SLOGAN]
+    room.fine = []
+    room.write(TEXT.replace(f"30 days. {EMPTY}", f"31 days. {EMPTY}"))
+    room.review()
+    assert len(room.told) == 1 and room.row()["fine"] == [EMPTY]
+
+
+def test_when_all_are_fine_nobody_is_told_and_the_document_counts_as_checked(room):
+    room.fine = [EMPTY, SLOGAN]
+    assert room.review() == "clear" and not room.told and not room.checked and room.mark() == "checked"
+
+
+@pytest.mark.parametrize("bad", [RuntimeError("no account"), None])
+def test_without_a_second_look_every_sentence_goes_to_the_writer(room, bad, monkeypatch):
+    if bad:
+        room.fine = bad
+    else:
+        real = room.svc.ask
+        monkeypatch.setattr(room.svc, "ask", lambda org, primer, texts: ["Certainly!"] if primer == dr.SURE else real(org, primer, texts))
+    assert room.review() == "told"
+    assert EMPTY in room.told[0][1] and SLOGAN in room.told[0][1] and room.row()["fine"] == []
 
 
 def test_a_mended_document_is_reviewed(room):
@@ -646,7 +682,7 @@ def test_from_a_real_note_to_the_list_at_its_writer(machines, monkeypatch, uuid,
     monkeypatch.setattr(runtime, "_here", lambda ref: ref.partition("@")[0] if ref.endswith(runtime.machine_label()) else "")
     monkeypatch.setattr(runtime, "_ended_here", lambda ref: False)
     monkeypatch.setattr(runtime, "_ask_document_reader", lambda org, primer, texts: [
-        '{"changed": []}' if primer == dr.CHECK else reply(EMPTY) for _ in texts])
+        '{"changed": []}' if primer == dr.CHECK else '{"verdicts": []}' if primer == dr.SURE else reply(EMPTY) for _ in texts])
     monkeypatch.setattr(runtime, "notify", lambda ref, text: told.append((ref, text)) or True)
     from agents import use_gate
     monkeypatch.setattr(use_gate, "admit", lambda *a, **kw: SimpleNamespace(allowed=True, reason=""))
