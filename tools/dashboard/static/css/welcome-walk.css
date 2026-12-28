@@ -59,8 +59,8 @@
 .wk-cards span { font: 400 15px/1.4 var(--ob-sans); color: var(--ob-ink2); }
 .welcome.ob-theme .wk .wk-ways button { display: grid; grid-template-columns: 44px 1fr; gap: 11px 13px; padding: 15px 17px !important; }
 .wk-ways i { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; overflow: hidden; background: #111827; color: #fff; }
-.wk-ways i img { width: 44px; height: 44px; display: block; }
 .wk-ways i svg { width: 26px; height: 26px; }
+.wk-ways i .wk-own { width: 44px; height: 44px; display: block; }
 .wk-ways span { grid-column: 1 / -1; }
 .welcome.ob-theme .wk .wk-plain button { display: block; }
 .wk-plain span { display: block; font-size: 16px; color: var(--ob-ink); }
