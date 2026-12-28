@@ -105,6 +105,10 @@
 .wk-fault div { overflow-wrap: anywhere; user-select: all; }
 .welcome.ob-theme .wk-fault button { margin-top: 10px; padding: 8px 14px !important; font-size: 14px; }
 /* The connection is lost (js/setup-line.js): over the top of every page of the set-up. */
+body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; }
+.line-lost .welcome.ob-theme { min-height: calc(100svh - var(--setup-line-h, 0px)); }
+:is(#network-onboarding, #create-org, #registry-offer).ob-theme { top: var(--setup-line-h, 0px); transition: top .2s ease; }
+@media (prefers-reduced-motion: reduce) { body, :is(#network-onboarding, #create-org, #registry-offer).ob-theme { transition: none; } }
 #setup-line { position: fixed; inset: 0 0 auto; z-index: 95; padding: calc(12px + env(safe-area-inset-top)) 20px 12px; background: var(--ob-ink); color: var(--ob-bg); font: 16.5px/1.4 var(--ob-sans); }
 #setup-line > div { max-width: 472px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 #setup-line p { margin: 0; }
@@ -213,3 +217,4 @@
 }
 /* The window for password and passkey speaks in the page's typeface. */
 body:has(.wk) .or-overlay, body:has(.wk) .or-overlay button, body:has(.wk) .or-overlay input { font-family: "FP Text", -apple-system, "Segoe UI", system-ui, sans-serif; }
+@media (max-width: 360px) { #setup-line { padding-left: 14px; padding-right: 14px; font-size: 15px; } #setup-line button { padding: 0 13px; font-size: 15px; } #setup-line > div { gap: 10px; } }
