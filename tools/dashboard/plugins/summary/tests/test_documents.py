@@ -803,3 +803,9 @@ def test_the_command_proposes_over_the_api(d, monkeypatch):
     assert r.status_code == 200 and r.json()["waiting"] == 1
     assert c.post(url, json={"before": "Nowhere.", "after": "x", "why": "w"}).status_code == 400
     assert c.post(url, json={"before": "Push hard."}).status_code == 400
+
+
+def test_a_picture_is_asked_of_the_notes_own_organization_alone(d):
+    note = ops.create_note("Look:\n\n![One](graph://ab12cd34-567)", org="autonomy")["id"]
+    shown = d.docs.view("autonomy", note, lambda ref: "")["blocks"][-1]
+    assert shown["images"] == [{"alt": "One", "src": "/api/attachment/ab12cd34-567?org=autonomy"}]

@@ -4380,6 +4380,46 @@ _QUOTED_NOTE_SUBCOMMAND_RE = re.compile(
 )
 
 
+_NOTE_SHOWS = (
+    "Show, don't only tell (the operator reads notes on a phone), one line each:\n"
+    "  [words](graph://ID)                               a link\n"
+    "  ![what it shows]({1})                             a picture, alone on its line; --attach gives {1}\n"
+    "  ![step one]({1}) ![step two]({2})                 a gallery to swipe: two or more on one line, the words are captions\n"
+    "  [title](/design/DESIGN-ID)                        a design, its link alone on a line\n"
+    "  --gallery FOLDER                                  adds a gallery of the pictures there, named by file, in name order"
+)
+_GALLERY_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def _with_gallery(text: str, attach: list[str], folder: str) -> tuple[str, list[str]]:
+    """*text* with a gallery line for the pictures of *folder*, and the files to attach for it."""
+    files = sorted((p for p in Path(folder).iterdir() if p.suffix.lower() in _GALLERY_SUFFIXES),
+                   key=lambda p: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]) if Path(folder).is_dir() else []
+    if not files:
+        print(f"Error: no pictures in {folder}", file=sys.stderr)
+        sys.exit(1)
+
+    def caption(stem: str) -> str:
+        return " ".join(re.sub(r"^\d+[\s._-]*", "", stem).replace("_", " ").replace("-", " ").replace("[", "").replace("]", "").split()) or stem
+
+    line = " ".join(f"![{caption(p.stem)}]({{{len(attach) + n}}})" for n, p in enumerate(files, 1))
+    return (f"{text.rstrip()}\n\n{line}" if text.strip() else line), [*attach, *map(str, files)]
+
+
+#: Words of something one looks at: three of them in a text with no picture and it is likely about a screen.
+_SCREEN_WORDS = re.compile(r"\b(screens?|page|buttons?|taps?|clicks?|swipes?|cards?|menu|dialog)\b", re.I)
+_SHOW_IT = ("  If this is about a screen, show it: add `![what it shows]({1})` with --attach, or --gallery FOLDER "
+            "for a row to swipe (graph note --help).")
+
+
+def _say_warnings(result: dict) -> None:
+    for warning in result.get("warnings") or []:
+        print(f"  ⚠ {warning}", file=sys.stderr)
+    body = result.get("content") or ""
+    if "![" not in body and "](/design/" not in body and "](/present/" not in body and len(_SCREEN_WORDS.findall(body)) >= 3:
+        print(_SHOW_IT)
+
+
 def cmd_note_router(args):
     """Route 'graph note ...' to create, update, or withdraw."""
     if args.text and len(args.text) == 1:
@@ -4479,6 +4519,8 @@ def cmd_note(args):
     tags = args.tags.split(",") if args.tags else []
     html_path = getattr(args, "html", None)
     attach_paths = getattr(args, "attach", None) or []
+    if getattr(args, "gallery", None):
+        text, attach_paths = _with_gallery(text, attach_paths, args.gallery)
 
     # Host-direct callers can resolve provenance locally (and do, via the
     # richer title-matched _auto_provenance) since they have a live sqlite
@@ -4556,6 +4598,7 @@ def cmd_note(args):
     )
     local_path = _auto_save_note(src_id, result["content"])
     print(f"  Local copy: {local_path}")
+    _say_warnings(result)
 
 
 def cmd_comment_router(args):
@@ -4668,6 +4711,16 @@ def cmd_note_update(args):
     else:
         new_content = " ".join(args.text) if args.text else ""
 
+    attach_paths = getattr(args, "attach", None) or []
+    if getattr(args, "gallery", None):
+        if not new_content:
+            print("Error: --gallery adds to a new text of the note: pass it with -c -", file=sys.stderr)
+            sys.exit(1)
+        if not attach_paths and re.search(r"\{\d+\}", new_content):
+            print("Error: with --gallery, pass every file the text's {N} stand for again with --attach", file=sys.stderr)
+            sys.exit(1)
+        new_content, attach_paths = _with_gallery(new_content, attach_paths, args.gallery)
+
     has_body = bool(new_content)
     has_metadata = (
         title is not None
@@ -4696,7 +4749,6 @@ def cmd_note_update(args):
         _check_single_line_content(new_content, getattr(args, 'force', False))
 
     html_path = getattr(args, "html", None)
-    attach_paths = getattr(args, "attach", None) or []
     integrate_ids = list(args.integrate_ids or [])
 
     from . import ops as _ops
@@ -4726,6 +4778,7 @@ def cmd_note_update(args):
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
+    _say_warnings(result)
     for att in result.get("attachments") or []:
         if att.get("kind") == "html":
             print(f"  ✓ HTML attachment ({att['id'][:12]}) for version {result['new_version']}")
@@ -6898,7 +6951,8 @@ def main():
                                    "Update: graph note update <src_id> -c - < revised.txt\n"
                                    "  The update form reads new content from -c - (stdin) or positional text.\n"
                                    "  Use --integrate <comment_id> to mark comments as rolled in.\n"
-                                   "Withdraw: graph note withdraw <src_id> — hide from search/listings (record + links survive)",
+                                   "Withdraw: graph note withdraw <src_id> — hide from search/listings (record + links survive)\n\n"
+                                   + _NOTE_SHOWS,
                             formatter_class=argparse.RawDescriptionHelpFormatter)
     p_note.add_argument("text", nargs="*", help="Note text (or 'update <src_id>' to update an existing note)")
     p_note.add_argument("-c", dest="content_stdin", nargs="?", const="-", default=None, help="Read content from stdin")
@@ -6908,6 +6962,7 @@ def main():
     p_note.add_argument("--integrate", dest="integrate_ids", action="append", default=[], help="Comment ID to mark as integrated (repeatable)")
     p_note.add_argument("--org", default=None, help="Organization to write the note in, or that the updated note lives in (a host caller names it; a session's org comes from its token)")
     p_note.add_argument("--attach", action="append", default=[], help="Attach file to note (repeatable). Use {1}, {2} in text for inline placement. For images use markdown syntax: ![alt]({1}). Body-only updates reuse the note's existing numbered slots. Unplaced attachments appear as downloads")
+    p_note.add_argument("--gallery", metavar="FOLDER", help="Attach the pictures of a folder and add them as a gallery, captioned by file name")
     p_note.add_argument("--html", help="HTML file for rich-content note (creates version-paired attachment)")
     p_note.add_argument("--title", dest="title",
                         help="Set the note's title directly (first-class metadata, never derived from body). On create: preferred over body-derive. On update: required to change the title — body edits do not touch the title column.")

@@ -22162,6 +22162,7 @@ async def api_graph_note(request):
         "chars": result["chars"],
         "attachments": result["attachments"],
         "rich_content": result.get("rich_content", False),
+        "warnings": result.get("warnings") or [],
         "short_description": result.get("short_description"),
         "keywords": result.get("keywords"),
     })
@@ -22425,6 +22426,7 @@ async def api_graph_note_update(request):
         "not_found_comments": result["not_found_comments"],
         "attachments": result["attachments"],
         "rich_content": result.get("rich_content", False),
+        "warnings": result.get("warnings") or [],
         "title": result.get("title"),
         "short_description": result.get("short_description"),
         "keywords": result.get("keywords"),

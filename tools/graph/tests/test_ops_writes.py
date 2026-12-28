@@ -1131,3 +1131,22 @@ def test_create_note_with_no_scope_lands_in_personal(orgs_root):
     finally:
         ac.close()
         pc.close()
+
+
+def test_the_writer_hears_of_a_picture_or_design_that_will_not_show(orgs_root):  # noqa: F811
+    GraphDB.create_org_db("autonomy").close()
+    shot = orgs_root / "a.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n0000")
+    good = ops.create_note("Look:\n\n![One]({1}) ![Again]({1})", attachments=[str(shot)], org="autonomy")
+    assert good["warnings"] == [] and "![One](graph://" in good["content"]
+    bad = ops.create_note("Words ![in a line](graph://ab12cd34-567) here.\n\n![Gone](graph://ffffffff-000)\n\n![Two]({2})",
+                          org="autonomy", force=True)["warnings"]
+    said = " ".join(bad)
+    assert "on a line with nothing but pictures" in said and "no picture graph://ffffffff-000" in said and "{2} has no file" in said
+
+
+def test_a_note_is_saved_whatever_the_check_of_its_pictures_does(orgs_root, monkeypatch):  # noqa: F811
+    GraphDB.create_org_db("autonomy").close()
+    monkeypatch.setattr(ops.note_passages, "check", lambda content: 1 / 0)
+    saved = ops.create_note("Saved all the same.", org="autonomy")
+    assert saved["warnings"] == [] and ops.note_document(saved["id"], org="autonomy")["source"] == "Saved all the same."

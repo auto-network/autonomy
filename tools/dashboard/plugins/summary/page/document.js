@@ -33,7 +33,7 @@
     '#sv .dv-b{position:relative;margin-bottom:20px;transition:opacity .25s}#sv .dv-b.heading{font-family:var(--news);font-weight:calc(var(--nw,400) + var(--wt,0));letter-spacing:var(--nt,-.02em);line-height:1.12;text-wrap:balance;font-size:24px;margin:30px 0 14px}',
     '#sv .dv-b.heading.first{font-size:33px;margin:0 0 22px}#sv .dv-b.item{padding-left:calc(30px + 22px*var(--deep,0))}',
     '.dv-n{position:absolute;left:calc(22px*var(--deep,0));top:0;color:var(--tint);font-weight:600;font-variant-numeric:tabular-nums;transition:opacity .25s}',
-    '#sv .dv-b.quote{padding-left:18px;box-shadow:inset 3px 0 0 var(--rule)}#sv .dv-b.code,#sv .dv-b.table,#sv .dv-b.other{white-space:pre;overflow-x:auto;font:14px/1.5 ui-monospace,Menlo,monospace;color:var(--sub)}#sv .dv-b.dv-tab{white-space:normal;font:inherit;font-size:16px;line-height:1.4;color:var(--ink)}.dv-tab table{border-collapse:collapse;min-width:100%}.dv-tab th,.dv-tab td{text-align:left;vertical-align:top;padding:9px 18px 9px 0;border-bottom:1px solid var(--rule);min-width:72px}.dv-tab th{font-weight:600;color:var(--sub);font-size:14px}#sv .dv-b.dv-pic{white-space:normal}.dv-pic img{display:block;max-width:100%;border-radius:12px}.dv-s w.dv-to{text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:4px}#sv .dv-b.ruled{height:1px;background:var(--rule);margin:30px 0}',
+    '#sv .dv-b.quote{padding-left:18px;box-shadow:inset 3px 0 0 var(--rule)}#sv .dv-b.code,#sv .dv-b.table,#sv .dv-b.other{white-space:pre;overflow-x:auto;font:14px/1.5 ui-monospace,Menlo,monospace;color:var(--sub)}#sv .dv-b.dv-tab{white-space:normal;font:inherit;font-size:16px;line-height:1.4;color:var(--ink)}.dv-tab table{border-collapse:collapse;min-width:100%}.dv-tab th,.dv-tab td{text-align:left;vertical-align:top;padding:9px 18px 9px 0;border-bottom:1px solid var(--rule);min-width:72px}.dv-tab th{font-weight:600;color:var(--sub);font-size:14px}.dv-fit table{width:100%}.dv-tab.dv-fit th,.dv-tab.dv-fit td{min-width:0;padding-right:12px;overflow-wrap:anywhere}.dv-tab.dv-fit th:last-child,.dv-tab.dv-fit td:last-child{padding-right:0}#sv .dv-b.dv-pic{white-space:normal;overflow:visible;font:inherit;color:var(--ink)}.dv-pic img{display:block;max-width:100%;border-radius:12px;cursor:pointer}.dv-pic figure{margin:0}#sv .dv-pic figcaption{font-size:15px;line-height:1.4;color:var(--sub);margin-top:8px}.dv-pic figcaption b{display:block;color:var(--ink);font-weight:600}.dv-gal{display:flex;gap:12px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;margin:0 -24px;padding:0 24px;scroll-padding:0 24px;touch-action:pan-x pan-y}.dv-gal figure{flex:0 0 76%;scroll-snap-align:start}.dv-gal img{width:100%;height:min(440px,58vh);object-fit:contain;background:#000}#sv .dv-design{display:flex;gap:14px;align-items:center;width:100%;padding:10px;text-align:left;border:1px solid var(--rule);border-radius:14px;font:inherit;color:var(--ink)}.dv-design img{height:96px;border-radius:8px}.dv-design small{display:block;font-size:15px;color:var(--sub)}.dv-full{position:absolute;inset:0;z-index:9;background:#000;display:flex;align-items:center;justify-content:center}.dv-full img{max-width:100%;max-height:100%;object-fit:contain}.dv-full iframe{width:100%;height:100%;border:0;background:#fff}#sv .dv-full .dv-x{position:absolute;right:8px;top:calc(8px + env(safe-area-inset-top));width:44px;height:44px;border-radius:50%;background:rgb(0 0 0/.6);color:#fff}.dv-s w.dv-to{text-decoration:underline;text-decoration-color:var(--tint);text-decoration-thickness:1.5px;text-underline-offset:4px}#sv .dv-b.ruled{height:1px;background:var(--rule);margin:30px 0}',
     '.dv-b:before{content:"";position:absolute;left:-14px;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--good);transform:scaleY(0);transform-origin:top;transition:transform .45s cubic-bezier(.22,.9,.28,1)}.dv-b.kept:before{transform:none}',
     '.dv-s{cursor:pointer;border-radius:6px;padding:3px 0;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:opacity .25s,background-color .25s,box-shadow .25s}',
     '.dv-s w{display:inline-block;transition:opacity .28s,color .5s}.dv-s w b{font-weight:680}.dv-s w i{font-style:italic}.dv-s w code{font:.88em ui-monospace,Menlo,monospace}',
@@ -89,6 +89,7 @@
   function keyOf(w) { return w[0].br ? '\n' : w.map(function (x) { return x.t + (x.b ? '\u0001' : '') + (x.i ? '\u0002' : '') + (x.c ? '\u0003' : ''); }).join(''); }
   function drawWord(w, cls) {
     var e = el('w', (cls || '') + (w[0].br ? ' brk' : '') + (w.some(function (x) { return x.h; }) ? ' dv-to' : ''));
+    var link = w.filter(function (x) { return x.h; })[0]; if (link) e.dataset.h = link.h;
     w.forEach(function (x) { var n = document.createTextNode(x.t); ['c', 'i', 'b'].forEach(function (k) { if (x[k]) { var o = el({ b: 'b', i: 'i', c: 'code' }[k]); o.appendChild(n); n = o; } }); e.appendChild(n); });
     return e;
   }
@@ -182,10 +183,42 @@
     }
     /* What isn't prose is shown as what it is: a table, code, a picture. */
     function asItIs(p, b) {
-      if (b.rows) { var t = el('table'); b.rows.forEach(function (row, n) { var tr = el('tr'); row.forEach(function (cell) { var td = el(n ? 'td' : 'th'); cell.forEach(function (x) { td.appendChild(x.h ? refs([x])[0] : drawWord([x])); }); tr.appendChild(td); }); t.appendChild(tr); }); p.classList.add('dv-tab'); p.appendChild(t); }
-      else if (b.image) { var i = el('img'); i.src = b.image.src; i.alt = b.image.alt; i.loading = 'lazy'; p.classList.add('dv-pic'); p.appendChild(i); }
+      if (b.rows) { var t = el('table'); b.rows.forEach(function (row, n) { var tr = el('tr'); row.forEach(function (cell) { var td = el(n ? 'td' : 'th'); cell.forEach(function (x) { td.appendChild(x.h ? refs([x])[0] : drawWord([x])); }); tr.appendChild(td); }); t.appendChild(tr); }); p.classList.add('dv-tab'); if (b.rows[0].length < 4) p.classList.add('dv-fit'); p.appendChild(t); }
+      else if (b.images) pictures(p, b.images);
+      else if (b.design) design(p, b.design);
       else p.textContent = b.text != null ? b.text : b.sentences[0].spans[0].t;
     }
+    /* One picture stands whole; several are a row to swipe, each with its words and its place in it. */
+    function pictures(p, list) {
+      var row = list.length > 1, to = p; p.classList.add('dv-pic'); if (row) { to = el('div', 'dv-gal'); p.appendChild(to); }
+      list.forEach(function (x, n) {
+        var fig = el('figure'), i = el('img'), cap = el('figcaption', null, x.alt); i.src = x.src; i.alt = x.alt; i.loading = 'lazy';
+        if (row) cap.insertBefore(el('b', null, (n + 1) + ' of ' + list.length), cap.firstChild);
+        i.onclick = function () { full(el('img'), function (big) { big.src = x.src; big.alt = x.alt; }); };
+        add(fig, i, row || x.alt ? cap : null); to.appendChild(fig);
+      });
+    }
+    function design(p, d) {
+      var card = el('button', 'dv-design'), words = el('span', null, d.title), i; p.classList.add('dv-pic');
+      if (d.image) { i = el('img'); i.src = d.image; i.alt = ''; card.appendChild(i); }
+      add(words, el('small', null, 'Design')); card.appendChild(words); p.appendChild(card);
+      card.onclick = function () {
+        if (!d.revision) { lead(d.path); return; }
+        call('/api/design/' + encodeURIComponent(d.revision) + '/full?_machine=' + encodeURIComponent(d.machine)).then(function (got) {
+          var v = got.variants && got.variants[0]; if (!v || !v.html) { lead(d.href); return; }
+          full(el('iframe'), function (f) { f.setAttribute('sandbox', 'allow-scripts'); f.title = d.title; f.srcdoc = v.html; });
+        }, function () { lead(d.href); });
+      };
+    }
+    /* A picture or a design, full screen with nothing but itself. A tap closes a picture; a design takes its own taps, so it has a way out in the corner. */
+    var over = null;
+    function full(what, fill) {
+      shutFull(); over = el('div', 'dv-full'); fill(what); over.appendChild(what);
+      if (what.tagName === 'IFRAME') { var x = el('button', 'dv-x'); x.setAttribute('aria-label', 'Close'); x.innerHTML = shut.innerHTML; x.onclick = shutFull; over.appendChild(x); }
+      else over.onclick = shutFull;
+      root.appendChild(over);
+    }
+    function shutFull() { if (over) over.remove(); over = null; }
     /* The links in some words, each once, as something to tap. In the text itself a tap is for talking, so there they only show. */
     function refs(spans) {
       var by = {}, out = []; spans.forEach(function (s) { if (!s.h) return; if (by[s.h]) by[s.h].t += s.t; else out.push(by[s.h] = { h: s.h, t: s.t }); });
@@ -222,7 +255,7 @@
     more.onclick = function () { if (!sel) return; var u = sel.units[0]; settle(); if (sel.units.length > 1) paint([units.indexOf(one) >= 0 && sel.units.indexOf(one) >= 0 ? one : u]); else { one = u; paint(mates(u)); } start(); };
     shut.onclick = function () { letGo(); };
     text.addEventListener('pointerdown', function (e) {
-      if (e.button || !doc) return; var u = at(e.clientX, e.clientY); press = { x: e.clientX, y: e.clientY, u: u, sweep: false };
+      if (e.button || !doc || e.target.closest('.dv-pic')) return; var u = at(e.clientX, e.clientY), to = e.target.closest('w.dv-to'); press = { x: e.clientX, y: e.clientY, u: u, sweep: false, to: to && to.dataset.h };
       if (u) press.t = setTimeout(function () { if (!press) return; press.sweep = true; buzz(); settle(); paint([u]); }, 300);
     });
     text.addEventListener('pointermove', function (e) {
@@ -237,7 +270,9 @@
     text.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     text.addEventListener('pointercancel', function () { var p = press; press = null; if (p) { clearTimeout(p.t); if (p.sweep) start(); } });
     text.addEventListener('pointerup', function () {
-      var p = press; press = null; if (!p) return; clearTimeout(p.t); if (p.sweep) { start(); return; } if (!p.u) { letGo(); return; } buzz();
+      var p = press; press = null; if (!p) return; clearTimeout(p.t); if (p.sweep) { start(); return; }
+      if (p.to) { buzz(); lead(p.to); return; }                  // a tap on a link follows it; holding it chooses its sentence
+      if (!p.u) { letGo(); return; } buzz();
       if (sel && sel.units.indexOf(p.u) >= 0) { if (!sel.sug || !aim(p)) letGo(); return; }
       settle(); one = p.u; paint(p.u.lead && !p.u.sug ? mates(p.u) : [p.u]); start();
     });
@@ -520,7 +555,7 @@
       if (closed) return; closed = true; hush(); if (window.speechSynthesis && speechSynthesis.removeEventListener) speechSynthesis.removeEventListener('voiceschanged', signs); settle(); clearInterval(beat); if (es) es.close(); if (vv) { vv.removeEventListener('resize', keyboard); vv.removeEventListener('scroll', keyboard); } document.removeEventListener('keydown', keys);
       shapeFrom(); root.classList.remove('open'); setTimeout(function () { root.remove(); }, at_once || calm ? 0 : 440); if (view === self) view = null; if (from && from.focus) from.focus({ preventScroll: true }); if (opts.onclose) opts.onclose({ note: note, kept: kept });
     };
-    function keys(e) { if (e.key === 'Escape') { if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
+    function keys(e) { if (e.key === 'Escape') { if (over) shutFull(); else if (sel) letGo(); else if (any.contains(document.activeElement)) document.activeElement.blur(); else self.close(); } }
     document.addEventListener('keydown', keys); done.onclick = function () { self.close(); };
     shapeFrom(); root.getBoundingClientRect(); requestAnimationFrame(function () { root.classList.add('open'); root.focus({ preventScroll: true }); });
     (opts.first ? Promise.resolve(opts.first) : load()).then(function (d) { if (closed) return; doc = d; note = d.note || note; signs(); waitingFrom(d); render(); putBox(boxAt, say, 'document:' + note); putBox(any, sayAll, 'document:' + note + ':all'); talkAll(); if (sents.some(function (m) { return !m.reply; })) attend(); },

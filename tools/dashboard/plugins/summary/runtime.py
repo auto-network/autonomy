@@ -1610,8 +1610,32 @@ def document_service():
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=patient(graph_ops.suggest_wording),
             keep=patient(graph_ops.keep_suggestion), undo=patient(graph_ops.undo_suggestion), me=my_persona, ended=_ended_here,
             starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)),
-            aloud=lambda: document_speech().aloud())
+            aloud=lambda: document_speech().aloud(), design=_design_shown)
     return _DOCUMENTS
+
+
+_DESIGNS_SHOWN: dict[tuple[str, str], tuple[float, dict | None]] = {}     # {(org, path): (when looked up, what was found)}
+_DESIGN_KEPT_S = 60
+
+
+def _design_shown(org: str, path: str) -> dict | None:
+    """What a note shows of the design at *path*: its picture and its newest
+    version, wherever among the operator's machines it is."""
+    from tools.dashboard.plugins.summary import previews
+    at, found = _DESIGNS_SHOWN.get((org, path), (0.0, None))
+    if time.time() - at < _DESIGN_KEPT_S:
+        return found
+    found = None
+    try:
+        ref = previews.parse(path.replace("/present/", "/design/"))
+        entry = _finder().find(org, ref) if ref and not MOCK else None
+        if entry:
+            shown = previews.for_page(entry)
+            found = {"image": shown["image"], "href": shown["href"], "revision": entry["revision"], "machine": entry["machine"]}
+    except Exception:  # noqa: BLE001 -- the note opens without its picture
+        logger.info("summary: the design %s of a note could not be looked up", path, exc_info=True)
+    _DESIGNS_SHOWN[(org, path)] = (time.time(), found)
+    return found
 
 
 def document_workspace(org: str) -> str:
