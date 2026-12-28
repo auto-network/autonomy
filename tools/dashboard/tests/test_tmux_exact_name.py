@@ -114,6 +114,24 @@ def test_only_the_longer_name_alive_nothing_reaches_it(tmux, monkeypatch):
     assert tmux.alive() == {LONG}
 
 
+@pytest.mark.parametrize("name", ["", ":0", "$0", "%0", "@0", "=" + LONG])
+def test_a_name_tmux_would_read_as_something_else_reaches_nothing(tmux, monkeypatch, name):
+    tmux.start(LONG)
+
+    assert not server._tmux_session_exists(name)
+    _send(name, "stray")
+    with pytest.raises(tmux_send.TmuxSendError):
+        tmux_send.tmux_enter_checked_sync(name)
+    with pytest.raises(tmux_send.ScreenUnavailable):
+        tmux_send.capture_screen(name)
+    server._release_launch_pane(name)
+    _stop(monkeypatch, name)
+
+    assert tmux.alive() == {LONG}
+    assert "stray" not in tmux.screen(LONG) and "typed" not in tmux.screen(LONG)
+    assert tmux("show-options", "-w", "-v", "-t", f"={LONG}:", "remain-on-exit").stdout == ""
+
+
 def test_the_launch_keeps_the_pane_of_the_session_it_starts(tmux):
     assert tmux("-f", "/dev/null", "new-session", "-d", "-s", SHORT, "sleep 60",
                 *server._launch_keep_pane(SHORT)).returncode == 0
@@ -121,10 +139,21 @@ def test_the_launch_keeps_the_pane_of_the_session_it_starts(tmux):
                 "remain-on-exit").stdout.strip() == "on"
 
 
+def _is_exact(value: ast.expr) -> bool:
+    """A call of session_target or pane_target, or a text that begins "="."""
+    if isinstance(value, ast.Call):
+        func = value.func
+        name = getattr(func, "attr", None) or getattr(func, "id", None)
+        return name in ("session_target", "pane_target")
+    if isinstance(value, ast.JoinedStr) and value.values:
+        value = value.values[0]
+    return isinstance(value, ast.Constant) and str(value.value).startswith("=")
+
+
 def test_no_tmux_command_names_a_session_without_the_exact_form():
     """A new ``-t <name>`` would bring the fault back."""
     tools = Path(__file__).resolve().parents[2]
-    bare = []
+    seen, bare = 0, []
     for path in [*(tools / "dashboard").glob("*.py"), tools / "graph" / "cli.py"]:
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.List):
@@ -137,10 +166,11 @@ def test_no_tmux_command_names_a_session_without_the_exact_form():
             if not any(w in words for w in _TMUX_COMMANDS):
                 continue
             for flag, value in zip(items, items[1:]):
-                if (isinstance(flag, ast.Constant) and flag.value == "-t"
-                        and isinstance(value, ast.Name)):
-                    bare.append(f"{path.name}:{value.lineno} -t {value.id}")
-    assert not bare
+                if isinstance(flag, ast.Constant) and flag.value == "-t":
+                    seen += 1
+                    if not _is_exact(value):
+                        bare.append(f"{path.name}:{value.lineno}")
+    assert seen > 20 and not bare
 
 
 _TMUX_COMMANDS = ("has-session", "kill-session", "attach-session", "send-keys",

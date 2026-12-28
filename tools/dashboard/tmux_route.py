@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 
 logger = logging.getLogger(__name__)
@@ -56,17 +57,20 @@ def legacy_socket() -> str | None:
 
 def session_target(name: str) -> str:
     """``-t`` for a command on a session (has-session, kill-session,
-    attach-session, set-environment): that name, or nothing."""
+    attach-session, set-environment): that name, or nothing. An empty name,
+    or one tmux would read as its own id ($0, %0, @0, =x), becomes a bare
+    ``=``, which every command refuses."""
     name = str(name)
-    return name if name.startswith(("=", "%", "@", "$")) else f"={name}"
+    return f"={name}" if re.match(r"[A-Za-z0-9_]", name) else "="
 
 
 def pane_target(name: str) -> str:
     """``-t`` for a command on a session's pane or window (send-keys,
     paste-buffer, capture-pane, set-option, display-message): tmux takes the
-    exact form there only with a ``:`` after the name."""
+    exact form there only with a ``:`` after the name. A bare ``=`` stays as
+    it is: ``=:`` is the session tmux used last."""
     target = session_target(name)
-    return f"{target}:" if target.startswith("=") and ":" not in target else target
+    return f"{target}:" if target != "=" and ":" not in target else target
 
 
 def _session_name(target: str) -> str:
