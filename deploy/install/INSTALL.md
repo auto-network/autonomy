@@ -81,11 +81,13 @@ that persists. That's the honest pitch, and §5 is how you check the rest.
 
 - Platform and resources: Linux, macOS, or WSL2; Docker present
   (`docker --version`, `docker compose version`); about 20 GB of free disk.
-  Docker with Compose is the only host prerequisite (Docker Engine 26 or later,
+  Docker with Compose is what Autonomy itself needs (Docker Engine 26 or later,
   API 1.45: the node mounts two directories of its code volume by subpath, and
   both installers refuse an older daemon by name): tmux, Claude Code and
   every other session tool run inside the node's containers, including the
-  operator's host terminal.
+  operator's host terminal. On the machine, Path A (§4) also needs `git` and
+  Python 3, Path B only `curl`. The check of the subnet below and the receipts in
+  §5 need `git` and Python 3 on either path; leave them out if they're missing.
 - **Already installed?** `docker ps -a --filter name=autonomy-dashboard-1`. If it
   is there, your job is handoff or an update (§10), not installation: tell the
   user.
@@ -164,6 +166,18 @@ the host") — same first-run behavior, different storage backing.
 Autonomy itself is built on the machine, and the images' signature is checked.
 Path A builds everything from the source, for a user who wants to run what they
 can read. The rest of this document is the same for both.
+
+**Add `--yes` to the command** when you run it and nobody can type an answer into
+it. The installer asks before it changes anything; without an answer it stops, and
+nothing is installed. The user's yes to your briefing (§3) is that answer.
+
+**To keep their AI sign-ins out,** give the installer an empty folder in place of
+their home:
+
+```bash
+mkdir -p "$HOME/autonomy-no-sign-ins"
+# then add to either command: --host-home "$HOME/autonomy-no-sign-ins"
+```
 
 **Path A — build from the source:**
 
@@ -258,6 +272,19 @@ each assistant from its maker. What a running node contacts by itself, and how
 to stop it, is the table in the source's `README.md`; tell the user before
 they agree. Verify all of this — §5.
 
+**The installer ends before everything is ready.** The dashboard answers, but the
+images sessions run in are still being built, about ten minutes, longer on a slow
+connection. Tell the user, and that they can set Autonomy up meanwhile (§6). This
+says `building`, `ready`, or `failed` and why:
+
+```bash
+docker exec -u autonomy -w /app autonomy-dashboard-1 python3 -c 'from pathlib import Path
+from agents.image_builder import base_state
+s = base_state(Path("/app")); print(s["state"], s["reason"] or "")'
+```
+
+After `failed` the dashboard tries again by itself.
+
 ## 5. Claims and receipts
 
 Do not take this document's word for anything above. The claim table with
@@ -272,7 +299,8 @@ On this machine, open the `http://localhost…` address the installer printed.
 A new dashboard is reachable from this computer only. From another device,
 run the `ssh -L …` line the installer printed and open the
 `http://localhost…/first-setup#code=…` link beside it; or run the installer
-again with `--open-to-network` and use `https://<this-host>:8080`. Until the
+again with `--open-to-network` and use `https://<this-host>:8080` (or the port you
+gave with `--port`). Until the
 dashboard is set up it asks other devices for the setup code, which the
 installer's last lines show and which works once, for 30 minutes. If it ran out, print a new one with
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.

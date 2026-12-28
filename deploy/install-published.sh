@@ -138,11 +138,13 @@ step() { printf '==> [%4ss] %s\n' "$(( $(date +%s) - T0 ))" "$*"; }
 trap 'echo; echo "Stopped. Run the same line again to go on."; exit 130' INT
 confirm() {
     [[ $YES -eq 1 ]] && return 0
-    read -r -p "$1 [y/N] " answer
+    # Without a terminal the question isn't printed and nobody answers it.
+    read -r -p "$1 [y/N] " answer || [[ -n "$answer" ]] || UNANSWERED="$1"
     [[ "$answer" == y || "$answer" == Y ]]
 }
 declined() {  # a "no", or Enter, at a question ; what was done before it is said
     echo "${AUTONOMY_DOCKER_INSTALLED:+Docker is installed now. }Nothing ${AUTONOMY_DOCKER_INSTALLED:+else }was changed."
+    [[ -z "${UNANSWERED:-}" ]] || echo "Nobody answered \"$UNANSWERED\" To go on without questions, add --yes."
     exit 1
 }
 as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
@@ -237,6 +239,18 @@ unused_code() {  # unused_code <dashboard container>: said when a person's insta
     docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
+still_preparing() {  # what the agents run in is built after this script has ended
+    local name
+    for name in autonomy-session autonomy-session-platform autonomy-host-terminal autonomy-session-dind; do
+        docker image inspect "$name" >/dev/null 2>&1 && continue
+        echo
+        echo "This computer now prepares what your agents run in. That takes about ten minutes,"
+        echo "longer on a slow connection. You can set Autonomy up meanwhile. It is ready when"
+        echo "this lists four names:"
+        echo "    docker images --format '{{.Repository}}' | grep -E '^autonomy-(session|host-terminal)'"
+        return
+    done
+}
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
@@ -894,6 +908,7 @@ mv "$d/installed.env.tmp" "$d/installed.env"' <"$TOOLS/image-lock.env" \
 echo
 echo "Autonomy ${RELEASE_TAG} is running: open http://localhost:${HTTP_PORT}/"
 first_visit autonomy-dashboard-1
+still_preparing
 # This window was open before the docker group existed for this person.
 if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
     echo "Docker commands work in a new terminal window, not yet in this one."

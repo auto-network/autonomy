@@ -23,6 +23,8 @@
 #                            connector, map the port, and advertise it (fleet machines)
 #   --claude-token-file F    long-lived Claude setup token; installed to ~/.claude/.setup-token
 #                            (fleet machines receive their configuration by sync and need none)
+#   --host-home PATH         the folder in which sign-ins to Claude, Codex or Grok are looked for
+#                            (default: your home; an empty folder keeps yours out)
 #   --install-docker         install Docker Engine + Compose from docker.com (apt; needs sudo)
 #   --yes                    do not pause for confirmation before the mutating steps
 #
@@ -38,7 +40,7 @@ set -euo pipefail
 
 ARGS=("$@")
 ROLE_KIND="" ROLE_VALUE="" SOURCE="" DATA_ROOT="" PORT="" HTTP_PORT="" DIRECT="" TOKEN_FILE=""
-INSTALL_DOCKER=0 YES=0 OPEN="" INVITED="" RESTORE=""
+INSTALL_DOCKER=0 YES=0 OPEN="" INVITED="" RESTORE="" HOST_HOME=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --first-org) ROLE_KIND=first-org; ROLE_VALUE="$2"; shift 2 ;;
@@ -52,12 +54,13 @@ while [[ $# -gt 0 ]]; do
         --http-port) HTTP_PORT="$2"; shift 2 ;;
         --direct-advertise) DIRECT="$2"; shift 2 ;;
         --claude-token-file) TOKEN_FILE="$2"; shift 2 ;;
+        --host-home) HOST_HOME="$2"; shift 2 ;;
         --install-docker) INSTALL_DOCKER=1; shift ;;
         --yes) YES=1; shift ;;
         --open-to-network) OPEN=1; shift ;;
         --only-this-computer) OPEN=0; shift ;;
         --restore) RESTORE="$2"; shift 2 ;;
-        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -65,14 +68,19 @@ done
 [[ -n "$ROLE_KIND" ]] || { echo "one of --first-org / --fleet-invite / --bare is required" >&2; exit 2; }
 [[ -n "$SOURCE" ]] || { echo "--source <git URL or path> is required: the source to build from" >&2; exit 2; }
 
+if [[ -n "$HOST_HOME" ]]; then
+    HOST_HOME="$(cd "$HOST_HOME" 2>/dev/null && pwd)" || { echo "--host-home names no folder that can be opened" >&2; exit 2; }
+fi
 trap 'echo; echo "Stopped. Run the same line again to go on."; exit 130' INT
 confirm() {
     [[ $YES -eq 1 ]] && return 0
-    read -r -p "$1 [y/N] " answer
+    # Without a terminal the question isn't printed and nobody answers it.
+    read -r -p "$1 [y/N] " answer || [[ -n "$answer" ]] || UNANSWERED="$1"
     [[ "$answer" == y || "$answer" == Y ]]
 }
 declined() {  # a "no", or Enter, at a question ; what was done before it is said
     echo "${AUTONOMY_DOCKER_INSTALLED:+Docker is installed now. }Nothing ${AUTONOMY_DOCKER_INSTALLED:+else }was changed."
+    [[ -z "${UNANSWERED:-}" ]] || echo "Nobody answered \"$UNANSWERED\" To go on without questions, add --yes."
     exit 1
 }
 
@@ -164,6 +172,18 @@ unused_code() {  # unused_code <dashboard container>: said when a person's insta
     docker exec -u autonomy "$1" python3 -m tools.network.unused_code 2>/dev/null
 }
 # How to open it the first time. Nothing about a code on a machine that is set up.
+still_preparing() {  # what the agents run in is built after this script has ended
+    local name
+    for name in autonomy-session autonomy-session-platform autonomy-host-terminal autonomy-session-dind; do
+        docker image inspect "$name" >/dev/null 2>&1 && continue
+        echo
+        echo "This computer now prepares what your agents run in. That takes about ten minutes,"
+        echo "longer on a slow connection. You can set Autonomy up meanwhile. It is ready when"
+        echo "this lists four names:"
+        echo "    docker images --format '{{.Repository}}' | grep -E '^autonomy-(session|host-terminal)'"
+        return
+    done
+}
 first_visit() {  # first_visit <dashboard container>
     local answer code="" page=/ local_port host
     # The dashboard says itself whether localhost needs the code.
@@ -573,6 +593,10 @@ else
         exit 6
     }
 fi
+if [[ -n "$HOST_HOME" ]]; then
+    grep -v '^AUTONOMY_HOST_HOME=' .env >.env.tmp || true
+    echo "AUTONOMY_HOST_HOME=$HOST_HOME" >>.env.tmp && mv .env.tmp .env
+fi
 grep -q '^AUTONOMY_HOST_HOME=' .env || echo "AUTONOMY_HOST_HOME=$HOME" >> .env
 record_bind "$OPEN"
 BIND="$(sed -n 's/^DASHBOARD_BIND=//p' .env | tail -1)"
@@ -699,6 +723,7 @@ echo "Autonomy is running. Open it:"
 DASHBOARD="$(docker ps --format '{{.Names}}' --filter label=com.docker.compose.project=autonomy \
     --filter label=com.docker.compose.service=dashboard)"
 first_visit "$DASHBOARD"
+still_preparing
 # This window was open before the docker group existed for this person.
 if [[ -n "${AUTONOMY_IN_DOCKER_GROUP:-}" ]]; then
     echo "Docker commands work in a new terminal window, not yet in this one."

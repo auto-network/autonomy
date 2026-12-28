@@ -310,6 +310,38 @@ def test_both_installers_take_a_named_subnet_only_when_docker_does(tmp_path, scr
     assert code == 0 or ("Name another one" if named else "pass AUTONOMY_SUBNET=<cidr>") in result.stderr
 
 
+def _function(script: str, name: str) -> str:
+    text = (INSTALL.parent / script).read_text(encoding="utf-8")
+    start = text.index(f"\n{name}() {{") + 1
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+@pytest.mark.parametrize("script", ["install-published.sh", "quickstart.sh"])
+@pytest.mark.parametrize("typed, said", [("", True), ("n\n", False), ("y", None), ("y\n", None)])
+def test_a_question_nobody_can_answer_names_the_way_on(script, typed, said):
+    """An assistant runs the installer without a terminal: the question isn't
+    even printed there, and "Nothing was changed." alone doesn't say why."""
+    body = _function(script, "confirm") + _function(script, "declined") + 'confirm "Start it now?" || declined\necho on\n'
+    result = subprocess.run(["bash", "-c", "set -euo pipefail\nYES=0\n" + body], input=typed, capture_output=True, text=True, timeout=10)
+    if said is None:
+        assert (result.returncode, result.stdout) == (0, "on\n")
+    else:
+        assert result.returncode == 1 and "Nothing was changed." in result.stdout
+        assert ('Nobody answered "Start it now?" To go on without questions, add --yes.' in result.stdout) is said
+
+
+@pytest.mark.parametrize("script", ["install-published.sh", "quickstart.sh"])
+@pytest.mark.parametrize("there, says", [("0", True), ("1", False)])
+def test_the_end_says_that_the_session_images_are_still_built(tmp_path, script, there, says):
+    fake = tmp_path / "docker"
+    fake.write_text(f"#!/bin/sh\n[ {there} = 1 ]\n", encoding="utf-8")
+    fake.chmod(0o755)
+    result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _function(script, "still_preparing") + "still_preparing\n"],
+                            env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert ("about ten minutes" in result.stdout) is says and result.stdout.count("docker images") == int(says)
+
+
 def test_docker_desktop_gets_a_key_cache_path_on_a_shared_mount(tmp_path):
     """Docker Desktop's VM has a private /run, which the key cache's rslave
     bind refuses (macOS run, 2026-12-03); the installer names a path under the
