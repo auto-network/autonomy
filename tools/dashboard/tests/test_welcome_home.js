@@ -110,8 +110,9 @@ test('the records are asked for until they are there, and nothing is published b
   const a = app({ newOrder: false, hasIdentity: true, reachRegistered: true, reachChoice: 'autonomy', names: { domains: ALL }, reachName: 'maya', reachMachine: 'studio', homeKind: 'own', homeOwn: 'example.com' });
   a.reachMachineCheck = { ok: true, label: 'studio' };
   a.startReachPolling = () => {};
-  let state = 'waiting';
+  let state = 'waiting', refused = '';
   global.fetch = async (url, o) => { sent.push([url, o && o.body && JSON.parse(o.body)]);
+    if (refused && /publish/.test(url)) return { ok: false, status: 409, json: async () => ({ ok: false, error: refused }) };
     return { ok: true, json: async () => (/own-domain/.test(url) ? { domain: 'maya.home.example.com', records: [], state } : { ok: true, remote_access: { mode: 'local' } }) }; };
   await a.submitReach();
   assert.equal(a.homeScreen(), 'dns'); assert.equal(sent.length, 0);
@@ -120,6 +121,10 @@ test('the records are asked for until they are there, and nothing is published b
   state = 'unknown'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /couldn.t be reached/, 'no answer is not "not there yet"');
   state = 'waiting'; await a.homeLookForRecords(); assert.match(a.homeRecordsSay(), /^Checking/);
   state = 'found'; await a.homeLookForRecords(); assert.equal(a.homeRecordsAgain, null); assert.equal(a.homeRecordsSay(), 'Records found');
+  refused = 'zone_owned_elsewhere'; state = 'owned_elsewhere'; await a.submitReach();
+  assert.equal(a.homeScreen(), 'dns'); assert.equal(a.reachBusy, false); assert.match(sent[sent.length - 1][0], /own-domain/, 'lost meanwhile: the records are looked for again');
+  await new Promise((r) => setTimeout(r, 5)); assert.match(a.homeRecordsSay(), /another organization/);
+  refused = ''; state = 'found'; await a.homeLookForRecords();
   await a.submitReach();
   assert.deepEqual(sent[sent.length - 1], ['/api/network/remote-access/publish', { mode: 'autonomy', app_label: 'studio', own_domain: 'maya.home.example.com' }]);
   assert.equal(kept.size, 0);

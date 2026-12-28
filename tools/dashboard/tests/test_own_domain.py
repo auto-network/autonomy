@@ -43,14 +43,36 @@ def test_found_the_address_stands_under_it_and_stays(api, dns):  # noqa: F811
     assert publish(api).json()["remote_access"]["origin"] == f"https://home.{DOMAIN}"
 
 
-def test_what_one_has_is_never_claimed_again(api, dns, network):  # noqa: F811
+def test_what_one_has_stays_while_its_records_cannot_be_read(api, dns, monkeypatch):  # noqa: F811
     dns[DOMAIN] = list(relay.zone_token_names(MAYA))
     assert look(api).json()["state"] == "found"
-    asked = network.asked
-    dns.clear()                                          # the DNS doesn't answer just then
+
+    def silent(_zone, **_k):
+        raise dns_lookup.LookupError_("no answer")
+    monkeypatch.setattr(dns_lookup, "delegation_ns", silent)
     assert look(api).json()["state"] == "found"
     assert publish(api, own_domain=DOMAIN).status_code == 200
-    assert network.asked == asked and network.store.get_serve_zone(DOMAIN)["state"] == "active"
+    assert look(api, "other.home.example.com").json()["state"] == "waiting"
+
+
+def test_records_that_are_gone_are_asked_for_again(api, dns):  # noqa: F811
+    dns[DOMAIN] = list(relay.zone_token_names(MAYA))
+    assert look(api).json()["state"] == "found"
+    dns.clear()
+    assert look(api).json()["state"] == "waiting"
+    assert publish(api, own_domain=DOMAIN).json()["error"] == "zone_unverified"
+    dns[DOMAIN] = list(relay.zone_token_names(MAYA))
+    assert look(api).json()["state"] == "found"
+
+
+def test_a_domain_that_is_somebody_elses_by_now_is_not_published(api, dns, monkeypatch):  # noqa: F811
+    from tools.dashboard import service_publication
+    dns[DOMAIN] = list(relay.zone_token_names(MAYA))
+    assert look(api).json()["state"] == "found"
+    monkeypatch.setattr(service_publication, "_control_once_connected",
+                        lambda *_a: {"ok": False, "error": "zone-owned-elsewhere"})
+    assert publish(api, own_domain=DOMAIN).json()["error"] == "zone_owned_elsewhere"
+    assert service_publication.active_zone(own_domain.SCOPE, DOMAIN) is None
 
 
 def test_after_another_way_in_the_address_under_it_comes_back(api, dns):  # noqa: F811

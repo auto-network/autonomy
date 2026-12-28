@@ -933,6 +933,13 @@ function welcomeApp() {
             name_needed: 'Choose a name first.',
           }[payload.error] || 'Can\u2019t check names right now. Try again.');
         }
+        if (own && /^zone_/.test(String(payload.error || ''))) {
+          // The records are gone, or it's somebody else's by now: they are asked for again.
+          this.homeRecords = null;
+          this.homePanel = 'dns';
+          this.homeCheckAgain();
+          return;
+        }
         if (!response.ok || payload.ok === false) {
           throw new Error(this.reachErrorText(payload.error, payload.detail, response.status));
         }

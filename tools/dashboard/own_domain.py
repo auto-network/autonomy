@@ -42,8 +42,7 @@ def _own(domain: object) -> str:
 
 
 def _have(zone: str) -> bool:
-    """Whether it is the person's already. Such a one is never claimed again:
-    a look that fails just then would take the address down at the registry."""
+    """Whether it was the person's when the registry last could tell."""
     from tools.dashboard import service_publication
 
     row = service_publication.active_zone(SCOPE, zone)
@@ -65,24 +64,28 @@ def look(domain: object) -> dict:
 
     rows = records(domain)
     answer = {"domain": rows[0]["name"], "records": rows}
-    if _have(answer["domain"]):
-        return {**answer, "state": "found"}
     if not own_name._registered():
         return {**answer, "state": "not_asked"}
     try:
-        service_publication.claim_zone(SCOPE, answer["domain"], BINDING)
+        of(answer["domain"])
     except service_publication.ServicePublicationError as exc:
-        return {**answer, "state": {"zone_unverified": "waiting",
+        return {**answer, "state": {"zone_unverified": "waiting", "zone_unknown": "waiting",
                                     "zone_owned_elsewhere": "owned_elsewhere"}.get(exc.code, "unknown")}
     return {**answer, "state": "found"}
 
 
 def of(domain: object) -> str:
-    """*domain* for a publish: the person's already, or proven now, or a refusal."""
+    """*domain* once the registry says that it is the person's, or a refusal.
+    One they have stays theirs while the registry can't tell."""
     from tools.dashboard import service_publication
 
     zone = _own(domain)
-    return zone if _have(zone) else service_publication.claim_zone(SCOPE, zone, BINDING)[0]["zone"]
+    try:
+        service_publication.claim_zone(SCOPE, zone, BINDING)
+    except service_publication.ServicePublicationError as exc:
+        if exc.code in {"zone_unverified", "zone_owned_elsewhere"} or not _have(zone):
+            raise
+    return zone
 
 
 def in_use() -> str | None:
