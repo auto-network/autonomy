@@ -210,3 +210,21 @@ def test_the_lookup_uses_the_route_a_session_may_read(dashboard):
     cli.cmd_tail(argparse.Namespace(source="auto-0930-202034@SJC", n=1, max_chars=0,
                                     turn=None, window=0))
     assert STATUS in calls and "/api/sessions/presence" not in calls
+
+
+def test_a_refusal_with_reasons_prints_them(monkeypatch, capsys):
+    """`graph software publish` answers 409 with reasons; "409: Conflict" alone tells nobody what to do."""
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    def urlopen(*a, **k):
+        raise urllib.error.HTTPError("https://d", 409, "Conflict", {}, io.BytesIO(json.dumps(
+            {"refused": True, "reasons": ["the commit is not on this session's branch", "dev has moved"]}).encode()))
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(cli, "_resolve_crosstalk_token", lambda: "t")
+    with pytest.raises(SystemExit):
+        cli._dashboard_json("POST", "/api/worktrees/s/r/publish", {})
+    assert "the commit is not on this session's branch; dev has moved" in capsys.readouterr().err

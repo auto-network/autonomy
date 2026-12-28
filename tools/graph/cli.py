@@ -2838,7 +2838,8 @@ def _dashboard_json(method: str, path: str, payload: dict | None = None, *,
     except urllib.error.HTTPError as e:
         try:
             body = json.loads(e.read())
-            msg = in_plain_words(body.get("error")) or body.get("refusal") or str(e)
+            msg = (in_plain_words(body.get("error")) or body.get("refusal")
+                   or "; ".join(map(str, body.get("reasons") or [])) or str(e))
         except Exception:
             msg = str(e)
         print(f"  \u2717 {msg}", file=sys.stderr)
