@@ -224,6 +224,8 @@ async function main(){
   assert.equal(appV.displayNo(5),6);
   // The question has its own screen on the network. Switched off, the vault
   // is only explained and nothing is stored, like on the other ways.
+  assert.equal(appV.vaultAsks(),false);
+  appV.vaultQuestionLive=true;
   assert.equal(appV.vaultAsks(),true);
   appV.vaultQuestionLive=false;
   assert.equal(appV.vaultAsks(),false);

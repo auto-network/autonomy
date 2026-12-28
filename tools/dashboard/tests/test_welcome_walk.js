@@ -65,7 +65,8 @@ test('a page loaded anew stands where it stood', () => {
 
 test('the question of the locked vault has its own screen, and only on the network', () => {
   const a = app(inside({ vaultRemote: '', reach: { recorded: true, mode: 'autonomy', origin: 'http://localhost:8080' } }));
-  assert.equal(a.walkScreen(), 'vault'); a.walkVault = true; assert.equal(a.walkScreen(), 'lock');
+  assert.equal(a.walkScreen(), 'vault'); a.walkVault = true; assert.equal(a.walkScreen(), 'vault', 'nobody is asked while a restart does not obey the answer');
+  a.vaultQuestionLive = true; assert.equal(a.walkScreen(), 'lock');
   a.reach = LOCAL; assert.equal(a.walkScreen(), 'vault');
 });
 

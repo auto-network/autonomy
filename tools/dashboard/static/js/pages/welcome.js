@@ -32,7 +32,7 @@ function welcomeApp() {
     passkeysForHost: 0,
     hasRecovery: true,         // read from the identity ceremony; unknown blocks nothing
     // Flip once a restart obeys vault_remote_unlock (its own piece, after landing B).
-    vaultQuestionLive: true,
+    vaultQuestionLive: false,
     recoveryRead: false,       // the recovery code was really read (never assumed)
     signinCopied: '',          // what Copy said: Copied, or couldn't
     // "Just me for now": step 4 resolves without an
