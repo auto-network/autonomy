@@ -38,7 +38,7 @@ def test_env_names_exist_where_the_primer_says_they_do():
     for guide in INSTALL_DIR.rglob("*.md"):
         assert not re.search(r"\bAUTONOMY_INVITE\b|--org-invite", guide.read_text(encoding="utf-8")), guide
     assert '"I have an invitation"' in PRIMER
-    assert "I have an invitation" in (REPO / "tools/dashboard/templates/pages/welcome.html").read_text(encoding="utf-8")
+    assert "<b>I have an invitation</b>" in (REPO / "tools/dashboard/templates/partials/welcome-walk.html").read_text(encoding="utf-8")
     assert "AUTONOMY_INVITE" in DEPLOY_MD
     assert "AUTONOMY_FLEET_INVITE" in PRIMER
     assert "AUTONOMY_FLEET_INVITE" in DEPLOY_MD
