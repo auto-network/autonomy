@@ -145,7 +145,7 @@
     {{ address('walkAddress()') }}
     <ul class="wk-run" x-show="reachPhases().length" data-testid="welcome-reach-phases"><template x-for="row in reachPhases()" :key="row.id">
       <li :class="row.state" :data-phase="row.id"><i><span x-show="row.state === 'done'">{{ ok }}</span></i><span><span x-text="row.label"></span><small x-show="row.detail" x-text="row.detail"></small></span></li></template></ul>
-    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">This usually takes less than a minute.</p>
+    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">This usually takes about a minute.</p>
     <p class="wk-note" x-show="!reachPhases().length && reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
     <div class="wk-told" x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on"><b>This is taking longer than usual.</b>
       <p>You can go on with the set-up here. Your address keeps getting ready, and you’ll be told as soon as it’s there.</p>
