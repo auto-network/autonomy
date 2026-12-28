@@ -221,6 +221,12 @@ function makeHarness(options = {}) {
   vm.runInContext(fs.readFileSync(STORE_JS, 'utf8'), sandbox, { filename: 'voice-store.js' });
   vm.runInContext(fs.readFileSync(CAPTURE_JS, 'utf8'), sandbox, { filename: 'voice-capture.js' });
   for (const callback of documentListeners['alpine:init'] || []) callback();
+  if (options.phone) windowObj.matchMedia = () => ({ matches: true });
+  // A page that loads anew never listens by itself: this is the tap.
+  if (resumeIntent && options.tap !== false) {
+    stores.voice.setMicMode('listening');
+    for (const effect of effects) effect();
+  }
 
   async function flush() {
     for (let index = 0; index < 40; index += 1) await Promise.resolve();
@@ -272,6 +278,11 @@ function makeHarness(options = {}) {
     sockets, streams, contexts, worklets, logs, effects,
     api: windowObj.Autonomy.voiceCapture,
     flush, advance, frame, verifyFlow,
+    show(state) {
+      document.visibilityState = state;
+      for (const callback of documentListeners.visibilitychange || []) callback();
+      for (const effect of effects) effect();
+    },
     runEffects() { for (const effect of effects) effect(); },
     fireWindow(type, detail) {
       for (const callback of windowListeners[type] || []) callback({ type, detail });
@@ -286,6 +297,60 @@ async function startRestored(h) {
   await h.flush();
   h.frame();
 }
+
+describe('a recording starts only by a tap', () => {
+  it('a page loaded anew has its session and asks for nothing', async () => {
+    const h = makeHarness({ tap: false });
+    h.runEffects();
+    await h.advance(5000);
+    assert.equal(h.voice.boundSessionId, 'auto-A');
+    assert.equal(h.voice.micMode, 'muted');
+    assert.equal(h.streams.length, 0);
+    assert.equal(h.sockets.length, 0);
+  });
+
+  it('leaving the app on a phone gives the microphone back, and coming back starts nothing', async () => {
+    const h = makeHarness({ phone: true });
+    await startRestored(h);
+    h.verifyFlow();
+    h.voice.setBufferText('Said before');
+    const track = h.stream.getTracks()[0];
+    h.show('hidden');
+    assert.equal(h.voice.micMode, 'muted');
+    assert.equal(track.readyState, 'ended');
+    h.show('visible');
+    h.fireWindow('focus');
+    h.fireWindow('pageshow');
+    await h.advance(30000);
+    assert.equal(h.streams.length, 1, 'no second microphone');
+    assert.equal(h.voice.micMode, 'muted');
+    assert.equal(h.voice.bufferText, 'Said before');
+    // the tap: it goes on after the words that stand there
+    h.voice.setMicMode('listening');
+    h.runEffects();
+    h.socket.open();
+    await h.flush();
+    assert.equal(h.streams.length, 2);
+    h.frame();
+    h.verifyFlow('connection-after');
+    h.socket.deliver({ type: 'buffer_state', text: '', epoch: 0 });
+    h.socket.deliver({ type: 'transcript', kind: 'partial', text: 'and after', epoch: 0 });
+    assert.equal(h.voice.bufferText, 'Said before and after');
+  });
+
+  it('a passkey sheet is no leaving, and on a computer neither is another tab', async () => {
+    const h = makeHarness({ phone: true });
+    await startRestored(h);
+    h.fireWindow('autonomy:system-auth-change', { active: true, depth: 1 });
+    h.show('hidden');
+    assert.equal(h.voice.micMode, 'listening');
+    const computer = makeHarness();
+    await startRestored(computer);
+    computer.show('hidden');
+    assert.equal(computer.voice.micMode, 'listening');
+    assert.equal(computer.stream.getTracks()[0].readyState, 'live');
+  });
+});
 
 describe('verified dictation health coordinator', () => {
   it('uses the stable voice port and leaves it untouched on dashboard recovery', async () => {
