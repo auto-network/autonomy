@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from tools.dashboard import api_auth, remote_api, store_saves
+from tools.dashboard import api_auth, remote_api, spoken, store_saves
 from tools.dashboard.plugins.summary import asked, librarian
 from tools.summaryview import kit
 
@@ -965,6 +965,9 @@ async def post_reply(request: Request) -> JSONResponse:
         text = str((await request.json()).get("text") or "")
     except (ValueError, AttributeError):
         text = ""
+    refused = spoken.refusal(text)                  # before a comment is taken: a refused reply claims nothing
+    if refused:
+        return _err(refused, 400)
     rt = _asks()
     comment = await asyncio.to_thread(rt.message_service().comment, org, request.path_params["message_id"]) if org in rt.shown_orgs() else ""
     if comment:

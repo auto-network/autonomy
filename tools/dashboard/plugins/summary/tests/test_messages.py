@@ -443,6 +443,9 @@ def test_the_session_is_told_when_the_card_has_left_the_page(gone, monkeypatch):
     monkeypatch.setattr(runtime, "machine_label", lambda: "alpha")
     first, second = gone.write(), gone.write("And now?")
     assert client.post(f"/api/summary/message/{first}/reply", json={"text": "It is on."}).json() == {"status": "ok"}
+    for _again in range(2):
+        refused = client.post(f"/api/summary/message/{second}/reply", json={"text": "Open http://localhost:8098 first."})
+        assert refused.status_code == 400 and "a web address" in refused.json()["error"]
     gone.cards.dismiss("autonomy", KEY)
     said = client.post(f"/api/summary/message/{second}/reply", json={"text": "Still on."}).json()
     assert said["status"] == "ok" and "no longer on their page" in said["note"] and "stands in its section" in said["note"]

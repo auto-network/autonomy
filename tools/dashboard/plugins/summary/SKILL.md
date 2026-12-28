@@ -180,7 +180,9 @@ nothing and don't mention it.
 A message from their front page says so and carries an id. Reply where they
 wrote it, soon, in one to three plain sentences (at most 400 characters):
 `graph ask reply ID "It's live since this morning; the phone test is next."`
-Reply again when there is something new.
+Reply again when there is something new. These words are read aloud, so a
+reply or a `graph document say` that holds a web address, a path, a session
+name or an id is refused: say it in words.
 
 ## What they ask you for
 

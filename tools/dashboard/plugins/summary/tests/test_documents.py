@@ -291,7 +291,10 @@ def test_the_writer_is_called_by_its_name(monkeypatch):
 def test_only_its_writer_answers_and_unclear_words_come_back_once(d):
     r = d.say("Push hard.", "Softer.")
     assert d.answer(r["id"], who="other@alpha")["status"] == "missing"
-    back = d.answer(r["id"], "See auto-1222-215645.", wording="Push gently.")
+    for _again in range(2):                                 # an id is read aloud: never taken, however often it is sent
+        refused = d.answer(r["id"], "See auto-0101-000001.", wording="Push gently.")
+        assert refused["status"] == "rejected" and "a session name" in refused["error"]
+    back = d.answer(r["id"], "y" * 300, wording="Push gently.")
     assert back["status"] == "returned" and d.view()["suggestions"] == [] and d.view()["said"][0]["state"] == "delivered"
     assert d.answer(r["id"], "x" * 300)["status"] == "ok"
     assert len(d.view()["said"][0]["reply"]["text"]) <= documents.SENTENCE_MAX

@@ -439,7 +439,7 @@
     function aloud(r) {
       if (!speaks() || document.hidden || listens()) return; hush(); var rest = heardAt + AFTER_MS - Date.now();
       if (rest > 0) { later = setTimeout(function () { aloud(r); }, rest); return; }
-      utter([r.text, r.sub].filter(Boolean).join(' ')); signs();
+      utter(typeof r.spoken === 'string' ? r.spoken : [r.text, r.sub].filter(Boolean).join(' ')); signs();
     }
     /* Switched on in an earlier visit: a phone lets the page speak only after a tap in this one. Never the tap on a microphone. */
     root.addEventListener('pointerup', function (e) { if (unlocked || !speaks() || listens() || e.target.closest('.mic,.dv-v')) return; unlocked = true; utter(' ', true); }, true);
