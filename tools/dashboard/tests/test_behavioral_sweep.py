@@ -14953,20 +14953,29 @@ _WELCOME_STEP6_JS = r"""
         recoveryRead: true, passkeysForHost: 1, vaultRemote: 'seen', orgSkipped: true,
         assistantReady: '', images: null, startBusy: false});
     const wait = () => new Promise((r) => setTimeout(r, 300));
-    const button = () => [...document.querySelectorAll('[data-testid=welcome-open-workspace]')]
-        .find((b) => b.offsetParent);
+    const seen = (id) => [...document.querySelectorAll(`[data-testid=${id}]`)].find((b) => b.offsetParent);
+    const button = (id) => { const b = seen(id); return b ? {text: b.textContent.trim(), disabled: b.disabled} : null; };
+    const waysOut = () => [...document.querySelectorAll('button, a')]
+        .filter((e) => e.offsetParent && /without a session/.test(e.textContent)).map((e) => e.dataset.testid);
+    Object.assign(d, {walkMet: true, walkVault: true, walkOrg: true, walkUpdates: true, walkAgents: true, walkLooked: false, walkAuto: false,
+        assistantOpen: true, signin: null});
     await wait();
-    const r = {};
-    r.no_assistant = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
-    const skip = document.querySelector('[data-testid=welcome-step6-skip]');
-    r.no_assistant_way_out = !!(skip && skip.offsetParent);
-    // Images that could not be built: the way out once, under them.
+    const r = {screen: d.walkScreen()};
+    // Nobody is signed in: every agent can be tapped, and there is a way out.
+    r.no_assistant = ['claude', 'codex', 'grok'].map((h) => (button('welcome-assistant-' + h) || {}).disabled);
+    r.no_assistant_ways_out = waysOut();
+    Object.assign(d, {assistantReady: 'claude', walkLooked: true, walkAuto: true}); await wait();
+    r.launch_screen = d.walkScreen();
+    r.nothing_asked = button('welcome-open-workspace');
+    d.walkWish = 'Water the plants'; d.images = {state: 'ready'}; await wait();
+    r.ready = button('welcome-open-workspace');
+    d.images = {state: 'building'}; await wait();
+    r.building = button('welcome-open-workspace');      // asked now, it starts by itself later
+    r.building_said = !!seen('welcome-images-building');
+    // Images that could not be built: said, tried again, and the way out once.
     d.images = {state: 'failed', reason: 'x'}; await wait();
-    r.failed_ways_out = Array.from(document.querySelectorAll('a')).filter(a => a.offsetParent && /without a session/.test(a.textContent)).map(a => a.dataset.testid);
-    d.images = {state: 'building'}; d.assistantReady = 'claude'; await wait();
-    r.building = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
-    d.images = {state: 'ready'}; await wait();
-    r.ready = button() ? {text: button().textContent.trim(), disabled: button().disabled} : null;
+    r.failed = !!seen('welcome-images-failed') && !!seen('welcome-images-try');
+    r.failed_ways_out = waysOut();
     return JSON.stringify(r);
 })()
 """
@@ -15050,9 +15059,8 @@ class TestOnboardingSurface:
         _hard_reset_sweep(browser)
         _navigate_and_check("/sessions", "", wait_ms=600)
         request.cls._checks = _run_async_eval(_ONBOARDING_JS)
-        # Step 6's button through the real Alpine (a '' from a condition
-        # sets a boolean attribute: Get started was greyed for every new
-        # person, played by auto-1223-000531 on 14589f53e).
+        # The last pages through the real Alpine: a '' from a condition sets
+        # a boolean attribute, and once greyed the button for every new person.
         _navigate_and_check("/welcome", "", wait_ms=800)
         request.cls._step6 = _run_async_eval(_WELCOME_STEP6_JS)
 
@@ -15060,16 +15068,17 @@ class TestOnboardingSurface:
         c = self._checks
         assert c and not c.get("fatal"), f"onboarding eval failed: {c}"
 
-    def test_step6_button_is_pressable_without_an_assistant(self):
-        """Get started is open for a new person; Launch waits only for images."""
+    def test_nobody_is_left_without_a_way_on_at_the_agents_and_the_launch(self):
+        """The buttons that lead on can be pressed, and never a door without a handle."""
         c = self._step6
-        assert c and not c.get("fatal"), f"step 6 eval failed: {c}"
-        assert c["no_assistant"] == {"text": "Get started", "disabled": False}
-        assert c["no_assistant_way_out"] is True   # round 3: never a door without a handle
-        # Not twice when the images failed: once, under Try now (fleet-reg-5).
-        assert c["failed_ways_out"] == ["welcome-images-skip"]
-        assert c["building"] == {"text": "Launch your first session", "disabled": True}
-        assert c["ready"] == {"text": "Launch your first session", "disabled": False}
+        assert c and not c.get("fatal"), f"the agents' page failed: {c}"
+        assert (c["screen"], c["launch_screen"]) == ("agents", "auto")
+        assert c["no_assistant"] == [False, False, False]
+        assert c["no_assistant_ways_out"] == ["welcome-step6-skip"]
+        assert c["nothing_asked"] == {"text": "Ask", "disabled": True}
+        assert c["ready"] == c["building"] == {"text": "Ask", "disabled": False}
+        assert c["building_said"] is True and c["failed"] is True
+        assert c["failed_ways_out"] == ["welcome-first-skip"]      # once, not twice
 
     def test_step1_you(self):
         c = self._checks
