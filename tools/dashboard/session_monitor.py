@@ -6073,7 +6073,7 @@ class SessionMonitor:
             return None             # unknown, never a miss
         try:
             return subprocess.run(
-                tmux_route.argv(name, "has-session", "-t", name),
+                tmux_route.argv(name, "has-session", "-t", tmux_route.session_target(name)),
                 capture_output=True,
             ).returncode == 0
         except (FileNotFoundError, OSError):

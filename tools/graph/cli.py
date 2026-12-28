@@ -2717,7 +2717,7 @@ def _resolve_crosstalk_token() -> str:
         sys.exit(1)
 
     show = subprocess.run(
-        ["tmux", "show-environment", "-t", session_name, "CROSSTALK_TOKEN"],
+        ["tmux", "show-environment", "-t", f"={session_name}", "CROSSTALK_TOKEN"],
         capture_output=True, text=True, timeout=5,
     )
     if show.returncode == 0:
@@ -2745,7 +2745,7 @@ def _resolve_crosstalk_token() -> str:
         auth_db.insert_token(
             hashlib.sha256(raw.encode()).hexdigest(), session_name, None)
         subprocess.run(
-            ["tmux", "set-environment", "-t", session_name, "CROSSTALK_TOKEN", raw],
+            ["tmux", "set-environment", "-t", f"={session_name}", "CROSSTALK_TOKEN", raw],
             check=True, timeout=5,
             capture_output=True,
         )

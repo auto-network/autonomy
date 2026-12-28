@@ -80,7 +80,7 @@ def clamp(value, default: int) -> int:
 def attach_argv(tmux_name: str, read_only: bool) -> list[str]:
     from tools.dashboard import tmux_route
 
-    args = ["attach-session", "-t", tmux_name] + (["-r"] if read_only else [])
+    args = ["attach-session", "-t", tmux_route.session_target(tmux_name)] + (["-r"] if read_only else [])
     return tmux_route.argv(tmux_name, *args)
 
 

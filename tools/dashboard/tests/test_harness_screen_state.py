@@ -270,8 +270,8 @@ def test_tmux_send_keys_invokes_send_keys_with_right_flags():
     with patch("tools.dashboard.tmux_send.subprocess.run", side_effect=_capture):
         ts._tmux_send_one_key("auto-x", {"kind": "key", "value": "C-m"})
         ts._tmux_send_one_key("auto-x", {"kind": "literal", "value": "1"})
-    assert calls[0] == ["tmux", "send-keys", "-t", "auto-x", "C-m"]
-    assert calls[1] == ["tmux", "send-keys", "-t", "auto-x", "-l", "1"]
+    assert calls[0] == ["tmux", "send-keys", "-t", "=auto-x:", "C-m"]
+    assert calls[1] == ["tmux", "send-keys", "-t", "=auto-x:", "-l", "1"]
 
 
 def test_tmux_send_keys_ignores_empty_value():

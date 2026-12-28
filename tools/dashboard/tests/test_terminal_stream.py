@@ -146,9 +146,9 @@ def test_the_attach_command_is_read_only_for_read_only(monkeypatch):
 
     monkeypatch.setattr(tmux_route, "argv", lambda target, *args: ["tmux", *args])
     assert terminal_stream.attach_argv("auto-x", True) == [
-        "tmux", "attach-session", "-t", "auto-x", "-r"]
+        "tmux", "attach-session", "-t", "=auto-x", "-r"]
     assert terminal_stream.attach_argv("auto-x", False) == [
-        "tmux", "attach-session", "-t", "auto-x"]
+        "tmux", "attach-session", "-t", "=auto-x"]
 
 
 def test_a_terminal_needs_operator_authority_here(monkeypatch):

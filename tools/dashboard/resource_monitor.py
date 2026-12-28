@@ -809,7 +809,8 @@ class ResourceMonitor:
         else:
             try:
                 out = subprocess.run(
-                    tmux_route.argv(name, "display-message", "-p", "-t", name,
+                    tmux_route.argv(name, "display-message", "-p", "-t",
+                                    tmux_route.pane_target(name),
                                     "#{pane_pid}"),
                     capture_output=True, text=True, timeout=5)
                 if out.returncode == 0 and out.stdout.strip().isdigit():

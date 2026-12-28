@@ -221,7 +221,8 @@ def _tmux_paste(target: str, text: str) -> None:
             tmux_route.argv(target, "load-buffer", "-b", buf, tmp_path), capture_output=True
         )
         subprocess.run(
-            tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t", target),
+            tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t",
+                            tmux_route.pane_target(target)),
             capture_output=True,
         )
         subprocess.run(
@@ -235,7 +236,7 @@ def _tmux_enter(target: str) -> None:
     """Fire an Enter to the tmux target. Subprocess outcome dropped
     — see :func:`_tmux_paste`'s docstring."""
     subprocess.run(
-        tmux_route.argv(target, "send-keys", "-t", target, "\r"), capture_output=True
+        tmux_route.argv(target, "send-keys", "-t", tmux_route.pane_target(target), "\r"), capture_output=True
     )
 
 
@@ -279,7 +280,8 @@ def _tmux_paste_checked(target: str, text: str) -> None:
         _check_subprocess(
             "paste-buffer",
             subprocess.run(
-                tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t", target),
+                tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t",
+                            tmux_route.pane_target(target)),
                 capture_output=True,
             ),
         )
@@ -318,7 +320,8 @@ def tmux_paste_checked_sync(target: str, text: str, *, timeout: float = 5.0) -> 
         _check_subprocess(
             "paste-buffer",
             subprocess.run(
-                tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t", target),
+                tmux_route.argv(target, "paste-buffer", "-p", "-b", buf, "-t",
+                            tmux_route.pane_target(target)),
                 capture_output=True,
                 timeout=timeout,
             ),
@@ -338,7 +341,7 @@ def _tmux_enter_checked(target: str) -> None:
     _check_subprocess(
         "send-keys",
         subprocess.run(
-            tmux_route.argv(target, "send-keys", "-t", target, "\r"),
+            tmux_route.argv(target, "send-keys", "-t", tmux_route.pane_target(target), "\r"),
             capture_output=True,
         ),
     )
@@ -349,7 +352,7 @@ def tmux_enter_checked_sync(target: str, *, timeout: float = 5.0) -> None:
     _check_subprocess(
         "send-keys",
         subprocess.run(
-            tmux_route.argv(target, "send-keys", "-t", target, "\r"),
+            tmux_route.argv(target, "send-keys", "-t", tmux_route.pane_target(target), "\r"),
             capture_output=True,
             timeout=timeout,
         ),
@@ -402,14 +405,14 @@ def _tmux_send_one_key(target: str, keystroke: dict) -> None:
         return
     if kind == "literal":
         subprocess.run(
-            tmux_route.argv(target, "send-keys", "-t", target, "-l", value),
+            tmux_route.argv(target, "send-keys", "-t", tmux_route.pane_target(target), "-l", value),
             capture_output=True,
         )
     else:
         # Default to non-literal — tmux's standard key syntax (C-m,
         # Down, Escape, etc.). Includes the explicit "key" kind.
         subprocess.run(
-            tmux_route.argv(target, "send-keys", "-t", target, value),
+            tmux_route.argv(target, "send-keys", "-t", tmux_route.pane_target(target), value),
             capture_output=True,
         )
 
@@ -485,7 +488,7 @@ def capture_screen(target: str, *, scrollback: int = 0, join_wrapped: bool = Fal
         args.append("-J")
     if scrollback:
         args += ["-S", f"-{int(scrollback)}"]
-    result = subprocess.run(tmux_route.argv(target, *args, "-t", target),
+    result = subprocess.run(tmux_route.argv(target, *args, "-t", tmux_route.pane_target(target)),
                             capture_output=True, text=True, timeout=timeout)
     if result.returncode != 0:
         raise ScreenUnavailable(f"tmux capture-pane failed: {(result.stderr or '').strip()}")

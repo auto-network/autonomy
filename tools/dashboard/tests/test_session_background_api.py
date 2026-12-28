@@ -26,7 +26,7 @@ def test_background_sends_ctrl_b_to_existing_tmux(test_client):
         and call.args[0][:2] == ["tmux", "send-keys"]
     ]
     assert send_keys_calls == [
-        ["tmux", "send-keys", "-t", "auto-test-0001", "C-b"]
+        ["tmux", "send-keys", "-t", "=auto-test-0001:", "C-b"]
     ], send_keys_calls
 
 
