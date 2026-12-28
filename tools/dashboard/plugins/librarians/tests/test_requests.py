@@ -26,6 +26,9 @@ def office(desk, monkeypatch):  # noqa: F811
     monkeypatch.setattr(service, "_RUNNER", desk.runner)
     monkeypatch.setattr(service, "_DESK", desk.central)
     desk.end = lambda: dashboard_db.mark_dead("auto-1-here")
+    desk.searched = []
+    from tools.graph import ops
+    monkeypatch.setattr(ops, "redact_sessions", lambda value, word, org=None: desk.searched.append((value, word, org)) or 1)
     desk.coordinator = central.Coordinator(desk=lambda: desk.central, approvals=desk.approvals)
 
     def decide(approval_id, outcome, decision=None):
@@ -87,7 +90,9 @@ def test_a_running_sessions_log_is_redacted_when_it_has_ended(office):
     tick(office)
     office.decide(requests(office)[0], "granted")
     [row] = found(office).values()
-    assert row["done"]["state"] == "begun" and "when the session ends" in row["done"]["words"] and VALUE.encode() in office.log.read_bytes()
+    assert row["done"]["state"] == "begun" and VALUE.encode() in office.log.read_bytes()
+    assert row["done"]["words"] == "Redacted in the search. 1 session log will be redacted when the session ends."
+    assert office.searched == [(VALUE, "[redacted]", row["org"] or "personal")]
     office.end()
     tick(office)                                        # nobody taps again
     [row] = found(office).values()

@@ -178,6 +178,14 @@ CREATE TRIGGER IF NOT EXISTS derivations_ad AFTER DELETE ON derivations BEGIN
     VALUES ('delete', old.rowid, old.id, old.content);
 END;
 
+-- Also for a row that the sync replaces: without it the old words stay in the index.
+CREATE TRIGGER IF NOT EXISTS derivations_au AFTER UPDATE ON derivations BEGIN
+    INSERT INTO derivations_fts(derivations_fts, rowid, id, content)
+    VALUES ('delete', old.rowid, old.id, old.content);
+    INSERT INTO derivations_fts(rowid, id, content)
+    VALUES (new.rowid, new.id, new.content);
+END;
+
 -- ============================================================
 -- HIERARCHY — tree structure for knowledge organization
 -- ============================================================

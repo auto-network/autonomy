@@ -1,4 +1,4 @@
-"""Taking a secret out of the session logs.
+"""Taking a secret out of the session logs, and out of the search over them.
 
 A row holds no secret, only where it stands. It is read again from the log, and
 its fingerprint must be the row's: a log that has changed is left alone. In the
@@ -99,7 +99,11 @@ def redact(row: dict) -> str:
         elif value is not None and path.is_file():
             redact_file(path, value)
             done.add(path)
+    if value is not None:
+        from tools.graph import ops as graph_ops
+        graph_ops.redact_sessions(value, WORD, org=row.get("org") or "personal")        # at once, also of a running session
     logs = lambda n: f"{n} session log{'' if n == 1 else 's'}"       # noqa: E731
     if waits:
-        raise NotYet((f"Redacted in {logs(len(done))}. " if done else "") + f"{logs(len(waits))} of a running session will be redacted when the session ends.")
+        raise NotYet((f"Redacted in {logs(len(done))} and in the search. " if done else "Redacted in the search. ")
+                     + f"{logs(len(waits))} will be redacted when the session ends.")
     return f"Redacted in {logs(len(done))}" if value is not None else "It no longer stood in the session logs"

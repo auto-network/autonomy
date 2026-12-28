@@ -2404,6 +2404,26 @@ def notes_written(*, since: float, ids: Iterable[str] = (), org: str | None = No
         db.close()
 
 
+def redact_sessions(value: str, word: str, *, org: str | None = None) -> int:
+    """Put *word* where *value* stands in what the organization's store keeps of
+    session logs, and so in its search. Returns the number of rows. The rows
+    are replaced, so the operator's other computers get the new ones through
+    the sync and keep no old one. Notes are left alone: they have versions."""
+    if len(value) < 4:
+        raise ValueError("too short to be told from other text")
+    db = _open(org)
+    try:
+        changed = 0
+        for table in ("thoughts", "derivations"):
+            changed += db.conn.execute(
+                f"UPDATE {table} SET content = replace(content, ?1, ?2) WHERE instr(content, ?1) > 0 "
+                "AND source_id NOT IN (SELECT id FROM sources WHERE type = 'note')", (value, word)).rowcount
+        db.conn.commit()
+        return changed
+    finally:
+        db.close()
+
+
 def keep_suggestion(comment_id: str, *, integrate: Iterable[str] = (), persona_id: str | None = None,
                     session_id: str | None = None, org: str | None = None) -> dict:
     """Put a waiting suggestion into the note as a new version. *integrate*
