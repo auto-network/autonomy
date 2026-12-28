@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 
 logger = logging.getLogger(__name__)
@@ -96,8 +97,10 @@ def exact(target: str) -> str:
     finds a longer one that begins with it. ``=name:`` is the one form that
     every command takes, for a session as for its pane (tmux 3.4). *target* is
     a name and nothing more: tmux keeps no colon in a name, so an address with
-    one finds nothing."""
-    return f"={str(target).replace(':', '@') or '@'}:"
+    one finds nothing. Nor does a name that begins like one of tmux's own ids:
+    ``=$0:`` is still the session with the id $0."""
+    name = str(target).replace(':', '@')
+    return f"={name if re.match(r'[A-Za-z0-9_]', name) else '@'}:"
 
 
 def argv(target: str, *args: str) -> list[str]:

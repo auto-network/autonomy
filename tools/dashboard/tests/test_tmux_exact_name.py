@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux
 RUNNING, GONE = "auto-X-58", "auto-X"
 #: What tmux itself would take for the pane of RUNNING, or for any pane.
 NO_NAMES = [GONE, "auto-X-5", "auto-X*", f"{RUNNING}:0", f"{RUNNING}:@0", f"{RUNNING}:+0@foo", f"{RUNNING}.-@foo", f"{RUNNING}.0",
-            "@0", ":@0", "%0", ":", "", "="]
+            "@0", ":@0", "%0", "$0", f"={RUNNING}", ":", "", "="]
 
 
 @pytest.fixture
