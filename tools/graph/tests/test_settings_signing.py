@@ -287,10 +287,11 @@ def test_a_signer_that_cannot_be_read_stores_nothing_and_says_so(founded_org):
 LOCKED = "Not saved. Your vault is locked on this computer. Unlock it, then save again."
 
 
-def test_without_a_signer_a_signed_row_stays_as_it_is(founded_org):
+def test_without_a_signer_a_signed_row_stays_as_it_is(founded_org, monkeypatch):
     """The vault is locked: a change stored unsigned in the place of a signed
     row takes that row away on every other computer. It is refused; a new row,
     which takes nothing away, is written as before."""
+    monkeypatch.setattr(settings_ops, "personal_delegate_audited_is_warm", lambda: False)     # another test may have opened it
     settings_ops.install_signer_provider(_provider_for(founded_org))
     sid = settings_ops.upsert_by_key(SET_ID, 1, "k", {"label": "one"}, org=ORG)
     before = _rows(ORG)

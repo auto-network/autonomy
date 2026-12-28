@@ -87,7 +87,7 @@ def test_queues_the_exact_request_and_reports_the_founding(monkeypatch, tmp_path
     })
     assert [c[1] for c in dashboard.calls[1:]] == ["/api/approvals/central-abc?wait=55"] * 3
     assert "central-abc queued" in err
-    printed = json.loads(out[:out.rindex("}") + 1])
+    printed = json.loads(out[out.index("{"):out.rindex("}") + 1])      # a busy store may warn before it
     assert printed == {"org": FOUNDED["execution"]["org"],
                        "identity": FOUNDED["execution"]["identity"]}
     assert "✓ Org founded: ember" in out
