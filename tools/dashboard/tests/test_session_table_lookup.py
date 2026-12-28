@@ -74,7 +74,8 @@ def _refused(response, name):
 
 
 @pytest.mark.parametrize("name", [HAND, ENDED])
-def test_no_tmux_command_runs_for_a_name_that_is_no_live_session(world, name):
+def test_no_tmux_command_runs_for_a_name_that_is_no_live_session(world, name, monkeypatch):
+    monkeypatch.setattr(server, "_container_exists", lambda _name: False)
     async def routes():
         for response in (
             await server.api_session_send(_Request(name, {"tmux_session": name, "message": "stray"})),
@@ -87,6 +88,32 @@ def test_no_tmux_command_runs_for_a_name_that_is_no_live_session(world, name):
     asyncio.run(routes())
     assert not server._deliverable(name) and not tmux_route.deliverable(name)
     assert not [argv for argv in world if argv[0] in ("tmux", "docker")]
+
+
+@pytest.mark.parametrize("there, status", [(True, 202), (False, 404), (None, 503)])
+def test_an_ended_session_whose_container_lives_can_still_be_closed(world, monkeypatch, there, status):
+    """A row can be ENDED while its container runs on."""
+    asked = []
+    monkeypatch.setattr(server, "_container_exists", lambda name: asked.append(name) or there)
+    monkeypatch.setattr(server._SESSION_LIFECYCLE_WORKER, "try_enqueue", lambda job: True)
+
+    _payload, got = asyncio.run(server._stop_session(ENDED))
+
+    assert (got, asked) == (status, [ENDED])
+
+
+def test_a_table_that_cannot_be_read_is_not_no_session(world, monkeypatch):
+    from tools.dashboard.plugins.summary import runtime
+
+    def unreadable(_name):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(dashboard_db, "get_session", unreadable)
+
+    with pytest.raises(RuntimeError):
+        tmux_route.deliverable(LIVE)
+    monkeypatch.setattr(runtime, "MOCK", False)
+    assert runtime.session_ended(LIVE) is False
 
 
 def test_a_hand_opened_terminal_is_told_why(world):
