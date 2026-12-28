@@ -72,8 +72,7 @@
     waysLede() {
       var at = '';
       try { at = this.onItsComputer() ? '' : location.hostname; } catch (e) { /* no address */ }
-      return at ? 'You’re at ' + at + ' now. ' + (this.waysAtTheDoor() && this.waysPasskey !== 'made'
-        ? 'From today on, a passkey opens it.' : 'This is where you sign in from today on.') : '';
+      return at ? 'Your address: ' + at : '';
     },
     waysGroups() { return this.waysCode ? this.waysCode.split('-') : []; },
     // The code with its hyphens, which stay outside what is wrapped.
@@ -83,7 +82,7 @@
     waysCopy(node) {
       var self = this;
       var mark = function () {
-        self.waysSaid = 'Marked. Copy it from here.';
+        self.waysSaid = 'Code selected';
         try {
           var range = document.createRange(), sel = window.getSelection();
           range.selectNodeContents(node); sel.removeAllRanges(); sel.addRange(range);
@@ -97,7 +96,7 @@
       if (!pdf) { this.waysSaid = 'Couldn’t create the PDF'; return; }
       try {
         var day = new Date().toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
-        this.waysSaid = await pdf.save(this.waysCode, day) === 'shared' ? '' : 'Look in your downloads. Print it or move it to a safe place.';
+        this.waysSaid = await pdf.save(this.waysCode, day) === 'shared' ? '' : 'Saved to Downloads';
       } catch (e) {
         if (!e || e.name !== 'AbortError') this.waysSaid = 'Couldn’t create the PDF';
       }
@@ -114,13 +113,6 @@
     },
 
     // ── 2 · the password ──
-    // Finished here while the address is still coming: a browser keeps a
-    // password for the address it was typed at.
-    waysKeeps() {
-      var st = this.reachStatus || this.reach || {}, elsewhere = false;
-      try { elsewhere = this.staying() && new URL(st.origin).origin !== location.origin; } catch (e) { /* no other address */ }
-      return 'We recommend a password manager, like your browser’s or Apple’s Keychain.' + (elsewhere ? ' Your browser saves the password for this address only.' : '');
-    },
     // The meter is the rule's own (ceremony/password-policy.js): what it
     // refuses can't be saved, and is said while one types, not afterwards.
     waysMeter() {
@@ -164,11 +156,11 @@
       try { return st.mode === 'autonomy' && new URL(st.origin).origin === location.origin; } catch (e) { return false; }
     },
     waysWithout(when) {
-      var then = ' This address lets this browser in for 12 hours at most. After that, open it from your computer, with your password.';
-      if (when === 'later') return 'Not now.' + (this.waysAtTheDoor() ? then : ' You can add one in your profile.');
-      if (when === 'cannot') return this.waysAtTheDoor() ? 'This browser can’t make a passkey.' + then : 'This browser can’t make one here. You sign in with your password.';
-      return this.waysAtTheDoor() ? 'This address opens with a passkey: your face, your fingerprint or this device’s lock. Without one, it lets this browser in for 12 hours at most.'
-        : 'Your face, your fingerprint or this device’s lock.';
+      var then = 'Access from here ends after 12 hours';
+      if (when === 'later') return this.waysAtTheDoor() ? then : 'Add one later in your profile';
+      if (when === 'cannot') return 'Not supported in this browser' + (this.waysAtTheDoor() ? '. ' + then : '');
+      return this.waysAtTheDoor() ? 'Face, fingerprint or device lock. Without a passkey, access from here ends after 12 hours.'
+        : 'Face, fingerprint or device lock';
     },
     waysPasskeyPossible() {
       var ob = window.AutonomyOnboarding;

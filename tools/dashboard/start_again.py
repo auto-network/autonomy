@@ -236,11 +236,11 @@ def start_again() -> str:
         try:
             unfinished_setup.bust()
             if not unfinished_setup.unfinished():
-                raise Refused("Your password is saved already, so nothing begins again.")
+                raise Refused("Password already saved")
             if not all((_folder() / name).is_file() for name in (BEFORE, *(f"{store}.db" for store in STORES))):
-                raise Refused("This set-up can't begin again by itself. Remove Autonomy and install it once more.")
+                raise Refused("Can't start again\nRemove Autonomy and install it again")
             if _something_was_made():
-                raise Refused("There is something in Autonomy already, so it can't begin again.")
+                raise Refused("Autonomy already contains data")
             # The sign-ins lie in a store of their own, which isn't put back:
             # none of the old key's may be there for the next person. If this
             # fails nothing is changed. Whoever still has the hold signs in again.

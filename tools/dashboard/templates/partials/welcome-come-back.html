@@ -14,11 +14,11 @@
       </div></template>
 
       <template x-if="comeBack === 'at-computer'"><div>
-        <p class="ob-lede" x-text="comeBackOnPhone() ? 'The set-up was begun there. When it’s finished, you can sign in here.' : 'Open Autonomy there. It brings you back here with a new link.'"></p>
+        <p class="ob-lede" x-text="comeBackOnPhone() ? 'Sign in here after the set-up' : 'Open Autonomy there for a new link'"></p>
       </div></template>
 
       <template x-if="comeBack === 'by-code'"><div>
-        <p class="ob-lede">Go on there, if you can. Or get a new setup code on the server and type it here.</p>
+        <p class="ob-lede">Continue in the other browser, or enter a new setup code</p>
         <div class="ob-go cb-ways">
           <a class="ob-btn ghost cb-link" href="/first-setup" data-hard-reload data-testid="come-back-type-code">Type a setup code</a>
           <button class="secondary" data-testid="come-back-server-use-code" x-show="comeBackCodeMaybe()" @click="askForCode()">Use my recovery code</button>
@@ -28,7 +28,7 @@
       <template x-if="comeBack === 'elsewhere'"><div>
         {# One browser keeps each address apart: http://localhost and
            https://localhost are two to it. #}
-        <p class="ob-lede">Go on there, if you can, or at the address you began at.</p>
+        <p class="ob-lede">Continue in the other browser</p>
         <div class="ob-go cb-ways">
           <button class="secondary" data-testid="come-back-use-code" x-show="comeBackCodeMaybe()" @click="askForCode()">Use my recovery code</button>
           <button class="secondary" data-testid="come-back-start-again" @click="askStartAgain()">Start again</button>
@@ -46,9 +46,8 @@
       </form></template>
 
       <template x-if="comeBack === 'start-again'"><div>
-        <p class="ob-lede" x-show="comeBackAddress()" data-testid="come-back-address" x-text="(comeBackName === 'free' ? 'You can choose it again.' : 'That address stays taken and can’t be used again.') + ' Nothing else is lost: there is nothing in Autonomy yet.'"></p>
-        <p class="ob-lede" x-show="!comeBackAddress()">Nothing is lost: there is nothing in Autonomy yet.</p>
-        <p class="ob-lede" x-show="comeBackCodeSaved()" data-testid="come-back-code-stops">The recovery code you saved stops working.</p>
+        <p class="ob-lede" x-show="comeBackAddress()" data-testid="come-back-address" x-text="comeBackName === 'free' ? 'You can choose this address again' : 'This address can’t be used again'"></p>
+        <p class="ob-lede" x-show="comeBackCodeSaved()" data-testid="come-back-code-stops">Your saved recovery code will stop working</p>
         <div class="ob-go cb-ways">
           <button data-testid="come-back-start-again-no" :disabled="comeBackBusy" @click="backFromHere()">Go back</button>
           <button class="secondary" data-testid="come-back-start-again-yes" :disabled="comeBackBusy" @click="startAgain()" x-text="comeBackBusy ? 'Starting…' : 'Start again'"></button>

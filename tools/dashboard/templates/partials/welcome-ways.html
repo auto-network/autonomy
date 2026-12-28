@@ -21,10 +21,10 @@
       <div class="way-n"><span x-show="waysMark(0) !== 'ok'">1</span><i x-show="waysMark(0) === 'ok'">{{ ok }}</i></div>
       <h2>Recovery code</h2>
       <div class="way-in">
-        <p x-show="waysMark(0) === 'ok'">Saved by you.</p>
+        <p x-show="waysMark(0) === 'ok'">Saved</p>
         <template x-if="waysRow() === 0"><div class="way-open">
-          <p x-show="waysRenewed" data-testid="ways-code-renewed"><strong>This is a new code. The one you saw before doesn’t work.</strong></p>
-          <p>Keep this one away from your devices. It opens your account when everything else is lost, and you can’t make a new one.</p>
+          <p x-show="waysRenewed" data-testid="ways-code-renewed"><strong>New code</strong><br>The previous code no longer works</p>
+          <p>Opens your account if you lose your devices. Store it offline.</p>
           <code class="ob-code way-code" x-ref="waysCode" data-testid="ways-code-text"><template x-for="(g, i) in waysGroups()" :key="i"><span x-text="waysGroup(i)"></span></template></code>
           <div class="way-line">
             <button type="button" class="secondary" data-testid="ways-code-pdf" @click="waysPdf()">Save as PDF</button>
@@ -54,7 +54,7 @@
             <span class="way-bar" aria-hidden="true"><i :style="'transform:scaleX(' + waysMeter().fill + ')'"></i></span>
             <span class="way-word" role="status" x-text="waysMeter().word" data-testid="ways-password-word"></span>
           </div>
-          <p x-text="waysKeeps()" data-testid="ways-password-keeps"></p>
+          <p data-testid="ways-password-keeps">Use a password manager</p>
           <div class="way-line"><button type="submit" data-testid="ways-password-save" :disabled="!waysPasswordReady() || !!waysBusy" x-text="waysBusy === 'password' ? 'Saving…' : 'Save password'">Save password</button></div>
         </form></template>
       </div>
