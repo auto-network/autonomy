@@ -10,9 +10,18 @@ from starlette.testclient import TestClient
 
 from tools.dashboard import vault_routes
 from tools.dashboard.api_auth import ApiPrincipal, ApiPrincipalKind
+from tools.vault import storage_object
 
 SECURED = "autonomy.vault.secured"
 AUDITED = "autonomy.vault.audited"
+
+# An ordinary (non-dashboard) audited locator: what a real base's payload holds,
+# so the removal guard reads it as the session's own to remove. Without a
+# payload the guard reads the row as an unreadable vault value and refers it to
+# the operator — correct for a broken row, wrong for these namespace tests.
+_ORDINARY_LOCATOR = storage_object.build_locator(
+    genesis_id="g" * 64, domain_id="d" * 64, object_id="o" * 8, revision_id="r" * 8,
+    storage_state_id="s" * 8, tier="audited", access="all")
 
 
 def _client(monkeypatch, principal, *, rows=None, removed=None):
@@ -29,7 +38,7 @@ def _client(monkeypatch, principal, *, rows=None, removed=None):
     def layers_for(set_id, key, *, org):
         row = rows.get((set_id, key))
         return {
-            "base": {"id": row} if row else None,
+            "base": {"id": row, "payload": _ORDINARY_LOCATOR} if row else None,
             "shadowed_bases": rows.get("shadowed") or [],
         }
 
