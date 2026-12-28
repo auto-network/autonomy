@@ -743,9 +743,6 @@ body.voice-keyboard-modal {
   white-space: nowrap;
 }
 
-/* Its words would lie over the front page's own box. */
-body.front-page .voice-caption { display: none !important; }
-
 .voice-capsule__send {
   position: relative;
   /* Drained base. The blue lives in the fill layer so holding the keyboard can
@@ -921,3 +918,5 @@ body.voice-caption-active .sv-entries {
    the way there (app.js, _quietCapsuleOnFrontPage). */
 body.front-page.front-capsule-away :is(.voice-capsule, .voice-caption) { display: none !important; }
 body.front-page.front-own-microphone :is(.voice-capsule, .voice-caption, .voice-sheet, .voice-sheet-backdrop, .voice-rebind-confirm) { display: none !important; }
+/* A dictation that goes on without its box (voice-store.js, carried): its live words would lie over the page's own box. */
+body.front-page.front-dictation-away .voice-caption { display: none !important; }

@@ -2132,6 +2132,7 @@ function _quietCapsuleOnFrontPage() {
         && !voice.carried;                 // it goes on without its box (voice-store.js): the capsule is its only sign
       document.body.classList.toggle('front-capsule-away', atRest || own);
       document.body.classList.toggle('front-own-microphone', own);
+      document.body.classList.toggle('front-dictation-away', !!voice && !!voice.carried);
       if (own && !voice.surfaceClaim && (voice.micMode === 'listening' || voice.micMode === 'vad_paused')) voice.setMicMode('muted');
     });
   };
@@ -2141,7 +2142,7 @@ function _quietCapsuleOnFrontPage() {
   return () => {
     document.removeEventListener('alpine:initialized', watch);
     if (effect) Alpine.release(effect);
-    document.body.classList.remove('front-capsule-away', 'front-own-microphone');
+    document.body.classList.remove('front-capsule-away', 'front-own-microphone', 'front-dictation-away');
   };
 }
 

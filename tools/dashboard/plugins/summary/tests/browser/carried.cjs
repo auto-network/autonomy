@@ -37,7 +37,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
     let all = 'Typed first. one', n = 0; for (const p of ['/presentations', '/present/d1', '/design', '/design/d1', '/graph/n1', '/sessions', '/session/s2', '/missions/m1', '/search', '/activity']) {
       await go(p); all += ' p' + ++n; await words(all); eq(p + ': it goes on, for Auto, and its words are kept', [await store(), await sign(), await draft()], [['listening', all, true], 'To Auto', all]); }
     eq('the microphone was asked for once', await js('window.asked'), 1); if (process.env.SHOT) await t.shot(process.env.SHOT + 'away.png');
-    await go('/summary'); eq('the front page without its box: the sign stays', [await sign(), (await store())[0]], ['To Auto', 'listening']); await auto(); eq('its box is back: the dictation is in it again', [await box(), (await store())[2], await sign()], [[all, true], false, '']);
+    await go('/summary'); eq('the front page without its box: the sign stays, and its words don\'t lie over the page', [await sign(), (await store())[0], await js(`document.querySelector('.voice-caption').getClientRects().length`)], ['To Auto', 'listening', 0]); await auto(); eq('its box is back: the dictation is in it again', [await box(), (await store())[2], await sign()], [[all, true], false, '']);
     await words('one ' + all.split(' ').slice(3).join(' ') + ' more'); eq('and goes on there', (await box())[0], all + ' more');
     await js(`${F}.AutoPage.close();0`); await t.wait(500); eq('Auto\'s page is closed: it goes on, with the sign', [(await store())[0], await sign()], ['listening', 'To Auto']); await auto(); eq('and opened: in the box', await box(), [all + ' more', true]);
     // sent from another page
