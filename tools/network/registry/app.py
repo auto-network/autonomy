@@ -810,7 +810,12 @@ def create_app(
     *build_info* is deploy provenance exposed by ``GET /versionz`` for
     diagnostics only; it is never used for protocol or trust decisions.
     """
-    app = FastAPI(title="auto.network registry", version="1")
+    app = FastAPI(
+        title="auto.network registry", version="1",
+        # The public origin is the website, not an API browser: no
+        # interactive docs and no published schema.
+        docs_url=None, redoc_url=None, openapi_url=None,
+    )
     store = RegistryStore(db_path)
     now_fn = now_fn or (lambda: int(time.time()))
     hub = TunnelHub()
