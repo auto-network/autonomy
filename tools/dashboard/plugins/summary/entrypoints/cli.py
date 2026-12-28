@@ -353,7 +353,12 @@ def cmd_ask(args) -> None:
         if len(args.words) < 3:
             print('graph ask reply MESSAGE-ID "one to three plain sentences"', file=sys.stderr)
             raise SystemExit(2)
-        out = api("POST", f"/api/summary/message/{urllib.parse.quote(args.words[1])}/reply", {"text": " ".join(args.words[2:])})
+        design, link = getattr(args, "design", None), getattr(args, "link", None)
+        if link:
+            print("nothing was sent: a reply can't carry --link. Send a design or a deck with --design ID.", file=sys.stderr)
+            raise SystemExit(2)
+        out = api("POST", f"/api/summary/message/{urllib.parse.quote(args.words[1])}/reply",
+                  {"text": " ".join(args.words[2:]), **({"design": design} if design else {})})
         if out.get("status") == "returned":
             print("not shown yet; put it differently (once):")
             for n in out.get("notes", []):
@@ -626,7 +631,7 @@ def register(sub) -> None:
     a.add_argument("--link", metavar="LABEL=URL", help="something to open, on the question or on a report: a page of the dashboard, a file of a session's output, or https. "
                                                          "It is looked at first; a picture is better shown with --design")
     a.add_argument("--design", metavar="ID", help="a design or deck to show as a picture that opens it, on the question "
-                                                 "or on a report: its id or path; the rest comes from the dashboard")
+                                                 "on a report or with a reply: its id or path; the rest comes from the dashboard")
     a.add_argument("--live", metavar="SOURCE[=REF]",
                    help="progress: where the card's ring reads how far the work is: tests, tests=RUN-ID, "
                         "setting=SET/KEY:DONE/TOTAL (two fields of that row, or a number for the total), or none")

@@ -171,7 +171,7 @@
     v.words = { id: a.id, text: words };
   }
   function drawLines(v, a, mine) {
-    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state, l.how, l.back, l.record ? sentLine(l) : 0]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : '') + late(a, n); if (sig === v.lines) return;
+    var L = linesOf(v, a), n = L[L.length - 1], sig = JSON.stringify(L.map(function (l) { return [l.id, l.text, l.more, l.state, l.how, l.back, l.preview && l.preview.state, l.record ? sentLine(l) : 0]; })) + who(v) + (n && n.who === 'you' ? sentLine(n) : '') + late(a, n); if (sig === v.lines) return;
     var s = v.said, end = s.scrollHeight - s.scrollTop - s.clientHeight < 60, y = s.scrollTop, first = !v.lines, box = el('div', 'ct-in_'), last = L.length - 1, news = last >= 0 && L[last].who === 'them' && L[last].id !== v.newest; v.lines = sig;
     L.forEach(function (l, i) {
       if (l.who === 'you') {
@@ -181,6 +181,7 @@
         if (i === last && !late(a, l) || l.record) box.appendChild(el('p', 'got', sentLine(l))); else if (l.back) box.appendChild(el('p', 'got', BACK_));
       } else if (i === last) add(box, add(el('div', 'now_' + (said(l)[0].length > 130 ? ' long' : '') + (news && !first ? ' fresh' : '')), el('h2', null, said(l)[0]), said(l)[1] ? el('p', null, said(l)[1]) : null));
       else add(box, el('p', 'ln', said(l)[0]), said(l)[1] ? el('p', 'sb', said(l)[1]) : null);
+      if (l.who !== 'you' && l.preview) box.appendChild(V().preview(l));        /* what it was sent with, to open */
     });
     if (late(a, n)) box.appendChild(el('p', 'got', late(a, n)));
     if (!L.length) box.appendChild(el('p', 'ct-who', 'Ask ' + clipped(who(v), 60) + ' anything about this.'));

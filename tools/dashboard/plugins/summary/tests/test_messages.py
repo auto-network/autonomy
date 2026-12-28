@@ -193,6 +193,21 @@ def test_the_routes_from_the_page_to_the_session_and_back(routes, monkeypatch):
     assert runtime.build_state()["orgs"][0]["messages"] == []
 
 
+def test_a_design_sent_with_a_reply_reaches_the_page_and_is_never_dropped(routes, monkeypatch):
+    m = routes
+    r = m.post("message", {"to": {"ref": "s1@alpha"}, "ask": KEY, "text": "Where are the icons?"}).json()
+    found = {"id": "11111111-2222-3333-4444-555555555555", "kind": "design", "title": "Icons", "machine": "alpha",
+             "revision": "v1", "picture": "v1", "since": ""}
+    monkeypatch.setattr(runtime.ask_service(), "_preview_of",
+                        lambda org, row: (found, []) if row["design"] == found["id"] else ({}, ["No design with that id."]))
+    refused = m.post(f"message/{r['id']}/reply", {"text": "Here they are.", "design": "nowhere"})
+    assert refused.status_code == 400 and "No design with that id." in refused.json()["error"]
+    assert "reply" not in runtime.build_state()["orgs"][0]["messages"][0]           # nothing went without its design
+    assert m.post(f"message/{r['id']}/reply", {"text": "Here they are.", "design": found["id"]}).json() == {"status": "ok"}
+    p = runtime.build_state()["orgs"][0]["messages"][0]["reply"]["preview"]
+    assert p["title"] == "Icons" and p["href"] == f"/design/{found['id']}?machine=alpha" and p["state"] == "ready"
+
+
 def shown(place="card"):
     return [x["text"] for x in runtime.build_state()["orgs"][0]["messages"] if x["place"]["kind"] == place]
 

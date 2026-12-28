@@ -76,6 +76,21 @@ const server = http.createServer((r_, r) => { if (r_.url === '/api/tokens/hours'
     answer = null; await js('every.pop()()'); await t.wait(400); const n = (await told()).length; eq('an answer that fails says nothing, and the next is still due', [asked.length, await js('every.length')], [3, 1]);
     await t.tap('.au-b'); await t.wait(700); await js('every.pop()()'); await t.wait(400); eq('closed: nothing more is asked', [asked.length, await js('every.length'), (await told()).length], [3, 0, n]);
     eq('no errors', await js('bad'), []);
+    // something sent to look at with a reply: the line says so, and one tap opens it
+    const SENT = {state: 'none', id: 'd1', kind: 'design', title: 'Icon choice', href: '/design/d1?machine=alpha', image: ''};
+    for (const [w, h] of [[390, 844], [1280, 860]]) { await go('', w, h); await t.tap('.au-b'); await t.wait(300);
+      await hear({...V, lines: [...V.lines, {...it('s7@tag:2/1', 'The five icons are here, I recommend the fourth one.', -1), preview: SENT}]}); await t.wait(200);
+      // with the speaker sign beside them, on the narrow phones too
+      for (const n of w < 900 ? [375, 390] : [w]) { await t.wait(50); if (n !== w) { await go('', n, 667); await t.tap('.au-b'); await t.wait(300); await hear({...V, lines: [...V.lines, {...it('s7@tag:2/1', 'The five icons are here, I recommend the fourth one.', -1), preview: SENT}]}); await t.wait(200); }
+        await js(`(()=>{const b=document.createElement('button');b.type='button';b.className='au-x au-v';b.innerHTML='<i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9H4zM17 8a6 6 0 0 1 0 8"/></svg></i>';const l=document.querySelector('.au-said');l.insertBefore(b,l.querySelector('.au-x'))})()`);
+        eq(n + ': speaker, Open and the cross stand beside each other, and the sentence keeps its room', await js(`(()=>{const r=s=>document.querySelector('.au-said '+s).getBoundingClientRect(),o=r('.au-o'),v=r('.au-v'),x=r('.au-x:not(.au-v)'),l=r('');return [r('.au-w').width>=120,o.right<=v.left+1,v.right<=x.left+9,x.right<=innerWidth,l.height]})()`), [true, true, true, true, 44]);
+        if (process.env.SHOT) await t.shot(process.env.SHOT + 'three' + n + '.png'); }
+      if (w < 900) { await go('', w, h); await t.tap('.au-b'); await t.wait(300); await hear({...V, lines: [...V.lines, {...it('s7@tag:2/1', 'The five icons are here, I recommend the fourth one.', -1), preview: SENT}]}); await t.wait(200); }
+      eq(w + ': the line says there is something to open', await js(`(()=>{const o=document.querySelector('.au-o'),r=o.getBoundingClientRect();return [o.textContent,o.getAttribute('aria-label'),o.getAttribute('href'),r.height,r.right<=innerWidth]})()`), ['Open', 'Open Icon choice', SENT.href, 44, true]);
+      if (process.env.SHOT) await t.shot(process.env.SHOT + 'open' + w + '.png');
+      await js(`window.went_=[];window.navigateTo=h=>went_.push(h);SUMMARY_VIEW.follow=(e,h)=>{e.preventDefault();went_.push(h)}`); await t.tap('.au-o'); await t.wait(200); eq(w + ': one tap, and it opens', await js('went_'), [SENT.href]);
+      await t.tap('.au-t'); await t.wait(400); eq(w + ': in the whole reply it stands under the words', await js(`[...document.querySelectorAll('.file_ .words_ .pv')].map(e=>e.getAttribute('href'))`), [SENT.href]);
+      if (process.env.SHOT) await t.shot(process.env.SHOT + 'whole' + w + '.png'); }
     const failed = Object.entries(out).filter(([, ok]) => ok !== true).map(f => f[0]); assert.deepEqual(failed, []); console.log('PASS front page auto (' + Object.keys(out).length + ' checks)');
   } finally { await t.close(); server.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; server.closeAllConnections(); server.close(); });

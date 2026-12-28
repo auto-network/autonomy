@@ -1018,6 +1018,10 @@ async def post_line(request: Request) -> JSONResponse:
     return await _line_call(request, body, body["do"])
 
 
+NO_DESIGN_HERE = ("A reply in this place can't show a design, so nothing was sent. Send the reply without --design, "
+                  "and give the design with a question: graph ask ... --design ID.")
+
+
 async def post_reply(request: Request) -> JSONResponse:
     """The session a message went to replies (`graph ask reply`)."""
     who = _caller_session(request)
@@ -1025,19 +1029,29 @@ async def post_reply(request: Request) -> JSONResponse:
         return who
     session, org = who
     try:
-        text = str((await request.json()).get("text") or "")
+        sent = await request.json()
+        text, design = str(sent.get("text") or ""), str(sent.get("design") or "")
     except (ValueError, AttributeError):
-        text = ""
+        text, design = "", ""
     rt = _asks()
     comment = await asyncio.to_thread(rt.message_service().comment, org, request.path_params["message_id"]) if org in rt.shown_orgs() else ""
     if comment:
+        if design:
+            return _err(NO_DESIGN_HERE, 400)
         return await _take_comment(rt, org, comment, f"{session}@{rt.machine_label()}", text)
     said_to = next((r for k, r in await asyncio.to_thread(rt.message_service().current, org) if k.rpartition(":")[2] == request.path_params["message_id"]), {})
     if (said_to.get("place") or {}).get("kind") == "overview":      # the same thing as graph say
+        if design:
+            return _err(NO_DESIGN_HERE, 400)
         out = await asyncio.to_thread(rt.say_service().say, org, session, f"{session}@{rt.machine_label()}", text)
         return JSONResponse({**out, "status": "ok"} if out["status"] == "said" else out, status_code={"refused": 403, "rejected": 400}.get(out["status"], 200))
+    preview = None
+    if design:          # never dropped without a word: nothing is sent unless it can be shown
+        preview, problems = await asyncio.to_thread(rt.ask_service()._preview_of, org, {"design": design})
+        if problems or not preview:
+            return _err(" ".join(problems) or "That design couldn't be looked up, so nothing was sent. Try again.", 400)
     out = await asyncio.to_thread(rt.message_service().reply, org, request.path_params["message_id"],
-                                  f"{session}@{rt.machine_label()}", text)
+                                  f"{session}@{rt.machine_label()}", text, preview=preview)
     if out["status"] == "ok" and (said_to.get("place") or {}).get("kind") == "card":
         card = await asyncio.to_thread(rt.ask_service().card, org, said_to["place"]["ref"])
         if not card or not rt.on_page(card, time.time()):

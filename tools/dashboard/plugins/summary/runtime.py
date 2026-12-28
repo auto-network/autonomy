@@ -2714,14 +2714,15 @@ def _said(key: str, r: dict) -> list[dict]:
     if r.get("files"):
         from tools.dashboard.plugins.summary import attached
         mine["files"] = attached.for_page(r["files"])
-    return [mine] + [{"id": f"msg:{key}/{i}", "who": "them", "text": x["text"], "at": x["at"], "seen_key": f"msg:{key}", "by": r["to"]} for i, x in enumerate(r["replies"])]
+    from tools.dashboard.plugins.summary.messages import answered
+    return [mine] + [{"id": f"msg:{key}/{i}", "who": "them", **answered(x), "seen_key": f"msg:{key}", "by": r["to"]} for i, x in enumerate(r["replies"])]
 
 
 def _talk(lines: list[dict], seen: dict[str, str] | None) -> dict:
     """What the page gets: the lines, and the seen mark of the newest that is a session's."""
     # The same answer given by one session to two of their messages stands once, the later one.
     def same(x: dict) -> tuple:
-        return x["who"], (x.get("by") or x["id"].partition(":")[2].partition("/")[0]).lower(), x["text"], x.get("more") or ""
+        return x["who"], (x.get("by") or x["id"].partition(":")[2].partition("/")[0]).lower(), x["text"], x.get("more") or "", (x.get("preview") or {}).get("id")
     lines = [x for x, y in zip(lines, [*lines[1:], None]) if x["who"] != "them" or not y or same(x) != same(y)]
     for x in lines:
         x.pop("by", None)

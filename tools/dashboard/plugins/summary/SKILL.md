@@ -188,7 +188,9 @@ nothing and don't mention it.
 A message from their front page says so and carries an id. Reply where they
 wrote it, soon, in one to three plain sentences (at most 400 characters):
 `graph ask reply ID "It's live since this morning; the phone test is next."`
-Reply again when there is something new.
+Reply again when there is something new. To show them a design or a
+deck with a reply, add `--design ID`: the reply says it can be opened. A reply
+can't carry `--link`.
 
 ## What they ask you for
 

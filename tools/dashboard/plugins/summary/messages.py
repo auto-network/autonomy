@@ -54,6 +54,15 @@ def going_on(service, org: str, key: str):
         logger.warning("summary: the loop could not deal with %s in %s", key, org, exc_info=True)
 
 
+def answered(reply: dict) -> dict:
+    """One reply as the page gets it: its words, its time and what was sent along to open."""
+    from tools.dashboard.plugins.summary import previews
+    shown = previews.for_page(reply.get("preview"))
+    if shown and shown["state"] == "making":       # nothing makes a reply's picture later: it is a titled link
+        shown = {**shown, "state": "none"}
+    return {"text": reply["text"], "at": reply["at"], **({"preview": shown} if shown else {})}
+
+
 class MessageService:
     """Two rows for each message, so none has two writers (answers.py says
     why): ``store`` holds what the operator wrote and its delivery, written
@@ -262,8 +271,10 @@ class MessageService:
                 "all its sessions report; it is none of your questions. They wrote") if place.get("inside") else f", in the section \u201c{name}\u201d"
 
     # ---- the session ----------------------------------------------------
-    def reply(self, org: str, mid: str, session_ref: str, text: str, found: tuple[str, dict] | None = None) -> dict:
-        """The session the message went to replies. Its words are checked once,
+    def reply(self, org: str, mid: str, session_ref: str, text: str, found: tuple[str, dict] | None = None,
+              preview: dict | None = None) -> dict:
+        """The session the message went to replies. *preview*: a design it sends along
+        (previews.py), shown with the reply. Its words are checked once,
         by the fixed rules alone: a reply should be quick. *found*: the message,
         when it is known to be this session's."""
         found = found or self.mine(org, mid, session_ref)
@@ -288,7 +299,7 @@ class MessageService:
         if problems and not said.get("returned"):
             self.answers.write(org, key, {**said, "returned": True})
             return {"status": "returned", "notes": problems}
-        self.say(org, key, {"text": updates.clip(asks.redact(text), REPLY_MAX)})
+        self.say(org, key, {"text": updates.clip(asks.redact(text), REPLY_MAX), **({"preview": preview} if preview else {})})
         return {"status": "ok"}
 
     def mine(self, org: str, mid: str, session_ref: str) -> tuple[str, dict] | None:
@@ -403,9 +414,9 @@ class MessageService:
             if row.get("files"):
                 m["files"] = attached.for_page(row["files"])
             if last:
-                m["reply"] = {"text": last["text"], "at": last["at"]}
+                m["reply"] = answered(last)
                 if len(row["replies"]) > 1:            # a later answer adds to the one before, it doesn't replace it
-                    m["earlier"] = [{"text": r["text"], "at": r["at"]} for r in row["replies"][:-1]]
+                    m["earlier"] = [answered(r) for r in row["replies"][:-1]]
             if seen is not None:                            # only a reply is news; their own words are not
                 m["seen_at"] = seen.get(m["id"]) if last else row["at"]
             first.setdefault(where, m)
