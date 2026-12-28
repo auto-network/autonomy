@@ -203,3 +203,12 @@ test('a press the dashboard never answered goes on by itself when it is back, an
     await a.reachFailed(new Error('Name taken\nChoose another name')); assert.ok(a.reachError);
   } finally { delete window.AutonomyLine; }
 });
+
+test('a page loaded anew at the address begins with home as well, and a choice stays', async () => {
+  const was = global.fetch; global.fetch = async () => ({ ok: true, json: async () => ({ state: 'not_asked', suggested: 'maya-chen', domains: ['serve.auto.network'].concat(ALL) }) });
+  try {
+    const a = app({ reachChoice: 'autonomy', userName: 'Maya Chen' }); await a.loadNames();
+    assert.equal(a.homeScreen(), 'address'); assert.equal(a.reachEnding(), 'home.auto.network');
+    a.chooseEnding('share.uni.lat'); await a.loadNames(); assert.equal(a.reachEnding(), 'share.uni.lat');
+  } finally { global.fetch = was; }
+});

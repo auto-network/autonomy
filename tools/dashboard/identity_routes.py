@@ -1400,7 +1400,7 @@ async def start_setup_again(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "name": "none"})
     unfinished_setup.bust()
     if not await asyncio.to_thread(unfinished_setup.unfinished):
-        return JSONResponse({"ok": False, "error": "Your password is saved already, so nothing begins again."}, status_code=409)
+        return JSONResponse({"ok": False, "error": "Password already saved"}, status_code=409)
     if request.method == "GET":
         return JSONResponse({"ok": True, "name": await asyncio.to_thread(start_again.name_after)})
     try:

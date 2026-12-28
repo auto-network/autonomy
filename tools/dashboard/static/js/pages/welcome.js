@@ -710,7 +710,10 @@ function welcomeApp() {
         if (body.machine && !this.reachMachine) { this.reachMachine = body.machine; this.checkReachMachine(); }
         if (body.mine) this.reachUnder = '';              // theirs stands under the first one
         var name = body.mine || (this.reachNameTyped ? this.reachName : this.reachNameFit(body.suggested));
-        if (name !== this.reachName || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
+        // A page loaded anew comes to the address without the tap on the network.
+        var begins = this.homeBegins ? this.homeBegins() : '';
+        if (begins) this.reachUnder = begins;
+        if (name !== this.reachName || begins || !this.reachNameCheck) { this.reachName = name; this.checkReachName(); }
       } catch (e) { /* asked again with Continue */ }
     },
     // A name made from theirs, long enough for an address: "Ada" on a computer

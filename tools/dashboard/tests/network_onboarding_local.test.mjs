@@ -305,7 +305,7 @@ test('Save as PDF hands the code shown to the PDF maker', async () => {
   q('#onboarding-recovery-pdf').click();
   await settle(); await settle();
   assert.deepEqual(saved, [['TIDE-HARBOUR-41-LANTERN', 'string']]);
-  assert.equal(q('#onboarding-recovery-copied').textContent, 'Look in your downloads. Print it or move it to a safe place.');
+  assert.equal(q('#onboarding-recovery-copied').textContent, 'Saved to Downloads');
 });
 
 // Every password prompt carries the identity's name as its username, and

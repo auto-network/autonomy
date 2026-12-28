@@ -146,11 +146,15 @@
         await new Promise((go) => (this.later || setTimeout)(go, 2000));
       }
       if (this.reachChoice !== way) return;
-      // It begins with home, where the network has it.
-      if (way === 'autonomy' && !this.reachUnder && !this.homeMine()) {
-        var begins = this.homeEnding(this.homeBase());
-        if (begins !== this.reachEnding()) this.chooseEnding(begins);
-      }
+      var begins = way === 'autonomy' && this.homeBegins();
+      if (begins) this.chooseEnding(begins);
+    },
+    // Until they choose, the address stands under home, where the network has
+    // it; '' when it does already, or they have chosen, or have an address.
+    homeBegins() {
+      if (this.reachUnder || this.homeMine()) return '';
+      var begins = this.homeEnding(this.homeBase());
+      return begins !== this.reachEnding() ? begins : '';
     },
     homeTab(kind) {
       if (kind === 'premium') { this.homePanel = 'premium'; this.walkTop(); return; }

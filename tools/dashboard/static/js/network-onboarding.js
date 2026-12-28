@@ -1202,7 +1202,7 @@
       if (!_pendingRecovery || !pdf) { if (said) said.textContent = 'Couldn\u2019t make the PDF. Copy the code instead.'; return; }
       var generated = new Date().toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
       pdf.save(_pendingRecovery.printable, generated).then(function (how) {
-        if (said) said.textContent = how === 'shared' ? '' : 'Look in your downloads. Print it or move it to a safe place.';
+        if (said) said.textContent = how === 'shared' ? '' : 'Saved to Downloads';
       }, function (e) {
         if (e && e.name === 'AbortError') return;   // the share sheet was closed
         if (said) said.textContent = 'Couldn\u2019t make the PDF. Copy the code instead.';
