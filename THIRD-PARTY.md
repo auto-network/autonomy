@@ -1,6 +1,7 @@
 # Parts made by others
 
-They keep their own licences. Whoever passes Autonomy on keeps their notices.
+Autonomy's own code is under the MIT licence ([`LICENSE`](LICENSE)). These parts
+keep their own licences. Whoever passes Autonomy on keeps their notices.
 
 ## In this repository
 
@@ -14,6 +15,7 @@ They keep their own licences. Whoever passes Autonomy on keeps their notices.
 | Newsreader, Hanken Grotesk, Bricolage Grotesque (typefaces) | `tools/dashboard/plugins/summary/page/fonts/` | SIL Open Font License 1.1 |
 | Kernel configuration of Firecracker's tests, and one made from it | `tools/fleet/firecracker/kernel/*.config` | Firecracker: Apache-2.0 |
 | Marks of Claude, OpenAI and Grok | `tools/dashboard/static/img/providers/` | Their owners' marks, shown to name the assistant in use |
+| Marks of organizations | `tools/dashboard/static/orgs/` | Their owners' marks, shown to name the organization |
 
 Each licence text lies next to its part. Versions, origins and checksums of the
 browser parts: `tools/dashboard/static/vendor/VENDOR.md`.

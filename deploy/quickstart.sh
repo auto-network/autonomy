@@ -516,6 +516,7 @@ fi
 INVITED_WORDS='Set Autonomy up first. In the set-up, choose "I have an invitation" and paste the link there.'
 [[ -z "$INVITED" ]] || echo "$INVITED_WORDS"
 # Who has typed "restore" has said yes to this too.
+echo "Autonomy is free to use, change and pass on, under the MIT licence. Parts made by others keep their own."
 [[ -n "$RESTORE" ]] || confirm "Build Autonomy and start it now?" || declined
 # The build reads no setting; the two values Compose requires to load the file
 # are given here only so it loads.

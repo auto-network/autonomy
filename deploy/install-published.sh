@@ -548,6 +548,7 @@ for name in $IMG_NAMES; do
     step "signature verified: $ref"
 done
 # Who has typed "restore" has said yes to this too.
+echo "Autonomy is free to use, change and pass on, under the MIT licence. Parts made by others keep their own."
 [[ -n "$RESTORE" ]] || confirm "Pull the verified images and start Autonomy?" || declined
 for name in $IMG_NAMES; do
     step "pulling $(img "$name")"

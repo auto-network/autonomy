@@ -138,5 +138,7 @@ worked with stay in its memory.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): report a problem, suggest something, take part
 - [`SECURITY.md`](SECURITY.md): report a weakness
 - [`THIRD-PARTY.md`](THIRD-PARTY.md): the parts made by others
-- **Terms of use:** not settled in this repository yet. Until a file `LICENSE`
-  is here, none are granted.
+- [`LICENSE`](LICENSE): the MIT licence. Everybody may use Autonomy, change it
+  and pass it on, also in products that cost money. Keep the licence text with
+  it. The parts made by others keep their own licences, and names and logos
+  aren't in it.

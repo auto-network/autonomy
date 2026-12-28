@@ -308,6 +308,10 @@ VOLUME /app/data
 
 EXPOSE 8080
 
+# Autonomy's own code, /app/LICENSE. Whose the other programs in here are, and
+# their licences: /app/THIRD-PARTY.md.
+LABEL org.opencontainers.image.licenses="MIT"
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
     CMD curl -fsk https://127.0.0.1:8080/api/ping || curl -fs http://127.0.0.1:8080/api/ping || exit 1
 
