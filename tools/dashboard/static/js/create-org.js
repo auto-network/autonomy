@@ -122,10 +122,38 @@
     }).join('') + '</div>';
   }
 
+  // The title names in turn what an organization can be, and ends where it
+  // began. All the words lie in one place as wide as the widest, so nothing
+  // moves; a screen reader hears one title that stays.
+  var _KINDS = ['organization', 'team', 'group', 'club', 'family', 'company', 'community'];
+  var _KIND_MS = 2000;
+  function _titleHtml() {
+    return '<h1 class="ob-title" data-testid="create-org-title" aria-label="For your organization">' +
+      '<span aria-hidden="true">For your <span class="co-kinds">' + _KINDS.map(function (kind, i) {
+        return '<span' + (i === (S.kind || 0) ? ' class="on"' : '') + '>' + kind + '</span>';
+      }).join('') + '</span></span></h1>';
+  }
+  // Once round. It stands still from the first letter that is typed on, also
+  // when the form is drawn again, and where less motion is asked for.
+  function _turnTitle(overlay) {
+    var words = overlay.querySelectorAll('.co-kinds > span');
+    if (!words.length || S.kindStays || !window.matchMedia || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var mine = S;
+    setTimeout(function next() {
+      if (S !== mine || S.kindStays || !overlay.isConnected) return;
+      var was = S.kind || 0;
+      S.kind = (was + 1) % words.length;
+      words.forEach(function (word, i) {
+        word.className = i === S.kind ? 'on' : i === was ? 'was' : '';
+      });
+      if (S.kind) setTimeout(next, _KIND_MS); else S.kindStays = true;
+    }, _KIND_MS);
+  }
+
   function _formHtml() {
-    return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
+    return _titleHtml() +
       _orgFeaturesHtml() +
-      '<label class="ob-label" for="create-org-name">Make it snappy</label>' +
+      '<label class="ob-label" for="create-org-name">Short and sweet</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" maxlength="45" ' +
@@ -137,7 +165,7 @@
       '<div class="ob-actions">' +
       '<button type="button" id="create-org-submit" data-testid="create-org-submit" class="ob-btn"' +
       (S.busy || !deriveOrgSlug(S.name) ? ' disabled' : '') + '>' +
-      (S.busy ? 'Creating&hellip;' : S.founding ? 'Try again' : 'Create organization') + '</button>' +
+      (S.busy ? 'Creating&hellip;' : S.founding ? 'Try again' : 'Create') + '</button>' +
       '<button type="button" id="create-org-dismiss" data-testid="create-org-dismiss" class="ob-link ob-secondary">' +
       (S.entry === 'onboarding' ? 'Later' : 'Not now') + '</button></div>';
   }
@@ -202,9 +230,9 @@
   // "<name> is ready" and Continue back to onboarding.
   var _ORG_SLIDES = [
     ['Invite members', 'Everyone keeps their own space and shares what they choose.'],
-    ['Share what you make', 'Notes, slides, designs and folders, the same on every computer.'],
-    ['Agents that work together', 'Your organization’s agents share skills and hand work to each other.'],
-    ['Knowledge that grows', 'What your organization learns is kept, and anyone in it can find it again.'],
+    ['Share what you make', 'Notes, slides, designs and folders, shared and synchronized between every computer.'],
+    ['Agents that work together', 'Your agents share skills and hand work to each other.'],
+    ['Knowledge that grows', 'Agents adapt and learn from your preferences and past experiences in your knowledge graph.'],
   ];
 
   function _doneHtml() {
@@ -243,6 +271,7 @@
       '</div></div>';
     document.body.appendChild(overlay);
     _wire(overlay);
+    _turnTitle(overlay);
   }
 
   function _updateMark() {
@@ -360,7 +389,7 @@
     } catch (e) {
       S.busy = false;
       S.founding = (e && e.founding) || null;
-      if (submit) { submit.disabled = false; submit.innerHTML = 'Create organization'; }
+      if (submit) { submit.disabled = false; submit.innerHTML = 'Create'; }
       S.errorDetail = foundingErrorDetail(e);
       S.error = foundingErrorText(e, S.name.trim());
       _render();
@@ -407,6 +436,7 @@
     if (name) {
       name.addEventListener('input', function () {
         S.name = name.value;
+        S.kindStays = true;
         if (S.name.trim() && !S.color) { S.color = deriveOrgColor(S.name); _updatePicker(); }  // pin once, and show it chosen
         _updateMark();
       });

@@ -85,3 +85,45 @@ describe('create-org founding failures (auto-awyxd)', () => {
   });
 });
 
+// The title goes once round what an organization can be.
+describe('create-org title', () => {
+  const { JSDOM } = require('jsdom');
+  const { readFileSync } = require('node:fs');
+  const source = readFileSync(require.resolve('../static/js/create-org.js'), 'utf8');
+  function page(still = false) {
+    const dom = new JSDOM('<body></body>', { runScripts: 'outside-only' }), waits = [], w = dom.window;
+    w.setTimeout = (f, ms) => { waits.push(ms); page.next = f; };
+    w.matchMedia = () => ({ matches: still });
+    w.eval(source);
+    w.AutonomyCreateOrg.open({});
+    const title = () => w.document.querySelector('[data-testid=create-org-title]');
+    return { w, waits, title, shown: () => title().querySelector('.co-kinds .on').textContent,
+      turn: () => { const f = page.next; page.next = null; if (f) f(); return !!f; } };
+  }
+  it('names each in turn, ends at the organization, and is one title to a screen reader', () => {
+    const p = page(), seen = [p.shown()];
+    while (p.turn()) seen.push(p.shown());
+    assert.deepEqual(seen, ['organization', 'team', 'group', 'club', 'family', 'company', 'community', 'organization']);
+    assert.ok(p.waits.every(ms => ms === 2000));
+    assert.equal(p.title().getAttribute('aria-label'), 'For your organization');
+    assert.equal(p.title().firstElementChild.getAttribute('aria-hidden'), 'true');
+  });
+  it('stands still once something is typed', () => {
+    const p = page(); p.turn(); p.turn();
+    const name = p.w.document.getElementById('create-org-name');
+    name.value = 'B'; name.dispatchEvent(new p.w.Event('input'));
+    p.turn();
+    assert.equal(p.shown(), 'group');
+    assert.equal(p.turn(), false);
+  });
+  it('stands still where less motion is asked for', () => {
+    const p = page(true);
+    assert.equal(p.waits.length, 0);
+    assert.equal(p.shown(), 'organization');
+  });
+  it('a page that was closed is not turned any more', () => {
+    const p = page(); p.w.AutonomyCreateOrg.close();
+    p.turn();
+    assert.equal(p.waits.length, 1);
+  });
+});
