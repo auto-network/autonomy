@@ -103,6 +103,8 @@ Off until you switch it on:
 
 - **The maker of the AI you signed in to**, from the moment you press **Launch
   Auto** at the end of the set-up: Auto starts and says hello, on your plan.
+- **auth.openai.com**, about twice a day, if you signed in to ChatGPT: to keep
+  that sign-in valid.
 - **api.anthropic.com**, every 15 minutes for each Claude account, a message of
   one token on your plan that shows how much of it is left.
 - **openrouter.ai**, if you store a key for it: the questions your assistants

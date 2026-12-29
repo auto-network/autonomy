@@ -53,12 +53,11 @@ yourself, slower, from here.
 [outer] 4. Verify the claims; show receipts (§5, /install/verify.md)
 [outer] 5. Identity hand-off — human + browser only (§6)   [BLOCKED ON HUMAN]
 [outer] 6. If an invitation is in hand: they paste its link there (§6a)
-[outer] 7. Connect the first workspace (§7)
-[outer] 8. Launch the onboarding session; pass the baton (§7)
-[inner] 9. Seed the graph from the user's own work (propose, never act) (§8)
-[inner] 10. Build out the chosen garden path (§8)
-[inner] 11. Write the "how I set this up" note into the new graph (§9)
-[outer] 12. Install the autonomy skill into this harness; recede (§9)
+[outer] 7. Launch the onboarding session; pass the baton (§7)
+[inner] 8. Seed the graph from the user's own work (propose, never act) (§8)
+[inner] 9. Build out the chosen garden path (§8)
+[inner] 10. Write the "how I set this up" note into the new graph (§9)
+[outer] 11. Install the autonomy skill into this harness; recede (§9)
 ```
 
 ## 2. What Autonomy is (and preflight)
@@ -309,7 +308,7 @@ installer's last lines show and which works once, for 30 minutes. If it ran out,
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
 Hand the link to the user only; do not enter the code for them.
 
-**Get started** leads through the set-up in the browser. In this order, the user
+The set-up opens in the browser. In this order, the user
 
 1. gives their name, and a picture if they like;
 2. finds the dashboard a home: **Autonomy Network** (a public address),
@@ -367,8 +366,7 @@ The moment worth designing for: the user watching their own agent work in
 a live session, in their browser, on their node. Autonomy sessions run Claude
 Code, Codex or Grok Build inside containers. The user signs in to theirs at the
 end of the set-up, on the page, with the account they already have; never carry
-a token or a sign-in there yourself. Then connect their most active repository
-as a workspace (dashboard → Workspaces). If one doesn't start, `graph workspace
+a token or a sign-in there yourself. If a workspace doesn't start, `graph workspace
 doctor` in a session says what it still needs.
 
 Then launch a workspace session for the remaining INNER tasks and pass the
