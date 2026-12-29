@@ -339,6 +339,17 @@ class FleetJoinStateStore:
                 (rid,),
             )
 
+    def clear(self, *, undelivered_only: bool = False) -> int:
+        """Remove the stored requests and return how many. All of them once
+        this computer has joined; with *undelivered_only* those that hold a
+        delivery stay, because such a join can still be finished."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return conn.execute(
+                "DELETE FROM fleet_enrollment_join_state"
+                + (" WHERE delivery_json IS NULL" if undelivered_only else "")
+            ).rowcount
+
 
 class FleetEnrollmentClient:
     """One request/response exchange per independently authenticated channel."""
@@ -383,6 +394,9 @@ class FleetEnrollmentClient:
                 raise FleetEnrollmentClientError(
                     "saved fleet recovery belongs to different invitation bytes"
                 )
+            # The request in use is the newest one, also when an earlier code
+            # is used again.
+            self.state_store.save(existing, now_ms=self.now_ms())
             return existing
         return await self.start(invite, machine_id=machine_id)
 

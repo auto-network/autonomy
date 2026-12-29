@@ -161,6 +161,22 @@ def _runtime_context() -> tuple[str, fleet_roster.RosterEntry] | None:
     return root_pub, entry
 
 
+def drop_spent_requests(state: FleetJoinStateStore) -> None:
+    """Remove unanswered requests of a computer that has joined already.
+
+    It has joined when it holds its own machine id and that id stands, signed
+    by the person of this computer and not revoked, on the roster. Anything
+    less, or anything unreadable, leaves every request where it is; one that
+    holds a delivery stays in any case."""
+    try:
+        joined = _runtime_context() is not None
+    except Exception:
+        logger.warning("whether this computer has joined is unknown; its requests stay", exc_info=True)
+        return
+    if joined and (gone := state.clear(undelivered_only=True)):
+        logger.info("removed %d unanswered request(s): this computer has joined", gone)
+
+
 def _ensure_fleet_catalog(machine_pub: str) -> None:
     """Activate authored personal-DB capture under the durable machine id."""
     from tools.graph.db import GraphDB
@@ -1091,6 +1107,7 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
     browser still performs the password/root ceremony and machine-key proof.
     """
     from tools.init.first_run import _store_fleet_personal_armor
+    from tools.network import install_code
     from tools.network.fleet_enrollment_client import (
         FleetEnrollmentClient,
         FleetEnrollmentClientError,
@@ -1099,15 +1116,13 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
     state = FleetJoinStateStore()
     try:
         recovery = state.latest_any()
-        if recovery is None:
+        if recovery is None or await asyncio.to_thread(install_code.waiting, state):
             return JSONResponse({"ok": True, **await _use_install_code(
                 FleetEnrollmentClient(state_store=state))})
         if state.load_delivery(recovery.request_id) is not None:
             return JSONResponse({"ok": True, "status": "approved"})
         result = await FleetEnrollmentClient(state_store=state).resume(recovery)
         if result.status == "declined":
-            from tools.network import install_code
-
             _DECLINED.add(install_code.given())
             state.delete(recovery.request_id)
             return JSONResponse({"ok": True, "status": "declined"})
@@ -1368,7 +1383,9 @@ async def complete_local_enrollment(request: Request) -> JSONResponse:
         elif existing != body["machine_id"]:
             raise ValueError("this Dashboard already has a different Fleet identity")
         await asyncio.to_thread(_activate_runtime, body["runtime"])
-        state.delete(recovery.request_id)
+        # Of every code that was tried here, not only this one: the computer
+        # has joined, and no other request can lead anywhere any more.
+        state.clear()
         try:
             from tools.dashboard import onboarding_state
             await asyncio.to_thread(onboarding_state.note_fleet_joined)

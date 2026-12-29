@@ -81,17 +81,34 @@ def pass_over(store=None) -> bool:
     return True
 
 
+def _is_for(code: str, asked) -> bool:
+    """Whether the request *asked* came from *code*. One that can't be read
+    counts as the same: it is no reason to leave a request."""
+    from tools.network import fleet_invite
+
+    try:
+        return fleet_invite.decode(code).invite_id == asked.invite.invite_id
+    except fleet_invite.FleetInviteError:
+        return True
+
+
 def waiting(store=None) -> str | None:
     """The code this computer still has to use, or None: there is none, it was
-    asked already, it was passed over, or somebody is here."""
-    from tools.network import machine_boot
+    asked already, it was passed over, or somebody is here. An unanswered
+    request of an earlier code doesn't stand in the way of a new one."""
+    from tools.network import fleet_tunnel_server, machine_boot
     from tools.network.fleet_enrollment_client import FleetJoinStateStore
 
     code = given()
     if not code or machine_boot.has_identity() or passed_over(code):
         return None
     store = store or FleetJoinStateStore()
-    return code if store.latest_any() is None and not somebody_here(store) else None
+    if fleet_tunnel_server._personal_root_pub() is not None:
+        return None
+    asked = store.latest_any()
+    if asked is not None and (store.load_delivery(asked.request_id) is not None or _is_for(code, asked)):
+        return None
+    return code
 
 
 async def ask(code: str, client) -> dict:

@@ -600,3 +600,186 @@ def test_the_install_codes_state_and_choice_stand_behind_the_first_set_ups_gate(
     for path in ("set-aside", "local-resume"):
         answer = client.post("/api/fleet/enrollment/" + path)
         assert answer.status_code == 401 and set(answer.json()) == {"error", "unlock"}
+
+
+# ── a second install code on a computer whose first one led nowhere ──
+
+
+@pytest.fixture
+def joining(operator_api, tmp_path, monkeypatch):
+    """A computer that is joining, with its real store of requests. Each
+    ``store()`` opens the file anew, as after a restart."""
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    client, root, _invite, _origin = operator_api
+    path = tmp_path / "joining-machine.db"
+    open_store = lambda: FleetJoinStateStore(path)  # noqa: E731
+    monkeypatch.setattr(fleet_enrollment_routes, "FleetJoinStateStore", open_store)
+    monkeypatch.setattr(fleet_enrollment_client, "FleetJoinStateStore", open_store)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: root.public_hex)
+    monkeypatch.setattr(fleet_enrollment_routes, "_activate_runtime", lambda _runtime: None)
+
+    def ask(n, at):
+        """The request a code leaves here: its *n*th invitation, at time *at*."""
+        invite = fleet_invite.mint(root, rendezvous=f"https://relay.auto.network/l/{TOKEN}",
+                                   invite_id=f"{n:02x}" * 32, expires_at=NOW_MS + 60_000)
+        request = fleet_enroll.build_request(invite=invite, machine_id=f"{0x90 + n:02x}" * 32)
+        recovery = EnrollmentRecovery(
+            invite=invite, request=request, request_id=fleet_enroll.request_id(request),
+            resume_token="ac" * 32, verification_code=fleet_enroll.verification_code(request))
+        open_store().save(recovery, now_ms=at)
+        return recovery
+
+    def deliver(recovery, at):
+        """The other computer's yes, signed and stored as it arrives."""
+        machine_id = fleet_enroll.assigned_machine_id(recovery.request)
+        key = fleet_enroll.derive_machine_key(bytes.fromhex(root.private_hex), machine_id)
+        entry = fleet_roster.enroll(root, machine_id=machine_id, machine_pub=key.public_hex)
+        other = fleet_enroll.derive_machine_key(bytes.fromhex(root.private_hex), "8f" * 32)
+        draft = fleet_enroll.approval_draft(
+            recovery.request, invite=recovery.invite, channel_binding=recovery.channel_binding, roster_entry=entry)
+        approval = fleet_enroll.EnrollmentApproval(**{**draft.__dict__, "signature": root.sign_hex(draft.signing_input())})
+        delivery = fleet_enroll.EnrollmentDelivery(
+            approval, entry, fleet_roster.enroll(root, machine_id="8f" * 32, machine_pub=other.public_hex))
+        open_store().save_delivery(recovery.request_id, delivery, now_ms=at)
+        return {"request_id": recovery.request_id, "machine_id": machine_id, "runtime": {},
+                "proof": key.sign_hex(machine_boot.completion_input(
+                    request_id=recovery.request_id, roster_entry_id=entry.entry_id))}
+
+    yield SimpleNamespace(client=client, root=root, store=open_store, ask=ask, deliver=deliver)
+
+
+def test_joining_with_a_second_code_ends_the_request_of_the_first(joining):
+    from tools.dashboard import server
+
+    first = joining.ask(1, NOW_MS)
+    second = joining.ask(2, NOW_MS + 1)
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == second.request_id[:12]
+    done = joining.client.post("/api/fleet/enrollment/local-completion", json=joining.deliver(second, NOW_MS + 2))
+    assert done.status_code == 200, done.text
+    assert machine_boot.machine_id(org="machine") == fleet_enroll.assigned_machine_id(second.request)
+    assert joining.store().load(first.request_id) is None and joining.store().latest_any() is None
+    assert server._fleet_enrollment_first_render() is None, "the dashboard opens, now and after a restart"
+
+
+def test_a_computer_that_has_joined_comes_free_of_an_old_request(joining):
+    from tools.dashboard import server
+
+    second = joining.ask(2, NOW_MS)
+    assert joining.client.post(
+        "/api/fleet/enrollment/local-completion", json=joining.deliver(second, NOW_MS + 1)).status_code == 200
+    old = joining.ask(1, NOW_MS)                # as it was left there before
+    assert joining.store().latest_any() == old
+    assert server._fleet_enrollment_first_render() is None
+    assert joining.store().latest_any() is None
+
+
+def test_a_new_code_is_asked_for_until_it_is_answered(joining, monkeypatch):
+    """Started while the network doesn't answer: the page goes on with the new
+    code by itself, not with the request of the old one."""
+    import httpx
+
+    from tools.dashboard import server
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    old = joining.ask(1, NOW_MS)
+    new = joining.ask(2, NOW_MS + 1)
+    joining.store().delete(new.request_id)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(new.invite))
+    away, asked = [True], []
+
+    async def start_or_recover(self, invite):
+        asked.append(invite.invite_id)
+        if away:
+            raise httpx.ConnectError("no route")
+        self.state_store.save(new, now_ms=NOW_MS + 2)
+        return new
+
+    async def resume(self, recovery):
+        asked.append(recovery.request_id)
+        return EnrollmentResult(status="pending", recovery=recovery)
+
+    monkeypatch.setattr(fleet_enrollment_client.FleetEnrollmentClient, "start_or_recover", start_or_recover)
+    monkeypatch.setattr(fleet_enrollment_client.FleetEnrollmentClient, "resume", resume)
+    ask = lambda: joining.client.post("/api/fleet/enrollment/local-resume").json()  # noqa: E731
+    assert server._fleet_enrollment_first_render() == {"status": "asking"}
+    assert ask()["status"] == ask()["status"] == "unreachable"
+    assert joining.store().latest_any() == old, "nothing is lost while nobody answers"
+    away.clear()
+    said = ask()
+    assert said["status"] == "pending" and said["code"] == new.verification_code
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == new.request_id[:12]
+    assert ask()["status"] == "pending"
+    assert asked == [new.invite.invite_id] * 3 + [new.request_id], "the old request is never asked about"
+
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(new.invite)[:-3])
+    assert server._fleet_enrollment_first_render()["status"] == "pending", "a code cut short leaves the request"
+
+
+def test_an_earlier_code_used_again_goes_on_with_its_own_request(joining, monkeypatch):
+    from tools.dashboard import server
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    first, second = joining.ask(1, 1), joining.ask(2, 2)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(first.invite))
+    client, resumed = fleet_enrollment_client.FleetEnrollmentClient, []
+
+    async def resume(self, recovery):
+        resumed.append(recovery.request_id)
+        return EnrollmentResult(status="pending", recovery=recovery)
+
+    monkeypatch.setattr(client, "resume", resume)
+    monkeypatch.setattr(client, "_verify_live_invite", staticmethod(lambda _invite: None))
+    ask = lambda: joining.client.post("/api/fleet/enrollment/local-resume").json()  # noqa: E731
+    assert joining.store().latest_any() == second
+    assert ask()["code"] == first.verification_code and not resumed
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == first.request_id[:12]
+    assert ask()["status"] == "pending" and resumed == [first.request_id]
+    assert joining.store().load(second.request_id) == second
+
+
+def test_a_request_stays_wherever_joining_is_not_certain(joining, monkeypatch):
+    from tools.dashboard import server
+    from tools.network import fleet_tunnel_server
+
+    old = joining.ask(1, NOW_MS)
+    pending = lambda: (server._fleet_enrollment_first_render() or {}).get("status")  # noqa: E731
+    assert pending() == "pending", "no machine id here"
+    machine_boot._write_row({"machine_id": "77" * 32}, org="machine")
+    assert pending() == "pending", "its id is not on the roster"
+    key = fleet_enroll.derive_machine_key(bytes.fromhex(joining.root.private_hex), "77" * 32)
+    fleet_roster.store_entry(fleet_roster.enroll(joining.root, machine_id="77" * 32, machine_pub=key.public_hex), org=None)
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(fleet_roster, "current_roster", lambda *a, **k: 1 / 0)
+        assert pending() == "pending", "a roster that can't be read is no sign"
+    with monkeypatch.context() as nobody:
+        nobody.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+        assert pending() == "pending", "nobody's keys are here"
+    assert joining.store().latest_any() == old
+    assert pending() is None and joining.store().latest_any() is None
+
+
+def test_a_removed_computer_keeps_its_request(joining):
+    from tools.dashboard import server
+
+    old = joining.ask(1, NOW_MS)
+    machine_boot._write_row({"machine_id": "77" * 32}, org="machine")
+    key = fleet_enroll.derive_machine_key(bytes.fromhex(joining.root.private_hex), "77" * 32)
+    for entry in (fleet_roster.enroll, fleet_roster.kick):
+        fleet_roster.store_entry(entry(joining.root, machine_id="77" * 32, machine_pub=key.public_hex), org=None)
+    assert server._fleet_enrollment_first_render()["status"] == "pending"
+    assert joining.store().latest_any() == old
+
+
+def test_an_approved_join_that_is_not_finished_is_never_removed(joining):
+    from tools.dashboard import server
+
+    approved = joining.ask(1, NOW_MS)
+    joining.deliver(approved, NOW_MS + 1)
+    newer = joining.ask(2, NOW_MS + 2)
+    assert joining.store().clear(undelivered_only=True) == 1
+    assert joining.store().load(newer.request_id) is None
+    assert server._fleet_enrollment_first_render()["status"] == "approved"
+    assert joining.store().load_delivery(approved.request_id) is not None
