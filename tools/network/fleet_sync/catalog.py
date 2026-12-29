@@ -40,10 +40,13 @@ from .projection import (
     SATELLITE_TABLES,
     host_address_admitted,
     host_address_ranges,
+    keep_what_stays_here,
     settings_row_is_public,
+    stays_here_kept,
     source_row_is_public,
     member_admits,
     member_may_know_of,
+    taken_in,
 )
 from .snapshot import _logical_address, _logical_values, _row_timestamp
 from .streaming import ensure_streaming_indexes, iter_indexed_snapshot_mutations
@@ -844,9 +847,10 @@ class MutationCatalog:
             )
         }
         retired = present & RETIRED_SCHEMA_OBJECTS
-        if expected <= present and not retired:
+        complete = expected <= present and ("sources" not in present or stays_here_kept(self.conn))
+        if complete and not retired:
             return False
-        if retired and expected <= present:
+        if retired and complete:
             # Nothing to create, only something to drop. A DROP inside
             # _create_schema_objects never ran on an activated store,
             # because this check saw nothing missing (fleet_sync_journal
@@ -970,6 +974,7 @@ class MutationCatalog:
         )
         for statement in statements:
             self.conn.execute(statement)
+        keep_what_stays_here(self.conn)
         # Migrate an existing peer-state table to carry the peer's build
         # timestamp (learned from a schema-refusal), so a version mismatch can
         # name WHICH build the incompatible peer runs. Local, non-replicated
@@ -3166,8 +3171,14 @@ class MutationCatalog:
 
     def apply_remote_batch(
         self, authored_items: Iterable[AuthoredMutation], *, complete: bool = True,
+        from_member: bool = False, own: frozenset[str] | None = None,
     ) -> tuple[int, int]:
-        """Atomically merge one originated transaction in dependency-safe order."""
+        """Atomically merge one originated transaction in dependency-safe order.
+
+        *from_member*: another person's computer delivered it. *own*: the keys
+        of this person's computers. What isn't taken in by them
+        (projection.taken_in) is ignored: neither stored, nor parked, nor
+        passed on, and not asked for again."""
         items: list[AuthoredMutation] = []
         total_bytes = 0
         for item in authored_items:
@@ -3199,9 +3210,17 @@ class MutationCatalog:
             ignored = 0
             for originated in items:
                 mutation = originated.mutation
+                taken = taken_in(self.conn, mutation, originated.origin_incarnation,
+                                 from_member=from_member, own=own)
+                if taken is False:
+                    ignored += 1
+                    continue
                 address_blob = encode_value([
                     mutation.table, list(mutation.address)
                 ])
+                if taken:
+                    winners.append((originated, address_blob))
+                    continue
                 current = self.conn.execute(
                     "SELECT c.timestamp_ns,o.incarnation,t.transaction_id,"
                     "c.operation_index,c.tombstone FROM fleet_sync_catalog c "

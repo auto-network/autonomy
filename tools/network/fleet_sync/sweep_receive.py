@@ -363,6 +363,7 @@ def may_advertise_frontier(conn: sqlite3.Connection) -> bool:
 
 def apply_live_page(
     catalog: MutationCatalog, records: Iterable[AuthoredMutation], *, complete: bool = True,
+    from_member: bool = False, own: frozenset[str] | None = None,
 ) -> AppliedPage:
     """Apply one swept page as CONTIGUOUS ADDRESS-PREFIX commits.
 
@@ -417,7 +418,7 @@ def apply_live_page(
     applied = 0
     ignored = 0
     for run in runs:
-        run_applied, run_ignored = catalog.apply_remote_batch(run, complete=complete)
+        run_applied, run_ignored = catalog.apply_remote_batch(run, complete=complete, from_member=from_member, own=own)
         applied += run_applied
         ignored += run_ignored
     return AppliedPage(applied, ignored, len(runs))
