@@ -79,6 +79,9 @@ that persists. That's the honest pitch, and §5 is how you check the rest.
 
 **Preflight — observe before asking** (all read-only):
 
+- On a Mac or on Windows read its platform page first
+  ([mac.md](/install/platform/mac.md), [wsl2.md](/install/platform/wsl2.md)), and
+  tell the user what it says hasn't been tried there.
 - Platform and resources: Linux, macOS, or WSL2; Docker present
   (`docker --version`, `docker compose version`); about 20 GB of free disk.
   Docker with Compose is what Autonomy itself needs (Docker Engine 26 or later,
@@ -87,7 +90,7 @@ that persists. That's the honest pitch, and §5 is how you check the rest.
   every other session tool run inside the node's containers, including the
   operator's host terminal. On the machine, Path A (§4) also needs `git` and
   Python 3, Path B only `curl`. The check of the subnet below and the receipts in
-  §5 need `git` and Python 3 on either path; leave them out if they're missing.
+  §5 need `git` and Python 3 on either path. Skip those checks if one is missing.
 - **Already installed?** `docker ps -a --filter name=autonomy-dashboard-1`. If it
   is there, your job is handoff or an update (§10), not installation: tell the
   user.
