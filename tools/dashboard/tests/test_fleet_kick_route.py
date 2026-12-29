@@ -61,6 +61,7 @@ def env(monkeypatch):
         lambda entry, org=None: (state.stored.append(entry) or entry.entry_id),
     )
     monkeypatch.setattr(machine_boot, "machine_id", lambda org=None: state.local_machine_id)
+    monkeypatch.setattr(fleet_tunnel_server, "selected", lambda: state.selected_machine_id)
     monkeypatch.setattr(
         fleet_tunnel_server, "state",
         lambda: types.SimpleNamespace(selected_machine_id=state.selected_machine_id),
@@ -104,13 +105,33 @@ def test_kick_refuses_the_local_machine(env):
     assert state.stored == []
 
 
-def test_kick_refuses_the_serving_machine(env):
+def test_the_machine_with_the_shared_duties_is_removed_and_the_one_in_use_has_them(env, monkeypatch):
     client, state = env
+    chosen = []
+
+    def select(machine_id):
+        assert len(state.stored) == 1           # the removal is stored by then
+        chosen.append(machine_id)
+
+    monkeypatch.setattr(fleet_tunnel_server, "select", select)
     state.selected_machine_id = TARGET_MID
     resp = _post(client, _kick(seq=1))
-    assert resp.status_code == 400
-    assert "serving the tunnel" in resp.json()["error"]
-    assert state.stored == []
+    assert resp.status_code == 200, resp.text
+    assert len(state.stored) == 1 and chosen == [LOCAL_MID]
+
+
+def test_the_removal_stands_when_the_duties_could_not_be_taken_over(env, monkeypatch):
+    client, state = env
+    monkeypatch.setattr(fleet_tunnel_server, "select", lambda machine_id: 1 / 0)
+    state.selected_machine_id = TARGET_MID
+    assert _post(client, _kick(seq=1)).status_code == 200 and len(state.stored) == 1
+
+
+def test_another_machines_removal_leaves_the_duties_where_they_are(env, monkeypatch):
+    client, state = env
+    monkeypatch.setattr(fleet_tunnel_server, "select", lambda machine_id: 1 / 0)
+    state.selected_machine_id = LOCAL_MID
+    assert _post(client, _kick(seq=1)).status_code == 200
 
 
 def test_kick_refuses_an_inactive_target(env):

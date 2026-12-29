@@ -1487,9 +1487,10 @@ async def kick_machine(request: Request) -> JSONResponse:
     The browser mints the KICK RosterEntry under the personal root (fleet-
     kick.js); this route never sees a seed. It verifies the entry against the
     stored personal root, then refuses anything the operator should not be able
-    to do from a single tap: kicking the machine they are on, kicking the
-    machine currently serving the tunnel, kicking a machine that is not active,
-    or a stale tombstone that does not beat the entry it revokes. Persisted via
+    to do from a single tap: kicking the machine they are on, kicking a machine
+    that is not active, or a stale tombstone that does not beat the entry it
+    revokes. The machine that was chosen for the fleet's shared duties can be
+    removed like any other; the one in use takes them over. Persisted via
     the same raw settings store enrollment commits to; roster-epoch consumers
     (the sync scheduler) drop the peer on their next re-resolve.
     """
@@ -1531,11 +1532,6 @@ async def kick_machine(request: Request) -> JSONResponse:
             )
         if target.machine_id == machine_boot.machine_id(org="machine"):
             raise ValueError("refusing to kick the machine you are using")
-        if target.machine_id == fleet_tunnel_server.state().selected_machine_id:
-            raise ValueError(
-                "refusing to kick the machine currently serving the tunnel; "
-                "select another server first"
-            )
         # The kicked machine holds each organization's storage delegate (the
         # personal vault replicated it): the browser revoked and re-minted
         # them under the open root; the kick is stored only once all rotated
@@ -1544,6 +1540,7 @@ async def kick_machine(request: Request) -> JSONResponse:
         fleet_roster.store_entry(entry, org=None)
     except (ValueError, TypeError, fleet_roster.FleetRosterError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    await asyncio.to_thread(_take_over_duties, entry.machine_id)
     # The computer is out of the fleet, whatever becomes of the network's part.
     await _end_connections(entry.machine_id, body.get("ended"))
     return JSONResponse({
@@ -1582,6 +1579,17 @@ async def end_computer(request: Request) -> JSONResponse:
     except (ValueError, TypeError, KeyError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, **said})
+
+
+def _take_over_duties(removed: str) -> None:
+    """The fleet's shared duties (fleet_tunnel_server) go to the machine in use
+    when the removed one had them. Every machine serves by itself, so nothing
+    else changes hands. Not written, the roster decides (fleet_tunnel_server.state)."""
+    try:
+        if fleet_tunnel_server.selected() == removed:
+            fleet_tunnel_server.select(machine_boot.machine_id(org="machine"))
+    except Exception:
+        logger.exception("the removed computer's duties were not taken over")
 
 
 async def _end_connections(machine_id: str, ended: object) -> None:

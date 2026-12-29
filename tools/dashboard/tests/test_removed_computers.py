@@ -334,6 +334,37 @@ def test_a_key_stays_with_the_computer_it_was_first_recorded_for(net, monkeypatc
     assert arrives(new, LOST, net.cert(new)) is None
 
 
+def test_a_persons_first_computer_can_be_removed_like_any_other(net, monkeypatch):
+    """The first one is chosen for the fleet's shared duties before a second joins."""
+    from tools.dashboard.fleet_enrollment_routes import _take_over_duties
+    from tools.network import fleet_tunnel_server
+
+    def duties(machine_id):
+        net.here = machine_id
+        now, serves = fleet_tunnel_server.state(), fleet_tunnel_server.tunnel_serving_permitted()[0]
+        net.here = KEPT
+        # Whoever has the duties, every computer that isn't removed serves.
+        assert serves is (machine_id != LOST or machine_id in active())
+        return now.allowed, now.selected_machine_id
+
+    def active():
+        return {e.machine_id for e in fleet_roster.current_roster(net.root.public_hex).values()}
+
+    fleet_tunnel_server.select(LOST)
+    lost = net.connects(LOST)
+    assert duties(LOST) == (True, LOST) and duties(KEPT) == (False, LOST)
+    net.remove(LOST)
+    # Before anybody wrote it down, every computer names the same one, and only one.
+    assert [duties(m) for m in (KEPT, THIRD, LOST)] == [(True, KEPT), (False, KEPT), (False, KEPT)]
+    net.here = THIRD                            # the one in use writes itself
+    _take_over_duties(LOST)
+    assert [duties(m) for m in (KEPT, THIRD, LOST)] == [(False, THIRD), (True, THIRD), (False, THIRD)]
+    # A late word of the removed one doesn't win.
+    monkeypatch.setattr(fleet_tunnel_server, "_stored_selection", lambda: (LOST, None))
+    assert [duties(m) for m in (KEPT, THIRD, LOST)] == [(True, KEPT), (False, KEPT), (False, KEPT)]
+    assert tell() and net.state() == rc.ENDED and not net.gets_in(LOST, *lost)
+
+
 def test_the_running_certificate_is_recorded_at_the_start_and_never_in_the_way(net, monkeypatch):
     key = KeyPair.generate()
     monkeypatch.setattr(link_serving_supervisor, "machine_serve_cert_row",

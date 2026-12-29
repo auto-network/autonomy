@@ -167,9 +167,33 @@ def test_unknown_or_kicked_selection_is_refused(fleet):
         ),
         org=None,
     )
+    # A selection that names a removed machine is no obstacle to anybody: the
+    # one that is left has the duties and serves.
+    _set_local(survivor)
     state = fleet_tunnel_server.state()
-    assert state.allowed is False
-    assert state.reason == "assignment-inactive"
+    assert (state.allowed, state.reason) == (True, "selected-was-removed")
+    assert state.selected_machine_id == survivor and fleet_tunnel_server.selected() == selected
+    assert fleet_tunnel_server.tunnel_serving_permitted()[0] is True
+    # The removed one itself has nothing.
+    _set_local(selected)
+    assert fleet_tunnel_server.state().reason == "machine-not-rostered"
+    assert fleet_tunnel_server.tunnel_serving_permitted() == (False, "machine-not-rostered")
+
+
+def test_a_selection_not_yet_in_the_roster_is_no_removed_one(fleet):
+    """A first copy may bring the selection before the selected machine's entry:
+    nobody takes its duties meanwhile."""
+    root = _initialize_root()
+    first, joining = "11" * 32, "22" * 32
+    _enroll(root, first)
+    fleet_tunnel_server.select(first)
+    _enroll(root, joining)
+    _set_local(joining)
+    entries = [e for e in fleet_roster.load_entries(org=None) if e.machine_id != first]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fleet_roster, "load_entries", lambda org=None: entries)
+        state = fleet_tunnel_server.state()
+    assert (state.allowed, state.reason) == (False, "assignment-inactive")
 
 
 def test_partial_sync_never_falls_back_to_legacy_serving(fleet):
