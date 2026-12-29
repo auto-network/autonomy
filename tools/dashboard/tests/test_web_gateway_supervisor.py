@@ -1421,19 +1421,20 @@ async def test_a_burst_of_relevant_events_reconciles_once():
 
 
 def test_member_by_key_reads_one_key_not_the_whole_set(monkeypatch):
+    from types import SimpleNamespace
+
     from tools.dashboard import service_publication as sp
     from tools.graph import settings_ops
 
-    def whole_set(*a, **k):
-        raise AssertionError("read the whole set to find one key")
-    monkeypatch.setattr(settings_ops, "read_owned_set", whole_set)
     calls = []
 
-    def by_key(set_id, key, *, org, peers=None):
-        calls.append((set_id, key, org, peers))
-        return {"id": "row-1", "key": key, "payload": {"state": "active"}} \
-            if key == "k1" else None
-    monkeypatch.setattr(settings_ops, "read_set_key", by_key)
+    def read_set(set_id, *, org, peers=None, key_equals=None, mine=None):
+        assert key_equals is not None, "read the whole set to find one key"
+        calls.append((set_id, key_equals, org, peers))
+        return SimpleNamespace(members=[SimpleNamespace(
+            id="row-1", key="k1", payload={"state": "active"}, terminal_persona=None)] if key_equals == "k1" else [])
+    monkeypatch.setattr(settings_ops, "read_set", read_set)
+    monkeypatch.setattr(sp, "_own_persona", lambda org: None)
     member = sp._member_by_key("autonomy", "k1")
     assert (member.id, member.key, member.payload) == ("row-1", "k1", {"state": "active"})
     assert sp._target_member_by_key("autonomy", "missing") is None

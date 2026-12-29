@@ -19,7 +19,9 @@ from agents.mount_plan import discover_topology
 from tools.dashboard.dao import dashboard_db
 from tools.dashboard.org_identity import session_org_slug
 
+from tools.data_paths import LOCAL_STORE_KEYS
 from tools.graph import org_ops, settings_ops
+from tools.graph.db import _org_db_path as org_db_path
 from tools.graph.schemas.machine_identity import (
     MACHINE_IDENTITY_KEY,
     MACHINE_IDENTITY_SET_ID,
@@ -208,15 +210,65 @@ def _persona_for_org(org: str) -> tuple[str, str]:
     return persona_pub, display_name
 
 
+#: organization store -> (its ledger's depth, its genesis id)
+_genesis_seen: dict = {}
+
+
+def _own_persona(org: str) -> str | None:
+    """This computer's member in *org*, or None: there is none in the personal
+    scope and in an organization that isn't founded, whose rows are unsigned."""
+    from tools.network.fleet_sync.materialize import store_genesis_id
+    from tools.network.settingskit.authority import ledger_depth
+
+    if not org or org in LOCAL_STORE_KEYS:
+        return None
+    db = settings_ops._open_read(org)
+    try:
+        path = str(org_db_path(org))
+        depth = ledger_depth(db.conn)
+        held = _genesis_seen.get(path)
+        if held is None or held[0] != depth:
+            held = _genesis_seen[path] = (depth, store_genesis_id(db.conn))
+    finally:
+        db.close()
+    return org_ops.persona_pub_for_org(held[1]) if held[1] else None
+
+
+def _members(set_id: str, org: str, *, key: str | None = None, **narrowed) -> list:
+    """The reservations or targets of *org*, or the one under *key*.
+
+    What this computer's member published is decided by their own rows alone,
+    written on any of their computers: under a key where they hold one, no
+    other member's row counts. Other members' addresses are there to be seen,
+    and a target of theirs that names THIS computer is left out. An unsigned
+    row is this member's: no store takes one from another computer
+    (materialize.REQUIRE_SIGNED_ORG_ROWS)."""
+    own = _own_persona(org)
+
+    def mine(persona):
+        return persona is None or persona == own
+
+    found = [m for m in settings_ops.read_set(
+        set_id, org=org, peers=[], key_equals=key, mine=mine, **narrowed).members
+        if isinstance(m.payload, dict)]
+    if set_id != SERVICE_TARGET_SET_ID or all(mine(m.terminal_persona) for m in found):
+        return found
+    here = _read_local_machine_id()
+    if own is None:
+        logger.warning("which member of %r this computer has isn't known: signed targets that "
+                       "name it are left out", org)
+    return [m for m in found
+            if mine(m.terminal_persona) or here is None or m.payload.get("machine_id") != here]
+
+
 def _owned_member(set_id: str, org: str, key: str):
     """The one owned member under *key* (``id``, ``key``, resolved
     ``payload``), read by key instead of reading the whole set and scanning
     it. The gateway reconcile calls this per reservation; the whole-set
     read was its largest event-loop stall (auto-hf3ow)."""
-    row = settings_ops.read_set_key(set_id, key, org=org, peers=[])
-    if row is None or not isinstance(row.get("payload"), dict):
-        return None
-    return SimpleNamespace(id=row["id"], key=row["key"], payload=row["payload"])
+    for member in _members(set_id, org, key=key):
+        return SimpleNamespace(id=member.id, key=member.key, payload=member.payload)
+    return None
 
 
 def _member_by_key(org: str, key: str):
@@ -491,8 +543,7 @@ def target_projection(key: str, payload: dict) -> dict:
 def list_service_targets(org: str) -> list[dict]:
     rows = [
         target_projection(member.key, member.payload)
-        for member in settings_ops.read_owned_set(SERVICE_TARGET_SET_ID, org=org).members
-        if isinstance(member.payload, dict)
+        for member in _members(SERVICE_TARGET_SET_ID, org)
     ]
     return sorted(rows, key=lambda row: row["reservation_id"])
 
@@ -653,10 +704,7 @@ def reservation_projection(key: str, payload: dict) -> dict:
 def list_reservations(org: str) -> list[dict]:
     projected = [
         reservation_projection(member.key, member.payload)
-        for member in settings_ops.read_owned_set(
-            NAMESPACE_RESERVATION_SET_ID, org=org
-        ).members
-        if isinstance(member.payload, dict)
+        for member in _members(NAMESPACE_RESERVATION_SET_ID, org)
     ]
     return sorted(projected, key=lambda row: row["origin"])
 
@@ -689,11 +737,7 @@ def bound_persona_label(org: str, persona_pub: str) -> str | None:
 
 def _reservation_members(org: str):
     """Raw reservation rows (payloads carry persona_pub; projections do not)."""
-    return [
-        member
-        for member in settings_ops.read_owned_set(NAMESPACE_RESERVATION_SET_ID, org=org).members
-        if isinstance(getattr(member, "payload", None), dict)
-    ]
+    return _members(NAMESPACE_RESERVATION_SET_ID, org)
 
 
 def reserve_origin(
