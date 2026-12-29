@@ -15,9 +15,12 @@ import pytest
 
 from tools.graph.db import GraphDB
 from tools.graph.models import Attachment, Derivation, Source, Thought
+from tools.network import fleet_sync_scheduler as fss
 from tools.network.fleet_sync.blob_transport import BlobReceiver, encode_blob_request
 from tools.network.fleet_sync.materialize import ContentAddressedBlobStore
 from tools.network.fleet_sync.tests.test_org_channel_routing import Member, _has, _insert
+from tools.network.fleet_sync.codec import encode_value
+from tools.network.fleet_sync.projection import Projection
 from tools.network.fleet_sync.tests.test_own_entries_from_members import persons_two, pull as _from
 from tools.network.fleet_sync.tests.test_projection import _insert_setting
 from tools.network.fleet_sync_channel import fleet_direct_connect
@@ -239,6 +242,353 @@ def test_the_list_of_who_is_at_work_goes_and_says_a_sessions_title_and_state(tmp
         "since"}, "a new field: can what is said in a session stand in it?"
 
 
+def _sql(member, *statements) -> list:
+    db = GraphDB(member.alpha)
+    try:
+        rows = [db.conn.execute(s).fetchall() for s in statements][-1]
+        db.conn.commit()
+        return [tuple(row) for row in rows]
+    finally:
+        db.close()
+
+
+def _sends_everything(member):
+    """*member*'s computer runs another program."""
+    as_it_is = member.scheduler
+
+    def scheduler(**asked):
+        running = as_it_is(**asked)
+        running._projection_for = lambda *_a: Projection.FULL
+        return running
+    member.scheduler = scheduler
+    return member
+
+
+def _whole_session(member) -> None:
+    """A session with words, a summary, a file, a version, a claim, a captured
+    thought and links, each of which says the word."""
+    _say(member, "auto-1-0123456789", file=b"a key" * 100)
+    _sql(member,
+         "INSERT INTO attachments(id,hash,filename,size_bytes,file_path,source_id) VALUES('f2','h2','pelican.png',1,'/f2','auto-1-01234')",
+         "INSERT INTO claims(id,subject_id,predicate,source_id,evidence) VALUES('cl','x','is','auto-1-0123456789','pelican')",
+         "INSERT INTO captures(id,content,source_id,created_at) VALUES('cp','pelican','auto-1-0123456789','2026')",
+         "INSERT INTO note_comments(id,source_id,content,created_at) VALUES('co','auto-1-0123456789','pelican','2026')",
+         "INSERT INTO note_versions(source_id,version,content,created_at) VALUES('auto-1-0123456789',1,'pelican','2026')",
+         "INSERT INTO nodes(id,type,title,status,created_at,updated_at) VALUES('n1','task','a node','idea','2026','2026')",
+         *(f"INSERT INTO node_refs(node_id,ref_id,ref_type,metadata) VALUES('n1','{ref}','source','{{\"n\": \"pelican\"}}')"
+           for ref in ("auto-1-0123456789", "auto-1-01234")),
+         *(f"INSERT INTO edges(id,source_id,source_type,target_id,target_type,relation,metadata,created_at) "
+           f"VALUES('{ref}','auto-x','bead','{ref}','{kind}','r','{{\"n\": \"pelican\"}}','2026')"
+           for ref, kind in (("auto-1-0123456789", "source"), ("auto-1-01234", "source"), ("auto-1-0123456789-t1", "thought"))))
+
+
+@pytest.mark.parametrize("seeded", [True, False], ids=["changes", "the first, whole one"])
+@pytest.mark.parametrize("before", [True, False], ids=["the note first", "the session first"])
+@pytest.mark.parametrize("name", ["auto-1-0123456789", "auto-1-0123456789-x", "auto-1-01234", "auto-1-01234-x"])
+def test_a_sessions_words_go_by_the_session_whatever_a_note_is_called(tmp_path, seeded, before, name):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members, seeded=seeded)
+    other = Member(tmp_path, "other", bob, members)
+    _insert(other.alpha, name, "a note")
+    if before and name != "auto-1-0123456789":
+        _from(home, other)
+    _whole_session(home)
+    _from(home, other)
+    _insert(home.alpha, "note-after", "after")
+    _from(friend, home)
+    assert _has(friend.alpha, "note-after") and "pelican" not in _everything(friend)
+    assert _sql(home, "SELECT type FROM sources WHERE id='auto-1-0123456789'") == [("session",)]
+
+
+def test_another_member_ends_no_session_and_ones_own_computer_does(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend = Member(tmp_path, "friend", bob, members)
+    _say(home, "auto-1")
+    _insert(friend.alpha, "auto-1", "the same name")
+    _sql(friend, "DELETE FROM sources")
+    _insert(friend.alpha, "from-friend", "hello")
+    _from(home, friend)
+    _from(home, friend)
+    assert _has(home.alpha, "from-friend") and _has(home.alpha, "auto-1") and "pelican" in _everything(home)
+    _from(second, home, as_member=False)
+    assert _has(second.alpha, "auto-1")
+    _sql(home, "PRAGMA foreign_keys=ON", "DELETE FROM sources WHERE id='auto-1'")
+    _from(second, home, as_member=False)
+    assert not _has(second.alpha, "auto-1") and _has(second.alpha, "from-friend")
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE sources SET publication_state='published', title='theirs'",
+    "UPDATE thoughts SET source_id='theirs'", "UPDATE thoughts SET content='theirs'", "DELETE FROM thoughts",
+    "UPDATE derivations SET source_id='theirs'", "DELETE FROM derivations",
+    "UPDATE attachments SET source_id='theirs'", "DELETE FROM attachments", "DELETE FROM edges",
+    "UPDATE attachments SET source_id='theirs' WHERE source_id='auto-1-0123'"])
+def test_no_row_of_a_session_is_changed_from_another_members_computer(tmp_path, change):
+    """Also where they hold the same rows."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members)
+    link = ("INSERT INTO edges(id,source_id,source_type,target_id,target_type,relation,metadata,created_at) "
+            "VALUES('e','auto-x','bead','auto-1','source','r','{}','2026')")
+    shortened = ("INSERT INTO attachments(id,hash,filename,size_bytes,file_path,source_id) "
+                 "VALUES('f2','h2','a.png',1,'/f2','auto-1-0123')")
+    for member in (friend, home):
+        _say(member, "auto-1", file=b"a key" * 100)
+        _say(member, "auto-1-0123456789")
+        _sql(member, link, shortened)
+    _insert(friend.alpha, "theirs", "a note")
+    _sql(friend, change)
+    _sends_everything(friend)
+    tables = ("sources", "thoughts", "derivations", "attachments", "edges")
+    held = [_sql(home, f"SELECT * FROM {table}") for table in tables]
+    _from(home, friend)
+    now = [_sql(home, f"SELECT * FROM {table}") for table in tables]
+    now[0] = [row for row in now[0] if row[0] != "theirs"]
+    assert now == held and _has(home.alpha, "theirs")
+
+
+@pytest.mark.parametrize("newer", [True, False], ids=["the note is newer", "the session is newer"])
+@pytest.mark.parametrize("back_first", [True, False], ids=["home asks first", "home is asked first"])
+def test_a_note_under_a_sessions_id_that_came_first_gives_way(tmp_path, newer, back_first):
+    """One's second computer has it before the session arrives there."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend, third = Member(tmp_path, "friend", bob, members), Member(tmp_path, "third", bob, members)
+    if newer:
+        _say(home, "auto-1")
+    _insert(friend.alpha, "auto-1", "a note")
+    if not newer:
+        _say(home, "auto-1")
+    _from(second, friend)
+    assert _sql(second, "SELECT type FROM sources WHERE id='auto-1'") == [("note",)]
+    for puller, server in ((home, second), (second, home)) if back_first else ((second, home), (home, second)):
+        _from(puller, server, as_member=False)
+    for mine in (home, second):
+        assert _sql(mine, "SELECT type FROM sources WHERE id='auto-1'") == [("session",)] and "pelican" in _everything(mine)
+        _insert(mine.alpha, f"after-{mine.name}", "after")
+        _from(third, mine)
+        assert _has(third.alpha, f"after-{mine.name}")
+    assert "pelican" not in _everything(third)
+
+
+@pytest.fixture
+def by_way_of_the_second(tmp_path):
+    """Two computers of one person, of which only the first has the session,
+    and two of another person's."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend, third = Member(tmp_path, "friend", bob, members), Member(tmp_path, "third", bob, members)
+    _say(home, "auto-1")
+    return home, second, friend, third
+
+
+def _writer(member, source_id: str) -> str:
+    """The computer that wrote the row, as its entry says it."""
+    return _sql(member, "SELECT o.incarnation FROM fleet_sync_catalog c JOIN fleet_sync_transactions t ON t.id=c.transaction_ref "
+                "JOIN fleet_sync_origins o ON o.id=t.origin_id WHERE c.address=x'"
+                + encode_value(["sources", [source_id]]).hex() + "'")[0][0]
+
+
+def _nothing_is_lost_or_given(home, second, third) -> None:
+    for puller, server in ((home, second), (second, home), (home, second)):
+        _from(puller, server, as_member=False)
+    for mine in (home, second):
+        assert _sql(mine, "SELECT type FROM sources WHERE id='auto-1'") == [("session",)], mine.name
+        assert _sql(mine, "SELECT COUNT(*) FROM thoughts WHERE source_id='auto-1'") == [(1,)], mine.name
+        _insert(mine.alpha, f"after-{mine.name}", "after")
+        _from(third, mine)
+        assert _has(third.alpha, f"after-{mine.name}")
+    assert "pelican" not in _everything(third)
+
+
+@pytest.mark.parametrize("claims", [False, True], ids=["as their own", "as one of mine"])
+@pytest.mark.parametrize("again", [False, True], ids=["gone", "there again"])
+@pytest.mark.parametrize("between", [False, True], ids=["at the end", "in between"])
+def test_a_note_that_came_and_went_under_a_sessions_id_takes_nothing_along(
+        by_way_of_the_second, monkeypatch, claims, again, between):
+    home, second, friend, third = by_way_of_the_second
+    says = home if claims else friend
+    as_it_is = fss.encode_transaction_header
+
+    def sent(statement=None):
+        """Friend's change at my second computer, under the name of *says*."""
+        _sql(friend, statement) if statement else _insert(friend.alpha, "auto-1", "a note")
+        with monkeypatch.context() as patched:
+            patched.setattr(fss, "encode_transaction_header", lambda origin, *rest, **named: as_it_is(
+                says.machine.public_hex if origin == friend.machine.public_hex else origin, *rest, **named))
+            _from(second, friend)
+
+    sent()
+    assert _has(second.alpha, "auto-1") and _writer(second, "auto-1") == says.machine.public_hex
+    sent("DELETE FROM sources WHERE id='auto-1'")
+    assert _has(second.alpha, "auto-1") is claims     # a deletion under my name isn't taken from them
+    if between:
+        _from(home, second, as_member=False)
+        _from(second, home, as_member=False)
+    if again:
+        sent()
+        _from(home, friend)
+    _nothing_is_lost_or_given(home, second, third)
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["both had it", "only the first had it"])
+def test_what_is_left_of_a_session_i_deleted_goes_with_no_note(tmp_path, held):
+    """Its files and links outlive it."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend, third = Member(tmp_path, "friend", bob, members), Member(tmp_path, "third", bob, members)
+    _whole_session(home)
+    if held:
+        _from(second, home, as_member=False)
+    _sql(home, "PRAGMA foreign_keys=ON", "DELETE FROM sources WHERE type='session'")
+    _from(second, home, as_member=False)
+    assert "pelican" in _everything(home) and "pelican" in _everything(second)
+    for name in ("auto-1-0123456789", "auto-1-01234"):
+        _insert(friend.alpha, name, "a note")
+    for mine in (home, second):
+        _from(mine, friend)
+    _from(home, second, as_member=False)
+    for mine in (home, second):
+        assert not _has(mine.alpha, "auto-1-0123456789")
+        _insert(mine.alpha, f"after-{mine.name}", "after")
+        _from(third, mine)
+        assert _has(third.alpha, f"after-{mine.name}")
+    assert "pelican" not in _everything(third)
+
+
+def test_a_new_computer_gets_a_lost_ones_note_with_words_and_file_from_a_member(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members, second_seeded=False)
+    friend = Member(tmp_path, "friend", bob, members)
+    _say(home, "a-note", file=b"a key" * 100, kind="note")
+    _from(friend, home)
+    _from(second, friend)
+    held = _everything(second)
+    assert _has(second.alpha, "a-note") and SECRET in held and "key.png" in held
+    assert _writer(second, "a-note") == home.machine.public_hex
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["before the note", "after the note"])
+@pytest.mark.parametrize("way", ["straight", "by way of the second"])
+def test_a_note_stays_a_note_whatever_kind_another_member_sends_under_its_id(tmp_path, first, way):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend = _sends_everything(Member(tmp_path, "friend", bob, members))
+    third = Member(tmp_path, "third", bob, members)
+    if first:
+        _insert(home.alpha, "a-note", "mine")
+    _say(friend, "a-note")
+    _insert(friend.alpha, "theirs", "a note")
+    if not first:
+        _insert(home.alpha, "a-note", "mine")
+    _from(home if way == "straight" else second, friend)
+    for puller, server in ((home, second), (second, home)):
+        _from(puller, server, as_member=False)
+    for mine in (home, second):
+        assert _has(mine.alpha, "theirs")
+        assert _sql(mine, "SELECT type, title FROM sources WHERE id='a-note'") == [("note", "mine")]
+    _from(third, home)
+    assert _has(third.alpha, "a-note")
+
+
+def test_what_never_goes_to_members_isnt_changed_by_them(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), _sends_everything(Member(tmp_path, "friend", bob, members))
+    thread = "INSERT INTO threads(id,title,status,created_at,updated_at) VALUES('th','{}','active','2026','2026')"
+    _sql(home, thread.format("mine"))
+    _sql(friend, thread.format("theirs"))
+    _from(home, friend)
+    _sql(friend, "DELETE FROM threads")
+    _from(home, friend)
+    assert _sql(home, "SELECT title FROM threads") == [("mine",)]
+
+
+def test_a_store_from_before_learns_what_stays_here(tmp_path):
+    """Also after its table was built anew, which drops the triggers."""
+    from tools.network.fleet_sync import projection
+
+    ann = KeyPair.generate()
+    home = Member(tmp_path, "home", ann, [ann.public_hex])
+    _say(home, "auto-1")
+    _insert(home.alpha, "a-note", "a note")
+    for left in (f"DROP TABLE {projection.STAYS_HERE_TABLE}", "SELECT 1"):
+        with sqlite3.connect(home.alpha) as conn:
+            for name in projection._STAYS_HERE_TRIGGERS:
+                conn.execute(f"DROP TRIGGER {name}")
+            conn.execute(left)
+        _insert(home.alpha, f"opened-{len(left)}", "opens the store")
+        assert _sql(home, f"SELECT id FROM {projection.STAYS_HERE_TABLE}") == [("auto-1",)]
+        assert projection.stays_here_kept(sqlite3.connect(home.alpha))
+    # And what hangs on a source that was deleted before; not what hangs on one that is still to come.
+    _sql(home, "PRAGMA foreign_keys=OFF", "DELETE FROM sources WHERE id='auto-1'",
+         "INSERT INTO thoughts(id,source_id,content) VALUES('early','to-come','x')")
+    with sqlite3.connect(home.alpha) as conn:
+        conn.execute(f"DROP TRIGGER {projection._STAYS_HERE_TRIGGERS[0]}")
+        conn.execute(f"DELETE FROM {projection.STAYS_HERE_TABLE}")
+    _insert(home.alpha, "opened-again", "opens the store")
+    assert _sql(home, f"SELECT id FROM {projection.STAYS_HERE_TABLE}") == [("auto-1",)]
+    _sql(home, "UPDATE sources SET type='conversation' WHERE id='a-note'", "UPDATE sources SET type='note' WHERE id='a-note'")
+    assert ("a-note",) in _sql(home, f"SELECT id FROM {projection.STAYS_HERE_TABLE}")
+
+
+def test_a_turn_that_another_member_ends_by_way_of_the_second_stays(by_way_of_the_second):
+    home, second, friend, third = by_way_of_the_second
+    _insert(friend.alpha, "theirs", "a note")
+    _sql(friend, "INSERT INTO thoughts(id,source_id,content) VALUES('auto-1-t1','theirs','x')", "DELETE FROM thoughts")
+    _from(second, friend)
+    _from(home, second, as_member=False)
+    assert _sql(home, "SELECT content FROM thoughts") == [(SECRET,)]
+
+
+@pytest.mark.parametrize("way", ["straight", "by way of the second"])
+def test_words_left_without_their_source_go_with_no_note(by_way_of_the_second, way):
+    home, second, friend, third = by_way_of_the_second
+    _sql(home, "PRAGMA foreign_keys=OFF", "DELETE FROM sources WHERE id='auto-1'")
+    assert _sql(home, "SELECT COUNT(*) FROM thoughts") == [(1,)]
+    _insert(friend.alpha, "auto-1", "a note")
+    if way == "straight":
+        _from(home, friend)
+    else:
+        _from(second, friend)
+        _from(home, second, as_member=False)
+    _insert(home.alpha, "after", "after")
+    _from(third, home)
+    assert _has(third.alpha, "after") and "pelican" not in _everything(third)
+
+
+def test_members_go_on_changing_and_deleting_each_others_notes(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members)
+    _insert(home.alpha, "one", "one")
+    _insert(home.alpha, "two", "two")
+    _from(friend, home)
+    _sql(friend, "UPDATE sources SET title='changed' WHERE id='one'", "DELETE FROM sources WHERE id='two'")
+    _from(home, friend)
+    assert _sql(home, "SELECT id, title FROM sources WHERE id IN ('one', 'two')") == [("one", "changed")]
+
+
+def test_a_file_that_names_its_note_by_the_beginning_still_goes(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members)
+    _insert(home.alpha, "0123456789ab-cdef", "a note")
+    _sql(home, *(f"INSERT INTO attachments(id,hash,filename,size_bytes,file_path,source_id) VALUES('{name}','{name}','{name}.png',1,'/{name}','{named}')"
+                 for name, named in (("whole", "0123456789ab-cdef@2"), ("short", "0123456789ab"), ("none", "0123"))))
+    _from(friend, home)
+    held = _everything(friend)                # its bytes come by a way of their own
+    assert "whole.png" in held and "short.png" in held and "none.png" not in held
+
+
 def test_what_joins_or_quotes_a_session_stays(tmp_path):
     ann, bob = KeyPair.generate(), KeyPair.generate()
     members = [ann.public_hex, bob.public_hex]
@@ -292,7 +642,8 @@ def test_a_row_is_judged_by_its_sources_name_not_by_looking_through_all(tmp_path
     home = Member(tmp_path, "home", ann, [ann.public_hex])
     with sqlite3.connect(home.alpha) as conn:
         plan = " / ".join(r[3] for r in conn.execute(f'EXPLAIN QUERY PLAN SELECT * FROM "{table}" WHERE {member_predicate_sql(table)}'))
-    assert "id>? AND id<?" in plan and "SCAN s" not in plan and "(type=?)" not in plan, plan
+    assert "id=?" in plan and "SCAN s" not in plan and "(type=?)" not in plan, plan
+    assert ("id>? AND id<?" in plan) is (table != "thoughts"), plan
 
 
 @pytest.mark.parametrize("ended", ["DELETE FROM settings WHERE set_id != 'autonomy.workspace'",

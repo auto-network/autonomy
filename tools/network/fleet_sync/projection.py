@@ -229,18 +229,70 @@ MEMBER_SOURCE_TYPES: tuple[str, ...] = ("note", "docs", "document", "musing", "u
 
 _MEMBER_TYPES_SQL = ", ".join(f"'{kind}'" for kind in MEMBER_SOURCE_TYPES)
 
-#: Whether the row's ``source_id`` names a source of such a kind. A row may name
-#: it with the version behind an ``@`` or by its first characters. One that
-#: names a source this store doesn't have may be a session's, so it stays.
-#: The ``+`` keeps SQLite from looking through all notes for every row: it asks
-#: by the name (14 us a row against 1,400 in a store of 7,500 notes).
+#: The ids of all sources this store ever had that members aren't given. Such
+#: an id stays one: nothing under it goes to a member or is changed by one,
+#: whatever a row says later and when the source is deleted. Triggers fill it,
+#: whoever writes. It belongs to this store and goes nowhere.
+STAYS_HERE_TABLE = "fleet_sync_stays_here"
+#: Named so that they don't count as capture triggers.
+_STAYS_HERE_TRIGGERS = ("sources_stay_here_insert", "sources_stay_here_update")
+
+
+def stays_here_kept(conn) -> bool:
+    """Whether the triggers are there: a rebuilt table loses them."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN (?, ?)", _STAYS_HERE_TRIGGERS,
+    ).fetchone()[0] == 2
+
+
+def keep_what_stays_here(conn) -> None:
+    """Create the table and its triggers, and enter what is there already."""
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {STAYS_HERE_TABLE}(id TEXT PRIMARY KEY) WITHOUT ROWID")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sources'").fetchone():
+        return
+    for name, event in zip(_STAYS_HERE_TRIGGERS, ("INSERT", "UPDATE")):
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON sources WHEN NEW.type NOT IN ({_MEMBER_TYPES_SQL}) "
+            f"BEGIN INSERT OR IGNORE INTO {STAYS_HERE_TABLE}(id) VALUES(NEW.id); END")
+    conn.execute(f"INSERT OR IGNORE INTO {STAYS_HERE_TABLE}(id) SELECT id FROM sources WHERE type NOT IN ({_MEMBER_TYPES_SQL})")
+    # What still hangs on a source that was deleted earlier: its kind can't be
+    # told any more. One that is only on its way has no deletion.
+    there = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("thoughts", "derivations", "claims", "captures", "attachments"):
+        if table not in there or "fleet_sync_catalog" not in there:
+            continue
+        for (named,) in conn.execute(
+                f"SELECT DISTINCT substr(source_id, 1, instr(source_id || '@', '@') - 1) AS named FROM \"{table}\" "
+                "WHERE source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = "
+                f"substr(\"{table}\".source_id, 1, instr(\"{table}\".source_id || '@', '@') - 1))").fetchall():
+            if _ended_by(conn, named) is not None:
+                conn.execute(f"INSERT OR IGNORE INTO {STAYS_HERE_TABLE}(id) VALUES(?)", (named,))
+
+
+#: Whether the row's own source is of such a kind: the one it names in full,
+#: perhaps with a version behind an ``@``. One that names a source this store
+#: doesn't have may be a session's, so it stays.
 _OF_A_SHARED_SOURCE = (
-    "EXISTS (SELECT 1 FROM sources s WHERE +s.type IN (" + _MEMBER_TYPES_SQL + ") "
-    "AND s.id >= {named} AND s.id < {named} || '~')")
+    "(COALESCE((SELECT s.type IN (" + _MEMBER_TYPES_SQL + ") FROM sources s WHERE s.id = {named}), 0) "
+    f"AND NOT EXISTS (SELECT 1 FROM {STAYS_HERE_TABLE} k WHERE k.id = " "{named}))")
+
+#: Files and links from earlier may name their source by its first characters
+#: (``graph attach --source`` kept what was typed). A name shorter than a whole
+#: id counts where nothing that stays here begins with it, and where it is a
+#: source's id or the beginning of a single one's.
+_BY_ITS_BEGINNING = (
+    "CASE WHEN length({named}) >= 36 THEN " + _OF_A_SHARED_SOURCE + " "
+    f"ELSE NOT EXISTS (SELECT 1 FROM {STAYS_HERE_TABLE} k WHERE " "k.id >= {named} AND k.id < {named} || '~') "
+    "AND (" + _OF_A_SHARED_SOURCE + " OR (length({named}) >= 8 AND (SELECT COUNT(*) FROM "
+    "(SELECT 1 FROM sources s WHERE s.id >= {named} AND s.id < {named} || '~' LIMIT 2)) = 1)) END")
+
+#: The tables whose rows may name their source so.
+_MAY_SHORTEN = frozenset({"attachments", "edges", "node_refs"})
 
 
-def _shared_source_sql(column: str) -> str:
-    return _OF_A_SHARED_SOURCE.format(named=f"substr({column}, 1, instr({column} || '@', '@') - 1)")
+def _shared_source_sql(column: str, *, shortened: bool = False) -> str:
+    named = f"substr({column}, 1, instr({column} || '@', '@') - 1)"
+    return "(" + (_BY_ITS_BEGINNING if shortened else _OF_A_SHARED_SOURCE).format(named=named) + ")"
 
 
 def _end_sql(table: str, id_column: str, kind_column: str) -> str:
@@ -248,7 +300,7 @@ def _end_sql(table: str, id_column: str, kind_column: str) -> str:
     named, kind = f'"{table}".{id_column}', f'"{table}".{kind_column}'
     names = ", ".join(f"'{name}'" for name in MEMBER_LINK_KINDS)
     return (
-        f"CASE WHEN {kind} IN ('source', 'note') THEN {_shared_source_sql(named)} "
+        f"CASE WHEN {kind} IN ('source', 'note') THEN {_shared_source_sql(named, shortened=table in _MAY_SHORTEN)} "
         + " ".join(
             f"WHEN {kind} = '{row}' THEN EXISTS (SELECT 1 FROM {rows} e WHERE e.id = {named} AND {_shared_source_sql('e.source_id')})"
             for row, rows in (("thought", "thoughts"), ("derivation", "derivations")))
@@ -268,11 +320,12 @@ def member_predicate_sql(table: str) -> str:
     if table in STAYING_TABLES:
         return "0"
     if table == "sources":
-        return f"type IN ({_MEMBER_TYPES_SQL})"
+        return (f"(sources.type IN ({_MEMBER_TYPES_SQL}) AND NOT EXISTS "
+                f"(SELECT 1 FROM {STAYS_HERE_TABLE} k WHERE k.id = sources.id))")
     if table in SOURCE_BOUND_TABLES:
         column = f'"{table}".source_id'
         without = "1" if table in _GOES_WITHOUT_A_SOURCE else "0"
-        return f"(CASE WHEN {column} IS NULL THEN {without} ELSE {_shared_source_sql(column)} END)"
+        return f"(CASE WHEN {column} IS NULL THEN {without} ELSE {_shared_source_sql(column, shortened=table in _MAY_SHORTEN)} END)"
     if table in _POINTING:
         return "(" + " AND ".join(_end_sql(table, *columns) for columns in _POINTING[table]) + ")"
     if table == "settings":
@@ -330,7 +383,7 @@ def member_may_know_of(conn, table: str, address: tuple) -> bool:
         return bool(address) and address[0] in member_set_ids()
     if table in _ADDRESS_NAMES_SOURCES:
         return all(
-            conn.execute(f"SELECT {_shared_source_sql('a.named')} FROM (SELECT ? AS named) a", (address[at],)).fetchone()[0]
+            conn.execute(f"SELECT {_shared_source_sql('a.named', shortened=table in _MAY_SHORTEN)} FROM (SELECT ? AS named) a", (address[at],)).fetchone()[0]
             for at in _ADDRESS_NAMES_SOURCES[table])
     return table in ADDRESS_SAYS_NOTHING
 
@@ -340,7 +393,7 @@ def member_admits(conn, table: str, row: Mapping[str, object]) -> bool:
     if table in STAYING_TABLES:
         return False
     if table == "sources":
-        return row.get("type") in MEMBER_SOURCE_TYPES
+        return row.get("type") in MEMBER_SOURCE_TYPES and not _stays_here(conn, row.get("id"))
     if table == "settings":
         return row.get("set_id") in member_set_ids()
     if table in _POINTING or table in SOURCE_BOUND_TABLES:
@@ -351,6 +404,89 @@ def member_admits(conn, table: str, row: Mapping[str, object]) -> bool:
             f'SELECT {member_predicate_sql(table)} FROM (SELECT {as_row}) AS "{table}"',
             tuple(row.get(name) for name in columns)).fetchone()[0])
     return True
+
+
+def _stays_here(conn, named: object, *, shortened: bool = False) -> bool:
+    """Whether *named* is the id of a source that no other member is given, or
+    with *shortened* the beginning of one."""
+    source_id = str(named).partition("@")[0]
+    if shortened and 0 < len(source_id) < 36:
+        return conn.execute(f"SELECT 1 FROM {STAYS_HERE_TABLE} WHERE id >= ? AND id < ? || '~' LIMIT 1",
+                            (source_id, source_id)).fetchone() is not None
+    return conn.execute(f"SELECT 1 FROM {STAYS_HERE_TABLE} WHERE id = ?", (source_id,)).fetchone() is not None
+
+
+def member_may_change(conn, mutation) -> bool:
+    """Whether another member's computer may write or delete what *mutation*
+    names. What belongs to a source that they aren't given (a session: its own
+    row, its words, summaries, files and links) is neither changed, added to
+    nor ended by them. What names a source this store doesn't have is taken as
+    before: the source may still be on its way."""
+    table, address, values = mutation.table, mutation.address, dict(mutation.values)
+    if table in STAYING_TABLES:
+        return False
+    if table == "sources":
+        if not mutation.tombstone and values.get("type") not in MEMBER_SOURCE_TYPES:
+            return False                     # nor do they send one of that kind
+        named = [address[0]]
+    elif table in _ADDRESS_NAMES_SOURCES:
+        named = [address[at] for at in _ADDRESS_NAMES_SOURCES[table]]
+    elif table == "note_versions":
+        named = [address[0]]
+    elif table in SOURCE_BOUND_TABLES:
+        held = conn.execute(f'SELECT source_id FROM "{table}" WHERE id = ?', (address[0],)).fetchone()
+        named = [values.get("source_id"), held[0] if held else None]
+    else:
+        return True
+    return not any(_stays_here(conn, name, shortened=table in _MAY_SHORTEN) for name in named if name is not None)
+
+
+def _ended_by(conn, source_id: object) -> str | None:
+    """The computer that wrote the deletion under which *source_id* is gone."""
+    from .codec import encode_value
+
+    row = conn.execute(
+        "SELECT o.incarnation FROM fleet_sync_catalog c JOIN fleet_sync_transactions t ON t.id = c.transaction_ref "
+        "JOIN fleet_sync_origins o ON o.id = t.origin_id WHERE c.address = ? AND c.tombstone = 1",
+        (encode_value(["sources", [source_id]]),)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def taken_in(conn, mutation, origin: str, *, from_member: bool, own: frozenset[str] | None) -> bool | None:
+    """Whether *mutation*, written by the computer *origin*, is taken in: False
+    not at all, True whichever row is newer, None by the usual order.
+
+    *from_member*: another person's computer delivered it. *own*: the keys of
+    this person's computers, or None where that isn't asked. What another
+    member wrote may also come by way of one's own computer, which took it for
+    a change of something it never had."""
+    if from_member and not member_may_change(conn, mutation):
+        return False
+    if own is None or mutation.table not in ("sources", *SOURCE_BOUND_TABLES, *_POINTING):
+        return None
+    if mutation.tombstone:
+        if from_member:
+            # A deletion of one's own comes from one's own computers. A note
+            # of one's own is taken from anybody who still has it.
+            return False if origin in own else None
+        return None if origin in own or member_may_change(conn, mutation) else False
+    if mutation.table != "sources":
+        return None
+    source_id = mutation.address[0]
+    if dict(mutation.values).get("type") in MEMBER_SOURCE_TYPES:
+        if _stays_here(conn, source_id):
+            return False
+        # What one deleted oneself isn't brought back by another member: which
+        # kind it was can't be told where only the deletion arrived.
+        return False if from_member and _ended_by(conn, source_id) in own else None
+    stored = conn.execute("SELECT type FROM sources WHERE id = ?", (source_id,)).fetchone()
+    if stored is not None:
+        replaces = stored[0] in MEMBER_SOURCE_TYPES
+    else:
+        replaces = _ended_by(conn, source_id) not in (None, *own)
+    # A session of one's own comes before a note, or the end of one, that
+    # another member wrote under its id.
+    return True if replaces else None
 
 
 def predicate_sql(projection: "Projection", table: str) -> str | None:

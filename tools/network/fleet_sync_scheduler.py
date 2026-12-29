@@ -1956,13 +1956,14 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
-    def apply_swept_page(self, items, *, complete: bool = True) -> None:
+    def apply_swept_page(self, items, *, complete: bool = True, from_member: bool = False,
+                         own: frozenset[str] | None = None) -> None:
         """Apply one swept run through the sweep's own apply path."""
         from tools.network.fleet_sync.sweep_receive import apply_live_page
 
         conn, catalog = self._open()
         try:
-            apply_live_page(catalog, items, complete=complete)
+            apply_live_page(catalog, items, complete=complete, from_member=from_member, own=own)
         finally:
             conn.close()
 
@@ -2255,7 +2256,8 @@ class SQLiteFleetSyncStore:
             conn.close()
 
     def apply_many(
-        self, groups: "list[tuple[list[AuthoredMutation], bool]]"
+        self, groups: "list[tuple[list[AuthoredMutation], bool]]", *, from_member: bool = False,
+        own: frozenset[str] | None = None,
     ) -> list[tuple[int, int]]:
         """Apply several complete transactions on ONE connection.
 
@@ -2270,7 +2272,7 @@ class SQLiteFleetSyncStore:
         conn, catalog = self._open()
         try:
             results = [
-                catalog.apply_remote_batch(items, complete=complete)
+                catalog.apply_remote_batch(items, complete=complete, from_member=from_member, own=own)
                 for items, complete in groups
             ]
             # Fold what was just applied from the WAL into the main file
@@ -5975,10 +5977,10 @@ class FleetSyncScheduler:
             # How far each member's computer has given it is kept beside the
             # position and claimed to that one alone, so that it doesn't send
             # it again in every round.
-            own_origins = (
-                self._own_computers()
-                if org_channel is not None and not self._own_person(org_channel.org, machine_pub)
-                else frozenset())
+            from_member = org_channel is not None and not self._own_person(org_channel.org, machine_pub)
+            own_origins = self._own_computers() if from_member else frozenset()
+            # In an organization's store: whose computers wrote what arrives.
+            own = self._own_computers() if scope != "personal" and not self._org_only else None
             given_to: dict[str, int] = {}
             # A pull from no position at all: whatever the server answers
             # with, a sweep or a delta from zero, carries every row of the
@@ -6043,7 +6045,7 @@ class FleetSyncScheduler:
                 nonlocal peer_watermark, transactions, batch, batch_bytes
                 groups, batch, batch_bytes = batch, [], 0
                 results = (
-                    await asyncio.to_thread(store.apply_many, groups) if groups else []
+                    await asyncio.to_thread(store.apply_many, groups, from_member=from_member, own=own) if groups else []
                 )
                 say_it_moves(received)
                 if not groups:
@@ -6089,7 +6091,8 @@ class FleetSyncScheduler:
                 """
                 nonlocal settings_unsaid, settings_said_at
                 await asyncio.to_thread(
-                    store.apply_swept_page, items, complete=items[0].origin_incarnation not in own_origins)
+                    store.apply_swept_page, items, complete=items[0].origin_incarnation not in own_origins,
+                    from_member=from_member, own=own)
                 say_it_moves(received)
                 # Settings come long before a first copy ends. Said while it
                 # runs, spaced out, so that a workspace is known once it is

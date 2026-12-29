@@ -264,6 +264,7 @@ LOCAL_SYNC_TABLES: Final[frozenset[str]] = frozenset({
     # one machine's bootstrap position as though it were fleet state.
     "fleet_sync_bootstrap",
     "fleet_sync_catalog",
+    "fleet_sync_stays_here",
     # Retired 2026-09-07 (frames are rebuilt from rows). Still classified so
     # the schema audit never fails on a store that has not yet been opened
     # by code that drops it; ensure_schema_objects drops it on open.
