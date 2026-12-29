@@ -328,9 +328,11 @@ Hand the link to the user only; do not enter the code for them.
    a passkey ("Not now" leaves it for later);
 4. reads how their vault keeps secrets;
 5. creates an organization, joins one, or goes on alone ("Just me for now");
-6. chooses how updates come, and signs in to their assistant. The first session
-   then starts. While the sessions are still being prepared, that can take about
-   ten minutes; it isn't stuck.
+6. signs in to Claude, ChatGPT or Grok, chooses a look for Auto, their first agent,
+   and how updates come, and presses **Launch Auto**. The front page opens, with cards
+   to fill in, such as "Plan a trip to Lisbon", and a box for anything else. The first
+   card or wish they send starts the first session. While the sessions are still being
+   prepared, that can take about ten minutes, and the page says so.
 
 **If the page was closed in between,** nothing is lost: on the same computer, in the
 same browser, the set-up goes on where it stopped. In another browser it needs the
