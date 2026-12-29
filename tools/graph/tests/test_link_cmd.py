@@ -16,6 +16,7 @@ printed; decline → clean message + exit 1; revoke → grant gone from
 from __future__ import annotations
 
 import argparse
+import contextvars
 import io
 import time
 import urllib.error
@@ -253,7 +254,9 @@ def operator_env(tmp_path, monkeypatch):
                 # The Central requester bridge takes exactly {kind, request}.
                 assert set(body) == {"kind", "request"}, body
                 assert "org" not in body["request"] and "session" not in body
-                return {"id": operator.decide(body["kind"], body["request"])}
+                # The dashboard decides in a process of its own, without what
+                # the command has set in this one (client.get_client).
+                return {"id": contextvars.Context().run(operator.decide, body["kind"], body["request"])}
             if method == "GET" and path.startswith("/api/approvals/"):
                 rid = path.split("/api/approvals/", 1)[1].split("?", 1)[0]
                 return {"id": rid, "result": operator.results.get(rid)}
