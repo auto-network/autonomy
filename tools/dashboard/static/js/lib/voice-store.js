@@ -239,6 +239,10 @@
 
   function _publishBuffer(store, meta) {
     var detail = meta && typeof meta === 'object' ? meta : {};
+    // Changed by hand: the one place that tells the recorder, for every box there is.
+    if (detail.update === 'edit' && window.Autonomy && window.Autonomy.voiceCapture && typeof window.Autonomy.voiceCapture.edited === 'function') {
+      window.Autonomy.voiceCapture.edited(_normalizeText(store && store.bufferText));
+    }
     _bufferRevision += 1;
     _lastBufferSnapshot = Object.freeze({
       revision: _bufferRevision,

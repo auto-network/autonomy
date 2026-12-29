@@ -296,6 +296,10 @@ async def serve_voice(
             "epoch": voice_epoch,
         }
 
+    def _segment_start() -> dict:
+        start = getattr(whisperlive_client, "segment_start_ms", None)
+        return {} if start is None else {"start_ms": start}
+
     async def _on_partial(text: str) -> None:
         # Partials are operator-visible feedback but not persisted
         # to the buffer (spec: only finals contribute). ts_ms is
@@ -309,6 +313,7 @@ async def serve_voice(
                 "text": text,
                 "ts_ms": int(time.time() * 1000),
                 "epoch": voice_epoch,
+                **_segment_start(),
             })
         except Exception:
             logger.debug("ws_voice: on_partial send failed bind=%s", bind)
@@ -326,6 +331,7 @@ async def serve_voice(
                 "text": text,
                 "ts_ms": int(time.time() * 1000),
                 "epoch": voice_epoch,
+                **_segment_start(),
             })
         except Exception:
             logger.debug("ws_voice: on_final send failed bind=%s", bind)

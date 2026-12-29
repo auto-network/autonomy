@@ -52,6 +52,7 @@
                             // timeline (target switch or transport replacement), then
                             // prepended so the new session cannot clobber the draft.
     removed: [],            // recently cleared/sent text, for re-emit suppression (legacy/flag-off path)
+    part: '', partClosed: false, partAt: null, passed: null, passedAt: null, passedClosed: false,      // the sentence being heard, and what of it is passed over (_notPassed)
     serverEpoch: 0,         // #43: highest transcript-acceptance epoch seen from the server
     acceptEpoch: 0,         // #43: drop transcript/buffer_state frames whose epoch < this
     wakeLock: null,
@@ -960,6 +961,49 @@
     return sent;
   }
 
+  /* Without voice.reset_suppression nobody can make the recogniser forget: it sends the sentence it is hearing whole, again and again, until that is
+     final. So what it had sent of it by now is passed over from here on, counted by its own words and not by what stood in a box. */
+  // Measured with the real recogniser: with its second look it often puts a sentence's beginning up to a second earlier, and never more than 0.3 s later.
+  var ANOTHER_MS = 800;           // begins so much later: another sentence
+  var RESTART_MS = 5000;          // so much earlier: its clock began again
+  // A sentence that is closed may be sent again as well; only its beginning says that it is the same.
+  function _passOver() { s.passed = s.partClosed && s.partAt === null ? null : _wordList(s.part); s.passedAt = s.partAt; s.passedClosed = s.partClosed; }
+  function _notPassed(text, final, at) {
+    var words = String(text || '').trim().split(/\s+/).filter(Boolean), old = s.passed, same = 0, i;
+    s.part = words.join(' ');
+    s.partClosed = final;
+    s.partAt = at = Number.isFinite(at) ? at : null;
+    if (!old || !old.length) return words.join(' ');
+    // Where it begins in the sound says for certain whether it is the same one, whatever the words are: a corrected word doesn't bring it back, and
+    // another one may begin with the same words. A little earlier it is the same one, corrected.
+    if (at !== null && s.passedAt !== null) {
+      var moved = at - s.passedAt;
+      if (moved >= (s.passedClosed ? 1 : ANOTHER_MS) || moved <= -RESTART_MS) { s.passed = null; return words.join(' '); }
+      s.passedAt = at; s.passedClosed = s.passedClosed || final;
+      return words.slice(old.length).join(' ');
+    }
+    if (final && at === null) s.passed = null;
+    for (i = 0; i < old.length && i < words.length; i++) if (_normWord(words[i]) === old[i]) same++;
+    // It may have corrected a word of it since; another sentence shares next to nothing with it.
+    if (same * 2 < Math.min(old.length, words.length)) { s.passed = null; return words.join(' '); }
+    return words.slice(old.length).join(' ');
+  }
+
+  /* The words were changed by hand, wherever they stand: a box of the island, the keyboard sheet. What stands there now is all there is; what is spoken
+     from here on follows it. Without this the recorder put its own copy of the deleted words back with the next one, and the recogniser would send
+     the sentence it still has in its ear once more. The microphone stays as it is. */
+  function edited(text) {
+    text = String(text || '');
+    var heard = s.heard;
+    if (heard && _resetMode()) resetEpoch('edit');                   // once: until something new is heard there is nothing more to forget
+    else if (heard) { _passOver(); sendControl('discard'); }
+    s.heard = false;
+    s.finals = '';
+    s.carryPrefix = text.trim() ? text : '';
+    s.lastRendered = text;
+    return true;
+  }
+
   function _renderBuffer(text, meta) {
     var st = store();
     if (!st || typeof st.setBufferText !== 'function') {
@@ -970,7 +1014,8 @@
     // session's transcript appends after it. carryPrefix is '' in the normal
     // case, so this is a no-op until a switch seeds it.
     var core = text || '';
-    var full = s.carryPrefix ? (core ? (s.carryPrefix + ' ' + core) : s.carryPrefix) : core;
+    var full = s.carryPrefix ? (core ? s.carryPrefix + (/\s$/.test(s.carryPrefix) ? '' : ' ') + core : s.carryPrefix) : core;
+    if (core) s.heard = true;          // since the last edit by hand (edited)
     s.lastRendered = full;   // remember what's on screen so a Clear can suppress it
     _traceRec('render', full);
     st.setBufferText(full, meta || { update: 'snapshot' });
@@ -982,6 +1027,7 @@
       if (ws !== s.ws) return;
       _clearResetBoundary();
       s.wsOpen = true; s.started = false; s.requiresReconnect = false;
+      s.passed = null; s.part = ''; s.partClosed = false; s.partAt = null;       // a new connection has nothing in its ear
       // #43: the server's transcript epoch is PER-CONNECTION and starts at 0 on
       // every fresh ws_voice connection. acceptEpoch/serverEpoch live in module
       // state and survive reconnects, so without this reset a reconnect after any
@@ -1092,12 +1138,13 @@
       }
       if (type === 'transcript') {
         var t = String(frame.text || '').trim();
+        if (!_rmode) t = _notPassed(t, frame.kind === 'final', frame.start_ms);
         if (frame.kind === 'final') {
           if (t) {
             var candF = s.finals ? (s.finals + ' ' + t) : t;
             // Reset mode handles re-emit via epoch; the fuzzy _stripRemoved
             // heuristic is bypassed (it would risk stripping legit text).
-            var keptF = _rmode ? candF : _stripRemoved(candF);
+            var keptF = _rmode || Number.isFinite(frame.start_ms) ? candF : _stripRemoved(candF);
             if (!_rmode && s.removed.length) _vlog('FINAL t="' + t.slice(0, 70) + '" removedN=' + s.removed.length + ' kept="' + keptF.slice(0, 70) + '"');
             s.finals = keptF;
             _finalCount++;
@@ -1108,7 +1155,7 @@
         } else if (frame.kind === 'partial') {
           if (t) {
             var candP = s.finals ? (s.finals + ' ' + t) : t;
-            var keptP = _rmode ? candP : _stripRemoved(candP);
+            var keptP = _rmode || Number.isFinite(frame.start_ms) ? candP : _stripRemoved(candP);
             if (!_rmode && s.removed.length) _vlog('PARTIAL t="' + t.slice(0, 70) + '" removedN=' + s.removed.length + ' kept="' + keptP.slice(0, 70) + '"');
             _renderBuffer(keptP, {
               update: 'partial', kind: 'partial', epoch: frame.epoch, tsMs: frame.ts_ms,
@@ -1503,6 +1550,7 @@
         _traceRec('clear', visible);       // mark the clear, then capture the re-emit window
         _traceScheduleDump();
         _rememberRemoved(visible);
+        _passOver();
         s.finals = '';
         s.carryPrefix = '';
         s.lastRendered = '';
@@ -1520,6 +1568,7 @@
     activateFromGesture: activateFromGesture,
     enableFromGesture: enableFromGesture,
     onServerRecovered: onServerRecovered,
+    edited: edited,           // a change by hand (voice-store.js calls this for every 'edit')
     resetEpoch: resetEpoch,   // #43: explicit Send/Clear reset hook (voice-shell.js calls this)
     dumpTrace: function () { return _traceDump('manual'); },
     startTrace: _traceEnable,
