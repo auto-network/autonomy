@@ -1305,6 +1305,7 @@ function welcomeApp() {
         unknown: { title: 'Install code not accepted', again: 60000 },
         expired: { title: 'Install code expired', newCode: true },
         unreadable: { title: 'Install code incomplete', newCode: true },
+        mismatch: { title: 'Install code doesn\u2019t match', newCode: true },
         declined: { title: 'Request declined', newCode: true },
       }[e.status] || null;
     },

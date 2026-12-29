@@ -17,6 +17,7 @@ from tools.network import (
     fleet_roster,
     machine_boot,
 )
+from tools.network.fleet_runtime import personal_org_uuid
 from tools.network.idkit import KeyPair
 
 
@@ -70,7 +71,6 @@ def path(tmp_path, monkeypatch):
     # join -- it must know its own machine id directly, the same way a real
     # Dashboard does, so the server can hand over its own row without a scan.
     machine_boot._write_row({"machine_id": origin_machine_id}, org="machine")
-    serving = KeyPair.from_private_hex("56" * 32)
     invite = fleet_invite.mint(
         root,
         rendezvous=f"https://relay.auto.network/l/{TOKEN}",
@@ -92,8 +92,8 @@ def path(tmp_path, monkeypatch):
     )
     grant = {"target_type": "fleet:join", "target_uuid": TARGET_UUID}
     envelope = {
-        "org": "autonomy",
-        "root_pub": serving.public_hex,
+        "org": personal_org_uuid(root.public_hex),
+        "root_pub": root.public_hex,
         "target_type": "fleet:join",
         "target_uuid": TARGET_UUID,
     }
@@ -106,7 +106,7 @@ def path(tmp_path, monkeypatch):
 
     async def connect(base, token, *, root_pub, org):
         assert (base, token) == ("wss://relay.auto.network", TOKEN)
-        assert (root_pub, org) == (serving.public_hex, "autonomy")
+        assert (root_pub, org) == (root.public_hex, personal_org_uuid(root.public_hex))
         state = {}
 
         def handle(message):
@@ -169,6 +169,41 @@ async def test_start_persists_only_machine_local_recovery(path):
     join_store.delete(recovery.request_id)
     assert join_store.load(recovery.request_id) is None
     assert join_store.latest_any() is None
+
+
+FOREIGN = KeyPair.from_private_hex("57" * 32).public_hex
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    {"root_pub": FOREIGN},
+    {"org": personal_org_uuid(FOREIGN)},
+    {"root_pub": FOREIGN, "org": personal_org_uuid(FOREIGN)},
+    {"org": "autonomy"},
+    {"root_pub": None},
+    {"org": None},
+], ids=["another key", "another area", "another person", "an organization", "no key", "no area"])
+async def test_an_answer_that_is_not_the_inviting_persons_ends_it_before_anything_is_sent(path, answer):
+    """Asking for the first time and coming back with the token alike."""
+    _root, invite, origin, join_store, client, channels = path
+    honest = client.envelope_fetcher
+
+    async def fetch(base, token):
+        value = {**await honest(base, token), **answer}
+        return {k: v for k, v in value.items() if v is not None}
+    client.envelope_fetcher = fetch
+    with pytest.raises(fleet_enrollment_client.FleetInvitationMismatch, match="doesn't match"):
+        await client.start(invite, machine_id="9a" * 32)
+    assert channels == [] and join_store.latest_any() is None and origin.list_pending(TARGET_UUID) == ()
+
+    client.envelope_fetcher = honest
+    recovery = await client.start(invite, machine_id="9a" * 32)
+    client.envelope_fetcher = fetch
+    with pytest.raises(fleet_enrollment_client.FleetInvitationMismatch):
+        await client.resume(recovery)
+    assert len(channels) == 1 and join_store.latest_any() == recovery      # kept: the right answer finishes it
+    client.envelope_fetcher = honest
+    assert (await client.resume(recovery)).status == "pending"
 
 
 @pytest.mark.asyncio

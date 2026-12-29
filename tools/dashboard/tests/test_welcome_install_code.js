@@ -19,7 +19,7 @@ it('says what it waits for, and keeps asking', async () => {
   assert.equal((await say({ ok: true, status: 'unreachable', where: 'auto.network' })).title, 'auto.network isn’t responding');
   assert.equal(asked.length, 2);
 });
-for (const [status, title] of [['expired', /expired$/], ['unreadable', /incomplete$/], ['declined', /declined$/]]) it('says how to get a new code and asks nobody again: ' + status, async () => {
+for (const [status, title] of [['expired', /expired$/], ['unreadable', /incomplete$/], ['declined', /declined$/], ['mismatch', /match$/]]) it('says how to get a new code and asks nobody again: ' + status, async () => {
   const said = await say({ ok: true, status });
   assert.ok(title.test(said.title) && said.newCode && !said.line);
   await say({ ok: true, status: 'pending' });

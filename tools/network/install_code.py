@@ -98,12 +98,14 @@ async def ask(code: str, client) -> dict:
     """Send the request the code is for. ``{status: pending, code,
     request_id_prefix}``, or why not: ``unreadable``, ``expired`` (by its own
     date, or because the other computer says so), ``unknown`` (withdrawn, or
-    not known just now: that can't be told apart), or ``unreachable`` with *where*, the relay's name when it is the relay that
-    doesn't answer. Never raises."""
+    not known just now: that can't be told apart), ``mismatch`` (the answer is
+    another person's), or ``unreachable`` with *where*, the relay's name when
+    it is the relay that doesn't answer. Never raises."""
     import httpx
 
     from tools.network import fleet_invite
-    from tools.network.fleet_enrollment_client import FleetInvitationExpired, FleetInvitationUnknown
+    from tools.network.fleet_enrollment_client import (
+        FleetInvitationExpired, FleetInvitationMismatch, FleetInvitationUnknown)
 
     try:
         invite = fleet_invite.decode(clean(code))
@@ -117,6 +119,9 @@ async def ask(code: str, client) -> dict:
     except FleetInvitationUnknown as exc:
         logger.info("install code: %s", exc)
         return {"status": "unknown"}
+    except FleetInvitationMismatch as exc:
+        logger.warning("install code: %s", exc)
+        return {"status": "mismatch"}
     except httpx.TransportError as exc:
         logger.info("install code: the relay doesn't answer: %s", exc)
         host = urlsplit(invite.rendezvous).hostname or ""

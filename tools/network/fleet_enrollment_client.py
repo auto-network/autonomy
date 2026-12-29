@@ -1,8 +1,10 @@
 """Fresh-install client for a machine-neutral fleet invitation.
 
-The invitation authenticates the exact public RelayKit URL. The registry
-envelope supplies the serving organization pin for the ordinary RelayKit
-handshake; the encrypted application channel then carries only ``fleet.request``
+The invitation authenticates the exact public RelayKit URL and names the
+person's root key. The registry envelope has to name that same key and the
+person's own area (fleet_runtime.personal_org_uuid), from which every such
+invitation is published: the RelayKit handshake is checked against the
+invitation, before anything is sent. The encrypted application channel then carries only ``fleet.request``
 and ``fleet.resume``. Before approval, the joining machine persists only its
 public machine id and retry state in ``machine.db`` -- never a machine key.
 """
@@ -24,6 +26,7 @@ import httpx
 
 from tools.graph.db import _org_db_path
 from tools.network import fleet_enroll, fleet_invite, fleet_roster
+from tools.network.fleet_runtime import personal_org_uuid
 from tools.network.idkit import canonical_json
 from tools.network.relaykit.viewer import CertificateViewerChannel
 
@@ -47,6 +50,14 @@ class FleetInvitationUnknown(FleetEnrollmentClientError):
     work again: the relay answers a withdrawn one, too many requests, and a
     first computer that was away for long all alike, and there one that was
     switched off can be switched on again."""
+
+
+class FleetInvitationMismatch(FleetEnrollmentClientError):
+    """The invitation names one person and the answer to it another."""
+
+    def __init__(self) -> None:
+        super().__init__("This invitation doesn't match the answer to it. "
+                         "Make a new invitation on your other computer.")
 
 
 @dataclass(frozen=True)
@@ -570,12 +581,12 @@ class FleetEnrollmentClient:
     async def _exchange(self, invite: fleet_invite.FleetInvite, message: dict):
         location = _invite_location(invite)
         envelope = await self.envelope_fetcher(location.http_base, location.token)
-        _verify_envelope(envelope)
+        _verify_envelope(envelope, invite)
         channel = await self.channel_connector(
             location.ws_base,
             location.token,
-            root_pub=envelope["root_pub"],
-            org=envelope["org"],
+            root_pub=invite.personal_root_pub,
+            org=personal_org_uuid(invite.personal_root_pub),
         )
         try:
             await channel.send_message(canonical_json(message))
@@ -649,14 +660,14 @@ async def _fetch_envelope(http_base: str, token: str) -> dict:
     return value
 
 
-def _verify_envelope(value: dict) -> None:
+def _verify_envelope(value: dict, invite: fleet_invite.FleetInvite) -> None:
     if not isinstance(value, dict) or value.get("target_type") != "fleet:join":
         raise FleetEnrollmentClientError(
             "rendezvous grant is not a fleet invitation"
         )
-    if not isinstance(value.get("org"), str) or not value["org"]:
-        raise FleetEnrollmentClientError("fleet grant envelope has no organization")
-    _require_hex64(value.get("root_pub"), "serving root_pub")
+    root_pub = invite.personal_root_pub
+    if value.get("root_pub") != root_pub or value.get("org") != personal_org_uuid(root_pub):
+        raise FleetInvitationMismatch()
     try:
         uuid.UUID(str(value.get("target_uuid")))
     except (ValueError, TypeError, AttributeError):
