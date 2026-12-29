@@ -36,6 +36,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
     "sandbox-not-here": ("This workspace requires a sandbox that isn't installed on this computer. "
                          "Start the session on another computer.", None),
     "tools-not-ready": ("Couldn't prepare the session tools. Start this session again.", None),
+    "first-message-too-long": ("The first message is too long for Codex: 128 KB at most. Shorten it, or put "
+                               "it in a note and name the note.", None),
     "assistant-ended": ("The assistant stopped right after its start.", None),
     "assistant-none": ("No assistant is signed in on this computer. Sign in to an assistant, then "
                        "start this session again.", NEEDS_ASSISTANT),
