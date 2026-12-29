@@ -31,6 +31,9 @@ checkpoints exist for the registry, which holds none.
 - A hello is refused "not a member" when the peer's persona is not in the
   list, and "no ledger" when this node holds none for the organization.
   Nothing raises out of the hello other than a typed HandshakeError.
+- A hello under this computer's OWN persona is refused, whichever side it
+  comes from: a person's computers reach each other by the personal route,
+  which asks their roster every time.
 - Admission is mutual: the server answers with the same fields for its own
   persona plus ``client_machine_pub``. Every check fails with a typed
   HandshakeError naming the check.
@@ -257,6 +260,8 @@ class OrgFleetAuthenticator:
         if cert.subject.kind != "persona":
             raise HandshakeError(f"{what} persona_cert subject must be a persona")
         persona_pub = _hex64(cert.subject.id, f"{what} persona")
+        if persona_pub == self.persona_pub:
+            raise HandshakeError(f"{what} is of this computer's own person: their computers come by the personal route")
         try:
             verified = verify_chain(
                 cert, persona_pub, org=self.org, now=int(self._now()),

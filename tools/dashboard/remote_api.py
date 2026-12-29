@@ -182,13 +182,16 @@ def _local_pub() -> str | None:
 
 
 def _org_runner(named: str) -> dict | None:
-    """A verified runner offer in one of this machine's organizations whose
-    serving key is *named* (full, or a unique prefix of 8+ hex)."""
+    """A verified runner offer of another member in one of this machine's
+    organizations whose serving key is *named* (full, or a unique prefix of
+    8+ hex)."""
     from tools.dashboard import org_runners, org_sync_channels
 
     hits = []
     for slug, channel in org_sync_channels.provider()().items():
         for machine_pub, offer in org_runners._offers(slug, channel).items():
+            if offer["persona_pub"] == channel.persona_pub:
+                continue            # one's own computer: reached by its name in the fleet
             if machine_pub == named or (len(named) >= 8 and machine_pub.startswith(named)):
                 hits.append({"org": slug, "persona_pub": offer["persona_pub"],
                              "machine_pub": machine_pub})

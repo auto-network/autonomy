@@ -323,3 +323,24 @@ def test_an_answer_from_another_machine_is_refused_by_code_and_reported(org):
     entry = client.auth.hello_state()["peers"][intended.machine.public_hex]
     assert "unexpected machine" in entry["last_refused"]["error"]
     _handshake(client, intended)
+
+
+def test_ones_own_computers_are_refused_whichever_side_asks(org):
+    """They reach each other by the personal route, which asks the roster."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    first, second, friend = Node(ann, members), Node(ann, members), Node(bob, members)
+    _priv, hello = second.auth.build_client_hello("s1", peer=first.machine.public_hex)
+    with pytest.raises(HandshakeError, match="ORG_CLIENT_HELLO is of this computer's own person"):
+        first.auth.accept_client(hello, session="s1")
+    assert first.auth.admitted(second.machine.public_hex) is None
+    with pytest.raises(HandshakeError, match="not admitted"):
+        first.auth.authorize(second.machine.public_hex)
+    # The other side as well: an answer from a computer of one's own person.
+    first.auth.persona_pub = "0" * 64           # one that lacks this rule
+    _priv, hello = second.auth.build_client_hello("s1", peer=first.machine.public_hex)
+    _peer, _key, answer, _t = first.auth.accept_client(hello, session="s1")
+    with pytest.raises(HandshakeError, match="ORG_SERVER_HELLO is of this computer's own person"):
+        second.auth.verify_server(answer, session="s1", client_eph=json.loads(hello)["eph_pub"],
+                                  expected_machine_pub=first.machine.public_hex)
+    _handshake(friend, second)
