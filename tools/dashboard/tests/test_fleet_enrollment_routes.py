@@ -473,15 +473,78 @@ def test_deactivate_invitation_stops_new_requests_locally(operator_api):
         json={"target_uuid": TARGET_UUID},
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True}
+    assert response.json() == {"ok": True, "org": "personal", "token": None}, "no link of it stands"
     assert store.current_invitation(now_ms=NOW_MS) is None
 
-    # Idempotence is refused loudly: a second deactivation names the miss.
-    repeat = client.post(
-        "/api/fleet/invitations/deactivate",
-        json={"target_uuid": TARGET_UUID},
-    )
-    assert repeat.status_code == 404
+    # Asked again it answers the same, so a revoke that failed can be tried
+    # again; one that nobody knows is still named as a miss.
+    ask = lambda target: client.post(  # noqa: E731
+        "/api/fleet/invitations/deactivate", json={"target_uuid": target})
+    assert ask(TARGET_UUID).json() == response.json()
+    assert ask("99999999-9999-4999-8999-999999999999").status_code == 404
+
+
+def _publish(token=TOKEN, target=TARGET_UUID):
+    """The rows a published invitation leaves, in the real store."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas import network_identity as ni
+
+    settings_ops.add_setting(ni.NETWORK_LINK_GRANT_SET_ID, ni.NETWORK_LINK_GRANT_REVISION, token, {
+        "token": token, "url": f"https://relay.auto.network/l/{token}", "target_uuid": target,
+        "target_type": "fleet:join", "meta": {"ttl": 604800, "label": "Fleet machine invitation"},
+        "subject": {"kind": "operator", "id": "op-1"}, "issued_at": "2026-12-29T10:00:00Z"}, org="personal")
+
+
+def test_a_withdrawn_invitation_is_over_here_and_its_link_is_one_the_revoke_takes(operator_api, monkeypatch):
+    """The page's whole way against the server's own code: what the first
+    answer names is what the revoke accepts, and once that is done the card
+    offers a new invitation, not the old one again."""
+    from tools.dashboard import link_approvals, link_operations
+    from tools.dashboard.plugins.fleet.entrypoints import projection
+
+    client, _root, invite, store = operator_api
+    _register(client, invite)
+    _publish()
+    view = lambda: projection.project(projection._load_inputs(now_ms=NOW_MS))["invitation"]  # noqa: E731
+    monkeypatch.setattr(projection, "FleetEnrollmentStore", lambda: store)
+    monkeypatch.setattr(link_operations.Journal, "entries", staticmethod(lambda: [("op-one", {
+        "state": "done", "op": "publish", "initiator": "operator", "prepared_at": NOW_MS / 1000 - 5,
+        "request": {"org": "personal", "target_uuid": TARGET_UUID, "target_type": "fleet:join", "meta": {"ttl": 604800}},
+        "execution": {"ok": True, "url": invite.rendezvous, "token": TOKEN}})]))
+    assert view()["status"] == "active"
+
+    said = client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID}).json()
+    assert said == {"ok": True, "org": "personal", "token": TOKEN}
+    ask = {"v": 1, "op": "fleet.request", "request": fleet_enroll.build_request(
+        invite=invite, machine_id="9a" * 32).to_dict()}
+    with pytest.raises(fleet_enrollment_service.FleetInviteUnavailable) as refused:
+        fleet_enrollment_service.handle_request(
+            {"target_type": "fleet:join", "target_uuid": TARGET_UUID}, ask, channel_state={}, store=store, now_ms=NOW_MS)
+    assert refused.value.reason == "invite_inactive"
+    left = view()       # its link still stands: that is said, and can be tried again
+    assert left["status"] == "inactive" and left["linkStands"] is True
+
+    monkeypatch.setattr(link_operations, "_binding_or_refuse", lambda org: {
+        "org_uuid": "u", "root_pub": "r", "registry_url": "https://auto.network"})
+    monkeypatch.setattr(link_approvals, "_approval_identities", lambda org: {"acting_identity": {}, "actor_identity": {}})
+    planned = link_operations.plan("revoke", {"org": said["org"], "token": said["token"]})
+    assert planned["staged"]["path"] == f"/v1/links/{TOKEN}" and planned["review"]["target_type"] == "fleet:join"
+    link_approvals._drop_cached_grant(TOKEN, "personal")
+    over = view()
+    assert over["status"] == "none" and over["withdrawn"] is True, "a new one is made; the old link is gone"
+    assert client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID}).json()["token"] is None
+
+
+def test_a_computer_that_waited_is_told_that_the_invitation_was_withdrawn(operator_api):
+    client, _root, invite, store = operator_api
+    _register(client, invite)
+    grant, request = {"target_type": "fleet:join", "target_uuid": TARGET_UUID}, fleet_enroll.build_request(invite=invite, machine_id="9a" * 32)
+    opened = fleet_enrollment_service.handle_request(
+        grant, {"v": 1, "op": "fleet.request", "request": request.to_dict()}, channel_state={}, store=store, now_ms=NOW_MS)
+    client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID})
+    assert fleet_enrollment_service.handle_request(
+        grant, {"v": 1, "op": "fleet.resume", "request_id": opened["request_id"], "resume_token": opened["resume_token"]},
+        channel_state={}, store=store, now_ms=NOW_MS) == {"v": 1, "status": "unavailable", "reason": "invite_inactive"}
 
 
 def test_deactivate_invitation_requires_exact_body(operator_api):

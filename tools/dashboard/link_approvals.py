@@ -524,6 +524,18 @@ def _cached_grant(token: str, org: str | None) -> dict | None:
     return None
 
 
+def published_token(target_type: str, target_uuid: str, org: str | None) -> str | None:
+    """The token of the link published for this target, while it stands: a
+    revoked link's row is gone."""
+    for m in settings_ops.read_owned_set(
+            NETWORK_LINK_GRANT_SET_ID, org=org,
+            target_revision=NETWORK_LINK_GRANT_REVISION).members:
+        if is_published_grant(m.payload) and m.payload.get("target_type") == target_type \
+                and m.payload.get("target_uuid") == target_uuid:
+            return m.payload["token"]
+    return None
+
+
 # ── post-approval executors ───────────────────────────────────
 
 

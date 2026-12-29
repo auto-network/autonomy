@@ -1630,9 +1630,11 @@ async def machine_connections(request: Request) -> JSONResponse:
 
 
 async def deactivate_invite(request: Request) -> JSONResponse:
-    """Disable the current invitation locally so no new admission request can
-    arrive. The caller separately posts a ``link_revoke`` approval to tear the
-    published rendezvous route down; this endpoint owns only the local flag."""
+    """Disable an invitation locally so no new admission request can arrive,
+    and name its published link: ``{ok, org, token}``. The caller then revokes
+    that link (link_operations), which the operator signs. ``token`` is null
+    when no such link stands. Asked again it answers the same, so a revoke that
+    failed can be tried again."""
     denied = _operator_required(request)
     if denied is not None:
         return denied
@@ -1647,13 +1649,21 @@ async def deactivate_invite(request: Request) -> JSONResponse:
             status_code=400,
         )
     store = fleet_enrollment_service.FleetEnrollmentStore()
-    deactivated = store.deactivate_invitation(body["target_uuid"])
-    if not deactivated:
+    target = body["target_uuid"]
+    if not store.deactivate_invitation(target) and not store.knows_invitation(target):
         return JSONResponse(
             {"ok": False, "error": "no active invitation matches that target"},
             status_code=404,
         )
-    return JSONResponse({"ok": True})
+    from tools.dashboard import link_approvals
+    org = fleet_enrollment_service.PUBLISHING_ORG
+    try:
+        token = await asyncio.to_thread(link_approvals.published_token,
+                                        fleet_enrollment_service.FLEET_JOIN_TARGET_TYPE, target, org)
+    except Exception:       # it is deactivated here whatever the list says
+        logger.warning("the link of a deactivated invitation could not be looked up", exc_info=True)
+        token = None
+    return JSONResponse({"ok": True, "org": org, "token": token})
 
 
 async def reactivate_invite(request: Request) -> JSONResponse:

@@ -100,7 +100,8 @@ function linkSheet(review, signing) {
   else if (ttl != null) fields.push({label: 'Expires', value: _linkTtlText(ttl)});
   if (review.label) fields.push({label: 'Label', value: review.label});
   const thing = type.toLowerCase();
-  const effect = op === 'revoke' ? `The link stops working now; the ${thing} itself is unchanged.`
+  const effect = op === 'revoke' && review.target_type === 'fleet:join' ? 'The invitation stops working now.'
+    : op === 'revoke' ? `The link stops working now; the ${thing} itself is unchanged.`
     : `Anyone with the link can open the ${thing}` + (review.target_type === 'org:follow' ? '.' : ' until it expires.');
   const blocking = signing?.blocking_error
     || (signing?.binding_drift ? 'This organization changed after the request was prepared. Close it and ask again.' : '')

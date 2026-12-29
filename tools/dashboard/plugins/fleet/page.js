@@ -27,6 +27,7 @@ function fleetPage() {
         paused: 'Paused', away: 'Disconnected', failing: 'Failing',
         first: 'Not synced yet', synced: 'Synced', idle: '',
         link_off: 'Invite link off',
+        link_gone: 'Invitation withdrawn',
         degraded: 'Some tunnels down',
         rearm: 'Not connected',
         launch_failing: 'Not connected',
@@ -39,6 +40,7 @@ function fleetPage() {
         degraded: 'This dashboard still serves your fleet, but not every organization it is set up to serve.',
         first: 'This machine has joined your fleet but has not synchronized with this dashboard yet. Syncing starts automatically once it comes online.',
         link_off: 'This machine was approved, but its invitation link is not active — reactivate the link on this dashboard to finish setup and start syncing.',
+        link_gone: 'This machine was approved, but its invitation was withdrawn before it finished. Activate a new one here and install Autonomy on it with that code.',
         paused: 'This machine is running a different version of Autonomy. Synchronization will resume once the versions match.',
         cert_expiring: 'The certificate of this computer\u2019s dashboard runs out in {days} days. Restart this computer, then sign in on it: Autonomy makes a new one.',
         cert_expiring_theirs: 'The certificate that was put on this computer for its dashboard runs out in {days} days. Put a new one there the same way.',
@@ -158,7 +160,8 @@ function fleetPage() {
       // signed ('awaiting_signature'). Both mean the link is not serving joins,
       // so an approved-but-unsynced machine is blocked until the operator acts.
       return this.invitation.status === 'inactive'
-        || this.invitation.status === 'awaiting_signature';
+        || this.invitation.status === 'awaiting_signature'
+        || !!this.invitation.withdrawn;
     },
 
     // A connected machine syncs at least every ~10s; minutes of silence IS
@@ -490,25 +493,18 @@ function fleetPage() {
       try {
         const targetUuid = this.invitation.targetUuid;
         if (!targetUuid) throw new Error('the invitation record is missing its target');
-        // Tear the published rendezvous route down (review, sign on confirm,
-        // revoke), and stop honouring the invitation locally either way.
-        const links = await import('/static/js/components/link-central-approval.js');
-        const revoked = await links.operateLinkDirectly({
-          op: 'revoke',
-          requester: 'Fleet invitation',
-          request: {
-            org: this.invitation.publishingOrg || 'personal',
-            target_uuid: targetUuid,
-            target_type: 'fleet:join',
-          },
-        });
-        await this._postJson('/api/fleet/invitations/deactivate', {
+        // It stops working here first, whatever comes of the rest. Then its
+        // link is revoked (review, sign on confirm); asked again, both again.
+        const {org, token} = await this._postJson('/api/fleet/invitations/deactivate', {
           target_uuid: targetUuid,
         });
         await this.load({ quiet: true });
-        if (!revoked) {
-          this.invitationError = 'The invitation no longer works on this machine, but its public route was not revoked.';
-        }
+        if (!token) throw new Error('The invitation no longer works. Its public link was not found.');
+        const links = await import('/static/js/components/link-central-approval.js');
+        await links.operateLinkDirectly({
+          op: 'revoke', requester: 'Fleet invitation', request: { org, token },
+        });
+        await this.load({ quiet: true });
       } catch (error) {
         this.invitationError = (error && error.message) || String(error);
       } finally {
@@ -649,7 +645,7 @@ function fleetPage() {
         // duplicate STRINGS block above (its words were unreachable), so this
         // read the false-reassuring 'Not synced yet' instead.
         const blocked = this.inviteInactive;
-        id = blocked ? 'link_off' : 'first';
+        id = !blocked ? 'first' : this.invitation.withdrawn ? 'link_gone' : 'link_off';
         tone = 'warn';
       } else if (machine.lastErrorCode === 'schema_mismatch') {
         id = 'paused'; tone = 'warn';

@@ -183,9 +183,11 @@
   <li>Approve it here when both screens show the same code.</li>
  </ol>
  <div class="invitation-buttons">
-  <button type="button" x-show="invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
+  <button type="button" x-show="invitation.status==='active' && invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
   <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate Invitation':invitation.status==='publishing'?'Publishing…':'Activate Invitation'"></button>
  </div>
+ <div class="invitation-buttons" x-show="invitation.linkStands && !inviteBusy" role="alert"><p class="activity-caption" style="margin-top:12px">This invitation no longer works on this computer, but its public link is still there.</p>
+  <button type="button" @click="disableInvitation()">Try again</button></div>
  <p class="activity-caption" x-show="copyError" x-text="copyError"></p>
  <p class="activity-caption" role="alert" x-show="invitationError" x-text="invitationError"></p>
 </section>

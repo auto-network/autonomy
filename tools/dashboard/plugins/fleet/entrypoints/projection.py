@@ -8,6 +8,7 @@ internal correlation seam only; this module never exposes decision controls.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 import sqlite3
 from pathlib import Path
 import time
@@ -35,6 +36,9 @@ from tools.network import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True)
 class ProjectionInputs:
     server_time: int
@@ -47,6 +51,8 @@ class ProjectionInputs:
     approvals: Mapping[str, str | None]
     invitation: StoredFleetInvitation | None
     deactivated_invitation: StoredFleetInvitation | None = None
+    #: Whether the deactivated invitation's link still stands on the network.
+    deactivated_link_stands: bool = True
     machine_names: Mapping[str, str] = field(default_factory=dict)
     invitation_publication: Mapping | None = None
     publishing_org: str = "personal"
@@ -229,6 +235,20 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
         for row in admissions if row.source_approval_id
     }
     invitation_publication = _invitation_publication(link_operations.Journal.entries())
+    # One that was signed is an invitation, in use or over; nothing of it waits.
+    if invitation_publication is not None and store.knows_invitation(
+            str(invitation_publication["request"].get("target_uuid"))):
+        invitation_publication = None
+    deactivated = store.deactivated_invitation(now_ms=now_ms)
+    deactivated_link_stands = True
+    if deactivated is not None:
+        from tools.dashboard import link_approvals
+        from tools.dashboard.fleet_enrollment_service import FLEET_JOIN_TARGET_TYPE, PUBLISHING_ORG
+        try:
+            deactivated_link_stands = link_approvals.published_token(
+                FLEET_JOIN_TARGET_TYPE, deactivated.target_uuid, PUBLISHING_ORG) is not None
+        except Exception:       # not known: never said to be gone
+            logger.warning("the link of a deactivated invitation could not be looked up", exc_info=True)
     # The local machine's operational facts (connector armed, code staleness,
     # serving certificate). Probes are best-effort: an unreadable probe leaves
     # the field null and the browser shows nothing rather than a guess.
@@ -287,7 +307,8 @@ def _load_inputs(*, now_ms: int) -> ProjectionInputs:
         admissions=admissions,
         approvals=approvals,
         invitation=store.current_invitation(now_ms=now_ms),
-        deactivated_invitation=store.deactivated_invitation(now_ms=now_ms),
+        deactivated_invitation=deactivated,
+        deactivated_link_stands=deactivated_link_stands,
         machine_names=fleet_machine_profile.names(org=None),
         invitation_publication=invitation_publication,
         publishing_org="personal",
@@ -962,6 +983,7 @@ def project(inputs: ProjectionInputs) -> dict:
         "publishedAt": None,
         "expiresAt": None,
         "publishingOrg": inputs.publishing_org,
+        "withdrawn": inputs.deactivated_invitation is not None and not inputs.deactivated_link_stands,
         "error": None,
     }
     if invitation is not None:
@@ -975,8 +997,9 @@ def project(inputs: ProjectionInputs) -> dict:
             "publishingOrg": inputs.publishing_org,
             "error": None,
         }
-    elif inputs.deactivated_invitation is not None:
-        # Signed but deactivated. The route stands and the invite is intact;
+    elif inputs.deactivated_invitation is not None and inputs.deactivated_link_stands:
+        # Signed but deactivated. The route stands (withdrawing it failed or was
+        # left, which the page says) and the invite is intact;
         # only the active flag is off. Offer Reactivate (flip THIS invite back
         # on) rather than the fall-through 'awaiting_signature', which would
         # re-mint and strand any machine pinned to this invitation.
@@ -989,6 +1012,7 @@ def project(inputs: ProjectionInputs) -> dict:
             "publishedAt": deactivated.created_at,
             "expiresAt": deactivated.invite.expires_at or None,
             "publishingOrg": inputs.publishing_org,
+            "linkStands": True,
             "error": None,
         }
     elif inputs.invitation_publication is not None:
