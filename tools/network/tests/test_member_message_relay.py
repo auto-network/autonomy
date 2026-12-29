@@ -22,6 +22,7 @@ from tools.network.relaykit.fleet_stream_wire import (
     CAP_FLEET_DIRECTED_STREAM,
     CAP_MEMBER_MESSAGE,
 )
+from tools.network.fleet_org_channel import AdmittedPeer
 from tools.network.tests.test_fleet_org_channel import ORG as GENESIS, Node
 from tools.network.tests.test_fleet_relay_carrier import (
     ORG,
@@ -301,6 +302,6 @@ def test_an_org_callers_identity_comes_only_from_the_org_hello():
     with pytest.raises(member_message.MemberMessageError) as raised:
         scope.admit(runtime, node.machine.public_hex, {})
     assert raised.value.refusal == member_message.NOT_ORG_ADMITTED
-    node.auth.admitted = lambda pub: type("P", (), {"persona_pub": alice.public_hex})()
+    node.auth._admitted[node.machine.public_hex] = AdmittedPeer(node.machine.public_hex, alice.public_hex)
     proved = scope.admit(runtime, node.machine.public_hex, {"admitted_org": GENESIS})
     assert proved == {"org": GENESIS, "persona_pub": alice.public_hex}
