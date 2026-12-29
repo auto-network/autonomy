@@ -314,9 +314,9 @@ Hand the link to the user only; do not enter the code for them.
 1. gives their name, and a picture if they like;
 2. finds the dashboard a home: **Autonomy Network** (a public address),
    **Tailscale / Private VPN**, or **Local machine only**. For a public address they
-   choose a domain, then the address on one page: **Computer name**, **Account
-   name**, **Subdomain** and **Domain**. The names are proposed and anybody may
-   see them. Autonomy Network asks
+   see **Computer name** and **Account name** on one page, both proposed, with
+   **Subdomain** and **Domain** when there is more than one to choose from. They can
+   use a domain of their own. Anybody may see the names. Autonomy Network asks
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever
@@ -329,10 +329,12 @@ Hand the link to the user only; do not enter the code for them.
 4. reads how their vault keeps secrets;
 5. creates an organization, joins one, or goes on alone ("Just me for now");
 6. signs in to Claude, ChatGPT or Grok, chooses a look for Auto, their first agent,
-   and how updates come, and presses **Launch Auto**. The front page opens, with cards
-   to fill in, such as "Plan a trip to Lisbon", and a box for anything else. The first
-   card or wish they send starts the first session. While the sessions are still being
-   prepared, that can take about ten minutes, and the page says so.
+   and how updates come, and presses **Launch Auto**. That starts Auto's session at
+   once, on their plan with the maker of the AI they signed in to. The front page
+   opens with Auto's introduction and then cards to fill in, such as "Plan a trip to
+   Lisbon". While the sessions are still being prepared, about ten minutes, the page
+   says "Preparing sessions…" and keeps what they send. Without a sign-in no session
+   starts, and the page says that no assistant is connected yet.
 
 **If the page was closed in between,** nothing is lost: on the same computer, in the
 same browser, the set-up goes on where it stopped. In another browser it needs the
