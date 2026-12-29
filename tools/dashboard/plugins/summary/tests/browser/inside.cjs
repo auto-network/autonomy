@@ -2,7 +2,9 @@
 'use strict';
 const http = require('http'), assert = require('assert/strict'), page = require('./served.cjs').page, ago = s => new Date(Date.now() - s * 1e3).toISOString();
 const ref = {kind: 'session', ref: 's1@alpha', label: 'Lending desk'}, opt = (id, label) => ({id, label, then: {title: 'Doing it', steps: []}});
-const ask = (id, more = {}) => ({id, ask: 'Tell them about ' + id.slice(2) + '?', why: 'It changes on Monday.', default: 'y', ref, options: [opt('y', 'Yes'), opt('n', 'No')], detail: [], asked_at: ago(9e3), state: 'ask', updated_at: ago(9e3), seen_at: ago(1), ...more});
+/* asked at one moment: of two the newer one is on top, and a millisecond between them made that the second card */
+const ASKED = ago(9e3);
+const ask = (id, more = {}) => ({id, ask: 'Tell them about ' + id.slice(2) + '?', why: 'It changes on Monday.', default: 'y', ref, options: [opt('y', 'Yes'), opt('n', 'No')], detail: [], asked_at: ASKED, state: 'ask', updated_at: ASKED, seen_at: ago(1), ...more});
 const msg = (place, more = {}) => ({id: 'msg:1', place, to: ref, text: 'What happens to the old ones?', at: ago(20), state: 'delivered', updated_at: ago(20), seen_at: ago(20), ...more});
 const CARD = {kind: 'card', ref: 'k:1', about: 'x', inside: true}, DESK = {kind: 'section', ref: 'a', about: '', inside: true}, R_AT = ago(5), REPLY = {state: 'replied', reply: {text: 'They stay as they are.', at: R_AT}, updated_at: R_AT, seen_at: null};
 /* the pages a device may open: what the server has at that moment */
