@@ -368,8 +368,8 @@ operate through it:
 
 Acts are attributed by IDENTITY, presentation resolves at render. An
 agent's acts carry its session name. A member's acts carry their
-**org-scoped persona public key** (`autonomy.network.persona` — derived
-per-org, unlinkable across organizations; never the personal root).
+**org-scoped persona public key** (`autonomy.network.persona`: a person
+has a different key in each organization; never the personal root).
 Screens resolve keys through the org member directory
 (`autonomy.org.member-profile`: display name, avatar — the name the
 member chose FOR THIS ORG) — so a rename re-labels history and an
