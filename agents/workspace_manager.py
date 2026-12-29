@@ -1295,6 +1295,139 @@ def _add_worktree(clone: Path, worktree: Path, ref: str, *, timeout: float | Non
         raise WorkspaceError(f"no worktree of {clone} at {worktree}: {said}") from exc
 
 
+def _claims(clone: Path, worktree: Path, record: Path) -> str | None:
+    """Why *record*, which holds nothing, can't be taken as *worktree*'s."""
+    spare = re.escape(clone.name.removesuffix(".git")) + r"-spare-[0-9a-f]{8}"
+    if not re.fullmatch(rf"{re.escape(worktree.name)}\d*|{spare}", record.name):
+        return "its name is none this worktree's record can have"
+    for other in worktree.parent.parent.glob("*/*/.git"):
+        try:
+            if (other != worktree / ".git" and stat.S_ISREG(os.lstat(other).st_mode)
+                    and Path(other.read_text().removeprefix("gitdir:").strip()) == record):
+                return f"{other.parent} names it too"
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
+
+
+def _not_this_worktrees(clone: Path, worktree: Path) -> str | None:
+    """Why the record a session's ``.git`` pointer leads to is not this
+    worktree's, or None. A session writes its own pointer, so what it says
+    decides nothing: what is there does. A record that names the same session's
+    worktree at a path that is gone (a moved or restored data folder, another
+    computer's view of it) is its own."""
+    pointer = worktree / ".git"
+    name = _worktree_metadata_name(worktree)
+    records = clone / ".git" / "worktrees"
+    try:
+        said = pointer.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        said = ""
+    if said.startswith("gitdir:"):
+        named = Path(said.removeprefix("gitdir:").strip())
+        if os.path.realpath(named) != os.path.realpath(records / name) and os.path.lexists(named):
+            return f"its .git names {named}, which is not a record of this clone"
+    record = records / name
+    if name in ("", ".", "..") or record.is_symlink():
+        return f"{name!r} is not a record"
+    if not os.path.lexists(record):
+        return None
+    if record.is_dir() and not any(record.iterdir()):
+        return _claims(clone, worktree, record)
+    back = record / "gitdir"
+    if not back.is_symlink() and back.is_file():
+        other = Path(back.read_text(errors="replace").strip())
+        if (os.path.realpath(other) == os.path.realpath(pointer)
+                or (not os.path.exists(other) and other.parts[-3:] == pointer.parts[-3:])):
+            return None
+    return f"the record {name} does not name it back"
+
+
+def _require_own_record(clone: Path, worktree: Path) -> None:
+    """Refuse, before git or a mount uses it, a record that is not this
+    worktree's (:func:`_not_this_worktrees`)."""
+    why = _not_this_worktrees(clone, worktree)
+    if why:
+        raise WorkspaceError(f"{worktree}: {why}")
+
+
+def _unfit_to_write(clone: Path, worktree: Path, record: Path, wanted: dict[str, str]) -> str | None:
+    """Why a lost or partial record must not be written under *record*'s name."""
+    if record.is_symlink() or (os.path.lexists(record) and not record.is_dir()):
+        return "it is not a folder of its own"
+    for name, text in wanted.items():
+        entry = record / name
+        if os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file()
+                                       or entry.read_text(errors="replace") != text):
+            return f"its {name} is not what this worktree's would be"
+    return _claims(clone, worktree, record)
+
+
+def _write_new(folder: Path, files: dict[str, str]) -> None:
+    """Write *files* into *folder*, which must be a folder and no link: each
+    whole or not at all, and never over anything. Every write is made through
+    the folder as it was opened, so what is put at its path later gets none."""
+    held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, text in files.items():
+            temp = f".writing-{os.urandom(8).hex()}"
+            handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=held)
+            try:
+                with os.fdopen(handle, "w") as out:
+                    os.fchmod(out.fileno(), 0o644)     # as git's own
+                    out.write(text)
+                os.link(temp, name, src_dir_fd=held, dst_dir_fd=held)
+            finally:
+                os.unlink(temp, dir_fd=held)
+    finally:
+        os.close(held)
+
+
+def _heal_worktree_record(clone: Path, worktree: Path, branch: str, *,
+                          git_timeout: int = 600) -> bool:
+    """Write the record of *worktree* anew when *clone* has lost it (a
+    ``git worktree prune`` inside the session's own container removes it). Only
+    what is missing is written, so nothing that exists is changed, and no file
+    of the worktree is. True when something was written. Refused, with a
+    warning and nothing written, when the record could be another's."""
+    pointer = worktree / ".git"
+    try:
+        if not stat.S_ISREG(os.lstat(pointer).st_mode):
+            return False
+        said = pointer.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    records = clone / ".git" / "worktrees"
+    record = Path(said.removeprefix("gitdir:").strip())
+    if not said.startswith("gitdir:") or record.parent != records or record.name in ("", ".", ".."):
+        return False
+    # gitdir first: once it is there the record says whose it is.
+    wanted = {"gitdir": f"{pointer}\n", "commondir": "../..\n", "HEAD": f"ref: refs/heads/{branch}\n"}
+    with _spare_lock(clone):    # no spare is taken or built, no second repair runs
+        missing = [name for name in wanted if not os.path.lexists(record / name)]
+        # A repair that ended before the index was rebuilt is finished.
+        if not missing and os.path.lexists(record / "index"):
+            return False
+        why = _unfit_to_write(clone, worktree, record, wanted)
+        if why:
+            logger.warning("workspace: %s's record %s is not written: %s", worktree, record.name, why)
+            return False
+        rc, _, _ = _git_output(["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=clone)
+        if rc != 0:
+            raise WorkspaceError(f"{worktree} has lost its record and {branch} is not there to write it from")
+        record.mkdir(exist_ok=True)
+        _write_new(record, {name: wanted[name] for name in missing})
+        if not os.path.lexists(record / "index"):
+            # The index alone: the files stay as they are, and so does a merge
+            # or cherry-pick under way, which ``git reset`` would end.
+            _run_git(["read-tree", "HEAD"], cwd=worktree, timeout=git_timeout)
+        differs = len(_run_git(["--no-optional-locks", "status", "--porcelain"],
+                               cwd=worktree, timeout=git_timeout).splitlines())
+    logger.warning("workspace: %s had lost its record; written anew on %s (%s), %d path(s) differ from it",
+                   worktree, branch, ", ".join(missing) or "index", differs)
+    return True
+
+
 def create_worktree(
     managed_clone: Path,
     worktree_dir: Path,
@@ -1342,6 +1475,11 @@ def create_worktree(
             else:
                 worktree_dir.rmdir()
         else:
+            # Only a resume heals. A refresh resets and cleans a worktree it
+            # can read, so a fresh start leaves one without a record as it was.
+            if not refresh_existing:
+                _heal_worktree_record(managed_clone, worktree_dir, branch, git_timeout=git_timeout)
+            _require_own_record(managed_clone, worktree_dir)
             if refresh_existing:
                 _refresh_existing_worktree(
                     managed_clone,
@@ -1881,7 +2019,8 @@ def prepare_session_mounts(
             kept.add(id(repo))
             if repo.writable:  # its own folder, and what it commits into
                 worktree = _session_worktree_dir(worktrees_dir, session_name, _worktree_basename(repo.url))
-                _drop_locks_from_before(here / ".git" / "worktrees" / _worktree_metadata_name(worktree))
+                if not _not_this_worktrees(here, worktree):     # never another's locks
+                    _drop_locks_from_before(here / ".git" / "worktrees" / _worktree_metadata_name(worktree))
                 _drop_locks_from_before(here / ".git")
             return here
         _ensure_declared_local_repo(repo)
@@ -1936,6 +2075,11 @@ def prepare_session_mounts(
                 worktree, _worktree_basename(repo.url),
             )
             mounts[Ours(worktree)] = repo.mount
+            # The worktree's record names <worktree>/.git. With that file there
+            # inside the container too, ``git worktree prune`` run in the
+            # session finds nothing to take: without it, it removed the
+            # session's own record.
+            mounts[Ours(worktree / ".git")] = f"{worktree / '.git'}:ro"
             # Worktree's .git file points at an absolute host path inside the
             # managed clone — mount the clone at that same path (rw) so the
             # container can resolve it and so ``git add``/``commit`` can
@@ -1956,6 +2100,8 @@ def prepare_session_mounts(
             # ``prune``/``add``/``remove`` against siblings fails with EACCES.
             git_worktrees_dir = clone / ".git" / "worktrees"
             own_metadata_name = _worktree_metadata_name(worktree)
+            # Never another's record, whatever the worktree's pointer says.
+            _require_own_record(clone, worktree)
             # Guard the isolation boundary this mount pair establishes: the
             # read-write metadata mount is keyed on the registration NAME, so
             # if a sibling session's worktree resolves to the same name this

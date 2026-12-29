@@ -514,6 +514,9 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
         return "docker run host-terminal"
 
     monkeypatch.setattr(primer_renderer, "render_host_terminal_primer", lambda: "host primer")
+    # A host terminal prepares no worktree, so no worktree record can refuse it.
+    monkeypatch.setattr(server, "prepare_session_mounts",
+                        lambda *a, **k: pytest.fail("a host terminal reached the worktrees"))
     monkeypatch.setattr(server, "launch_session", fake_launch_session)
     monkeypatch.setattr(server.subprocess, "run", fake_subprocess_run)
     monkeypatch.setattr(
