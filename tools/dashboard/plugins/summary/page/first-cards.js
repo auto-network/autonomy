@@ -132,7 +132,7 @@
     h2.append(o.name ? 'Hello, ' + o.name + '. ' : 'Hello. ', el('span', 'fc_line', 'I\u2019m Auto.')); onward.type = 'button';
     onward.addEventListener('click', function (e) { e.stopPropagation(); if (o.met) o.met(); });
     hello.append(h2, el('p', 'fc_work', 'I work for you. Let\u2019s make something together.'), wait);
-    var t2 = el('h2', 'q'); t2.append(el('span', 'fc_line', 'Don\u2019t just search.'), ' ', el('span', 'fc_line', 'Create.')); title.append(t2);
+    title.hidden = true;          // the tasks speak for themselves
     // The page around it goes by arrow keys too; a blank keeps its own. A swipe that begins on a blank is the page's.
     grid.addEventListener('keydown', function (e) { if (e.target.tagName === 'INPUT') e.stopPropagation(); });
 
