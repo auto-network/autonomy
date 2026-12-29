@@ -208,7 +208,7 @@ autonomy.network.link-channel-key autonomy.network.link-grant autonomy.network.m
 autonomy.network.namespace-reservation autonomy.network.serve-cert
 autonomy.network.serve-zone autonomy.network.service-auth autonomy.network.service-auth-secret
 autonomy.network.service-target autonomy.org autonomy.org.bootstrap-allowlist autonomy.org.capability.install
-autonomy.org.capability.primer autonomy.org.fleet-reachability autonomy.org.harness.account
+autonomy.org.capability.primer autonomy.org.ended-computer autonomy.org.fleet-reachability autonomy.org.harness.account
 autonomy.org.ledger-event autonomy.org.member-profile autonomy.org.peer-subscription autonomy.org.primer
 autonomy.org.private-deletion autonomy.org.private-envelope autonomy.org.session-presence autonomy.org.session-runner
 autonomy.org.shared-folder autonomy.org.shared-folder-head autonomy.org.shared-folder-lease

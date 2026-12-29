@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from tools.network.relaykit.channel import HandshakeError
 from tools.network.session_control import (
     Scope,
     SessionControlError,
@@ -134,6 +135,13 @@ class OrgScope(Scope):
         if peer is None:
             raise MemberMessageError(
                 NOT_A_MEMBER, "the peer was not admitted by this organization's hello")
+        # Asked for every request, and every few seconds while the pair stands
+        # (session_control._close_revoked): a computer its member has removed
+        # meanwhile is let go.
+        try:
+            channel.authorize(client_pub)
+        except HandshakeError as exc:
+            raise MemberMessageError(NOT_A_MEMBER, str(exc)) from exc
         return {"org": admitted_org, "persona_pub": peer.persona_pub}
 
 

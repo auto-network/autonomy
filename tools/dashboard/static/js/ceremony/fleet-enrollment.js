@@ -112,6 +112,13 @@ async function deriveServingMachineSeed(seed, genesisId, machineId) {
   }, key, 256));
 }
 
+/** The public key the computer `machineId` shows in the organization
+ * `genesisId`: what a removal names. */
+export async function servingMachinePub(seed, genesisId, machineId) {
+  const serving = await deriveServingMachineSeed(seed, genesisId, machineId);
+  try { return await ed25519PublicHex(serving); } finally { serving.fill(0); }
+}
+
 async function ed25519PublicHex(seed) {
   const pkcs8 = new Uint8Array(PKCS8_ED25519_PREFIX.length + seed.length);
   pkcs8.set(PKCS8_ED25519_PREFIX, 0);

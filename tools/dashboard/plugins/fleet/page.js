@@ -347,12 +347,16 @@ function fleetPage() {
           const rotated = await delegateCeremony.rotateStorageDelegate(opened.seed, org.storage_delegate);
           if (rotated) delegates.push(rotated);
         }
+        // Its key in each organization, signed as out while the root is open.
+        const ended = await import('/static/js/ceremony/ended-computer.js');
+        const out = await ended.signEndedComputer(opened.seed, machine.machineId, window.fetch.bind(window));
         const kick = await import('/static/js/ceremony/fleet-kick.js');
         const signed = await kick.signFleetKick(opened, machine);
         await this._postJson('/api/fleet/machines/kick', {
           roster_entry: signed.roster_entry,
           delegates,
         });
+        await ended.storeEndedComputer(out, window.fetch.bind(window));
         this.confirmRemove = null;
         await this.load({ quiet: true });
       } catch (error) {

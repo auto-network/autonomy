@@ -1544,6 +1544,37 @@ async def kick_machine(request: Request) -> JSONResponse:
     })
 
 
+async def end_computer(request: Request) -> JSONResponse:
+    """POST /api/fleet/machines/ended: tell the person's organizations that a
+    computer of theirs is out (tools/dashboard/ended_in_organizations.py).
+
+    ``{}`` answers the organizations whose key for that computer the browser
+    derives; ``{machine_id, keys: {scope: key}}`` the records the persona
+    signs; ``{signed: [{setting_id, signature}]}`` stores them. An organization
+    that failed is named, for the page to say."""
+    from tools.dashboard import ended_in_organizations as ended
+
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    try:
+        if body == {}:
+            said = await asyncio.to_thread(ended.organizations)
+        elif isinstance(body, dict) and set(body) == {"machine_id", "keys"}:
+            said = await asyncio.to_thread(ended.records, body["machine_id"], body["keys"])
+        elif isinstance(body, dict) and set(body) == {"signed"}:
+            said = await asyncio.to_thread(ended.store, body["signed"])
+        else:
+            raise ValueError("body must be empty, or carry machine_id and keys, or signed")
+    except (ValueError, TypeError, KeyError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **said})
+
+
 async def deactivate_invite(request: Request) -> JSONResponse:
     """Disable the current invitation locally so no new admission request can
     arrive. The caller separately posts a ``link_revoke`` approval to tear the
@@ -1604,6 +1635,7 @@ async def reactivate_invite(request: Request) -> JSONResponse:
 ROUTES = [
     Route("/api/fleet/invitations/register", register_invite, methods=["POST"]),
     Route("/api/fleet/machines/kick", kick_machine, methods=["POST"]),
+    Route("/api/fleet/machines/ended", end_computer, methods=["POST"]),
     Route(
         "/api/fleet/invitations/deactivate", deactivate_invite, methods=["POST"]
     ),

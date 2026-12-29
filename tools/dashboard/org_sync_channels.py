@@ -311,13 +311,15 @@ def _claim_id_at(slug: str, record: dict | None, persona_pub: str) -> str | None
 
 
 def _callables(slug: str) -> dict[str, Callable]:
-    """The organization hello's membership callable for this dashboard's
-    *slug*: the member list of its own ledger
-    (org_member_channel.member_list, cached by ledger depth)."""
+    """What the organization's hello asks of this dashboard's *slug*: the
+    member list of its own ledger (org_member_channel.member_list, cached by
+    ledger depth), and which computers their members have removed."""
     from tools.network import org_member_channel
     from tools.network.ledger.store import org_ledger_db_path
 
-    return {"ledger_members": lambda: org_member_channel.member_list(org_ledger_db_path(slug))}
+    return {"ledger_members": lambda: org_member_channel.member_list(org_ledger_db_path(slug)),
+            "ended": lambda machine, persona: org_member_channel.ended_computer(
+                org_ledger_db_path(slug), machine, persona)}
 
 
 def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:
