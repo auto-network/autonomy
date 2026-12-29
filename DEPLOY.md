@@ -1,8 +1,8 @@
 # Deploying Autonomy — environment surface
 
-This repository is public. What may and may not be committed about client
-organizations, and how content is removed from history and from every
-published copy, is in `deploy/PUBLIC-REPO-CLEANSE.md`.
+This repository is public. Of a client organization, commit nothing beyond its
+name: no internal documents, ticket keys, hostnames or people's names. The same
+goes for the hostnames of your own machines.
 
 ## First-run initialization
 
@@ -686,9 +686,9 @@ images, so neither the bytes nor the digest match. Tags are not moved to new
 content: releases are pinned and signed by digest, so a moved tag would match
 neither its lock nor its signature.
 
-The reason to delete a release is to withdraw it: it leaked content that must not be
-public (as on 2026-10-02, see `deploy/PUBLIC-REPO-CLEANSE.md`), or it is
-broken or vulnerable and must not be installed. Withdrawing a release means
+The reason to delete a release is to withdraw it: it contains something that
+must not be public, or it is broken or vulnerable and must not be installed.
+Withdrawing a release means
 deleting its package versions and deleting its lock file from
 `deploy/releases/` in the same change, so that directory lists only releases
 that can be installed; git history keeps the withdrawn lock as the record.
