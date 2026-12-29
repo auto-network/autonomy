@@ -186,8 +186,10 @@ def test_the_bundle_holds_exactly_the_mounted_files_at_their_guest_paths(case, p
         "home/agent/.claude/CLAUDE.md", "home/agent/.codex/AGENTS.md", "startup.sh",
         "home/agent/.codex/config.toml", ".autonomy/launch.json",
         *(f"etc/autonomy/cap-bin/{s}" for s in shims),
+        *(["etc/autonomy/first-message.md"] if case == "codex" else []),
     }
     assert set(members) == expected
+    assert members.get("etc/autonomy/first-message.md", b"hello") == b"hello"
     assert members["home/agent/.claude/CLAUDE.md"] == primer.read_bytes()
     assert members["startup.sh"] == startup.read_bytes()
     # Excluded: the session disk and transcripts, the tracker and its masks,

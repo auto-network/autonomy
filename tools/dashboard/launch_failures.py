@@ -41,6 +41,8 @@ KINDS: dict[str, tuple[str, str | None]] = {
                          "this computer, so it wasn't started. It starts on a computer that has it.", None),
     "tools-not-ready": ("The tools your sessions work with could not be prepared. Start this one "
                         "again in a moment.", None),
+    "first-message-too-long": ("The first message is too long for Codex: 128 KB at most. Shorten it, or put "
+                               "it in a note and name the note.", None),
     "assistant-ended": ("Its assistant ended as soon as it had started.", None),
     "assistant-none": ("No assistant is signed in on this computer yet. Sign in to one, then start "
                        "this session again.", NEEDS_ASSISTANT),

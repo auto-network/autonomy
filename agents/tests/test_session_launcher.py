@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -3230,7 +3231,7 @@ def test_codex_interactive_takes_its_first_message_as_the_launch_prompt(
     """Codex 0.157 draws a provisional input line before its daemon is
     installed; a pasted first message was discarded (auto-1003-141631). The
     message is the TUI's positional prompt instead, after a resume id."""
-    message = "Session x started in workspace y.\nSecond line."
+    message = LONG_MESSAGE
     _run(output_dir=str(tmp_path / "a"), harness="codex", initial_message=message)
     _run(
         output_dir=str(tmp_path / "b"),
@@ -3238,9 +3239,50 @@ def test_codex_interactive_takes_its_first_message_as_the_launch_prompt(
         resume_uuid="12345678-1234-1234-1234-123456789abc",
         initial_message=message,
     )
-    fresh, resumed = captured_run[0], captured_run[1]
-    assert fresh[-1] == message
-    assert resumed[-3:] == ["resume", "12345678-1234-1234-1234-123456789abc", message]
+    for command, folder, before in (
+            (captured_run[0], "a", []),
+            (captured_run[1], "b", ["resume", "12345678-1234-1234-1234-123456789abc"])):
+        kept = tmp_path / folder / ".first-message.md"
+        # tmux takes no command longer than about 16 KB: the message isn't in it.
+        assert len(shlex.join(command)) < 16_000 and "umlauts" not in shlex.join(command)
+        assert any(str(kept) in part and session_launcher.FIRST_MESSAGE_DST in part for part in command)
+        assert kept.read_text(encoding="utf-8") == message
+        got = _as_the_session_runs_it(command, kept, tmp_path)
+        assert got[0] == "--no-alt-screen" and got[-2:] == ["--", message]
+        assert got[:-2][len(got) - 2 - len(before):] == before
+
+
+#: 64 KB, with everything a shell or a program could take for its own.
+LONG_MESSAGE = ("--help -x $(id) `id` ${HOME} \"double\" 'single' \\ back\\n %s \u201eumlauts\u201c \u00e4\u00f6\u00fc\u00df \u2713\n\n\t* tab\n"
+                * 600)[:60_000] + "\nthe end\n\n"
+
+
+def _as_the_session_runs_it(command, kept, tmp_path) -> list[str]:
+    """The arguments codex gets when the container runs *command*'s last part."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "codex").write_text(f"#!{sys.executable}\nimport json, sys\njson.dump(sys.argv[1:], open({str(tmp_path / 'argv')!r}, 'w'))\n")
+    (bin_dir / "codex").chmod(0o755)
+    argv = [part.replace(session_launcher.FIRST_MESSAGE_DST, str(kept))
+            for part in _harness_argv(command, "session-widgets")]
+    # Not subprocess.run: the launch's own is a stand-in here.
+    assert subprocess.Popen(argv, env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}).wait(30) == 0
+    return json.loads((tmp_path / "argv").read_text())
+
+
+@pytest.mark.parametrize("resume_uuid", [None, "12345678-1234-1234-1234-123456789abc"])
+def test_a_first_message_no_program_could_take_says_so(tmp_path, fake_creds, fake_crosstalk, captured_run, resume_uuid):
+    from tools.dashboard import launch_failures
+
+    longest = "\u00e4" * (session_launcher.MAX_ARGUMENT_BYTES // 2) + "x"
+    _run(output_dir=str(tmp_path / "fits"), harness="codex", initial_message=longest, resume_uuid=resume_uuid)
+    assert _as_the_session_runs_it(captured_run[0], tmp_path / "fits" / ".first-message.md", tmp_path)[-1] == longest
+    for message in (longest + "x", "x" * 200_000):
+        with pytest.raises(launch_failures.LaunchFailure, match="too long for Codex") as failed:
+            _run(output_dir=str(tmp_path / "no"), harness="codex", initial_message=message, resume_uuid=resume_uuid,
+                 detach=False)
+        assert launch_failures.told(failed.value)["kind"] == "first-message-too-long"
+    assert len(captured_run) == 1
 
 
 def test_fetch_origin_repos_only_owners_mapped_in_the_org(monkeypatch):

@@ -2160,6 +2160,31 @@ def _grok_common_args(profile: GrokLaunchProfile, *, resume_uuid: str | None,
     return args
 
 
+#: Where a container and a microVM session alike find the first message.
+FIRST_MESSAGE_DST = "/etc/autonomy/first-message.md"
+#: The kernel takes no single argument longer than this, its end included.
+MAX_ARGUMENT_BYTES = 128 * 1024 - 1
+
+
+def _keep_first_message(run_dir, message: str) -> Path:
+    """The first message as a file for the session. Not on the start command:
+    tmux takes no command longer than about 16 KB."""
+    from tools.dashboard import launch_failures
+
+    data = message.encode("utf-8")
+    if len(data) > MAX_ARGUMENT_BYTES:
+        raise launch_failures.LaunchFailure("first-message-too-long")
+    return write_in_run_dir(run_dir, ".first-message.md", data)
+
+
+def _with_first_message(argv: list[str]) -> list[str]:
+    """*argv* started with the first message as its last argument, read word
+    for word inside the session. ``--``: it may begin with a dash."""
+    script = (f"m=$(cat {FIRST_MESSAGE_DST} && printf x) || exit 1; "
+              'exec "$@" -- "${m%x}"')
+    return ["sh", "-c", script, "first-message", *argv]
+
+
 def grok_launch_script(
     profile: GrokLaunchProfile,
     *,
@@ -2368,6 +2393,7 @@ def build_mount_plan(
     capabilities=(),
     global_claude_md=None,
     startup_script=None,
+    first_message=None,
     allow_docker_socket: bool = False,
     gh_broker: bool = False,
 ):
@@ -2381,8 +2407,8 @@ def build_mount_plan(
     are delivered into the private ramfs (:func:`deliver_signins`).
 
     include_capabilities gates the capability/shim/skill block (launch_session
-    only; the CLI does not mount capabilities). global_claude_md/startup_script
-    are present only for launch_session. allow_docker_socket is the host-terminal
+    only; the CLI does not mount capabilities). global_claude_md/startup_script/
+    first_message are present only for launch_session. allow_docker_socket is the host-terminal
     carve-out; only launch_session(host_terminal=True) passes it.
     """
     from agents.mount_plan import MountPlan, mount_spec
@@ -2464,6 +2490,8 @@ def build_mount_plan(
         plan.set(own(global_claude_md, "/home/agent/.codex/AGENTS.md:ro"))
     if startup_script is not None:
         plan.set(own(startup_script, "/startup.sh:ro"))
+    if first_message is not None:
+        plan.set(own(first_message, f"{FIRST_MESSAGE_DST}:ro"))
 
     # Asked while nobody else has the directory: _refuse_a_live_predecessor.
     for spec in plan.specs():
@@ -3060,12 +3088,16 @@ def prepare_launch(
     # (fetch-origin, push-signed, the gh broker); a session holds no GitHub
     # credential of its own.
     github_via_dashboard = bool(github_repos)
+    first_message = (
+        _keep_first_message(run_dir, initial_message)
+        if initial_message and harness == "codex" and prompt is None else None)
     plan, shim_env = build_mount_plan(
         run_dir=run_dir,
         sessions_dir=sessions_dir,
         harness=harness,
         working_dir=working_dir,
         caller_mounts=mounts,
+        first_message=first_message,
         org=(metadata or {}).get("org"),
         include_capabilities=True,
         capabilities=capabilities,
@@ -3331,13 +3363,11 @@ def prepare_launch(
                     resume_uuid,
                 )
                 codex_args += ["resume", m.group(1) if m else resume_uuid]
-            if initial_message:
-                # The TUI submits its positional prompt as the first turn
-                # once it is ready, so the message cannot be typed into a
-                # screen that is still drawing (Codex 0.157 shows a
-                # provisional input line before its daemon is installed).
-                codex_args.append(initial_message)
-            command = [*codex_args]
+            # The TUI submits its positional prompt as the first turn
+            # once it is ready, so the message cannot be typed into a
+            # screen that is still drawing (Codex 0.157 shows a
+            # provisional input line before its daemon is installed).
+            command = _with_first_message(codex_args) if first_message else codex_args
 
     if command_override is not None:
         command = command_override
@@ -3459,7 +3489,9 @@ def launch_session(
                     ``/workspace/output/.setup-exit``; log in ``.setup.log``.
         initial_message: Interactive Codex only — the first message, passed
                     as the TUI's positional prompt so Codex submits it itself
-                    once it is ready, instead of the dashboard pasting it.
+                    once it is ready, instead of the dashboard pasting it. It
+                    travels in a file (FIRST_MESSAGE_DST); one longer than
+                    MAX_ARGUMENT_BYTES raises LaunchFailure.
         network_host: True (default) runs the container with ``--network=host``
                     so localhost:8080 reaches the host dashboard directly.
                     Set False to use the default bridge network; the launcher
