@@ -6,8 +6,9 @@ const page = require('./served.cjs').page, app = fs.readFileSync(path.resolve(__
 const keep = app.slice(app.indexOf('function _frontPagePlace()'), app.indexOf('function navigateTo(path'));      // the app's own reader
 const ask = id => ({id, ask: 'Question ' + id + '?', why: 'w', default: 'y', detail: [{id: 'd', type: 'text', title: 'Why', body: Array(30).fill('A paragraph long enough to have to be scrolled past on a phone.')}], ref: {kind: 'session', ref: 's@a'}, options: [{id: 'y', label: 'Yes', then: {title: 'Doing it', steps: []}}]});
 const topics = kind => 'abcd'.split('').filter(t => !(kind === 'no-section' && t === 'c')).map(id => ({id, label: 'A section by name ' + id, title: 'Section ' + id, now: '', source: {kind: 'session', ref: 's@a'}, asks: [1, 2, 3].map(n => ask(id + n)).filter(a => !(kind === 'no-card' && a.id === 'c2'))}));
-const inner = kind => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: 'a'},
-  orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [], topics: topics(kind)}]}) + ';window.glides=[];(S=>{Element.prototype.scrollTo=function(o){if(this.classList.contains("topics"))glides.push(o.behavior);return S.apply(this,arguments)}})(Element.prototype.scrollTo);window.bad=[];addEventListener("error",e=>bad.push(e.message));window.SUMMARY_TRANSPORT={}</script>' + page;
+const board = kind => kind === 'new' ? {onboarding: {state: 'ready', name: 'Robin', figure: 'flame', ref: 's@a'}} : {};       // a new user, who has Auto's cards
+const inner = kind => '<!doctype html><meta name="viewport" content="width=device-width"><script>window.FIXTURE=' + JSON.stringify({version: 'x', generated_at: '2026-12-22T22:00:00Z', selected: {org: 'o', topic: kind === 'new' ? 'quiet' : 'a'},
+  orgs: [{id: 'o', name: 'Library', updated_at: '2026-12-22T22:00:00Z', messages: [], ...board(kind), topics: kind === 'new' ? [{id: 'quiet', label: 'All', title: 'Nothing waiting', now: '', source: {kind: 'session', ref: ''}, asks: []}] : topics(kind)}]}) + ';window.glides=[];(S=>{Element.prototype.scrollTo=function(o){if(this.classList.contains("topics"))glides.push(o.behavior);return S.apply(this,arguments)}})(Element.prototype.scrollTo);window.bad=[];addEventListener("error",e=>bad.push(e.message));window.SUMMARY_TRANSPORT={}</script>' + page;
 const outer = kind => `<!doctype html><meta name="viewport" content="width=device-width"><style>*{margin:0}</style><script>${keep};window.SUMMARY_VIEW=1;try{window.FRONT_PAGE_PLACE=JSON.parse(sessionStorage.place||'null')}catch(e){}</script>
   <iframe id="summary-frame" src="/in/${kind}" style="border:0;width:100vw;height:100vh"></iframe>`;
 const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/html; charset=utf-8'); const [, a, b] = q.url.split('/'); r.end(a === 'in' ? inner(b) : outer(a)); });
@@ -33,6 +34,14 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await go('no-section', w, h); p = await place(); out[n + 'the section is gone: as usual'] = p.topic === 'a' && !p.open;
       await t.js(`sessionStorage.place='{"org":7,"topic":{},"at":"x","open":true}'`); await go('all', w, h); out[n + 'nonsense: as usual'] = (await place()).topic === 'a' && await t.js(`${W}.bad.length`) === 0;
     }
+    // a new user comes back to Auto's cards, to the one they left; on a phone these stand where the overview stands
+    const top = () => t.js(`(d=>{const c=[...d.querySelectorAll('.card')].find(c=>!c.inert);return c?c.dataset.id:''})(${W}.document)`);
+    await t.js(`sessionStorage.clear()`); await go('new', 402, 874); out['new: Auto\u2019s card first'] = await top() === 'board:hello';
+    await t.js(`sessionStorage.place=JSON.stringify(_frontPagePlace().front)`); await go('new', 402, 874); out['new: it is there again when they come back'] = await top() === 'board:hello';
+    await t.js(`${W}.document.querySelector('.board_ .acts .opt').click()`); await t.wait(1300); const second = await top(); out['new: the next card is another one'] = !!second && second !== 'board:hello';
+    await t.js(`sessionStorage.place=JSON.stringify(_frontPagePlace().front)`); await go('new', 402, 874); out['new: and so is the card they left'] = await top() === second;
+    await t.js(`sessionStorage.place='{"org":"o","topic":"quiet","card":null}'`); await go('new', 402, 874); out['new: whoever had an empty section sees Auto\u2019s cards as well'] = await top() === 'board:hello';
+    await go('all', 402, 874); out['new: once the onboarding is over, the page opens as usual'] = (await place()).topic === 'a' && !!await top() && await t.js(`${W}.bad.length`) === 0;
     const failed = Object.entries(out).filter(([, ok]) => ok !== true);
     assert.deepEqual(failed, [], JSON.stringify(out));
     console.log('PASS front page place (' + Object.keys(out).length + ' checks)');
