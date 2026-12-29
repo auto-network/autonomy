@@ -346,6 +346,16 @@ def member_set_ids() -> frozenset[str]:
     Other computers are served by the connector's process, which runs no
     plugin and so knows none of their sets by itself. They are read in here,
     once; a failure ends the reply rather than sending what may be private."""
+    kept = kept_from_members()
+    from tools.graph.schemas.registry import SCHEMAS
+
+    return frozenset(key.split("#", 1)[0] for key in SCHEMAS) - kept
+
+
+def kept_from_members() -> frozenset[str]:
+    """The settings sets that only a person's own computers exchange. Nothing
+    of them goes to another member's computer, and nothing of them is taken
+    from one (:func:`member_may_change`)."""
     global _plugin_sets_known
     if not _plugin_sets_known:
         from tools.dashboard.plugin_api.loader import register_all_schemas
@@ -353,9 +363,23 @@ def member_set_ids() -> frozenset[str]:
         register_all_schemas()
         _plugin_sets_known = True
     from tools.graph.schemas import own_computers_only_set_ids
-    from tools.graph.schemas.registry import SCHEMAS
 
-    return frozenset(key.split("#", 1)[0] for key in SCHEMAS) - own_computers_only_set_ids()
+    return own_computers_only_set_ids()
+
+
+def _touches_kept_set(conn, mutation) -> bool:
+    """Whether *mutation* writes or deletes a row of :func:`kept_from_members`,
+    by the set it names or by the id of a row that is stored here."""
+    kept = kept_from_members()
+    values = dict(mutation.values)
+    if mutation.address[0] in kept or values.get("set_id") in kept:
+        return True
+    if mutation.tombstone:
+        row_id = str(mutation.address[4]).rpartition(":")[2] if len(mutation.address) > 4 else None
+    else:
+        row_id = values.get("id")
+    stored = conn.execute("SELECT set_id FROM settings WHERE id=?", (row_id,)).fetchone()
+    return stored is not None and stored[0] in kept
 
 
 _plugin_sets_known = False
@@ -451,11 +475,14 @@ def member_may_change(conn, mutation) -> bool:
     """Whether another member's computer may write or delete what *mutation*
     names. What belongs to a source that they aren't given (a session: its own
     row, its words, summaries, files and links) is neither changed, added to
-    nor ended by them. What names a source this store doesn't have is taken as
-    before: the source may still be on its way."""
+    nor ended by them, and neither is a setting of :func:`kept_from_members`.
+    What names a source this store doesn't have is taken as before: the source
+    may still be on its way."""
     table, address, values = mutation.table, mutation.address, dict(mutation.values)
     if table in STAYING_TABLES:
         return False
+    if table == "settings":
+        return not _touches_kept_set(conn, mutation)
     if table == "sources":
         if not mutation.tombstone and values.get("type") not in MEMBER_SOURCE_TYPES:
             return False                     # nor do they send one of that kind

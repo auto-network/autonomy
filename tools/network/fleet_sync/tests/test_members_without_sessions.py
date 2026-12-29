@@ -189,6 +189,87 @@ def test_the_sealed_org_root_key_goes_to_no_other_member(tmp_path, seeded):
         assert {r[0] for r in conn.execute("SELECT set_id FROM settings")} == {"autonomy.workspace"}
 
 
+def _setting(member, identity: str, set_id: str, key: str) -> None:
+    db = GraphDB(member.alpha)
+    try:
+        _insert_setting(db.conn, identity=identity, set_id=set_id, key=key, state="raw")
+        db.conn.commit()
+    finally:
+        db.close()
+
+
+SETTINGS = "SELECT id, set_id, payload FROM settings ORDER BY id"
+
+
+@pytest.mark.parametrize("by_id", [None, "supersedes", "excludes"])
+def test_nothing_from_another_member_deletes_the_sealed_org_root_key(tmp_path, by_id):
+    """Neither by its address nor by the id of its row, and what else came
+    with it is taken in. It is not asked for again."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), _sends_everything(Member(tmp_path, "friend", bob, members))
+    _setting(home, "org-key", NETWORK_ORG_KEY_SET_ID, "ours")
+    if by_id is None:
+        _setting(friend, "org-key", NETWORK_ORG_KEY_SET_ID, "ours")
+    else:
+        _setting(friend, "org-key", "autonomy.workspace", "ours")
+        _sql(friend, f"UPDATE settings SET {by_id}='another'")
+    _sql(friend, "DELETE FROM settings")
+    _setting(friend, "ws", "autonomy.workspace", "workshop")
+    _from(home, friend)
+    held = [("org-key", NETWORK_ORG_KEY_SET_ID, "{}"), ("ws", "autonomy.workspace", "{}")]
+    assert _sql(home, SETTINGS) == held
+    assert position(home, friend) >= _sql(friend, "SELECT MAX(timestamp_ns) FROM fleet_sync_transactions")[0][0]
+    _from(home, friend)
+    assert _sql(home, SETTINGS) == held
+
+
+@pytest.mark.parametrize("seeded", [True, False], ids=["changes", "the first, whole one"])
+@pytest.mark.parametrize("set_id", [NETWORK_ORG_KEY_SET_ID, "session.ask"])
+def test_no_row_of_ones_own_is_taken_from_another_member(tmp_path, seeded, set_id):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members, seeded=seeded), _sends_everything(Member(tmp_path, "friend", bob, members))
+    _setting(friend, "theirs", set_id, "pelican")
+    _setting(friend, "ws", "autonomy.workspace", "workshop")
+    _from(home, friend)
+    assert _sql(home, SETTINGS) == [("ws", "autonomy.workspace", "{}")]
+    assert "pelican" not in _everything(home)
+
+
+def test_another_members_row_takes_no_id_of_the_sealed_org_root_key(tmp_path):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members)
+    _setting(home, "org-key", NETWORK_ORG_KEY_SET_ID, "ours")
+    _setting(friend, "org-key", "autonomy.workspace", "workshop")
+    _from(home, friend)
+    assert _sql(home, SETTINGS) == [("org-key", NETWORK_ORG_KEY_SET_ID, "{}")]
+
+
+@pytest.mark.parametrize("seeded", [True, False], ids=["changes", "the first, whole one"])
+def test_ones_own_computers_go_on_sharing_the_sealed_org_root_key(tmp_path, seeded):
+    """A second computer gets it, also one that asked a member first; it gets
+    the one that replaces it; and a deletion of one's own arrives."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members, second_seeded=seeded)
+    friend = Member(tmp_path, "friend", bob, members)
+    _setting(home, "org-key", NETWORK_ORG_KEY_SET_ID, "ours")
+    _insert(home.alpha, "note-after", "after")
+    _from(friend, home)
+    _from(second, friend)
+    assert _has(second.alpha, "note-after") and _sql(second, SETTINGS) == []
+    _from(second, home, as_member=False)
+    assert _sql(second, SETTINGS) == [("org-key", NETWORK_ORG_KEY_SET_ID, "{}")]
+    _sql(home, """UPDATE settings SET payload='{"new": 1}'""")
+    _from(second, home, as_member=False)
+    assert [json.loads(r[2]) for r in _sql(second, SETTINGS)] == [{"new": 1}]
+    _sql(home, "DELETE FROM settings")
+    _from(second, home, as_member=False)
+    assert _sql(second, SETTINGS) == []
+
+
 def test_the_process_that_serves_others_knows_the_plugins_sets():
     """It runs no plugin. Not knowing what a set declares, it would send it."""
     goes = set(subprocess.run(
@@ -929,3 +1010,10 @@ def test_who_wrote_a_row_is_stored_as_it_was_sent(tmp_path, monkeypatch):
     with sqlite3.connect(second.alpha) as conn:
         assert conn.execute("SELECT persona_id FROM sources WHERE id = 'n'").fetchone() == ("cd" * 32,)
         assert conn.execute("SELECT persona_id FROM note_comments").fetchall() == [("ef" * 32,)]
+
+
+def test_a_host_is_given_no_set_that_stays_with_one_person():
+    """So a host has nothing to ask about when a member's computer delivers."""
+    from tools.network.fleet_sync.projection import host_set_ids, kept_from_members
+
+    assert host_set_ids() and not host_set_ids() & kept_from_members()

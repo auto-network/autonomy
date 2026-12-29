@@ -7,7 +7,8 @@ importing there. It also imports the relay connections the host opens (the
 join channel's viewer, each organization's connector), so a third-party
 module missing from the image fails the build, not the first join. And it
 founds a ledger in a temporary store, so every module an append writes
-through (the graph database) is in the image too.
+through (the graph database) is in the image too. Last, a row that another
+member's computer delivers is taken in the way the host's own scheduler does.
 
     python3 -m tools.fleet.hostsvc.smoke
 """
@@ -16,6 +17,31 @@ import asyncio
 import json
 import sys
 import tempfile
+
+
+def takes_from_a_member(tmp: str) -> int:
+    """How many rows of one another member's computer delivers land here."""
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from tools.fleet.hostsvc.fleet_runtime import HostFleetRuntime
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync.codec import Mutation
+    from tools.network.fleet_sync.compaction import AuthoredMutation
+    from tools.network.fleet_sync_scheduler import FleetSyncScheduler, SQLiteFleetSyncStore
+
+    path = Path(tmp) / "member.db"
+    db = GraphDB.create_org_db("member", path=path)
+    db.activate_fleet_sync_writers("44" * 32)
+    db.close()
+    runtime = HostFleetRuntime(SimpleNamespace(served={}), None, orgs_dir=tmp, folders_root=f"{tmp}/folders")
+    scheduler = FleetSyncScheduler(runtime.config())
+    ended = Mutation("settings", ("autonomy.workspace", 1, "smoke", "raw", "base"), time.time_ns(), True)
+    applied, _ignored = SQLiteFleetSyncStore(path).apply_many(
+        [([AuthoredMutation("55" * 32, "smoke", 0, ended)], True)],
+        from_member=scheduler.from_member(SimpleNamespace(org="33" * 32), "55" * 32))[0]
+    return applied
 
 
 def main() -> int:
@@ -58,8 +84,12 @@ def main() -> int:
             found_org_ledger(store, org_id=str(uuid.uuid4()), org_root=KeyPair.generate(),
                              personal_root_seed=os.urandom(32), now=int(time.time() * 1000))
             events = len(list(store.events()))
+        taken = takes_from_a_member(tmp)
     if (status, body.get("refusal")) != (404, "no-such-session"):
         print(f"hostsvc smoke: unexpected answer {status} {body}", file=sys.stderr)
+        return 1
+    if taken != 1:
+        print("hostsvc smoke: a member's row wasn't taken in", file=sys.stderr)
         return 1
     print(f"hostsvc smoke: Python {sys.version.split()[0]}, {len(routes)} routes, dispatch answers, "
           f"ledger appends ({events} events)")

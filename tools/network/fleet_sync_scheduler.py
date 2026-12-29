@@ -3625,6 +3625,16 @@ class FleetSyncScheduler:
         admitted = channel.admitted(peer_pub) if channel is not None else None
         return admitted is not None and admitted.persona_pub == channel.persona_pub
 
+    def from_member(self, org_channel, peer_pub: str) -> bool:
+        """Whether what *peer_pub* delivers on *org_channel* (None: the personal
+        route) comes to a person's computer from another person's. The
+        organization's hello admits no computer of one's own person
+        (OrgFleetAuthenticator._verify_peer). Never on a host: it stands for
+        nobody and holds nothing of a person's own (Projection.HOST), and its
+        image can't read what the dashboard's plugins declare."""
+        return (org_channel is not None and not self._org_only
+                and not self._own_person(org_channel.org, peer_pub))
+
     def _own_computers(self) -> frozenset[str]:
         """The keys of this person's computers, each of which writes under its
         own (an entry's origin), those no longer in use included."""
@@ -6022,7 +6032,7 @@ class FleetSyncScheduler:
             # How far each member's computer has given it is kept beside the
             # position and claimed to that one alone, so that it doesn't send
             # it again in every round.
-            from_member = org_channel is not None and not self._own_person(org_channel.org, machine_pub)
+            from_member = self.from_member(org_channel, machine_pub)
             own_origins = self._own_computers() if from_member else frozenset()
             # In an organization's store: whose computers wrote what arrives.
             own = self._own_computers() if scope != "personal" and not self._org_only else None
