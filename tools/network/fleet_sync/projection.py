@@ -207,6 +207,9 @@ def _prefix_end(prefix: bytes) -> bytes:
 SOURCE_BOUND_TABLES = ("thoughts", "derivations", "claims", "captures", "attachments",
                        "note_comments", "note_versions", "note_reads")
 
+#: Of those, what is said in a source, and its files.
+WORD_TABLES = ("thoughts", "derivations", "claims", "captures", "attachments")
+
 #: Of those, the ones whose row may name no source and is then the
 #: organization's: a file kept for itself. A claim or a captured thought
 #: without a source is somebody's words, so it stays.
@@ -258,7 +261,7 @@ def keep_what_stays_here(conn) -> None:
     # What still hangs on a source that was deleted earlier: its kind can't be
     # told any more. One that is only on its way has no deletion.
     there = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for table in ("thoughts", "derivations", "claims", "captures", "attachments"):
+    for table in WORD_TABLES:
         if table not in there or "fleet_sync_catalog" not in there:
             continue
         for (named,) in conn.execute(
@@ -393,7 +396,7 @@ def member_admits(conn, table: str, row: Mapping[str, object]) -> bool:
     if table in STAYING_TABLES:
         return False
     if table == "sources":
-        return row.get("type") in MEMBER_SOURCE_TYPES and not _stays_here(conn, row.get("id"))
+        return row.get("type") in MEMBER_SOURCE_TYPES and not stays_here(conn, row.get("id"))
     if table == "settings":
         return row.get("set_id") in member_set_ids()
     if table in _POINTING or table in SOURCE_BOUND_TABLES:
@@ -406,7 +409,7 @@ def member_admits(conn, table: str, row: Mapping[str, object]) -> bool:
     return True
 
 
-def _stays_here(conn, named: object, *, shortened: bool = False) -> bool:
+def stays_here(conn, named: object, *, shortened: bool = False) -> bool:
     """Whether *named* is the id of a source that no other member is given, or
     with *shortened* the beginning of one."""
     source_id = str(named).partition("@")[0]
@@ -414,6 +417,34 @@ def _stays_here(conn, named: object, *, shortened: bool = False) -> bool:
         return conn.execute(f"SELECT 1 FROM {STAYS_HERE_TABLE} WHERE id >= ? AND id < ? || '~' LIMIT 1",
                             (source_id, source_id)).fetchone() is not None
     return conn.execute(f"SELECT 1 FROM {STAYS_HERE_TABLE} WHERE id = ?", (source_id,)).fetchone() is not None
+
+
+def kept_ids_named_by(conn, mutation, told: set) -> list[str]:
+    """The ids in :data:`STAYS_HERE_TABLE` that *mutation*'s row hangs on or
+    points to. For a beginning, one that has its row still: one is enough for
+    :func:`stays_here`. *told* holds the names already asked for."""
+    table, values = mutation.table, dict(mutation.values)
+    if table in SOURCE_BOUND_TABLES:
+        names = [values.get("source_id")]
+    elif table in _POINTING:
+        names = [values.get(name) for name, _kind in _POINTING[table]]
+    else:
+        return []
+    found = []
+    for name in names:
+        source_id = str(name or "").partition("@")[0]
+        shortened = table in _MAY_SHORTEN and len(source_id) < 36
+        if not source_id or (source_id, shortened) in told:
+            continue
+        told.add((source_id, shortened))
+        if shortened:
+            found += [row[0] for row in conn.execute(
+                f"SELECT k.id FROM {STAYS_HERE_TABLE} k JOIN sources s ON s.id = k.id "
+                f"WHERE k.id >= ? AND k.id < ? || '~' AND s.type NOT IN ({_MEMBER_TYPES_SQL}) LIMIT 1",
+                (source_id, source_id))]
+        elif stays_here(conn, source_id):
+            found.append(source_id)
+    return found
 
 
 def member_may_change(conn, mutation) -> bool:
@@ -438,7 +469,7 @@ def member_may_change(conn, mutation) -> bool:
         named = [values.get("source_id"), held[0] if held else None]
     else:
         return True
-    return not any(_stays_here(conn, name, shortened=table in _MAY_SHORTEN) for name in named if name is not None)
+    return not any(stays_here(conn, name, shortened=table in _MAY_SHORTEN) for name in named if name is not None)
 
 
 def _ended_by(conn, source_id: object) -> str | None:
@@ -474,7 +505,7 @@ def taken_in(conn, mutation, origin: str, *, from_member: bool, own: frozenset[s
         return None
     source_id = mutation.address[0]
     if dict(mutation.values).get("type") in MEMBER_SOURCE_TYPES:
-        if _stays_here(conn, source_id):
+        if stays_here(conn, source_id):
             return False
         # What one deleted oneself isn't brought back by another member: which
         # kind it was can't be told where only the deletion arrived.
