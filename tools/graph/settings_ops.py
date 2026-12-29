@@ -4597,6 +4597,22 @@ def _assert_allows_resolution_layers(target: dict) -> None:
         )
 
 
+def written_by(set_id: str, key: str, *, org: str | None) -> list[tuple[str | None, Any]]:
+    """``(persona, payload)`` of each row a value is resolved from, overrides
+    and exclusions among them, as one look at the store saw them. The persona
+    is None for an unsigned row, "" for one whose signer names none. Raises
+    when the store can't be read."""
+    db = _open_read(org, set_id)
+    try:
+        return [
+            (r["terminal_persona"] or (None if r["signing_key"] is None else ""), json.loads(r["payload"] or "null"))
+            for r in db.conn.execute(
+                "SELECT signing_key, terminal_persona, payload FROM settings"
+                " WHERE set_id = ? AND key = ? AND deprecated = 0", (set_id, key))]
+    finally:
+        db.close()
+
+
 def layers_for(set_id: str, key: str, *, org: str | None) -> dict:
     """Every stored row behind one resolved value, and what each contributes.
 

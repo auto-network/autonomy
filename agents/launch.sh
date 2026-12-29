@@ -78,7 +78,7 @@ fi
 echo "    Auth: $AUTH_MODE"
 
 if ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
-    echo "ERROR: Docker image '$IMAGE' not found. Run agents/build.sh first." >&2
+    echo "ERROR: the image '$IMAGE' is not on this computer. A workspace's own is built when a session starts in it; a base image by agents/build.sh." >&2
     exit 1
 fi
 

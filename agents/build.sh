@@ -11,7 +11,9 @@
 # --from-settings skips the base family entirely and builds the
 # per-workspace <org>/<workspace-id> images from their
 # autonomy.workspace.provision rows (agents/image_builder.py) — the
-# always-works manual path behind the dashboard's build worker.
+# manual path behind the dashboard's build worker. Another member's recipe is
+# built when somebody starts the workspace, or by its name:
+# python -m agents.image_builder --org ORG --workspace ID
 #
 # Always builds both autonomy-session (base) and autonomy-session-platform
 # (base + Python deps). Docker layer cache makes repeat builds near-instant
