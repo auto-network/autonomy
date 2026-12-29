@@ -5598,6 +5598,15 @@ def _refuse_organization_delete(db, org, row) -> None:
     set_id, key = row["set_id"], row["key"]
     if organization_secret_kind(set_id, int(row["schema_revision"])) != SECRET:
         return
+    from tools.data_paths import LOCAL_STORE_KEYS
+    from tools.graph.schemas.org_ledger_event import ORG_LEDGER_EVENT_SET_ID
+
+    # Where there is no ledger it was written unsigned (_envelope_columns) and
+    # is deleted unsigned. Asked here and not of store_genesis_id, which takes
+    # an error for "no ledger": here an error raises, and nothing goes.
+    if org is None or org in LOCAL_STORE_KEYS or db.conn.execute(
+            "SELECT 1 FROM settings WHERE set_id = ? LIMIT 1", (ORG_LEDGER_EVENT_SET_ID,)).fetchone() is None:
+        return
     prepared = prepare_signer(db, org)
     if prepared.context is None or prepared.fold is None:
         raise SettingsSignerRefused(org or "personal", set_id, key, REFUSED_UNSIGNED)

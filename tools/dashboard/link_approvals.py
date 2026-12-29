@@ -1411,14 +1411,18 @@ async def _execute_share_link_revoke_tunnel(row: dict, decision: dict) -> dict:
     if not reply.get("ok") and "unknown link" not in (reply.get("error") or ""):
         return _fail(reply.get("error", "the registry refused the revoke"))
     cleanup = _drop_cached_grant(token, org)
-    if not cleanup["grant_cleanup"] or not cleanup["key_cleanup"]:
+    if not cleanup["grant_cleanup"]:
         return {
             "ok": False, "token_prefix": token[:8],
+            "error": "The link has ended, and nobody can open it any more. Its entry is still "
+                     "on this computer. End the link again to remove the entry.",
             "failed_stage": "local-cleanup", "remote_revoked": True,
             **cleanup,
         }
+    # The link has ended. A key that couldn't be removed opens nothing without
+    # its grant (drop_channel_key), and it is logged there.
     return {"ok": True, "token": token, "via": "tunnel-control",
-            "cache_removed": True}
+            "cache_removed": True, "key_cleanup": cleanup["key_cleanup"]}
 
 
 
