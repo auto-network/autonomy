@@ -10,9 +10,10 @@ There is no account with us, and your work stays on your machines.
 > edges, and keep a backup: open **Backup** in the menu and choose where it
 > goes, best another disk. From then on Autonomy makes one a day; until you
 > choose, it makes none. How to bring one back: [`DEPLOY.md`](DEPLOY.md),
-> "Portable snapshot and restore". An organization you haven't shared yet can
-> only be opened to others from the computer you created it on. Without a backup
-> of that computer it stays yours alone.
+> "Portable snapshot and restore". If you lose your computer and have no backup,
+> nobody can restore the key of an organization you created. A second computer of
+> yours gets that key too, but doesn't replace a backup: what you delete on one is
+> deleted on the other.
 
 ## What you need
 
