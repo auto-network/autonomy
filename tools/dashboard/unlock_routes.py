@@ -1491,6 +1491,7 @@ async def post_unlock_vault_keys(request: Request) -> JSONResponse:
         # write is a cold delegate seal against the recipient just published.
         _ensure_sealed_settings_pepper()
         _schedule_settings_signing_pass()
+        _schedule_org_key_signing()
         _schedule_vault_releases()
     organization_recovery = await asyncio.to_thread(
         _accept_organization_kem_keys, organization_kem_keys)
@@ -1694,6 +1695,17 @@ def _schedule_vault_releases() -> None:
                          name="harness-account-fold", daemon=True).start()
     except Exception:  # noqa: BLE001
         logger.warning("vault releases could not be scheduled", exc_info=True)
+
+
+def _schedule_org_key_signing() -> None:
+    """Sign the key row of an organization founded here (org_key_signed), off
+    the path of the founding and the sign-in, which never fail for it."""
+    try:
+        from tools.dashboard import org_key_signed
+
+        threading.Thread(target=org_key_signed.sign_all, name="org-key-signing", daemon=True).start()
+    except Exception:  # noqa: BLE001
+        logger.warning("the signing of organizations' key rows could not be scheduled", exc_info=True)
 
 
 def _schedule_settings_signing_pass() -> None:
@@ -2110,6 +2122,7 @@ def restore_vault_across_hot_reload() -> bool:
         _install_personal_audited_delegate(private_hex, public_hex)
         _ensure_sealed_settings_pepper()
         _schedule_settings_signing_pass()
+        _schedule_org_key_signing()
         _schedule_vault_releases()
         logger.info(
             "vault keys successfully hot-reloaded: personal recipient")
