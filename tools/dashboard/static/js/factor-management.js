@@ -492,6 +492,15 @@ export function signsItselfOut(m) {
 // ── the Alpine component: the design's script, verbatim except the hooks ────
 let hostCallbacks = { onBack: null, onClose: null, onSubscreen: null };
 
+/** What became of the sign-ins made with a password that was changed or
+ * removed: the server's `old_password` answer, as lines for the person. */
+export function oldPasswordLines(said) {
+  if (!said) return [];
+  if (!said.ended) return ['Other sign-ins with your old password could not be ended. They can last up to 7 more days.'];
+  return ['Other sign-ins with your old password have ended here.',
+    ...(said.other_computers ? ['On your other computers they can last up to 7 more days.'] : [])];
+}
+
 export function credentialsPanel() {
   return {
     identity: { name: '', initial: '' },
@@ -513,6 +522,7 @@ export function credentialsPanel() {
     generation: 0, rootPub: null, armorText: null, envelope: null,
     _committedPolicy: null, _authSeeds: {}, _viewFactors: [],
     deviceName: '', newDevErr: null, authAutofilled: false,
+    oldPassword: [], _oldPassword: null,
     _recovery: null, _recoveryCode: null, _recoveryPrintable: null, _recoveryQr: null, recoveryScanning: false, recoveryVerifyResult: null, recoveryInput: '',
     authShowMissing: false, authDeadEnd: false,
 
@@ -887,10 +897,12 @@ export function credentialsPanel() {
       const opened = await this.requireRoot('Commit ' + nn + (nn === 1 ? ' change' : ' changes'), '', lines);
       if (!opened) return;
       this.committing = true;
+      this.oldPassword = [];
       try {
         await this._commitOps(ops, opened);
         if (this._signedOut) { window.location.assign('/unlock'); return; }
         await this.load();
+        this.oldPassword = oldPasswordLines(this._oldPassword);
         this.flash('Committed ' + n + (n === 1 ? ' change' : ' changes'));
       } catch (e) {
         reportCeremonyError('factor-commit', 'commit', e);
@@ -938,6 +950,7 @@ export function credentialsPanel() {
       // tell this browser's password manager, so its picker drops them too.
       (res.removed_passkeys || []).forEach((k) => signalUnknownPasskey(k.rp_id, k.credential_id));
       this._signedOut = res.signed_out === true;
+      this._oldPassword = res.old_password || null;
       if ((res.passkeys_not_removed || []).length) {
         throw new Error('Your changes were saved, but a removed passkey can still sign in: its record could not be deleted.');
       }
@@ -1720,6 +1733,8 @@ const STYLE = `
 .fui-cred .scrhead .back{ background:none; border:none; color:var(--accent2); cursor:pointer; display:flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; padding:10px 12px; margin:-10px 0 -10px -12px; border-radius:10px; }
 .fui-cred.embedded .scrhead{ display:none; }
 .fui-cred .scrhead.tapback{ cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.fui-cred .oldpw{ margin:4px 6px 14px; padding:11px 13px; border:1px solid var(--line2); border-radius:10px; background:var(--panel); font-size:13.5px; line-height:1.45; color:var(--ink); }
+.fui-cred .oldpw p{ margin:0; } .fui-cred .oldpw p + p{ margin-top:3px; color:var(--dim); }
 .fui-cred .scrhead .ttl{ min-width:0; } .fui-cred .scrhead h1{ margin:0; font-size:15.5px; font-weight:650; } .fui-cred .scrhead .sub{ font-size:12px; color:var(--dim); }
 .fui-cred .scrhead .step{ margin-left:auto; font-size:10.5px; font-weight:700; color:var(--accent2); background:#171e33; border:1px solid #33406b; border-radius:999px; padding:2px 8px; }
 .fui-cred .body{ overflow-y:auto; padding:6px 12px 16px; flex:1; }
@@ -1871,6 +1886,7 @@ const MARKUP = `
   <template x-if="migrationPending"><div class="body"><p class="deep lead">Your credentials need a one-time upgrade. Sign out and sign back in with your password to finish it, then come back here.</p></div></template>
 
   <template x-if="ready && cur==='credentials'"><div class="body">
+    <div class="oldpw" role="status" x-show="oldPassword.length" style="display:none"><template x-for="line in oldPassword" :key="line"><p x-text="line"></p></template></div>
     <div class="mfacard" :class="{pending:mfaChanged}">
       <div class="ficon"><svg><use xlink:href="#i-shield"/></svg></div>
       <div class="mi"><div class="mt">Multi-factor authentication</div>

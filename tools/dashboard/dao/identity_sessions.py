@@ -399,6 +399,22 @@ def active_passkey_sessions(*, now: float) -> list[tuple[str, str | None, bool |
         raise SessionStoreError(f"could not read passkey sessions: {exc}") from exc
 
 
+#: Sign-ins a password opened: alone, with a passkey, or by choosing it when
+#: the account was made.
+PASSWORD_METHODS = ("password", "combined", "bootstrap")
+
+
+def active_password_sessions(*, now: float) -> list[str]:
+    """The active sessions a password opened."""
+    try:
+        with _connect() as conn:
+            return [row["sid"] for row in conn.execute(
+                "SELECT sid FROM identity_sessions WHERE status = 'active' AND expires_at > ?"
+                f" AND method IN ({','.join('?' * len(PASSWORD_METHODS))})", (now, *PASSWORD_METHODS))]
+    except sqlite3.Error as exc:
+        raise SessionStoreError(f"could not read password sessions: {exc}") from exc
+
+
 def opened_with_root_proof(sid: str) -> bool | None:
     try:
         with _connect() as conn:

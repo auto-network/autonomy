@@ -474,11 +474,29 @@ def end_sessions_not_let_in(*, own: str | None = None, say_only: bool = False,
     return said
 
 
-def end_passkey_session(sid: str) -> bool:
+def end_password_sessions(own: str | None) -> int:
+    """A password was changed or removed here: every other sign-in a password
+    opened ends, and so do the links that would hand one on. *own*, the browser
+    that made the change, stays; so do passkeys' sign-ins and approved ones.
+    How many could not be ended. Asked at the change only: a sign-in doesn't
+    say which password opened it, so a later look would end the new ones too."""
+    from tools.dashboard import session_handoff
+
+    session_handoff.void_sign_ins()
     try:
-        identity_sessions.revoke_session(sid, reason="passkey_revoked", now=_now())
+        others = [sid for sid in identity_sessions.active_password_sessions(now=_now()) if sid != own]
     except identity_sessions.SessionStoreError:
-        logger.exception("a passkey session could not be ended")
+        logger.exception("the sign-ins of the password before could not be read; none ended")
+        return 1
+    return sum(not end_passkey_session(sid, reason="password_changed") for sid in others)
+
+
+def end_passkey_session(sid: str, *, reason: str = "passkey_revoked") -> bool:
+    """End one sign-in, and what its browser holds open."""
+    try:
+        identity_sessions.revoke_session(sid, reason=reason, now=_now())
+    except identity_sessions.SessionStoreError:
+        logger.exception("a session could not be ended (%s)", reason)
         return False
     _ended_sids.add(sid)
     return True

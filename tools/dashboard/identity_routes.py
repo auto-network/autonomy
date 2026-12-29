@@ -1298,17 +1298,40 @@ def _retire_passkey_records(credential_ids: set[str]) -> tuple[list[dict], list[
     return removed, failed
 
 
-def _with_sessions_ended(request: Request, body: dict, *, removed: str | None = None) -> JSONResponse:
+def _password_gone(before: list, after: list) -> bool:
+    """Whether a password of *before* was changed or removed."""
+    now = {f["factor_id"]: f for f in after}
+    return any(f["type"] == "password" and now.get(f["factor_id"]) != f for f in before)
+
+
+def _other_computers() -> bool:
+    """Whether the person has other computers; yes when it can't be told."""
+    from tools.dashboard import fleet_machines
+    try:
+        return bool(fleet_machines.other_machines())
+    except Exception:
+        _LOG.warning("the person's other computers could not be read", exc_info=True)
+        return True
+
+
+def _with_sessions_ended(request: Request, body: dict, *, removed: str | None = None,
+                         password_gone: bool = False) -> JSONResponse:
     """The answer to a stored change of who may sign in, the sessions it
-    shuts out ended, and those of the passkey *removed* by it. The asking browser's own ends after the answer is out."""
+    shuts out ended, those of the passkey *removed* by it, and with
+    *password_gone* every other one a password opened. The asking browser's own ends after the answer is out."""
     from starlette.background import BackgroundTask
 
     from tools.dashboard import unlock_routes
 
     own = unlock_routes.request_sid(request)
     said = unlock_routes.end_sessions_not_let_in(own=own, removed=removed)
+    failed = said["failed"]
+    if password_gone:       # what the page tells the person of the old one
+        left = unlock_routes.end_password_sessions(own)
+        failed += left
+        body = {**body, "old_password": {"ended": not left, "other_computers": _other_computers()}}
     return JSONResponse(
-        {**body, "signed_out": said["own"], "sessions_not_ended": said["failed"]},
+        {**body, "signed_out": said["own"], "sessions_not_ended": failed},
         background=BackgroundTask(unlock_routes.end_passkey_session, own) if said["own"] else None)
 
 
@@ -1550,7 +1573,8 @@ async def _commit_factor_policy(request: Request) -> JSONResponse:
     installed = _factor_policy_state(_personal_member())
     return _with_sessions_ended(request, {"ok": True, **_factor_policy_view(installed),
                                           "removed_passkeys": removed,
-                                          "passkeys_not_removed": failed})
+                                          "passkeys_not_removed": failed},
+                                password_gone=_password_gone(state["factors"], projected["factors"]))
 
 
 async def patch_factor_metadata(request: Request) -> JSONResponse:
