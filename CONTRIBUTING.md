@@ -7,7 +7,7 @@ doesn't belong in an issue: [`SECURITY.md`](SECURITY.md) says how to report it.
 **Code from outside is not accepted yet.** Whoever adds to Autonomy has to
 release every right in it first, an employer's included, so that everybody gets
 it under the MIT licence. There is no way to do that here yet, so we can't take
-pull requests until this page says how.
+pull requests.
 Please describe the change in an issue instead; that helps just as much.
 
 **Your own version** needs nobody's leave: the [licence](LICENSE) allows it.

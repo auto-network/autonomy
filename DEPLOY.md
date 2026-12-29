@@ -676,17 +676,17 @@ old signature is never treated as authorization for a rebuilt artifact.
 Session containers are not updated in place; newly launched sessions use the
 session images the machine built last.
 
-#### Retention: keep every release; withdraw one deliberately
+#### Retention: signed releases are kept; one is withdrawn deliberately
 
-Every signed release stays in the registry. Public packages cost nothing to
-store, an old image is the only exact evidence of what a release contained,
-and rollback can go back any number of releases. A rebuild from git is not a
-substitute: the build pulls fresh base images, so neither the bytes nor the
-digest match. A tag is never moved to new content: releases are pinned and
-signed by digest, so a moved tag would match neither its lock nor its
-signature.
+Nothing deletes a signed release from the registry by itself. Public packages
+cost nothing to store, an old image is the only exact evidence of what a
+release contained, and a node can go back to any release whose images are still
+there. A rebuild from git is not a substitute: the build pulls fresh base
+images, so neither the bytes nor the digest match. Tags are not moved to new
+content: releases are pinned and signed by digest, so a moved tag would match
+neither its lock nor its signature.
 
-A release is deleted only to withdraw it: it leaked content that must not be
+The reason to delete a release is to withdraw it: it leaked content that must not be
 public (as on 2026-10-02, see `deploy/PUBLIC-REPO-CLEANSE.md`), or it is
 broken or vulnerable and must not be installed. Withdrawing a release means
 deleting its package versions and deleting its lock file from
