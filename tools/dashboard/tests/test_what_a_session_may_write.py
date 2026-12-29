@@ -1,6 +1,9 @@
 """Of the sets kept in the operator's own store or on this machine, a request
-with a session's token changes only what the schema opens to sessions. Asked of
-the served routes: every such set, every way of changing a row, every caller."""
+with a session's token changes only what the schema opens to sessions. Of the
+sets kept in an organization's store it changes those listed here, and no other.
+Asked of the served routes: every such set, every way of changing a row, every
+caller."""
+import dataclasses
 import importlib
 import json
 import uuid
@@ -31,6 +34,46 @@ TERMINAL = api_auth.ApiPrincipal(KIND.LOCAL_SESSION, subject="host-1")
 #: Every set not kept in an organization's store.
 SETS = {s: schemas.declared_home(s) for s in sorted({k.rsplit("#", 1)[0] for k in registry.SCHEMAS})
         if schemas.declared_home(s) != "organization"}
+#: Every set kept in an organization's store.
+ORG_SETS = {k.rsplit("#", 1)[0] for k, cls in registry.SCHEMAS.items()
+            if schemas.declared_home(k.rsplit("#", 1)[0]) == "organization" and ".tests." not in cls.__module__}
+#: What a session of the organization writes there through the general routes. A
+#: set joins by hand, after a look at what is decided by it. Any other says in
+#: its schema who writes it: the dashboard, the operator, or a member with their
+#: signature.
+OPEN_IN_ITS_ORGANIZATION = {s for names in {
+    "how its workspaces are set up": """
+        autonomy.capability.contract autonomy.capability.impl autonomy.capability.operation_policy
+        autonomy.commit.policy autonomy.org.bootstrap-allowlist autonomy.org.capability.install
+        autonomy.org.capability.primer autonomy.org.harness.account autonomy.org.primer autonomy.vault.definition
+        autonomy.workspace autonomy.workspace.capability.enable autonomy.workspace.mount
+        autonomy.workspace.primer autonomy.workspace.provision
+    """,
+    "code and its review": """
+        autonomy.github.ci-source autonomy.github.credential
+        autonomy.source_control.review_state autonomy.workspace.turn_correction
+        autonomy.worktree.review_binding dashboard.session.crosstalk.worktree.rebase
+        dashboard.session.worktree.rebase_status dashboard.worktree.terminal_fire
+    """,
+    "what its pages show": """
+        autonomy.org.harness-usage dashboard.activity.ask dashboard.activity.ask_refresh
+        dashboard.activity.ask_vote dashboard.activity.operator_dismissed dashboard.plugin
+        dashboard.plugin-owned-setting dashboard.session.orientation dashboard.surface.presence
+        dashboard.agent-actions dashboard.capability.host_install_state dashboard.coordinator
+        dashboard.coordinator-bead dashboard.coordinator-canvas dashboard.coordinator-convergent-decision
+        dashboard.coordinator-decision dashboard.coordinator-docs dashboard.coordinator-open-followup
+        dashboard.coordinator-sprint dashboard.coordinator-thread dashboard.coordinator-tile
+        dashboard.mission.item dashboard.nexus.scene dashboard.nexus.tile dashboard.plugin-example.record
+        dashboard.presentation.deck dashboard.testing.error dashboard.testing.run dashboard.testing.telemetry
+        dashboard.testing.test-observation dashboard.testing.usage dashboard.voice-notes.note
+        mission.chat mission.item mission.pillar mission.registry
+    """,
+    "what its readers check for themselves, or that is said about the organization": """
+        autonomy.host.usage autonomy.network.membership-checkpoint autonomy.network.serve-cert autonomy.org autonomy.org.fleet-reachability
+        autonomy.org.ledger-event autonomy.org.member-profile autonomy.org.session-presence
+        autonomy.org.session-runner autonomy.org.shared-folder autonomy.org.shared-folder-head
+        autonomy.org.shared-folder-lease autonomy.org.vault.audited autonomy.org.vault.harness-credential
+    """}.values() for s in names.split()}
 #: What is open to a session of the operator's own space. A set joins by its
 #: schema (``@sessions_may_write``) and here, by hand, after a look at what a
 #: session reaches with it.
@@ -155,6 +198,83 @@ def test_a_set_added_later_is_closed_by_itself(ask, monkeypatch):
     for path, method, answer in _every_way(ask, OWN, "test.added-later", "k", row, 1):
         assert answer.status_code == 403 and SAYS in answer.json()["error"], (path, answer.text)
     assert _rows() == before
+
+
+def _writer(set_id):
+    revision = max(int(k.rsplit("#", 1)[1]) for k in registry.SCHEMAS if k.rsplit("#", 1)[0] == set_id)
+    return schemas.declared_writer(set_id) or schemas.declared_signer(set_id, revision)
+
+
+def test_every_set_of_an_organization_has_its_place():
+    """A set added later that is neither makes this red: place it."""
+    closed = {s for s in ORG_SETS if _writer(s) in ("dashboard", "operator", "persona", "sealed")}
+    assert ORG_SETS - closed == OPEN_IN_ITS_ORGANIZATION
+    assert {"autonomy.network.namespace-reservation", "autonomy.network.service-target",
+            "autonomy.network.service-auth", "autonomy.network.service-auth-secret", "autonomy.network.link-grant",
+            "autonomy.network.link-channel-key", "autonomy.network.binding",
+            "autonomy.network.serve-zone", "autonomy.network.org-key", "autonomy.github.gh-rule"} <= closed
+
+
+@pytest.mark.parametrize("who", [OWN, ALPHA, MEMBER, SERVICE, OPERATOR, TERMINAL],
+                         ids=["own-space", "organization", "member", "service", "operator", "terminal"])
+def test_what_the_dashboard_writes_in_an_organization_no_general_route_changes(ask, who):
+    sets = sorted(s for s in ORG_SETS if schemas.declared_writer(s) == "dashboard")
+    store = who.org or "alpha"
+    rows = {s: _put(s, "k", store=store) for s in sets}
+    before, wrong = _rows(), []
+    for set_id, (row, revision) in rows.items():
+        for path, method, answer in _every_way(ask, who, set_id, "k", row, revision):
+            if not 400 <= answer.status_code < 500:
+                wrong.append((set_id, method, path, answer.status_code, answer.text[:120]))
+            if who in (OWN, ALPHA) and answer.status_code != 403:
+                wrong.append((set_id, method, path, answer.status_code, answer.text[:120]))
+        answer = ask(who, "POST", "/api/graph/setting",
+                     {"set_id": set_id, "schema_revision": revision, "key": "new", "payload": {}})
+        if answer.status_code != 403:
+            wrong.append((set_id, "new", answer.status_code, answer.text[:120]))
+        if schemas.declared_vault_tier(set_id):
+            answer = ask(who, "DELETE", f"/api/vault/credential/{set_id}/k")
+            if answer.status_code != 403:
+                wrong.append((set_id, "vault", answer.status_code, answer.text[:120]))
+    assert not wrong, "\n".join(map(str, wrong[:20]))
+    assert _rows() == before
+
+
+@pytest.mark.parametrize("who", [OWN, ALPHA, MEMBER, SERVICE], ids=["own-space", "organization", "member", "service"])
+def test_what_the_operator_writes_in_an_organization_no_session_changes(ask, who):
+    sets = sorted(s for s in ORG_SETS if schemas.declared_writer(s) == "operator")
+    rows = {s: _put(s, "k", store=who.org or "alpha") for s in sets}
+    before = _rows()
+    for set_id, (row, revision) in rows.items():
+        for path, _method, answer in _every_way(ask, who, set_id, "k", row, revision):
+            assert 400 <= answer.status_code < 500 and (who in (MEMBER, SERVICE) or SAYS in answer.text), (path, answer.text)
+        answer = ask(who, "POST", "/api/graph/setting",
+                     {"set_id": set_id, "schema_revision": revision, "key": "new", "payload": {}})
+        assert answer.status_code == 403, answer.text
+    assert _rows() == before
+
+
+@pytest.mark.parametrize("who", [OWN, ALPHA, MEMBER, SERVICE], ids=["own-space", "organization", "member", "service"])
+def test_what_a_member_signs_no_session_takes_away(ask, who):
+    sets = sorted(s for s in ORG_SETS if _writer(s) == "persona" and schemas.declared_vault_tier(s) is None)
+    assert {"autonomy.org.vault.class-generation", "autonomy.job.definition"} <= set(sets)
+    rows = {s: _put(s, "k", store=who.org or "alpha") for s in sets}
+    before = _rows()
+    for set_id, (row, _revision) in rows.items():
+        for method, path in (("DELETE", f"/api/graph/setting/{row}"), ("POST", f"/api/graph/setting/{row}/exclude"),
+                             ("POST", f"/api/graph/setting/{row}/deprecate"), ("POST", f"/api/graph/setting/{row}/undeprecate")):
+            answer = ask(who, method, path, {"state": "raw"})
+            assert 400 <= answer.status_code < 500 and (who in (MEMBER, SERVICE) or answer.status_code == 403), (
+                set_id, path, answer.status_code, answer.text)
+    assert _rows() == before
+
+
+@pytest.mark.parametrize("who", [OPERATOR, TERMINAL], ids=["operator", "terminal"])
+def test_the_operator_goes_on_writing_a_rule(ask, who):
+    answer = ask(dataclasses.replace(who, org="alpha"), "POST", "/api/graph/setting", {
+        "set_id": "autonomy.github.gh-rule", "schema_revision": 1, "key": "write-pr-close",
+        "payload": {"tier": "routine_write", "command": "pr close"}})
+    assert answer.status_code == 201, answer.text
 
 
 def test_a_mistyped_set_is_told_as_that(ask):

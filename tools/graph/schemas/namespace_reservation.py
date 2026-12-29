@@ -22,6 +22,7 @@ from .registry import (
     home,
     keyed_per_entity,
     publication_band,
+    written_by,
 )
 from .serve_zone import validate_zone_value
 
@@ -106,6 +107,7 @@ SYNOPSIS = {
 @publication_band(max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy=RESERVATION_KEY_STRATEGY)
+@written_by("dashboard")
 class NamespaceReservationV1(SettingSchema):
     """A persona-owned ``<app>.<persona>.serve.auto.network`` origin, or an
     organization-owned ``<app>.<zone>`` origin under a claimed zone."""

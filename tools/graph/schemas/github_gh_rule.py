@@ -30,6 +30,7 @@ from .registry import (
     home,
     keyed_per_entity,
     publication_band,
+    written_by,
 )
 
 
@@ -56,6 +57,7 @@ SYNOPSIS = {
 @home("organization")
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="rule_id")
+@written_by("operator")
 class GithubGhRuleV1(SettingSchema):
     set_id = SET_ID
     schema_revision = SCHEMA_REVISION

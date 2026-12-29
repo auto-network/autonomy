@@ -1,5 +1,5 @@
 """Organization OIDC configuration for published Services."""
-from .registry import SettingSchema, field, home, publication_band, singleton, vaulted
+from .registry import SettingSchema, field, home, publication_band, singleton, vaulted, written_by
 from tools.network.service_auth import validate_provider
 
 SERVICE_AUTH_SET_ID = "autonomy.network.service-auth"
@@ -15,6 +15,7 @@ SYNOPSIS = {
 @home("organization")
 @publication_band(max="raw")
 @singleton(key="default")
+@written_by("dashboard")
 class ServiceAuthV1(SettingSchema):
     set_id = SERVICE_AUTH_SET_ID
     schema_revision = 1
@@ -36,6 +37,7 @@ class ServiceAuthV1(SettingSchema):
 @publication_band(max="raw")
 @singleton(key="default")
 @vaulted("audited")
+@written_by("dashboard")
 class ServiceAuthSecretV1(SettingSchema):
     set_id = SERVICE_AUTH_SECRET_SET_ID
     schema_revision = 1

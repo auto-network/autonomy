@@ -55,6 +55,7 @@ from .registry import (
     keyed_per_entity,
     singleton,
     vaulted,
+    written_by,
 )
 
 
@@ -214,6 +215,7 @@ def _require_iso_ts(payload: dict, key: str, cls_name: str) -> str:
 @home("organization")
 @publication_band(max="raw")
 @singleton(key="default")
+@written_by("dashboard")
 class NetworkOrgKeyV2(SettingSchema):
     """Revision 2 — the org root seed SEALED to the owner's key (B4/Option B).
 
@@ -296,6 +298,7 @@ class NetworkOrgKeyV2(SettingSchema):
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="registry_host")
+@written_by("dashboard")
 class NetworkBindingV1(SettingSchema):
     """Local record of the org's auto.network registry binding (§4.1–4.3).
 
@@ -420,6 +423,7 @@ class NetworkBindingV1(SettingSchema):
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="registry_host")
+@written_by("dashboard")
 class NetworkBindingV2(NetworkBindingV1):
     """Registry-authoritative binding incarnation.
 
@@ -469,6 +473,7 @@ class NetworkBindingV2(NetworkBindingV1):
 @publication_band(min="raw", max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="grant_token")
+@written_by("dashboard")
 class NetworkLinkGrantV1(SettingSchema):
     """Dashboard-side share-link grant cache (§4.4, §6.1; feeds I9).
 
@@ -939,6 +944,7 @@ _NETWORK_LINK_CHANNEL_KEY_TOPIC = {
 @publication_band(max="raw")
 @keyed_per_entity(key_strategy="grant_token")
 @vaulted("audited")
+@written_by("dashboard")
 class NetworkLinkChannelKeyV1(SettingSchema):
     """A share link's channel private seed, org-vaulted.
 

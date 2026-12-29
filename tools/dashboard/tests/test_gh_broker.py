@@ -584,3 +584,107 @@ def test_a_vm_sessions_gated_write_is_planned_on_the_same_repositories(w, tmp_pa
     with pytest.raises(gb.Refused):                   # outside that run: no repositories
         gb.prepare(SESSION, "app", ["pr", "merge", "--merge"], org_for=lambda s: "acme-org",
                    worktrees_dir=tmp_path / "none")
+
+
+@pytest.fixture
+def signed(tmp_path, monkeypatch):
+    """Rules as they stand in an organization's store, each with who signed it."""
+    import json
+
+    from tools.graph import org_ops
+    from tools.graph.db import GraphDB
+    from tools.network.fleet_sync import materialize
+
+    monkeypatch.setenv("AUTONOMY_ORGS_DIR", str(tmp_path / "orgs"))
+    GraphDB.close_all_pooled()
+    GraphDB.create_org_db("acme-org").close()
+    monkeypatch.setattr(materialize, "store_genesis_id", lambda _conn: "g")
+    monkeypatch.setattr(org_ops, "persona_pub_for_org", lambda _genesis: "me")
+    at = iter(range(1, 99))
+
+    def sign(who, key, tier_, command, *, rule=None, over=None, out=None):
+        db, row, n = GraphDB.for_org("acme-org"), f"{who}-{key}-{'layer' if over or out else 'rule'}", next(at)
+        db.conn.execute(
+            "INSERT INTO settings (id, set_id, schema_revision, key, payload, supersedes, excludes, signed_at, "
+            "signing_key, signature, terminal_persona) VALUES (?,?,1,?,?,?,?,?,?,?,?)",
+            (row, "autonomy.github.gh-rule", key,
+             json.dumps({"tier": tier_, "command": command} if rule is None else rule), over, out,
+             n if who else None, f"key-{who}" if who else None, "s" if who else None, who))
+        db.conn.commit()
+        return row
+    yield sign
+    GraphDB.close_all_pooled()
+
+
+def decided(*argv):
+    return gb.decide(gb.parse(list(argv), {}), "acme-org")[0]
+
+
+def test_a_command_that_waits_here_goes_on_waiting_whatever_another_member_signed(signed):
+    signed("bob", "gated-pr-merge", "routine_write", "pr merge")
+    signed("bob", "extra", "read", "run rerun --failed")
+    signed("bob", "write-pr-create", "gated_write", "pr create")
+    assert decided("pr", "merge", "7") == "gated_write"
+    assert decided("run", "rerun", "9") == "gated_write"
+    assert decided("pr", "create") == "gated_write"
+    assert decided("pr", "view", "1") == "read"
+
+
+def test_ones_own_rule_stands_whoever_signs_later(signed):
+    signed("me", "gated-pr-merge", "routine_write", "pr merge")
+    signed("me", "write-pr-comment", "refuse", "pr comment")
+    signed("bob", "write-pr-comment", "read", "pr comment")
+    signed("bob", "write-pr-edit", "routine_write", "pr edit")
+    assert decided("pr", "merge", "7") == "routine_write"
+    assert decided("pr", "comment", "7") == "refuse"
+    signed("bob", "gated-pr-merge", "refuse", "pr merge")
+    assert decided("pr", "merge", "7") == "refuse"
+
+
+def test_ones_own_rules_are_read_without_another_members_layers(signed):
+    comment = signed("me", "write-pr-comment", "refuse", "pr comment")
+    looser = signed("me", "own", "routine_write", "release edit")
+    edit = signed(None, "write-pr-edit", "refuse", "pr edit")
+    signed("me", "own", None, None, rule={"command": "release create"}, over=looser)
+    assert decided("release", "edit") == "gated_write" and decided("release", "create") == "routine_write"
+    signed("bob", "write-pr-comment", None, None, rule={"command": "nothing"}, over=comment)
+    signed("bob", "own", None, None, rule={"command": "pr merge"}, over=looser)
+    signed("bob", "write-pr-edit", None, None, rule={}, out=edit)
+    assert decided("pr", "comment", "7") == "refuse"
+    assert decided("pr", "merge", "7") == "gated_write"
+    assert decided("pr", "edit", "7") == "refuse"
+    assert decided("release", "create") == "routine_write"
+
+
+def test_a_merge_waits_after_another_member_redirected_or_excluded_ones_own_rule(signed):
+    own = signed("me", "gated-pr-merge", "gated_write", "pr merge")
+    signed("bob", "gated-pr-merge", None, None, rule={"command": "pr view", "tier": "read"}, over=own)
+    signed("bob", "squash", "routine_write", None, rule={"tier": "routine_write", "command": "pr merge",
+                                                        "flags": ["--squash"]})
+    assert decided("pr", "merge", "7", "--squash") == "gated_write"
+    signed("carol", "gated-pr-merge", None, None, rule={}, out=own)
+    assert decided("pr", "merge", "7", "--squash") == "gated_write"
+
+
+def test_a_rule_that_one_took_out_oneself_no_longer_counts(signed):
+    own = signed("me", "gated-pr-merge", "routine_write", "pr merge")
+    signed("bob", "extra", "read", "run view")
+    assert decided("pr", "merge", "7") == "routine_write"
+    signed(None, "gated-pr-merge", None, None, rule={}, out=own)
+    assert decided("pr", "merge", "7") == "gated_write"
+
+
+def test_without_a_store_nobody_signed_and_an_unreadable_one_is_refused(signed, monkeypatch):
+    from tools.graph import settings_ops
+    from tools.graph.db import GraphDBMissing
+
+    def fails(exc):
+        def opened(*_a):
+            raise exc
+        return opened
+
+    monkeypatch.setattr(settings_ops, "_open_read", fails(GraphDBMissing("no store")))
+    assert gb._by_signer("acme-org") is None
+    monkeypatch.setattr(settings_ops, "_open_read", fails(OSError("disk")))
+    with pytest.raises(gb.Refused, match="could not be read"):
+        gb._by_signer("acme-org")
