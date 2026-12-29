@@ -175,6 +175,10 @@ def _publication_from_journal(key: str, entry: Mapping) -> dict | None:
     if request.get("target_type") != "fleet:join":
         return None
     state = entry.get("state")
+    # The operator's own page for it was opened, and nothing approved: whoever
+    # leaves that page has begun nothing, and can begin again.
+    if state == "prepared" and entry.get("initiator") == "operator":
+        return None
     if state in ("prepared", "claimed"):
         result = None
     else:

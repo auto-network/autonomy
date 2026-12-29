@@ -82,7 +82,8 @@ VIEW = {
     ],
     "invitation": {
         "status": "active",
-        "url": "AUTONOMY_FLEET_INVITE=signed-fixture.checksum",
+        "url": "https://relay.example/l/" + "46" * 16,
+        "bootstrapCode": "AUTONOMY_FLEET_INVITE=signed-fixture.checksum",
         "publishedAt": 1_776_999_000_000,
         "expiresAt": 1_777_086_400_000,
         "publishingOrg": "autonomy",
@@ -218,14 +219,16 @@ class TestFleetPluginL2B:
             "/fleet",
             """
             r.text = document.querySelector('[data-testid="fleet-fragment-root"]').innerText;
-            r.invite = document.querySelector('.invitation-code').innerText;
+            r.buttons = [...document.querySelectorAll('.invitation-buttons button')].filter(b => b.offsetParent).map(b => b.innerText.trim());
             r.source_ids_visible = r.text.indexOf('fleet-one') !== -1
               || r.text.indexOf('fleet-two') !== -1
               || r.text.indexOf('fleet-three') !== -1;
             """,
             wait_ms=300,
         )
-        assert result["invite"] == VIEW["invitation"]["url"]
+        # The link leads nowhere in a browser, so only the install code is offered.
+        assert result["buttons"] == ["Copy install code", "Deactivate Invitation"]
+        assert VIEW["invitation"]["url"] not in result["text"]
         # The fleet-wide "N machines" verdict line is gone: the approved design
         # answers "is my fleet converged" with the Sync activity block and the
         # per-machine status word instead of a header count. Nothing replaced

@@ -179,12 +179,10 @@
  </div>
  <ol class="inv-steps" data-testid="fleet-invite-steps">
   <li>Activate an invitation here.</li>
-  <li>On the other computer, open the link, or install Autonomy with the install code.</li>
+  <li>On the other computer, install Autonomy with the install code.</li>
   <li>Approve it here when both screens show the same code.</li>
  </ol>
- <div class="invitation-code" x-show="invitation.url" x-text="invitation.url"></div>
  <div class="invitation-buttons">
-  <button type="button" x-show="invitation.url" @click="copyValue(invitation.url,'link')" x-text="copied?'Link copied':'Copy invitation link'"></button>
   <button type="button" x-show="invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
   <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate Invitation':invitation.status==='publishing'?'Publishing…':'Activate Invitation'"></button>
  </div>

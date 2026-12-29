@@ -25,3 +25,11 @@ def test_fleet_plugin_is_an_identity_menu_page_not_a_sidebar_app(monkeypatch):
     ]
     assert plugin.session_contributions is not None
     assert plugin.background is not None
+
+
+def test_nobody_is_sent_to_the_invitations_link():
+    """Opened in a browser it leads nowhere; the install code is the way."""
+    from pathlib import Path
+    page = (Path(__file__).parents[1] / "page.html").read_text()
+    assert "Copy install code" in page and "install Autonomy with the install code" in page
+    assert "invitation.url" not in page and "open the link" not in page
