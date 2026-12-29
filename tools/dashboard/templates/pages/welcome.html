@@ -178,11 +178,11 @@
       <h1>Machine approved</h1>
       <div class="fleet-sync-row" :class="fleetSyncStatus === 'complete' ? 'complete' : ''">
         <span class="fleet-sync-indicator" aria-hidden="true" x-text="fleetSyncStatus === 'complete' ? '✓' : ''"></span>
-        <span x-text="fleetSyncStatus === 'complete' ? 'Everything is here' : 'Getting everything from your other computer'"></span>
+        <span x-text="fleetSyncStatus === 'complete' ? 'Your settings are here' : 'Getting everything from your other computer'"></span>
       </div>
       <template x-if="fleetSyncStatus !== 'complete'">
         <div class="fleet-wait" data-testid="welcome-fleet-wait">
-          <p>Leave your other computer on until everything is here.</p>
+          <p>Leave your other computer on until your notes and sessions are here too.</p>
           <a href="/summary" class="link" data-testid="welcome-fleet-go-on">Go to your dashboard</a>
         </div>
       </template>

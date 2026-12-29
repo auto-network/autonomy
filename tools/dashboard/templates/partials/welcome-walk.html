@@ -219,7 +219,7 @@ Ask for the whole link</p>
       <div class="wk-cards">
         <template x-for="h in ['claude', 'codex', 'grok']" :key="h"><button type="button" :data-testid="'welcome-assistant-' + h" :disabled="assistantBusy || startBusy" @click="walkAgent(h)"><b x-text="assistantLabel(h)"></b><em x-text="assistantBusy && assistantPick === h ? 'Opening…' : walkFound(h) ? 'Found on this computer' : ''"></em></button></template>
         <button type="button" data-testid="welcome-assistant-gemini" @click="walkLater = 'gemini'"><b>Gemini</b><em x-show="walkLater === 'gemini'">Will be added shortly</em></button>
-        <button type="button" data-testid="welcome-assistant-key" @click="walkLater = 'key'"><b>Use an API key or a local model</b><em x-show="walkLater === 'key'">Will be added shortly</em></button></div>
+        <button type="button" data-testid="welcome-assistant-key" @click="walkLater = 'key'"><b>Use an API key or a local model</b><em x-show="walkLater === 'key'">Not available yet</em></button></div>
       <p class="wk-safe">{{ ico('<rect x="4.500" y="10.500" width="15" height="10" rx="2"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>') }}<span>Your credentials never leave your own machine and are stored encrypted in the vault.</span></p>
     </div></template>
     <template x-if="signin"><div data-testid="welcome-signin" :data-state="signin.state">

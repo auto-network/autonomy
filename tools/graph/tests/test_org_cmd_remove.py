@@ -93,7 +93,7 @@ def _retire_dashboard(key):
         if path == "/api/network/org-key?org=boatlore":
             if key is None:
                 raise urllib.error.HTTPError(path, 404, "Not Found", {}, io.BytesIO(
-                    b'{"error": "This organization has no signing key yet."}'))
+                    b'{"error": "This computer has no key for it."}'))
             return key
         if method == "DELETE":
             return REPORT

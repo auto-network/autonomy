@@ -14,6 +14,9 @@ Both `voice-gateway` and `whisper`
 must be present. With voice disabled, set `VOICE_SIDECAR_ENABLED=false` and omit
 the voice profile; the dashboard keeps its legacy voice endpoint.
 
+Live dictation with the standard model, `distil-large-v3`, needs an NVIDIA graphics
+card. Without one, words appear only after several seconds.
+
 The gateway publishes **only** host loopback `127.0.0.1:${VOICE_BACKEND_PORT:-8082}`
 to container port 8082. Check for existing listeners before selecting the host
 port; do not stop another session's service to free the default. It terminates TLS

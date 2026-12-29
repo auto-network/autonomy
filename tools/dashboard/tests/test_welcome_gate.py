@@ -352,7 +352,7 @@ def test_post_enrollment_sync_state_is_one_compact_binary_row(test_client):
     assert r.status_code == 200
     assert "data-fleet-sync='true'" in r.text
     assert "Getting everything from your other computer" in r.text
-    assert "Everything is here" in r.text
+    assert "Your settings are here" in r.text
     assert "/api/fleet/enrollment/local-sync-status" in SCRIPT
     assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1' in r.text
     for screen in ("reach", "ways", "org", "agents"):

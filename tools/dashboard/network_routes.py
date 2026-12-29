@@ -304,7 +304,7 @@ async def get_org_key(request: Request) -> JSONResponse:
     # made every ceremony-created org unable to sign on at all (auto-05tom).
     if not (payload.get("armored_private_key") or payload.get("sealed_root_key")):
         return JSONResponse({"error": (
-            "This organization has no signing key yet."
+            "This computer doesn't have this organization's key. Do this on the computer it was created on."
         )}, status_code=404)
     out = {"label": member.key, "root_pub": payload.get("root_pub")}
     for field in ("armored_private_key", "sealed_root_key",
