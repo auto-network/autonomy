@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import json
 import logging
@@ -226,6 +227,7 @@ class TaggedRequests:
         # single-threaded: it refuses ids.
         self._refuse_ids = refuse_ids
         self.in_flight: dict[bytes, asyncio.Task] = {}
+        self._cap_logged: Optional[float] = None
         #: request id -> its body still arriving. Kept until the body's
         #: ``end`` (or a cancel), even when the reply already finished, so a
         #: late chunk is never read as a new request.
@@ -331,6 +333,18 @@ class TaggedRequests:
         finally:
             self.in_flight.pop(request_id, None)
 
+    def _ended(self, request_id: bytes, task: asyncio.Task) -> None:
+        """Free the place of a request whose task is over, however it ended."""
+        if self.in_flight.get(request_id) is task:
+            del self.in_flight[request_id]
+
+    def _log_at_cap(self) -> None:
+        """Say, at most once a minute, that requests are being refused."""
+        now = time.monotonic()
+        if self._cap_logged is None or now - self._cap_logged >= 60.0:
+            self._cap_logged = now
+            logger.warning("a request was refused: all %d places are taken", self._cap)
+
     async def accept(self, message: bytes, final: bool = True) -> bool:
         """Take *message* if it is a tagged request, a chunk of one's body,
         or a ``cancel``; True when it was taken. *final* is whether it
@@ -374,14 +388,18 @@ class TaggedRequests:
         if self._refuse_ids:
             await self.send_response(_channel_refusal(REFUSAL_IDS_UNSUPPORTED), request_id)
         elif len(self.in_flight) >= self._cap:
+            self._log_at_cap()
             await self.send_response(_channel_refusal(
                 REFUSAL_REQUESTS_AT_CAP,
                 f"{self._cap} requests already in flight"), request_id)
         elif request_id in self.in_flight:
             await self.send_response(_channel_refusal(REFUSAL_REQUEST_ID_IN_USE), request_id)
         else:
-            self.in_flight[request_id] = asyncio.get_running_loop().create_task(
-                self._serve(request_id, body))
+            task = asyncio.get_running_loop().create_task(self._serve(request_id, body))
+            self.in_flight[request_id] = task
+            # A task cancelled before its first step never runs _serve's
+            # ``finally``; its place is given back here.
+            task.add_done_callback(functools.partial(self._ended, request_id))
             return True
         if incoming is not None:
             incoming.discard()      # refused: its body still arriving is dropped

@@ -204,6 +204,31 @@ def test_requests_beyond_the_cap_are_refused_typed():
     asyncio.run(scenario())
 
 
+def test_requests_cancelled_as_soon_as_they_are_sent_leave_their_places_free():
+    """A request and its cancel read in one go cancel the request's task
+    before its first step; the place it took is free again all the same."""
+    async def scenario():
+        async def handler(_token, body):
+            await asyncio.sleep(0)
+            return b"done"
+
+        a, b, tasks = await _pair(handler, handler)
+        try:
+            for _ in range(2 * local_stream.MAX_IN_FLIGHT):
+                await (await b.stream(b"left at once")).cancel()
+            # One request read after them all, answered or refused, then a
+            # moment for the cancelled tasks to end.
+            await b.request(b"read last", 5)
+            async with asyncio.timeout(5):
+                while a.serving.in_flight:
+                    await asyncio.sleep(0.01)
+            assert await b.request(b"next", 5) == b"done"
+        finally:
+            await _stop(a, b, tasks)
+
+    asyncio.run(scenario())
+
+
 def test_an_oversized_frame_is_refused_before_it_is_written():
     async def scenario():
         async def handler(_token, body):
