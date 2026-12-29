@@ -138,7 +138,7 @@ def test_after_an_update_the_page_never_runs_with_scripts_from_before():
     from tools.dashboard.plugins.summary.entrypoints.api import summary_page
     text = TestClient(Starlette(routes=[Route("/summary", summary_page)])).get("/summary?frame=1", headers={"Sec-Fetch-Dest": "iframe"}).text
     scripts = re.findall(r'<script src="([^"]+)"', text)
-    assert len(scripts) == 6 and all(s.endswith(f".js?v={server._page_version()}") for s in scripts), scripts
+    assert len(scripts) == 7 and all(s.endswith(f".js?v={server._page_version()}") for s in scripts), scripts
     mounts = [r for r in server._build_plugin_routes() if str(getattr(r, "path", "")).startswith("/static/plugins/summary")]
     client = TestClient(Starlette(routes=mounts))
     for url in (*scripts, scripts[0].split("?")[0]):
