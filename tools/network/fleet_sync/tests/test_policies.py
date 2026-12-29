@@ -85,3 +85,18 @@ def test_machine_local_columns_are_explicit() -> None:
     assert "file_path" in TABLE_POLICIES["sources"].excluded_columns
     assert "file_path" in TABLE_POLICIES["attachments"].excluded_columns
     assert TABLE_POLICIES["note_versions"].excluded_columns == ("id", "version")
+
+
+def test_every_table_that_synchronization_makes_is_classified() -> None:
+    """Some are made only once they are needed. A store that has one the audit
+    doesn't know gives no first copy to anybody."""
+    import re
+    from pathlib import Path as _Path
+
+    from tools.network.fleet_sync.policies import classify_table
+
+    here = _Path(__file__).resolve().parents[1]
+    made = {name for path in here.glob("*.py")
+            for name in re.findall(r"CREATE TABLE IF NOT EXISTS\s+((?:fleet_sync|follow)_\w+)", path.read_text())}
+    assert {"fleet_sync_from_members", "fleet_sync_host_coverage", "follow_state"} <= made and len(made) > 10
+    assert {name for name in made if classify_table(name) is None} == set()

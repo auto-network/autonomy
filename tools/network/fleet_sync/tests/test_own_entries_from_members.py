@@ -124,3 +124,21 @@ def test_between_two_people_nothing_changes(tmp_path):
     _insert(one.alpha, "from-one", "x")
     pull(other, one)
     assert _has(other.alpha, "from-one") and position(other, one) == position(one, one) > 0
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["one's own new computer", "a new member's"])
+def test_a_computer_that_took_ones_own_notes_from_a_member_gives_a_first_copy(tmp_path, own):
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, second = persons_two(tmp_path, "home", "second", persona=ann, members=members)
+    friend = Member(tmp_path, "friend", bob, members)
+    _insert(home.alpha, "a-note", "a note")
+    pull(friend, home)
+    pull(second, friend)
+    pull(second, home, as_member=False)
+    new = Member(tmp_path, "new", ann if own else bob, members, seeded=False)
+    if own:
+        new.root = home.root
+        new.entries = second.entries = (*second.entries, enroll(home.root, machine_pub=new.machine.public_hex))
+    pull(new, second, as_member=not own)
+    assert _has(new.alpha, "a-note")
