@@ -1088,7 +1088,7 @@
       "descriptor": {
         "bound": "The host role's scopes in the organization's fold.",
         "live": "Yes \u2014 its records must reach honest nodes.",
-        "reaches": "The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input keeps a host's keys unlinkable across organizations.",
+        "reaches": "The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input gives a host a different key in each organization.",
         "revoke": "Removal of the host from the organization's ledger.",
         "snapshot": "Authority to act as the host member until it is removed."
       },
@@ -1230,7 +1230,7 @@
       "descriptor": {
         "bound": "The one act; the fold rejects everything else.",
         "live": "Yes \u2014 the rekey event must reach the ledger fold.",
-        "reaches": "Exactly one act: the recovery-authorized door of member.rekey. The genesis_id in the derivation keeps an identical printed code from linking personas across organizations.",
+        "reaches": "Exactly one act: the recovery-authorized door of member.rekey. With the genesis_id in the derivation, one printed code gives a different key in each organization.",
         "revoke": "Enrolled at member.claim; changing it requires the current member recovery key or the org root. No event adds one after member.claim.",
         "snapshot": "Nothing \u2014 no plaintext, no content, no authority beyond the one door."
       },
@@ -1662,7 +1662,7 @@
       "descriptor": {
         "bound": "The persona's membership.",
         "live": "Yes \u2014 records must reach honest nodes.",
-        "reaches": "Authorship of the persona's ledger events and key-control records in one organization. The genesis_id input keeps personas unlinkable across organizations.",
+        "reaches": "Authorship of the persona's ledger events and key-control records in one organization. With the genesis_id input, a person has a different key in each organization.",
         "revoke": "member.rekey moves the persona to a new key.",
         "snapshot": "Authority to sign as the persona until rekeyed away."
       },

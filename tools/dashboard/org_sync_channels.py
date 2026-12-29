@@ -11,7 +11,7 @@ one credential:
   whether a peer's persona is a member;
 * a persona certificate over this machine's per-organization SERVING
   machine key (auto-e2ufw: derived from the root, the genesis and the
-  machine id, unlinkable across organizations, the relay's name for the
+  machine id, a different key in each organization, the relay's name for the
   machine) with scope ``fleet:sync`` and ``org`` = the genesis id, minted in
   the operator's browser at sign-on and delivered alongside the fleet
   runtime credential as ``org_sync_certs`` {slug: cert}. The personal

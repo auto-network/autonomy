@@ -63,7 +63,7 @@ against.
 | `VaultWitnessAccountabilityNoChainBind.spthy` | model 12 calibration: **position binding deleted from served views** | `poll_yields_alert_or_fraud_proof` falsified, rest verified |
 | `VaultRekeyMarkerChain.spthy` | chain extension of model 1: exclusion through UNBOUNDED marker chains (bead auto-szsw1) | all lemmas verified |
 | `VaultRekeyMarkerChainOneHop.spthy` | chain calibration: **descent check compares only the immediate parent** | `exclusion_through_chain` falsified, rest verified |
-| `RecoveryUnlink.spthy` | privacy pair A green (diff mode): recovery-key unlinkability across orgs (bead auto-u8pcx) | equivalence verified |
+| `RecoveryUnlink.spthy` | privacy pair A green (diff mode): one recovery code, a different recovery key in each org (bead auto-u8pcx) | equivalence verified |
 | `RecoveryUnlinkNoContext.spthy` | privacy pair A calibration: **genesis context deleted from the derivation** | equivalence falsified |
 | `VaultDeniability.spthy` | privacy pair B green (diff mode): sealed-store dump deniability (bead auto-u8pcx) | equivalence verified |
 | `VaultDeniabilityPlainAddr.spthy` | privacy pair B calibration: **deterministic plaintext row addresses** | equivalence falsified |
@@ -996,14 +996,14 @@ ProVerif/DeepSec backend is installed or needed; the `-m=proverif` /
 `-m=deepsec` export paths remain the escalation route if a future
 equivalence outgrows diff mode's mirror-based comparison.
 
-**Pair A — recovery-key unlinkability across organizations (crib §9,
-`idkit/recovery.py:member_recovery_key`).** The observer holds both
+**Pair A — one recovery code, a different recovery key in each
+organization (crib §9, `idkit/recovery.py:member_recovery_key`).** The observer holds both
 organizations' ledgers (genesis ids, both recovery public keys). LEFT:
 one printed code produced both keys; RIGHT: two independent codes.
-Verified (87 steps, 0.3 s): the genesis-id derivation context makes
-the worlds indistinguishable. Calibration
+Verified (87 steps, 0.3 s): the two worlds are equivalent in the model,
+which holds only these two keys and the genesis ids. Calibration
 (`RecoveryUnlinkNoContext.spthy`): context deleted → falsified in 7
-steps — the repeated public key IS the cross-org link.
+steps — both ledgers then hold the same public key.
 
 **Pair B — sealed-store deniability (crib §24).** A dump row of a
 secret vault — `<h(<pepper, name>), senc(payload, key)>` — against a

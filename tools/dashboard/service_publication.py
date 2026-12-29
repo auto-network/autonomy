@@ -167,7 +167,7 @@ def _persona_for_org(org: str) -> tuple[str, str]:
     per-machine personal ledger genesis would fork the label across the
     fleet. The personal registry binding already publishes the root pub, so
     nothing is disclosed that was not. Organizations keep their ledger-derived
-    personas, which is what keeps an operator's organizations unlinkable.
+    personas: a person has a different key in each organization.
     """
     if org == "personal":
         from tools.graph import org_ops as _org_ops

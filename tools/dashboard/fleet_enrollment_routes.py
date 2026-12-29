@@ -500,10 +500,10 @@ def serving_org_targets() -> list:
     Only orgs. The personal scope keeps the fleet machine key as its hello
     identity: its org is the operator's own, so binding it to the operator's
     own fleet key discloses nothing that the roster does not already say, and
-    re-keying the one connector that currently carries Fleet sync buys no
-    unlinkability for real risk. Collaborative orgs are the whole point —
-    without this, the same physical machine shows one correlatable key to
-    every org's relay.
+    re-keying the one connector that currently carries Fleet sync would be a
+    real risk for no gain. Collaborative orgs are the whole point — without
+    this, the same physical machine shows one and the same key to every org's
+    relay.
 
     Every failure mode is a skip, not a raise: this list decides what the
     browser is ASKED to derive, and an org that cannot answer here simply

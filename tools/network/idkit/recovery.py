@@ -31,9 +31,8 @@ RECOVERY_KEK_INFO = "autonomy.recovery.kek.v1"
 #: A MEMBER's per-organization recovery signing key (auto-c3yl1). Distinct from
 #: RECOVERY_SIGN_INFO (the org-root recovery key the genesis declares) AND folded
 #: with the genesis id, so a member's recovery key is per-organization: the same
-#: recovery code yields a DIFFERENT key in every org, so an identical value never
-#: links a member's personas across organizations (the same unlinkability the
-#: persona derivation gives, one level down on the recovery axis).
+#: recovery code yields a DIFFERENT key in every org (as the persona derivation
+#: does, one level down on the recovery axis).
 MEMBER_RECOVERY_SIGN_INFO = "autonomy.recovery.member-sign.v1"
 RECOVERY_MIN_CODE_BYTES = 32  # at least 256 bits of entropy
 _GENESIS_ID_HEX_LEN = 64
@@ -99,8 +98,7 @@ def member_recovery_key(recovery_code: bytes, genesis_id: str) -> KeyPair:
     This is the ``recovery_pub`` a member enrols in ``member.claim`` and the key
     that co-signs ``rekey_recovery_input`` to move a stolen persona off. It is
     derived from the recovery code folded with the organization's ``genesis_id``,
-    so the same code yields a DIFFERENT key in every org — an identical value
-    never links a member's personas across organizations. Domain-separated from
+    so the same code yields a DIFFERENT key in every org. Domain-separated from
     :func:`recovery_signing_key` (the org-root recovery key), so the two are
     never the same key even in one org.
 

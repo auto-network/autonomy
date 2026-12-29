@@ -211,7 +211,7 @@ implementation (`compose.render_stages`, `page.js loadScreen`).
 
 Acts are attributed by IDENTITY; presentation resolves at render.
 Store an agent's session name, or a member's **org-scoped persona
-public key** (`autonomy.network.persona` — per-org, unlinkable; the
+public key** (`autonomy.network.persona` — a different key in each org; the
 personal root key never appears in org data). Never store a resolved
 display name: screens resolve keys through the org member directory
 (`autonomy.org.member-profile`), so a rename re-labels history; render

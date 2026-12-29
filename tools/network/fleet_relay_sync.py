@@ -231,7 +231,7 @@ class ConnectorFleetRuntime:
         #: connector; RelayKit hello v2 must never be attempted without it.
         self.machine_key: KeyPair | None = None
         #: Per-org serving key for the tunnel hello (auto-e2ufw); when present
-        #: the serving connector presents this unlinkable key instead of the
+        #: the serving connector presents this per-org key instead of the
         #: fleet machine_key. None keeps the transitional fleet-key behavior.
         self.serving_machine_key: KeyPair | None = None
         #: Set at connector startup (main) so a fresh process re-arms itself

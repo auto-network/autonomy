@@ -1662,8 +1662,8 @@ class NetworkPersonaV1(SettingSchema):
         description=(
             "The persona's Ed25519 PUBLIC key (64 lowercase hex = the key "
             "id): HKDF-SHA256(personal_root_seed, salt=persona-v1, "
-            "info=genesis_id). Deterministic within an org and unlinkable "
-            "across orgs. This is the stable member id bound at claim time — "
+            "info=genesis_id). Deterministic within an org, and a different "
+            "key in each org. This is the stable member id bound at claim time — "
             "NOT the rotatable current signing key, which diverges from it at "
             "the first rekey."
         ),

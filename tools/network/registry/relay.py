@@ -1000,7 +1000,7 @@ def _verify_tunnel_hello(
     if is_v2 or is_v3:
         # auto-e2ufw Option B (crypto ruling graph://a374b260-e4a): the
         # serving-domain machine_sig above is verified UNCONDITIONALLY. The
-        # allow-set is the secondary registration/unlinkability binding —
+        # allow-set is the secondary registration binding —
         # hard-enforced once the org has registered any serving key, and a
         # bounded transitional ACCEPT (logged, counted) for a not-yet-
         # backfilled org, whose persona is already authenticated by the

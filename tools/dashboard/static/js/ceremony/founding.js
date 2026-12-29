@@ -707,7 +707,7 @@ async function founderRecoveryRecipient(transport) {
   return { personalRootPub: envelope.root_pub, recipient: envelope.recovery.recipient_public_key };
 }
 
-// A fresh recovery key for one organization: unlinkable to every other
+// A fresh recovery key for one organization: random, used for no other
 // organization, sealed to the recovery code's recipient so only the printed
 // code opens it, and the plaintext dropped (graph://fb8f04e0-caa §1).
 async function mintOrgRecoveryKey(recipientHex) {

@@ -328,7 +328,7 @@ CREATE TABLE IF NOT EXISTS serve_zones (
 );
 
 -- auto-e2ufw: the per-org allow-set of registered SERVING machine public
--- keys. Onboarding/backfill registers the unlinkable serving-machine pubkey
+-- keys. Onboarding/backfill registers the per-org serving-machine pubkey
 -- for each (org, machine); the tunnel hello verify hard-enforces membership
 -- once an org's set is non-empty (Option B, graph://a374b260-e4a). A pubkey
 -- is public and org-scoped: org A's row never reveals org B's serving key.

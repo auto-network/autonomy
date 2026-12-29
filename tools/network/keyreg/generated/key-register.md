@@ -128,7 +128,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 
 - **derived** from `recovery_code` via HKDF(genesis_id)
 - **derivation purpose** `autonomy.recovery.member-sign.v1`
-- **reaches** Exactly one act: the recovery-authorized door of member.rekey. The genesis_id in the derivation keeps an identical printed code from linking personas across organizations.
+- **reaches** Exactly one act: the recovery-authorized door of member.rekey. With the genesis_id in the derivation, one printed code gives a different key in each organization.
 - **snapshot** Nothing — no plaintext, no content, no authority beyond the one door.
 - **live?** Yes — the rekey event must reach the ledger fold.
 - **revoke** Enrolled at member.claim; changing it requires the current member recovery key or the org root. No event adds one after member.claim.
@@ -214,7 +214,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### persona_signing_key — signing, cold (Deriving it requires the personal root seed.)
 
 - **derived** from `personal_root_seed` via derive_persona(genesis_id)
-- **reaches** Authorship of the persona's ledger events and key-control records in one organization. The genesis_id input keeps personas unlinkable across organizations.
+- **reaches** Authorship of the persona's ledger events and key-control records in one organization. With the genesis_id input, a person has a different key in each organization.
 - **snapshot** Authority to sign as the persona until rekeyed away.
 - **live?** Yes — records must reach honest nodes.
 - **revoke** member.rekey moves the persona to a new key.
@@ -371,7 +371,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### host_persona_signing_key — signing, memory (Derived from the host seed when the host service needs it; not stored.)
 
 - **derived** from `host_seed` via derive_persona(genesis_id)
-- **reaches** The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input keeps a host's keys unlinkable across organizations.
+- **reaches** The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input gives a host a different key in each organization.
 - **snapshot** Authority to act as the host member until it is removed.
 - **live?** Yes — its records must reach honest nodes.
 - **revoke** Removal of the host from the organization's ledger.
