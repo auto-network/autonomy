@@ -804,6 +804,8 @@ Checkpoint is decided-removed from the design vocabulary; the handler remains in
 
 **Crib:** §8, §9
 
+The rule is built; no dashboard page or route writes this event.
+
 <a id="workflow-fold-member_admission"></a>
 ## fold.member_admission
 
@@ -943,6 +945,8 @@ OrgAdmission.tla admission event (auto-qrmlg.12; operator ruling 2026-09-25): th
 **Source:** `tools/network/ledger/fold.py:_h_member_rekey` (fold)
 
 **Crib:** §8, §9
+
+The rule is built; no dashboard page or route writes this event.
 
 <a id="workflow-fold-revoke"></a>
 ## fold.revoke
@@ -1394,7 +1398,7 @@ Without the marker the re-key achieves nothing (the F-001 defect); the calibrati
 
 **Crib:** §9
 
-A local verification has no relying party (crib section 0: the owner rewriting their own store is a feature); the load-bearing checks are the registry rebind gate (tools/network/registry/app.py, which resolves the pinned recovery key server-side) and the fleet's root-signed RosterEntry acceptance (tools/network/fleet_roster.py).
+A local verification has no relying party (crib section 0: the owner rewriting their own store is a feature); the load-bearing checks are the registry rebind gate (tools/network/registry/app.py, which resolves the pinned recovery key server-side) and the fleet's root-signed RosterEntry acceptance (tools/network/fleet_roster.py). The operation is built; no dashboard page or route calls it.
 
 <a id="workflow-route-checkpoint_adopt"></a>
 ## route.checkpoint_adopt

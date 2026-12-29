@@ -81,7 +81,11 @@ request, and requires a window with opportunities to cancel or veto before
 completion. Someone who still holds the old recovery code can respond through
 the complete-authority path. The witness contributes signed time and ceremony
 evidence—not a decryption key. This is **not a universal delay on every
-rotation**, and the registry marks the succession workflow as designed.
+rotation**.
+
+The table shows the design. The dashboard offers the first route. The rules for
+the second are built, but no page or route of the dashboard calls them. The
+third is designed, and the registry marks it so.
 
 The governing protocol is graph note `714ffa62-e20`; factor-policy and
 recovery-slot implementation lives in `tools/network/idkit/root_factor_policy.py`.
