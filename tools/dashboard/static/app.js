@@ -572,13 +572,18 @@ let _serverVersion = null;
 
 async function _checkVersion() {
   try {
-    const { version } = await fetch('/api/version').then(r => r.json());
+    // A server that is away or still starting says nothing, and nothing is loaded.
+    const res = await fetch('/api/version');
+    if (!res.ok) return;
+    const { version, page_version: pageVersion } = await res.json();
     if (_serverVersion && _serverVersion !== version) {
       _fragmentCache.clear();
     }
     _serverVersion = version;
+    if (window.NewerFiles) window.NewerFiles.told(pageVersion);
   } catch (_) {}
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) _checkVersion(); });
 
 async function renderDispatchFragment() {
   pageTitle.textContent = 'Dispatch';
@@ -2305,6 +2310,7 @@ function renderMissionScreenFragment() {
 // second status, emptying the words of the first every 0.7 seconds.
 let _routeTurn = 0;
 
+let _drawnOnce = false;
 async function route({ atOnce = false } = {}) {
   const turn = ++_routeTurn;
   _visit += 1;                       // however the address came to change, the last page's name is not this one's
@@ -2336,6 +2342,9 @@ async function route({ atOnce = false } = {}) {
     if (turn !== _routeTurn) return;
     _renderSidebarPlugins();
   }
+  // Newer files on the server: this change of page loads them, unless something would be lost. The first drawing is just loaded.
+  if (_drawnOnce && window.NewerFiles && window.NewerFiles.load()) return;
+  _drawnOnce = true;
   const path = window.location.pathname;
   const isTerminalPage = path === '/terminal' || path.startsWith('/terminal/');
   const isSessionViewPage = _isSessionPath(path);

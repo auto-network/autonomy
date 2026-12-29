@@ -16586,7 +16586,7 @@ async def api_feature_flags(request):
 
 
 async def api_version(request):
-    return JSONResponse({"version": _static_version()})
+    return JSONResponse({"version": _static_version(), "page_version": await asyncio.to_thread(_page_version)})
 
 
 async def api_software_update_status(request):
