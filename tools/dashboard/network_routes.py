@@ -3765,6 +3765,10 @@ async def post_serve_cert(request: Request) -> JSONResponse:
     # every other organization's; "personal" only names the supervisor scope
     # the reconcile below is asked for.
     write_org = "personal" if settings_ops._resolve_org_arg(org) is None else org
+    if write_org == "personal":
+        # Before its first use: the person's other computers can end it then.
+        from tools.dashboard import removed_computers
+        await asyncio.to_thread(removed_computers.record_or_log, body["cert"])
     error = await asyncio.to_thread(
         _store_serving_credential, org_uuid, body["private_key"],
         {"cert": body["cert"], "viewer_cert": body["viewer_cert"],

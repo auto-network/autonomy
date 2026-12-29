@@ -150,6 +150,17 @@
   </article>
  </template>
 </div>
+<div x-data="removedComputers()" @fleet:removed.window="load()">
+ <template x-for="row in rows" :key="row.machine_id">
+  <section class="invitation-card" aria-label="Removed computer" data-testid="fleet-removed" :data-state="row.state">
+   <h2 x-text="title(row, (slug) => orgIdentity(slug))"></h2>
+   <p class="activity-caption num" role="status" x-text="line(row)"></p>
+   <template x-for="text in remains(row, (slug) => orgIdentity(slug))" :key="text"><p class="activity-caption num" x-text="text"></p></template>
+   <div class="invitation-buttons images-try" x-show="unfinished(row)"><button type="button" :disabled="!!busy" @click="disconnect(row)" x-text="button(row, (slug) => orgIdentity(slug))"></button></div>
+   <p class="activity-caption" role="alert" x-show="error" x-text="error"></p>
+  </section>
+ </template>
+</div>
 <section class="invitation-card" aria-label="Session images" data-testid="fleet-images" x-data="imagesRenewal()" x-show="renewal">
  <template x-if="renewal"><div>
   <h2>Sessions on this computer still start on the older version</h2>

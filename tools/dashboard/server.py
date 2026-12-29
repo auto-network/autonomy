@@ -28400,6 +28400,7 @@ async def _design_lifecycle_sweeper() -> None:
 _design_lifecycle_task: asyncio.Task | None = None
 _fleet_pause_watch_task: asyncio.Task | None = None
 _service_watch_task: asyncio.Task | None = None
+_removed_computers_task: asyncio.Task | None = None
 
 
 _organizations_look_task: asyncio.Task | None = None
@@ -29218,7 +29219,7 @@ async def _on_shutdown():
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
-    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task
+    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task, _removed_computers_task
     # Uvicorn closes SSE sockets before it calls this lifespan hook. Under the
     # hand-off supervisor the replacement is already serving by now, so this
     # stamp marks the start of the only gap clients can see: from here until
@@ -29369,6 +29370,7 @@ async def _on_shutdown():
             _vault_release_sweeper_task,
             _fleet_pause_watch_task,
             _service_watch_task,
+            _removed_computers_task,
         )
         if t and not t.done()
     ]
@@ -29394,6 +29396,7 @@ async def _on_shutdown():
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None
     _service_watch_task = None
+    _removed_computers_task = None
     global _plugin_background_supervisor
     if _plugin_background_supervisor is not None:
         try:
@@ -29665,6 +29668,15 @@ async def _activate_worker(reason: str) -> None:
             _service_watch_task is None or _service_watch_task.done()):
         from tools.dashboard import service_watch
         _service_watch_task = asyncio.create_task(service_watch.run(), name="service-watch")
+
+    # Records this computer's connection for the person's others, and ends a
+    # removed computer's at the network. Activation-only: one per machine.
+    global _removed_computers_task
+    if not os.environ.get("DASHBOARD_MOCK") and (
+            _removed_computers_task is None or _removed_computers_task.done()):
+        from tools.dashboard import removed_computers
+        _removed_computers_task = asyncio.create_task(
+            removed_computers.run(), name="removed-computers")
 
     logger.info(
         "worker activation complete (%s) in %.1fms",

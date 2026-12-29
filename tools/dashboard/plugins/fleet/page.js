@@ -348,15 +348,26 @@ function fleetPage() {
           if (rotated) delegates.push(rotated);
         }
         // Its key in each organization, signed as out while the root is open.
-        const ended = await import('/static/js/ceremony/ended-computer.js');
-        const out = await ended.signEndedComputer(opened.seed, machine.machineId, window.fetch.bind(window));
+        const computer = await import('/static/js/ceremony/ended-computer.js');
+        const out = await computer.signEndedComputer(opened.seed, machine.machineId, window.fetch.bind(window));
         const kick = await import('/static/js/ceremony/fleet-kick.js');
+        // What it connects to the network with ends too. Never in the way of
+        // the removal: what is left over stands under "removed" below.
+        let ended = [];
+        try {
+          ended = await kick.signEndedConnections(opened, await this._fetchJson(
+            '/api/fleet/machines/' + encodeURIComponent(machine.machineId) + '/connections'));
+        } catch (error) {
+          if (window.console && console.warn) console.warn('connections not ended:', error);
+        }
         const signed = await kick.signFleetKick(opened, machine);
         await this._postJson('/api/fleet/machines/kick', {
           roster_entry: signed.roster_entry,
           delegates,
+          ended,
         });
-        await ended.storeEndedComputer(out, window.fetch.bind(window));
+        await computer.storeEndedComputer(out, window.fetch.bind(window));
+        window.dispatchEvent(new CustomEvent('fleet:removed'));
         this.confirmRemove = null;
         await this.load({ quiet: true });
       } catch (error) {
@@ -887,6 +898,107 @@ function imagesRenewal() {
   };
 }
 if (window.Alpine) Alpine.data('imagesRenewal', imagesRenewal);
+
+// ── Removed computers: how far the network's part is ──────────────────────
+// (tools/dashboard/removed_computers.py). A removal that is through is said for
+// ten minutes; one that isn't, or that leaves something running, stays.
+function removedComputers() {
+  return {
+    rows: [], timer: null, busy: '', error: '', at: 0, now: 0,
+    init() {
+      this.load();
+      this.timer = setInterval(() => {
+        this.now = Date.now();
+        if (this.now - this.at >= 5000) this.load();
+      }, 1000);
+    },
+    destroy() { clearInterval(this.timer); },
+    async load() {
+      this.at = this.now = Date.now();
+      try {
+        const r = await fetch('/api/fleet/machines/removed', {credentials: 'same-origin', cache: 'no-store'});
+        if (r.ok) this.show((await r.json()).removed || []);
+      } catch (_) { /* the rest of the page says when the dashboard is away */ }
+    },
+    show(rows) {
+      this.rows = rows.filter((row) => row.state !== 'ended' || this.unfinished(row) || (row.organizations || []).length || Date.now() / 1000 - row.removed_at < 600);
+    },
+    names(slugs, org) { return (slugs || []).map((slug) => (org(slug) || {}).name || slug); },
+    title(row, org) {
+      const names = this.names(row.untold, org);
+      if (row.state === 'ended' && names.length) {
+        return (names.length === 1 ? names[0] : 'Organizations') + ' not told yet';
+      }
+      return {ended: 'Removed', retrying: 'Not disconnected yet', unsigned: 'Not disconnected yet',
+        connected: 'Still connected'}[row.state] || 'May still be connected';
+    },
+    line(row) {
+      if (row.state === 'ended') return 'Nobody who opens your address reaches ' + row.name + ' any more.';
+      if (row.state === 'unknown') {
+        return 'Somebody who opens your address may reach ' + row.name + ' until ' + this.day(row) +
+          '. Turn on your other computers to find out.';
+      }
+      if (row.state === 'connected') {
+        return 'Somebody who opens your address can still reach ' + row.name + ', until ' + this.day(row) +
+          ' at the latest. Turn on your other computers to check again.';
+      }
+      const still = 'Somebody who opens your address can still reach ' + row.name + '. ';
+      if (row.state === 'unsigned') return still + 'Disconnect it with your password.';
+      const left = Math.max(0, row.next_try - Math.floor((this.now - this.at) / 1000));
+      return still + 'Trying again ' + (left ? 'in ' + left + (left === 1 ? ' second.' : ' seconds.') : 'now.');
+    },
+    day(row) { return new Date(row.until * 1000).toLocaleDateString([], {day: 'numeric', month: 'long'}); },
+    // What the removal doesn't end at once, with its end. *org*: the page's
+    // orgIdentity, for the names.
+    remains(row, org) {
+      const names = this.names(row.untold, org), out = [];
+      if (row.state === 'ended' && !names.length) out.push('What is already on it stays on it.');
+      if (names.length) {
+        out.push('Until ' + this.day(row) + ' ' + row.name + ' still counts as yours in ' + names.join(', ') +
+          ': it can receive new notes, and start sessions where members have allowed that.');
+      }
+      if ((row.organizations || []).length) {
+        out.push('Until ' + this.day(row) + ', addresses of ' + this.names(row.organizations, org).join(', ') +
+          ' may still lead to ' + row.name + '.');
+      }
+      return out;
+    },
+    button(row, org) {
+      const names = this.names(row.untold, org);
+      if (row.state !== 'ended') return 'Disconnect';
+      return 'Tell ' + (names.length === 1 ? names[0] : 'the organizations');
+    },
+    unfinished(row) { return row.state === 'unsigned' || !!(row.untold || []).length; },
+    async disconnect(row) {
+      if (this.busy) return;
+      this.busy = row.machine_id;
+      this.error = '';
+      let opened = null;
+      try {
+        const url = '/api/fleet/machines/' + encodeURIComponent(row.machine_id) + '/connections';
+        const { openRoot } = await import('/static/js/ceremony/open-root.js');
+        opened = await openRoot({title: 'Disconnect ' + row.name, detail: row.name + ' was removed from your computers.'});
+        if (!opened) return;
+        const kick = await import('/static/js/ceremony/fleet-kick.js');
+        const computer = await import('/static/js/ceremony/ended-computer.js');
+        const out = await computer.signEndedComputer(opened.seed, row.machine_id, window.fetch.bind(window));
+        const what = await (await fetch(url, {credentials: 'same-origin', cache: 'no-store'})).json();
+        const r = await fetch(url, {method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ended: await kick.signEndedConnections(opened, what)})});
+        await computer.storeEndedComputer(out, window.fetch.bind(window));
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+        await this.load();
+      } catch (error) {
+        this.error = (error && error.message) || String(error);
+      } finally {
+        if (opened && opened.seed) { opened.seed.fill(0); opened.seed = null; }
+        this.busy = '';
+      }
+    },
+  };
+}
+if (window.Alpine) Alpine.data('removedComputers', removedComputers);
 
 // ── Remote access (bead auto-fnj20, design 58b3dd5b) ──────────────────────
 //

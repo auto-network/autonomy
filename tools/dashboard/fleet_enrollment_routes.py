@@ -28,6 +28,7 @@ from tools.dashboard import (
     link_serving,
     link_serving_supervisor,
     org_storage_delegate,
+    removed_computers,
     unlock_routes,
 )
 from tools.graph.db import _org_db_path
@@ -42,6 +43,8 @@ from tools.network import (
     machine_boot,
 )
 from tools.network.fleet_enrollment_client import FleetJoinStateStore
+
+logger = logging.getLogger(__name__)
 
 
 def _operator_required(request: Request) -> JSONResponse | None:
@@ -1493,9 +1496,9 @@ async def kick_machine(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict) or not {"roster_entry"} <= set(body) <= {"roster_entry", "delegates"}:
+    if not isinstance(body, dict) or not {"roster_entry"} <= set(body) <= {"roster_entry", "delegates", "ended"}:
         return JSONResponse(
-            {"ok": False, "error": "body must carry roster_entry and optionally delegates"},
+            {"ok": False, "error": "body must carry roster_entry and optionally delegates and ended"},
             status_code=400,
         )
     try:
@@ -1537,6 +1540,8 @@ async def kick_machine(request: Request) -> JSONResponse:
         fleet_roster.store_entry(entry, org=None)
     except (ValueError, TypeError, fleet_roster.FleetRosterError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    # The computer is out of the fleet, whatever becomes of the network's part.
+    await _end_connections(entry.machine_id, body.get("ended"))
     return JSONResponse({
         "ok": True,
         "machine_id": entry.machine_id,
@@ -1573,6 +1578,43 @@ async def end_computer(request: Request) -> JSONResponse:
     except (ValueError, TypeError, KeyError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True, **said})
+
+
+async def _end_connections(machine_id: str, ended: object) -> None:
+    try:
+        await asyncio.to_thread(removed_computers.store_ended, machine_id, ended)
+    except Exception:
+        logger.exception("a removed computer's connections were not ended")
+    removed_computers.look_now()
+
+
+async def get_removed(request: Request) -> JSONResponse:
+    """The removed computers and how far the network's part is
+    (removed_computers.state)."""
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    return JSONResponse({"ok": True, "removed": await asyncio.to_thread(removed_computers.state)},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def machine_connections(request: Request) -> JSONResponse:
+    """GET: the keys of one computer's connections a removal has to end.
+    POST ``{ended: [{record, cert}]}``: the signed ends of a computer that was
+    removed before (a certificate of it became known later)."""
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    machine_id = request.path_params["machine_id"]
+    if request.method == "GET":
+        return JSONResponse({"ok": True, **await asyncio.to_thread(
+            removed_computers.connections, machine_id)}, headers={"Cache-Control": "no-store"})
+    body = await request.json()
+    removed = {row["machine_id"] for row in await asyncio.to_thread(removed_computers.state)}
+    if machine_id not in removed:
+        return JSONResponse({"ok": False, "error": "this computer was not removed"}, status_code=409)
+    await _end_connections(machine_id, body.get("ended") if isinstance(body, dict) else None)
+    return JSONResponse({"ok": True})
 
 
 async def deactivate_invite(request: Request) -> JSONResponse:
@@ -1636,6 +1678,8 @@ ROUTES = [
     Route("/api/fleet/invitations/register", register_invite, methods=["POST"]),
     Route("/api/fleet/machines/kick", kick_machine, methods=["POST"]),
     Route("/api/fleet/machines/ended", end_computer, methods=["POST"]),
+    Route("/api/fleet/machines/removed", get_removed, methods=["GET"]),
+    Route("/api/fleet/machines/{machine_id}/connections", machine_connections, methods=["GET", "POST"]),
     Route(
         "/api/fleet/invitations/deactivate", deactivate_invite, methods=["POST"]
     ),

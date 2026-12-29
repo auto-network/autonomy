@@ -157,3 +157,16 @@ def test_kick_refuses_a_machine_id_that_disagrees_with_the_roster(env):
     assert resp.status_code == 400
     assert "does not match" in resp.json()["error"]
     assert state.stored == []
+
+
+def test_the_computer_is_removed_whatever_becomes_of_the_networks_part(env, monkeypatch):
+    client, state = env
+    from tools.dashboard import removed_computers
+
+    got = []
+    monkeypatch.setattr(removed_computers, "store_ended",
+                        lambda machine, ended: got.append((machine, ended)) or 1 / 0)
+    resp = client.post("/api/fleet/machines/kick", json={
+        "roster_entry": _kick(seq=1).to_dict(), "ended": [{"record": "r", "cert": "c"}]})
+    assert resp.status_code == 200, resp.text
+    assert len(state.stored) == 1 and got == [(TARGET_MID, [{"record": "r", "cert": "c"}])]

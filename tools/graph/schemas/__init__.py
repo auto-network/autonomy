@@ -100,6 +100,7 @@ from . import org_fleet_reachability  # noqa: F401 — autonomy.org.fleet-reacha
 from . import org_session_runner  # noqa: F401 — autonomy.org.session-runner#2
 from . import org_install_seed  # noqa: F401 — autonomy.machine.org-install-seed#1
 from . import personal_fleet_reachability  # noqa: F401 — autonomy.personal.fleet-reachability#1
+from . import fleet_connection  # noqa: F401 — autonomy.fleet.connection-cert#1, .ended-connection#1
 from . import fleet_diagnostic_target  # noqa: F401 — autonomy.fleet.diagnostic-target#1
 from . import workspace  # noqa: F401
 from . import dispatch_limits  # noqa: F401 — autonomy.dispatch.limits#1
