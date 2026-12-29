@@ -42,6 +42,8 @@ from .projection import (
     host_address_ranges,
     keep_what_stays_here,
     settings_row_is_public,
+    kept_ids_named_by,
+    stays_here,
     stays_here_kept,
     source_row_is_public,
     member_admits,
@@ -2348,6 +2350,41 @@ class MutationCatalog:
                 decode_mutation_frame(parked[p_index][1]),
             )
             p_index += 1
+
+    def sources_to_send_first(
+        self, items: Iterable[AuthoredMutation], told: set, watermarks: Mapping[str, int],
+    ) -> list[AuthoredMutation]:
+        """The rows of the sources that stay here (projection.STAYS_HERE_TABLE)
+        on which *items* hang and whose own row would come only later: it
+        carries the time of its newest change, so it follows all its words.
+        Without it, one's other computer can't tell what they belong to.
+        *told* holds the ids and names already looked at in this reply."""
+        ahead = []
+        items = list(items)
+        # In the same group it is taken in before the rest.
+        told.update(str(item.mutation.address[0]) for item in items if item.mutation.table == "sources")
+        for item in items:
+            if item.mutation.tombstone:
+                continue
+            for source_id in kept_ids_named_by(self.conn, item.mutation, told):
+                if source_id in told:
+                    continue
+                told.add(source_id)
+                row = self.conn.execute(
+                    "SELECT c.timestamp_ns,o.incarnation,t.transaction_id,c.operation_index "
+                    "FROM fleet_sync_catalog c JOIN fleet_sync_transactions t ON t.id=c.transaction_ref "
+                    "JOIN fleet_sync_origins o ON o.id=t.origin_id WHERE c.address=? AND c.tombstone=0",
+                    (encode_value(["sources", [source_id]]),)).fetchone()
+                if row is None or int(row[0]) <= watermarks.get(str(row[1]), 0):
+                    continue
+                try:
+                    live = self._live_row(self.conn, "sources", (source_id,))
+                except WatermarkError:
+                    continue                     # deleted since the look above
+                ahead.append(AuthoredMutation(str(row[1]), str(row[2]), int(row[3]), Mutation(
+                    "sources", (source_id,), int(row[0]), False,
+                    _logical_values(TABLE_POLICIES["sources"], live))))
+        return ahead
 
     def _serveable(self, table: str, address: tuple, transaction_id: str) -> bool:
         """Whether a cited address still names something this store may send.

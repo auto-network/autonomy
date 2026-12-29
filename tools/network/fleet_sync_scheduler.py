@@ -1640,6 +1640,10 @@ class _ServeSession:
             transaction_ref, incarnation, transaction_id, offset=offset, limit=limit, **kwargs,
         )
 
+    def sources_to_send_first(self, items, told: set, watermarks: Mapping[str, int]):
+        _conn, catalog = self._bound()
+        return catalog.sources_to_send_first(items, told, watermarks)
+
     def sweep_page(self, frontier, start_after, max_records: int, max_bytes: int,
                    *, projection: "Projection" = None):
         from tools.network.fleet_sync.authored_sweep import read_live_authored_page
@@ -4091,6 +4095,8 @@ class FleetSyncScheduler:
                     pager = _OriginPager(session, origin_watermarks, None,
                                          bounds=serve_snapshot[0], projection=projection)
                 slowest_phase = ("", 0.0, "")
+                # Sources whose row was sent ahead of what hangs on them.
+                told: set[str] = set()
                 while True:
                     authorize(peer_pub)
                     page, waited_s, ran_s = await session.run(pager.next)
@@ -4140,6 +4146,22 @@ class FleetSyncScheduler:
                                     offset, ",".join(tables), phase_s, waited_s, ran_s,
                                 )
                             offset += group_limit
+                            if projection is Projection.FULL and scope != "personal" and items:
+                                # Each as an unfinished part of its own
+                                # transaction, which follows in its place.
+                                first, _waited_s, _ran_s = await session.run(
+                                    session.sources_to_send_first, items, told, origin_watermarks)
+                                for ahead in first:
+                                    for frame in (
+                                        encode_transaction_header(
+                                            ahead.origin_incarnation, ahead.transaction_id, 1, group=0, last=False),
+                                        encode_operation_frame(ahead),
+                                    ):
+                                        _digest_add(digest, frame)
+                                        stats["bytes_sent"] += len(frame)
+                                        yield frame
+                                    count += 1
+                                    stats["mutation_frames"] += 1
                             # One group is held back until the next one with
                             # rows is known, or the transaction ends: the
                             # header's `last` must be true on the final group

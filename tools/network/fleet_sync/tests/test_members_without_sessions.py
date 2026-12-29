@@ -20,9 +20,10 @@ from tools.network import fleet_sync_scheduler as fss
 from tools.network.fleet_sync.blob_transport import BlobReceiver, encode_blob_request
 from tools.network.fleet_sync.materialize import ContentAddressedBlobStore
 from tools.network.fleet_sync.tests.test_org_channel_routing import Member, _has, _insert
+from tools.network.fleet_sync.catalog import MutationCatalog
 from tools.network.fleet_sync.codec import encode_value
-from tools.network.fleet_sync.projection import Projection
-from tools.network.fleet_sync.tests.test_own_entries_from_members import persons_two, pull as _from
+from tools.network.fleet_sync.projection import Projection, member_predicate_sql
+from tools.network.fleet_sync.tests.test_own_entries_from_members import persons_two, position, pull as _from
 from tools.network.fleet_sync.tests.test_projection import _insert_setting
 from tools.network.fleet_sync_channel import fleet_direct_connect
 from tools.network.idkit import KeyPair
@@ -422,11 +423,15 @@ def _writer(member, source_id: str) -> str:
 
 
 def _nothing_is_lost_or_given(home, second, third) -> None:
+    _nothing_is_lost_or_given_of(1, home, second, third)
+
+
+def _nothing_is_lost_or_given_of(turns, home, second, third) -> None:
     for puller, server in ((home, second), (second, home), (home, second)):
         _from(puller, server, as_member=False)
     for mine in (home, second):
         assert _sql(mine, "SELECT type FROM sources WHERE id='auto-1'") == [("session",)], mine.name
-        assert _sql(mine, "SELECT COUNT(*) FROM thoughts WHERE source_id='auto-1'") == [(1,)], mine.name
+        assert _sql(mine, "SELECT COUNT(*) FROM thoughts WHERE source_id='auto-1'") == [(turns,)], mine.name
         _insert(mine.alpha, f"after-{mine.name}", "after")
         _from(third, mine)
         assert _has(third.alpha, f"after-{mine.name}")
@@ -565,6 +570,147 @@ def test_a_store_from_before_learns_what_stays_here(tmp_path):
     assert _sql(home, f"SELECT id FROM {projection.STAYS_HERE_TABLE}") == [("auto-1",)]
     _sql(home, "UPDATE sources SET type='conversation' WHERE id='a-note'", "UPDATE sources SET type='note' WHERE id='a-note'")
     assert ("a-note",) in _sql(home, f"SELECT id FROM {projection.STAYS_HERE_TABLE}")
+
+
+@pytest.mark.parametrize("by_member_of", ["friend", "home"], ids=["as their own note", "under my first computer's name"])
+@pytest.mark.parametrize("breaks_off", [False, True], ids=["whole", "breaks off"])
+@pytest.mark.parametrize("at_once", [False, True], ids=["turn by turn", "in one transaction"])
+def test_no_turn_counts_as_a_notes_while_its_session_is_still_to_come(
+        by_way_of_the_second, monkeypatch, by_member_of, breaks_off, at_once):
+    """The session's own row carries its newest time, so it comes after all its
+    turns. My second computer has a note under its id by then."""
+    home, second, friend, third = by_way_of_the_second
+    turns = [(f"INSERT INTO thoughts(id,source_id,content,turn_number) VALUES('auto-1-t{turn}','auto-1','{SECRET}',{turn})",
+              f"UPDATE sources SET last_activity_at='2026-12-29T10:00:{turn:02}Z' WHERE id='auto-1'") for turn in range(2, 40)]
+    if at_once:                                       # one transaction, sent in several groups
+        monkeypatch.setattr(fss, "SERVE_GROUP_OPERATIONS", 3)
+        _sql(home, *(insert for insert, _touched in turns), turns[-1][1])
+    else:
+        for insert, touched in turns:
+            _sql(home, insert)
+            _sql(home, touched)
+    _insert(friend.alpha, "auto-1", "a note")
+    as_it_is = fss.encode_transaction_header
+    says = {"friend": friend, "home": home}[by_member_of].machine.public_hex
+    with monkeypatch.context() as patched:
+        patched.setattr(fss, "encode_transaction_header", lambda origin, *rest, **named: as_it_is(says, *rest, **named))
+        _from(second, friend)
+    assert _sql(second, "SELECT type FROM sources WHERE id='auto-1'") == [("note",)] and _writer(second, "auto-1") == says
+
+    applied, seen = fss.SQLiteFleetSyncStore.apply_many, []
+
+    def step_by_step(self, groups, **how):
+        done = applied(self, groups, **how)
+        there, goes = (_sql(second, f"SELECT COUNT(*) FROM thoughts WHERE {rule}")[0][0]
+                       for rule in ("source_id='auto-1'", member_predicate_sql("thoughts")))
+        seen.append((there, goes))
+        if breaks_off and there >= 10:
+            raise ConnectionError("the line breaks")
+        return done
+    with monkeypatch.context() as patched:
+        patched.setattr(fss, "APPLY_BATCH_TRANSACTIONS", 1)
+        patched.setattr(fss.SQLiteFleetSyncStore, "apply_many", step_by_step)
+        if breaks_off:
+            with pytest.raises(ConnectionError):
+                _from(second, home, as_member=False)
+        else:
+            _from(second, home, as_member=False)
+    assert len(seen) >= (3 if at_once else 10) and {goes for _there, goes in seen} == {0}
+    _from(third, second)
+    assert "pelican" not in _everything(third)
+    _from(second, home, as_member=False)
+    assert _sql(second, "SELECT COUNT(*) FROM thoughts WHERE source_id='auto-1'") == [(39,)]
+    assert position(second, home) >= _sql(home, "SELECT MAX(timestamp_ns) FROM fleet_sync_transactions")[0][0]
+    # Nothing of it is asked for again.
+    assert _from(second, home, as_member=False)["mutation_frames"] == 0
+    _nothing_is_lost_or_given_of(39, home, second, third)
+
+
+@pytest.mark.parametrize("meanwhile", ["goes on", "is deleted"])
+def test_a_session_that_changes_while_it_is_sent_leaves_nothing_unfinished(by_way_of_the_second, monkeypatch, meanwhile):
+    home, second, friend, third = by_way_of_the_second
+    for turn in range(2, 12):
+        _sql(home, f"INSERT INTO thoughts(id,source_id,content,turn_number) VALUES('auto-1-t{turn}','auto-1','{SECRET}',{turn})")
+        _sql(home, f"UPDATE sources SET last_activity_at='2026-12-29T10:00:{turn:02}Z' WHERE id='auto-1'")
+    _insert(friend.alpha, "auto-1", "a note")
+    _from(second, friend)
+    if meanwhile == "goes on":
+        at, change = "sources_to_send_first", [
+            f"INSERT INTO thoughts(id,source_id,content,turn_number) VALUES('auto-1-t12','auto-1','{SECRET}',12)",
+            "UPDATE sources SET last_activity_at='2026-12-29T11:00:00Z' WHERE id='auto-1'"]
+    else:
+        at, change = "_live_row", ["PRAGMA foreign_keys=ON", "DELETE FROM sources WHERE id='auto-1'"]
+    as_it_is, done = getattr(MutationCatalog, at), []
+
+    def first_changes(*args):
+        if not done and (at != "_live_row" or args[1:] == ("sources", ("auto-1",))):
+            done.append(True)
+            for statement in change:
+                _sql(home, statement)
+        return as_it_is(*args)
+    with monkeypatch.context() as patched:
+        patched.setattr(MutationCatalog, at, first_changes if at != "_live_row" else staticmethod(first_changes))
+        _from(second, home, as_member=False)
+    assert done
+    _from(third, second)
+    assert "pelican" not in _everything(third)
+    _from(second, home, as_member=False)
+    assert _sql(second, "SELECT COUNT(*) FROM fleet_sync_transactions WHERE complete=0") == [(0,)]
+    assert position(second, home) >= _sql(home, "SELECT MAX(timestamp_ns) FROM fleet_sync_transactions")[0][0]
+    assert _from(second, home, as_member=False)["mutation_frames"] == 0
+    if meanwhile == "goes on":
+        _nothing_is_lost_or_given_of(12, home, second, third)
+    else:
+        _from(third, second)
+        assert not _has(home.alpha, "auto-1") and "pelican" not in _everything(third)
+
+
+_LONG = "kept-1229-000099"
+
+
+@pytest.mark.parametrize("name", [_LONG, _LONG[:12], _LONG[:4]], ids=["whole", "its beginning", "a few characters"])
+@pytest.mark.parametrize("what", ["a link", "a reference", "a remark", "a file"])
+def test_nothing_that_names_a_session_comes_before_its_row(by_way_of_the_second, monkeypatch, what, name):
+    """My second computer has a member's note under the name by then, and
+    before the session stand others of that beginning that are deleted."""
+    home, second, friend, third = by_way_of_the_second
+    if what == "a remark" and name != _LONG:
+        pytest.skip("a remark names its source in full")
+    gone = [f"{_LONG[:-2]}{number:02}" for number in range(25)]
+    _sql(home, *(f"INSERT INTO sources(id,type,title) VALUES('{one}','session','x')" for one in gone))
+    _sql(home, "PRAGMA foreign_keys=ON", *(f"DELETE FROM sources WHERE id='{one}'" for one in gone))
+    _sql(home, f"INSERT INTO sources(id,type,title) VALUES('{_LONG}','session','x')",
+         "INSERT INTO nodes(id,type,title,status,created_at,updated_at) VALUES('n1','task','a','idea','2026','2026')")
+    _sql(home, {
+        "a link": "INSERT INTO edges(id,source_id,source_type,target_id,target_type,relation,metadata,created_at) "
+                  f"VALUES('e1','b','bead','{name}','source','r','{{\"n\":\"{SECRET}\"}}','2026')",
+        "a reference": f"INSERT INTO node_refs(node_id,ref_id,ref_type,metadata) VALUES('n1','{name}','source','{{\"n\":\"{SECRET}\"}}')",
+        "a remark": f"INSERT INTO note_comments(id,source_id,content,created_at) VALUES('c1','{name}','{SECRET}','2026')",
+        "a file": "INSERT INTO attachments(id,hash,filename,size_bytes,file_path,source_id) "
+                  f"VALUES('f1','{'ab' * 32}','{SECRET}.png',9,'/f1','{name}')"}[what])
+    _sql(home, f"UPDATE sources SET last_activity_at='2026-12-29T10:00:00Z' WHERE id='{_LONG}'")
+    _insert(friend.alpha, name if len(name) < 8 else _LONG, "a note")
+    _from(second, friend)
+    applied, table, seen = fss.SQLiteFleetSyncStore.apply_many, {
+        "a link": "edges", "a reference": "node_refs", "a remark": "note_comments", "a file": "attachments"}[what], []
+
+    def step_by_step(self, groups, **how):
+        done = applied(self, groups, **how)
+        # A file's row waits among the parked ones until its bytes are there.
+        there = _sql(second, f"SELECT (SELECT COUNT(*) FROM {table}) + (SELECT COUNT(*) FROM fleet_sync_quarantine "
+                     f"WHERE table_name='{table}')")[0][0]
+        seen.append((there, _sql(second, f"SELECT COUNT(*) FROM {table} WHERE {member_predicate_sql(table)}")[0][0]))
+        if there:
+            raise ConnectionError("the line breaks")
+        return done
+    with monkeypatch.context() as patched:
+        patched.setattr(fss, "APPLY_BATCH_TRANSACTIONS", 1)
+        patched.setattr(fss.SQLiteFleetSyncStore, "apply_many", step_by_step)
+        with pytest.raises(ConnectionError):
+            _from(second, home, as_member=False)
+    assert seen[-1] == (1, 0)
+    _from(third, second)
+    assert "pelican" not in _everything(third)
 
 
 def test_a_turn_that_another_member_ends_by_way_of_the_second_stays(by_way_of_the_second):
