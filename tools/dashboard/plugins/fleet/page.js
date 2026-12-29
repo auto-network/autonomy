@@ -371,8 +371,9 @@ function fleetPage() {
         this.confirmRemove = null;
         await this.load({ quiet: true });
       } catch (error) {
+        if (window.console && console.error) console.error('computer not removed:', error);
         this.actionErrors = Object.assign({}, this.actionErrors, {
-          [machine.entryId]: (error && error.message) || String(error),
+          [machine.entryId]: machine.displayLabel + ' was not removed. Try again.',
         });
       } finally {
         if (opened && opened.seed) { opened.seed.fill(0); opened.seed = null; }

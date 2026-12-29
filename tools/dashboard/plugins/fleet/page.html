@@ -146,6 +146,7 @@
      <button type="button" x-show="!machine.isLocalMachine && confirmRemove!==machine.entryId && renamingId!==machine.entryId" class="action-btn danger" @click="confirmRemove=machine.entryId">Remove from fleet</button>
      <div class="action-confirm" x-show="confirmRemove===machine.entryId && renamingId!==machine.entryId"><button type="button" class="action-btn" @click="confirmRemove=null">Keep machine</button><button type="button" class="action-btn danger" @click="beginRemove(machine)">Confirm removal</button></div>
     </div>
+    <p class="ra-note bad" role="alert" data-testid="machine-action-error" x-show="actionErrors[machine.entryId]" x-text="actionErrors[machine.entryId]"></p>
    </div>
   </article>
  </template>
