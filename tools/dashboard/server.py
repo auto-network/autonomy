@@ -29893,11 +29893,15 @@ _SESSION_OUTPUT_PATH = remote_api.SESSION_OUTPUT_PATH
 class _CSPMiddleware(BaseHTTPMiddleware):
     """Phase 1 CSP: blocks dangerous injections while permitting existing inline scripts."""
 
+    # font-src data: lets a page written into the app's frames (a design, a deck)
+    # carry its typeface inside itself; such a font sends nothing out. On every
+    # app page, because the app keeps the policy of the page it was loaded on.
     _CSP = (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'none'"
     )
@@ -29907,6 +29911,7 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'self'"
     )
@@ -29918,6 +29923,7 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'self'"
     )
