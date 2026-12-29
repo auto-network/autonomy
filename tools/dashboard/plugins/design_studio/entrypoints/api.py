@@ -615,6 +615,8 @@ async def update_revision_metadata(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "revision": revision})
 
 
+# Archived or restored on the computer that has the design, from any of theirs.
+@remote_api.remote("fleet")
 async def update_design_status(request: Request) -> JSONResponse:
     design_id = request.path_params["design_id"]
     # Org-scope: refuse a cross-org design as an indistinguishable 404 before

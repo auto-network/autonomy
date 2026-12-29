@@ -34,8 +34,11 @@ from tools.dashboard.tests.test_remote_api_authority import (
 
 def _sender_app():
     from tools.dashboard import server
+    from tools.dashboard.plugins.design_studio.entrypoints import api as designs, home
 
     return Starlette(routes=[
+        Route("/api/design-studio/designs/{design_id}/status", designs.update_design_status, methods=["POST"]),
+        Route("/api/design-studio/home/local", home.get_home_local),
         Route("/api/dispatch/limits", server.api_dispatch_limits_get),
         Route("/api/session/{project}/{session_id}/tail", server.api_session_tail),
         Route("/api/session/create", server.api_session_create, methods=["POST"]),
@@ -89,6 +92,13 @@ def test_routes_that_admit_no_scoped_forward_are_refused_before_forwarding(sent,
     -- the dispatch limits, a launch -- stays the operator's."""
     response = _send(method, path, _org("alpha"))
     assert response.status_code == 403 and sent == []
+
+
+@pytest.mark.parametrize("method, path", [("POST", "/api/design-studio/designs/d-1/status"), ("GET", "/api/design-studio/home/local")])
+def test_only_the_operator_archives_and_lists_designs_on_another_machine(sent, method, path):
+    assert _send(method, path, _org("autonomy")).status_code == 403 and sent == []
+    assert _send(method, path, OPERATOR).status_code == 200
+    assert len(sent) == 1 and "acting_org" not in sent[0]
 
 
 def test_the_operators_forward_carries_no_organization(sent):
