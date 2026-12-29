@@ -422,3 +422,33 @@ def test_another_machines_stream_ends_with_the_sign_in_here(monkeypatch, kind, p
 
     got, cancelled = asyncio.run(run())
     assert len(got) == passes and cancelled
+
+
+def test_a_caller_gone_before_the_reply_starts_ends_the_stream_over_there():
+    """The browser left while the far machine was still answering: nobody
+    reads the stream, so it is cancelled rather than left open there."""
+    from tools.dashboard.tests.remote_loopback import Pieces
+
+    request = Request({"type": "http", "method": "GET", "path": "/api/terminal/a/stream",
+                       "query_string": b"", "headers": []})
+
+    async def far():
+        while True:
+            yield b"data: x\n\n"
+            await asyncio.sleep(0.01)
+
+    async def gone():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        await asyncio.sleep(0)
+
+    async def run():
+        pieces = Pieces(far())
+        reply = await remote_api.relayed_response(
+            request, {"ok": True, "result": {
+                "status": 200, "headers": {"content-type": "text/event-stream"}}}, pieces)
+        await asyncio.wait_for(reply({"type": "http"}, gone, send), 5)
+        return pieces.cancelled
+
+    assert asyncio.run(run())

@@ -526,8 +526,8 @@ async def relayed_response(request: Request, record: dict, pieces) -> Response:
 
         sid = unlock_routes.request_sid(request)
         ended = lambda: unlock_routes.session_ended(sid)  # noqa: E731
-    return StreamingResponse(_relayed(pieces, ended), status_code=int(result.get("status") or 502),
-                             headers=headers)
+    return _RelayedResponse(pieces, ended, status_code=int(result.get("status") or 502),
+                            headers=headers)
 
 
 def _body_of(request: Request):
@@ -539,6 +539,23 @@ def _body_of(request: Request):
                          and "transfer-encoding" not in request.headers):
         return None
     return request.stream()
+
+
+class _RelayedResponse(StreamingResponse):
+    """The far machine's body relayed as it arrives. A caller already gone
+    when the reply starts never has :func:`_relayed` begun, so its ``finally``
+    does not run: the reply is cancelled here too, or a stream with no end
+    stays open on the far machine."""
+
+    def __init__(self, pieces, ended=None, **kwargs):
+        super().__init__(_relayed(pieces, ended), **kwargs)
+        self._relayed_pieces = pieces
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._relayed_pieces.cancel()
 
 
 async def _relayed(pieces, ended=None):
