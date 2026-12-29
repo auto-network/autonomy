@@ -455,6 +455,12 @@ body.voice-keyboard-modal {
   line-height: 1.4;
 }
 
+.voice-sheet__lost {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .voice-sheet__voiceover-reply {
   max-height: min(26svh, 210px);
   overflow-y: auto;

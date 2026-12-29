@@ -840,7 +840,8 @@
             existing = null;
           }
           if (existing && !(existing.source === 'voice' && existing.state === 'capturing')) {
-            this.sheetError = 'Message still pending.';
+            // Not confirmed: the box says that itself, with the way to the session (voice-shell.js, unconfirmed).
+            this.sheetError = existing.state === 'unconfirmed' ? '' : 'Message still pending.';
             return false;
           }
           var baseOutbox = existing || {

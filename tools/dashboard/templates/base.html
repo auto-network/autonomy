@@ -2891,6 +2891,10 @@
         <div class="voice-sheet__error"
              x-show="$store.voice.sheetError"
              x-text="$store.voice.sheetError"></div>
+        <div class="voice-sheet__error voice-sheet__lost" role="status" data-testid="voice-unconfirmed" x-show="unconfirmed" x-cloak>
+          <span>Not confirmed</span>
+          <button type="button" class="voice-sheet__switch" @click="openUnconfirmed()">Open session</button>
+        </div>
         <div class="voice-sheet__chips"
              x-show="!voiceoverMode && $store.voice.attachments.length"
              x-cloak>

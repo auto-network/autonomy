@@ -24,7 +24,7 @@ const got = []; let refuse = 0; const front = port => http.createServer((q, a) =
   if (q.method === 'POST' && /^\/api\/summary\/(message|answer|document\/n1\/say)$/.test(url)) { let b = ''; q.on('data', d => b += d); q.on('end', () => { b = JSON.parse(b); got.push({url, ...b}); if (refuse) setTimeout(json, 500, {error: 'ended'}, refuse); else json({key: 'k', delivered: true}); }); return; }
   if (/^\/api\/summary\/document\/n1(\?|$)/.test(url)) return json(DOC);
   if (/^\/api\/design\/d1(\/full)?(\?|$)/.test(url)) return json(WORK);
-  if (url.startsWith('/api/session/send')) { let b = ''; q.on('data', d => b += d); q.on('end', () => { b = JSON.parse(b); got.push({url, text: b.message || b.text || '', to: b.tmux_session || b.session || ''}); json({ok: true}); }); return; }
+  if (url.startsWith('/api/session/send')) { let b = ''; q.on('data', d => b += d); q.on('end', () => { b = JSON.parse(b); got.push({url, text: b.message || b.text || '', to: b.tmux_session || b.session || ''}); if (refuse) setTimeout(json, 600, {ok: false, error: 'ended'}, refuse); else json({ok: true}); }); return; }
   if (url.startsWith('/api/summary/state')) return json(page);
   if (url.startsWith('/api/feature-flags')) return json({flags});
   if (url.startsWith('/api/graph/settings-key/autonomy.schema?key=dashboard.feature_flags#')) return json({payload: {set_id: 'dashboard.feature_flags', schema_revision: 1}});
@@ -93,6 +93,19 @@ const PLAYED = `(()=>{const PLAIN=${process.env.MODE === 'plain'};window.slips=[
       got.length = 0; await js(`(${b.send}).click();0`); await t.wait(900); if (b.after) await js(b.after + ';0'); eq(name + ': sent, it is empty', await text(), ''); await say('ten', 'eleven'); eq(name + ': and what is said then stands alone', await text(), 'ten eleven');
       eq(name + ': what was sent is what stood there', got.map(m => m.text), ['f nine']);
       eq(name + ': no errors', (await js('slips')).filter(x => !/resumeError/.test(x)), []);       // the design page's session card asks for a name that page lacks
+    }
+    // the server refuses a message sent from the capsule: it says so, without opening the box or switching the microphone off, and shows the way
+    if (!only.length || only.includes('the capsule\'s keyboard')) {
+      const name = 'the capsule\'s keyboard', b = BOXES[name], say = async (...w) => { for (const x of w) { await js(`EAR.say(${JSON.stringify(x)})`); await t.wait(40); } await t.wait(120); };
+      const line = () => js(`(e=>e.getClientRects().length?e.textContent.replace(/\\s+/g,' ').trim():'')(${T('[data-testid=voice-unconfirmed]')})`), toasts = () => js(`[...document.querySelectorAll('#toast-container .toast')].map(e=>e.textContent)`), capsule = () => js(`Alpine.$data(document.querySelector('.voice-sheet')).runCapsuleAction('send');0`);
+      await load('/sessions'); await js('localStorage.clear();sessionStorage.clear();0'); await b.open(); if (!await js('EAR.on')) await js(`(${b.mic}).click();0`); assert(await until(`EAR.on&&${V}.micMode==='listening'`), name + ': it listens');
+      refuse = 409; await say('first', 'message'); await js(`(${b.send}).click();0`); await t.wait(150); await say('newer', 'words'); await until(`document.querySelector('#toast-container .toast')`, 4000);
+      eq(name + ': refused with the box shut: it is said once, the box stays shut and the microphone on', [await toasts(), await js(`${V}.sheetOpen`), await js('EAR.on'), await js(`${V}.bufferText`)], [['Message not confirmed'], false, true, 'newer words']);
+      await capsule(); await t.wait(200); eq(name + ': Send on the shut capsule while that stands there: not said twice, and the words stay', [await toasts(), await js(`${V}.bufferText`)], [['Message not confirmed'], 'newer words']);
+      await js(`document.querySelector('#toast-container .toast').remove();0`); await capsule(); await t.wait(200); eq(name + ': and once it is gone, Send says why nothing goes', await toasts(), ['Message not confirmed']);
+      await js(`${V}.openSheet();0`); await t.wait(300); eq(name + ': in the box stands the line with the way to the session, and the notice is gone', [await line(), await toasts()], ['Not confirmed Open session', []]);
+      await js(`(${b.send}).click();0`); await t.wait(200); eq(name + ': a second message waits, and nothing else is said', [await js(`${V}.sheetError`), await js(`${V}.bufferText`), got.filter(m => /newer/.test(m.text)).length], ['', 'newer words', 0]);
+      refuse = 0; await js(`getSessionStore('s1@alpha').outbox=null;0`); await t.wait(200); eq(name + ': it did arrive: the line is gone', await line(), ''); await js(`(${b.send}).click();0`); await t.wait(500); eq(name + ': and the newer one goes out', got.filter(m => /newer words/.test(m.text)).length, 1);
     }
     const failed = Object.entries(out).filter(([, ok]) => ok !== true).map(x => x[0]); assert.deepEqual(failed, []); assert(Object.keys(out).length, 'nothing was checked'); console.log('PASS words changed by hand, in every box (' + (PLAIN ? 'plain, ' : '') + Object.keys(out).length + ' checks)');
   } finally { await t.close(); try { mock('stop', '--port', String(port)); } catch (_) {} f.closeAllConnections(); f.close(); fs.rmSync(home, {recursive: true, force: true}); }

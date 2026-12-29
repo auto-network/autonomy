@@ -2824,6 +2824,7 @@ function showToast(message, type) {
       el.addEventListener('animationend', () => el.remove());
     }
   }, 8000);
+  return el;
 }
 
 // Expose the modal renderer for tests and any caller that wants to
