@@ -169,11 +169,17 @@ def signing_key(org: str):
 #: org slug -> (SigningContext, delegate expires_at ms). Resolving a context
 #: opens the ledger store and reads the personal index and the audited
 #: vault: ~8 ms per open on SJC-2 (2026-09-29, 22 events), which S2 as
-#: merged paid on EVERY organization write. Now paid once per delegate
-#: lifetime; the write boundary re-judges the key against the fold cached
-#: by ledger depth (settingskit.authority), so a revocation or a narrowed
-#: role still refuses the very next write.
+#: merged paid on EVERY organization write. Now paid once per delegate; the
+#: write boundary re-judges the key against the fold cached by ledger depth
+#: (settingskit.authority), so a revocation or a narrowed role still refuses
+#: the very next write. A delegate that was replaced, here or on another of the
+#: person's computers, is seen in the public index, which each use reads.
 _SIGNING_CONTEXTS: dict = {}
+
+
+def _indexed(genesis: str) -> dict:
+    row = settings_ops.read_set_key(NETWORK_STORAGE_DELEGATE_SET_ID, genesis, org=None)
+    return (row or {}).get("payload") or {}
 
 
 def forget_signing_context(org: str | None = None) -> None:
@@ -196,21 +202,35 @@ def signing_context(org: str):
     envelope states None, and the boundary's witness bound (step 7) cannot
     apply until a node holds one (auto-qrmlg.6 S3 precondition).
     """
-    from tools.graph.settings_ops import SigningContext
-
     now = int(time.time() * 1000)
     cached = _SIGNING_CONTEXTS.get(org)
-    if cached is not None and cached[1] > now:
-        return cached[0]
-    _SIGNING_CONTEXTS.pop(org, None)
+    kept = cached[0] if cached is not None and cached[1] > now else None
+    if kept is None:
+        _SIGNING_CONTEXTS.pop(org, None)
+        return _resolve_context(org, now)
+    # The kept signer goes only for a new one in hand. While the index can't be
+    # read, or names a key that hasn't arrived here, it stays: the boundary
+    # judges it at every write, and refuses aloud what was withdrawn, whereas
+    # no signer at all would store the row unsigned.
+    try:
+        if _indexed(kept.genesis_id).get("public_key") == kept.key.public_hex:
+            return kept
+        return _resolve_context(org, now) or kept
+    except Exception:
+        logger.warning("the current signing key of %r can't be told; the one held is used", org, exc_info=True)
+        return kept
+
+
+def _resolve_context(org: str, now: int):
+    from tools.graph.settings_ops import SigningContext
+
     key = signing_key(org)
     if key is None:
         return None
     genesis, persona = _resolve_signer_persona(org, key.public_hex, now)
     if persona is None:
         return None
-    row = settings_ops.read_set_key(NETWORK_STORAGE_DELEGATE_SET_ID, genesis, org=None)
-    expires_at = int(((row or {}).get("payload") or {}).get("expires_at") or 0)
+    expires_at = int(_indexed(genesis).get("expires_at") or 0)
     context = SigningContext(key=key, terminal_persona=persona, genesis_id=genesis, witness=None)
     if expires_at > now:
         _SIGNING_CONTEXTS[org] = (context, expires_at)

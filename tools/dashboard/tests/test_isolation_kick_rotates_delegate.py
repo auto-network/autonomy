@@ -75,3 +75,70 @@ def test_a_failing_rotation_fails_the_kick(handoff):
     second = handoff.mint(parents=[wrong.event_id])
     with pytest.raises(ValueError, match="rotation failed"):
         osd.rotate_all([{"organization": "org", "revoke": wrong.to_json().decode(), "delegate": second}])
+
+
+def test_after_a_kick_this_dashboard_signs_with_the_new_delegate_at_once(handoff):
+    """The signer is kept in memory for the delegate's lifetime: a replaced
+    delegate is forgotten there with the rotation, not at the next restart."""
+    osd.forget_signing_context()
+    first = handoff.mint()
+    osd.accept(first)
+    old = osd.signing_context("org").key.public_hex
+    revoke = _revoke(handoff, old)
+    second = handoff.mint(parents=[revoke.event_id])
+    osd.rotate_all([{"organization": "org", "revoke": revoke.to_json().decode(), "delegate": second}])
+    assert osd.signing_context("org").key.public_hex == _key(second).public_hex != old
+
+
+@pytest.fixture
+def rotated_elsewhere(handoff):
+    """This process signed with the old delegate until now; another computer has
+    replaced it. (old key, new key, the rows that arrived)"""
+    osd.forget_signing_context()
+    osd.accept(handoff.mint())
+    old = osd.signing_context("org").key
+    held = dict(osd._SIGNING_CONTEXTS)
+    revoke = _revoke(handoff, old.public_hex)
+    second = handoff.mint(parents=[revoke.event_id])
+    osd.rotate_all([{"organization": "org", "revoke": revoke.to_json().decode(), "delegate": second}])
+    osd._SIGNING_CONTEXTS.clear()
+    osd._SIGNING_CONTEXTS.update(held)
+    yield old, _key(second)
+    osd.forget_signing_context()
+
+
+def test_a_rotation_made_on_another_computer_counts_here_as_soon_as_it_arrives(rotated_elsewhere):
+    _old, new = rotated_elsewhere
+    assert osd.signing_context("org").key.public_hex == new.public_hex
+
+
+def test_until_the_new_key_is_here_the_old_one_is_offered_and_refused_aloud(handoff, rotated_elsewhere, monkeypatch):
+    """Never no signer: the row would be stored unsigned."""
+    old, new = rotated_elsewhere
+    arrived = osd.signing_key
+    monkeypatch.setattr(osd, "signing_key", lambda org: None)       # the index is here, the key isn't
+    assert osd.signing_context("org").key.public_hex == old.public_hex
+    assert _signs(handoff, old) == (False, False)
+    monkeypatch.setattr(osd, "signing_key", arrived)
+    resolves = osd._resolve_signer_persona
+    monkeypatch.setattr(osd, "_resolve_signer_persona",             # key here, its grant isn't
+                        lambda org, pub, now: (resolves(org, pub, now)[0], None))
+    assert osd.signing_context("org").key.public_hex == old.public_hex
+    monkeypatch.setattr(osd, "_resolve_signer_persona", resolves)
+    assert osd.signing_context("org").key.public_hex == new.public_hex
+
+
+def test_a_signer_past_its_end_is_never_offered(rotated_elsewhere, monkeypatch):
+    context, _expires = osd._SIGNING_CONTEXTS["org"]
+    osd._SIGNING_CONTEXTS["org"] = (context, int(time.time() * 1000) - 1)
+    monkeypatch.setattr(osd, "signing_key", lambda org: None)
+    assert osd.signing_context("org") is None
+
+
+def test_an_index_that_cannot_be_read_changes_no_signer(handoff, monkeypatch):
+    osd.forget_signing_context()
+    osd.accept(handoff.mint())
+    held = osd.signing_context("org")
+    monkeypatch.setattr(osd, "_indexed", lambda genesis: 1 / 0)
+    assert osd.signing_context("org") is held
+    osd.forget_signing_context()
