@@ -31,7 +31,7 @@ class _Store:
 
 def test_followed_scopes_are_skipped_by_the_write_floor_pass(caplog):
     scheduler = object.__new__(FleetSyncScheduler)
-    scheduler.config = SimpleNamespace(machine_key=object(), delegation_cert=None)
+    scheduler.config = SimpleNamespace(machine_key=object(), delegation_cert=None, own_machine_key=None)
     stores = {name: _Store(name) for name in ("personal", "member", "autonomy")}
     scheduler._scope_paths = lambda: {name: None for name in stores}
     scheduler._store_for = lambda scope: stores[scope]
