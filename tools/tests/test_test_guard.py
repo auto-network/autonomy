@@ -80,3 +80,15 @@ def test_every_process_that_runs_tests_has_one():
             return
         time.sleep(0.05)
     pytest.fail("no guard in this process")
+
+
+def test_waiting_for_a_turn_does_not_count_and_the_limit_runs_from_its_end(tmp_path):
+    out, said = run(tmp_path, """
+        import time
+        from tools.test_guard import waiting
+        with waiting():
+            time.sleep(2)
+        print('had its turn', flush=True)
+        time.sleep(30)
+    """, max_s=1)
+    assert out.returncode == 86 and "had its turn" in out.stdout and "one test ran for more than 1 seconds" in said

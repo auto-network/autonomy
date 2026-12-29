@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 MEM_MB = int(os.environ.get("AUTONOMY_TEST_MEM_MB") or 4096)
@@ -85,6 +86,24 @@ def report(test: str, why: str) -> str:
             lines.append(f"  {f.f_code.co_filename}:{line} in {f.f_code.co_name}")
             lines += _large(f)
     return "\n".join(lines) + "\n"
+
+
+#: The guards that are watching this process.
+_watching: list = []
+
+
+@contextmanager
+def waiting():
+    """For a test that waits for its turn, with no bound of its own: that time isn't the test running. Its limit counts from
+    the moment the wait ends."""
+    held = [g for g in _watching if g.test]
+    for g in held:
+        g.since = float("inf")
+    try:
+        yield
+    finally:
+        for g in held:
+            g.since = _clock()
 
 
 class Guard:
@@ -176,6 +195,7 @@ class Guard:
             resource.setrlimit(resource.RLIMIT_DATA, (want if hard == resource.RLIM_INFINITY else min(want, hard), hard))
         except (OSError, ValueError):
             pass
+        _watching.append(self)
         threading.Thread(target=self.run, name="test-guard", daemon=True).start()
 
     def stop(self) -> None:
