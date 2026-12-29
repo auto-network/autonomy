@@ -74,8 +74,8 @@ def test_what_they_have_just_put_right_is_not_said_again(patient):  # noqa: F811
 
 @pytest.mark.parametrize("images, why", [
     ({"state": "ready"}, ""), (None, ""), ({"state": "building", "started_at": "2026-12-23T20:00:00+00:00"}, "Preparing sessions\u2026"),
-    ({"state": "failed", "reason": "Your sessions could not be prepared: this computer has too little free disk space."},
-     "Your sessions could not be prepared: this computer has too little free disk space. Retrying\u2026"),
+    ({"state": "failed", "reason": "Couldn't prepare sessions: not enough free disk space."},
+     "Couldn't prepare sessions: not enough free disk space. Retrying\u2026"),
 ])
 def test_on_a_new_computer_it_says_that_the_sessions_are_being_prepared(images, why):
     assert quiet.why_not_prepared(images) == why
@@ -213,6 +213,6 @@ def test_none_can_start_or_it_is_refused(web, monkeypatch):
     monkeypatch.setattr(runtime, "_STARTS", make()[0])
     web.started.append("refuse")
     r = web.say()
-    assert r.status_code == 409 and "secret detail" not in r.text and "back in the box" in r.json()["error"] and web.msgs.current(ORG) == []
+    assert r.status_code == 409 and "secret detail" not in r.text and "Draft restored" in r.json()["error"] and web.msgs.current(ORG) == []
     assert web.say(text="  ").status_code == 400 and web.say(org="nobody").status_code == 404
     assert web.client.post("/api/summary/start", json={"org": ORG}).status_code == 400

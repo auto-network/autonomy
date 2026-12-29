@@ -516,7 +516,7 @@ class StatusService:
         why = "" if d.run else (
             "Nothing has changed since it was written" if d.reason.startswith("no change")
             else f"{'Written' if last.get('outcome') == 'ok' else 'Tried'} {ago} minute{'s' if ago != 1 else ''} ago"
-            if d.reason.startswith("less than") else "It was written very often in the last 24 hours, so it pauses for a while")
+            if d.reason.startswith("less than") else "Paused: limit of updates in 24 hours reached")
         by_itself = self.limits.check(records, key, fingerprint).until if fingerprint and self.mode() == "on" else 0
         return {"state": "idle", "why": why if fingerprint else "Its sessions have nothing to report yet",
                 **({"until": iso(by_itself)} if by_itself else {})}

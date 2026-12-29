@@ -215,9 +215,9 @@
     if (l.first) return 'You asked for this ' + since(l.at).replace(/^1 hour/, 'an hour');
     if (l.state === 'sending') return 'Sending';
     if (l.state === 'slow') return waits('Waiting for the server.', l.n);
-    if (l.state === 'lost') return waits('No answer yet. It keeps trying.', l.n);
+    if (l.state === 'lost') return waits('No response. Retrying\u2026', l.n);
     var when = 'Sent ' + since(l.at);
-    return l.state === 'waiting' ? when + '. Not delivered yet; it keeps trying.' : when + ', waiting for an answer';
+    return l.state === 'waiting' ? when + '. Not delivered yet. Retrying\u2026' : when + ', waiting for an answer';
   }
   /* read once it has been on the screen for a moment */
   var sawN = 0;

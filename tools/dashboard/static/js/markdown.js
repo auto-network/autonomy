@@ -350,8 +350,8 @@ function missingFile(waiting, name) {
   const why = document.createElement('span');
   why.textContent = !waiting ? 'This file isn’t on this computer.'
     : fileSize(waiting.size_bytes) + ' · not on this computer yet.' + (waiting.needs_direct
-      ? ' It’s large, so it comes once the two computers can reach each other directly.'
-      : ' It comes by itself.');
+      ? ' Large file. Waiting for a direct connection.'
+      : ' Downloading…');
   box.append(title, why);
   return box;
 }

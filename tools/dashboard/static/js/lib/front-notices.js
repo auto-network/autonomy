@@ -71,7 +71,7 @@
   }
   function words(x) {
     if (x.kind === 'offline') {
-      return { title: 'Not connected', text: 'You can read everything here. What you write stays in the box until it can be sent.',
+      return { title: 'Not connected', text: 'Read only. Drafts are saved until you reconnect.',
         small: 'Last connected ' + ago(Date.now() - x.since), acts: [['Try now', 'retry', true]] };
     }
     if (x.kind === 'locked') {
@@ -82,16 +82,16 @@
       // Only these two are known in words; the stored message is a log line.
       const why = { auth: 'Signing in to the model\u2019s account failed. Sign in again, then press Resume.',
         merge_blocked: 'Finished work couldn\u2019t be merged several times in a row. Someone has to look, then press Resume.' }[x.why];
-      return { title: 'Queued agent work has stopped', text: (why || 'It was stopped, and starts again when you press Resume.') + ' The sessions you talk to go on.',
+      return { title: 'Queued agent work has stopped', text: (why || 'Stopped by you.') + ' Your sessions are not affected.',
         acts: [['See what stopped it', 'agents', true]] };
     }
     if (x.kind === 'reload') {
-      return { title: 'Updated. Reload to use it', text: 'This page still runs the version from before. The page starts again.',
+      return { title: 'Updated. Reload to use it', text: 'Reload to use the new version.',
         acts: [['Reload', 'reload', true], ['Dismiss', 'dismissReload']] };
     }
-    if (x.done) return { title: 'The app is up to date', text: 'Nothing for you to do.' };
+    if (x.done) return { title: 'The app is up to date', text: '' };
     const long = x.expected_ms > 45000 ? Math.round(x.expected_ms / 60000) || 1 : 0;
-    return { title: 'The app is updating itself', text: x.slow ? 'It\u2019s taking a little longer than usual. You can keep working.'
+    return { title: 'The app is updating itself', text: x.slow ? 'Taking longer than usual'
       : 'You can keep working. It takes about ' + (long ? long + (long > 1 ? ' minutes' : ' minute') : 'half a minute') + '.' };
   }
 

@@ -312,7 +312,7 @@ export var SECRETS_MARKUP = `
                       <div class="text-sm leading-snug flex-1 min-w-0">
                         <span x-text="d.title"></span>
                         <span class="block text-xs text-gray-400 mt-0.5"
-                              x-text="statusOf(d.name) === 'stored' ? 'Sealed. This page cannot show it again.'
+                              x-text="statusOf(d.name) === 'stored' ? 'Saved. The value is not shown again.'
                                       : kind(d).label"></span>
                       </div>
                       <span x-show="statusOf(d.name) === 'stored'" class="text-[11px] text-emerald-400 bg-emerald-400/10 border border-emerald-400/30 rounded-full px-2.5 py-1 whitespace-nowrap">stored</span>

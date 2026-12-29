@@ -2042,7 +2042,7 @@ const MARKUP = `
     <div class="deep exp">
       <p>Autonomy is <b>self-sovereign</b>: no company holds your keys, and no support line can reset your password. That is what keeps your data yours — and it means <b>you</b> are the only one who can get back in.</p>
       <p>Your <b>recovery code</b> is the last way in if you ever lose every password and passkey. Printed and kept offline, it opens your identity again and lets you set a new password.</p>
-      <p>It also gets you back in if somebody else changes your password.</p>
+      <p>The recovery code also restores access after your password was changed.</p>
       <div class="recwarn"><b>Keep it offline.</b> Print it and store it somewhere safe. Anyone who has it can recover your identity, and it cannot be re-created if you lose it.</div>
       <button class="btn btn-rec" style="width:100%;margin-top:14px" @click="generateRecoveryCode()">Generate recovery code</button>
     </div>
@@ -2072,7 +2072,7 @@ const MARKUP = `
     <div class="deep">
       <template x-if="recoveryVerifyResult==='ok' && !top.wizard"><div class="inlineok" style="justify-content:center;padding:20px 0"><svg><use xlink:href="#i-check"/></svg> Recovery code verified</div></template>
       <template x-if="!(recoveryVerifyResult==='ok' && !top.wizard)"><div>
-        <p class="lead" x-text="top.wizard ? 'Scan or type the copy you just saved. You must verify it before it is enrolled.' : 'Scan or type your recovery code. Nothing changes — this only checks it.'"></p>
+        <p class="lead" x-text="top.wizard ? 'Scan or type the copy you just saved. You must verify it before it is enrolled.' : 'Scan or type your recovery code to test it.'"></p>
         <div class="choice" x-show="!recoveryScanning">
           <button class="btn btn-ghost" @click="startRecoveryScan()"><svg><use xlink:href="#i-scan"/></svg> Scan the QR code</button>
         </div>

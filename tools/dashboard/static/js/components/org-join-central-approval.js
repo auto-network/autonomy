@@ -18,7 +18,7 @@ export function joinReview(review, {state, organization} = {}) {
         {label: 'Invited by', value: review.invited_by || 'An invitation link'},
         {label: 'Would be', value: review.role ? review.role.charAt(0).toUpperCase() + review.role.slice(1) : 'Member'},
       ],
-      effect: 'On the next page you let them in or not. The name is what they call themselves.',
+      effect: 'The name is not verified. Approve or decline on the next page.',
       primaryLabel: 'Look at it',
       unavailable: state === 'settled' ? 'This request is settled.'
         : state === 'not-here' ? "This organization isn't on this computer yet."

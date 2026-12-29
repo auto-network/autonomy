@@ -2652,7 +2652,7 @@ function _applyNavBadges(data) {
     const withCommits = data.worktrees_with_commits || 0;
     const withChanges = data.worktrees_with_changes || 0;
     let html = '';
-    if (reading) html = '<span class="nav-badge" title="Still reading the worktrees">\u2026</span>';
+    if (reading) html = '<span class="nav-badge" title="Loading worktrees">\u2026</span>';
     if (withCommits) html += `<span class="nav-badge nav-badge-green">${withCommits}</span>`;
     if (withChanges) html += `<span class="nav-badge nav-badge-amber">${withChanges}</span>`;
     worktreesEl.innerHTML = html;

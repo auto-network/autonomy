@@ -885,9 +885,9 @@ def _refresh_running(path: Path) -> datetime | None:
 
 
 #: Why there are none, each a sentence that stands by itself on a page.
-NOT_DOWNLOADED = "Your sessions could not be prepared: something they need could not be downloaded."
-NOT_BUILT = "Your sessions could not be prepared: building them failed."
-NO_ROOM = "Your sessions could not be prepared: this computer has too little free disk space."
+NOT_DOWNLOADED = "Couldn't prepare sessions: a download failed."
+NOT_BUILT = "Couldn't prepare sessions: the build failed."
+NO_ROOM = "Couldn't prepare sessions: not enough free disk space."
 _NO_DOWNLOAD = re.compile(
     r"could not resolve|temporary failure|timed? ?out|timeout|connection (refused|reset)|"
     r"network is unreachable|no route to host|TLS handshake|failed to fetch|toomanyrequests|"

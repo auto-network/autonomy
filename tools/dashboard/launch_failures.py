@@ -15,39 +15,32 @@ from string import Formatter
 #: The person has to sign in to an assistant first; the page makes a link of it.
 NEEDS_ASSISTANT = "assistant-sign-in"
 
-_TRY_LATER = " It is being tried again now, which takes about ten minutes. Start this one again then."
+_TRY_LATER = " Retrying now. Start this session again later."
 
 #: kind -> (sentence, what it needs of the person)
 KINDS: dict[str, tuple[str, str | None]] = {
-    "images-preparing": ("Your sessions are still being prepared. The first time takes about ten "
-                         "minutes. Start this one again then.", None),
-    "images-no-download": ("Your sessions could not be prepared: something they need could not be "
-                           "downloaded." + _TRY_LATER, None),
-    "images-no-space": ("Your sessions could not be prepared: this computer has too little free disk "
-                        "space. Free some, then start this session again.", None),
-    "images-not-built": ("Your sessions could not be prepared: building them failed." + _TRY_LATER, None),
-    "images-nobody": ("Nothing was preparing your sessions." + _TRY_LATER, None),
-    "workspace-image-no-download": ("This workspace could not be prepared: something it needs could not be "
-                                    "downloaded.", None),
-    "workspace-image-no-space": ("This workspace could not be prepared: this computer has too little free "
-                                 "disk space.", None),
-    "workspace-image-not-built": ("This workspace could not be prepared: building its image failed.", None),
-    "workspace-image-stands-still": ("This workspace could not be prepared: building its image stood still. "
-                                     "What is done is kept; started again, it goes on from there.", None),
-    "wait-not-kept": ("It was still being prepared when the dashboard started anew.", None),
-    "image-not-here": ("The image this workspace starts from isn't on this computer, and nothing here "
-                       "builds it. Somebody who manages the workspace has to set that right.", None),
-    "sandbox-not-here": ("This workspace runs its sessions inside a protection that isn't installed on "
-                         "this computer, so it wasn't started. It starts on a computer that has it.", None),
-    "tools-not-ready": ("The tools your sessions work with could not be prepared. Start this one "
-                        "again in a moment.", None),
-    "assistant-ended": ("Its assistant ended as soon as it had started.", None),
-    "assistant-none": ("No assistant is signed in on this computer yet. Sign in to one, then start "
-                       "this session again.", NEEDS_ASSISTANT),
-    "assistant-locked": ("The sign-in to your assistant is in the vault, and the vault is locked. "
-                         "Open it with your password, then start this session again.", None),
-    "assistant-run-out": ("The sign-in to your assistant has run out. Sign in again, then start "
-                          "this session again.", NEEDS_ASSISTANT),
+    "images-preparing": ("Sessions are still being prepared. Start this session again later.", None),
+    "images-no-download": ("Couldn't prepare sessions: a download failed." + _TRY_LATER, None),
+    "images-no-space": ("Couldn't prepare sessions: not enough free disk space. Free some space, "
+                        "then start this session again.", None),
+    "images-not-built": ("Couldn't prepare sessions: the build failed." + _TRY_LATER, None),
+    "images-nobody": ("Sessions were not being prepared." + _TRY_LATER, None),
+    "workspace-image-no-download": ("Couldn't prepare the workspace: a download failed.", None),
+    "workspace-image-no-space": ("Couldn't prepare the workspace: not enough free disk space.", None),
+    "workspace-image-not-built": ("Couldn't prepare the workspace: the image build failed.", None),
+    "workspace-image-stands-still": ("Couldn't prepare the workspace: the image build stalled. Start the "
+                                     "session again to continue the build.", None),
+    "wait-not-kept": ("Preparation was interrupted by a restart of the dashboard.", None),
+    "image-not-here": ("The workspace image is missing on this computer. Ask a manager of the "
+                       "workspace to provide it.", None),
+    "sandbox-not-here": ("This workspace requires a sandbox that isn't installed on this computer. "
+                         "Start the session on another computer.", None),
+    "tools-not-ready": ("Couldn't prepare the session tools. Start this session again.", None),
+    "assistant-ended": ("The assistant stopped right after its start.", None),
+    "assistant-none": ("No assistant is signed in on this computer. Sign in to an assistant, then "
+                       "start this session again.", NEEDS_ASSISTANT),
+    "assistant-locked": ("Vault locked. Unlock the vault, then start this session again.", None),
+    "assistant-run-out": ("Assistant sign-in expired. Sign in again, then start this session again.", NEEDS_ASSISTANT),
 }
 
 #: The person can add the missing secret themselves; the page makes a button of
@@ -60,32 +53,32 @@ NEEDS_ACCESS = "workspace-access:"
 #: raised with has the organization's name, the secret's, and its vault entry;
 #: or what git said, one line that names no command and no secret.
 NAMED = {
-    "secret-missing": "To fetch its code it needs your \u201c{secret}\u201d for {org}, which isn't in your "
-                      "vault yet. Add it, then start this session again.",
-    "secret-not-described": "To fetch its code it needs \u201c{secret}\u201d for {org}, which isn't in your "
-                            "vault. Somebody who manages {org} has to say first how members add it.",
-    "secret-locked": "To fetch its code it needs \u201c{secret}\u201d for {org}, and your vault is locked. "
-                     "Open it with your password, then start this session again.",
-    "github-no-token-named": "GitHub wants a sign-in for its code, and {org} hasn't said which one to use. "
-                             "Somebody who manages {org} has to set that first.",
-    "trust-unknown": "This computer couldn't check how far {organization} is trusted. Try again.",
+    "secret-missing": "Missing in your vault: \u201c{secret}\u201d for {org}, needed to fetch the code. "
+                      "Add it, then start this session again.",
+    "secret-not-described": "Missing in your vault: \u201c{secret}\u201d for {org}, needed to fetch the code. "
+                            "Ask a manager of {org} how to add it.",
+    "secret-locked": "Vault locked. \u201c{secret}\u201d for {org} is needed to fetch the code. "
+                     "Unlock the vault, then start this session again.",
+    "github-no-token-named": "GitHub requires a sign-in for this code. Ask a manager of {org} to choose "
+                             "one.",
+    "trust-unknown": "Couldn't verify {organization}. Try again.",
     "not-trusted": "{workspace} needs full trust in {organization}.",
-    "code-stands-still": "Its code stopped coming: nothing for {seconds} seconds.",
-    "code-not-fetched": "Its code couldn't be fetched. Git says: \u201c{said}\u201d.",
+    "code-stands-still": "Fetching the code stalled: no data for {seconds} seconds.",
+    "code-not-fetched": "Couldn't fetch the code. Git: \u201c{said}\u201d.",
 }
 
-_IN_THE_LOG = " The details are in the dashboard's log."
+_IN_THE_LOG = " Details are in the dashboard log."
 #: the step it failed in -> sentence, for every failure without a kind
 PHASES = {
-    "requested": "It could not be started.",
-    "preparing": "Setting up its folder failed.",
-    "building_image": "Its workspace's image could not be built.",
-    "launching": "Its container didn't start.",
-    "setup": "Its setup didn't finish.",
-    "waiting_ready": "Its assistant didn't get ready in time.",
-    "confirming_trust": "Its assistant didn't get ready in time.",
-    "composer_ready": "Its assistant didn't get ready in time.",
-    "injecting": "Its first message didn't reach the assistant.",
+    "requested": "Couldn't start the session.",
+    "preparing": "Couldn't create the session folder.",
+    "building_image": "Couldn't build the workspace image.",
+    "launching": "Couldn't start the container.",
+    "setup": "The workspace setup didn't finish.",
+    "waiting_ready": "The assistant took too long to start.",
+    "confirming_trust": "The assistant took too long to start.",
+    "composer_ready": "The assistant took too long to start.",
+    "injecting": "Couldn't deliver the first message.",
 }
 
 
@@ -157,4 +150,4 @@ def shown(row: dict, state: str) -> dict:
     if isinstance(kind, str) and kind in NAMED and (said := _named(kind, detail.get("about"))):
         return {**nothing, **said}
     step = PHASES.get(phase) if isinstance(phase, str) else None
-    return {**nothing, "reason": (step or "It didn't start.") + _IN_THE_LOG}
+    return {**nothing, "reason": (step or "Couldn't start the session.") + _IN_THE_LOG}

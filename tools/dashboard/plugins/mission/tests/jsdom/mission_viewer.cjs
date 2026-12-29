@@ -323,7 +323,7 @@ const SCENARIOS = {
       .textContent.includes("No blockers"));
     document.getElementById("tab-feed").click();
     check("feed empty message", document.querySelector(".mc-view.on")
-      .textContent.includes("Nothing has happened yet"));
+      .textContent.includes("No activity yet"));
   },
   // Arrived at /mission/<uuid>#item=relay:q-provision: the question's
   // own page is open over its pillar, not the overview.

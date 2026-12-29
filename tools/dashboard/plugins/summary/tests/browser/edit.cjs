@@ -24,7 +24,7 @@ require('./closed_world.cjs').play('edit', async w => {
     // the session has begun meanwhile; the page doesn't know yet
     await answers('own'); await full(); w.change = s => s.orgs[0].topics[0].asks.some(a => a.answer) ? (s.orgs[0].topics[0].asks.forEach(a => { if (a.answer) a.answer.work = {state: 'working', title: 'Doing it', steps: []}; }), s) : s;
     await t.js(`(e=>{e.textContent='And tell the volunteers.';e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.foot .tx'))`); await t.js(`document.querySelector('.foot .send').click()`); await t.wait(900);
-    out['it has begun: the first answer stays, and they are told what became of it'] = await stands() === 'Only on Saturdays.' && /is already working on your answer\. This went to it as a message\./.test(await said()) && names(w.stored) === 'answer k:1';
+    out['it has begun: the first answer stays, and they are told what became of it'] = await stands() === 'Only on Saturdays.' && /is already working on your answer\. Sent as a message\./.test(await said()) && names(w.stored) === 'answer k:1';
 
     // without a connection, closed, opened again
     await answers('own'); await full(); w.mode = 'away'; await t.js(`(e=>{e.textContent='Never on Sundays.';e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.foot .tx'))`); await t.js(`document.querySelector('.foot .send').click()`); await t.wait(500); await open(5 * MIN); w.mode = 'well'; await t.wait(1800);
@@ -32,7 +32,7 @@ require('./closed_world.cjs').play('edit', async w => {
     // edited before the first had gone out at all
     await fresh(); w.change = queued; w.mode = 'away'; await tap('k:1', '.opt'); await t.wait(400); await full(); await press('No'); await t.wait(400); w.mode = 'well'; await t.wait(2000); out['edited before it had gone out: both in order, the last one stands'] = await stands() === 'No' && w.stored[w.stored.length - 1].body.option === 'n';
     // the other device was quicker
-    await answers(); await full(); w.stored.push({path: '/api/summary/revert', body: {ask: 'k:1', n: 'desk-0000000001'}}, {path: '/api/summary/answer', body: {ask: 'k:1', option: 'own-words', text: 'Ask me in March.', n: 'desk-0000000002'}}); await press('No'); await t.wait(1500); out['the other device was quicker: that one stands, and it says so'] = await stands() === 'Ask me in March.' && /Another answer of yours stands/.test(await said());
+    await answers(); await full(); w.stored.push({path: '/api/summary/revert', body: {ask: 'k:1', n: 'desk-0000000001'}}, {path: '/api/summary/answer', body: {ask: 'k:1', option: 'own-words', text: 'Ask me in March.', n: 'desk-0000000002'}}); await press('No'); await t.wait(1500); out['the other device was quicker: that one stands, and it says so'] = await stands() === 'Ask me in March.' && /Already answered/.test(await said());
     // refused
     await answers('own'); await full(); w.mode = 'refuse'; await t.js(`(e=>{e.textContent='Other words.';e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.foot .tx'))`); await t.js(`document.querySelector('.foot .send').click()`); await t.wait(1200); w.mode = 'well'; out['refused: the first stands'] = await stands() === 'Only on Saturdays.' && /Your earlier answer stands/.test(await said()); await full(); out['and the new words are in the box'] = await foot() === 'Other words.';
 

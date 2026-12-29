@@ -95,7 +95,7 @@
   // ---- how it looks ------------------------------------------------------
   function status(c) {
     if (c.ending) return ['Finishing…', true];
-    if (c.voice.connState === 'reconnecting') return ['Reconnecting. Your words are kept.', true];
+    if (c.voice.connState === 'reconnecting') return ['Reconnecting… Draft saved.', true];
     if (c.voice.effectiveState === 'listening') return ['Listening…', false];
     return ['Getting the microphone…', true];
   }
@@ -215,7 +215,7 @@
     var watch = setInterval(function () {
       if (capture !== c) return;
       if (!owns(c) || !visible(c) || !c.box.isConnected) return stop(true);
-      if (c.voice.connState === 'disconnected') { stop(true); return say('The connection dropped. Your words are kept.'); }
+      if (c.voice.connState === 'disconnected') { stop(true); return say('Connection lost. Draft saved.'); }
       if (c.voice.micMode === 'muted') return stop(true);          // paused elsewhere in the app
       if (!covered(c)) c.uncovered = Date.now();
       else if (Date.now() - c.uncovered >= COVERED_MS) return stop(true);
@@ -335,9 +335,9 @@
     } else {
       // The box is another card's by now, or writes to somebody else. The words are for whom they were for, and are never mixed: the page's one way back.
       waits = box.back(u.key, u.words, u.to, u.files.length ? u.files : undefined);
-      if (waits) say('Those words were for ' + (u.to && u.to.label || 'another session') + '. They come back when this box is free.');
+      if (waits) say('Draft for ' + (u.to && u.to.label || 'another session') + ' saved. Clear the box to restore it.');
       else if (box.key !== u.key && !c && !box.value.trim() && box.place && u.place) box.place(u.place);
-      else if (box.key !== u.key) say('Your words are back where you wrote them.');
+      else if (box.key !== u.key) say('Draft restored.');
     }
     size(box);
   }

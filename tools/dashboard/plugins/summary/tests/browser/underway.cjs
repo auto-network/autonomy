@@ -15,11 +15,11 @@ require('./closed_world.cjs').play('underway', async w => {
   // their own words
   await fresh(); await tap('k:1', 'h2'); await t.wait(700); w.mode = 'hang'; await type('Only on Saturdays.', '.foot'); await t.wait(3800); out['their own words as well'] = /Only on Saturdays\./.test(await card('k:1')) && !await open1();
   // another device, meanwhile; told when theirs is settled
-  await fresh(); await listen(); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(1500); desk('Maybe.', 'desk-0000000007'); await t.wait(1500); const hidden = /You said “Yes”/.test(await card('k:1')); w.mode = 'well'; await t.wait(3000); out['answered elsewhere meanwhile: it shows as soon as theirs is settled'] = hidden && /Maybe\./.test(await card('k:1')) && /Another answer of yours stands/.test(await saidAll());
+  await fresh(); await listen(); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(1500); desk('Maybe.', 'desk-0000000007'); await t.wait(1500); const hidden = /You said “Yes”/.test(await card('k:1')); w.mode = 'well'; await t.wait(3000); out['answered elsewhere meanwhile: it shows as soon as theirs is settled'] = hidden && /Maybe\./.test(await card('k:1')) && /Already answered/.test(await saidAll());
   // the question goes
   await fresh(); await listen(); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(500); w.change = s => { s.orgs[0].topics[0].asks = s.orgs[0].topics[0].asks.filter(a => a.id !== 'k:1'); return s; }; await t.wait(1800); const there = /You said “Yes”/.test(await card('k:1')); w.mode = 'well'; await t.wait(2600); out['the question goes: the card does not vanish under it, and they are told'] = there && !await card('k:1') && /was sent\. The question is no longer there/.test(await saidAll());
   // refused: free at once
-  await fresh(); await listen(); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(1500); w.mode = 'refuse'; await t.wait(2200); out['refused: the question is back at once'] = await open1() && /The question is back/.test(await saidAll());
+  await fresh(); await listen(); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(1500); w.mode = 'refuse'; await t.wait(2200); out['refused: the question is back at once'] = await open1() && /Question restored/.test(await saidAll());
   // a state asked for before the tap, and there after it
   await fresh(); const old = await t.js(`JSON.stringify(SUMMARY_VIEW.state())`); w.mode = 'hang'; await tap('k:1', '.opt'); await t.wait(200); await t.js(`SUMMARY_VIEW.replace(${old},0);0`); await t.wait(1500); out['an older state that comes late changes nothing'] = /You said “Yes”/.test(await card('k:1'));
   // a big screen

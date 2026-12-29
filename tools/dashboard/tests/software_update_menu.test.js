@@ -93,7 +93,7 @@ describe('software update tile', () => {
 
   it('nothing answers for six minutes: the way back, from what the page holds', async () => {
     const running = Object.assign({}, BASE, { auto_check: true, behind: 1, can_update: true,
-      doing: 'Starting the new version. This page may be away for a moment.', way_back: 'line one\nline two' });
+      doing: 'Restarting…', way_back: 'line one\nline two' });
     const { dom, w, ind } = boot(running);
     const real = Date.now;
     try {
@@ -130,7 +130,7 @@ describe('software update tile', () => {
   });
 
   it('what can\'t be had yet is said, also with auto_check on, and never "up to date"', async () => {
-    const why = 'A new version is on its way. You can get it when its release is out.';
+    const why = 'New version not released yet.';
     const { dom, ind } = boot(Object.assign({}, BASE, { auto_check: true, fetched: true, behind: 0, can_update: false, refusal: why }));
     await openPanel(dom, ind);
     assert.ok(tile(dom).textContent.includes(why));

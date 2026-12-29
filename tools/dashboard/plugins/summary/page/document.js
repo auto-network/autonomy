@@ -327,10 +327,10 @@
       var wait = !!(open_ && m.state !== 'waiting' && !quiet && doc.writer && !doc.writer.ended);
       var starting = attending === true || doc.writer && doc.writer.starting;
       var text = attending && !starting ? attending : !doc.writer && !starting ? 'Nobody answers for this document yet.' : open_ && m.state === 'sending' && !starting ? 'Sending'
-        : starting ? (open_ ? 'A new session is just starting and gets this first.' : 'A new session is just starting. You can talk already.')
-        : doc.writer.ended ? (open_ ? 'Your words are kept, but ' : '') + who + ' isn\u2019t running, so nobody answers right now.'
-        : !open_ ? '' : m.state === 'waiting' ? who + ' can\u2019t be reached right now. It gets this as soon as it can.'
-        : who + ' has it' + (quiet ? ', but hasn\u2019t answered yet. Your words are kept.' : '');
+        : starting ? (open_ ? 'Starting a session. Your message is next.' : 'A new session is just starting. You can talk already.')
+        : doc.writer.ended ? (open_ ? 'Draft saved. ' : '') + who + ' isn\u2019t running.'
+        : !open_ ? '' : m.state === 'waiting' ? who + ' isn\u2019t reachable. Retrying\u2026'
+        : who + ' has it' + (quiet ? ', no response yet.' : '');
       return { text: text, wait: wait, starting: starting, stuck: !!(open_ && !starting && (doc.writer && doc.writer.ended && !attending || Date.now() - Math.max(m.at, anewAt) > ANEW_MS)) };
     }
     /* Above the box beside Done: the last thing said about all of it and its answer; before anything is said, a hint. */
@@ -396,7 +396,7 @@
       return (window.SUMMARY_UNTIL ? window.SUMMARY_UNTIL(path, body, 'document ' + note, 3600e3) : call(path, body)).then(function (d) {
         m.id = d.id; m.state = d.delivered ? 'delivered' : 'waiting'; talk(); return true;
       }, function (e) {
-        sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'The text has changed. Have another look.' : window.SUMMARY_SORRY ? SUMMARY_SORRY(e, 'That didn\u2019t send. Your words are still here.') : 'That didn\u2019t send. Your words are still here.'); if (e.status === 409) refresh(); return false;
+        sents = sents.filter(function (x) { return x !== m; }); talk(); notice(e.status === 409 ? 'Text changed. Review it again.' : window.SUMMARY_SORRY ? SUMMARY_SORRY(e, 'Not sent. Draft kept.') : 'Not sent. Draft kept.'); if (e.status === 409) refresh(); return false;
       });
     }
     /* Answers that came with this update; the newest of them. */

@@ -54,7 +54,7 @@ const got = [], server = http.createServer((q, r) => {
     out['then the box is empty'] = (s => s.n === 0 && s.words === '' && !s.send && s.h === 48)(await strips(S));
     // a failure keeps everything and says so; Send tries again
     await t.js(`mode='no'`); await pick(S, 'fail.png'); await type(S, 'Keep me'); s = await strips(S);
-    out['a failed upload is marked and said'] = s.bad === 1 && await t.js(`/upload/.test(document.querySelector('.toast').textContent)`); await shot('failed');
+    out['a failed upload is marked and said'] = s.bad === 1 && await t.js(`/Upload/.test(document.querySelector('.toast').textContent)`); await shot('failed');
     await t.tap('.say .send'); await t.wait(200); s = await strips(S);
     out['nothing is sent, words and picture stay'] = s.n === 1 && s.words === 'Keep me' && !s.sending && await t.js(`sent.length===1&&/Nothing was sent/.test(document.querySelector('.toast').textContent)`);
     await t.js(`mode='ok'`); await t.tap('.say .send'); await t.wait(300); out['Send tried again'] = await t.js(`sent.length===2&&sent[1].files.length===1`);

@@ -43,7 +43,7 @@ const tap = async (words) => { const b = button(words); check("there is a button
 
   await tap("Set up backups");
   check("the other disk is chosen beforehand", own().querySelector(`input[value="${T7.id}"]`).checked);
-  check("only the same disk carries the warning", [...own().querySelectorAll(".place small")].filter((x) => seen(x) && x.textContent.includes("not if this disk fails")).length === 1);
+  check("only the same disk carries the warning", [...own().querySelectorAll(".place small")].filter((x) => seen(x) && x.textContent.includes("A disk failure deletes both")).length === 1);
   check("seven are kept where there is room", says("One is made every day. The last 7 are kept."));
   own().querySelector('input[value="home"]').click();
   await wait(40);

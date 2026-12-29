@@ -42,16 +42,16 @@ test('a card that has left the page still goes to its organization; what nobody 
 });
 
 test('an organization that can\'t be read keeps what was last known, and says so; the others go on', () => {
-  const g = make(), now = 'This organization can\'t be read right now.'; g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk(card('s@b:1'))])));
+  const g = make(), now = 'Couldn’t load this organization.'; g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk(card('s@b:1'))])));
   for (let i = 0; i < 2; i++) { const s = g.take(state(line('acorn', 'unreadable', now), org('birch', [desk()])));
     assert.deepEqual([s.orgs[0].trouble, s.orgs[0].line, s.orgs[0].topics[0].asks.length], ['unreadable', now, 1]); assert.equal(s.orgs[1].line, undefined); assert.ok(s.orgs[0].topics.some(t => t.id === s.selected.topic)); }
   const back = g.take(state(org('acorn', [desk()]), org('birch', [desk()]))); assert.deepEqual([back.orgs[0].trouble, back.orgs[0].line, back.orgs[0].topics[0].asks.length], [undefined, undefined, 0]);
 });
 
 test('no list at all: every organization stays as it was; at a start without one there is only the line', () => {
-  const none = () => state(line('', 'unreadable', 'It tries again by itself.')), fresh = make().take(none()); assert.deepEqual([fresh.orgs[0].id, fresh.orgs[0].line], ['', undefined]);
+  const none = () => state(line('', 'unreadable', 'Retrying…')), fresh = make().take(none()); assert.deepEqual([fresh.orgs[0].id, fresh.orgs[0].line], ['', undefined]);
   const g = make(); g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk()])));
-  for (let i = 0; i < 2; i++) { const s = g.take(none()); assert.deepEqual(s.orgs.map(o => [o.id, o.line]), [['acorn', 'It tries again by itself.'], ['birch', 'It tries again by itself.']]); }
+  for (let i = 0; i < 2; i++) { const s = g.take(none()); assert.deepEqual(s.orgs.map(o => [o.id, o.line]), [['acorn', 'Retrying…'], ['birch', 'Retrying…']]); }
 });
 
 test('one that isn\'t set up, or is not known here, is no memory of an earlier one', () => {

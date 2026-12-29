@@ -70,8 +70,8 @@ test('nothing sent yet is a zero, and a grant is its own speed', async t => {
   assert.doesNotMatch(text(), /Free|NaN/);
 });
 
-for (const [state, says] of [['unknown', /doesn't say how much/], ['unreachable', /didn't answer/], ['refused', /didn't show/],
-  ['unsigned', /This computer couldn't ask.*Sign in again/]]) {
+for (const [state, says] of [['unknown', /Usage not reported/], ['unreachable', /Network not responding/], ['refused', /unavailable on this computer/],
+  ['unsigned', /Usage unavailable. Sign in again/]]) {
   test(`a relay that gives no numbers is named and never a zero: ${state}`, async t => {
     const { root, text } = await open(t, { state, relay: 'relay.garden.example', usage: null });
     assert.match(text(), /relay\.garden\.example/);

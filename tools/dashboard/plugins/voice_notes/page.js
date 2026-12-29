@@ -87,7 +87,7 @@ function voiceNotesPage() {
       if (this.micBusy) return 'Reconnecting to transcription…';
       if (this.isTalking) return 'Listening — tap the microphone to pause';
       if (!this.hasDraft) return 'Create a note to begin';
-      return 'Paused — edit freely, then tap to continue';
+      return 'Paused. Tap to continue.';
     },
 
     get wordCount() {

@@ -1959,7 +1959,7 @@ async def start_with(org: str, text: str, by: str, n: str, files: list[dict] | N
         if not name:
             logger.warning("summary: no session started from the page in %s: %s", org, why)
             starts().forget()
-            raise quiet.CantStart("A session couldn\u2019t be started. Your words are back in the box.")
+            raise quiet.CantStart("Session not started. Draft restored.")
         now = comments.iso(time.time())
         out = await asyncio.to_thread(functools.partial(
             message_service().send, org, to=f"{name}@{machine_label()}", text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,

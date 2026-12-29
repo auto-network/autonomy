@@ -26,10 +26,10 @@ PERSONAL = "personal"
 KEPT_S = 5.0
 LOST_S = 86400.0                       # one of theirs that this machine no longer knows them in may come back, this long
 HOLDS_S = 60.0                         # one that was shown stays while it can't be read, this long
-NOT_SET_UP = "This organization isn’t set up yet. Until it is, its sessions can’t ask you anything here."
-UNREADABLE = "This organization can’t be read right now."
+NOT_SET_UP = "Organization not set up. Finish the setup to get questions from its sessions."
+UNREADABLE = "Couldn’t load this organization."
 NOT_KNOWN_HERE = "This machine doesn’t know yet who you are in this organization."
-NO_LIST = "The page can’t read which organizations to show. It tries again by itself."
+NO_LIST = "Couldn’t load your organizations. Retrying…"
 
 
 @dataclass(frozen=True)

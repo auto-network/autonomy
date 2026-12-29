@@ -25,7 +25,7 @@
 
   function headline(use) {
     var n = use.people_today;
-    if (n === 0) return 'Nobody has used the network today yet.';
+    if (n === 0) return 'No users today';
     if (n === 1 && use.new_today) return '1 person used the network today, for the first time.';
     return count(n) + (n === 1 ? ' person' : ' people') + ' used the network today'
       + (use.new_today ? ', ' + count(use.new_today) + ' of them new.' : '.');
@@ -52,7 +52,7 @@
     var silent = asked.filter(function (p) { return !p.answers; });
     if (!silent.length) return unsure.length ? unsure : [el('p', '', 'The network is up.')];
     if (silent.length === parts.length) {
-      return [el('p', 'nu-bad', "Nothing answers this computer. Either the network is down, or this computer's own connection is.")];
+      return [el('p', 'nu-bad', "No connection to the network")];
     }
     var lines = silent.filter(function (p) { return SILENT[p.name]; }).map(function (p) { return SILENT[p.name]; });
     var servers = parts.filter(function (p) { return p.name === 'A name server'; });
@@ -70,7 +70,7 @@
     not_operator: "This network doesn't show its numbers to your organization.",
     refused: "The network didn't accept this computer's question. Unlock the dashboard, then try again.",
     older: "This network doesn't count people yet.",
-    unreachable: "The network didn't answer, so there are no numbers just now. That doesn't mean nobody is there.",
+    unreachable: "Network not responding. Usage unavailable.",
   };
 
   function bars(use) {

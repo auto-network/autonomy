@@ -113,7 +113,7 @@ def why_not_prepared(images: dict | None) -> str:
     if not images or images.get("state") not in ("building", "failed"):
         return ""
     if images["state"] == "failed":
-        return str(images.get("reason") or "Your sessions could not be prepared.") + " Retrying\u2026"
+        return str(images.get("reason") or "Couldn't prepare sessions.") + " Retrying\u2026"
     return "Preparing sessions\u2026"
 
 

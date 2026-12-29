@@ -316,7 +316,7 @@ class Runner:
             try:
                 signin._pid, signin._fd = self._spawn(docker_argv(signin.harness, self._image, signin._container))
             except OSError as exc:
-                signin.state, signin.detail = "failed", f"The sign-in could not start: {type(exc).__name__}"
+                signin.state, signin.detail = "failed", f"Couldn't start the sign-in: {type(exc).__name__}"
                 logger.warning("harness sign-in %s could not start", signin.id[:6], exc_info=True)
                 return
         logger.info("harness sign-in %s started: %s pid=%s container=%s",
@@ -391,7 +391,7 @@ class Runner:
             self._read_loop(signin)
         except Exception as exc:  # noqa: BLE001 — never die silently (macOS run 5)
             logger.exception("harness sign-in %s reader failed", signin.id[:6])
-            signin.state, signin.detail = "failed", f"The sign-in stopped: {type(exc).__name__}"
+            signin.state, signin.detail = "failed", f"Sign-in stopped: {type(exc).__name__}"
             self._stop(signin)
 
     def _read_loop(self, signin: SignIn) -> None:
@@ -405,13 +405,13 @@ class Runner:
         try:
             while signin.state not in ("cancelled",):
                 if self._now() > deadline:
-                    signin.state, signin.detail = "expired", "The sign-in was not finished in time."
+                    signin.state, signin.detail = "expired", "Sign-in timed out"
                     self._stop(signin)
                     return
                 if signin.state == "starting" and self._now() > signin.started_at + START_TIMEOUT_S:
                     signin.state = "failed"
                     signin.detail = (_last_lines(signin._raw)
-                                     or "The sign-in did not start: the harness showed nothing.")
+                                     or "Couldn't start the sign-in: no output from the assistant")
                     logger.warning("harness sign-in %s (%s) showed no link in %ss: %s", signin.id[:6],
                                    signin.harness, START_TIMEOUT_S, signin.detail[:400])
                     self._stop(signin)
@@ -454,7 +454,7 @@ class Runner:
         try:
             result = self._seal(signin.harness, signin.org, token=token, auth_json=auth_json)
         except Exception as exc:  # noqa: BLE001
-            signin.state, signin.detail = "failed", f"The sign-in worked but could not be saved: {exc}"
+            signin.state, signin.detail = "failed", f"Signed in, but couldn't save the sign-in: {exc}"
             return
         from tools.graph import credential_import
 

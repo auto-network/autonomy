@@ -870,7 +870,7 @@ function imagesRenewal() {
     text() {
       const r = this.renewal, next = this.when(r.next_try_at);
       return 'Preparing the newer one has failed since ' + this.when(r.failed_since) + '. ' + r.reason +
-        (r.trying ? '' : r.waits ? ' ' + r.waits : next ? ' It tries again by itself on ' + next + '.' : '');
+        (r.trying ? '' : r.waits ? ' ' + r.waits : next ? ' Retrying on ' + next + '.' : '');
     },
     async tryNow() {
       this.error = '';
@@ -1202,7 +1202,7 @@ function remoteAccessControl(machine) {
         name_needed: 'Choose an account name first.',
         name_unavailable: 'Can\u2019t check names right now. Try again.',
       }[error && error.code] || (error && error.detail) || (error && error.code
-        ? 'That didn\u2019t work. Try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
+        ? 'That didn\u2019t work. Try again.' : 'Dashboard not responding. Try again.');
     },
     async _machineFits() {
       const name = this.machineName.trim().toLowerCase();

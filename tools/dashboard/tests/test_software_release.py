@@ -120,8 +120,8 @@ def test_an_update_cut_off_before_the_services_were_made_is_not_up_to_date(node)
 
 
 @pytest.mark.parametrize("name, says", [
-    ("fetching", "Looking for"), (su.FETCH_IMAGE, "some minutes"), (apply_mod.STARTING, "away for a moment"),
-    (apply_mod.MANAGED_CLONE, "Installing"), (apply_mod.GOING_BACK, "being brought back"), (su.RECREATE, "away for a moment"), (su.HAND_OVER, "away for a moment"),
+    ("fetching", "Looking for"), (su.FETCH_IMAGE, "some minutes"), (apply_mod.STARTING, "Restarting"),
+    (apply_mod.MANAGED_CLONE, "Installing"), (apply_mod.GOING_BACK, "being brought back"), (su.RECREATE, "Restarting"), (su.HAND_OVER, "Restarting"),
     *((phase, "Preparing new sessions") for phase in ("rebuild_base_images", "rebuild_workspace_images"))])
 def test_the_menu_has_words_for_every_phase(node, name, says):
     _next_release(node)
@@ -133,7 +133,7 @@ def test_the_menu_has_words_for_every_phase(node, name, says):
         status = su.update_status(fetch=False)
         assert says in status["doing"] and status["went_wrong"] is None
     status = su.update_status(fetch=False)              # killed: nobody holds the lock any more
-    assert status["doing"] is None and "start it again" in status["went_wrong"]
+    assert status["doing"] is None and "Start it again" in status["went_wrong"]
 
 
 def test_an_update_that_ended_badly_or_was_cut_off_is_said(node):
@@ -188,7 +188,7 @@ def test_an_image_that_cannot_be_fetched_changes_nothing(node):
     phase = su.phase()
     assert (phase["phase"], phase["step"]) == ("failed", su.FETCH_IMAGE) and "no such host" in phase["error"]
     status = su.update_status(fetch=False)
-    assert status["went_wrong"] == "It could not be fetched. Nothing was changed."      # no word of Docker's
+    assert status["went_wrong"] == "Download failed. Nothing was changed."      # no word of Docker's
     assert status["can_update"] is True                                # and it can be tried again
 
 

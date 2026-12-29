@@ -90,10 +90,10 @@
   }
 
   var WHY = {
-    unknown: "This network doesn't say how much is used.",
-    unreachable: "It didn't answer just now.",
-    unsigned: "This computer couldn't ask how much is used. Sign in again, then try once more.",
-    refused: "It didn't show this organization's use to this computer.",
+    unknown: "Usage not reported by this network.",
+    unreachable: "Network not responding.",
+    unsigned: "Usage unavailable. Sign in again.",
+    refused: "Usage unavailable on this computer.",
   };
 
   function render(root, slug, answer) {

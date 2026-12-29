@@ -258,7 +258,7 @@
           this.popNextApproval();
         } catch (error) {
           this.unavailable = true;
-          this.message = 'Attention is temporarily unavailable. Your items remain synchronized.';
+          this.message = 'Notifications unavailable';
         } finally {
           this.loading = false;
         }

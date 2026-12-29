@@ -273,7 +273,7 @@ def test_a_build_that_failed_is_said_in_its_own_words_and_another_try_begins_a_n
     signin = runner.start("claude")
     assert _wait(lambda: signin.state == "failed")
     assert signin.view()["reason"] == (
-        "Your sessions could not be prepared: this computer has too little free disk space.") and signin.detail is None and signin._pid is None
+        "Couldn't prepare sessions: not enough free disk space.") and signin.detail is None and signin._pid is None
     image.answers = [True]
     again = runner.start("claude")
     assert again.id != signin.id and image.begins[-1] is True and _wait(lambda: again.state == "link")

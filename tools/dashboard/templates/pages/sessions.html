@@ -38,7 +38,7 @@
         <!-- Under All Orgs: one org at a time. The chosen org's glyph expands
              to its name; the rest stay glyphs and scroll when they overflow.
              A page-level org choice hides the strip (one group, as before). -->
-        <p x-show="projectsState === 'away'" x-cloak class="lmt-status lmt-away" data-testid="launch-away">Autonomy is away for a moment.</p>
+        <p x-show="projectsState === 'away'" x-cloak class="lmt-status lmt-away" data-testid="launch-away">Connection lost. Reconnecting…</p>
         <p x-show="projectsState === 'failed'" x-cloak class="lmt-status lmt-status-error" data-testid="launch-projects-failed"
            x-text="'Could not read the workspaces: ' + projectsError"></p>
         <div x-show="launchOrgStrip && projectsState !== 'away'" class="launch-org-strip" data-testid="launch-org-strip">
@@ -152,7 +152,7 @@
             <!-- Nobody answers: neutral, and the start here only when the
                  workspaces did answer, so that just this list is missing. -->
             <div class="lmt-status lmt-away" x-show="launchTargetsState === 'away'" x-cloak data-testid="launch-machines-away">
-              <span x-text="projectsState === 'away' ? 'Autonomy is away for a moment.' : 'Your other computers can\u2019t be read just now.'"></span>
+              <span x-text="projectsState === 'away' ? 'Connection lost. Reconnecting\u2026' : 'Your other computers can\u2019t be read just now.'"></span>
               <button type="button" class="lmt-status-action" x-show="projectsState === 'ready'" @click.stop="if (launchHere()) open = false"
                       data-testid="launch-here-away">Launch on this machine</button>
             </div>

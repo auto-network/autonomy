@@ -183,7 +183,7 @@ def test_a_member_whose_secrets_were_carried_along_is_told_after_a_new_start(wor
     world.dashboard()
     world.waiting.look()
     assert _row(name)["state"] == "FAILED"
-    assert launch_failures.shown(_row(name), "FAILED")["reason"].startswith("It was still being prepared")
+    assert launch_failures.shown(_row(name), "FAILED")["reason"].startswith("Preparation was interrupted")
 
 
 def test_neither_the_recovery_at_a_new_start_nor_the_reaper_ends_one_that_waits(world):

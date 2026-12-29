@@ -177,7 +177,7 @@
             <template x-for="item in featureEntries()" :key="item.name">
               <div><span x-text="featureLabel(item.name)"></span><strong x-text="item.count"></strong></div>
             </template>
-            <p x-show="!featureEntries().length" class="testing-empty">Feature-use events will appear as updated clients issue commands.</p>
+            <p x-show="!featureEntries().length" class="testing-empty">No feature usage yet</p>
           </div>
           <div class="testing-version-line">
             <span>Client versions</span>
@@ -212,7 +212,7 @@
                 <p class="testing-sequence" x-text="sequenceText(session.recent_sequence)"></p>
               </article>
             </template>
-            <p x-show="!behaviorSessions().length" class="testing-empty">Behavior sequences will appear as Agent Test 0.5 clients issue commands.</p>
+            <p x-show="!behaviorSessions().length" class="testing-empty">No behavior sequences yet</p>
           </div>
           <div class="testing-event-stream">
             <template x-for="event in recentUsage()" :key="event.session + event.recorded_at + event.event">

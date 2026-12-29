@@ -863,7 +863,7 @@ def test_a_helper_that_never_comes_is_said_after_a_while(behind):
     assert su.update_status(fetch=False)["doing"]
     _as_asked(su._COMES_WITHIN_S + 10)
     status = su.update_status(fetch=False)
-    assert status["doing"] is None and "start it again" in status["went_wrong"] and status["can_update"]
+    assert status["doing"] is None and "Start it again" in status["went_wrong"] and status["can_update"]
     assert su.perform_update()["id"] == behind["started"][1]                # and it can be
     # Come late, but come: whoever holds the lock is under way, whatever the clock says.
     _as_asked(su._COMES_WITHIN_S + 10)
@@ -880,7 +880,7 @@ def test_an_update_that_cannot_be_started_says_so_in_the_menu(behind, monkeypatc
     with pytest.raises(su.SoftwareUpdateError, match="could not be started. Nothing was changed"):
         su.perform_update()
     status = su.update_status(fetch=False)
-    assert (status["doing"], status["went_wrong"]) == (None, "It could not be started. Nothing was changed.")
+    assert (status["doing"], status["went_wrong"]) == (None, "Update not started. Nothing was changed.")
     assert status["can_update"] and "no such container" in status["phase"]["error"]
 
 

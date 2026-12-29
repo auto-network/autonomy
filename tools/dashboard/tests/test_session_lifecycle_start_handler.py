@@ -478,7 +478,7 @@ def test_an_assistant_that_ends_at_once_is_said_at_once(monkeypatch, tmp_path):
         looks = iter(answers)
         monkeypatch.setattr(server, "_container_exists", lambda name: next(looks))
         server._wait_for_prompt(tmux_name="auto-life", deadline=server.time.monotonic() + 5, in_container=True, **kw)
-    with pytest.raises(launch_failures.LaunchFailure, match="ended as soon as it had started"):
+    with pytest.raises(launch_failures.LaunchFailure, match="stopped right after its start"):
         wait([True, False, None, False, True, False, False])
     # Nobody looks where there is no container here, and one look is no proof.
     monkeypatch.setattr(server, "_container_exists", lambda name: pytest.fail("looked"))

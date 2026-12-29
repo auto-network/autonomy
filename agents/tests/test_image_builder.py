@@ -819,7 +819,7 @@ def test_what_the_page_is_told(stores, repo, tmp_path, monkeypatch):
     assert failed["state"] == "failed" and failed["next_try_at"] and failed["tries"] == 1
     assert "apt failed" in failed["error_end"] and failed["reason"] == image_builder.NOT_BUILT
     stores.base["default"]["error"] = "x" * 900 + "\nfailed commit on ref \"manifest\""
-    assert "downloaded" in state()["reason"] and len(state()["error_end"]) == 600
+    assert state()["reason"] == image_builder.NOT_DOWNLOADED and len(state()["error_end"]) == 600
 
     seen = []
 

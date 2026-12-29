@@ -46,7 +46,7 @@ test('one, nobody, and a thousand', async t => {
   const say = async extra => (await open(t, { state: 'ok', use: use(extra), parts: parts(), certificates: null })).lines;
   assert.equal((await say({ people_today: 1, new_today: 0 }))[0], '1 person used the network today.');
   assert.equal((await say({ people_today: 1, new_today: 1 }))[0], '1 person used the network today, for the first time.');
-  assert.equal((await say({ people_today: 0, new_today: 0 }))[0], 'Nobody has used the network today yet.');
+  assert.equal((await say({ people_today: 0, new_today: 0 }))[0], 'No users today');
   const many = await say({ people_today: 1204, new_today: 1000, new_week_before: 40, connected_now: null });
   assert.equal(many[0], '1,204 people used the network today, 1,000 of them new.');
   assert.equal(many[1], '27 joined since Jan 1.');
@@ -104,7 +104,7 @@ test('the first day, and days without anybody, are words and no empty chart', as
 test('no day counted yet shows no empty chart', async t => {
   const { root, lines } = await open(t, { state: 'ok', parts: parts(), certificates: certificates(),
     use: use({ days: [], people_today: 0, new_today: 0, new_since_then: 0, connected_now: null, new_week: 0 }) });
-  assert.equal(lines[0], 'Nobody has used the network today yet.');
+  assert.equal(lines[0], 'No users today');
   assert.equal(root.querySelector('.net-bars'), null);
 });
 
@@ -118,7 +118,7 @@ test('a silent part is said as what it means, and a dead line of our own is not 
     "Links and dashboards can't be reached from outside right now."]);
   assert.deepEqual(await said(4), ["One of the servers that look up addresses doesn't answer. The other one still does."]);
   assert.deepEqual(await said(3, 4), ["People's addresses can't be looked up right now."]);
-  assert.match((await said(0, 1, 2, 3, 4)).join(), /^Nothing answers this computer\. Either/);
+  assert.match((await said(0, 1, 2, 3, 4)).join(), /^No connection to the network$/);
 });
 
 test('a part that could not be asked is neither up nor down', async t => {

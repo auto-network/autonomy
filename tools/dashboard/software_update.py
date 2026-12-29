@@ -207,7 +207,7 @@ _COMES_WITHIN_S = 120
 #: The phase in which a new release's dashboard, already made, is waited for.
 STARTING = "starting"
 _SOME_MINUTES = "This can take some minutes; you can go on working."
-_AWAY = "Starting the new version. This page may be away for a moment."
+_AWAY = "Restarting…"
 #: What a person reads while an update runs, by its phase.
 _DOING = {
     ASKED: "Looking for the new version…",
@@ -253,7 +253,7 @@ def _in_words(record: dict[str, Any] | None) -> dict[str, str | None]:
     if name == "failed":
         return {"doing": None, "went_wrong": record.get("says") or NOT_FINISHED}
     if not _under_way(record):
-        return {"doing": None, "went_wrong": "It was cut off before it was through. You can start it again."}
+        return {"doing": None, "went_wrong": "Update interrupted. Start it again."}
     return {"doing": _DOING.get(name, _AWAY), "went_wrong": None}
 
 
@@ -292,7 +292,7 @@ def _commit_list(rev_range: str, limit: int = 25) -> list[dict[str, str]]:
 
 #: Why an installation from a release can't be updated now, as its owner reads it.
 NOT_FOR_THIS_PROCESSOR = "A new version is out, but not for this computer's processor yet."
-WAITS_FOR_A_RELEASE = "A new version is on its way. You can get it when its release is out."
+WAITS_FOR_A_RELEASE = "New version not released yet."
 
 
 def _this_platform() -> str:
@@ -492,7 +492,7 @@ def perform_update(*, automatic: bool = False, waits: bool = False) -> dict[str,
             if (phase() or {}).get("id") != update_id:
                 raise                           # another one runs, and the phase is its own
             record_phase("failed", step=ASKED, error=str(exc)[-2000:], id=update_id,
-                         says="It could not be started. Nothing was changed.", **{"from": status.get("current")})
+                         says="Update not started. Nothing was changed.", **{"from": status.get("current")})
         logger.warning("software_update: %s", exc)
         raise SoftwareUpdateError("The update could not be started. Nothing was changed.") from exc
     return {"updated": False, "started": True, "id": update_id,
@@ -556,7 +556,7 @@ def apply_update(update_id: str, *, automatic: bool = False,
                 fetch_image(image)
         except SoftwareUpdateError as exc:
             record_phase("failed", step=FETCH_IMAGE, error=str(exc)[-2000:],
-                         says="It could not be fetched. Nothing was changed.", **began)
+                         says="Download failed. Nothing was changed.", **began)
             raise
     target = released.get("target", status["origin_ref"])
     if check_base is not None and release is None and REBUILD_NODE_IMAGE in actions_for(change_set(before, target)):

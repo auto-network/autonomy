@@ -40,7 +40,7 @@ def test_it_says_since_when_why_and_when_next_and_goes_when_built():
         env={**os.environ, "PAGE_JS": str(page), "TZ": "UTC", "LC_ALL": "en_US.UTF-8"}).stdout)
     nothing, text, error, trying, no_error, now, building, looks, waits, goes_on, gone = got["out"]
     assert nothing is None and gone is None
-    assert "has failed since Wednesday" in text and "Building them failed. It tries again by itself on Thursday" in text
+    assert "has failed since Wednesday" in text and "Building them failed. Retrying on Thursday" in text
     assert error == "It could not be started. Try again." and trying is False
     assert no_error == "" and now is True and looks is True and "tries again" not in building
     assert waits.endswith("Building them failed. It waits for free disk space: 5 GB are free.") and goes_on is True

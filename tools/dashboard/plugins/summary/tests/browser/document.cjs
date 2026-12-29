@@ -155,7 +155,7 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await escape(); await t.wait(300);
     await t.js(`(f=>{window.HELD=[];window.fetch=(u,o)=>HELD&&/document\\/[^/]+$/.test(u)?new Promise(r=>HELD.push(()=>r(f(u,o)))):f(u,o)})(window.fetch.bind(window))`);      // no update reaches the page for now
     await see('Then try'); await tap('Then try'); await control('live=1&edit=' + encodeURIComponent('Then try it again.|Then go home.')); await say('Shorter.');
-    out['a page that is behind says so'] = await until(`/has changed/.test(document.querySelector('.dv-toast').textContent)`); out['and keeps their words'] = await words('.dv-tray .tx') === 'Shorter.'; await t.js(`(h=>{HELD=null;h.forEach(g=>g())})(HELD)`); out['and catches up'] = await until(s('Then go home.')); await t.wait(200); out['with the same sentence chosen'] = (await chosen()).join() === 'Then go home.';
+    out['a page that is behind says so'] = await until(`/Text changed/.test(document.querySelector('.dv-toast').textContent)`); out['and keeps their words'] = await words('.dv-tray .tx') === 'Shorter.'; await t.js(`(h=>{HELD=null;h.forEach(g=>g())})(HELD)`); out['and catches up'] = await until(s('Then go home.')); await t.wait(200); out['with the same sentence chosen'] = (await chosen()).join() === 'Then go home.';
     out['the notice is above the tray'] = await t.js(`document.querySelector('.dv-toast').getBoundingClientRect().bottom<=document.querySelector('.dv-tray').getBoundingClientRect().top+2`);
     if (process.env.SHOT) fs.writeFileSync(process.env.SHOT, Buffer.from((await t.send('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
     await see('Say what'); await tap('Say what'); await say('Make it short.'); await until(`document.querySelector('.dv-fold.on .go')&&${still}`); await t.wait(300); const was = await source(); await control('refuse=1'); await t.tap('.dv-opt.go');
@@ -172,17 +172,17 @@ const address = new Promise((ok, no) => { server.stdout.on('data', d => { const 
     await t.js(`document.querySelectorAll('.dv .tx').forEach(b=>{b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}))})`);
     await t.go(url, 402, 874); await t.wait(300); await t.tap('.card a[href*="document="]');
     await until(`document.querySelectorAll('.dv-s').length>10`); await t.wait(480); await see('Say what'); await tap('Say what'); await t.wait(300);
-    await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/can\u2019t be reached/.test(document.querySelector('.dv-mode').textContent)`);
+    await control('live=0'); await say('Warmer.'); out['a writer that is not running'] = await until(`/reachable. Retrying/.test(document.querySelector('.dv-mode').textContent)`);
     await t.tap('.dv-grab').catch(() => {}); await escape(); await t.wait(400); await t.tap('.dv-done'); await until(`!document.querySelector('.dv')`); await control('gone=1&cannot=1'); await t.tap('.card a[href*="document="]'); await until(s('Say what')); await t.wait(500); await see('Say what'); await tap('Say what');
     out['nobody can be started: it says why, and the text is there'] = await until(`document.querySelector('.dv-mode').textContent==='No session can answer you here.'`);
     const before = (await control('cannot=0&slow=1.5')).starts; await escape(); await t.wait(400); await see('Try the handle'); await tap('Try the handle'); await t.wait(250);
     out['the next tap tries again, and the box stands there at once'] = await t.js(`document.querySelector('.dv-tray .tx').offsetHeight>0&&/just starting\\. You can talk already/.test(document.querySelector('.dv-mode').textContent)`);
-    await say('Who answers?'); out['the first words wait for them, before anybody is even there'] = await until(`/just starting and gets this first/.test(document.querySelector('.dv-mode').textContent)`, 400);
+    await say('Who answers?'); out['the first words wait for them, before anybody is even there'] = await until(`/Your message is next/.test(document.querySelector('.dv-mode').textContent)`, 400);
     await t.js(`DocumentView.close()`); await until(`!document.querySelector('.dv')`); await t.tap('.card a[href*="document="]'); await until(s('Lock both')); await t.wait(500); await see('Try the handle'); await tap('Try the handle');
-    out['closed before anybody was there and opened again: the words are there'] = await until(`/gets this first/.test(document.querySelector('.dv-mode').textContent)`);
-    await t.wait(2500); out['and go on waiting, one session for all of it'] = await t.js(`/just starting and gets this first/.test(document.querySelector('.dv-mode').textContent)`) && (await control('slow=0')).starts === before + 1;
+    out['closed before anybody was there and opened again: the words are there'] = await until(`/Your message is next/.test(document.querySelector('.dv-mode').textContent)`);
+    await t.wait(2500); out['and go on waiting, one session for all of it'] = await t.js(`/Your message is next/.test(document.querySelector('.dv-mode').textContent)`) && (await control('slow=0')).starts === before + 1;
     await control('runs=1'); out['and are answered once they run'] = await until(`/until ten/.test(document.querySelector('.dv-line').textContent)`);
-    await control('live=0&gone=0'); await say('Warmer.'); await until(`/can\u2019t be reached/.test(document.querySelector('.dv-mode').textContent)`); const other = `[...document.querySelectorAll('.dv-tray .dv-link')].find(e=>/answer here/.test(e.textContent))`;
+    await control('live=0&gone=0'); await say('Warmer.'); await until(`/reachable. Retrying/.test(document.querySelector('.dv-mode').textContent)`); const other = `[...document.querySelectorAll('.dv-tray .dv-link')].find(e=>/answer here/.test(e.textContent))`;
     out['no answer: at first nothing is offered'] = !await t.js(`${other}.offsetHeight`); await t.js(`(n=>{Date.now=()=>n()+130000})(Date.now)`);
     out['after two minutes, somebody here'] = await until(`${other}.offsetHeight>0`); await t.js(`${other}.click()`); await until(`/just starting/.test(document.querySelector('.dv-mode').textContent)`); await control('runs=1');
     out['who gets what the other never answered'] = await until(`document.querySelector('.dv-fold.on .go')`); await say('Put it back.'); await t.wait(400);

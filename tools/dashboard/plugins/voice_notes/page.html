@@ -7,7 +7,6 @@
     <div class="vn-library__masthead">
       <div class="vn-kicker">FIELD JOURNAL / 01</div>
       <h1>Voice Notes</h1>
-      <p>Speak first. Shape it after.</p>
     </div>
 
     <button class="vn-new-note" type="button" @click="newNote()" data-testid="voice-notes-new">
@@ -29,7 +28,7 @@
         </button>
       </template>
       <div class="vn-library__empty" x-show="notes.length === 0">
-        Saved notes will gather here.
+        No saved notes
       </div>
     </div>
     <div class="vn-library__loading" x-show="loading">Opening notebook…</div>
@@ -53,7 +52,7 @@
         <p class="vn-empty-state__eyebrow">A QUIET PAGE</p>
         <h2>What do you want<br>to remember?</h2>
         <p class="vn-empty-state__copy">
-          Begin with an empty page. Tap the microphone, speak naturally, then pause to edit.
+          Tap the microphone to dictate.
         </p>
         <button type="button" class="vn-empty-state__action" @click="newNote()">
           Open a new note <span aria-hidden="true">→</span>
