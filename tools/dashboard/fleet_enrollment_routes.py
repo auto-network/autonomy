@@ -840,6 +840,10 @@ def _activate_runtime(
             machine_key=credential.process_key,
             roster_machine_pub=credential.machine_pub,
             delegation_cert=credential.delegation_cert,
+            # This computer's own machine key: every organization scope seals
+            # its write floor with it, as its own origin and without a
+            # certificate.
+            own_machine_key=credential.machine_key,
             require_delegation=True,
             personal_root_pub=root_pub,
             roster_entries=lambda: fleet_roster.load_entries(org=None),

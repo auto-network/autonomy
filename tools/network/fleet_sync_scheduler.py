@@ -389,6 +389,11 @@ class FleetSyncRuntimeConfig:
     roster_machine_pub: str | None = None
     delegation_cert: DelegationCert | None = None
     require_delegation: bool = False
+    #: This computer's OWN machine key (the one ``roster_machine_pub`` names and
+    #: an organization store is activated under). When set, every scope but
+    #: "personal" seals its machine write floor with THIS key, which is the
+    #: store's origin, so the floor is signer==origin and carries no certificate.
+    own_machine_key: KeyPair | None = None
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     #: ``scope -> KeyPair`` this machine writes into an organization scope's
@@ -2374,10 +2379,12 @@ class SQLiteFleetSyncStore:
         finally:
             conn.close()
 
-    def machine_write_floor_frames(self, version: int, watermarks, snapshot) -> list[bytes]:
+    def machine_write_floor_frames(self, version: int, watermarks, snapshot,
+                                   member_org: str | None = None) -> list[bytes]:
         bounds, records = snapshot
         from tools.network.fleet_sync import write_floors
-        return write_floors.machine_write_floor_frames(records, version, watermarks, bounds)
+        return write_floors.machine_write_floor_frames(
+            records, version, watermarks, bounds, member_org=member_org)
 
     def machine_write_floors(self) -> dict[str, tuple[int, str]]:
         from tools.network.fleet_sync import write_floors
@@ -4208,9 +4215,17 @@ class FleetSyncScheduler:
                 # committed everything at or below it (write_floors.py). Outside the
                 # digest and count, like the other control frames.
                 if not follow_admission:
+                    # Another person's computer — a co-member (MEMBER) or a host
+                    # of theirs (HOST) — receives only machine floors certified
+                    # for the organization it is admitted to; a floor whose
+                    # certificate names a different org is withheld. One's own
+                    # computers (FULL) receive every held floor.
+                    member_org = (admitted_org
+                                  if projection in (Projection.MEMBER, Projection.HOST)
+                                  else None)
                     for frame in await asyncio.to_thread(
                         store.machine_write_floor_frames, protocol_version, watermarks or {},
-                        serve_snapshot,
+                        serve_snapshot, member_org,
                     ):
                         stats["bytes_sent"] += len(frame)
                         yield frame
@@ -4983,18 +4998,26 @@ class FleetSyncScheduler:
                 logger.warning("fleet sync: no store for scope %r at write floor time", scope, exc_info=True)
                 continue
             writer = self._scope_writer_key(scope)
-            signer = writer if writer is not None else self.config.machine_key
-            # With a scope writer key, this machine is known in this scope's
-            # store by that key.
+            # Who signs this scope's machine write floor, and whether a
+            # certificate travels with it:
+            #  - a scope writer key (the host service): sign with it, no cert;
+            #    this machine is known in the scope's store by that key.
+            #  - else, for an organization scope, this computer's OWN machine
+            #    key, which is the store's origin, so the floor is signer==origin
+            #    and carries no certificate.
+            #  - else (the personal scope, or no own key): machine_key and the
+            #    delegation certificate.
+            if writer is not None:
+                signer, floor_cert = writer, None
+            elif scope != "personal" and self.config.own_machine_key is not None:
+                signer, floor_cert = self.config.own_machine_key, None
+            else:
+                signer, floor_cert = self.config.machine_key, self.config.delegation_cert
             scope_roster = roster_machines
             if writer is not None:
                 scope_roster = ({m for m in roster_machines if m != self.authenticator.machine_pub}
                                 | {writer.public_hex})
-            floor = store.seal_machine_write_floor(
-                signer, time.time_ns(),
-                # The delegation certificate is machine_key's, never a scope key's.
-                cert=self.config.delegation_cert if writer is None else None,
-            )
+            floor = store.seal_machine_write_floor(signer, time.time_ns(), cert=floor_cert)
             if floor is None:
                 logger.warning(
                     "fleet sync scope %r: write floor paused, the clock is behind the "

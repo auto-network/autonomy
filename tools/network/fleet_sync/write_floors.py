@@ -129,8 +129,11 @@ def seal_machine_write_floor(
         # such row is a fleet_sync_transactions row with a higher id; a
         # received floor is not. A settled fleet therefore seals nothing.
         newest = int(conn.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sync_transactions").fetchone()[0])
-        held = conn.execute("SELECT write_floor_ns, sealed_ref FROM fleet_sync_machine_write_floors WHERE origin_id=?", (origin_id,)).fetchone()
-        if held is not None and int(held[1]) >= newest:
+        held = conn.execute("SELECT write_floor_ns, sealed_ref, cert FROM fleet_sync_machine_write_floors WHERE origin_id=?", (origin_id,)).fetchone()
+        # A held floor with a certificate is sealed again without one, also on a
+        # quiet scope.
+        dropping_cert = held is not None and held[2] is not None and cert is None
+        if held is not None and int(held[1]) >= newest and not dropping_cert:
             conn.execute("ROLLBACK")
             return int(held[0])   # nothing written, nothing applied: the held floor stands
         sig = signer.sign_hex(machine_write_floor_body(origin, sealed_ns, signer.public_hex))
@@ -140,7 +143,8 @@ def seal_machine_write_floor(
             "VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(origin_id) DO UPDATE SET write_floor_ns=excluded.write_floor_ns, sig=excluded.sig, "
             "signer=excluded.signer, cert=excluded.cert, sealed_ref=excluded.sealed_ref "
-            "WHERE excluded.write_floor_ns>fleet_sync_machine_write_floors.write_floor_ns",
+            "WHERE excluded.write_floor_ns>fleet_sync_machine_write_floors.write_floor_ns "
+            "OR (fleet_sync_machine_write_floors.cert IS NOT NULL AND excluded.cert IS NULL)",
             (origin_id, sealed_ns, sig, signer.public_hex, cert_json, newest),
         )
         # This machine holds every row it wrote, so its own cursor is its
@@ -297,7 +301,7 @@ def machine_write_floor_records(conn: sqlite3.Connection) -> dict[str, dict]:
 
 def machine_write_floor_frames(
     records: Mapping[str, Mapping], version: int, watermarks: Mapping[str, int],
-    bounds: Mapping[str, int],
+    bounds: Mapping[str, int], *, member_org: str | None = None,
 ) -> list[bytes]:
     """The machine.write_floor control frames to send a puller that advertised
     *watermarks*: every write floor in *records* above the puller's watermark
@@ -307,9 +311,22 @@ def machine_write_floor_frames(
     the same bound the transaction pages kept; a floor read later could have
     moved past the bound during the serve. A floor the server's cursor has
     not reached is held but not passed on: what a server cannot claim itself,
-    it does not send. Emitted after the transaction stream, never before."""
+    it does not send. Emitted after the transaction stream, never before.
+
+    *member_org*, when set, is the genesis id of the organization the puller is
+    a member of (a MEMBER serve). A floor whose certificate names a DIFFERENT
+    organization is then withheld: a member receives only floors certified for
+    the organization it belongs to. A floor with no certificate, or one whose
+    certificate names *member_org*, is sent. When *member_org* is
+    None (a FULL or own-computer serve) every held floor is sent. A member that
+    receives no floor for an origin keeps every change for it; a floor only
+    completes origins at or below it, it is never a precondition for a row."""
     frames = []
     for origin, record in sorted(records.items()):
+        if member_org is not None:
+            cert = record.get("cert")
+            if isinstance(cert, Mapping) and cert.get("org") != member_org:
+                continue
         floor_ns = int(record["write_floor_ns"])
         if floor_ns > int(watermarks.get(origin, -1)) and floor_ns <= int(bounds.get(origin, -1)):
             body = {
