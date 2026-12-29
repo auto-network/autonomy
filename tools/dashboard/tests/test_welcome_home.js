@@ -212,3 +212,19 @@ test('a page loaded anew at the address begins with home as well, and a choice s
     a.chooseEnding('share.uni.lat'); await a.loadNames(); assert.equal(a.reachEnding(), 'share.uni.lat');
   } finally { global.fetch = was; }
 });
+
+test('a page loaded anew keeps the address as it was chosen and typed; a subdomain that is gone gives way to home', async () => {
+  const was = [global.fetch, global.localStorage], store = new Map(); let offered = ['serve.auto.network'].concat(ALL);
+  global.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  global.fetch = async () => ({ ok: true, json: async () => ({ state: 'not_asked', suggested: 'maya-chen', machine: 'studio', domains: offered }) });
+  const open = async () => { const a = app({ heldName: '' }); a.takeUpBegun(); await a.loadNames(); return a; };
+  const stands = (a) => [a.reachMachine, a.reachName, a.reachEnding()];
+  try {
+    const a = app({ reachChoice: 'autonomy' }); await a.loadNames();
+    a.chooseEnding('share.uni.lat'); assert.deepEqual(stands(await open()), ['studio', 'maya-chen', 'share.uni.lat']);
+    a.reachName = 'maya-shop'; a.reachNameTyped = true; a.reachMachine = 'atelier'; a.reachMachineTyped = true; a.keepBegun();
+    assert.deepEqual(stands(await open()), ['atelier', 'maya-shop', 'share.uni.lat']);
+    offered = ['serve.auto.network', 'home.auto.network'];
+    assert.deepEqual(stands(await open()), ['atelier', 'maya-shop', 'home.auto.network']);
+  } finally { [global.fetch, global.localStorage] = was; }
+});

@@ -286,7 +286,7 @@
     <div class="ob-two">
       <div class="ob-left" data-testid="welcome-reach-wait">
         <p class="ob-count" data-testid="welcome-count" x-show="setupOpen" x-text="stepCount()"></p>
-        <h1 class="ob-h1">Let’s find your dashboard a home</h1>
+        <h1 class="ob-h1">Connecting to your dashboard</h1>
         <p class="ob-lede" x-text="reachUnread < 10 ? 'Loading\u2026' : 'Couldn\u2019t connect'"></p>
         <div class="ob-go" x-show="reachUnread >= 10"><button data-testid="welcome-reach-wait-again" @click="reachUnread = 1; refreshReach()">Try again</button></div>
       </div>
@@ -311,7 +311,7 @@
             : 'Sign in with ' + signinName()"></h2>
         <template x-if="assistantMode === 'found'">
           <div>
-            <p class="assistant-lede">We found these sign-ins on this computer. Choose one to start with.</p>
+            <p class="assistant-lede">Found on this computer</p>
             <template x-for="h in assistantFound()" :key="h.harness">
               <button type="button" class="pick" :class="assistantPick === h.harness ? 'on' : ''" :disabled="!h.usable"
                       @click="assistantPick = h.harness" :data-testid="'welcome-assistant-' + h.harness">
@@ -330,7 +330,6 @@
         </template>
         <template x-if="assistantMode === 'setup' && !signin && !renewing">
           <div>
-            <p class="assistant-lede">Sign in to one of these to start.</p>
             <template x-for="h in ['claude', 'codex', 'grok']" :key="h">
               <button type="button" class="pick" :class="assistantPick === h ? 'on' : ''" @click="assistantPick = h" :data-testid="'welcome-assistant-setup-' + h">
                 <img :class="h" :src="assistantIcon(h)" alt="">

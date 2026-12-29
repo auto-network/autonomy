@@ -1114,7 +1114,14 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
      [['done','done'],['now','under way'],['rest','to go']].forEach(function(g){k.appendChild(add(el('span'),el('i','d '+g[0]),document.createTextNode(n[g[0]]+' '+g[1])))});add(p,h,m,k,ul);under.appendChild(p)}
    aimBox();sayBox.hidden=!(boxIs.to&&boxIs.to.ref);$('.say').hidden=sayBox.hidden&&!$('.say .th:not(.ghost_)');       /* nobody to write to: no box; what was said there stands all the same */
    if(cards(t).length)under.textContent='';if(!t.source||!t.source.ref||cards(t).length||lastOf(t))return;var ln=el('a',null,'Open the session');ln.href='/session/'+t.source.ref;ln.target='_top';ln.addEventListener('click',function(e){toSession(e,t.source.ref)});under.appendChild(ln);}
- function draw(){trouble_();signin_();address_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():mode_?drawDecks_():drawStack();drawUnder()}
+ /* nobody has ever worked here: Auto and its cards stand over the page (first-cards.js) until one of them has gone out */
+ var begins=null,went_=false;
+ function begins_(){var b=window.FirstCards&&state.begin,s;[].forEach.call(root.children,function(c){if(!begins||c!==begins.el)c.inert=!!b});
+   if(!b){if(begins){begins.over();begins=null}return}if(begins){begins.update(b);return}
+   begins=window.FirstCards.make({name:b.name,figure:b.figure,wait:b.wait,start:function(text){return wire('start',{org:'personal',text:text}).then(function(){went_=true;dispatchEvent(new Event('summary:ask'))},
+     function(e){var w=e&&e.status===409&&e.data&&e.data.error;throw {says:w?curly_(w):'Couldn\u2019t start'}})}});root.appendChild(begins.el);
+   if(!window.AutoMoves){s=el('script');s.src='/static/js/lib/auto-moves.js';s.onload=function(){if(begins)begins.face()};document.head.appendChild(s)}}
+ function draw(){begins_();trouble_();signin_();address_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():mode_?drawDecks_():drawStack();drawUnder()}
 
  /* ---- a phone: the organization's overview, the first card of all ----
     What the wide page's first card says, from the same lists and in the same words; it scrolls inside itself. It lies on the first
@@ -1131,7 +1138,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* the sentence a session was started with, until it is answered: what the page knows itself, or the server */
  function asked_(o){if(!calmly_(o))return null;var l=((talkOf(o)||{}).lines||[]).filter(function(x){return x.kind==='comment'&&x.started&&!(x.replies||[]).length}),x=l[l.length-1],m=asks_[o.id];
    if(m&&m.id&&l.some(function(y){return y.id===m.id})){delete asks_[o.id];m=null}      /* the server knows it: from here on its word counts */
-   return m?{text:m.text,state:'starting'}:x?{id:x.id,text:x.text,state:x.started.state,why:x.started.why,ref:x.who&&x.who.ref}:null}
+   return m?{text:m.text,state:'starting'}:x?{id:x.id,text:x.text,state:x.started.state,why:x.started.why,wait:x.started.wait,ref:x.who&&x.who.ref}:null}
  function startWith_(o,v){asks_[o.id]={text:v};setTimeout(drawCalm_,0);
    return wire('start',{org:o.id,text:v}).then(function(r){if(asks_[o.id])asks_[o.id].id=r&&r.key?'msg:'+r.key:'';setTimeout(function(){delete asks_[o.id]},30000);return true},
      function(e){delete asks_[o.id];drawCalm_();var w=e&&e.status===409&&e.data&&e.data.error;say(w?curly_(w):sorry_(e,'That didn\u2019t start. Your words are back.'));return false})}
@@ -1140,6 +1147,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function startBox_(o){var k=o.quiet.start;if(!k)return null;var w=el('div','start_');
    if(!k.can){w.appendChild(el('p','why',curly_(k.why)));if(k.needs==='assistant')w.appendChild(way_('Connect an assistant',ASSISTANT_));return w}
    var f=sayBox_(o);add(w,f,el('p','hint_','Starts a session in '+o.name+'.'));w.ed=f;return w}
+ /* a filled card names for Auto what its result is; to them it is their own sentence */
+ function wish_(x){return String(x||'').replace(/^Your first (app|note|site|design): /,'')}
  function sayBox_(o){var f=editor(function(v){return startWith_(state.orgs.find(function(x){return x.id===o.id})||o,v)});f.to=function(){return null};f.draft('start:'+o.id);f.placeholder='What should happen next?';f.classList.add('plain_');
    ['pointerdown','touchstart'].forEach(function(n){f.addEventListener(n,function(e){e.stopPropagation()},{passive:true})});return f}
  function row_(mark,title,small,more,go){var b=el('button','row_q');add(b,mark,el('b',null,title),small?el('small',null,small):null);if(go)b.onclick=function(e){e.stopPropagation();go()};
@@ -1190,21 +1199,21 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* while one starts, the server is asked more often than at its usual turn */
  setInterval(function(){if(!document.hidden&&state.orgs.some(function(o){return (o.stopped||[]).some(function(x){return x.state==='starting'||resuming_[x.ref]})}))dispatchEvent(new Event('summary:ask'))},3000);
  /* the minute after the set-up: the first session is there, its first question isn't yet. The server says how it stands (quiet.first_session) */
- var FIRST_={ready:['Your first session is getting ready.','Its first question comes here.'],late:['Nothing has come yet.','Say what you\u2019d like done.'],ended:['Your first session has ended.','It ended before its first question came.'],failed:['Your first session didn\u2019t start.','']};
+ var FIRST_={ready:['Starting your first session\u2026',''],late:['No answer yet','What would you like done?'],ended:['Session ended',''],failed:['Couldn\u2019t start your session','']};
  function firstMinute_(o,f,l){var w=FIRST_[f.state],p=el('p','state_q'),b;l.appendChild(el('h2','q',f.says||w[0]));
-   if(f.state==='ready'){p.appendChild(el('i','turn_'));p.appendChild(el('span',null,w[1]));l.appendChild(p)}else if(f.why||w[1])l.appendChild(el('p','why',curly_(f.why||w[1])));
+   if(f.state==='ready'){p.appendChild(el('i','turn_'));l.appendChild(p)}else if(f.why||w[1])l.appendChild(el('p','why',curly_(f.why||w[1])));
    if(f.state==='late'){b=el('div','start_');b.appendChild(sayBox_(o));l.appendChild(b);l.appendChild(conversation_(f.ref))}else if(f.state==='ready')l.appendChild(conversation_(f.ref));
    else{b=el('a','opt go','Start another one');b.href=START_;b.target='_top';l.appendChild(b)}return l}
  /* -> [what stands first, what stands beside or under it] */
  function calm_(o,where){var q=asked_(o),l=el('div','calm_'),full_=[disk_(),backup_()],r=el('div','calm_ side_'),k,b,first_=o.sessions==='none'&&!o.quiet.lately.length&&!where&&!o.box;
-   if(q){add(l,el('h2','q',q.state==='has'?'It\u2019s under way.':q.state==='failed'?'That didn\u2019t start.':'One moment.'),el('p','mine_q',q.text));k=el('p','state_q');
-     var own_=q.state==='has'&&auto_(q.ref);if(own_)k.appendChild(own_);else if(q.state==='has')k.appendChild(check_());else if(q.state!=='failed')k.appendChild(el('i','turn_'));k.appendChild(el('span',null,q.state==='has'?(own_?'Auto':'A session')+' has it. The answer comes here.':q.state==='failed'?curly_(q.why||'The session could not be started.'):'A session is starting'));l.appendChild(k);add(l,full_);
+   if(q){add(l,el('h2','q',q.state==='has'?'It\u2019s under way.':q.state==='failed'?'Couldn\u2019t start':'Starting\u2026'),el('p','mine_q',wish_(q.text)));k=el('p','state_q');
+     var own_=q.state==='has'&&auto_(q.ref);if(own_)k.appendChild(own_);else if(q.state==='has')k.appendChild(check_());else if(q.state!=='failed')k.appendChild(el('i','turn_'));k.appendChild(el('span',null,q.state==='has'?(own_?'Auto':'A session')+' has it':q.state==='failed'?curly_(q.why||'The session could not be started.'):q.wait||'Starting a session'));l.appendChild(k);add(l,full_);
      if(q.state==='failed'){b=el('button','opt','Take the words back');b.onclick=function(e){e.stopPropagation();delete asks_[o.id];lose_(o,{id:q.id});wire('dismissMessage',{id:q.id});drafts['start:'+o.id]=q.text;drawCalm_()};l.appendChild(b)}
      if(q.ref)l.appendChild(conversation_(q.ref,q.state==='has'));if(stops_(o))l.appendChild(stopsList_(o,stops_(o),true));return [l,null]}
    if(o.quiet.first)return [firstMinute_(o,o.quiet.first,l),null];
    var no_=refused_();if(no_)add(l,el('h2','q',where||refusedSay_(no_)),refusedList_(no_,!!where),full_,stops_(o)?stopsList_(o,stops_(o),true):null,startBox_(o));
    else{var down_=stops_(o);if(down_)add(l,el('h2','q',where||stopsSay_(down_)),full_,stopsList_(o,down_,!!where),startBox_(o));
-   else{k=startBox_(o);b=!!(k&&k.ed);add(l,el('h2','q',where||(first_?'Where do we start?':state.backup?'A backup needs a look.':autoSays_(o)||'All quiet.')),!where&&first_&&b?el('p','why','Say it in your own words.'):null,full_,k)}}
+   else{k=startBox_(o);b=!!(k&&k.ed);add(l,el('h2','q',where||(first_?'What would you like done?':state.backup?'A backup needs a look.':autoSays_(o)||'All quiet.')),full_,k)}}
    if(!where&&o.quiet.lately.length){r.appendChild(el('h3',null,'Lately'));o.quiet.lately.forEach(function(x){r.appendChild(row_(check_(),x.what,(x.who?x.who+', ':'')+ago(x.at),x.more))})}
    return [l,r.children.length?r:null]}
  function opensOver_(o){if((refused_()||stops_(o))&&!(o.overview||{}).where&&!o.areas)return !o.topics.some(function(t){return cards(t).length});return !bare_(o)||!o.topics.some(function(t){return cards(t).length})}
@@ -1367,7 +1376,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  function settled_(a,failed){hold_.settle(a.id,cur_(a).answer||null,!!failed);if(failed&&!hold_.held(a.id))take_(raw_.s,raw_.at,true)}
  function take_(json,at,again){var held=hold_.held(),s=JSON.parse(json),gone=hold_.over(s,at);if(window.CardTalk)CardTalk.heard(s);newLook(s.look);freshTalk(JSON.parse(json));
    gone.forEach(function(g){say(g.answer?'Your answer \u201c'+short(g.answer.label||g.answer.text,40)+'\u201d was sent. The question is no longer there.':'Your answer is taken back. The question is no longer there.')});
-   var j=JSON.stringify([JSON.parse(json).orgs,s.setup||0,!!s.sign_in,s.signins||0]);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
+   var j=JSON.stringify([JSON.parse(json).orgs,s.begin||0,s.setup||0,!!s.sign_in,s.signins||0]);if(j===shown&&!held&&!again)return;shown=j;queued=s;queuedAt=at;applyQueued()}
  /* their own words to a question are back in its box */
  function keepWords_(a,o,was){var k='q:'+a.id;if(!(drafts[k]||'').trim()&&!added[k]){drafts[k]=o.label;if(was&&was.added)added[k]=was.added}}
  function answer(a,o,files,was,re){delete a.unsent;forget_(a.id,'answer');var n=o.then||{title:'Passing it on',steps:[]};var w_=o.label||(files&&files.length>1?files.length+' files':'A file');a.answer={option:o.id,label:w_,text:w_,files:files?seenAs(files):undefined,at:new Date().toISOString(),work:{state:n.quiet?'done':'queued',quiet:!!n.quiet,final:!!n.final,title:n.title,title_ours:o.id==='own-words',done_title:n.done,note:n.note||'',by:'',steps:(n.steps||[]).map(function(x){return {text:x,state:'next'}})}};
@@ -1921,6 +1930,7 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
    Object.keys(undoneM).forEach(function(k){if(Date.now()>undoneM[k].till||!backInto_(s,undoneM[k]))delete undoneM[k]});
    Object.keys(undone).forEach(function(id){var u=undone[id];if(Date.now()>u.till||!restore_(u,s))delete undone[id]});
    var there=o&&o.topics.some(function(t){return t.id===sel.topic}),idle=!quietOn&&!org().topics.some(full);if(o)s.selected={org:sel.org,topic:there?sel.topic:o.topics[0].id};
+   if(went_&&!s.begin){went_=false;o=s.orgs.find(function(x){return x.id==='personal'});if(o){s.selected={org:o.id,topic:o.topics[0].id};there=false;state=s;over=opensOver_(o)}}
    state=s;if(!there||idle)settle();drawTopics();draw();glow(was)}
  setInterval(applyQueued,400);
  /* where the person is, for coming back to it: organization, section, card, what is open and how far it was read */

@@ -14,6 +14,9 @@ WORKSPACE = "getting-started"
 #: ``launched_by`` of a session started on the front page, which always is with
 #: a sentence of theirs; it is sent once the session runs.
 FROM_THE_PAGE = "front-page"
+#: ``launched_by`` of the very first one, started there with a card or a wish. It gets
+#: the text for a first session, which waits for exactly that sentence.
+FIRST_WISH = "first-wish"
 #: What the set-up calls that session, wherever a person meets it.
 AUTO = "Auto"
 
@@ -25,6 +28,27 @@ def _with_words(name: str) -> bool:
     row = dashboard_db.get_session(name) or {}
     chosen = dashboard_db.launch_choices(row) or {}
     return row.get("launched_by") == FROM_THE_PAGE or bool(chosen.get("primer_text") or chosen.get("primer_url"))
+
+
+def _launched_by(name: str) -> str:
+    try:
+        from tools.dashboard.dao import dashboard_db
+        return str((dashboard_db.get_session(name) or {}).get("launched_by") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def harness() -> str | None:
+    """The assistant they connected, which the first session runs on; None: the workspace's own."""
+    from tools.graph import harness_credentials as hv
+
+    for one in hv.HARNESSES:
+        try:
+            if hv.list_accounts(one, org=None, strict=True):
+                return one
+        except Exception:  # noqa: BLE001
+            logger.warning("getting started: the accounts of %s can't be read", one, exc_info=True)
+    return None
 
 
 def _wrote_here() -> bool:
@@ -49,7 +73,7 @@ def is_first(workspace: str, name: str) -> bool:
     """For the primer of session *name*. Where something can't be read it is
     taken for the first: asking again is better than an empty page for
     somebody new."""
-    if workspace != WORKSPACE:
+    if workspace != WORKSPACE or _launched_by(name) == FIRST_WISH:
         return True                             # no other workspace has such a text
     for known in (lambda: _with_words(name), _wrote_here, _on_their_page):
         try:

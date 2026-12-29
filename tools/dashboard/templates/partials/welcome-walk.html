@@ -51,7 +51,13 @@
     <ol class="wk-steps"><template x-for="row in walkRows()" :key="row.no">
       <li :class="row.done ? 'ok' : ''" data-testid="welcome-step"><i><span x-show="!row.done" x-text="row.no"></span><span x-show="row.done">{{ ok }}</span></i>
         <div><b x-text="row.label"></b><template x-for="line in row.lines" :key="line"><span><template x-for="(part, i) in (/\s/.test(line) ? [line] : line.split(/(?<=\.)/))" :key="i"><span><span :class="/\s/.test(line) ? '' : 'wk-whole'" x-text="part"></span><wbr></span></template></span></template></div></li></template></ol>
-    <div class="wk-go"><button type="button" data-testid="welcome-steps-continue" @click="walkOn()" x-text="walkDone()[2] ? 'Launch Auto' : 'Continue'"></button></div>
+    <section class="wk-upd" x-show="walkDone()[2]" x-cloak data-testid="welcome-software-updates"><h2>Software updates</h2>
+    <label class="wk-tick"><input type="checkbox" data-testid="welcome-update-auto-check" :checked="updatePref.auto_check" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: $event.target.checked, auto_install: $event.target.checked ? updatePref.auto_install : false })"><span>Automatically check for and notify me of updates</span></label>
+    <label class="wk-tick wk-in-it" x-show="updatePref.auto_check"><input type="checkbox" data-testid="welcome-update-auto-install" :checked="updatePref.auto_install" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })"><span>Automatically install updates when available</span></label>
+    <p class="reach-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>{{ again('updatePrefError', 'saveUpdatePref(updatePrefNext)') }}{{ fault('updatePrefError') }}</section>
+    <p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
+    <div class="wk-go"><button type="button" data-testid="welcome-steps-continue" :disabled="walkLaunching" @click="walkOn()" x-text="walkLaunching ? 'Launching…' : walkDone()[2] ? 'Launch Auto' : 'Continue'"></button></div>
+    <p class="wk-foot" x-show="walkDone()[2]" x-cloak><a href="https://github.com/auto-network/autonomy/blob/master/LICENSE" target="_blank" rel="noopener">License</a><a href="https://github.com/auto-network/autonomy" target="_blank" rel="noopener">GitHub</a></p>
   </div>
 </template>
 
@@ -84,9 +90,9 @@
         <template x-for="k in [['free', 'Free', ''], ['premium', 'Premium', '$1.99 a year'], ['own', 'Your domain', '']]" :key="k[0]"><button type="button" role="radio" :aria-checked="String(homeKind === k[0])" :data-testid="'welcome-home-' + k[0]" @click="homeTab(k[0])"><b x-text="k[1]"></b><small x-show="k[2]" x-text="k[2]"></small></button></template></div>
       <template x-if="homeKind === 'free'"><div>
         <div class="wk-field"><label for="welcome-reach-machine" class="wk-p-machine">Computer name</label>
-          <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="reachMachineTyped = true; checkReachMachine()" @change="keepBegun()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
         <div class="wk-field"><label for="welcome-reach-name" class="wk-p-name">Account name</label>
-          <input id="welcome-reach-name" class="wk-in" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" @focus="homeFocus = 'name'" @blur="homeFocus = ''" :readonly="homeMine()" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check"></div>
+          <input id="welcome-reach-name" class="wk-in" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" @change="keepBegun()" @focus="homeFocus = 'name'" @blur="homeFocus = ''" :readonly="homeMine()" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check"></div>
         <div class="wk-under">
           <div class="wk-field"><label for="welcome-reach-word" class="wk-p-word">Subdomain</label>
             <select id="welcome-reach-word" class="wk-in" data-testid="welcome-reach-word" :disabled="homeMine()" @focus="homeFocus = 'word'" @blur="homeFocus = ''" @change="chooseEnding($event.target.value + '.' + homeBase())">
@@ -98,7 +104,7 @@
       </div></template>
       <template x-if="homeKind === 'own'"><div data-testid="welcome-home-own">
         <div class="wk-field"><label for="welcome-own-machine" class="wk-p-machine">Computer name</label>
-          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="checkReachMachine()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="reachMachineTyped = true; checkReachMachine()" @change="keepBegun()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
         <div class="wk-field"><label for="welcome-own-name" class="wk-p-name">Account name</label>
           <input id="welcome-own-name" class="wk-in" data-testid="welcome-own-name" x-model="reachName" @input="reachNameTyped = true" @focus="homeFocus = 'name'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
         <div class="wk-under">
@@ -205,14 +211,6 @@ Ask for the whole link</p>
 </template>
 
 <!-- ── 3 · Auto ── -->
-<template x-if="{{ on }} && walkScreen() === 'updates'">
-  <div class="wk" data-testid="welcome-software-updates">{{ told() }}<h1>Software <em>updates</em></h1>
-    <label class="wk-tick"><input type="checkbox" data-testid="welcome-update-auto-check" :checked="updatePref.auto_check" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: $event.target.checked, auto_install: $event.target.checked ? updatePref.auto_install : false })"><span>Automatically check for and notify me of updates</span></label>
-    <label class="wk-tick wk-in-it" x-show="updatePref.auto_check"><input type="checkbox" data-testid="welcome-update-auto-install" :checked="updatePref.auto_install" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })"><span>Automatically install updates when available</span></label>
-    <p class="reach-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>{{ again('updatePrefError', 'saveUpdatePref(updatePrefNext)') }}{{ fault('updatePrefError') }}<p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
-    <div class="wk-go"><button type="button" data-testid="welcome-updates-continue" @click="walkOpenAgents()">Continue</button></div></div>
-</template>
-
 <template x-if="{{ on }} && walkScreen() === 'agents'">
   <div class="wk" data-testid="welcome-agents" x-init="assistantOpen || goToWorkspace()">
     <template x-if="!signin"><div>
@@ -250,20 +248,3 @@ Ask for the whole link</p>
     <div class="wk-go"><button type="button" data-testid="welcome-look-continue" @click="walkKeepLook()">Continue</button></div></div>
 </template>
 
-<template x-if="{{ on }} && (walkScreen() === 'auto' || walkScreen() === 'first')">
-  <div class="wk" data-testid="welcome-auto" x-init="walkLoadLook(); loadImages()">
-    <template x-if="!walkFirst"><div><div class="wk-hello"><h1>Hello,<br><em>I’m Auto</em></h1><div class="wk-me wk-side" x-html="walkDrawing(walkLooks().figure)"></div></div>
-      <p class="wk-lede">Auto will show you around and help you get started.</p>
-      <div class="wk-tiles"><template x-for="f in walkFirsts" :key="f.id"><button type="button" :data-testid="'welcome-first-' + f.id" :disabled="startBusy" @click="walkFirst = f; walkTop()"><b x-text="'Your first ' + f.title"></b></button></template></div></div></template>
-    <template x-if="walkFirst"><div><h1>Your first <em x-text="walkFirst.title"></em></h1>
-      <div class="wk-cards"><template x-for="t in walkFirst.examples" :key="t"><button type="button" :disabled="startBusy" @click="walkAsk(t, walkFirst.title)"><b x-text="t"></b></button></template></div></div></template>
-    <form @submit.prevent="walkAsk($refs.wish.value, walkFirst && walkFirst.title)"><div class="wk-field"><label for="welcome-wish">Ask for anything, big or small.</label><input id="welcome-wish" class="wk-in" x-ref="wish" x-model="walkWish" autocomplete="off" data-testid="welcome-wish" :readonly="startBusy"></div>
-      <div data-testid="welcome-images" x-show="images && images.state !== 'ready'">
-        <p class="wk-wait" x-show="images && images.state === 'building'" data-testid="welcome-images-building" x-text="launchWhenReady ? 'Preparing your session…' : 'Preparing your sessions… About 10 minutes'"></p>
-        <div x-show="images && images.state === 'failed'" data-testid="welcome-images-failed"><p class="reach-error" x-text="(images && images.reason) || 'Couldn’t prepare your sessions'"></p><p class="wk-note" x-show="imagesNextTry()" x-text="imagesNextTry()"></p><button type="button" class="secondary" data-testid="welcome-images-try" :disabled="imagesBusy" @click="tryImagesNow()">Try now</button></div></div>
-      <p class="wk-wait" x-show="startBusy && !firstSlow">Starting your first session…</p><p class="wk-wait" x-show="firstSession && firstSlow" data-testid="welcome-first-slow">Taking longer than usual</p>
-      <p class="reach-error" x-show="firstFailure || startError" x-text="firstFailure || startError" data-testid="welcome-first-failed"></p>{{ fault('firstFailure || startError') }}
-      <div class="wk-go"><button type="submit" data-testid="welcome-open-workspace" x-show="!firstFailure" :disabled="startBusy || launchWhenReady || !walkWish.trim()">Ask</button>
-        <button type="button" x-show="firstFailure" data-testid="welcome-first-retry" @click="retryFirstSession()">Try again</button>
-        <button type="button" class="wk-quiet" data-testid="welcome-first-skip" x-show="!startBusy || firstSlow || launchWhenReady" @click="goOnWithoutSession()">Go to your dashboard without a session</button></div></form></div>
-</template>

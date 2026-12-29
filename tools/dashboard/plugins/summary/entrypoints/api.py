@@ -1963,6 +1963,7 @@ async def summary_page(request: Request):
         f"<script src=\"/static/plugins/summary/page/orgs.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/seam.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/dictate.js?v={version}\"></script>"
+        f"<script src=\"/static/plugins/summary/page/first-cards.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/card-talk.js?v={version}\"></script>"
         f"<script src=\"/static/plugins/summary/page/document.js?v={version}\"></script>"
         + body + "<template id=\"page-end\"></template></body></html>")

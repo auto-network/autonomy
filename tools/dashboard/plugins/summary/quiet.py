@@ -113,13 +113,13 @@ def why_not_prepared(images: dict | None, now: float) -> str:
     if not images or images.get("state") not in ("building", "failed"):
         return ""
     if images["state"] == "failed":
-        return str(images.get("reason") or "Your sessions could not be prepared.") + " It tries again by itself."
+        return str(images.get("reason") or "Your sessions could not be prepared.") + " Retrying\u2026"
     try:
         gone = (now - datetime.fromisoformat(images["started_at"]).astimezone(timezone.utc).timestamp()) / 60
     except (KeyError, TypeError, ValueError):
-        return f"This computer gets ready for sessions, which takes about {IMAGES_MIN} minutes."
+        return f"Preparing sessions. About {IMAGES_MIN} minutes."
     left = round(IMAGES_MIN - gone)
-    return "This computer gets ready for sessions, " + (f"about {left} minutes left." if left > 1 else "only a little longer.")
+    return "Preparing sessions. " + (f"About {left} minutes left." if left > 1 else "Less than 2 minutes left.")
 
 
 def plain_workspace(name: str, harness: str) -> dict:

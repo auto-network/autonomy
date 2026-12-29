@@ -15,7 +15,7 @@ def test_every_screen_stands_behind_the_same_conditions_and_once():
     assert '{%- set on = "ready && !comeBack && !fleetEnrollment && !fleetSync"|safe %}' in text
     screens = re.findall(r"^<template x-if=\"\{\{ on \}\} && \(?walkScreen\(\) === '([a-z]+)'", text, re.M)
     assert sorted(screens) == sorted(set(screens))
-    assert set(screens) == {"you", "meet", "picture", "reach", "coming", "ways", "vault", "lock", "org", "updates", "agents", "look", "auto"}
+    assert set(screens) == {"you", "meet", "picture", "reach", "coming", "ways", "vault", "lock", "org", "agents", "look"}
     assert len(re.findall(r"^<template x-if=", text, re.M)) == len(screens)
     assert "{% include 'partials/welcome-walk.html' %}" in TEMPLATE.read_text()
 
@@ -23,8 +23,8 @@ def test_every_screen_stands_behind_the_same_conditions_and_once():
 def test_nothing_claims_a_session_that_does_not_exist():
     text = WALK.read_text()
     assert "Open and waiting" not in text
-    start = text.index("walkScreen() === 'auto'")
-    assert "@click=\"walkAsk(t, walkFirst.title)\"" in text[start:] and "launchFirstSession" not in text
+    # The first session starts on the front page, with a card of theirs.
+    assert "launchFirstSession" not in text and "'Launch Auto'" in text
 
 
 def test_ones_own_second_computer_is_told_before_anything_is_made():

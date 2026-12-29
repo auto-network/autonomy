@@ -24,7 +24,7 @@ require('./closed_world.cjs').play('auto shown', async w => {
   if (!BEFORE) { await size(390, 844);
     const look = async () => { await w.fresh(); w.change = world; await open(); await t.wait(1200); return text('.quiet_'); };
     busy = 0; out['its answer waits: that is what stands there'] = /^An answer for you\./.test(await look());
-    replies = []; busy = 1; started = {state: 'has'}; const has = await look(); await shot('has'); out['it has the wish, by its name and with its figure'] = /^It.s under way\. .*Auto has it\. The answer comes here\./.test(has) && await t.js(`!!document.querySelector('.state_q i.auto_ svg')`);
+    replies = []; busy = 1; started = {state: 'has'}; const has = await look(); await shot('has'); out['it has the wish, by its name and with its figure'] = /^It.s under way\. .*Auto has it/.test(has) && await t.js(`!!document.querySelector('.state_q i.auto_ svg')`);
   }
   out['no errors'] = !(await t.js('(window.bad||[]).length'));
 });

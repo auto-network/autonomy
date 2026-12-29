@@ -102,6 +102,7 @@ function welcomeApp() {
     names: null,               // {state, domains, mine}, what the dashboard says of names
     reachName: '',
     reachNameTyped: false,     // changed by hand: no longer proposed from the person's name
+    reachMachineTyped: false,
     reachFreeName: '',         // a free one of the same kind, while the one that stands there is taken
     reachNameCheck: null,      // {name, state, reason} for reachName
     reachNameTimer: null,
@@ -707,7 +708,8 @@ function welcomeApp() {
         if (body.state === 'ready') this.reachRegistered = true;
         // Both parts come with the one quick answer: the status that has the
         // computer's name as well also tries the address from outside.
-        if (body.machine && !this.reachMachine) { this.reachMachine = body.machine; this.checkReachMachine(); }
+        if (!this.reachMachine) this.reachMachine = body.machine || '';
+        if (this.reachMachine && !this.reachMachineCheck) this.checkReachMachine();
         if (body.mine) this.reachUnder = '';              // theirs stands under the first one
         var name = body.mine || (this.reachNameTyped ? this.reachName : this.reachNameFit(body.suggested));
         // A page loaded anew comes to the address without the tap on the network.
@@ -738,7 +740,7 @@ function welcomeApp() {
     useFreeName() { this.reachName = this.reachFreeName; this.reachNameTyped = true; this.reachFreeName = ''; this.checkReachName(); },
     reachEndings() { return (this.names && this.names.domains) || ['serve.auto.network']; },
     reachEnding() { return this.reachEndings().indexOf(this.reachUnder) > 0 ? this.reachUnder : this.reachEndings()[0]; },
-    chooseEnding(under) { this.reachUnder = under; this.checkReachName(); },
+    chooseEnding(under) { this.reachUnder = under; this.checkReachName(); this.keepBegun(); },
     reachNameWanted() { return (this.reachName || '').trim().toLowerCase(); },
     // One question about the name as it stands there. No answer before the
     // network is connected says nothing against it; afterwards it is 'unknown'.
@@ -1436,7 +1438,8 @@ function welcomeApp() {
     _begunKey() { return 'autonomy.welcome.begun:' + location.host; },
     keepBegun() {
       if (!this.newOrder || this.hasIdentity) return;
-      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null, auto: this.auto || null };
+      var kept = { name: this.heldName || this.nameDraft || '', on: !!this.heldName, way: this.reachChoice || '', picture: this.picture || null, auto: this.auto || null,
+        at: { under: this.reachUnder || '', name: this.reachNameTyped ? this.reachName : '', machine: this.reachMachineTyped ? this.reachMachine : '' } };
       try { localStorage.setItem(this._begunKey(), JSON.stringify(kept)); } catch (e) {
         // A photo may be too large to be kept; the rest isn't.
         if (kept.picture) kept.picture = Object.assign({}, kept.picture, { own: '', photo: false });
@@ -1453,6 +1456,10 @@ function welcomeApp() {
       this.nameDraft = kept.name;
       if (kept.on === true) { this.heldName = kept.name; this.userName = kept.name; }
       if (['autonomy', 'local', 'tailscale'].indexOf(kept.way) !== -1) this.reachChoice = kept.way;
+      var at = kept.at || {}, text = function (v) { return typeof v === 'string' ? v : ''; };
+      if (text(at.under)) this.reachUnder = at.under;
+      if (text(at.name)) { this.reachName = at.name; this.reachNameTyped = true; }
+      if (text(at.machine)) { this.reachMachine = at.machine; this.reachMachineTyped = true; }
       var P = window.AutonomyInitialsPicture, was = kept.picture;
       if (P && was && typeof was === 'object') {
         var own = /^data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+$/.test(was.own || '') ? was.own : '';
@@ -2045,7 +2052,6 @@ function welcomeApp() {
         // The first session puts its first question on the front page, so
         // that is where the person goes, not the session's own view.
         this.forgetFirstSession();
-        if (this.walkSendWish) await this.walkSendWish();
         await this.recordFinished();
         location.assign('/summary');
         return;

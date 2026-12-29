@@ -46,21 +46,19 @@ test('after each step the list comes back with it ticked and what was decided', 
   a.orgSkipped = true;
   assert.equal(a.walkScreen(), 'meet'); assert.deepEqual(a.walkTitle(), ['Step 3', 'of 3']);
   assert.deepEqual(a.walkRows()[1].lines, ['Just me for now']);
-  a.walkOn(); assert.equal(a.walkScreen(), 'updates');
-  a.walkMark('agents'); assert.equal(a.walkScreen(), 'agents');
+  a.goToWorkspace = async () => {};
+  a.walkOn(); assert.equal(a.walkScreen(), 'agents', 'nothing about updates in between');
   a.assistantReady = 'codex'; assert.equal(a.walkScreen(), 'look');
   a.walkLooked = true; assert.equal(a.walkScreen(), 'meet'); assert.deepEqual(a.walkTitle(), ['Launch', 'Auto']);
   assert.deepEqual(a.walkRows().map((r) => r.done), [true, true, true]);
   assert.ok(a.walkRows()[2].lines.includes('ChatGPT'));
-  a.walkOn(); assert.equal(a.walkScreen(), 'auto');
-  a.walkFirst = a.walkFirsts[0]; assert.equal(a.walkScreen(), 'first');
 });
 
 test('a page loaded anew stands where it stood', () => {
   const a = app(inside({ orgSkipped: true }));
-  a.walkMark('org'); a.walkMark('updates');
-  a.walkUpdates = a.walkOrg = false; a.walkBegin();
-  assert.equal(a.walkScreen(), 'updates');
+  a.walkMark('org'); a.walkMark('agents');
+  a.walkStep3 = a.walkOrg = false; a.walkBegin();
+  assert.equal(a.walkScreen(), 'agents');
 });
 
 test('the question of the locked vault has its own screen, and only on the network', () => {
@@ -70,17 +68,13 @@ test('the question of the locked vault has its own screen, and only on the netwo
   a.reach = LOCAL; assert.equal(a.walkScreen(), 'vault');
 });
 
-test('the wish goes to the first session once it runs, and only if there is one', async () => {
-  const a = app(inside()), sent = [];
-  global.fetch = async (url, o) => { sent.push([url, JSON.parse(o.body)]); return { ok: true }; };
-  await a.walkSendWish(); assert.equal(sent.length, 0);
-  a.walkWish = 'Plan a trip'; await a.walkSendWish();
-  assert.deepEqual(sent, [['/api/summary/start', { org: 'personal', text: 'Plan a trip' }]]);
-  // A tile is one of a kind; asked twice, after a failure, the kind stands there once.
-  a.launchFirstSession = async () => {}; a.imagesChecked = true;
-  await a.walkAsk('Plan a trip', 'app'); await a.walkAsk(a.walkWish, 'app'); await a.walkSendWish();
-  assert.equal(sent.pop()[1].text, 'Your first app: Plan a trip'); assert.equal(a.walkWish, 'Plan a trip');
-  await a.walkAsk('Water the plants'); await a.walkSendWish(); assert.equal(sent.pop()[1].text, 'Water the plants');
+test('Launch Auto finishes the set-up and leads to the front page, once', async () => {
+  const went = [], was = global.location; let finished = 0;
+  const a = app(inside({ orgSkipped: true, assistantReady: 'claude', walkLooked: true, walkStep3: true }));
+  a.recordFinished = async () => { finished += 1; };
+  Object.defineProperty(global, 'location', { configurable: true, value: { host: 'localhost:8080', assign: (to) => went.push(to) } });
+  try { const first = a.walkOn(), again = a.walkOn(); await first; await again; } finally { Object.defineProperty(global, 'location', { configurable: true, value: was }); }
+  assert.deepEqual([finished, went], [1, ['/summary']]);
 });
 
 test('no expression of the page hands Alpine the way back itself: it would call it', () => {

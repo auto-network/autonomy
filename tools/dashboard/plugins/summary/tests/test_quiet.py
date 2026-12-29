@@ -73,17 +73,17 @@ def test_what_they_have_just_put_right_is_not_said_again(patient):  # noqa: F811
 
 
 @pytest.mark.parametrize("images, why", [
-    ({"state": "ready"}, ""), (None, ""), ({"state": "building", "started_at": None}, "This computer gets ready for sessions, which takes about 10 minutes."),
-    ({"state": "building", "started_at": "2026-12-23T20:00:00+00:00"}, "This computer gets ready for sessions, about 8 minutes left."),
-    ({"state": "building", "started_at": "2026-12-23T19:40:00+00:00"}, "This computer gets ready for sessions, only a little longer."),
+    ({"state": "ready"}, ""), (None, ""), ({"state": "building", "started_at": None}, "Preparing sessions. About 10 minutes."),
+    ({"state": "building", "started_at": "2026-12-23T20:00:00+00:00"}, "Preparing sessions. About 8 minutes left."),
+    ({"state": "building", "started_at": "2026-12-23T19:40:00+00:00"}, "Preparing sessions. Less than 2 minutes left."),
     ({"state": "failed", "reason": "Your sessions could not be prepared: this computer has too little free disk space."},
-     "Your sessions could not be prepared: this computer has too little free disk space. It tries again by itself."),
+     "Your sessions could not be prepared: this computer has too little free disk space. Retrying\u2026"),
 ])
 def test_on_a_new_computer_it_says_how_long_the_sessions_take_to_be_ready(images, why):
     now = quiet.datetime.fromisoformat("2026-12-23T20:02:00+00:00").timestamp()
     assert quiet.why_not_prepared(images, now) == why
     out = make(images=lambda: {"state": "building", "started_at": None})[0].of(ORG)
-    assert out["can"] is False and "gets ready for sessions" in out["why"]
+    assert out["can"] is False and "Preparing sessions" in out["why"]
 
 
 @pytest.mark.parametrize("kw, why", [

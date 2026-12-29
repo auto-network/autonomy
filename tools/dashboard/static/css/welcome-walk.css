@@ -136,16 +136,17 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
 .wk-me svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .wk-me { width: 112px; height: 112px; margin: 20px auto 8px; }
 .wk-me.wk-side { position: absolute; right: 0; top: 0; width: 84px; height: 84px; margin: 0; }
+.wk-upd { margin: 28px 0 0; padding: 18px 18px 10px; border-radius: 20px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1px var(--ob-rule); }
+.wk-foot { display: flex; justify-content: center; gap: 24px; margin: 18px 0 0; }
+.wk-foot a { padding: 12px 4px; font: 15px/1.3 var(--ob-sans); color: var(--ob-ink3); text-underline-offset: 4px; }
+.welcome.ob-theme .wk .wk-upd h2 { margin: 0; padding: 0; font: 600 17px/1.3 var(--ob-sans) !important; letter-spacing: 0; }
+.wk-upd .wk-tick { margin-top: 8px; }
 .wk-looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0 0; }
 .welcome.ob-theme .wk .wk-looks button { padding: 12px !important; margin: 0; border: 0 !important; border-radius: 16px !important; background: var(--ob-bg2) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; color: var(--ob-ink) !important; }
 .welcome.ob-theme .wk .wk-looks [aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--ob-act) !important; }
 .wk-looks span, .wk-looks svg { display: block; height: 52px; width: 100%; overflow: visible; }
 .wk-looks b { display: block; margin-top: 8px; font: 600 15px var(--ob-sans); }
-.wk-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 24px 0 8px; }
-.welcome.ob-theme .wk .wk-tiles button { min-height: 74px; margin: 0; padding: 13px 15px !important; text-align: left; border: 0 !important; border-radius: 16px !important; background: var(--ob-bg2) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; color: var(--ob-ink) !important; }
-.wk-tiles b { font: 600 16.5px/1.25 var(--ob-sans); }
 .wk form { flex: 1; display: flex; flex-direction: column; }
-.wk .wk-cards + form, .wk-tiles + form { margin-top: 6px; }
 @media (min-width: 700px) {
   .welcome.ob-theme > .wk { margin-top: 46px; flex: none; }
   .welcome.ob-theme .wk h1 { font-size: 46px !important; }

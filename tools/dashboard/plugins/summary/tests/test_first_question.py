@@ -46,8 +46,8 @@ def test_the_wish_comes_first_and_no_question_is_asked_beside_it():
     assert text.index("Their first wish") < text.index("graph ask \"What") < text.index("graph overview set") < text.index("graph read fedda572") < text.index("Start no work they didn't ask for.")
 
 
-def test_every_kind_the_set_up_offers_is_explained():
+def test_every_kind_a_card_asks_for_is_explained():
     text = json.loads(PRIMER.read_text())["markdown"]
-    page = (PRIMER.parents[3] / "static" / "js" / "pages" / "welcome-walk.js").read_text()
-    kinds = re.findall(r"title: '(\w+)', examples", page)
-    assert len(kinds) == 4 and all(f'"Your first {k}: ' in text for k in kinds)
+    page = (PRIMER.parents[2] / "summary" / "page" / "first-cards.js").read_text()
+    kinds = re.findall(r"id: '\w+', kind: '(\w+)'", page)
+    assert len(kinds) == 8 and all(f'"Your first {k}: ' in text for k in kinds)

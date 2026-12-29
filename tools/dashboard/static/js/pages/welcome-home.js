@@ -121,7 +121,7 @@
     homeTone() { return this.homeKind === 'own' && !this.reachMachineText() ? '' : this.reachMachineText() ? 'bad' : this.reachNameTone(); },
     // The ending a domain begins with: the word chosen already, else home.
     homeEnding(of) {
-      var words = this.homeWords(of), now = this.reachUnder ? this.homeWord() : 'home';
+      var words = this.homeWords(of), now = this.reachEndings().indexOf(this.reachUnder) >= 0 ? this.homeWord() : 'home';
       return (words.indexOf(now) >= 0 ? now : words[0]) + '.' + of;
     },
     // Which screen: 'way', 'wait', 'address', 'premium', 'later', 'vpn' or 'local'.
@@ -152,7 +152,7 @@
     // Until they choose, the address stands under home, where the network has
     // it; '' when it does already, or they have chosen, or have an address.
     homeBegins() {
-      if (this.reachUnder || this.homeMine()) return '';
+      if (this.reachEndings().indexOf(this.reachUnder) >= 0 || this.homeMine()) return '';
       var begins = this.homeEnding(this.homeBase());
       return begins !== this.reachEnding() ? begins : '';
     },

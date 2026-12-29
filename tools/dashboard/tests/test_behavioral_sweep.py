@@ -14957,25 +14957,17 @@ _WELCOME_STEP6_JS = r"""
     const button = (id) => { const b = seen(id); return b ? {text: b.textContent.trim(), disabled: b.disabled} : null; };
     const waysOut = () => [...document.querySelectorAll('button, a')]
         .filter((e) => e.offsetParent && /without a session/.test(e.textContent)).map((e) => e.dataset.testid);
-    Object.assign(d, {walkMet: true, walkVault: true, walkOrg: true, walkUpdates: true, walkAgents: true, walkLooked: false, walkAuto: false,
+    Object.assign(d, {walkMet: true, walkVault: true, walkOrg: true, walkStep3: true, walkLooked: false,
         assistantOpen: true, signin: null});
     await wait();
     const r = {screen: d.walkScreen()};
     // Nobody is signed in: every agent can be tapped, and there is a way out.
     r.no_assistant = ['claude', 'codex', 'grok'].map((h) => (button('welcome-assistant-' + h) || {}).disabled);
     r.no_assistant_ways_out = waysOut();
-    Object.assign(d, {assistantReady: 'claude', walkLooked: true, walkAuto: true}); await wait();
+    Object.assign(d, {assistantReady: 'claude', walkLooked: true}); await wait();
     r.launch_screen = d.walkScreen();
-    r.nothing_asked = button('welcome-open-workspace');
-    d.walkWish = 'Water the plants'; d.images = {state: 'ready'}; await wait();
-    r.ready = button('welcome-open-workspace');
-    d.images = {state: 'building'}; await wait();
-    r.building = button('welcome-open-workspace');      // asked now, it starts by itself later
-    r.building_said = !!seen('welcome-images-building');
-    // Images that could not be built: said, tried again, and the way out once.
-    d.images = {state: 'failed', reason: 'x'}; await wait();
-    r.failed = !!seen('welcome-images-failed') && !!seen('welcome-images-try');
-    r.failed_ways_out = waysOut();
+    r.launch = button('welcome-steps-continue');
+    r.updates = !!seen('welcome-software-updates') && !!seen('welcome-update-auto-check');
     return JSON.stringify(r);
 })()
 """
@@ -15072,13 +15064,11 @@ class TestOnboardingSurface:
         """The buttons that lead on can be pressed, and never a door without a handle."""
         c = self._step6
         assert c and not c.get("fatal"), f"the agents' page failed: {c}"
-        assert (c["screen"], c["launch_screen"]) == ("agents", "auto")
+        assert (c["screen"], c["launch_screen"]) == ("agents", "meet")
         assert c["no_assistant"] == [False, False, False]
         assert c["no_assistant_ways_out"] == ["welcome-step6-skip"]
-        assert c["nothing_asked"] == {"text": "Ask", "disabled": True}
-        assert c["ready"] == c["building"] == {"text": "Ask", "disabled": False}
-        assert c["building_said"] is True and c["failed"] is True
-        assert c["failed_ways_out"] == ["welcome-first-skip"]      # once, not twice
+        # The last page: software updates, and one button to the front page.
+        assert c["launch"] == {"text": "Launch Auto", "disabled": False} and c["updates"] is True
 
     def test_step1_you(self):
         c = self._checks
