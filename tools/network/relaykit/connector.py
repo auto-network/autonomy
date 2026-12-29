@@ -52,6 +52,7 @@ from tools.network.idkit import DelegationCert, KeyPair
 
 from .channel import (
     ChannelCrypto,
+    RecordError,
     build_certificate_server_hello,
     build_link_server_hello,
     parse_client_hello,
@@ -155,6 +156,10 @@ MAX_REQUESTS_IN_FLIGHT = 32
 #: The cap on a channel a public link holder (or a delegated-certificate
 #: viewer) opens, which before ids served one request at a time.
 VIEWER_MAX_REQUESTS_IN_FLIGHT = 2
+#: What one visit may make this computer hold: one message still arriving, and
+#: as much again waiting behind it. The largest thing a page sends is an offer
+#: for a direct connection (ice_signaling.MAX_ATTEMPT_SIGNAL_BYTES).
+VIEWER_MAX_MESSAGE_BYTES = 1024 * 1024
 REFUSAL_REQUESTS_AT_CAP = "channel-requests-at-cap"
 REFUSAL_REQUEST_ID_IN_USE = "channel-request-id-in-use"
 REFUSAL_REQUEST_FAILED = "channel-request-failed"
@@ -197,6 +202,44 @@ def tag_cancel(request_id: bytes) -> bytes:
     return CANCEL_PREFIX + request_id
 
 
+class _VisitQueue(asyncio.Queue):
+    """The records of one visit that wait to be read, up to
+    VIEWER_MAX_MESSAGE_BYTES. One more ends the visit: what waits is let go,
+    and the reader gets the error."""
+
+    #: Counted for each record beside its bytes, so small ones count too.
+    RECORD_COST = 128
+
+    def __init__(self):
+        super().__init__()
+        self._held = 0
+        self._over = False
+
+    def _put(self, item) -> None:
+        if self._over:
+            return
+        self._held += self._cost(item)
+        if self._held > VIEWER_MAX_MESSAGE_BYTES:
+            self._over = True
+            self._queue.clear()
+            item = RecordError("too much sent before it could be read")
+        super()._put(item)
+
+    def _get(self):
+        item = super()._get()
+        self._held -= self._cost(item)
+        return item
+
+    def _cost(self, item) -> int:
+        return self.RECORD_COST + len(item) if isinstance(item, (bytes, bytearray)) else 0
+
+    async def get(self):
+        item = await super().get()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
 async def echo_handler(token: str, message: bytes) -> bytes:
     """Reference handler: byte-exact echo (what the soak test asserts)."""
     return message
@@ -223,7 +266,7 @@ async def serve_established_channel(
 
 async def _serve_channel_records(
     crypto: ChannelCrypto, *, token: str, recv, send, handler, grant: str | None = None,
-    max_in_flight: int | None = None,
+    max_in_flight: int | None = None, max_message: int | None = None,
 ) -> None:
     """Serve one established E2E channel; ``send`` is already tagged.
 
@@ -303,6 +346,8 @@ async def _serve_channel_records(
                 return
             opened = crypto.open_stream_record(record)
             incoming.extend(opened.chunk)
+            if max_message is not None and len(incoming) > max_message:
+                raise RecordError("message exceeds what a visitor may send")
             if not opened.message_end:
                 continue
             message, final = bytes(incoming), opened.stream_final
@@ -361,6 +406,7 @@ async def _serve_authenticated_channel(*, org: str, token: str, recv, send,
         handler=handler,
         grant=grant,
         max_in_flight=VIEWER_MAX_REQUESTS_IN_FLIGHT,
+        max_message=VIEWER_MAX_MESSAGE_BYTES,
     )
     return True
 
@@ -1344,7 +1390,7 @@ class TunnelConnector:
                     except (ValueError, KeyError, TypeError):
                         await send_frame(FRAME_CLOSE, frame.channel_id)
                         continue
-                    queue: asyncio.Queue = asyncio.Queue()
+                    queue = _VisitQueue()
                     channels[frame.channel_id] = queue
                     if self._publisher is not None:
                         self._publisher.attached(token)

@@ -191,13 +191,12 @@ class TestRelayStack:
 
     def test_soak_1_55mb_and_ciphertext_wire(self, stack):
         """Q3 soak + the I5 wire assertion in one flow."""
-        payload = CANARY + os.urandom(1_550_000) + CANARY
-
         async def run():
             async with await connect_viewer(stack) as channel:
-                await channel.send_message(payload)
-                echoed = await channel.recv_message()
-            assert echoed == payload
+                for _ in range(2):      # a visitor's message is at most 1 MiB
+                    payload = CANARY + os.urandom(775_000) + CANARY
+                    await channel.send_message(payload)
+                    assert await channel.recv_message() == payload
         asyncio.run(run())
 
         time.sleep(0.5)  # let the tap flush its last chunks

@@ -380,6 +380,11 @@ class TaggedRequests:
             if final:
                 self.incoming.pop(request_id, None)
             return True
+        if not final and self._refuse_ids:
+            # A visitor's request comes whole.
+            from tools.network.relaykit.channel import RecordError
+
+            raise RecordError("this channel takes no request in parts")
         if not final:
             # A request whose body follows: the handler reads it as it comes.
             incoming = self.incoming[request_id] = RequestBody()
