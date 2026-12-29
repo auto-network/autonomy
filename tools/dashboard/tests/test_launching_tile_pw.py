@@ -14,7 +14,7 @@ wherever a dashboard is live.
 What it pins:
   1. Picking a workspace inserts a pending tile instantly, in a dedicated
      "Launching" section, with the "Queued" phase chip.
-  2. The pending tile is NOT duplicated into Active Sessions.
+  2. The pending tile is NOT duplicated into the live Sessions list.
   3. When the real session:registry row for the same workspace arrives, the
      pending tile is reconciled away and the real (still-booting) session
      shows in Launching.

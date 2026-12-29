@@ -362,9 +362,9 @@
   </section>
 
   <!-- Active Sessions (interactive: host, chatwith, terminal) -->
-  <section aria-label="Active Sessions" class="mb-8" data-testid="active-sessions-section">
+  <section aria-label="Sessions" class="mb-8" data-testid="active-sessions-section">
     <div class="flex items-center gap-3 mb-3 flex-wrap">
-      <h2 class="text-lg font-semibold text-green-400 leading-none">● Active Sessions</h2>
+      <h2 class="text-lg font-semibold text-green-400 leading-none sessions-title">● Sessions</h2>
       <div class="active-sort-controls">
       {% with testid='active-sort-toggle',
               label='Sort:',
@@ -384,6 +384,25 @@
           <path d="M9 4h5M9 8h3.5M9 12h2"/>
         </svg>
       </button>
+      <!-- Which sessions are listed: a tap on the name turns it on and off, the arrow
+           opens the choice. -->
+      <div class="sort-wrap kind-filter" :class="{ 'is-on': kindOn }" x-data="{ open: false }" @keydown.escape="open = false" data-testid="kind-filter">
+        <button type="button" class="kind-toggle" :aria-pressed="String(kindOn)" :aria-label="'Show only ' + kindLabel"
+                @click="open = false; showKind(kind, !kindOn)" data-testid="kind-toggle">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M4.500 8h7M6.800 12.500h2.400"/></svg>
+          <span x-text="kindLabel"></span>
+        </button>
+        <button type="button" class="kind-open" aria-haspopup="menu" :aria-expanded="String(open)" aria-label="Choose which sessions are listed"
+                @click="open = !open" data-testid="kind-open"><span class="sort-toggle-icon">▾</span></button>
+        <div class="sort-menu" role="menu" x-show="open" x-cloak @click.away="open = false" data-testid="kind-menu">
+          <template x-for="opt in kindOptions" :key="opt.k">
+            <button type="button" role="menuitemradio" class="sort-option" :class="kind === opt.k ? 'selected' : ''" :aria-checked="String(kind === opt.k)"
+                    @click="showKind(opt.k, true); open = false" :data-testid="'kind-option-' + opt.k">
+              <span x-text="opt.l"></span><span class="sort-option-check">✓</span>
+            </button>
+          </template>
+        </div>
+      </div>
       </div>
     </div>
     <template x-if="activeInteractive.length === 0">

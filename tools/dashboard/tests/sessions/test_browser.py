@@ -951,7 +951,7 @@ class TestPageGutterAndRowAlignment:
         ab_raw("set", "viewport", "1440", "900")
         rows = ab_eval_until("""
             var heads = Array.from(document.querySelectorAll('h2'))
-              .filter(function (x) { return /Active Sessions|Recent Sessions/.test(x.textContent); });
+              .filter(function (x) { return /^(Recent )?Sessions$/.test(x.textContent.trim()); });
             if (heads.length < 2) return null;
             return heads.map(function (head) {
               var row = head.parentElement;

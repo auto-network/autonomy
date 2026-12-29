@@ -3738,7 +3738,7 @@ class TestSessionsPageBehavior:
         assert c.get("no_alpine_raw"), "Raw Alpine directive text (x-text=, x-show=) visible"
 
     def test_page_structure(self):
-        """Page has both Active Sessions and Recent Sessions sections."""
+        """Page has both its live sessions and Recent Sessions."""
         c = self._checks
         assert c.get("has_active_section"), "Missing [data-testid='active-sessions-section']"
         assert c.get("has_recent_section"), "Missing [data-testid='recent-sessions-section']"

@@ -71,6 +71,8 @@ function makeSessionsPage(overrides) {
   Object.defineProperty(page, '__document', { value: sandbox.document });
   // The sandbox's Alpine stores, for tests that seed one ('sessions', ...).
   Object.defineProperty(page, '__stores', { value: stores });
+  // The page mounted once more in the same app, as after a visit to a session.
+  Object.defineProperty(page, '__again', { value: () => components.sessionsPage() });
   return page;
 }
 

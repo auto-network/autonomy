@@ -60,6 +60,6 @@ describe("other members' sessions", () => {
     const part = html.slice(html.indexOf('<template x-if="shownMemberSessions.length">'), html.indexOf('aria-label="Recent Sessions"'));
     assert.match(part, /Other members' sessions<\/h2>/);
     assert.doesNotMatch(part, /navigate|href|x-html/);
-    assert.ok(html.indexOf('aria-label="Active Sessions"') < html.indexOf('shownMemberSessions.length'));
+    assert.ok(html.indexOf('aria-label="Sessions"') < html.indexOf('shownMemberSessions.length'));
   });
 });

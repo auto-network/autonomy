@@ -46,6 +46,11 @@
   // Stat formatters live in /static/js/lib/session-stats.js (window.SessionStats)
   // so the session-viewer can reuse them. Thin aliases keep Alpine-scoped callsites
   // identical.
+  // Which sessions the list shows (the button beside the sort). Off on every load of the
+  // app; it stays while one goes to a session and back, so it is kept outside the page.
+  var _shownKind = { on: false, kind: 'active' };
+  var WORKING_SECONDS = 15 * 60;
+
   function _turnsStr(s) { return window.SessionStats.turnsStr(s); }
   function _ctxStr(s) { return window.SessionStats.ctxStr(s); }
   function _idleStr(s) { return window.SessionStats.idleStr(s); }
@@ -1097,6 +1102,33 @@
         return allowed.indexOf(saved) !== -1 ? saved : 'lastActivity';
       })(),
       activeSortDirection: localStorage.getItem('sessionsActiveSortDirection') === 'asc' ? 'asc' : 'desc',
+      // The kinds the button beside the sort can list alone. Active: its model works
+      // now, as the pulsing dot of its card says. Working: also what was active in the
+      // last 15 minutes. Idle: every other one.
+      kindOptions: [
+        {k: 'active',  l: 'Active'},
+        {k: 'working', l: 'Working'},
+        {k: 'idle',    l: 'Idle'},
+      ],
+      kindOn: _shownKind.on,
+      kind: _shownKind.kind,
+      kindNow: Date.now() / 1000,
+      get kindLabel() {
+        var kind = this.kind;
+        return this.kindOptions.find(function(o) { return o.k === kind; }).l;
+      },
+      showKind(kind, on) {
+        this.kind = _shownKind.kind = kind;
+        this.kindOn = _shownKind.on = on;
+        this.kindNow = Date.now() / 1000;
+      },
+      _matchesKind(s) {
+        if (!this.kindOn) return true;
+        var active = !!s.is_live && (s.attention || s.activity_state || 'idle') !== 'idle';
+        if (this.kind === 'active') return active;
+        var working = active || this.kindNow - (s.last_activity || 0) <= WORKING_SECONDS;
+        return this.kind === 'working' ? working : !working;
+      },
       _activeOrder: [],
       _activeOrderReady: false,
       _activeOrderNeedsInitialData: true,
@@ -1134,7 +1166,7 @@
       get activeInteractive() {
         var self = this;
         return this.interactive.filter(function(s) {
-          return !self._isLaunching(s) && self._matchesOrg(s) && self._matchesMachine(s) && self._matchesSearch(s);
+          return !self._isLaunching(s) && self._matchesOrg(s) && self._matchesMachine(s) && self._matchesSearch(s) && self._matchesKind(s);
         });
       },
 
@@ -1393,8 +1425,9 @@
       },
 
       activeEmptyMessage() {
-        if (!this.searchActive) return 'No active sessions';
-        return 'No active sessions matching \u201c' + this.searchQuery + '\u201d';
+        var none = this.kindOn ? 'No ' + this.kindLabel.toLowerCase() + ' sessions' : 'No active sessions';
+        if (!this.searchActive) return none;
+        return none + ' matching \u201c' + this.searchQuery + '\u201d';
       },
 
       async resumeSession(s, $event) {
@@ -1547,6 +1580,7 @@
         this.loadMemberSessions();
         this._memberClock = setInterval(function() {
           if (document.visibilityState !== 'hidden') self.loadMemberSessions();
+          self.kindNow = Date.now() / 1000;      // who stops working by the clock alone
         }, 60000);
         if (window.dashboardEvents && window.dashboardEvents.onSettingChanged) {
           this._offMemberList = window.dashboardEvents.onSettingChanged(
