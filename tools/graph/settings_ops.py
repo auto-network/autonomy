@@ -635,12 +635,18 @@ def session_write(org: str):
         _session_writing.reset(token)
 
 
+_SAYS_THE_OPERATORS = ("A session can't change this. The operator can, on its page or in a host terminal. "
+                       "({})")
+
+
 def _guard_a_sessions_write(set_id: str, key: "str | None", store: "str | None") -> None:
     """Refuse what :func:`session_write` closes, for a write into *store*.
     *key* None: many rows at once."""
     org = _session_writing.get()
     if org is None:
         return
+    if schemas.declared_writer(set_id) == "operator":
+        raise ProtectedSettingError(_SAYS_THE_OPERATORS.format(set_id))
     home = schemas.declared_home(set_id)
     if home == "organization" or (home is None and org != "personal"):
         return                                    # it lands in the session's own organization
@@ -655,9 +661,7 @@ def _guard_a_sessions_write(set_id: str, key: "str | None", store: "str | None")
         return
     if not schemas.registered_schemas(set_id):
         raise ProtectedSettingError(f"There is no setting called {set_id}. graph set list shows them.")
-    raise ProtectedSettingError(
-        "A session can't change this. The operator can, on its page or in a host terminal. "
-        f"({set_id})")
+    raise ProtectedSettingError(_SAYS_THE_OPERATORS.format(set_id))
 
 
 def _vaulted_removal_needs_operator(value) -> bool:
@@ -689,8 +693,9 @@ def _removal_needs_operator(set_id: str, value) -> bool:
 
 def _guard_a_sessions_removal(set_id: str, stored_payload) -> None:
     """Refuse a session retiring (removing, deprecating) a secret only the
-    operator may: a secured or dashboard-only vault secret, or a vaulted row
-    whose value cannot be read. Only inside :func:`session_write`.
+    operator may: a secured or dashboard-only vault secret, a vaulted row
+    whose value cannot be read, or a row that a member signs themselves
+    (``@signer("persona")``). Only inside :func:`session_write`.
 
     *stored_payload* is the row's raw ``payload`` column; it is decoded here,
     AFTER the session- and set-checks, so an unparseable row never errors for
@@ -698,6 +703,9 @@ def _guard_a_sessions_removal(set_id: str, stored_payload) -> None:
     one. An unparseable vault row is refused for a session."""
     if _session_writing.get() is None:
         return
+    if any(schemas.declared_signer(set_id, int(cls.schema_revision)) == "persona"
+           for cls in schemas.registered_schemas(set_id)):
+        raise ProtectedSettingError(_SAYS_THE_OPERATORS.format(set_id))
     tier = schemas.declared_vault_tier(set_id)
     if tier is None:
         return
@@ -5177,6 +5185,7 @@ def exclude_setting(
     target = _fetch_setting_any_org(target_id, org)
     if target is None:
         raise LookupError(f"exclude target not found: {target_id!r}")
+    _guard_a_sessions_removal(target["set_id"], target["payload"])
     _assert_allows_resolution_layers(target)
     db = _open(org)
     try:

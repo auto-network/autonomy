@@ -324,6 +324,70 @@ def rules_for(org: str | None) -> dict[str, dict]:
     return rules
 
 
+def decide(p: Parsed, org: str | None) -> tuple[str, dict | None]:
+    """``(tier, rule)`` for a parsed command in *org*. A command that waits
+    for the member here goes on waiting whatever another member signed: their
+    rules can only make it stricter."""
+    mine = rules_for(org)
+    found = classify(p, mine)
+    if (split := _by_signer(org)) is not None:
+        mine, others = split
+        found = classify(p, mine)
+        for rules in others:
+            found = max(found, classify(p, {**mine, **rules}), key=lambda f: TIERS.index(f[0]))
+    return found
+
+
+def _by_signer(org: str | None) -> tuple[dict[str, dict], list[dict[str, dict]]] | None:
+    """Where another member signed a rule in *org*: the rules as this
+    computer's own member has them, without anybody else's rows, and each other
+    member's. None where nobody did, and :func:`rules_for` says it all."""
+    from tools.graph.db import GraphDBMissing
+
+    if not org:
+        return None
+    try:
+        return _split_by_signer(org)
+    except GraphDBMissing:
+        return None  # no store, so nobody signed anything in it
+    except Exception as exc:
+        logger.warning("gh broker: could not read who signed the rules of %r", org, exc_info=True)
+        raise Refused(f"the gh rules of {org!r} could not be read ({type(exc).__name__}); "
+                      "nothing was sent to GitHub") from None
+
+
+def _split_by_signer(org: str) -> tuple[dict[str, dict], list[dict[str, dict]]] | None:
+    from tools.graph import org_ops, settings_ops
+    from tools.graph.schemas.github_gh_rule import SET_ID
+    from tools.network.fleet_sync.materialize import store_genesis_id
+
+    db = settings_ops._open_read(org, SET_ID)
+    try:
+        rows = [tuple(r) for r in db.conn.execute(
+            'SELECT id, "key", payload, supersedes, excludes, terminal_persona FROM settings WHERE set_id=? '
+            "AND deprecated=0 ORDER BY supersedes IS NOT NULL, COALESCE(signed_at, 0), created_at", (SET_ID,))]
+        genesis = store_genesis_id(db.conn) if any(r[5] for r in rows) else None
+    finally:
+        db.close()
+    me = org_ops.persona_pub_for_org(genesis) if genesis else None
+    if all(r[5] in (None, me) for r in rows):
+        return None
+    mine, others, base = {k: dict(v) for k, v in SEED_RULES.items()}, {}, {}
+    out = {r[4] for r in rows if r[4] and r[5] in (None, me)}
+    for row_id, key, payload, supersedes, excludes, persona in rows:
+        rule = json.loads(payload)
+        if not isinstance(rule, dict) or row_id in out:
+            continue
+        if persona not in (None, me):
+            if rule.get("tier") in TIERS:
+                others.setdefault(persona, {})[key] = rule
+        elif supersedes in base:
+            mine[key] = base[supersedes] = {**base[supersedes], **rule}
+        elif supersedes is None and excludes is None and rule.get("tier") in TIERS:
+            mine[key] = base[row_id] = rule
+    return mine, list(others.values())
+
+
 def _route_matches(rule: dict, path: str) -> bool:
     try:
         return re.fullmatch(rule.get("path") or "", path) is not None
@@ -551,7 +615,7 @@ def prepare(session: str, repo: str, argv: list[str], *, files: dict[str, bytes]
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
     p = parse(argv, files)
-    tier, rule = classify(p, rules_for(org))
+    tier, rule = decide(p, org)
     shown = " ".join(argv[:2]) if p.command != "api" else f"api {p.method} {p.path}"
     if tier == "refuse":
         raise Refused(f"`gh {p.command}`: {(rule or {}).get('message') or AUTH_MESSAGE}", tier)

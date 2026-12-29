@@ -955,6 +955,8 @@ async def remove_vault_credential(request: Request):
     name = request.path_params["name"]
     if schema_registry.declared_vault_tier(set_id) is None:
         return _not_vaulted(set_id)
+    if schema_registry.declared_writer(set_id) == "dashboard":
+        return JSONResponse({"error": f"{set_id!r} is written only by the dashboard itself"}, status_code=403)
     if schema_registry.declared_vault_tier(set_id) == "secured":
         # A session that could delete a secured secret could re-create it
         # unsigned (no live row left to replace) and have the next approved

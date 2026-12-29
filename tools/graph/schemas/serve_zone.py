@@ -22,6 +22,7 @@ from .registry import (
     home,
     keyed_per_entity,
     publication_band,
+    written_by,
 )
 
 
@@ -67,6 +68,7 @@ SYNOPSIS = {
 @publication_band(max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy="zone")
+@written_by("operator")
 class ServeZoneV1(SettingSchema):
     """A registry-verified claim on a delegated zone."""
 

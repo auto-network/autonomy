@@ -1270,7 +1270,7 @@ def signer(tier: str) -> Any:
 #: routes, ``graph set``) is refused for every caller, session, agent or
 #: operator, because that path signs with this dashboard's delegate and the
 #: signature alone cannot tell the dashboard's engine from a session it hosts.
-VALID_WRITERS = ("dashboard",)
+VALID_WRITERS = ("dashboard", "operator")
 
 
 def written_by(writer: str) -> Any:
@@ -1281,6 +1281,10 @@ def written_by(writer: str) -> Any:
     write path for it (settings_ops.generic_write), and the dashboard's own
     code writes it in process. The schema declares; the substrate enforces;
     no write path names a set id.
+
+    ``@written_by("operator")`` — the set says what sessions may do: a request
+    with a session's token is refused (settings_ops.session_write), in whatever
+    store the set is kept; the operator writes it by the generic path.
     """
     if writer not in VALID_WRITERS:
         raise SchemaValidationError(

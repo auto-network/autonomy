@@ -18,6 +18,7 @@ from .registry import (
     home,
     keyed_per_entity,
     publication_band,
+    written_by,
 )
 
 
@@ -53,6 +54,7 @@ SYNOPSIS = {
 @publication_band(max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy=SERVICE_TARGET_KEY_STRATEGY)
+@written_by("dashboard")
 class ServiceTargetV1(SettingSchema):
     """One currently configured local target, keyed by reservation UUID."""
 
@@ -114,6 +116,7 @@ def _validate_session_id(name: str, payload: dict) -> None:
 @publication_band(max="raw")
 @home("organization")
 @keyed_per_entity(key_strategy=SERVICE_TARGET_KEY_STRATEGY)
+@written_by("dashboard")
 class ServiceTargetV2(ServiceTargetV1):
     """Revision 2 adds ``kind``.
 
