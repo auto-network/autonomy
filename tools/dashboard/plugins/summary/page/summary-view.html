@@ -1131,8 +1131,8 @@ html,body{margin:0;background:var(--bg)!important;color:var(--ink);color:var(--i
  /* nobody has chosen a color yet: their space has the gray one it was made with */
  function tint_(o){return boards_(o)&&/^#a0a0a0$/i.test(o.color||'#a0a0a0')?'#2f66b8':o.color||'#5b6b86'}
  function boardAsks_(o){if(!waiting_(o).length)return null;var k=el('div','acts need');asksIn(k);return k}
- /* what they asked for last, as long as Auto is at it: on its way, at work, or waiting for their answer */
- function boardWay_(o){var l=((talkOf(o)||{}).lines||[]).filter(function(x){return x.kind==='comment'&&x.state!=='taken_back'}),x=l[l.length-1],s,d,r;if(!x||o.onboarding.state==='failed'||!(o.onboarding.state==='starting'||x.state==='waiting'||(o.box&&o.box.busy)||waiting_(o).length))return null;
+ /* what they asked for last, as long as Auto is at it: on its way, not answered yet, at work, or waiting for their answer */
+ function boardWay_(o){var l=((talkOf(o)||{}).lines||[]).filter(function(x){return x.kind==='comment'&&x.state!=='taken_back'}),x=l[l.length-1],s,d,r;if(!x||o.onboarding.state==='failed'||!(o.onboarding.state==='starting'||x.state==='waiting'||!(x.replies||[]).length||(o.box&&o.box.busy)||waiting_(o).length))return null;
    s=el('section','grp way_');s._text=x.text;d=deed({text:wish_(x.text)},'now');r=el('div','deed');while(d.firstChild)r.appendChild(d.firstChild);return add(s,el('h3',null,'Under way'),r)}
  function draw(){trouble_();signin_();address_();root.style.setProperty('--h',PAL[org().topics.indexOf(topic())%PAL.length]);if(wide.matches){pile=[];stack.textContent='';drawWall();drawUnder();return}overOn()?drawOver():mode_?drawDecks_():drawStack();drawUnder()}
 

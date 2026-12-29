@@ -50,15 +50,18 @@
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function clean(v) { return String(v || '').replace(/\s+/g, ' ').trim().slice(0, MAX); }
   function sentence(card, words) { var n = 0; return card.says.map(function (p) { return typeof p === 'string' ? p : words[n++]; }).join(''); }
-  // The blank is as wide as what stands in it, in every browser.
+  // The blank is as wide as what stands in it, in every browser. An example that is wider than its card gets smaller, and isn't cut.
   var pen = null;
   function fit(input) {
     pen = pen || document.createElement('canvas').getContext('2d');
     if (!pen) return;
-    var s = getComputedStyle(input);
+    input.style.fontSize = '';
+    var s = getComputedStyle(input), says = input.value || input.placeholder, size = parseFloat(s.fontSize), room = input.parentNode.clientWidth;
     pen.font = s.fontStyle + ' ' + s.fontWeight + ' ' + s.fontSize + ' ' + s.fontFamily;
-    var says = input.value || input.placeholder, tight = parseFloat(s.letterSpacing) || 0;
-    input.style.width = Math.ceil(pen.measureText(says).width + tight * says.length + 8) + 'px';
+    if (room) { var p = getComputedStyle(input.parentNode); room -= parseFloat(p.paddingLeft) + parseFloat(p.paddingRight); }
+    var wide = pen.measureText(says).width + (parseFloat(s.letterSpacing) || 0) * says.length + 8;
+    if (!input.value && room > 0 && wide > room) { input.style.fontSize = Math.floor(size * (room - 8) / (wide - 8) * 10) / 10 + 'px'; wide = room; }
+    input.style.width = Math.ceil(wide) + 'px';
   }
 
   function make(o) {
