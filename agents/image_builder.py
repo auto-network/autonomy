@@ -37,6 +37,10 @@ the image id its Dockerfile's FROM image resolved to (:func:`from_image_id`,
 auto-mun9m), and a workspace image whose FROM image has another id now is
 stale, so a rebuilt base rebuilds every workspace image built on it.
 
+By itself a workspace image is built only from the person's own recipe, in an
+organization they trust fully (:func:`not_by_itself`). Any other is built when
+the person starts the workspace; an image that is there stays usable.
+
 :func:`refresh` is the one entry point: the base, then every workspace, one
 refresh at a time on this machine. The dashboard's worker runs it, at its start
 and then by itself; an update of the software doesn't wait for it.
@@ -76,7 +80,7 @@ from pathlib import Path
 from tools.graph import cross_org, ops
 
 from agents import image_build_run
-from agents.workspace_settings import PROVISION_SET_ID, image_here, resolve_provision
+from agents.workspace_settings import PROVISION_SET_ID, _dockerfile_here, image_here, resolve_provision
 
 IMAGE_BUILD_SET_ID = "autonomy.workspace.image-build"
 IMAGE_BUILD_REVISION = 1
@@ -584,6 +588,61 @@ def image_staleness(
     return None
 
 
+#: What was said of a recipe that isn't built by itself, so that the log hears
+#: of it once and not at every look.
+_left: dict[tuple[str, str], str] = {}
+
+
+def not_by_itself(org: str, workspace_id: str, dockerfile: str) -> str | None:
+    """Why this image is not built before somebody starts the workspace, or
+    None. By itself only the person's own recipe is built, in an organization
+    they trust fully: every row it is made from is signed with their persona
+    there, and *dockerfile*, which is what would be built, stands in those
+    rows. What can't be told is no yes."""
+    if org == "personal":
+        return None
+    from agents import organization_trust
+    from tools.graph import org_ops, settings_ops
+
+    def stands_in(*payloads) -> bool:
+        said = [p["dockerfile"] for p in payloads if isinstance(p, dict) and isinstance(p.get("dockerfile"), str)]
+        return any(_dockerfile_here(text, workspace_id, org) == dockerfile for text in said)
+
+    try:
+        if not organization_trust.is_full(org):
+            return "the organization is not trusted fully"
+        variant = ops.read_set_key(PROVISION_SET_ID, workspace_id, org="personal", peers=[]) or {}
+        if stands_in(variant.get("payload")):
+            return None             # the person's own, which goes before the organization's
+        rows = settings_ops.written_by(PROVISION_SET_ID, workspace_id, org=org)
+        # An organization without a ledger here has no signatures yet, and
+        # nobody else's rows. In one that has, an unsigned row is an old one
+        # whose writer can't be told.
+        if genesis := organization_trust._ids_of(org)[0]:
+            signers, own = {who for who, _payload in rows}, org_ops.persona_pub_for_org(genesis)
+            if None in signers:
+                return "its recipe is not signed"
+            if signers != {own}:
+                return "its recipe is another member's"
+        return None if stands_in(*(payload for _who, payload in rows)) else "its recipe changed while it was read"
+    except Exception as exc:  # noqa: BLE001 - asked again at the next look
+        return f"it can't be told whether it may be ({type(exc).__name__})"
+
+
+def _left_alone(org: str, workspace_id: str, dockerfile: str) -> BuildResult | None:
+    """The result for a recipe that isn't built by itself, or None."""
+    why = not_by_itself(org, workspace_id, dockerfile)
+    if why is None:
+        _left.pop((org, workspace_id), None)
+        return None
+    if _left.get((org, workspace_id)) != why:
+        _left[(org, workspace_id)] = why
+        logger.info("the image of %s/%s is built when somebody starts it, not before: %s",
+                    org, workspace_id, why)
+    return BuildResult(org, workspace_id, derive_image_name(org, workspace_id), "skipped",
+                       f"built at a start: {why}")
+
+
 def build_workspace(
     org: str,
     workspace_id: str,
@@ -595,6 +654,7 @@ def build_workspace(
     pause: float = 0,
     starting: bool = False,
     beside_tests: bool = False,
+    by_itself: bool = False,
 ) -> BuildResult | None:
     """Build one workspace's image if its resolved dockerfile changed.
 
@@ -603,11 +663,14 @@ def build_workspace(
     long to wait before a build begins; *starting*: a session starts on it,
     so a failed build is tried again, but not one its memory limit killed
     while the present image is there, nor one that failed while the start
-    waited for it; *beside_tests*: do not wait for them.
+    waited for it; *beside_tests*: do not wait for them; *by_itself*: nobody
+    asked for this one, so only what :func:`not_by_itself` leaves is built.
     """
     dockerfile = resolve_provision(workspace_id, org=org).get("dockerfile")
     if not dockerfile:
         return None
+    if by_itself and (left := _left_alone(org, workspace_id, dockerfile)):
+        return left
     image = derive_image_name(org, workspace_id)
     asked_at = datetime.now(timezone.utc)
     while True:
@@ -797,6 +860,7 @@ def sweep(
     store is not swept as an org: personal rows act only as per-field
     shadows inside each org resolution, exactly as at launch. Nor is an
     organization this machine only follows: nothing of it is built here.
+    Nobody asked for these images by name: see :func:`not_by_itself`.
     """
     results: list[BuildResult] = []
     for org in (orgs if orgs is not None else cross_org.list_org_slugs()):
@@ -808,7 +872,7 @@ def sweep(
                 org, member.key,
                 repo_root=repo_root, force=force, runner=runner,
                 background=background, pause=PAUSE_S if after_a_build else 0,
-                beside_tests=beside_tests,
+                beside_tests=beside_tests, by_itself=True,
             )
             if result is not None:
                 results.append(result)

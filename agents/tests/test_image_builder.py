@@ -110,6 +110,11 @@ def stores(monkeypatch):
     for mod in (workspace_settings.ops, image_builder.ops):
         monkeypatch.setattr(mod, "read_set_key", read_set_key)
     monkeypatch.setattr(image_builder.ops, "upsert_by_key", upsert_by_key)
+    # Every recipe is the person's own; whose it is, is asked of real stores
+    # in test_image_builder_whose_recipe.py.
+    monkeypatch.setattr(image_builder, "not_by_itself", lambda org, workspace_id, dockerfile: state.foreign.get(workspace_id))
+    monkeypatch.setattr(image_builder, "_left", {})
+    state.foreign = {}
     return state
 
 
@@ -328,6 +333,28 @@ def test_sweep_covers_every_org_row(stores, tmp_path, monkeypatch):
                         lambda: ["autonomy", "anchore"])
     results = image_builder.sweep(repo_root=tmp_path, runner=FakeDocker())
     assert sorted(r.image for r in results) == ["anchore/b", "autonomy/a"]
+
+
+def test_what_is_not_built_by_itself_is_built_at_a_start(orgs, tmp_path, caplog):
+    caplog.set_level("INFO")
+    orgs.provision.update({("autonomy", "mine"): {"dockerfile": "FROM x"}, ("autonomy", "theirs"): {"dockerfile": "FROM y"},
+                           ("autonomy", "none"): {"startup_script": "#!/bin/sh"}})
+    orgs.foreign.update(theirs="its recipe is another member's", none="its recipe is another member's")
+    docker = FakeDocker()
+    for _ in range(3):
+        results = {r.workspace_id: r for r in image_builder.sweep(repo_root=tmp_path, runner=docker)}
+    assert set(results) == {"mine", "theirs"} and results["theirs"].action == "skipped"
+    assert not results["theirs"].tried and "another member's" in results["theirs"].detail
+    built = lambda: [c[c.index("-t") + 1] for c in docker.calls if c[1] == "build"]  # noqa: E731
+    assert built() == ["autonomy/mine"]
+    assert orgs.status.keys() == {"autonomy:mine"}                   # nothing is written of the other
+    assert sum("theirs is built when somebody starts it" in r.getMessage() for r in caplog.records) == 1
+    assert image_builder.image_staleness("autonomy", "theirs", runner=docker)
+    assert image_builder.build_workspace("autonomy", "theirs", repo_root=tmp_path, runner=docker, starting=True).action == "built"
+    assert built() == ["autonomy/mine", "autonomy/theirs"]
+    orgs.provision[("autonomy", "theirs")] = {"dockerfile": "FROM z"}   # changed since: again only at a start
+    image_builder.sweep(repo_root=tmp_path, runner=docker, force=True)
+    assert built().count("autonomy/theirs") == 1
 
 
 # ── the base images (auto-eamj8) ──────────────────────────────────────────
