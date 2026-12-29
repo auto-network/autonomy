@@ -1913,11 +1913,14 @@ class ResolvedSetting(Generic[T]):
     #: in-process reader's view of who wrote it (auto-189ri). Never
     #: serialized, so no read surface changes.
     signing_key: str | None = None
+    #: The member whose row it is, or None for an unsigned row. As above.
+    terminal_persona: str | None = None
 
     def to_dict(self) -> dict:
         """Serialize the Setting as a dict (payload included as-is)."""
         d = asdict(self)
         d.pop("signing_key", None)
+        d.pop("terminal_persona", None)
         return _strip_absent_vault_fields(d)
 
 
@@ -2023,6 +2026,7 @@ def _serialize_member(m: ResolvedSetting) -> dict:
     """
     d = dict(m.__dict__)
     d.pop("signing_key", None)    # an in-process reader's view only (auto-189ri)
+    d.pop("terminal_persona", None)
     payload = d.get("payload")
     if hasattr(payload, "model_dump"):
         d["payload"] = payload.model_dump()
@@ -3329,6 +3333,7 @@ def _row_to_resolved(row, *, org: str | None = None,
         org=org,
         upconverted=False,
         signing_key=_row_col(row, "signing_key"),
+        terminal_persona=_row_col(row, "terminal_persona"),
     )
 
 
@@ -7182,6 +7187,7 @@ def read_set(
     key_equals: str | None = None,
     where_payload: "Mapping[str, str | Sequence[str]] | None" = None,
     key_prefix: str | None = None,
+    mine: "Callable[[str | None], bool] | None" = None,
 ) -> SetMembers[Any]:
     """Resolve members of *set_id* visible to org's session.
 
@@ -7250,6 +7256,13 @@ def read_set(
     can rewrite the queried field and the post-resolution re-apply cannot
     recover a row SQL wrongly dropped; ``min_revision`` is a metadata floor that
     composes safely. ``where_payload=None`` reproduces today's behavior.
+
+    ``mine`` puts one member's own rows first: it says of a row's
+    ``terminal_persona`` whether the row is theirs. Under a key where they
+    hold one, no other member's row takes part, neither as a base nor as a
+    layer; elsewhere everything resolves as usual. For a set whose rows
+    decide something on a member's own computer
+    (``service_publication._members``).
 
     ``org`` is **required** — see :func:`add_setting` for the contract.
     """
@@ -7487,6 +7500,13 @@ def read_set(
                   else overrides if bucket == "overrides"
                   else bases)
         target.setdefault(row["key"], []).append((src_org, row))
+
+    if mine is not None:
+        for key, rows in bases.items():
+            if any(mine(_row_col(row, "terminal_persona")) for _org, row in rows):
+                for bucket in (bases, overrides, excludes):
+                    bucket[key] = [om for om in bucket.get(key, ())
+                                   if mine(_row_col(om[1], "terminal_persona"))]
 
     members: list[ResolvedSetting[Any]] = []
     keys_seen = sorted(bases.keys())

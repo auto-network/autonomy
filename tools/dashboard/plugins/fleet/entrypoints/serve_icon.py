@@ -70,13 +70,10 @@ def _active_links(org: str, session_ids: list[str]) -> list[tuple[str, str, str]
     bound to one of *session_ids* in *org* on this machine. A machine that
     cannot identify itself claims nothing."""
     from tools.dashboard import service_publication as sp
-    from tools.graph import settings_ops
 
     # No target_revision: a revision-shaped read skips the SQL narrowing.
     # A V1 row has no ``kind`` and is a session target by definition.
-    targets = settings_ops.read_owned_set(
-        sp.SERVICE_TARGET_SET_ID, org=org, where_payload={"session_id": session_ids},
-    ).members
+    targets = sp._members(sp.SERVICE_TARGET_SET_ID, org, where_payload={"session_id": session_ids})
     if not targets:
         return []
     local = sp._read_local_machine_id()
