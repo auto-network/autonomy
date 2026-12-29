@@ -60,6 +60,7 @@ class TestBootloaderBytes:
         assert "default-src 'none'" in csp
         assert "connect-src 'self' https: http: wss: ws:" in csp
         assert "img-src blob: data: https: http:" in csp
+        assert "font-src data:;" in csp        # its own typefaces, none fetched
         assert "frame-ancestors 'none'" in csp
         assert headers["referrer-policy"] == "no-referrer"
         assert headers["x-content-type-options"] == "nosniff"

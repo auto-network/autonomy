@@ -228,6 +228,8 @@ _BOOTLOADER_CSP = (
     # no visible difference from omitting it -- and every anchor navigates
     # away. `about:` is the narrowest allowance that permits it and admits
     # no network origin.
+    # A shared design brings its typefaces along inside itself; none is fetched.
+    "font-src data:; "
     "img-src blob: data: https: http:; frame-src blob:; base-uri about:; "
     "form-action 'none'; frame-ancestors 'none'"
 )
