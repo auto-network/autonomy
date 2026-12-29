@@ -74,12 +74,18 @@
         { label: 'Choose how you connect to your dashboard', lines: done[0] ? [where].concat(end ? [ways] : []) : [] },
         { label: 'Create or join your first organization', lines: done[1] ? [this.hasOrg ? this.orgName : 'Just me for now'] : [] },
         { label: 'Launch Auto, your first agent.', lines: end
-          ? [this.assistantLabel(this.assistantReady), this.walkLookName()].filter(Boolean)
+          ? [[this.assistantLabel(this.assistantReady), this.walkLookName()].filter(Boolean).join(', ')]
           : ['Auto will show you around and help you get started.'] },
       ];
       return rows.map(function (r, i) { return { no: i + 1, done: done[i], label: r.label, lines: r.lines }; });
     },
-    // The address without its scheme, in pieces that break only after a dot.
+    // A line of the list. An address breaks where the address page breaks it:
+    // computer and account, then subdomain and domain; a shorter one after a dot.
+    walkLine(line) {
+      if (/\s/.test(line)) return [line];
+      var l = line.split('.');
+      return l.length < 5 ? line.split(/(?<=\.)/) : [l.slice(0, 2).join('.') + '.', l.slice(2).join('.')];
+    },
     // The address that was made, in the same halves and colours as where it was
     // chosen. One that isn't the network's, or a domain of the person's own with
     // more pieces, is read from its beginning: computer, account, subdomain, domain.
@@ -169,6 +175,11 @@
       if (this.walkLaunching) return;
       this.walkLaunching = true;
       await this.recordFinished();
+      // Auto starts here, with this button and nowhere else. When it can't, the
+      // front page stands all the same, and a card or their own words start it.
+      try {
+        await fetch('/api/summary/begin', { method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000) });
+      } catch (e) { /* the front page shows how it stands */ }
       location.assign('/summary');
     },
   };

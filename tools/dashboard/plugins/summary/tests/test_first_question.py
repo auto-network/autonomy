@@ -31,7 +31,7 @@ def test_the_question_of_the_primer_passes_and_stands_there_at_once(p, monkeypat
     p.svc.reviewer = None                       # a new computer has no key for one: the fixed checks alone decide
     p.svc.tick(A)
     [a] = [a for t in runtime.build_state()["orgs"][0]["topics"] for a in t["asks"]]
-    assert a["ask"] == "What shall I do first?" and a["open"] and not a["options"] and not a["default"] and a["state"] == "ask"
+    assert a["ask"] == "Where would you like to go, and when?" and a["open"] and not a["options"] and not a["default"] and a["state"] == "ask"
 
 
 def test_the_overview_of_the_primer_is_a_headline_and_three_plain_sentences():
@@ -40,10 +40,17 @@ def test_the_overview_of_the_primer_is_a_headline_and_three_plain_sentences():
     assert not re.search(r"\b(node|graph|org|session|dashboard|bead|commit|repository|terminal)\b", commands().overview, re.I)
 
 
-def test_the_wish_comes_first_and_no_question_is_asked_beside_it():
+def test_it_says_hello_waits_for_the_wish_and_asks_for_none():
     text = json.loads(PRIMER.read_text())["markdown"]
-    assert "You are Auto" in text and "Never ask what you shall do first when it has come." in text
-    assert text.index("Their first wish") < text.index("graph ask \"What") < text.index("graph overview set") < text.index("graph read fedda572") < text.index("Start no work they didn't ask for.")
+    assert "You are Auto" in text and "don't ask what you shall do first" in text and "import" not in text.lower()
+    assert text.index("graph say \"I look") < text.index("their first wish") < text.index("graph ask \"Where") < text.index("graph overview set") < text.index("graph read fedda572") < text.index("Start no work they didn't ask for.")
+
+
+def test_its_hello_is_taken_as_it_is():
+    from tools.dashboard.plugins.summary import say
+    text = json.loads(PRIMER.read_text())["markdown"]
+    [words] = re.findall(r'^graph say "([^"]+)"$', text, re.M)
+    assert say.problems(words, "") == []
 
 
 def test_every_kind_a_card_asks_for_is_explained():

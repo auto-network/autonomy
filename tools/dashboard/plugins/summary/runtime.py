@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
@@ -1546,7 +1546,7 @@ def _waits_for_images(name: str) -> str:
         from tools.dashboard.dao import dashboard_db
         from tools.dashboard.plugins.summary import quiet
         row = dashboard_db.get_session(name) or {}
-        return quiet.why_not_prepared(image_build_worker.state(), time.time()) if row.get("startup_state") == IMAGE_PHASE else ""
+        return quiet.why_not_prepared(image_build_worker.state()) if row.get("startup_state") == IMAGE_PHASE else ""
     except Exception:  # noqa: BLE001
         return ""
 
@@ -1572,9 +1572,9 @@ def session_name(ref: str) -> str:
         from tools.dashboard.dao import dashboard_db
         from tools.dashboard.plugins.getting_started import first as first_text
         name = _here(ref)
-        if name and name == first_text.auto_here():
-            return first_text.AUTO
         row = dashboard_db.get_session(name) if name else _sessions_everywhere().get(ref)
+        if name and (name == first_text.auto_here() or (row or {}).get("launched_by") == first_text.FIRST_WISH):      # also one that didn't start
+            return first_text.AUTO
         return str((row or {}).get("label") or "")
     except Exception:  # noqa: BLE001
         return ""
@@ -1924,13 +1924,14 @@ def first_session(org: str) -> dict | None:
         return None
 
 
-async def start_with(org: str, text: str, by: str, n: str) -> dict:
+async def start_with(org: str, text: str, by: str, n: str, files: list[dict] | None = None) -> dict:
     """A session of *org*, started with their sentence. The same number again
-    finds the one it started."""
+    finds the one it started. A new user's words are all for Auto, which may
+    be on its way already."""
     from tools.dashboard.plugins.getting_started import first as first_text
     from tools.dashboard.plugins.summary import comments, messages, quiet
     text = (text or "").strip()
-    if not text:
+    if not text and not files:
         return {"status": "rejected", "error": "empty message"}
     if len(text) > messages.TEXT_MAX:
         return {"status": "rejected", "error": f"that is over {messages.TEXT_MAX} characters; nothing was started"}
@@ -1938,14 +1939,15 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
         again = await asyncio.to_thread(message_service().sent, org, n, text) if n else None
         if again:
             return again
+        new = await asyncio.to_thread(onboarding, org)
+        if new:
+            return await _to_auto(org, text, by, n, new["ref"].partition("@")[0] if new["state"] in ("starting", "ready") else "", files)
         first = await asyncio.to_thread(first_session, org)
         if first and first["state"] in ("ready", "late"):      # it is there and waits: the words are for it, and no second one starts
             now = comments.iso(time.time())
             return await asyncio.to_thread(functools.partial(
                 message_service().send, org, to=first["ref"], text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,
                 machine_tag=librarian.machine_tag(), n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
-        if org == PERSONAL and await asyncio.to_thread(nobody_yet):
-            return await _first_wish(org, text, by, n)
         where = await asyncio.to_thread(starts().now, org)
         workspace = where.get("workspace") or (await asyncio.to_thread(document_workspace, org) if where["can"] else "")
         if not workspace and where.get("makes"):        # with the first sentence, never by opening the page
@@ -1968,59 +1970,110 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
     return out
 
 
-async def _first_wish(org: str, text: str, by: str, n: str) -> dict:
-    """The very first session, with the sentence of a card or their own words:
-    Auto, in Getting Started, with the text for a first session. Also while the
+async def _to_auto(org: str, text: str, by: str, n: str, name: str, files: list[dict] | None) -> dict:
+    """The sentence of a card, or their own words, for Auto: *name*, or a new
+    one in Getting Started with the text for a first session. Also while the
     sessions are still being prepared: the start waits for that (waiting_starts)."""
-    from tools.dashboard.plugins.getting_started import first as first_text
-    from tools.dashboard.plugins.summary import comments, quiet
-    if assistant_connected() is False:
-        raise quiet.CantStart(quiet.NO_ASSISTANT)
-    name, why = await _launch(org, first_text.WORKSPACE, first_text.FIRST_WISH, harness=await asyncio.to_thread(first_text.harness))
-    if not name:
-        logger.warning("summary: the first session didn't start: %s", why)
-        raise quiet.CantStart("Couldn\u2019t start Auto")
+    from tools.dashboard.plugins.summary import comments
+    name = name or await _start_auto()
     now = comments.iso(time.time())
     out = await asyncio.to_thread(functools.partial(
         message_service().send, org, to=f"{name}@{machine_label()}", text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,
-        machine_tag=librarian.machine_tag(), n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
-    task = asyncio.create_task(_say_when_running(org, out["key"], name))
-    _ATTENDING.add(task)
-    task.add_done_callback(_ATTENDING.discard)
+        machine_tag=librarian.machine_tag(), files=files, n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
+    _when_running(out["key"], name)
     return out
 
 
-def nobody_yet() -> bool:
-    """Whether nobody has ever worked here: no session in any space of theirs,
-    and no word of theirs on this page. What can't be told is no."""
-    if MOCK:
-        return False
-    try:
-        if message_service().current(PERSONAL):
-            return False
-        return all(never_a_session(o) for o in {PERSONAL, *shown_orgs()})
-    except Exception:  # noqa: BLE001
-        logger.warning("summary: whether somebody worked here can't be told", exc_info=True)
-        return False
-
-
-def begin_state() -> dict | None:
-    """What a new user's page is made of (page/first-cards.js): {name, figure,
-    wait}; None once anything was begun, or while no assistant is connected."""
-    if not nobody_yet() or assistant_connected() is False:
+def onboarding(org: str) -> dict | None:
+    """What stands in the overview's place for a new user (page/first-cards.js):
+    {state: idle | starting | ready | failed, name, figure, ref?, wait?, why?}.
+    As long as Auto is the only one who ever worked for them, whatever others do
+    in an organization they joined, and a day at most once they have written to
+    it. None else, and while no assistant is connected."""
+    if MOCK or org != PERSONAL:
         return None
-    from tools.dashboard import auto_choice, image_build_worker, personal_profile
+    from tools.dashboard import auto_choice, image_build_worker, launch_failures, personal_profile
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.getting_started import first as first_text
     from tools.dashboard.plugins.summary import quiet
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    try:
+        db = dashboard_db.get_conn()
+        if any(db.execute("SELECT 1 FROM tmux_sessions WHERE launched_by IS NOT ? LIMIT 1", (first_text.FIRST_WISH,))):
+            return None                         # somebody else worked on this computer
+        mine = sorted(map(dict, db.execute("SELECT * FROM tmux_sessions")), key=lambda r: r.get("created_at") or 0)
+        if not mine and not (never_a_session(org) and not message_service().current(org) and assistant_connected() is not False):
+            return None
+        wait = quiet.why_not_prepared(image_build_worker.state())
 
-    def kept(read, other):
-        try:
-            return read()
-        except Exception:  # noqa: BLE001 - the page stands without it
-            logger.warning("summary: a part of the first page can't be read", exc_info=True)
-            return other
-    name = str((kept(personal_profile.get_effective_profile, None) or {}).get("display_name") or "").split()
-    return {"name": name[0][:24] if name else "", "figure": kept(lambda: auto_choice.read()["figure"], ""),
-            "wait": kept(lambda: quiet.why_not_prepared(image_build_worker.state(), time.time()), "")}
+        def kept(read: Callable[[], str]) -> str:
+            try:
+                return read()
+            except Exception:  # noqa: BLE001 - the page stands without it
+                logger.warning("summary: a part of a new user's page can't be read", exc_info=True)
+                return ""
+        who = {"name": kept(lambda: (str((personal_profile.get_effective_profile() or {}).get("display_name") or "").split() or [""])[0][:24]),
+               "figure": kept(lambda: auto_choice.read()["figure"])}
+        if not mine:
+            return {"state": "idle", **who, **({"wait": wait} if wait else {})}
+        if time.time() - (mine[0].get("created_at") or 0) > quiet.FIRST_DAY_S and message_service().current(org):
+            return None
+        last = mine[-1]
+        state = {"LAUNCHING": "starting", "ACTIVE": "ready", "FAILED": "failed"}.get(derive_lifecycle_state(last))
+        if not state:
+            return None
+        why = launch_failures.shown(last, "FAILED")["reason"] if state == "failed" else ""
+        return {"state": state, **who, "ref": f"{last['tmux_name']}@{machine_label()}", **({"why": why} if why else {}),
+                **({"wait": wait} if wait and state == "starting" else {})}
+    except Exception:  # noqa: BLE001 - the page stands without it
+        logger.warning("summary: how far a new user is can't be told", exc_info=True)
+        return None
+
+
+def _autos_box(ref: str) -> dict:
+    """The box of the page (comments.box) while Auto can't be asked itself: it is on its way, or starts with their words."""
+    auto = {"ref": ref, "label": "Auto"}
+    return {"looks": False, "at_work": 0, "busy": 0, "one": auto, "now_names": [auto] if ref else [], "named": auto, "holder": auto}
+
+
+async def _start_auto() -> str:
+    """Auto's first session, on the assistant they connected; its name. What
+    they wrote to one that didn't start is for this one. CantStart when none can."""
+    from tools.dashboard.plugins.getting_started import first as first_text
+    from tools.dashboard.plugins.summary import quiet
+    name, why = await _launch(PERSONAL, first_text.WORKSPACE, first_text.FIRST_WISH, harness=await asyncio.to_thread(first_text.harness))
+    if not name:
+        logger.warning("summary: Auto didn't start: %s", why)
+        raise quiet.CantStart("Couldn\u2019t start Auto")
+
+    def waiting() -> list[str]:
+        to = f"{name}@{machine_label()}"
+        keys = [k for k, r in message_service().current(PERSONAL) if r.get("delivery") != "delivered" and (r.get("place") or {}).get("kind") == "overview" and r.get("to") != to]
+        for key in keys:
+            message_service().pass_on(PERSONAL, key, to)
+        return keys
+    for key in await asyncio.to_thread(waiting):
+        _when_running(key, name)
+    return name
+
+
+def _when_running(key: str, name: str) -> None:
+    task = asyncio.create_task(_say_when_running(PERSONAL, key, name))
+    _ATTENDING.add(task)
+    task.add_done_callback(_ATTENDING.discard)
+
+
+async def begin_auto() -> dict:
+    """Auto's first session, started by the last button of the set-up. Asked
+    twice, there is one; where somebody has worked, none is started."""
+    global _ASSISTANT
+    async with _STARTING_ONE.setdefault(PERSONAL, asyncio.Lock()):
+        _ASSISTANT = (float("-inf"), None)          # it was connected a moment ago
+        now = await asyncio.to_thread(onboarding, PERSONAL)
+        if not now or now["state"] not in ("idle", "failed"):
+            return {"started": False}
+        await _start_auto()
+        return {"started": True}
 
 
 async def _say_when_running(org: str, key: str, name: str) -> None:
@@ -2217,10 +2270,14 @@ def my_persona(org: str) -> str:
 
 def who_answers(org: str) -> str:
     """name@machine of the session that answers this dashboard's operator in
-    *org*, or the successor it named itself; '' when nobody was chosen."""
+    *org*, or the successor it named itself; '' when nobody was chosen. A new
+    user has chosen nobody and has only Auto."""
     me = my_persona(org)
     row = answering_store().get(org, me) if me else None
-    return succession().follow_named(org, row["session"]) if row and row.get("session") else ""
+    if row and row.get("session"):
+        return succession().follow_named(org, row["session"])
+    new = onboarding(org) or {}
+    return new["ref"] if new.get("state") in ("starting", "ready") else ""
 
 
 _ANSWERS = None
@@ -3476,11 +3533,16 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
                                      **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
     stopped = stopped_sessions(org, seen)
+    new = onboarding(org) if not over else None
+    if new:
+        calm = {}
+        if "box" in box and not box["box"]:
+            box = {"box": _autos_box(new.get("ref") or "")}
     first = first_session(org) if calm and not over and not talk and not stopped else None
     if first:                                                     # it stands alone: nobody else is at work yet, and nothing is done
         calm, box = {"quiet": {"lately": [], "first": first}}, {"box": None}
     auto = auto_of(org)
-    return ({"id": org, **_org_face(org), **({"auto": auto} if auto else {}), **calm, **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    return ({"id": org, **_org_face(org), **({"auto": auto} if auto else {}), **calm, **({"onboarding": new} if new else {}), **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",
@@ -3533,14 +3595,14 @@ def build_state(selected: dict | None = None) -> dict:
             one = _only_a_line(org, page_orgs.UNREADABLE, "unreadable")
         if org != PERSONAL:                     # its sessions make no projects, so there is nothing to switch on
             one["unattended"] = org in got.unattended
-        if "trouble" not in one and never_a_session(org):
+        if "trouble" not in one and not one.get("onboarding") and never_a_session(org):
             one["sessions"] = "none"            # else left out: there was one, or it isn't known
         if "trouble" not in one and one.get("unattended") is False and no_project_yet(org):
             one["projects"] = "none"            # the same; asked only where summaries could be offered
         if org != PERSONAL and org in without_keys(got.shown):
             one["joining"] = True
         # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
-        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and not said_there(one) and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+        if org == PERSONAL and orgs and not one.get("onboarding") and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and not said_there(one) and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
                 and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
@@ -3553,14 +3615,14 @@ def build_state(selected: dict | None = None) -> dict:
     # It opens where something is: not on an organization without a session while there is one elsewhere.
     # Where the first session's question will stand, where one stopped at work, or where a session was begun with their
     # sentence and hasn't answered yet, as long as nothing else needs them.
-    first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped") or o["id"] == PERSONAL and any(x.get("started") for x in said_there(o))), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
+    first = next((o for o in orgs if o.get("onboarding") or (o.get("quiet") or {}).get("first") or o.get("stopped") or o["id"] == PERSONAL and any(x.get("started") for x in said_there(o))), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()
     _no_start_on_a_refused_one(orgs, signins)
     again = sign_in_again(got.shown, any(o.get("joining") for o in orgs))
-    waiting, begin = address_waiting(), None if left else begin_state()
-    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"begin": begin} if begin else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
+    waiting = address_waiting()
+    return {"version": "summary-view/6", "generated_at": asks.now_iso(), "orgs": orgs, "look": page_look(), "writer_needs": summaries_need(), **({"setup": left} if left else {}), **({"disk": disk} if disk else {}), **({"backup": backup} if backup else {}), **({"signins": signins} if signins else {}), **({"sign_in": list(again)} if again else {}), **({"address_waiting": waiting} if waiting else {}),
             "selected": {"org": org0["id"], "topic": topic0["id"]}}
 
 

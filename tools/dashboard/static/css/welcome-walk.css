@@ -124,7 +124,9 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
 .wk-told b { color: var(--ob-ink); }
 .wk-told p { margin: 4px 0 12px; overflow-wrap: anywhere; }
 .wk-tick { display: flex; align-items: center; gap: 12px; min-height: 48px; margin-top: 26px; font: 17px/1.35 var(--ob-sans); color: var(--ob-ink); cursor: pointer; }
-.wk-tick input { flex: none; width: 24px !important; height: 24px !important; margin: 0; accent-color: var(--ob-act); }
+.ob-theme .ob-check input, .welcome.ob-theme .wk .wk-tick input { appearance: none; -webkit-appearance: none; flex: none; width: 24px !important; height: 24px !important; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 7px; background: var(--ob-field) center / 16px 16px no-repeat; box-shadow: inset 0 0 0 1.5px var(--ob-ink3); cursor: pointer; }
+.ob-theme .ob-check input:checked, .welcome.ob-theme .wk .wk-tick input:checked { background-color: var(--ob-act); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.500L19 7.5'/%3E%3C/svg%3E"); box-shadow: none; }
+.ob-theme .ob-check input:focus-visible, .welcome.ob-theme .wk .wk-tick input:focus-visible { outline: 2px solid var(--ob-act); outline-offset: 3px; }
 .wk-in-it { margin: 6px 0 0 36px; }
 .wk-safe { display: flex; gap: 9px; margin: 18px 0 0; font: 15.5px/1.4 var(--ob-sans); color: var(--ob-ink2); }
 .wk-safe svg { flex: none; width: 20px; height: 20px; color: var(--ob-mark); }
@@ -136,11 +138,14 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
 .wk-me svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .wk-me { width: 112px; height: 112px; margin: 20px auto 8px; }
 .wk-me.wk-side { position: absolute; right: 0; top: 0; width: 84px; height: 84px; margin: 0; }
-.wk-upd { margin: 28px 0 0; padding: 18px 18px 10px; border-radius: 20px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1px var(--ob-rule); }
-.wk-foot { display: flex; justify-content: center; gap: 24px; margin: 18px 0 0; }
+.welcome.ob-theme .wk .wk-upd { margin: 32px 0 0; padding: 0; }
+.wk-foot { display: flex; justify-content: center; gap: 24px; margin: 0; }
 .wk-foot a { padding: 12px 4px; font: 15px/1.3 var(--ob-sans); color: var(--ob-ink3); text-underline-offset: 4px; }
-.welcome.ob-theme .wk .wk-upd h2 { margin: 0; padding: 0; font: 600 17px/1.3 var(--ob-sans) !important; letter-spacing: 0; }
-.wk-upd .wk-tick { margin-top: 8px; }
+.wk-upd .wk-tick { margin-top: 14px; min-height: 0; }
+.wk-upd .wk-tick:first-child { margin-top: 0; }
+/* The last page: the button follows the question at the question's own distance, and the links stand at the foot. */
+.wk-upd:not([style*="none"]) ~ .wk-go { margin-top: 0; padding-top: 32px; }
+.wk .wk-foot { margin-top: auto; padding-top: 18px; }
 .wk-looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0 0; }
 .welcome.ob-theme .wk .wk-looks button { padding: 12px !important; margin: 0; border: 0 !important; border-radius: 16px !important; background: var(--ob-bg2) !important; box-shadow: inset 0 0 0 1px var(--ob-rule) !important; color: var(--ob-ink) !important; }
 .welcome.ob-theme .wk .wk-looks [aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--ob-act) !important; }
@@ -196,7 +201,6 @@ body { padding-top: var(--setup-line-h, 0px); transition: padding-top .2s ease; 
   body:has(.wk) :is(.or-factor-err, .or-warn) { color: #A8402B; }
   body:has(.wk) .or-warn { background: #F8E6E0; border-color: #E5BDB1; }
 }
-.wk-steps .wk-whole { white-space: nowrap; }
 .wk-rec { margin: 16px 0 0; padding: 14px 16px; border-radius: 16px; background: var(--ob-bg2); box-shadow: inset 0 0 0 1px var(--ob-rule); font: 15px/1.45 var(--ob-sans); color: var(--ob-ink); }
 .wk-rec dl { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 2px 8px; margin: 0; }
 .wk-rec dt, .wk-rec div > span { color: var(--ob-ink3); }

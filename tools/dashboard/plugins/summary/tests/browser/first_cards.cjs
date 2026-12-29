@@ -1,44 +1,60 @@
-/* A new user's front page after the set-up: Auto and its cards. A filled card goes out once as one sentence, and the page of the start takes its place. */
+/* A new user's front page: the page everybody has, with the onboarding in the overview's place. Its cards and the box go to Auto, which is on its way or there. */
 'use strict';
 const fs = require('fs'), path = require('path'), shots = process.env.FIRST_SHOTS || '';
 const cards = require('../../page/first-cards.js');
 require('./closed_world.cjs').play('first cards', async w => {
-  const {out, t, open, text} = w, at = '2026-12-22T22:00:00Z'; let begin = {name: 'Robin', figure: 'flame', wait: ''}, lines = [];
-  const world = s => { const o = s.orgs[0]; o.messages = []; o.overview = null; o.box = null; o.topics = [{id: 'quiet', label: 'All', title: 'Nothing waiting', source: {kind: 'session', ref: ''}, now: '', asks: []}]; o.quiet = {lately: [], start: {can: true}};
-    if (lines.length) { s.orgs.push({...o, id: 'personal', name: 'Personal', talk: {to: null, lines}}); o.sessions = 'none'; } else { o.sessions = 'none'; if (begin) s.begin = begin; }
-    s.selected = {org: lines.length ? s.orgs[0].id : o.id, topic: 'quiet'}; return s; };
+  const {out, t, open, text} = w, at = '2026-12-22T22:00:00Z', auto = {ref: 's1@a', label: 'Auto'}; let board, lines, busy, asks, says;
+  const world = s => { const o = s.orgs[0]; Object.assign(o, {id: 'personal', name: 'Personal', messages: [], overview: null, onboarding: board});
+    o.box = {looks: false, at_work: 0, busy, one: auto, named: auto, holder: auto, now_names: [auto]}; if (!board) delete o.onboarding;
+    o.talk = lines.length || says ? {to: says ? auto : null, state: 'idle', lines: [...(says ? [{id: 'say:1', who: 'them', text: says, at}] : []), ...lines]} : undefined;
+    o.topics = asks.length ? [{...o.topics[0], id: 'trip', label: 'Your trip', title: 'Your trip', asks}] : [{id: 'quiet', label: 'All', title: 'Nothing waiting', source: {kind: 'session', ref: ''}, now: '', asks: []}];
+    s.selected = {org: 'personal', topic: o.topics[0].id}; return s; };
   const size = (width, height) => t.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: width < 900});
-  const pull = async () => { await t.js(`dispatchEvent(new Event('summary:ask'))`); await t.wait(700); }, sent = () => w.stored.filter(x => x.path.endsWith('/start')).map(x => x.body);
+  const pull = async () => { await t.js(`document.activeElement&&document.activeElement.blur();dispatchEvent(new Event('summary:ask'))`); await t.wait(1500); }, sent = p => w.stored.filter(x => x.path.endsWith('/' + p)).map(x => x.body);
   const fill = (card, words) => t.js(`(()=>{const c=document.querySelector('[data-card=${card}]'),i=[...c.querySelectorAll('input')];${JSON.stringify(words)}.forEach((x,n)=>{i[n].focus();i[n].value=x;i[n].dispatchEvent(new Event('input',{bubbles:true}))});return i.map(x=>x.offsetWidth)})()`);
-  const go = card => t.js(`document.querySelector('[data-card=${card}] button').click()`), there = () => t.js(`!!document.querySelector('.fc_:not(.over_)')`);
-  const fresh = async () => { lines = []; begin = {name: 'Robin', figure: 'flame', wait: ''}; await w.fresh(); w.more = p => p.endsWith('start') ? {key: 's1@a:1'} : null; w.change = world; };
+  const go = card => t.js(`document.querySelector('[data-card=${card}]').requestSubmit()`), shown = () => t.js(`[...document.querySelectorAll('.fc_card')].filter(c=>c.offsetHeight).map(c=>c.dataset.card).join()`), all = () => text('#sv');
+  const wish = (text, more = {}) => ({kind: 'comment', id: 'msg:s1@a:1', text, files: [], at, updated_at: at, state: 'waiting', who: auto, replies: [], can_cancel: false, started: {state: 'starting', wait: 'Preparing sessions\u2026'}, ...more});
+  const fresh = async () => { board = {state: 'starting', name: 'Robin', figure: 'flame', ref: 's1@a', wait: 'Preparing sessions\u2026'}; lines = []; busy = 0; asks = []; says = ''; await w.fresh(); w.more = p => p.endsWith('start') ? {key: 's1@a:1'} : null; w.change = world; };
   for (const [name, W, H] of [['phone', 390, 844], ['small', 320, 568], ['wide', 1280, 860]]) {
-    const o = (k, v) => { out[name + ': ' + k] = v; }; await fresh(); await open(); await size(W, H); await t.wait(800);
-    o('Auto greets them by name', (await text('.fc_ h1')) === 'Hello Robin, I\u2019m Auto');
-    o('the cards that lead to a result, and no other', JSON.stringify(await t.js(`[...document.querySelectorAll('.fc_card')].map(c=>c.dataset.card)`)) === JSON.stringify(['trip', 'food', 'party', 'group', 'hike', 'shop']));
-    o('nothing over the edge', await t.js(`(e=>e.scrollWidth<=e.clientWidth&&[...e.querySelectorAll('input,button,h3')].every(x=>x.getBoundingClientRect().right<=innerWidth))(document.querySelector('.fc_'))`));
-    o('every picture has the same shape, whatever its file has', await t.js(`(async()=>{await Promise.all([...document.querySelectorAll('.fc_pic')].map(p=>{const i=document.createElement('img');i.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="90"/>');p.append(i);return i.decode()}));const h=[...document.querySelectorAll('.fc_pic')].map(p=>Math.round(p.offsetWidth/p.offsetHeight*100));return h.every(x=>Math.abs(x-190)<=2)})()`));
-    o('the page under it can\u2019t be reached', await t.js(`[...document.querySelector('#sv').children].every(c=>c.classList.contains('fc_')||c.inert)`));
-    o('everything to tap is large enough', await t.js(`[...document.querySelectorAll('.fc_ button')].every(b=>b.offsetHeight>=44)`)); if (shots) await t.shot(`${shots}/${name}-cards.png`);
-    await go('trip'); await t.wait(150); o('an empty blank is gone to, and nothing is sent', await t.js(`document.activeElement===document.querySelector('[data-card=trip] input')`) && !sent().length);
-    const long = 'a very long wish '.repeat(6), narrow = await fill('trip', ['Rio']), broad = await fill('trip', [long]);
-    o('the blank is as wide as its words, and stays in the card', narrow[0] < 90 && broad[0] > 200 && await t.js(`(i=>i.getBoundingClientRect().right<=i.closest('.fc_card').getBoundingClientRect().right-10)(document.querySelector('[data-card=trip] input'))`));
-    await fill('food', ['vegan', 'Porto <b>x</b>']); begin = {...begin, wait: 'Preparing sessions. About 8 minutes left.'}; await pull(); await t.wait(1200);
-    o('what is prepared is said, and what was typed stays', (await text('.fc_wait')) === begin.wait && await t.js(`document.querySelector('[data-card=food] input').value`) === 'vegan');
-    w.more = p => p.endsWith('start') ? {code: 409, body: {status: 'cannot', error: 'No assistant is connected yet.'}} : null; await go('food'); await t.wait(700);
-    o('it can\u2019t start: why, on the card, and the words are still there', (await text('.fc_no')) === 'No assistant is connected yet.' && await t.js(`document.querySelector('[data-card=food] input').value`) === 'vegan' && await there()); if (shots) await t.shot(`${shots}/${name}-refused.png`);
-    w.more = p => p.endsWith('start') ? {key: 's1@a:1'} : null;
-    lines = [{kind: 'comment', id: 'msg:s1@a:1', text: 'Your first app: Discover a new vegan place in Porto <b>x</b>', files: [], at, updated_at: at, state: 'waiting', who: {ref: 's1@a', label: 'Auto'}, replies: [], can_cancel: false, started: {state: 'starting', wait: 'Preparing sessions. About 8 minutes left.'}}];
-    await t.js(`(b=>{b.click();b.click()})(document.querySelector('[data-card=food] button'))`); await t.wait(2600);
-    o('one start, for their own space, with the whole sentence', sent().length === 1 && sent()[0].org === 'personal' && sent()[0].text === 'Your first app: Discover a new vegan place in Porto <b>x</b>');
-    const all = await text('#sv'); o('then the page says what starts, in their words', !await there() && /Starting\u2026 Discover a new vegan place in Porto <b>x<\/b> Preparing sessions\. About 8 minutes left\./.test(all) && !/Your first app|Nothing needs you/.test(all));
-    o('and it can be used', await t.js(`![...document.querySelector('#sv').children].some(c=>c.inert)`)); if (shots) await t.shot(`${shots}/${name}-started.png`);
+    const wide = W > 900, o = (k, v) => { out[name + ': ' + k] = v; }; await fresh(); await open(); await size(W, H); await t.wait(900);
+    o('the page everybody has: header, box, nothing over it', await t.js(`!!document.querySelector('.orgs button,[role=tablist] button')&&![...document.querySelector('#sv').children].some(c=>c.inert)`) && /Personal/.test(await all()));
+    if (!wide) o('Onboarding stands where Overview stands', /Onboarding/.test(await all()) && !/Overview/.test(await all()) && await t.js(`[...document.querySelectorAll('.topics button')].filter(b=>b.offsetHeight).length===1`));
+    o('first Auto introduces itself, by name', (await text('.fc_hello h2')) === 'Hello, Robin. I\u2019m Auto.' && (await text('.fc_work')) === 'I work for you. Let\u2019s make something together.'); o('and one short status says what goes on', (await text('.fc_wait')) === 'Preparing sessions\u2026');
+    if (shots) await t.shot(`${shots}/${name}-hello.png`); o('its figure and its button are large enough', await t.js(`[document.querySelector('.fc_me'),document.querySelector('.board_ .acts .opt')].every(e=>e.offsetHeight>=44&&e.getBoundingClientRect().bottom<=innerHeight)`));
+    o('its button says what comes', (await text('.board_ .acts .opt')) === 'Create something'); await t.js(`document.querySelector('.board_ .acts .opt').click()`); await t.wait(1300); o('its button leads to the tasks', await t.js(`(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.top<innerHeight/2})([...document.querySelectorAll('.fc_head:not(.fc_hello)')].pop())`) && (await text('.fc_head:not(.fc_hello) h2')) === 'Don\u2019t just search. Create.');
+    if (!wide) { await t.js(`document.querySelector('.card.over').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))`); await t.wait(1500); o('and back again, like between all cards', await t.js(`document.querySelectorAll('.card.over').length===2&&!!document.querySelector('.fc_hello').offsetHeight`)); await pull(); o('news leave them where they are', await t.js(`!!document.querySelector('.fc_hello')&&document.querySelector('.fc_hello').isConnected`)); await t.js(`document.querySelector('.board_ .acts .opt').click()`); await t.wait(1300); }
+    if (!wide) { const at_ = s => t.js(`(r=>[r.left+r.width/2,r.top+r.height/2])(document.querySelector(${JSON.stringify(s)}).getBoundingClientRect())`), up = () => t.js(`(h=>!!h&&h.getBoundingClientRect().left>=0&&!h.closest('.card').inert)(document.querySelector('.card .fc_hello'))`);
+      await t.drag(await at_('[data-card=trip] input'), [220, 4], 160); await t.wait(1500); o('a swipe that begins on a blank goes back to Auto', await up() && await t.js(`document.activeElement.tagName!=='INPUT'`));
+      await t.drag(await at_('.fc_me'), [-220, 4], 160); await t.wait(1500); o('and one that begins on its figure goes on to the tasks', !await up() && !/session/.test(await t.js('location.href')));
+      await t.tap('[data-card=trip] input'); await t.wait(500); o('a tap goes into the blank', await t.js(`document.activeElement===document.querySelector('[data-card=trip] input')`)); }
+    o('the cards that lead to a result, and no other', await shown() === 'trip,food,party,group,hike,shop');
+    o('nothing over the edge', await t.js(`document.scrollingElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.fc_card,.fc_card input,.fc_card p,.fc_me')].every(x=>{const r=x.getBoundingClientRect(),c=x.closest('.fc_card');return r.right<=innerWidth&&(!c||r.right<=c.getBoundingClientRect().right+1)})`));
+    o('the box is there and says what it is for', await t.js(`[...document.querySelectorAll('.ed')].some(e=>e.offsetHeight&&/^Ask for anything, big or small/.test(e.placeholder||e.querySelector('.tx').dataset.hint||e.innerText))`)); o('it says nothing of nothing', !/Nothing needs you|quiet|No overview|To Auto/.test(await all()));
+    if (shots) await t.shot(`${shots}/${name}-cards.png`);
+    await go('trip'); await t.wait(150); o('an empty blank is gone to, and nothing is sent', await t.js(`document.activeElement===document.querySelector('[data-card=trip] input')&&getComputedStyle(document.querySelector('[data-card=trip] button')).opacity==='0'`) && !sent('start').length);
+    const narrow = await fill('trip', ['Rio']), broad = await fill('trip', ['a very long wish '.repeat(6)]);
+    o('the blank is as wide as its words, and stays in the card', narrow[0] < 70 && broad[0] > 80 && await t.js(`(i=>i.getBoundingClientRect().right<=i.closest('.fc_card').getBoundingClientRect().right-8)(document.querySelector('[data-card=trip] input'))`));
+    await fill('food', ['vegan', 'Porto <b>x</b>']); await t.wait(350); o('a filled card can be sent, by a button large enough', await t.js(`(b=>b.offsetHeight>=44&&b.offsetWidth>=44&&getComputedStyle(b).opacity==='1')(document.querySelector('[data-card=food] button'))`));
+    if (shots) await t.shot(`${shots}/${name}-filled.png`);
+    board = {...board, state: 'ready', wait: undefined}; await pull(); o('Auto is there: what was typed stays', await t.js(`document.querySelector('[data-card=food] input').value`) === 'vegan');
+    w.more = p => p.endsWith('start') ? {code: 409, body: {status: 'cannot', error: 'Couldn\u2019t start Auto'}} : null; await go('food'); await t.wait(700);
+    o('it can\u2019t go out: why, on the card, and the words are still there', (await text('.fc_no')) === 'Couldn\u2019t start Auto' && await t.js(`document.querySelector('[data-card=food] input').value`) === 'vegan');
+    w.more = p => p.endsWith('start') ? {key: 's1@a:1'} : null; lines = [wish('Your first app: Discover a new vegan place in Porto <b>x</b>')]; board = {...board, state: 'starting', wait: 'Preparing sessions\u2026'};
+    await t.js(`(f=>{f.requestSubmit();f.requestSubmit()})(document.querySelector('[data-card=food]'))`); await t.wait(2400);
+    o('one message, for their own space, with the whole sentence', sent('start').length === 1 && sent('start')[0].org === 'personal' && sent('start')[0].text === 'Your first app: Discover a new vegan place in Porto <b>x</b>');
+    o('then it stands under way, in their words', /Under way Discover a new vegan place in Porto <b>x<\/b>/.test(await all()) && !/Your first app/.test(await all())); o('and what it waits for is said, not that somebody is too busy', /Preparing sessions\u2026/.test(await all()) && !/can\u2019t take in more/.test(await all()));
+    o('the other cards: beside it where there is room', await shown() === (wide ? 'trip,party,group,hike' : ''));
+    asks = [{id: 'k:9', ask: 'When would you like to go?', why: 'Then I can plan the days.', default: '', open: true, options: [], detail: [], ref: {kind: 'session', ...auto}, asked_at: at, updated_at: at, state: 'ask'}]; board = {...board, state: 'ready', wait: undefined};
+    lines = [wish('Your first app: Discover a new vegan place in Porto', {state: 'replied', started: undefined, replies: [{text: 'Gladly. I need to know one thing first.', at}]})]; await pull();
+    o('Auto\u2019s question is one tap away', /Answer the question/.test(await all()) && /Gladly\. I need to know one thing first\./.test(await all())); if (shots) await t.shot(`${shots}/${name}-asks.png`);
+    asks = []; lines = [wish('Your first app: x', {state: 'replied', started: undefined, replies: [{text: 'It is ready.', at}]})]; await pull(); o('and when Auto is at nothing the cards are back', await shown() === 'trip,food,party,group,hike,shop' && !/Under way/.test(await all()));
   }
-  await fresh(); await open(); await size(390, 844); await t.wait(700);
-  await t.js(`(()=>{const i=document.querySelector('.fc_ask input');i.value='Water the plants';i.form.requestSubmit()})()`); await t.wait(400);
-  out['their own words go out as they are'] = sent().length === 1 && sent()[0].text === 'Water the plants';
-  await fresh(); begin = {name: '', figure: '', wait: ''}; await open(); await t.wait(500); out['without a name'] = (await text('.fc_ h1')) === 'Hello, I\u2019m Auto';
-  await fresh(); begin = null; await open(); await t.wait(500); out['somebody who has worked here never sees them'] = !await there();
+  await fresh(); board = {...board, state: 'ready', wait: undefined}; says = 'I look things up.'; await open(); await size(390, 844); await t.wait(700); out['when Auto is there its figure leads to it, and the status is gone'] = await t.js(`(a=>a.tagName==='A'&&/\\/session\\/s1@a$/.test(a.href)&&!document.querySelector('.fc_wait').offsetHeight)(document.querySelector('.fc_me'))`); out['Auto\u2019s hello stands where every session\u2019s word stands'] = /I look things up\./.test(await text('.say'));
+  await w.type('Water the plants'); await t.wait(700); out['their own words go to Auto'] = sent('message').length === 1 && sent('message')[0].text === 'Water the plants' && sent('message')[0].to === 's1@a';
+  await fresh(); board = {state: 'failed', name: '', figure: '', ref: 's1@a', why: 'x'}; await open(); await size(390, 844); await t.wait(700); out['without a name'] = (await text('.fc_hello h2')) === 'Hello. I\u2019m Auto.';
+  out['a start that failed is said, with a button'] = (await text('.fc_wait')) === 'Couldn\u2019t start Auto Try again'; await t.js(`document.querySelector('.fc_wait button').click()`); await t.wait(500); out['which starts it again'] = sent('begin').length === 1 && !sent('start').length;
+  await fresh(); board = null; await open(); await t.wait(500); out['somebody who has worked here never sees them'] = !await t.js(`!!document.querySelector('.fc_head,.fc_grid')`) && !/Onboarding/.test(await all());
+  await fresh(); await open(); await size(390, 844); await t.wait(700); await t.js(`(()=>{const at=window.setTimeout;const m=window.AutoMoves;window.moves=[];const p=m.play;m.play=(s,k)=>{moves.push(k);return p(s,k)};document.querySelector('.fc_me').click()})()`); out['before Auto is there a tap on its figure only moves it'] = await t.js(`moves.join()==='finished'&&!!document.querySelector('.fc_me')`);
   out['every card has its picture'] = cards.cards.every(c => fs.existsSync(path.resolve(__dirname, '../../page/pictures/' + c.id + '.jpg')));
   out['every picture still says where it comes from'] = cards.cards.every(c => fs.readFileSync(path.resolve(__dirname, '../../page/pictures/' + c.id + '.jpg')).includes('c2pa'));
   out['an invented view of a real place says so'] = cards.cards.find(c => c.id === 'trip').note === 'AI-generated image';

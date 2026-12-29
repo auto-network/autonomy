@@ -664,12 +664,30 @@ async def post_message(request: Request) -> JSONResponse:
     return JSONResponse(out, status_code=400 if out["status"] == "rejected" else 200)
 
 
+async def post_begin(request: Request) -> JSONResponse:
+    """The last button of the set-up: Auto starts, once. 409 with why, in words, when it can't."""
+    denied = _operator_guard(request)
+    if denied:
+        return denied
+    from tools.dashboard.plugins.summary import quiet
+    try:
+        return JSONResponse(await _asks().begin_auto())
+    except quiet.CantStart as exc:
+        return JSONResponse({"status": "cannot", "error": str(exc)}, status_code=409)
+
+
 async def _comment(rt, request: Request, org: str, text: str, files: list[dict], n: str, to: str) -> JSONResponse:
     principal = api_auth.principal_from_request(request)
     out = await _act(rt, lambda: rt.comment_service().send(
         org, text=text, by=principal.persona_id or principal.subject or "operator", machine_tag=librarian.machine_tag(), files=files, n=n, to=to))
     if isinstance(out, JSONResponse):
         return out
+    if out["status"] == "nobody" and await asyncio.to_thread(rt.onboarding, org):      # Auto isn't there yet: it gets them when it is
+        from tools.dashboard.plugins.summary import quiet
+        try:
+            out = await rt.start_with(org, text, principal.persona_id or principal.subject or "operator", n, files)
+        except quiet.CantStart as exc:
+            return JSONResponse({"status": "cannot", "error": str(exc)}, status_code=409)
     if out["status"] == "sent":
         line = next((x for x in await asyncio.to_thread(rt.page_comments, org) if x["id"] == f"msg:{out['key']}"), None)
         return JSONResponse({**out, "comment": line})
@@ -2296,6 +2314,7 @@ routes: list[Route] = [
     Route("/api/summary/message/arrived", post_message_arrived, methods=["POST"]),
     Route("/api/summary/document/{note}", get_document, methods=["GET"]),
     Route("/api/summary/start", post_start, methods=["POST"]),
+    Route("/api/summary/begin", post_begin, methods=["POST"]),
     Route("/api/summary/document/speech", post_document_speech, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", post_document_attend, methods=["POST"]),
     Route("/api/summary/document/{note}/say", post_document_say, methods=["POST"]),

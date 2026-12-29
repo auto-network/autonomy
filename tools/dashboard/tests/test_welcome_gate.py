@@ -405,7 +405,7 @@ def test_invitation_context_detected_and_carried():
 def test_design_variants_present():
     """The three committed design states render (fresh / mid / ready)."""
     walk = (Path(hb.__file__).parent / "templates" / "partials" / "welcome-walk.html").read_text()
-    for screen in ("you", "org", "auto"):
+    for screen in ("you", "org", "look"):
         assert f"walkScreen() === '{screen}'" in walk
     assert "step === 1" in TEMPLATE and "Get started" in TEMPLATE   # the old order, behind its switch
 

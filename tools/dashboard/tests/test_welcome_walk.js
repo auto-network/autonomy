@@ -51,7 +51,9 @@ test('after each step the list comes back with it ticked and what was decided', 
   a.assistantReady = 'codex'; assert.equal(a.walkScreen(), 'look');
   a.walkLooked = true; assert.equal(a.walkScreen(), 'meet'); assert.deepEqual(a.walkTitle(), ['Launch', 'Auto']);
   assert.deepEqual(a.walkRows().map((r) => r.done), [true, true, true]);
-  assert.ok(a.walkRows()[2].lines.includes('ChatGPT'));
+  assert.match(a.walkRows()[2].lines[0], /^ChatGPT/);
+  assert.deepEqual(a.walkLine('macbook.maya-chen.home.auto.network'), ['macbook.maya-chen.', 'home.auto.network']);
+  assert.deepEqual([a.walkLine('box.example.net'), a.walkLine('Just me for now')], [['box.', 'example.', 'net'], ['Just me for now']]);
 });
 
 test('a page loaded anew stands where it stood', () => {
@@ -68,13 +70,18 @@ test('the question of the locked vault has its own screen, and only on the netwo
   a.reach = LOCAL; assert.equal(a.walkScreen(), 'vault');
 });
 
-test('Launch Auto finishes the set-up and leads to the front page, once', async () => {
-  const went = [], was = global.location; let finished = 0;
+test('Launch Auto finishes the set-up, starts Auto and leads to the front page, once, also when Auto cannot start', async () => {
+  const went = [], asked = [], was = global.location, fetched = global.fetch; let finished = 0;
   const a = app(inside({ orgSkipped: true, assistantReady: 'claude', walkLooked: true, walkStep3: true }));
   a.recordFinished = async () => { finished += 1; };
   Object.defineProperty(global, 'location', { configurable: true, value: { host: 'localhost:8080', assign: (to) => went.push(to) } });
-  try { const first = a.walkOn(), again = a.walkOn(); await first; await again; } finally { Object.defineProperty(global, 'location', { configurable: true, value: was }); }
-  assert.deepEqual([finished, went], [1, ['/summary']]);
+  global.fetch = (url, o) => { asked.push(o.method + ' ' + url + ' ' + finished); return Promise.reject(new Error('away')); };
+  try { const first = a.walkOn(), again = a.walkOn(); await first; await again; } finally { global.fetch = fetched; Object.defineProperty(global, 'location', { configurable: true, value: was }); }
+  assert.deepEqual([finished, asked, went], [1, ['POST /api/summary/begin 1'], ['/summary']]);
+});
+
+test('the page with the last button says whose account Auto uses', () => {
+  assert.match(read('templates/partials/welcome-walk.html'), /data-testid="welcome-launch-uses" x-text="'Auto uses your ' \+ assistantLabel\(assistantReady\) \+ ' account\.'"/);
 });
 
 test('no expression of the page hands Alpine the way back itself: it would call it', () => {

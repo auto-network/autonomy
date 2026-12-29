@@ -723,7 +723,7 @@ function welcomeApp() {
     reachNameFit(name) {
       name = name || '';
       if (!name || name.length >= 6) return name;
-      return (name + '-' + ((this.reachMachine || '').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'autonomy')).slice(0, 39).replace(/-+$/, '');
+      return (name + '-' + ((this.reachMachine || '').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'computer')).slice(0, 39).replace(/-+$/, '');
     },
     // Taken: the next one of the same kind that is free, offered beside it.
     async reachNextFree(name) {

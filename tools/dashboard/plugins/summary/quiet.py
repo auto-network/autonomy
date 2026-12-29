@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 KEPT_S = 20.0
 LATELY = 4
 WAIT_S = 0.3                           # the page waits no longer for the first answer, or after a "no"
-IMAGES_MIN = 10                        # what preparing the sessions takes on a new computer, as the set-up says it
 #: Statuses written longer ago say nothing about now where nobody writes them any more.
 OLD_S = 14 * 86400
 NO_ASSISTANT = "No assistant is connected yet, so no session can start."
@@ -108,18 +107,14 @@ def lately(over: dict | None, projects: dict[str, dict], ago: Callable[[str], fl
     return sorted(out, key=lambda x: x["at"], reverse=True)[:LATELY]
 
 
-def why_not_prepared(images: dict | None, now: float) -> str:
-    """On a new computer the sessions are prepared first, for about ten minutes; "" when they are."""
+def why_not_prepared(images: dict | None) -> str:
+    """On a new computer the sessions are prepared first; "" when they are. How
+    long that takes is not said: nothing here knows how far it is."""
     if not images or images.get("state") not in ("building", "failed"):
         return ""
     if images["state"] == "failed":
         return str(images.get("reason") or "Your sessions could not be prepared.") + " Retrying\u2026"
-    try:
-        gone = (now - datetime.fromisoformat(images["started_at"]).astimezone(timezone.utc).timestamp()) / 60
-    except (KeyError, TypeError, ValueError):
-        return f"Preparing sessions. About {IMAGES_MIN} minutes."
-    left = round(IMAGES_MIN - gone)
-    return "Preparing sessions. " + (f"About {left} minutes left." if left > 1 else "Less than 2 minutes left.")
+    return "Preparing sessions\u2026"
 
 
 def plain_workspace(name: str, harness: str) -> dict:
@@ -189,7 +184,7 @@ class Starts:
         try:
             if self.assistant() is False:
                 return {"can": False, "why": NO_ASSISTANT, "needs": "assistant"}
-            wait = why_not_prepared(self.images(), time.time())
+            wait = why_not_prepared(self.images())
             if wait:
                 return {"can": False, "why": wait}
             names = self.workspaces(org)

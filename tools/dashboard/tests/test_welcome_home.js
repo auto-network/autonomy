@@ -170,7 +170,7 @@ test('the address is two halves: computer and account, then subdomain and domain
 test('both names are proposed: long enough for an address, and another one where it is taken', async () => {
   const a = app(); a.reachMachine = 'studio';
   assert.equal(a.reachNameFit('robin-vale'), 'robin-vale'); assert.equal(a.reachNameFit('ada'), 'ada-studio'); assert.equal(a.reachNameFit(''), '');
-  a.reachMachine = ''; assert.equal(a.reachNameFit('ada'), 'ada-autonomy');
+  a.reachMachine = ''; assert.equal(a.reachNameFit('ada'), 'ada-computer');
   const b = app({ names: { domains: ALL }, reachName: 'robin-vale' }), asked = [], wait = global.setTimeout;
   b.askReachName = async (n) => { asked.push(n); return { state: n === 'robin-vale3' ? 'free' : 'taken' }; };
   global.setTimeout = (f) => wait(f, 0);
