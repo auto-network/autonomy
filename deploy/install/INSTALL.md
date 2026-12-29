@@ -356,8 +356,10 @@ workspaces at once, the fastest route from an empty node to a working one. In
 the set-up, where it offers to create an organization, the user chooses "I have
 an invitation" and pastes the link they were sent. Don't open or convert it for
 them. Before they paste it, tell them: "The other members can then write to your
-sessions there, and your sessions act on it. Join only people you trust with
-that." Somebody in the organization may have to let them in, so do this early,
+sessions there, and your sessions act on it. Members can also change the
+organization's workspaces. Where you trust the organization fully, its workspaces
+decide what a session may do on your computer. Join only people you trust with that."
+Somebody in the organization may have to let them in, so do this early,
 track "watch for admission", and go on with the rest.
 
 ## 7. Sessions — the handover point
@@ -404,7 +406,9 @@ the graph's first searchable content and teaches the loop by existing.
 Then, with consent (it modifies your own harness config), install the
 `autonomy` skill so you remain a competent Autonomy client after today:
 fetch [/install/skill.md](/install/skill.md) and follow its placement
-instructions. Then recede — the node and its dashboard carry on from here.
+instructions. Before you go, tell them: "Your computer makes no backup until you
+choose a place for it on the Backup page." Then recede — the node and its dashboard
+carry on from here.
 
 **Presentation, throughout:** show progress as a simple redrawn checklist
 frame between steps — the format and tone guide is

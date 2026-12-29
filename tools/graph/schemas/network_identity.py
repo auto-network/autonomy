@@ -1741,14 +1741,13 @@ class NetworkOrgRecoveryKeyV1(SettingSchema):
     The key is the organization's declared recovery factor: its public half
     is in the ledger genesis (``recovery.recovery_pub``) and at the registry,
     and every root rotation needs its co-signature. Minted fresh per
-    organization at founding, so recovery keys never link one person's
-    organizations; its seed is sealed to the recipient key of the founder's
-    personal recovery code (the armor's recovery slot), so only the printed
-    code opens it, and a later theft of the root, the password or the
-    machine does not.
+    organization at founding, a different one for each; its seed is sealed to
+    the recipient key of the founder's personal recovery code (the armor's
+    recovery slot), so only the printed code opens it, and a later theft of
+    the root, the password or the machine does not.
 
-    Home: the operator's own database, so every machine of theirs can recover
-    the organization. Key: the organization's genesis id, the event the
+    Home: the operator's own database, so it is on every machine of theirs. No
+    step of the product uses it. Key: the organization's genesis id, the event the
     recovery key is declared in. Ciphertext and public halves only.
     """
 

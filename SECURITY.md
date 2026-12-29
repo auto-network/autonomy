@@ -20,5 +20,4 @@ There is no team on duty and no reward.
 
 **What we know and don't count as a weakness:** Autonomy controls Docker, and
 with it the whole computer. Whoever may use your dashboard, or an assistant you
-gave wide permissions, can do a great deal. Getting out of an assistant's
-container without that is one.
+gave wide permissions, can do a great deal.
