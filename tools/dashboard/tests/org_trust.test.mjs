@@ -28,7 +28,7 @@ async function open(t, ...answers) {
 test('the choice that counts is marked, and another is stored before it shows', async t => {
   const { asked, on, tap, root } = await open(t, { full: false, name: 'Garden' }, { full: true, name: 'Garden' });
   assert.deepEqual(on(), ['Sandboxed']);
-  assert.match(root.textContent, /^Sandboxed.*Your sessions run in Garden’s workspaces.*Garden’s admins can define/);
+  assert.match(root.textContent, /^Sandboxed.*Your sessions run in Garden’s workspaces.*Garden’s members can define/);
   await tap('sandboxed');
   assert.equal(asked.length, 1);
   await tap('full');

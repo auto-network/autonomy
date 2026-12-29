@@ -112,6 +112,9 @@
   // Said wherever somebody is let in, beside the request and in the dialog.
   var WHAT_THEY_GET = 'They get a copy of this organization\u2019s notes with their files, its documents, workspaces and settings. What\u2019s said in a session stays with the person who started it.';
 
+  // At an invitation, where this person trusts the organization fully.
+  var WHAT_THEY_CAN_CHANGE = 'Members can change this organization\u2019s workspaces, and those workspaces run on this computer with full access.';
+
   function Controller(slug, root, view) {
     if (root) currentSlug = slug;
     this.slug = slug;
@@ -124,6 +127,7 @@
     this.expandedRole = null;
     this.confirmDeactivate = null;
     this.mintStep = null;
+    this.trustsFully = false;
     this.mintLabel = '';
     this.mintExpiryDays = '7';
     this.mintMaxUses = '1';
@@ -192,6 +196,15 @@
   };
   Controller.prototype.silentMachines = function () {
     return this.elsewhere.filter(function (machine) { return !machine.reachable; });
+  };
+  // A computer without a name has the start of its key as its label
+  // (fleet_machines._label): that is never shown, and several are one line.
+  Controller.prototype.silentLines = function () {
+    return this.silentMachines().map(function (machine) {
+      var named = machine.label && machine.label !== String(machine.machine_pub).slice(0, 12);
+      return (named ? machine.label : 'Another of your computers')
+        + ' isn\u2019t connected. A request may be waiting there. Turn it on and sign in to Autonomy.';
+    }).filter(function (line, i, all) { return all.indexOf(line) === i; });
   };
   Controller.prototype.occupied = function () {
     return !!(this.busy || this.mintStep || this.roleStep || this.removing);
@@ -441,9 +454,8 @@
       });
       html += '</div><p class="mem-note">To turn somebody down, deactivate the invitation they came with.</p></div>';
     }
-    this.silentMachines().forEach(function (machine) {
-      html += '<p class="mem-line2" data-silent-machine="' + esc(machine.machine_pub) + '">'
-        + esc(machine.label + " doesn't answer. A request may be waiting there.") + '</p>';
+    this.silentLines().forEach(function (line) {
+      html += '<p class="mem-line2" style="white-space:normal" data-silent-machine>' + esc(line) + '</p>';
     });
     if (this.mintStep === 'form') html += this.mintFormHtml();
     if (this.mintStep === 'show-once') html += this.showOnceHtml();
@@ -517,6 +529,19 @@
         : name + ': no organization authority.';
     return 'This invitation grants ' + what + ' ' + joinSentence(role);
   }
+  // Shows the sentence in the open form without drawing it again: somebody may
+  // be typing in it. Trust that can't be read shows nothing.
+  Controller.prototype.readTrust = function () {
+    var self = this;
+    return request('/api/orgs/' + encodeURIComponent(this.slug) + '/trust').then(function (now) {
+      return now.full === true;
+    }, function () { return false; }).then(function (full) {
+      self.trustsFully = full;
+      var line = self.root.querySelector('[data-members-can-change]');
+      if (line) line.hidden = !full;
+    });
+  };
+
   Controller.prototype.mintFormHtml = function () {
     var roles = this.inviteableRoles();
     var only = roles.length === 1 ? roles[0] : null;
@@ -530,6 +555,7 @@
     var html = '<div class="mem-section"><div class="mem-panel">'
       + '<h3>Invite someone to this organization</h3>'
       + '<p>' + esc(authority) + ' Whoever opens the link can ask to join; you approve each request before they become a member.</p>'
+      + '<p data-members-can-change' + (this.trustsFully ? '' : ' hidden') + '>' + WHAT_THEY_CAN_CHANGE + '</p>'
       + '<div class="mem-form" style="margin-bottom:.6rem">'
       + '<label for="mem-label" style="margin-top:0">Name this invitation</label>'
       + '<input id="mem-label" type="text" maxlength="80" data-mint-label value="' + esc(this.mintLabel) + '" placeholder="Rowan\'s invite">'
@@ -770,7 +796,7 @@
       };
     });
     this.root.querySelectorAll('[data-action="open-mint"]').forEach(function (button) {
-      button.onclick = function () { self.mintStep = 'form'; self.render(); };
+      button.onclick = function () { self.mintStep = 'form'; self.render(); self.readTrust(); };
     });
     this.root.querySelectorAll('[data-action="cancel-mint"]').forEach(function (button) {
       button.onclick = function () { self.mintStep = null; self.render(); };

@@ -337,7 +337,7 @@ def test_the_workspace_access_choice_is_kept_before_the_request_and_read_back():
     assert "Workspace access" in org_step
     for words in ("Sandboxed", "Full trust", "Run sessions in", "Share notes with", "Use skills the members publish",
                   "separate from the rest of your computer.",
-                  "admins can define workspaces with full access to your computer, including Docker in Docker and your keys."):
+                  "members can define workspaces with full access to your computer, including Docker in Docker and your keys."):
         assert words in org_step, words
     assert "/api/network/join/workspace-access?invite_ref=" in PAGE_JS
     assert 'method: "PUT"' in PAGE_JS

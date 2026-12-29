@@ -41,6 +41,7 @@ async function setup(t, overrides = {}) {
   replies = {
     prepare: reply(200, { operation_id: 'op-1', signing: { registry_request: { payload: PAYLOAD }, org_uuid: 'org-uuid-1' } }),
     carryOut: reply(200, { execution: { ok: true, url: 'https://auto.network/l/' + 'c'.repeat(32), channel_pub: 'ce'.repeat(32) } }),
+    trust: reply(200, { full: false, name: 'Boatlore' }),
     ...overrides,
   };
   window.AutonomyOrgSettings = { register: definition => { page = definition; } };
@@ -68,6 +69,7 @@ async function setup(t, overrides = {}) {
     const body = options.body ? JSON.parse(options.body) : null;
     events.push([method, url, body]);
     if (url === '/api/orgs/boatlore/membership') return reply(200, VIEW);
+    if (url === '/api/orgs/boatlore/trust') return replies.trust;
     if (url === '/api/orgs') return reply(200, { orgs: [{ org: { slug: 'boatlore' }, identity: { payload: { name: 'Boatlore', favicon: '' } } }] });
     if (url === '/api/links/operations') return replies.prepare;
     if (url === '/api/links/operations/op-1') return replies.carryOut;
@@ -159,3 +161,18 @@ test('without a yes to auto.network nothing is opened, signed or left behind (au
   assert.ok(!names().some(name => name === 'unlock' || name === 'mint' || name.startsWith('POST ')));
   assert.equal(root.querySelector('[data-action="mint"]').disabled, false, 'the page is ready to try again');
 });
+
+const CAN_CHANGE = 'Members can change this organization’s workspaces, and those workspaces run on this computer with full access.';
+for (const [what, trust, shown] of [
+  ['trusted fully', reply(200, { full: true, name: 'Boatlore' }), true],
+  ['sandboxed', reply(200, { full: false, name: 'Boatlore' }), false],
+  ['not readable', reply(503, { error: 'unavailable' }), false],
+]) {
+  test(`the invitation says what members can change only where the organization is trusted fully: ${what}`, async (t) => {
+    const root = await setup(t, { trust });
+    const line = root.querySelector('[data-members-can-change]');
+    assert.equal(line.textContent, CAN_CHANGE);
+    assert.equal(line.hidden, !shown);
+    assert.equal(root.querySelector('[data-mint-label]').value, "Rowan's invite");
+  });
+}
