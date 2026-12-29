@@ -222,6 +222,27 @@ def github_redirect_env(repos, alias_hosts=()) -> dict[str, str]:
     return env
 
 
+#: Git inside a session with a worktree tidies nothing: the dashboard's clone is
+#: shared, and the other sessions' records are read-only there, their paths not
+#: there.
+_NO_TIDYING = (("gc.auto", "0"), ("maintenance.auto", "false"), ("gc.worktreePruneExpire", "never"))
+
+
+def add_session_git_settings(env: list) -> None:
+    """Append :data:`_NO_TIDYING` to *env*, a list of (name, value, secret), as
+    git configuration after whatever GIT_CONFIG entries it already holds."""
+    count = 0
+    for name, value, _secret in env:
+        if name == "GIT_CONFIG_COUNT":
+            count = int(value)
+    env[:] = [entry for entry in env if entry[0] != "GIT_CONFIG_COUNT"]
+    for key, value in _NO_TIDYING:
+        env.append((f"GIT_CONFIG_KEY_{count}", key, False))
+        env.append((f"GIT_CONFIG_VALUE_{count}", value, False))
+        count += 1
+    env.append(("GIT_CONFIG_COUNT", str(count), False))
+
+
 #: Sourced by every ``bash -c`` (BASH_ENV), which is how a harness runs its
 #: commands: at the session's memory limit the kernel then kills what the agent
 #: started before the agent, also when many small processes fill the limit.
@@ -3268,6 +3289,8 @@ def prepare_launch(
     if shim_env and github_via_dashboard:
         for k, v in github_redirect_env(github_repos, github_alias_hosts).items():
             env.append((k, v, False))
+    if any(str(target).endswith("/.git/worktrees:ro") for target in mounts.values()):
+        add_session_git_settings(env)      # a worktree of a shared clone is mounted
 
 
     # Base images have ENTRYPOINT=["claude", "--dangerously-skip-permissions"];
