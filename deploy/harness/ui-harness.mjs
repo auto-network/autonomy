@@ -367,16 +367,15 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
   // the new look shows it on the later steps only while the person waits for it.
   return js(person,`(async()=>{const r=await fetch('/api/network/remote-access/status',{cache:'no-store'});const b=await r.json();return (b.status||{}).origin||'';})()`);
 }
-// Step 6 of the onboarding, Software updates, ends the set-up: "Go to your
-// dashboard without a session" (no assistant is signed in here). It leads to
-// the front page, which is the whole app with its header; a front page
-// without one is the fault a new person would meet, so the run fails on it.
+// The end of the set-up. No assistant is signed in here, so step 3 is left by
+// "Go to your dashboard without a session" on the screen that offers the
+// agents. It leads to the front page, which is the whole app with its header; a
+// front page without one is the fault a new person would meet, so the run fails
+// on it.
 function finishSetup(person){
-  // The screens between the organization step and the last one.
-  for(const [screen,next] of [['welcome-steps-continue','welcome-updates-continue'],['welcome-updates-continue','welcome-step6-skip']])
-    if(js(person,`!!document.querySelector('[data-testid="${screen}"]')`))tap(person,`[data-testid="${screen}"]`,`[data-testid="${next}"], [data-testid="welcome-images-skip"]`);
-  // While the session images aren't ready the way out sits under them.
-  tap(person,'[data-testid="welcome-step6-skip"], [data-testid="welcome-images-skip"]',null);
+  // The list of steps stands between the organization step and the agents.
+  if(js(person,`!!document.querySelector('[data-testid="welcome-steps-continue"]')`))tap(person,'[data-testid="welcome-steps-continue"]','[data-testid="welcome-step6-skip"]');
+  tap(person,'[data-testid="welcome-step6-skip"]',null);
   for(let i=0;i<40;i++){
     command('sleep',['0.25']);
     try{if(js(person,'location.pathname')!=='/welcome')break;}catch{/* between two pages */}

@@ -71,24 +71,8 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   });
   withStep('alice','save organization-created-and-founded',()=>save('alice','organization-created-and-founded',browser('alice','snapshot','-i')));
   if(onboardingOnly){
-    withStep('alice','finish onboarding',()=>waitFor('alice','[data-testid="welcome-open-workspace"]','#create-org-error'));
+    withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
     withStep('alice','save onboarding-complete',()=>save('alice','onboarding-complete',browser('alice','snapshot','-i')));
-    // Step 3 starts the first session in Getting Started and lands on it
-    // (design of record graph://5f2f5a49-00d v11 §10.6).
-    withStep('alice','go to your workspace',()=>browser('alice','click','[data-testid="welcome-open-workspace"]'));
-    // The click navigates; the browser tool waits for the URL change itself
-    // (no in-page wait survives a navigation, and the harness record allows
-    // no polling loop). A refusal shows on the welcome page instead.
-    withStep('alice','first session page',()=>{
-      try{browser('alice','wait','--url','**/session/**');}
-      catch(error){
-        const refusal=js('alice',`(()=>{const e=document.querySelector('[data-testid="welcome-start-error"]');return e&&e.textContent.trim()||'';})()`);
-        throw new Error(refusal||String(error));
-      }
-      return waitFor('alice','[data-testid="session-header"]','.sv-error, [data-testid="session-error"]',20000);});
-    withStep('alice','save getting-started-session',()=>save('alice','getting-started-session',{
-      snapshot:browser('alice','snapshot','-i'),
-      session:js('alice',`(async()=>{const name=location.pathname.split('/').pop();const s=await (await fetch('/api/session/'+name)).json();return {path:location.pathname,tmux_name:name,project:s.project||s.session&&s.session.project||null,startup_state:s.startup_state||s.session&&s.session.startup_state||null,raw:JSON.stringify(s).slice(0,600)};})()`)}));
     evidence.status='passed';
   }else{
     withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
