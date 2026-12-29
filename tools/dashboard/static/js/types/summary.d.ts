@@ -128,7 +128,7 @@ export interface SummaryConfigV1 {
   min_interval_s?: number;
   /** Wait this long after a revision before rendering */
   debounce_s?: number;
-  /** Who reviews questions and updates: openrouter; compare = openrouter decides and the Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, with openrouter when it cannot */
+  /** Who reviews questions and updates: openrouter; compare = openrouter decides and the Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, with the fixed checks alone when it cannot, and never openrouter */
   review_on?: 'openrouter' | 'compare' | 'plan';
   /** What each organization is for, in the operator's words: {org: {text, said, goal?}}; said = where and when they said it; goal = {text, epic}: what it works towards now, and the task whose children are its parts. Never written by a job */
   aims?: Record<string, unknown>;

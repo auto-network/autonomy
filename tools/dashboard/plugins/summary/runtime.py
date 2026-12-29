@@ -785,7 +785,7 @@ def reviewer(org: str):
         return openrouter
     from tools.dashboard.plugins.summary import activity, plan_review
     if on == "plan":
-        return plan_review.PlanFirst(plan_review.PlanRenderer(), openrouter)
+        return plan_review.PlanRenderer()
     return plan_review.SideBySide(openrouter, plan_review.PlanRenderer(), activity.record_comparison,
                                   on_plan=activity.record_plan_call) if openrouter else None
 

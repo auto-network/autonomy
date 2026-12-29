@@ -283,7 +283,7 @@ def test_who_reviews_unreadable_means_no_model(org, monkeypatch):  # noqa: F811
     monkeypatch.setattr(librarian, "_credential_fn", lambda name: lambda: keys.get(name))
     assert runtime.reviewer(ORG) == "openrouter"                                    # never set: the default
     settings_ops.write_by_key("session.summary.config", 1, "default", {"review_on": "plan"}, org="personal")
-    assert isinstance(runtime.reviewer(ORG), plan_review.PlanFirst)
+    assert isinstance(runtime.reviewer(ORG), plan_review.PlanRenderer)
 
     def broken(*a, **k):
         raise OSError("database is locked")

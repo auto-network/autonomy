@@ -158,7 +158,7 @@ class SummaryConfigV1(SettingSchema):
     review_on: str = field(default="openrouter", enum=list(REVIEW_ON),
                            description="Who reviews questions and updates: openrouter; compare = openrouter decides and the "
                                        "Claude plan reviews the same ones beside it, on Activity; plan = the Claude plan, "
-                                       "with openrouter when it cannot")
+                                       "with the fixed checks alone when it cannot, and never openrouter")
     aims: dict = field(default_factory=dict,
                        description="What each organization is for, in the operator's words: {org: {text, said, goal?}}; said = "
                                    "where and when they said it; goal = {text, epic}: what it works towards now, and the "

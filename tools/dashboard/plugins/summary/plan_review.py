@@ -7,7 +7,8 @@ Three ways, by ``session.summary.config`` ``review_on``:
 * ``openrouter``: as before;
 * ``compare``: OpenRouter decides, the plan reviews the same text at the same
   time, and Activity shows both, so the switch can be judged on real ones;
-* ``plan``: the plan decides, and OpenRouter steps in when it cannot.
+* ``plan``: the plan alone. When it cannot, the fixed checks decide; nothing is
+  sent to OpenRouter.
 
 The account is the one the dashboard's own chooser picks for its jobs, and its
 sign-in is opened by the launcher's helper. It reaches the process in its
@@ -29,7 +30,7 @@ from tools.summaryview.contract import RenderResult, Usage
 
 logger = logging.getLogger(__name__)
 MODEL = "claude-haiku-5-5"
-TIMEOUT_S = 25                  # then OpenRouter; an ask shows after two minutes whatever happens
+TIMEOUT_S = 25                  # then the fixed checks; an ask shows after two minutes whatever happens
 TOKEN_FILE = "env.CLAUDE_CODE_OAUTH_TOKEN"
 
 
@@ -89,22 +90,6 @@ class PlanRenderer:
                            call_id=str(d.get("session_id") or ""))
         out.paid_by, out.account, out.cache_creation_tokens = "plan", account, made
         return out
-
-
-class PlanFirst:
-    """The plan decides; the other reviewer when it cannot."""
-
-    def __init__(self, plan, fallback) -> None:
-        self.plan, self.fallback = plan, fallback
-
-    def render(self, req) -> RenderResult:
-        try:
-            return self.plan.render(req)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("summary: review on the plan failed (%s); using OpenRouter", exc)
-            if self.fallback is None:
-                raise
-            return self.fallback.render(req)
 
 
 class SideBySide:
