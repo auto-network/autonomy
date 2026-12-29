@@ -11336,6 +11336,26 @@ def _message_echo_visible(before: str, after: str, message: str) -> bool:
     return bool(after.strip() and after.strip() != before.strip())
 
 
+#: How long a pasted message may take to show before it counts as lost and is
+#: pasted again. A slow computer draws it late, and every paste more is one more
+#: copy in what the assistant then reads.
+_PASTE_LOST_AFTER_S = 10.0
+
+
+def _paste_shows(before: str, after: str, message: str, harness: str) -> bool:
+    """Whether a paste that didn't show at the first look has arrived since.
+
+    Claude shows a short one word for word and a long one as "[Pasted text #1
+    +29 lines]". Its screen also changes by itself while it starts, so a mere
+    change proves nothing there, nor does what a resumed session had on it.
+    Of another harness that isn't known, and a change counts, as at the first
+    look."""
+    if harness not in ("", "claude"):
+        return _message_echo_visible(before, after, message)
+    was, now = re.sub(r"\s+", " ", before), re.sub(r"\s+", " ", after)
+    return any(now.count(c) > was.count(c) for c in ("[Pasted text", *_echo_candidates(message)) if c)
+
+
 def _inject_echo_verified(
     *,
     tmux_name: str,
@@ -11356,18 +11376,17 @@ def _inject_echo_verified(
             max(1.0, deadline - time.monotonic()))
         return
 
-    last_error = "paste echo was not visible"
+    def op_timeout() -> float:
+        return min(_LIFECYCLE_TMUX_OP_TIMEOUT_S, _remaining_step_timeout(deadline, "injecting"))
+
     while time.monotonic() < deadline:
-        op_timeout = min(
-            _LIFECYCLE_TMUX_OP_TIMEOUT_S,
-            _remaining_step_timeout(deadline, "injecting"),
-        )
-        before = _run_tmux_capture(tmux_name, timeout=op_timeout)
-        tmux_paste_checked_sync(tmux_name, message, timeout=op_timeout)
+        before = _run_tmux_capture(tmux_name, timeout=op_timeout())
+        tmux_paste_checked_sync(tmux_name, message, timeout=op_timeout())
+        lost_at = time.monotonic() + _PASTE_LOST_AFTER_S
         time.sleep(0.2)
-        after = _run_tmux_capture(tmux_name, timeout=op_timeout)
+        after = _run_tmux_capture(tmux_name, timeout=op_timeout())
         if _message_echo_visible(before, after, message):
-            tmux_enter_checked_sync(tmux_name, timeout=op_timeout)
+            tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
             return
         # Codex may accept a bracketed/multi-line paste into its composer
         # without rendering any of the pasted bytes in capture-pane until the
@@ -11383,11 +11402,18 @@ def _inject_echo_verified(
                 "submitting once tmux=%s",
                 tmux_name,
             )
-            tmux_enter_checked_sync(tmux_name, timeout=op_timeout)
+            tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
             return
-        last_error = "paste echo was not visible"
-        time.sleep(0.5)
-    raise TimeoutError(f"injecting timed out: {last_error}")
+        # Not there yet: it is looked for until it counts as lost. The last
+        # look stands right before the next paste.
+        while time.monotonic() < min(lost_at, deadline):
+            time.sleep(0.2)
+            after = _run_tmux_capture(tmux_name, timeout=op_timeout())
+            if _paste_shows(before, after, message, harness):
+                tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
+                return
+        logger.warning("session_lifecycle: the paste never showed tmux=%s", tmux_name)
+    raise TimeoutError("injecting timed out: paste echo was not visible")
 
 
 def _run_cleanup_step(
