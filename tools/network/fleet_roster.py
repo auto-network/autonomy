@@ -397,6 +397,13 @@ def current_roster(personal_root_pub: str, *, org=None) -> dict[str, RosterEntry
     return resolve(load_entries(org=org), anchor_root_pub=personal_root_pub)
 
 
+def ever_enrolled(personal_root_pub: str, *, org=None) -> set[str]:
+    """The key of every computer that is or was the person's: what a removed
+    one wrote stays theirs. Never a list of who may do something."""
+    return {e.machine_pub for e in load_entries(org=org)
+            if e.kind == EntryKind.ENROLL and e.personal_root_pub == personal_root_pub}
+
+
 def own_entry(
     machine_id: str, *, anchor_root_pub: str, org=None
 ) -> RosterEntry | None:

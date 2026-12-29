@@ -47,14 +47,21 @@ SYNOPSIS = {
 @append_only_log(key="serving_pub", strict=True, permanent=True)
 @signer("persona")
 class OrgEndedComputerV1(SettingSchema):
-    """One removed computer, keyed by the key it used in this organization."""
+    """One removed computer, keyed by the key it showed in this organization."""
 
     set_id = ENDED_COMPUTER_SET_ID
     schema_revision = ENDED_COMPUTER_REVISION
 
     ended_at: str = field(required=True, description="ISO-8601 UTC time of the removal.")
+    writer: str | None = field(default=None, description=(
+        "The key under which that computer's entries stand in the "
+        "organization's store, where it isn't the key of this row. What it "
+        "wrote stays its member's."))
 
     @classmethod
     def validate_keyed(cls, key: Any, payload: Any) -> None:
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             raise SchemaValidationError(f"{cls.__name__}: the key is a public key, 64 lowercase hex")
+        writer = payload.get("writer") if isinstance(payload, dict) else None
+        if writer is not None and (not isinstance(writer, str) or not _KEY.fullmatch(writer)):
+            raise SchemaValidationError(f"{cls.__name__}: writer is a public key, 64 lowercase hex")

@@ -875,7 +875,7 @@ def _link_requirements(org, source_id: str, grant_id: str):
     root_pub = fleet_tunnel_server._personal_root_pub()
     if own_persona is None or root_pub is None:
         return None
-    own_machines = set(fleet_roster.current_roster(root_pub))
+    own_machines = fleet_roster.ever_enrolled(root_pub)
     conn = FleetSyncConnection(str(_org_db_path(org)))
     try:
         return link_requirements(

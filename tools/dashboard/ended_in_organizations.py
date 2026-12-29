@@ -44,6 +44,16 @@ def _keep(machine_id: str, genesis_id: str, key: str) -> None:
     settings_ops.upsert_by_key(ENDED_IN_SET_ID, ENDED_IN_REVISION, f"{machine_id}:{genesis_id}", {"key": key}, org=None)
 
 
+def _writer(machine_id: str) -> dict:
+    """The key under which that computer wrote, by the person's roster."""
+    from tools.network import fleet_roster, fleet_tunnel_server
+
+    root_pub = fleet_tunnel_server._personal_root_pub()
+    keys = {e.machine_pub for e in fleet_roster.load_entries(org=None)
+            if e.machine_id == machine_id and e.personal_root_pub == root_pub}
+    return {"writer": keys.pop()} if len(keys) == 1 else {}
+
+
 def organizations() -> dict:
     return {"organizations": [{"scope": t["scope"], "genesis_id": t["genesis_id"]} for t in _targets().values()]}
 
@@ -61,6 +71,7 @@ def records(machine_id: str, keys: dict) -> dict:
         raise ValueError("machine_id must be 64 lowercase hex, and keys an object")
     if machine_id == machine_boot.machine_id(org="machine"):
         raise ValueError("this is the computer you are using")
+    writer = _writer(machine_id)
     targets, own = _targets(), {s: c.machine_pub for s, c in org_sync_channels.provider()().items()}
     sign, done, failed = [], [], {}
     for scope, key in keys.items():
@@ -75,7 +86,7 @@ def records(machine_id: str, keys: dict) -> dict:
                 continue
             pending = settings_ops.prepare_persona_write(
                 ENDED_COMPUTER_SET_ID, ENDED_COMPUTER_REVISION, key,
-                {"ended_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, org=scope)
+                {"ended_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **writer}, org=scope)
         except Exception as exc:  # noqa: BLE001 - one organization's trouble is not the others'
             logger.warning("removed computer: no record for %r", scope, exc_info=True)
             failed[scope] = str(exc)
