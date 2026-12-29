@@ -216,8 +216,13 @@ def test_requests_cancelled_as_soon_as_they_are_sent_leave_their_places_free():
         try:
             for _ in range(2 * local_stream.MAX_IN_FLIGHT):
                 await (await b.stream(b"left at once")).cancel()
+            # One request read after them all, answered or refused, then a
+            # moment for the cancelled tasks to end.
+            await b.request(b"read last", 5)
+            async with asyncio.timeout(5):
+                while a.serving.in_flight:
+                    await asyncio.sleep(0.01)
             assert await b.request(b"next", 5) == b"done"
-            assert a.serving.in_flight == {}
         finally:
             await _stop(a, b, tasks)
 
