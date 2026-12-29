@@ -17,28 +17,28 @@ function setup() {
   return { page, ids };
 }
 
-test('off at first: every session is listed, as before', () => {
+test('all at first: every session is listed, as before', () => {
   const { page, ids } = setup();
-  assert.equal(page.kindOn, false);
+  assert.equal(page.kind, 'all');
   assert.equal(ids().length, 5);
-  assert.deepEqual(Array.from(page.kindOptions, (o) => o.l), ['Active', 'Working', 'Idle']);
+  assert.deepEqual(Array.from(page.kindOptions, (o) => o.l), ['All', 'Active', 'Working', 'Idle']);
 });
 
 test('Active is what works now, Working also what did lately, Idle the rest', () => {
   const { page, ids } = setup();
-  page.showKind('active', true);
+  page.showKind('active');
   assert.deepEqual(ids(), ['runs-a-tool', 'thinks']);
-  page.showKind('working', true);
+  page.showKind('working');
   assert.deepEqual(ids(), ['just-now', 'runs-a-tool', 'thinks']);
-  page.showKind('idle', true);
+  page.showKind('idle');
   assert.deepEqual(ids(), ['long-ago', 'never']);
-  page.showKind('idle', false);
+  page.showKind('all');
   assert.equal(ids().length, 5);
 });
 
 test('a session changes its place with its state and with the clock', () => {
   const { page, ids } = setup();
-  page.showKind('idle', true);
+  page.showKind('idle');
   page.interactive.find((s) => s.session_id === 'long-ago').activity_state = 'thinking';
   assert.deepEqual(ids(), ['never']);
   page.kindNow += 120;
@@ -47,16 +47,15 @@ test('a session changes its place with its state and with the clock', () => {
 
 test('the choice stays when one comes back to the page', () => {
   const { page } = setup();
-  page.showKind('working', true);
+  page.showKind('working');
   const again = page.__again();
   assert.notEqual(again, page);
-  assert.equal(again.kindOn, true);
   assert.equal(again.kindLabel, 'Working');
 });
 
 test('an empty list names the kind', () => {
   const { page } = setup();
   assert.equal(page.activeEmptyMessage(), 'No active sessions');
-  page.showKind('idle', true);
+  page.showKind('idle');
   assert.equal(page.activeEmptyMessage(), 'No idle sessions');
 });

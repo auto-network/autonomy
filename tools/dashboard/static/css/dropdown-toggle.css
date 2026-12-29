@@ -321,22 +321,28 @@
   }
 }
 
-/* Which sessions are listed: the sort's look in two halves, one that turns the choice on
-   and off and one that opens it. The app rounds every button of a page (app-theme.css). */
-.kind-filter > button { display: inline-flex; align-items: center; min-height: 24px; background: var(--color-gray-800); border: 1px solid var(--color-gray-700); color: var(--color-gray-300); font-size: 11px; font-weight: 500; line-height: 1; cursor: pointer; }
-.kind-filter > button:hover { background: var(--color-gray-700); }
-.kind-filter > button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
-.kind-filter > .kind-toggle { gap: 6px; padding: 0 9px 0 11px; border-right: 0; border-radius: 14px 0 0 14px !important; }
-.kind-filter > .kind-open { align-self: stretch; padding: 0 10px 0 8px; border-radius: 0 14px 14px 0 !important; }
-.kind-toggle svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.kind-filter.is-on > button { background: var(--color-indigo-400); border-color: var(--color-indigo-400); color: var(--color-gray-950); }
-.kind-filter.is-on > .kind-open { border-left-color: color-mix(in oklab, var(--color-gray-950) 25%, transparent); }
-.kind-filter .sort-menu { left: 0; right: auto; }
+/* The heading of the live sessions with its controls: one line at every
+   width, so that the list below stays where it is. Where it gets tight the sort's own
+   name is cut first. */
+.sessions-line { flex-wrap: nowrap; min-width: 0; }
+.sessions-line .active-sort-controls { min-width: 0; }
+.sessions-line .sort-wrap:not(.kind-filter) { min-width: 0; }
+.sessions-line .sort-toggle { min-width: 0; }
+.sessions-line .sort-toggle-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; margin: -0.2em 0; }      /* room for a y, and the line no taller */
+
+/* Which sessions are listed: one button with the sort's look. */
+.kind-filter { flex: none; }
+.kind-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative; min-width: 44px; height: 28px; padding: 0 10px; background: var(--color-gray-800); border: 1px solid var(--color-gray-700); color: var(--color-gray-300); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
+.kind-button::after { content: ''; position: absolute; inset: -9px -1px; }      /* the finger has 46 px */
+.kind-button:hover { background: var(--color-gray-700); }
+.kind-button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.kind-button svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.kind-button.is-on { background: var(--color-indigo-400); border-color: var(--color-indigo-400); color: var(--color-gray-950); }
+.kind-filter .sort-menu { right: 0; left: auto; }
 .kind-filter .sort-option { width: 100%; min-height: 32px; font-size: 13.5px; border-radius: 4px !important; }
+@media (min-width: 768px) { .kind-filter .sort-menu { left: 0; right: auto; } }
 @media (max-width: 767px) {
-  /* Beside the heading there is room for some choices only: the line would jump. */
-  .sessions-title { flex: 0 0 100%; }
-  .kind-filter > button { position: relative; min-height: 26px; font-size: 12px; }
-  .kind-filter > button::before { content: ''; position: absolute; inset: -9px 0; }
-  .kind-filter .sort-option { min-height: 42px; }
+  .sessions-line { gap: 8px; }
+  .sessions-line .sort-toggle-label { display: none; }
+  .kind-filter .sort-option { min-height: 44px; }
 }

@@ -964,6 +964,37 @@ class TestPageGutterAndRowAlignment:
         for centers in rows:
             assert max(centers) - min(centers) <= 0.5, f"Row controls are misaligned: {centers}"
 
+    def test_heading_sort_and_filter_share_one_line_on_a_phone(self, h):
+        """One line for every sort and choice, and one tap opens the choice."""
+        ab_raw("set", "viewport", "390", "844")
+        rows = ab_eval_until("""
+            var line = document.querySelector('.sessions-line');
+            if (!line) return null;
+            var page = Alpine.$data(line), out = [];
+            page.activeSortOptions.forEach(function (sort) { page.kindOptions.forEach(function (kind) {
+              page.activeSort = sort.k; page.showKind(kind.k);
+              out.push([sort.k, kind.k]);
+            }); });
+            page.activeSort = 'lastActivity'; page.showKind('working');
+            return out;
+        """, lambda r: r is not None)
+        assert len(rows) == 20
+        line = ab_eval_until("""
+            var line = document.querySelector('.sessions-line'), name = line.querySelector('[data-testid="kind-name"]');
+            if (!name.offsetWidth || name.textContent !== 'Working') return null;      // the longest case
+            var parts = Array.from(line.querySelectorAll('h2, button')).filter(function (e) { return e.offsetWidth; })
+              .map(function (e) { return e.getBoundingClientRect(); });
+            return {centers: parts.map(function (b) { return b.top + b.height / 2; }), right: Math.max.apply(null, parts.map(function (b) { return b.right; })), wide: innerWidth};
+        """, lambda r: r is not None)
+        assert max(line["centers"]) - min(line["centers"]) <= 1, line
+        assert line["right"] <= line["wide"] - 8, line
+        opened = ab_eval("""
+            var page = Alpine.$data(document.querySelector('.sessions-line')); page.showKind('all');
+            document.querySelector('[data-testid="kind-button"]').click(); return true;
+        """)
+        assert opened
+        ab_eval_until("return document.querySelector('[data-testid=\"kind-menu\"]').offsetWidth;", bool)
+
 
 class TestMachineFilter:
     """The toolbar's machine picker lists machines running live sessions and

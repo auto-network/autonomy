@@ -46,9 +46,9 @@
   // Stat formatters live in /static/js/lib/session-stats.js (window.SessionStats)
   // so the session-viewer can reuse them. Thin aliases keep Alpine-scoped callsites
   // identical.
-  // Which sessions the list shows (the button beside the sort). Off on every load of the
+  // Which sessions the list shows (the button beside the sort). All on every load of the
   // app; it stays while one goes to a session and back, so it is kept outside the page.
-  var _shownKind = { on: false, kind: 'active' };
+  var _shownKind = 'all';
   var WORKING_SECONDS = 15 * 60;
 
   function _turnsStr(s) { return window.SessionStats.turnsStr(s); }
@@ -1106,24 +1106,23 @@
       // now, as the pulsing dot of its card says. Working: also what was active in the
       // last 15 minutes. Idle: every other one.
       kindOptions: [
+        {k: 'all',     l: 'All'},
         {k: 'active',  l: 'Active'},
         {k: 'working', l: 'Working'},
         {k: 'idle',    l: 'Idle'},
       ],
-      kindOn: _shownKind.on,
-      kind: _shownKind.kind,
+      kind: _shownKind,
       kindNow: Date.now() / 1000,
       get kindLabel() {
         var kind = this.kind;
         return this.kindOptions.find(function(o) { return o.k === kind; }).l;
       },
-      showKind(kind, on) {
-        this.kind = _shownKind.kind = kind;
-        this.kindOn = _shownKind.on = on;
+      showKind(kind) {
+        this.kind = _shownKind = kind;
         this.kindNow = Date.now() / 1000;
       },
       _matchesKind(s) {
-        if (!this.kindOn) return true;
+        if (this.kind === 'all') return true;
         var active = !!s.is_live && (s.attention || s.activity_state || 'idle') !== 'idle';
         if (this.kind === 'active') return active;
         var working = active || this.kindNow - (s.last_activity || 0) <= WORKING_SECONDS;
@@ -1425,7 +1424,7 @@
       },
 
       activeEmptyMessage() {
-        var none = this.kindOn ? 'No ' + this.kindLabel.toLowerCase() + ' sessions' : 'No active sessions';
+        var none = this.kind === 'all' ? 'No active sessions' : 'No ' + this.kindLabel.toLowerCase() + ' sessions';
         if (!this.searchActive) return none;
         return none + ' matching \u201c' + this.searchQuery + '\u201d';
       },
