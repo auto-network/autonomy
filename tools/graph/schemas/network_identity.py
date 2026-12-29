@@ -53,6 +53,7 @@ from .registry import (
     field,
     home,
     keyed_per_entity,
+    own_computers_only,
     singleton,
     vaulted,
 )
@@ -211,7 +212,15 @@ def _require_iso_ts(payload: dict, key: str, cls_name: str) -> str:
 #: passing state="raw" by hand is a convention; a band is enforced at
 #: write, at promote, and at the federated read, each of which fails
 #: independently.
+#:
+#: Own-computers-only: the row seals the org root to owner_kem_pub, a recipient
+#: key derived from the owner's PERSONAL root (see the class docstring and the
+#: sealed_org_root entry in tools/network/keyreg/registry.yaml). It is the
+#: owner's own secret, sealed to their own key; no other member needs it.
+#: @own_computers_only keeps it off the member surface (the MEMBER projection is
+#: derived from the marked sets).
 @home("organization")
+@own_computers_only
 @publication_band(max="raw")
 @singleton(key="default")
 class NetworkOrgKeyV2(SettingSchema):

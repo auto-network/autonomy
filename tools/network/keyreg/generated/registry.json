@@ -308,9 +308,9 @@
       "code": [
         "tools/dashboard/network_routes.py:post_sealed_org_key"
       ],
-      "description": "The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row does not replicate, so a joiner never holds it.",
+      "description": "The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row is @own_computers_only, so it goes to no other member; a joiner never holds it.",
       "home": "the actor's machine",
-      "store": "NETWORK_ORG_KEY_SET_ID Setting (not replicated)"
+      "store": "NETWORK_ORG_KEY_SET_ID Setting (@own_computers_only \u2014 goes to no other member)"
     },
     "serve_cert": {
       "code": [

@@ -1381,8 +1381,10 @@ _HOST_READABLE_CACHE: tuple[int, frozenset[str]] = (-1, frozenset())
 
 def own_computers_only(target: type) -> type:
     """Schema decorator: rows of this organization set are a person's own
-    words to or from their sessions. They synchronize between that person's
-    computers and never go to another member's (the MEMBER projection,
+    words to or from their sessions, or a secret of theirs that only their own
+    computers open (the org root key, sealed to a key re-derivable from their
+    personal root). They synchronize between that person's computers and never
+    go to another member's (the MEMBER projection,
     ``tools/network/fleet_sync/projection.py``, is derived from this)."""
     target._own_computers_only = True
     return target

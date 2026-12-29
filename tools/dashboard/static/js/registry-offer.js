@@ -227,10 +227,9 @@
     return (await offer(opts)) === 'chosen';
   }
 
-  // An organization's own key stays on the computer it was created on, and only
-  // it can register the organization. From there the registration reaches the
-  // person's other computers by itself. Unreadable: the offer goes on, and a
-  // failure shows as one.
+  // An organization's own key is registered only on a computer that already
+  // holds it; it is sealed to the owner's personal root and goes to no other
+  // member. Unreadable: the offer goes on, and a failure shows as one.
   async function createdElsewhere(org) {
     try {
       var response = await deps.fetch('/api/network/org-key?org=' + encodeURIComponent(org),

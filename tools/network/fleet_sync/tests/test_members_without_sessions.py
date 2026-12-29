@@ -15,6 +15,7 @@ import pytest
 
 from tools.graph.db import GraphDB
 from tools.graph.models import Attachment, Derivation, Source, Thought
+from tools.graph.schemas.network_identity import NETWORK_ORG_KEY_SET_ID
 from tools.network.fleet_sync.blob_transport import BlobReceiver, encode_blob_request
 from tools.network.fleet_sync.materialize import ContentAddressedBlobStore
 from tools.network.fleet_sync.tests.test_org_channel_routing import Member, _has, _insert
@@ -158,6 +159,32 @@ def test_what_one_writes_on_the_front_page_stays_too(tmp_path, seeded):
         assert {r[0] for r in conn.execute("SELECT set_id FROM settings")} == {"autonomy.workspace"}
 
 
+@pytest.mark.parametrize("seeded", [True, False], ids=["changes", "the first, whole one"])
+def test_the_sealed_org_root_key_goes_to_no_other_member(tmp_path, seeded):
+    """The org-key row is @home("organization") because the org root it carries
+    is an org fact, but it is sealed to the owner's own key and is the owner's
+    secret. Like a person's session words it is @own_computers_only, so it
+    reaches no other member's computer, whether that computer asks for changes
+    or for the whole copy, and it is not kept refused in that member's
+    quarantine either."""
+    ann, bob = KeyPair.generate(), KeyPair.generate()
+    members = [ann.public_hex, bob.public_hex]
+    home, friend = Member(tmp_path, "home", ann, members), Member(tmp_path, "friend", bob, members, seeded=seeded)
+    db = GraphDB(home.alpha)
+    try:
+        _insert_setting(db.conn, identity="org-key", set_id=NETWORK_ORG_KEY_SET_ID, key="pelican-org-key", state="raw")
+        _insert_setting(db.conn, identity="ws", set_id="autonomy.workspace", key="workshop", state="raw")
+        db.conn.commit()
+    finally:
+        db.close()
+    _from(friend, home)
+    # _everything scans every table, settings and fleet_sync_quarantine alike:
+    # the row is neither accepted as a setting nor kept whole, refused, there.
+    assert "pelican-org-key" not in _everything(friend)
+    with sqlite3.connect(friend.alpha) as conn:
+        assert {r[0] for r in conn.execute("SELECT set_id FROM settings")} == {"autonomy.workspace"}
+
+
 def test_the_process_that_serves_others_knows_the_plugins_sets():
     """It runs no plugin. Not knowing what a set declares, it would send it."""
     goes = set(subprocess.run(
@@ -178,7 +205,7 @@ autonomy.commit.policy autonomy.disclosure.verdict autonomy.github.ci-source aut
 autonomy.github.gh-rule autonomy.host.usage autonomy.job.definition autonomy.job.run autonomy.landing.request
 autonomy.network.binding autonomy.network.ledger-projection autonomy.network.ledger-state
 autonomy.network.link-channel-key autonomy.network.link-grant autonomy.network.membership-checkpoint
-autonomy.network.namespace-reservation autonomy.network.org-key autonomy.network.serve-cert
+autonomy.network.namespace-reservation autonomy.network.serve-cert
 autonomy.network.serve-zone autonomy.network.service-auth autonomy.network.service-auth-secret
 autonomy.network.service-target autonomy.org autonomy.org.bootstrap-allowlist autonomy.org.capability.install
 autonomy.org.capability.primer autonomy.org.fleet-reachability autonomy.org.harness.account
