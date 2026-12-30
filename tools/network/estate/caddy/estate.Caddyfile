@@ -35,6 +35,22 @@
 	request_body @bounded {
 		max_size 8MB
 	}
+	# A registration is a few keys and a policy.
+	@registration {
+		method POST
+		path /v1/orgs /v1/orgs/
+	}
+	request_body @registration {
+		max_size 64KB
+	}
+	# Not in use yet: the listing directory, attestations, and the witness log
+	# by request. Nothing is added to them from outside until they are used.
+	# Reading, and taking a listing back, stay.
+	@notyet {
+		method POST
+		path /v1/listings /v1/listings/ /v1/attestations /v1/attestations/ /v1/orgs/*/topics/*/witness /v1/orgs/*/topics/*/witness/
+	}
+	respond @notyet "not in use yet" 503
 	reverse_proxy 127.0.0.1:8477 {
 		# A reload cuts every open connection unless told otherwise. They live
 		# on until the registry or the other side ends them: who is revoked or

@@ -161,3 +161,18 @@ def test_log_retention_is_at_most_fourteen_days():
     kept = int(re.search(r"(?m)^MaxRetentionSec=(\d+)day$", text).group(1))
     file_open = int(re.search(r"(?m)^MaxFileSec=(\d+)day$", text).group(1))
     assert kept + file_open <= 14
+
+
+def test_what_is_not_in_use_yet_takes_no_new_entries_and_a_registration_is_small():
+    """Refused at the edge, for every hostname; reading and delisting pass."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    edge = text[text.index("(registry_edge) {"):text.index("# registry.auto.network: automatic")]
+    matchers = {name: body.split("\n") for name, body in re.findall(r"(?m)^\t@(\w+) \{\n(.*?)\n\t\}", edge, re.S)}
+    paths = {name: [path for line in lines if line.split()[0] == "path" for path in line.split()[1:]]
+             for name, lines in matchers.items()}
+    for name, wanted in (("notyet", ["/v1/listings", "/v1/attestations", "/v1/orgs/*/topics/*/witness"]),
+                         ("registration", ["/v1/orgs"])):
+        assert "\t\tmethod POST" in matchers[name]
+        assert paths[name] == [path for each in wanted for path in (each, each + "/")]
+    assert '\trespond @notyet "not in use yet" 503\n' in edge
+    assert "\trequest_body @registration {\n\t\tmax_size 64KB\n\t}\n" in edge
