@@ -3704,15 +3704,15 @@ def _check_duplicate_note(db, content: str) -> None:
 
 
 def note_visible_to(org: str | None, publication_state: str | None) -> str:
-    """Who can see a note, in words, as the copying between computers and the
-    reads across organizations have it: every member of an organization gets
-    each of its notes in any state, and other organizations the public ones.
-    Links to a single note aren't counted."""
+    """Who gets a note, in words, and apart from that who else may read it on
+    this person's computers. Every member of an organization gets each of its
+    notes in any state. A published one is read by the person's sessions in
+    other organizations, and is marked for followers. Links aren't counted."""
     public = publication_state in PEER_VISIBLE_STATES
     if not org or org == "personal":
-        return "only you, in all your organizations" if public else "only you"
-    members = f"every member of {org}"
-    return f"{members}, and other organizations" if public else members
+        return "only you." + (" Your sessions in all your organizations can read it." if public else "")
+    return f"every member of {org}." + (
+        " Your sessions in other organizations can read it, and it is marked for followers." if public else "")
 
 
 def create_note(

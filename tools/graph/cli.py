@@ -4414,9 +4414,9 @@ _SHOW_IT = ("  If this is about a screen, show it: add `![what it shows]({1})` w
 
 
 def _say_visible_to(result: dict) -> None:
-    """Who can see the note, at every write. An older dashboard doesn't say."""
+    """Who gets the note, at every write. An older dashboard doesn't say."""
     if result.get("visible_to"):
-        print(f"  Visible to: {result['visible_to']}")
+        print(f"  Who gets this: {result['visible_to']}")
 
 
 def _say_warnings(result: dict) -> None:

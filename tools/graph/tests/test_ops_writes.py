@@ -300,13 +300,14 @@ def test_create_note_with_provenance_edge(orgs_root):
 # ── update_note ──────────────────────────────────────────────
 
 
-def test_a_note_says_who_can_see_it_at_every_write(orgs_root):
+def test_a_note_says_who_gets_it_at_every_write(orgs_root):
     GraphDB.create_org_db("anchore").close()
     GraphDB.create_org_db("personal", type_="personal").close()
 
     for org, before, after in (
-        ("anchore", "every member of anchore", "every member of anchore, and other organizations"),
-        ("personal", "only you", "only you, in all your organizations"),
+        ("anchore", "every member of anchore.", "every member of anchore. Your sessions in other "
+         "organizations can read it, and it is marked for followers."),
+        ("personal", "only you.", "only you. Your sessions in all your organizations can read it."),
     ):
         note = ops.create_note(f"a draft of {org}", org=org)
         assert note["visible_to"] == before

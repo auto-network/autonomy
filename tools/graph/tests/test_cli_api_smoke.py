@@ -802,7 +802,7 @@ def test_cmd_note_routes_through_api(
     graph_cli.cmd_note(args)
     out = capsys.readouterr().out
     assert "Note saved" in out
-    assert "  Visible to: every member of autonomy\n" in out
+    assert "  Who gets this: every member of autonomy.\n" in out
     GraphDB.close_all_pooled()
     db = GraphDB.open_org_db("autonomy", mode="rw")
     try:
@@ -897,7 +897,7 @@ def test_cmd_note_update_routes_through_api(
     graph_cli.cmd_note_update(args)
     out = capsys.readouterr().out
     assert "Note updated" in out
-    assert "  Visible to: every member of autonomy" in out
+    assert "  Who gets this: every member of autonomy." in out
     db = GraphDB.open_org_db("autonomy", mode="ro")
     try:
         row = db.conn.execute(
