@@ -1,6 +1,6 @@
-"""Designs and decks on another computer: the operator's own computers and
-their organization's sessions read them there, another member finds what
-somebody finds who asks for a design that doesn't exist."""
+"""Designs, decks and the task tracker on another computer: the operator's own
+computers and their organization's sessions use them there, another member
+finds what somebody finds who asks for what doesn't exist."""
 from __future__ import annotations
 
 import asyncio
@@ -31,11 +31,15 @@ READS = {
     "/api/design/{id}": server.api_design_poll,
     "/api/design/{id}/full": server.api_design_get,
 }
+TRACKER = {
+    "GET /api/bead/{id}": server.api_bead_show, "GET /api/bead/{id}/deps": server.api_bead_deps,
+    "GET /api/bead/{id}/tree": server.api_bead_tree, "GET /api/beads/list": server.api_beads_list,
+    "GET /api/beads/ready": server.api_beads_ready, "GET /api/beads/search": server.api_beads_search,
+    "POST /api/beads/bd": server.api_beads_bd, "POST /api/graph/bead": server.api_graph_bead,
+}
 LIST = "/api/design-studio/designs"
 #: What another member's computer may ask as well, for the whole organization.
 ANSWERS_A_MEMBER = {
-    "GET /api/bead/{id}", "GET /api/bead/{id}/deps", "GET /api/bead/{id}/tree", "GET /api/beads/list",
-    "GET /api/beads/ready", "GET /api/beads/search", "POST /api/beads/bd", "POST /api/graph/bead",
     "GET /api/landing", "POST /api/landing", "POST /api/landing/{request_id}/{action}",
     "GET /api/software/running", "POST /api/crosstalk/send",
     "GET /api/graph/attention/local",            # refuses a member itself (operator_words.not_ours)
@@ -47,16 +51,18 @@ def _app():
     async def no_bearer(_token):
         return None
 
-    return Starlette(routes=[Route(path, endpoint) for path, endpoint in READS.items()],
+    return Starlette(routes=[*(Route(path, endpoint) for path, endpoint in READS.items()),
+                             *(Route(name.split()[1], endpoint, methods=[name.split()[0]])
+                               for name, endpoint in TRACKER.items())],
                      middleware=[Middleware(api_auth.ApiIdentityMiddleware, authenticate_bearer=no_bearer,
                                             verify_cookie=lambda _c: None, cookie_name="c")])
 
 
-def _ask(route: str, design: str, caller) -> tuple[int, bytes]:
+def _ask(route: str, design: str, caller, method: str = "GET") -> tuple[int, bytes]:
     """The status and the body of the reply, through the real dispatch."""
     async def run():
         reply = await remote_api.dispatch(
-            _app(), {"method": "GET", "path": route.partition("{")[0] + design + route.partition("}")[2]
+            _app(), {"method": method, "path": route.partition("{")[0] + design + route.partition("}")[2]
                      if "{" in route else route}, caller)
         assert not isinstance(reply, dict), reply
         messages = aiter(reply)
@@ -101,6 +107,62 @@ def test_a_session_of_another_organization_goes_on_finding_nothing(design, route
     assert b"pelican" not in body and (status == 404 or json.loads(body)["designs"] == [])
 
 
+@pytest.mark.parametrize("name", TRACKER)
+def test_the_task_tracker_answers_a_member_as_if_there_were_none(name, monkeypatch, tmp_path):
+    from starlette.responses import JSONResponse
+
+    from tools import data_paths
+
+    reached = []
+
+    async def handler_runs(_request):
+        reached.append(name)
+        return JSONResponse({"tasks": "pelican"})
+    method, route = name.split()
+    monkeypatch.setattr(server.beads_home, "forward_if_elsewhere", handler_runs)
+    asked = _ask(route, "auto-abcde", MEMBER, method)
+    assert asked[0] == 404 and reached == []
+    for caller in (OWN, OWN_SESSION):
+        assert b"pelican" in _ask(route, "auto-abcde", caller, method)[1]
+    assert len(reached) == 2
+    if route == "/api/bead/{id}/tree":           # the answer of a computer that keeps none
+        async def here(_request):
+            return None
+        monkeypatch.setattr(server.beads_home, "forward_if_elsewhere", here)
+        monkeypatch.setattr(data_paths, "org_beads_dir", lambda _org: None)
+        monkeypatch.delenv("DASHBOARD_MOCK", raising=False)
+        assert _ask(route, "auto-abcde", OWN_SESSION, method) == asked
+
+
+@pytest.mark.parametrize("name", TRACKER)
+@pytest.mark.parametrize("owner, finds", [(None, True), ("ab" * 32, False)], ids=["my session", "a member's session"])
+def test_a_session_that_runs_here_for_a_member_finds_no_tracker(name, owner, finds, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from tools.dashboard import session_visibility
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.tests.test_remote_api_authority import Principal, _org
+
+    class Reached(Exception):
+        pass
+
+    def reached(_org_slug):
+        raise Reached
+    monkeypatch.setattr(dashboard_db, "get_session", lambda _name: {"owner_persona": owner})
+    monkeypatch.setattr(session_visibility, "own_personas", lambda _org_slug: frozenset())
+    monkeypatch.setattr(server.beads_home, "elsewhere", reached)       # the next step for one that goes on
+    method, route = name.split()
+    monkeypatch.setattr(Principal, "principal", _org("alpha"))
+    with TestClient(Starlette(routes=[Route(route, TRACKER[name], methods=[method])],
+                              middleware=[Middleware(Principal)])) as client:
+        ask = lambda: client.request(method, route.replace("{id}", "auto-abcde"))  # noqa: E731
+        if finds:
+            with pytest.raises(Reached):
+                ask()
+        else:
+            assert (ask().status_code, ask().json()) == (404, {"error": server.beads_home.NO_TRACKER})
+
+
 def _open_to_members() -> dict[str, remote_api.RemoteRule]:
     """Every route that another member's computer reaches without naming a
     session and without the check that this one offers to run sessions."""
@@ -123,5 +185,5 @@ def test_every_route_that_a_member_reaches_is_decided_on():
     belongs to those that answer a member with a 404."""
     found = _open_to_members()
     closed = {name for name, rule in found.items() if rule.missing_for_members is not None}
-    assert closed == {f"GET {path}" for path in READS}
+    assert closed == {f"GET {path}" for path in READS} | set(TRACKER)
     assert set(found) - closed == ANSWERS_A_MEMBER

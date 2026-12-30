@@ -1058,6 +1058,10 @@ _BD_FLAGS = {
                      "--no-cycle-check": _B},
     ("dep", "remove"): {}, ("dep", "list"): {}, ("dep", "relate"): {}, ("dep", "cycles"): {},
 }
+#: An organization's tasks stay on the computer that keeps them: its owner's
+#: computers and sessions use them, and another member's computer gets the
+#: answer of one that keeps none (:func:`_beads_request_dir`).
+_NO_TRACKER = beads_home.NO_TRACKER
 BD_PASSTHROUGH_WRITE = frozenset({"create", "update", "close", "reopen", "comment",
                                   "comments", "label", "dep"})
 _BD_MAX_ARGS, _BD_MAX_BYTES = 64, 256 * 1024
@@ -1116,7 +1120,7 @@ def _bd_args_refusal(args) -> "str | None":
     return _bd_command(args)[1]
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_beads_bd(request):
     """POST /api/beads/bd -- ``{"args": [...], "stdin"?: str}``: run one `bd`
     command against the caller organization's tracker, wherever it lives
@@ -1166,7 +1170,7 @@ async def api_beads_bd(request):
                          "rc": rc})
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_beads_ready(request):
     # The caller organization's tracker may live on another machine
     # (autonomy.beads.tracker-home): run this there.
@@ -1192,7 +1196,7 @@ def _beads_request_dir(request):
     from tools.data_paths import org_beads_dir
     bd_dir = org_beads_dir(org)
     if org is not None and bd_dir is None:
-        return None, JSONResponse({"error": "no bead tracker for this organization"},
+        return None, JSONResponse({"error": _NO_TRACKER},
                                   status_code=404)
     return ({"beads_dir": bd_dir} if bd_dir is not None else {}), None
 
@@ -1235,7 +1239,7 @@ async def _hydrate_bead_dependencies(rows, *, beads_dir=None):
         row["dependencies"] = grouped.get(row["id"], [])
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_beads_list(request):
     # The caller organization's tracker may live on another machine
     # (autonomy.beads.tracker-home): run this there.
@@ -1259,7 +1263,7 @@ async def api_beads_list(request):
     await _hydrate_bead_dependencies(rows, beads_dir=bd_dir)
     return JSONResponse(rows)
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_bead_show(request):
     # The caller organization's tracker may live on another machine
     # (autonomy.beads.tracker-home): run this there.
@@ -1277,7 +1281,7 @@ async def api_bead_show(request):
         return refused
     return JSONResponse(await run_cli_json(["bd", "show", bead_id, "--json"], **kwargs))
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_bead_tree(request):
     # The caller organization's tracker may live on another machine
     # (autonomy.beads.tracker-home): run this there.
@@ -1312,7 +1316,7 @@ def _blocking_bead_edges(value) -> list[dict]:
     ]
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_bead_deps(request):
     """Return both blockers (down) and dependents (up) for a bead."""
     # The caller organization's tracker may live on another machine
@@ -1339,7 +1343,7 @@ async def api_bead_deps(request):
     return JSONResponse({"blockers": blockers, "dependents": dependents})
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_beads_search(request):
     """Search beads by title and description. Falls back to issues.jsonl if bd unavailable."""
     # The caller organization's tracker may live on another machine
@@ -22731,7 +22735,7 @@ async def api_graph_comment_integrate(request):
     })
 
 
-@remote_api.remote("fleet", "org", org_scoped=True)
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members=_NO_TRACKER)
 async def api_graph_bead(request):
     """Create a bead (via ``bd`` subprocess for the tracker side) + link
     provenance edge via direct ops call.
